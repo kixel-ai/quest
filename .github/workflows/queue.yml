@@ -87,17 +87,25 @@ jobs:
           bun-version-file: package.json
           no-cache: true
       - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - id: stages
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: queue-stages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quest-ci
       - name: Post the build job in this attempt
+        continue-on-error: true
         env:
+          DOWNLOAD: ${{ steps.stages.outcome }}
           GH_TOKEN: ${{ github.token }}
           QUEST_INGEST_URL: https://kixel.quest
         run: |
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.name == "Queue build / Build")')
+          # A post-only rerun has no build in this attempt.
+          [[ -n "$job" ]] || exit 0
+          args=()
+          if [[ "$DOWNLOAD" == success ]]; then args+=(--stages "$RUNNER_TEMP/quest-ci/stages.jsonl"); fi
           bun run --silent quest ci post --job build --status "$(jq -er .conclusion <<<"$job")" \
             --started-at "$(jq -er .started_at <<<"$job")" --ended-at "$(jq -er .completed_at <<<"$job")" \
-            --stages "$RUNNER_TEMP/quest-ci/stages.jsonl"
+            "${args[@]}"

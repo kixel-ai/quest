@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ciResources } from "../packages/cli/src/ci-run";
 import { readStages } from "../packages/cli/src/ci-post";
 import { main } from "../packages/cli/src/main";
-import { cgroupMetrics } from "../packages/cli/src/supervise";
+import { cgroupMetrics, ciSlice } from "../packages/cli/src/supervise";
 import { tempDir } from "./fixture";
 import { stubEnv } from "./stubs";
 
@@ -46,14 +46,14 @@ test.skipIf(process.platform === "win32")(
 [ "$*" = "--log-format internal-json develop --command just gate" ] || exit 11
 cat test/fixtures/nix-substitute.jsonl >&2
 echo '@nix {"action":"start","type":105,"id":5}' >&2
-exit 17
+exit 137
 `,
 			{ mode: 0o755 },
 		);
 		const run = (stage: string, ...args: string[]) =>
 			main(["ci", "run", "--stage", stage, "--", ...args], { stdout: () => {}, stderr: () => {} });
 		expect(await run("install", "/bin/sh", "-c", 'test "$1" = "one two"', "_", "one two")).toBe(0);
-		expect(await run("gate", nix, "develop", "--command", "just", "gate")).toBe(17);
+		expect(await run("gate", nix, "develop", "--command", "just", "gate")).toBe(137);
 		const { stages, totals } = readStages(join(dir, "stages.jsonl"));
 		expect(stages).toMatchObject([
 			{ name: "install", status: "success" },
@@ -62,3 +62,9 @@ exit 17
 		expect(totals).toMatchObject({ nixBuiltPaths: 1, nixSubstitutedPaths: 1, nixDownloadedBytes: 100689 });
 	},
 );
+
+test("each CI measurement has one slice below background shared by its gate scopes", () => {
+	expect(ciSlice("quest-ci-abcd-1234.scope")).toBe("background-questciabcd1234.slice");
+	expect(ciSlice("quest-worktree-abcd-1234.scope")).toBeUndefined();
+	expect(ciSlice(null)).toBeUndefined();
+});

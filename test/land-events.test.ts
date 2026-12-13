@@ -166,3 +166,33 @@ test("GitHub snapshots keep test age, refresh without transitions and clear when
 	expect(snapshots[1]).toEqual({ ...snapshots[0], at: new Date(now).toISOString() });
 	expect(snapshots[2].entries).toEqual([]);
 });
+
+test("a native pick's wait starts at eligibility and resets after a hold", async () => {
+	const ages: number[] = [];
+	let now = 3_600_000;
+	const report = queueReporter(
+		"acme/proj",
+		async () => 7,
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => now,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const snapshot = parseQueue(JSON.parse(String(init?.body))).snapshot!;
+				if (snapshot.entries.length)
+					ages.push(Date.parse(snapshot.at) - Date.parse(snapshot.entries[0].enqueuedAt));
+				return Response.json({});
+			}) as typeof fetch,
+		},
+	)!;
+	const pick = { number: 1, pick: new Date(0).toISOString(), testing: false };
+	report.snapshot([pick]);
+	now += 60_000;
+	report.snapshot([pick]);
+	report.snapshot([]);
+	now += 3_600_000;
+	report.snapshot([pick]);
+	await settled();
+	expect(ages).toEqual([0, 60_000, 0]);
+});

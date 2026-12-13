@@ -1,14 +1,14 @@
 // Measure one step of a job without granting it any upload credentials.
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { CI_NAME_LIMIT, type CommandMetrics } from "@kixel-ai/quest-core/core";
 
 import { follow, forwards, interrupts, requested } from "./interrupt";
 import { NIX_JSON_LOG, nixLog } from "./nix-log";
-import { cgroupMetrics, measuredRun, systemdScopes } from "./supervise";
+import { cgroupMetrics, ciSlice, measuredRun, systemdScopes } from "./supervise";
 
 /** CI fields from a private scope, or counter differences in a reused runner cgroup. */
 export function ciResources(end: Partial<CommandMetrics>, start?: Partial<CommandMetrics>) {
@@ -82,55 +82,65 @@ export async function ciRun(name: string, command: string[], env: NodeJS.Process
 	let status: number;
 	let resources = ciResources({});
 	const started = performance.now();
-	if (scoped) {
-		let drained: Promise<void> | undefined;
-		try {
-			({ status } = await measuredRun(`quest-ci-${randomUUID()}.scope`, process.cwd(), argv, {
+	const cancel = interrupts();
+	let drained: Promise<void> | undefined;
+	try {
+		if (scoped) {
+			const unit = `quest-ci-${randomUUID()}.scope`;
+			const slice = ciSlice(unit)!;
+			({ status } = await measuredRun(unit, process.cwd(), argv, {
 				env,
+				cancel,
+				slice,
 				resources: (group) => {
-					resources = ciResources(cgroupMetrics(group));
+					// A gate's own scope is a sibling. The slice survives until this holder exits.
+					const parent = dirname(group);
+					if (basename(parent) !== slice) throw new Error("unexpected CI slice");
+					resources = ciResources(cgroupMetrics(parent));
 				},
-				spawned: nix
-					? (child) => {
-							process.stdin.pipe(child.stdin);
-							child.stdin.on("error", () => {});
-							child.stdout.pipe(process.stdout, { end: false });
-							drained = log(child.stderr);
+				stderr: nix
+					? (stream) => {
+							drained = log(stream);
 						}
 					: undefined,
 			}));
-		} finally {
-			await drained;
+		} else {
+			const before = counters();
+			const child = Bun.spawn(argv, {
+				env,
+				stdin: "inherit",
+				stdout: "inherit",
+				stderr: nix ? "pipe" : "inherit",
+			});
+			const close = follow(
+				cancel,
+				() => {
+					if (forwards(cancel.signal)) child.kill(requested(cancel.signal));
+				},
+				() => child.kill("SIGKILL"),
+			);
+			try {
+				if (child.stderr) drained = log(Readable.fromWeb(child.stderr));
+				status = await child.exited;
+			} finally {
+				close();
+			}
+			resources = ciResources(counters(), before);
+			const usage = child.resourceUsage();
+			if (usage) {
+				resources.cpuMs ??= Number(usage.cpuTime.total) / 1000;
+				resources.peakMemoryBytes = usage.maxRSS;
+			}
 		}
-	} else {
-		const before = counters();
-		const child = Bun.spawn(argv, { env, stdin: "inherit", stdout: "inherit", stderr: nix ? "pipe" : "inherit" });
-		const cancel = interrupts();
-		const close = follow(
-			cancel,
-			() => {
-				if (forwards(cancel.signal)) child.kill(requested(cancel.signal));
-			},
-			() => child.kill("SIGKILL"),
-		);
-		try {
-			[status] = await Promise.all([child.exited, child.stderr && log(Readable.fromWeb(child.stderr))]);
-		} finally {
-			close();
-			cancel.close();
-		}
-		resources = ciResources(counters(), before);
-		const usage = child.resourceUsage();
-		if (usage) {
-			resources.cpuMs ??= Number(usage.cpuTime.total) / 1000;
-			resources.peakMemoryBytes = usage.maxRSS;
-		}
+	} finally {
+		cancel.close();
+		await drained;
 	}
 	const summary = nix?.summary();
 	const caches = Object.values(summary?.substituters ?? {});
 	const row = {
 		name,
-		status: status === 0 ? "success" : [129, 130, 137, 143].includes(status) ? "cancelled" : "failure",
+		status: cancel.signal.aborted ? "cancelled" : status === 0 ? "success" : "failure",
 		wallMs: Math.round(performance.now() - started),
 		...resources,
 		nixBuiltPaths: summary?.builds,

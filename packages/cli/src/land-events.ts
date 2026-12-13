@@ -23,6 +23,7 @@ export function queueReporter(
 	const { url, token } = target;
 	const active = new Map<number, { candidate: string; state: QueueEvent["state"]; since: number }>();
 	let refused = false;
+	let snapshotRefused = false;
 	let id: Promise<number> | undefined;
 	const post = (body: Omit<QueueUpload, "repositoryId">) => {
 		void (async () => {
@@ -40,6 +41,7 @@ export function queueReporter(
 				body: JSON.stringify(posted),
 			});
 			if (response.status === 401) refused = true;
+			if (response.status === 403 && body.snapshot) snapshotRefused = true;
 			await response.body?.cancel();
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		})().catch((error: unknown) =>
@@ -68,21 +70,34 @@ export function queueReporter(
 	};
 	// Full passes run at least once a minute. A fast active poll only posts changes.
 	let last: { at: number; key: string } | undefined;
-	const snapshot = (picks: { number: number; enqueuedAt: string; testing: boolean; started?: string }[]) => {
-		if (refused) return;
+	let eligible = new Map<number, { pick: string; since: number }>();
+	const snapshot = (
+		picks: ({ number: number; testing: boolean } & ({ enqueuedAt: string } | { pick: string; started?: string }))[],
+	) => {
+		if (refused || snapshotRefused) return;
 		const now = deps.now();
-		const entries = picks.map<QueueSnapshot["entries"][number]>(({ number, enqueuedAt, testing, started }) => {
-			// The forge and watcher clocks can disagree. Keep enqueue <= test <= observation.
-			const queued = Math.min(now, Date.parse(enqueuedAt));
+		const observed = new Map<number, { pick: string; since: number }>();
+		const entries = picks.map<QueueSnapshot["entries"][number]>((pick) => {
+			const { number, testing } = pick;
+			// Native auto-merge can be armed long before approval. Only age a continuous eligible pick.
+			const prior = eligible.get(number);
+			const started = "started" in pick && pick.started ? Date.parse(pick.started) : undefined;
+			let queued: number;
+			if ("enqueuedAt" in pick) queued = Math.min(now, Date.parse(pick.enqueuedAt));
+			else {
+				queued = Math.min(now, prior?.pick === pick.pick ? prior.since : (started ?? now));
+				observed.set(number, { pick: pick.pick, since: queued });
+			}
 			const entry = { number, enqueuedAt: new Date(queued).toISOString() };
 			if (!testing) return { ...entry, state: "queued" };
-			const since = started ? Date.parse(started) : (active.get(number)?.since ?? now);
+			const since = started ?? active.get(number)?.since ?? now;
 			return {
 				...entry,
 				state: "testing",
 				testingSince: new Date(Math.max(queued, Math.min(now, since))).toISOString(),
 			};
 		});
+		eligible = observed;
 		const key = JSON.stringify(entries);
 		if (last && last.key === key && now >= last.at && now - last.at < 60_000) return;
 		last = { key, at: now };

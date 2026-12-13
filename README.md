@@ -1426,8 +1426,10 @@ read of the runs never counts as lost.
 Each pick carries an informational `quest queue` check run, never a required
 context: its position, the batch or bisection in progress with a link to its
 run, a parked wait when waiting for the base to move past a broken commit, and
-the outcome. The candidate branch goes, with its unfinished runs cancelled,
-once its candidate lands or is given up, and the first pass deletes the queue
+the outcome. When a candidate lands or is given up, the watcher deletes its
+branch and cancels unfinished builds. It leaves a run alone when only jobs
+named exactly `post` remain, so keep that display name for telemetry.
+The first pass deletes the queue
 branches an earlier process left behind, an older watcher's per-PR ones
 included. Once the base has GitHub's merge queue, the next pass ends any
 candidate and completes the checks. The ruleset change that adds the
@@ -2525,19 +2527,27 @@ jobs:
       id-token: write
     steps:
       # Install only the trusted CLI here.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - id: stages
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/metrics
-      - env:
+      - continue-on-error: true
+        env:
           QUEST_INGEST_URL: https://kixel.quest
+          DOWNLOAD: ${{ steps.stages.outcome }}
           GH_TOKEN: ${{ github.token }}
         run: |
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.name == "build")')
+          # A post-only rerun has no build in this attempt.
+          [[ -n "$job" ]] || exit 0
+          args=()
+          if [[ "$DOWNLOAD" == success ]]; then args+=(--stages "$RUNNER_TEMP/metrics/stages.jsonl"); fi
           quest ci post --job build --status "$(jq -er .conclusion <<<"$job")" \
             --started-at "$(jq -er .started_at <<<"$job")" --ended-at "$(jq -er .completed_at <<<"$job")" \
-            --stages "$RUNNER_TEMP/metrics/stages.jsonl"
+            "${args[@]}"
 ```
 
 ### Shared GitHub Actions

@@ -92,6 +92,8 @@ export interface RunOptions {
 	cancel?: Cancellation;
 	/** Pipes the command's streams to a protocol consumer instead of inheriting them. */
 	spawned?(child: ChildProcessWithoutNullStreams): void;
+	/** Read only stderr while the command inherits stdin and stdout. */
+	stderr?(stream: Readable): void;
 	/**
 	 * The Quest scope the supervisor runs in, which the run's own scope moves the command out of:
 	 * the one around this process when omitted, and none when null. The run binds its scope to it,
@@ -442,6 +444,13 @@ function removeGroup(group: string): void {
 	}
 }
 
+/** One stage and its separately admitted gate scopes share this unique child of background.slice. */
+export function ciSlice(unit: string | null): string | undefined {
+	const id = unit && /^quest-ci-([0-9a-f-]+)\.scope$/.exec(unit)?.[1];
+	// Each hyphen denotes another slice level.
+	return id ? `background-questci${id.replaceAll("-", "")}.slice` : undefined;
+}
+
 function scoped(unit: string, cwd: string, command: string[], options: RunOptions, measure: boolean) {
 	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
 	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
@@ -605,9 +614,17 @@ function contain(
 		const child = spawn(launch[0], [...launch.slice(1), ...command], {
 			cwd,
 			env: { ...(options.env ?? process.env), [OWNER_GROUP]: ownGroup() },
-			stdio: [pipe, pipe, pipe, "pipe", "pipe", ...(describe.measure ? ["pipe" as const] : [])],
+			stdio: [
+				pipe,
+				pipe,
+				options.stderr ? "pipe" : pipe,
+				"pipe",
+				"pipe",
+				...(describe.measure ? ["pipe" as const] : []),
+			],
 		});
 		options.spawned?.(child as ChildProcessWithoutNullStreams);
+		options.stderr?.(child.stderr!);
 		const report = child.stdio[3] as Readable;
 		const admission = (child.stdio as unknown as (Writable | null)[])[4]!;
 		// Closing it releases the process holding the cgroup.

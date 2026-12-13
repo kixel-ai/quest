@@ -422,6 +422,12 @@ class Queue {
 		}
 	}
 
+	/** Latest attempt only, so a failed prior attempt never changes a rerun's result. */
+	jobs(run: ObjectValue) {
+		const path = `/repos/${this.name}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
+		return listed(this.github, path, "jobs");
+	}
+
 	/** Cancel unfinished builds, leaving a trailing telemetry job alone, and delete the branch. */
 	async clear(branch: string): Promise<void> {
 		const runs = await listed(
@@ -430,10 +436,9 @@ class Queue {
 			"workflow_runs",
 		);
 		for (const run of runs.filter((item) => item.status !== "completed")) {
-			const path = `/repos/${this.name}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
-			const pending = (await listed(this.github, path, "jobs")).filter((job) => job.status !== "completed");
+			const jobs = await this.jobs(run);
 			// A run without visible jobs may still be waiting to start.
-			if (pending.length && pending.every((job) => job.name === "post")) continue;
+			if (jobs.length && jobs.every((job) => job.status === "completed" || job.name === "post")) continue;
 			await this.github.request(`/repos/${this.name}/actions/runs/${Number(run.id)}/cancel`, {
 				method: "POST",
 				allow: [409],
@@ -755,9 +760,18 @@ class Queue {
 			this.settled = true;
 			return this.abandon();
 		}
-		const workflows = runs.flatMap((run) =>
-			run.conclusion === "success" && typeof run.workflow_id === "number" ? [run.workflow_id] : [],
-		);
+		const workflows: number[] = [];
+		for (const run of runs) {
+			if (typeof run.workflow_id !== "number") continue;
+			if (run.conclusion === "success") workflows.push(run.workflow_id);
+			else if (run.status !== "completed") {
+				// The required check can pass long before the telemetry runner starts.
+				const jobs = await this.jobs(run);
+				const build = jobs.filter((job) => job.name !== "post");
+				if (build.length && build.length < jobs.length && build.every((job) => job.conclusion === "success"))
+					workflows.push(run.workflow_id);
+			}
+		}
 		active.landing = { settled: [], workflows };
 		this.save();
 		const { root, read, token } = this.queue;
@@ -1166,9 +1180,9 @@ export async function ownPass(
 			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number))
 			.map(({ number, enabledAt }) => ({
 				number,
-				enqueuedAt: enabledAt,
+				pick: enabledAt,
 				testing: members.has(number),
-				started: current?.started,
+				started: members.has(number) ? current?.started : undefined,
 			})),
 	);
 	const waiting = plan.queue.filter(

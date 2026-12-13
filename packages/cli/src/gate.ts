@@ -41,7 +41,7 @@ import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import { cgroupMetrics, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
+import { cgroupMetrics, ciSlice, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import { type Charge, charge, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
 
@@ -1078,7 +1078,7 @@ function background(unit: string, enclosing: string | null): Measuring {
 				env: { ...env, [GROUP]: undefined },
 				cancel,
 				within: enclosing,
-				slice: BACKGROUND_SLICE,
+				slice: ciSlice(enclosing) ?? BACKGROUND_SLICE,
 				// Not sampled on entry, which would read the launcher's shell before the command starts. A run too short
 				// for one sample has no peak here, so the gate falls back to the cgroup's `memory.peak`.
 				entered(group) {

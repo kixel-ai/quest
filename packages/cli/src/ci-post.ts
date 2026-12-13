@@ -144,9 +144,10 @@ export function readStages(path: string) {
 			const fields = line.split("\t");
 			if (fields.length !== columns.length) throw new Error("wrong number of --stages fields");
 			return Object.fromEntries(
-				columns.map((key, i) => {
+				columns.flatMap((key, i) => {
 					const value = fields[i]!;
-					return [key, key === "name" || key === "status" ? value : JSON.parse(value)];
+					if (!value) return [];
+					return [[key, key === "name" || key === "status" ? value : JSON.parse(value)]];
 				}),
 			);
 		}),

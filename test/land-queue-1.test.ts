@@ -518,16 +518,19 @@ describe("the watcher's own queue", () => {
 	});
 
 	test.each([true, false])("clearing a candidate spares post only when build finished (%s)", async (finished) => {
-		const { forge, pass } = setup({ timeout: 30 });
+		const { forge, queue, pass } = setup({ timeout: 30 });
 		forge.pull("One", { "one.txt": "1\n" });
 		await pass();
 		report(forge, null);
 		const run = forge.repo.actionRuns![0]!;
 		run.jobs.push({ ...run.jobs[0]!, id: 11, name: "post", status: "queued" });
-		if (finished) run.jobs[0]!.status = "completed";
+		run.workflow_id = 42;
+		if (finished) Object.assign(run.jobs[0]!, { status: "completed", conclusion: "success" });
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(run.conclusion).toBe(finished ? null : "cancelled");
+		const { lastGreen } = JSON.parse(readFileSync(join(queue.state, "base-parking.json"), "utf8"));
+		expect(lastGreen.workflows).toEqual(finished ? [42, 1] : [1]);
 	});
 
 	test("a build past its timeout is dropped, and its runs cancelled", async () => {
