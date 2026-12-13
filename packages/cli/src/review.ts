@@ -69,6 +69,7 @@ import {
 	type Shift,
 	fill,
 	higher,
+	outrankable,
 	reviewShift,
 	shifted,
 	unfit,
@@ -3670,8 +3671,16 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const record = options.size === undefined ? await readModels() : undefined;
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
 	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
+	// Writers only avoid a model that some writer outranks, so a run whose candidates (the size's lists and a named
+	// --model) hold none skips the transcript and Kixel Quest reads.
+	const candidates = [
+		...Object.values(REVIEWS).flatMap((ladder) => ladder.models.map((e) => e.model)),
+		options.model,
+	];
 	const writers =
-		(options.exclude ?? []).length > 0 || options.accept !== undefined
+		(options.exclude ?? []).length > 0 ||
+		options.accept !== undefined ||
+		!candidates.some((model) => model !== undefined && outrankable(canonicalModel(model)))
 			? []
 			: ((await deps.writers?.(checked, async () => (options.size === undefined ? record : readModels()))) ?? []);
 	const avoided = authored(options, writers);
