@@ -30,4 +30,3 @@ Implementation:
 ## Related
 
 - [Measure residual quest overhead to decide whether quest daemon earns its cost](/quest/m1/daemon.md) - `#1887` reported the `moq-dev/moq` 0/75 fresh-worktree miss rate while benchmarking this quest
-- [Share verified dev-shell derivation cache entries across repository worktrees](/quest/m0/ci/dev-shell-shared-worktree-key.md) - addresses the separate dev-shell evaluation miss across fresh worktrees
