@@ -458,7 +458,10 @@ const memory = (objects: Map<string, Entry>): Source => ({
 
 /** Admit every repository the imports named, as the App's seed admits the installed ones. */
 const admitAll = () =>
-	exec(db, "INSERT INTO app_repositories SELECT DISTINCT repository_id, 1, true, '2000-01-01' FROM repository_names");
+	exec(
+		db,
+		"INSERT INTO app_repositories (repository_id,installation,admitted,at) SELECT DISTINCT repository_id, 1, true, '2000-01-01' FROM repository_names",
+	);
 
 /** Read `sql` once every named repository is admitted. */
 const select = async (sql: string) => {

@@ -11,7 +11,7 @@ Non-goals: relaxing read-only or offline sandboxing; running the mesh itself (ki
 Decided 2026-12-04 (maintainer, `/quest-import` of [#1373](https://github.com/kixel-ai/quest/issues/1373)): ✅ plan in `m2`, matching its only consumer, kixel-ai/kixel.ai's `quest/m2/apps/quest/review.md`, which runs `quest review` so sandboxing and `REVIEW.md` handling stay written once (rejected: parking until kixel.ai's prerequisites land; closing).
 
 - Both commits must resolve to local objects with a readable merge base; fail loudly otherwise, with no fallback to PR discovery, saved sessions, or another reviewer.
-- A named reviewer skips automatic level/classifier routing, never the sandbox or confinement checks.
+- A named reviewer skips automatic level routing, never the sandbox or confinement checks.
 - Readiness includes confinement, not just login: a harness is ready only when the host passes its confinement preflight (Codex on native Windows fails it where its MXC sandbox cannot start a command, such as over SSH).
 - Acceptance from the issue: on a bare repository holding two commits and no remotes, a stub harness reviews the range under denied network, prints `--json` findings, and leaves no session or record behind.
 

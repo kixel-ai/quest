@@ -1,28 +1,21 @@
 import { UNATTRIBUTED } from "../src/task-cache";
 
-// Every panel reads the `ui_*` views with SQL Grafana interpolates: `${name:sqlstring}` quotes a variable's value, and
-// the ClickHouse data source's `$__conditionalAll(condition, $name)` keeps `condition` unless `$name` selects All.
-// `quest query` runs the same views.
-
-/** The reporting window `$days` selects: 1, 7 or 30 days. */
-const DAYS = "toUInt16(${days:sqlstring})";
+/** The window is bound separately from the query text, as are all report filters. */
+const DAYS = "{days:UInt16}";
 const WINDOW = `days = ${DAYS}`;
 /** Daily count charts list every day of the window, so a quiet day reads as zero rather than a gap. */
 const FILL = `ORDER BY day WITH FILL FROM toDate(now64(3) - toIntervalDay(${DAYS}), 'UTC') TO toDate(now64(3), 'UTC') + 1`;
-const REPO = "$__conditionalAll(repository = ${repo:sqlstring}, $repo)";
-const HOST = "$__conditionalAll(host = ${host:sqlstring}, $host)";
-const MILESTONE = "$__conditionalAll(milestone = ${milestone:sqlstring}, $milestone)";
-/** The cell `$cell` selects, as the routing views name their writer, reviewer and A/B cells. */
-const CELL = "$__conditionalAll(cell = ${cell:sqlstring}, $cell)";
-const STATE = "$__conditionalAll(state = ${state:sqlstring}, $state)";
-/** One PR, which PR Detail's `$repo` and `$pr` always name. */
-const PR = "repository = ${repo:sqlstring} AND number = toUInt32OrZero(${pr:sqlstring})";
+const REPO = "({repo:String} = '' OR repository = {repo:String})";
+const HOST = "({host:String} = '' OR host = {host:String})";
+const MILESTONE = "({milestone:String} = '' OR milestone = {milestone:String})";
+const STATE = "({state:String} = '' OR state = {state:String})";
+const PR = "repository = {repo:String} AND number = toUInt32OrZero({pr:String})";
 /**
  * Sources keyed by repository ID take the label {@link shown} gives a row: a plain name selects the resolved rows posted
  * under it, `<name> (id 0)` the unresolved rows posted under that name, and `<name> (id N)` ID N whatever its rows' names.
  */
-const REPO_ID = `$__conditionalAll(if(repository_id = 0, \${repo:sqlstring} = concat(repository, ' (id 0)'),
-	\${repo:sqlstring} = repository OR endsWith(\${repo:sqlstring}, concat(' (id ', toString(repository_id), ')'))), $repo)`;
+const REPO_ID = `({repo:String} = '' OR if(repository_id = 0, {repo:String} = concat(repository, ' (id 0)'),
+	{repo:String} = repository OR endsWith({repo:String}, concat(' (id ', toString(repository_id), ')'))))`;
 
 /** The label of an ID-keyed row: its repository's, or an unresolved row's name marked `(id 0)`, which {@link REPO_ID}
  * reads. Apply it outside the filtered read, so the label never shadows the `repository` column the filter compares. */
@@ -37,7 +30,7 @@ export function shown(label = "repository") {
 export const MILESTONE_ORDER = `arrayStringConcat(arrayMap(t -> if(match(t, '^[0-9]'), leftPad(t, 20, '0'), t),
 	extractAll(milestone, '[0-9]+|[^0-9]+'))), milestone`;
 
-/** Chart SQL sorted by its time column, as Grafana needs to turn long rows into one series per label. */
+/** Chart SQL sorted by its time column, with one series per label. */
 const byTime = (sql: string, order: string) => `SELECT * FROM (${sql}) ORDER BY ${order}`;
 
 const queueDurations = (kind: "wait" | "build") => `SELECT hour, ${shown()} AS queue, base,
@@ -47,75 +40,6 @@ const jobTrend = (fields: string) => `SELECT hour, repository, workflow, job, ${
 	FROM ui_ci_trend WHERE ${WINDOW} AND ${REPO} ORDER BY hour, repository, workflow, job`;
 const REGRESSION_NOTE =
 	"Runs, failures, resources and Nix counts cover every attempt; wall times cover successful attempts only. Regressions count attempts, including failed and cancelled ones, whose wall or CPU time exceeded twice the median of the preceding week's successes, or that built Nix paths locally after a median of zero, once at least three prior successes report that metric.";
-
-/** A cell with fewer PRs than this reads as thin: still shown, and marked. */
-export const THIN = 10;
-/** The standard normal quantiles behind every 95% interval and the A/B targets' 80% power. */
-const Z = 1.959964;
-const Z_POWER = 0.841621;
-/** The escape rates the A/B targets size each arm to tell apart: a 10% baseline against a 15% treatment. */
-const BASE_ESCAPE = 0.1;
-const DETECTED_ESCAPE = 0.15;
-/** Recent merges per day set an arm's ETA from the last two weeks of landings. */
-const RATE_DAYS = 14;
-
-/** `hits` of `n` as a percentage, and its 95% Wilson interval's bounds; null without a sample. */
-function rate(hits: string, n: string, name: string) {
-	const p = `(${hits}) / (${n})`;
-	const center = `(${p} + ${Z * Z} / (2 * (${n})))`;
-	const spread = `${Z} * sqrt(${p} * (1 - ${p}) / (${n}) + ${Z * Z} / (4 * pow(${n}, 2)))`;
-	const bound = (sign: "-" | "+") =>
-		`if(${n} = 0, NULL, 100 * (${center} ${sign} ${spread}) / (1 + ${Z * Z} / (${n})))`;
-	return `if(${n} = 0, NULL, 100 * ${p}) AS ${name}_pct, ${bound("-")} AS ${name}_low_pct, ${bound("+")} AS ${name}_high_pct`;
-}
-
-/** Half the 95% normal interval on the mean landed cost per merged PR; null under two merged PRs. */
-const MARGIN = `if(merged_prs < 2, NULL, ${Z} * stddevSampIf(total_cost, landed_at IS NOT NULL) / sqrt(merged_prs))`;
-
-/** The mean landed cost per merged PR with its 95% normal interval and median, over rows `landed_at` marks merged. */
-const MERGED_COST = `countIf(landed_at IS NOT NULL) AS merged_prs,
-	if(merged_prs = 0, NULL, avgIf(total_cost, landed_at IS NOT NULL)) AS mean_usd,
-	mean_usd - ${MARGIN} AS mean_low_usd, mean_usd + ${MARGIN} AS mean_high_usd,
-	if(merged_prs = 0, NULL, quantileExactIf(0.5)(total_cost, landed_at IS NOT NULL)) AS median_usd,
-	(countIf(landed_at IS NOT NULL AND NOT total_cost_complete) = 0)::Bool AS mean_usd_complete,
-	mean_usd_complete AS mean_low_usd_complete, mean_usd_complete AS mean_high_usd_complete,
-	mean_usd_complete AS median_usd_complete`;
-
-/** Mature 7- and 28-day escape rates with their Wilson intervals. */
-const ESCAPES = `countIf(mature_7d) AS merged_7d, countIf(escaped_7d) AS escaped_7d, ${rate("escaped_7d", "merged_7d", "escape_7d")},
-	countIf(mature_28d) AS merged_28d, countIf(escaped_28d) AS escaped_28d, ${rate("escaped_28d", "merged_28d", "escape_28d")}`;
-
-/** Each writer cell's quality and cost over its PRs, lifetime, from ui_writer_pulls. */
-const WRITERS = `SELECT cell, size, harness, model, effort, count() AS prs, ${MERGED_COST},
-	if(countIf(reviewed) = 0, NULL, avgIf(first_round_findings, reviewed)) AS first_round_findings_per_pr,
-	if(countIf(reviewed) = 0, NULL, avgIf(rounds, reviewed)) AS rounds_per_pr,
-	100 * countIf(handed_back) / prs AS hand_back_pct, 100 * countIf(fell_through) / prs AS fall_through_pct, ${ESCAPES},
-	(prs < ${THIN})::Bool AS thin
-	FROM ui_writer_pulls WHERE ${REPO} GROUP BY cell, size, harness, model, effort`;
-
-/** Each reviewer seat cell's returns over the PRs it reviewed, lifetime, from ui_reviewer_pulls. */
-const REVIEWERS = `SELECT cell, size, harness, model, effort, seat, count() AS prs, sum(cost) AS spend_usd,
-	spend_usd / prs AS per_pr_usd, sum(findings) / prs AS findings_per_pr, sum(fixed) AS fixed_findings,
-	fixed_findings / prs AS fixed_per_pr, sum(fixed + refuted + deferred) AS settled_findings,
-	100 * fixed_findings / nullIf(settled_findings, 0) AS fixed_pct, 100 * sum(refuted) / nullIf(settled_findings, 0) AS refuted_pct,
-	sum(open) AS open_findings, sum(superseded) AS superseded_findings, countIf(wrong_approach) AS wrong_approach_prs,
-	sum(unique_fixed) AS unique_catches, unique_catches / prs AS unique_per_pr, sum(missed_bugs) AS missed_bugs,
-	missed_bugs / prs AS missed_per_pr, spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
-	(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete, spend_usd_complete AS per_pr_usd_complete,
-	spend_usd_complete AS per_fix_usd_complete, (prs < ${THIN})::Bool AS thin
-	FROM ui_reviewer_pulls WHERE ${REPO} GROUP BY cell, size, harness, model, effort, seat`;
-
-/**
- * The merged PRs an arm needs, mature, to tell a ${BASE_ESCAPE * 100}% escape rate from ${DETECTED_ESCAPE * 100}% against
- * its peer arm at 5% significance and 80% power, given its share of the draw in 256ths (the peer holding the rest).
- */
-function target(share: string) {
-	const k = `((256 - ${share}) / ${share})`;
-	const pooled = `((${BASE_ESCAPE} + ${k} * ${DETECTED_ESCAPE}) / (1 + ${k}))`;
-	const spread = (p: number) => `${p} * (1 - ${p})`;
-	return `toUInt64(ceil(pow(${Z} * sqrt(${pooled} * (1 - ${pooled}) * (1 + 1 / ${k}))
-		+ ${Z_POWER} * sqrt(${spread(BASE_ESCAPE)} + ${spread(DETECTED_ESCAPE)} / ${k}), 2) / pow(${DETECTED_ESCAPE} - ${BASE_ESCAPE}, 2)))`;
-}
 
 /** One panel's text and SQL. */
 export interface Query {
@@ -128,10 +52,10 @@ export const queries = {
 	pulse: {
 		title: "Cross-repository pulse",
 		description: "Activity in the selected window. Waiting items are the current entries on open PRs and quests.",
-		sql: `SELECT merged_prs, spend_usd, incomplete_sessions, escaped_bugs,
+		sql: `SELECT merged_prs, spend_usd, sub_spend_usd, incomplete_sessions, escaped_bugs,
 			prs_waiting + quests_waiting AS open_waiting_items
 			FROM (SELECT sum(merged) AS merged_prs FROM ui_merges WHERE ${WINDOW} AND ${REPO}) AS m,
-				(SELECT sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
+				(SELECT sum(spend) AS spend_usd, sumOrNull(sub_spend) AS sub_spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}) AS s,
 				(SELECT count() AS escaped_bugs FROM ui_bugs WHERE ${WINDOW} AND ${REPO}) AS b,
 				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE ${REPO}) AS p,
 				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE ${REPO}) AS q`,
@@ -139,11 +63,12 @@ export const queries = {
 	health: {
 		title: "Ingestion health",
 		description:
-			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, and streams with no arrivals in the window.",
-		sql: `SELECT active_hosts, quiet_hosts, empty_streams
+			"Hosts with a heartbeat in the last 2 hours, hosts quiet longer or never heard, streams never seen, and streams with partial coverage. Quiet streams and empty polls are not gaps; queue staleness and disabled streams follow server configuration, so only Sources and /api/health show them.",
+		sql: `SELECT active_hosts, quiet_hosts, missing_streams, partial_streams
 			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
 				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
-				(SELECT countIf(events = 0) AS empty_streams FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
+				(SELECT countIf(status = 'never-seen') AS missing_streams, countIf(status = 'partial') AS partial_streams
+					FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
 	},
 	attribution: {
 		title: "Spend attribution",
@@ -156,15 +81,17 @@ export const queries = {
 	ingestion: {
 		title: "Stream freshness",
 		description:
-			"Each stream's latest arrival and its arrivals in the window, empty streams first. App repositories count those admitted now.",
-		sql: `SELECT stream, latest_at, dateDiff('second', latest_at, now64(3)) / 3600 AS age_hours, events
-			FROM ui_ingestion_health WHERE ${WINDOW} ORDER BY events = 0 DESC, stream`,
+			"Each stream's status, latest observation and arrival, and arrivals in the window, gaps first. A delayed upload of old data arrives late but never freshens the observation. CI runs cover the window's non-skipped jobs of a workflow job that sends stage resources. Queue staleness and disabled streams follow server configuration, so only Sources and /api/health show them. App repositories count those admitted now.",
+		sql: `SELECT stream, status, reason, observed_at, dateDiff('second', observed_at, now64(3)) / 3600 AS age_hours,
+			latest_at, events, covered, expected
+			FROM ui_ingestion_health WHERE ${WINDOW}
+			ORDER BY indexOf(['never-seen', 'partial', 'quiet', 'fresh (empty)', 'fresh'], status), stream`,
 	},
 	coverage: {
 		title: "Host coverage",
 		description:
 			"What each host seen in the last 30 days sent in the window, quiet hosts first. Decisions count under their session's host, or (unknown) when that session never arrived or names the backfill's placeholder host. Historical imports fall outside every window.",
-		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, decisions, host_metrics, quota_samples
+		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, decisions, gate_runs, cache_savings, quota_samples
 			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY host_status = 'active', host`,
 	},
 	milestones: {
@@ -200,7 +127,6 @@ export const queries = {
 	},
 	pulls: {
 		title: "Open pull requests",
-		description: "Select a PR's title for its PR Detail dashboard.",
 		sql: `SELECT repository, number, title, dateDiff('second', opened_at, now64(3)) / 86400 AS age_days, waiting,
 			review_outcome, pr_url FROM ui_open_prs WHERE ${REPO} ORDER BY age_days DESC, repository, number`,
 	},
@@ -217,12 +143,12 @@ export const queries = {
 		description:
 			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model.",
 		sql: byTime(
-			`SELECT day, multiIf(\${dimension:sqlstring} = 'repository', repository, \${dimension:sqlstring} = 'role', role,
-				\${dimension:sqlstring} = 'harness', harness, \${dimension:sqlstring} = 'model', model,
-				\${dimension:sqlstring} = 'effort', effort, host) AS series,
+			`SELECT day, multiIf({dimension:String} = 'repository', repository, {dimension:String} = 'role', role,
+				{dimension:String} = 'harness', harness, {dimension:String} = 'model', model,
+				{dimension:String} = 'effort', effort, host) AS series,
 			uniqExactMerge(sessions_state) AS sessions, sum(spend) AS spend_usd,
-			sum(if(\${dimension:sqlstring} IN ('model', 'effort'), incomplete_parts, incomplete_count)) AS incomplete_costs
-			FROM ui_spend WHERE ${WINDOW} AND ${REPO} AND throwIf(\${dimension:sqlstring} NOT IN
+			sum(if({dimension:String} IN ('model', 'effort'), incomplete_parts, incomplete_count)) AS incomplete_costs
+			FROM ui_spend WHERE ${WINDOW} AND ${REPO} AND throwIf({dimension:String} NOT IN
 				('repository', 'role', 'harness', 'model', 'effort', 'host'), 'Unknown spend dimension') = 0
 			GROUP BY day, series ORDER BY series, day WITH FILL`,
 			"day, series",
@@ -230,86 +156,27 @@ export const queries = {
 	},
 	models: {
 		title: "Model quality and cost",
-		description: "Lifetime across repositories. Escape rates use PRs that have had seven days to mature.",
-		sql: `SELECT size, role, model, effort, sessions, spend_usd, spend_usd_complete, reviewed_pulls, rounds_per_pull,
+		description:
+			"Lifetime across repositories. Escape rates use PRs that have had seven days to mature; sub_spend_usd estimates $200/mo subscription-effective spend.",
+		sql: `SELECT size, role, model, effort, sessions, spend_usd, sub_spend_usd, spend_usd_complete, reviewed_pulls, rounds_per_pull,
 			first_round_findings_per_pull, merged_7d, escaped_7d, escape_pct
-			FROM ui_models ORDER BY spend_usd DESC, size, role, model, effort`,
-	},
-	writerEscapes: {
-		title: "Writer cost against escapes, hand-backs and fall-throughs",
-		description:
-			"Lifetime, one point per writer cell: mean cost per merged PR, its later fixes included, against the percentage of mature merged PRs with an escape within 7 and 28 days and of PRs handed back or whose first writer fell past a routed entry. The writer table lists each cell's PR counts and intervals.",
-		sql: `SELECT cell, mean_usd, escape_7d_pct, escape_28d_pct, hand_back_pct, fall_through_pct, prs
-			FROM (${WRITERS}) WHERE mean_usd IS NOT NULL ORDER BY cell`,
-	},
-	writerFindings: {
-		title: "Writer cost against first-round findings and review rounds",
-		description:
-			"Lifetime, one point per writer cell: mean cost per merged PR against first-round findings and review rounds per reviewed PR.",
-		sql: `SELECT cell, mean_usd, first_round_findings_per_pr, rounds_per_pr, prs
-			FROM (${WRITERS}) WHERE mean_usd IS NOT NULL ORDER BY cell`,
-	},
-	writers: {
-		title: "Writer frontier",
-		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Thin cells have under ${THIN} PRs. Select a cell's PR count to list its PRs.`,
-		sql: `${WRITERS} ORDER BY size, harness, model, effort`,
-	},
-	reviewerRoi: {
-		title: "Reviewer cost against catches",
-		description:
-			"Lifetime, one point per reviewer seat cell: spend per PR reviewed against findings, fixed findings, unique catches, and missed escaped bugs per PR.",
-		sql: `SELECT cell, per_pr_usd, findings_per_pr, fixed_per_pr, unique_per_pr, missed_per_pr, prs
-			FROM (${REVIEWERS}) ORDER BY cell`,
+			FROM ui_models ORDER BY sub_spend_usd DESC NULLS LAST, spend_usd DESC, size, role, model, effort`,
 	},
 	reviewers: {
-		title: "Reviewer ROI",
-		description: `Lifetime, by the model and effort that ran each seat and the PR's quest size. Spend splits each reviewing session, its sub-agents included, over its rounds. Fixed and refuted rates are of settled findings (fixed, refuted or deferred); superseded and still-open findings count apart. Wrong approach counts PRs it scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed; missed bugs are escaped bugs later found in its PRs. Thin cells have under ${THIN} PRs. Select a cell's PR count to list its PRs.`,
-		sql: `${REVIEWERS} ORDER BY size, harness, model, effort, seat`,
-	},
-	experiments: {
-		title: "A/B cohorts",
-		description: `Lifetime, by cohort, arm, and the writer that ran (plan-advice arms by their draw alone). Target PRs are the mature merged PRs an arm needs to tell a ${BASE_ESCAPE * 100}% 7-day escape rate from ${DETECTED_ESCAPE * 100}% against its peer at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the last ${RATE_DAYS} days' merge rate. Thin rows have under ${THIN} PRs. Select a row's PR count to list its PRs.`,
-		sql: `SELECT cell, cohort, arm, model, effort, count() AS prs, ${MERGED_COST}, ${ESCAPES},
-			${target("any(share)")} AS target_prs, countIf(landed_at >= now64(3) - toIntervalDay(${RATE_DAYS})) / ${RATE_DAYS} AS merged_per_day,
-			multiIf(target_prs IS NULL OR target_prs = 0, NULL,
-				merged_prs >= target_prs, arraySort(groupArrayIf(landed_at, landed_at IS NOT NULL))[target_prs] + INTERVAL 7 DAY,
-				merged_per_day = 0, NULL,
-				now64(3) + toIntervalSecond(toInt64(86400 * (greatest(target_prs, merged_prs) - merged_prs) / merged_per_day)) + INTERVAL 7 DAY)
-				AS eta_at,
-			(prs < ${THIN})::Bool AS thin
-			FROM ui_experiment_pulls WHERE ${REPO} GROUP BY cell, cohort, arm, model, effort
-			ORDER BY cohort, arm, model, effort`,
-	},
-	prCoverageTotals: {
-		title: "Merged PR coverage",
+		title: "Reviewer returns by seat",
 		description:
-			"PRs landed in the window, the share with any session on record, and the share whose recorded spend is complete.",
-		sql: `SELECT uniqExact(repository, number) AS merged_prs,
-			100 * uniqExactIf((repository, number), host != '(no sessions)') / nullIf(merged_prs, 0) AS measured_pct,
-			100 * (merged_prs - uniqExactIf((repository, number), NOT complete)) / nullIf(merged_prs, 0) AS complete_pct
-			FROM ui_pr_coverage WHERE landed_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}`,
-	},
-	prCoverage: {
-		title: "Merged PR coverage by host",
-		description:
-			"PRs landed in the window by each host that uploaded a session on them, and those no session names. A PR several hosts worked on counts under each; incomplete PRs have spend that is only a lower bound.",
-		sql: `SELECT host, uniqExact(repository, number) AS prs,
-			100 * prs / nullIf((SELECT uniqExact(repository, number) FROM ui_pr_coverage
-				WHERE landed_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}), 0) AS merged_pct,
-			uniqExactIf((repository, number), complete) AS complete_prs, prs - complete_prs AS incomplete_prs,
-			sum(sessions) AS sessions
-			FROM ui_pr_coverage WHERE landed_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
-			GROUP BY host ORDER BY host = '(no sessions)' DESC, prs DESC, host`,
-	},
-	cellPulls: {
-		title: "PRs behind a cell",
-		description:
-			"The PRs behind the selected writer, reviewer or A/B cell, newest landing first. Spend is the PR's lifetime cost for writers and arms, and the seat's own for reviewers. Select a PR's title for its PR Detail dashboard.",
-		sql: `SELECT cell, repository, number, title, landed_at, spend_usd, pr_url FROM (
-				SELECT cell, repository, number, title, landed_at, total_cost AS spend_usd, pr_url FROM ui_writer_pulls
-				UNION ALL SELECT cell, repository, number, title, merged_at, cost, pr_url FROM ui_reviewer_pulls
-				UNION ALL SELECT cell, repository, number, title, landed_at, total_cost, pr_url FROM ui_experiment_pulls
-			) WHERE ${CELL} AND ${REPO} ORDER BY cell, landed_at DESC NULLS FIRST, repository, number LIMIT 1000`,
+			"Lifetime. Each reviewer session's cost is split over its recorded rounds; sub_*_usd estimates $200/mo subscription-effective spend. Outcome rates use settled findings.",
+		sql: `SELECT size, harness, model, effort, seat, sum(pr_count) AS prs, sum(finding_count) AS findings,
+			sum(fixed) AS fixed_findings, 100 * fixed_findings / nullIf(sum(settled), 0) AS fixed_pct,
+			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
+			sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd,
+			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
+			sumOrNull(sub_cost) AS sub_spend_usd, sub_spend_usd / prs AS sub_per_pr_usd,
+			sub_spend_usd / nullIf(fixed_findings, 0) AS sub_per_fix_usd,
+			(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
+			spend_usd_complete AS per_pr_usd_complete, spend_usd_complete AS per_fix_usd_complete
+			FROM ui_reviewers WHERE ${REPO} GROUP BY size, harness, model, effort, seat
+			ORDER BY size, harness, model, effort, seat`,
 	},
 	questCost: {
 		title: "Lifetime cost per quest",
@@ -318,7 +185,6 @@ export const queries = {
 	},
 	prCost: {
 		title: "Lifetime cost per PR",
-		description: "Select a PR's title for its PR Detail dashboard.",
 		sql: `SELECT repository, number, title, quest, spend_usd, spend_usd_complete, fix_usd, fix_usd_complete, total_usd,
 			total_usd_complete, pr_url FROM ui_pr_cost WHERE ${REPO} ORDER BY total_usd DESC, repository, number`,
 	},
@@ -328,25 +194,26 @@ export const queries = {
 			"Median and 90th percentile of each stage over PRs merged in the window, counting only PRs where it was observed. Stages after total overlap the sequential ones.",
 		sql: `SELECT stage, count(ms) AS prs, quantileExact(0.5)(ms) AS median_ms, quantileExact(0.9)(ms) AS p90_ms
 			FROM ui_pr_lifecycle
-			ARRAY JOIN ['claim', 'implement', 'review', 'post-review', 'merge queue', 'total', 'iterating', 'decision wait',
+			ARRAY JOIN ['claim', 'implement', 'review', 'post-review', 'merge queue', 'total', 'review active', 'review sessions', 'review gap',
+				'iterating', 'decision wait',
 				'person wait', 'agent queue wait'] AS stage,
-				[claim_ms, implement_ms, review_ms, post_review_ms, queue_ms, total_ms, iterate_ms, decision_wait_ms,
-				person_wait_ms, queue_wait_ms] AS ms, range(1, 11) AS i
+				[claim_ms, implement_ms, review_ms, post_review_ms, queue_ms, total_ms, review_active_ms, review_session_ms,
+				review_gap_ms, iterate_ms, decision_wait_ms,
+				person_wait_ms, queue_wait_ms] AS ms, range(1, 14) AS i
 			WHERE merged_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
 			GROUP BY i, stage ORDER BY i`,
 	},
 	lifecycle: {
 		title: "Lifecycle per merged PR",
-		description: "PRs merged in the window, slowest first. Select a PR's number for its PR Detail dashboard.",
-		sql: `SELECT repository, number, title, total_ms, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms,
-			iterate_ms, decision_wait_ms, person_wait_ms, queue_wait_ms
+		description: "PRs merged in the window, slowest first.",
+		sql: `SELECT repository, number, title, total_ms, claim_ms, implement_ms, review_ms, review_active_ms,
+			review_session_ms, review_gap_ms, post_review_ms, queue_ms, iterate_ms, decision_wait_ms, person_wait_ms, queue_wait_ms
 			FROM ui_pr_lifecycle WHERE merged_at BETWEEN now64(3) - toIntervalDay(${DAYS}) AND now64(3) AND ${REPO}
 			ORDER BY total_ms DESC NULLS LAST, repository, number`,
 	},
 	rulesSpend: {
 		title: "Spend per PR by Quest build",
-		description:
-			"Lifetime, by each session's Quest build (rules_version), newest first. Select a build to compare builds for the selected repository on Bugs & Follow-ups.",
+		description: "Lifetime, by each session's Quest build (rules_version), newest first.",
 		sql: `SELECT rules_version, min(first_seen) AS first_used, sum(spent_prs) AS prs, sum(spend_usd) AS total_usd,
 			total_usd / nullIf(prs, 0) AS per_pr_usd, (sum(incomplete_sessions) = 0)::Bool AS total_usd_complete,
 			total_usd_complete AS per_pr_usd_complete
@@ -367,7 +234,7 @@ export const queries = {
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed head’s review tier. A PR can have several writers.",
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the tier of the passing or accepted review on the queue-tested or landed head (none when neither passed). A PR can have several writers.",
 		sql: `SELECT repository, model, risk_tier, merged AS merged_prs, culprit_count AS culprits,
 			100 * culprits / merged_prs AS culprit_pct FROM ui_culprits WHERE ${WINDOW} AND ${REPO}
 			ORDER BY repository, model, risk_tier`,
@@ -386,7 +253,7 @@ export const queries = {
 	},
 	bugs: {
 		title: "Culprits and fixes",
-		description: "Breakages found in the window. A PR's own lifetime list is on its PR Detail dashboard.",
+		description: "Escaped bugs found in the selected window.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
 			FROM ui_bugs WHERE ${WINDOW} AND ${REPO}
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
@@ -450,14 +317,23 @@ export const queries = {
 		title: "Lifecycle waterfall",
 		description:
 			"Sequential stages from the first implementing session to the merge: claim to opening, opening to the first review, the reviewer seats' span, review to the merge queue (iteration and decisions), and the queue. An unobserved stage is missing.",
-		sql: `SELECT concat('#', toString(number)) AS pr, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms
+		sql: `SELECT concat('#', toString(number)) AS pr, title, claim_ms, implement_ms, review_ms, review_active_ms,
+			review_session_ms, review_gap_ms, post_review_ms, queue_ms
 			FROM ui_pr_lifecycle WHERE ${PR}`,
+	},
+	prTimeline: {
+		title: "PR timeline",
+		description:
+			"UTC events by start time. Review outcomes use reviewer session times. CI requires an explicit PR number.",
+		sql: `SELECT kind, at, end_at, duration_ms, actor, status, detail FROM ui_pr_timeline WHERE ${PR}
+			ORDER BY at, kind, end_at, actor, status, detail, duration_ms`,
 	},
 	prWaits: {
 		title: "Lifecycle instants and overlapping waits",
 		description:
 			"Iteration, decision answer waits, and agents' person and merge-queue waits overlap the stages and each other.",
-		sql: `SELECT claimed_at, opened_at, review_started_at, review_ended_at, queued_at, merged_at, total_ms, iterate_ms,
+		sql: `SELECT claimed_at, opened_at, review_started_at, review_ended_at, queued_at, merged_at, total_ms,
+			review_ms, review_active_ms, review_session_ms, review_gap_ms, iterate_ms,
 			decision_wait_ms, person_wait_ms, queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
 	},
 	prBugs: {
@@ -465,8 +341,8 @@ export const queries = {
 		description: "Breakages this PR caused or fixed, across its lifetime.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
 			FROM ui_bugs WHERE days = 0 AND (
-				(repository = \${repo:sqlstring} AND culprit = toUInt32OrZero(\${pr:sqlstring}))
-				OR (fix_repository = \${repo:sqlstring} AND fix = toUInt32OrZero(\${pr:sqlstring})))
+				(repository = {repo:String} AND culprit = toUInt32OrZero({pr:String}))
+				OR (fix_repository = {repo:String} AND fix = toUInt32OrZero({pr:String})))
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
 	},
 	queue: {
@@ -578,7 +454,7 @@ export const queries = {
 			os, arch, cpu_model, cores, memory_available_bytes, cpu_full_stall_pct, memory_full_stall_pct, io_full_stall_pct,
 			disk_free_bytes, quest_tasks_bytes, nix_store_bytes, overlay_rx_bytes, overlay_tx_bytes,
 			physical_rx_bytes, physical_tx_bytes, active_agents, active_gates
-			FROM ui_host_saturation WHERE ${WINDOW} AND ${HOST} ORDER BY hour DESC, host`,
+			FROM ui_host_saturation WHERE ${WINDOW} AND ${HOST} ORDER BY hour DESC, host, person`,
 	},
 	workloads: {
 		title: "Host workload groups",
@@ -593,27 +469,13 @@ export const queries = {
 			runs, cpu_hours, peak_ram_bytes, io_read_bytes, io_write_bytes,
 			cpu_stall_seconds, memory_stall_seconds, io_stall_seconds, failures, cancellations, failed_cpu_hours
 			FROM ui_host_commands WHERE ${WINDOW} AND ${HOST} AND ${REPO}
-			ORDER BY cpu_hours DESC NULLS LAST, runs DESC, host, command`,
+			ORDER BY cpu_hours DESC NULLS LAST, runs DESC, host, command, context, repository, pulls, recipe, task, crate`,
 	},
 	hostWaits: {
 		title: "Gate queue and agent admission waits",
 		sql: `SELECT host, context, repository, pulls, kind, command, recipe, task, crate,
 			reason, waits, wait_seconds FROM ui_host_waits WHERE ${WINDOW} AND ${HOST} AND ${REPO}
-			ORDER BY wait_seconds DESC, host, kind, reason, command`,
-	},
-	shellCpu: {
-		title: "Shell group CPU",
-		description:
-			"Overlapping calls share one CPU measurement. Ambiguous historical copies have a separate total that may count the same CPU more than once.",
-		sql: `SELECT host, attribution, groups, recorded_copies, cpu_hours FROM ui_shell_cpu
-			WHERE ${WINDOW} AND ${HOST} ORDER BY host, attribution`,
-	},
-	shellExits: {
-		title: "Shell exit statuses by command",
-		description: "Exit totals cover calls with a status reported by the harness and host metrics enabled.",
-		sql: `SELECT host, ${shown()} AS repository, command, calls, measured_exits,
-			nonzero_exits FROM (SELECT * FROM ui_shell_exits WHERE ${WINDOW} AND ${HOST} AND ${REPO_ID})
-			ORDER BY nonzero_exits DESC, calls DESC, host, command, repository`,
+			ORDER BY wait_seconds DESC, host, kind, reason, command, context, repository, pulls, recipe, task, crate`,
 	},
 	hostCacheEstimates: {
 		title: "Estimated task CPU and wall savings",
@@ -622,7 +484,8 @@ export const queries = {
 		sql: `SELECT host, repository, os, arch, task, crate, tier,
 			outcome AS lookup_or_skip, provenance AS baseline, hits_or_skips, cpu_estimates, wall_estimates,
 			estimated_cpu_hours, estimated_wall_seconds FROM ui_host_cache_estimates WHERE ${WINDOW} AND ${HOST} AND ${REPO}
-			ORDER BY estimated_cpu_hours DESC NULLS LAST, hits_or_skips DESC, host, task, lookup_or_skip, baseline`,
+			ORDER BY estimated_cpu_hours DESC NULLS LAST, hits_or_skips DESC, host, task, lookup_or_skip, baseline,
+				repository, os, arch, crate, tier`,
 	},
 	hostCacheCounts: {
 		title: "Cache counters and downloaded bytes",
@@ -654,7 +517,7 @@ export const queries = {
 			"Counts each unit in a completed lookup. All lookups group unrecognized anonymous repository and task pairs under Unattributed. Estimated wall seconds saved come from the runs that produced the hits. The reporting window starts at the top of the hour.",
 		sql: `SELECT repository, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved
-			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND (\${lookups:sqlstring} = 'all' OR authenticated)
+			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND ({lookups:String} = 'all' OR authenticated)
 			GROUP BY repository ORDER BY lookups DESC, repository`,
 	},
 	taskCacheTasks: {
@@ -664,7 +527,7 @@ export const queries = {
 		sql: `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved,
 			if(repository != '${UNATTRIBUTED}' AND sum(c.requests) >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
-			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND (\${lookups:sqlstring} = 'all' OR authenticated)
+			FROM ui_task_cache AS c WHERE ${WINDOW} AND ${REPO} AND ({lookups:String} = 'all' OR authenticated)
 			GROUP BY repository, task ORDER BY status DESC, lookups DESC, repository, task`,
 	},
 } satisfies Record<string, Query>;
@@ -672,5 +535,21 @@ export const queries = {
 /** A panel's query name. */
 export type QueryId = keyof typeof queries;
 
-/** A panel's query by name. */
-export const query = (id: QueryId): Query => queries[id];
+/** The report controls and their defaults. Empty optional filters select every row. */
+export const defaults = {
+	days: "7",
+	repo: "",
+	host: "",
+	milestone: "",
+	state: "",
+	pr: "",
+	dimension: "repository",
+	lookups: "authenticated",
+};
+
+/** Pass only known query parameters. ClickHouse settings never come from the request. */
+export function parameters(search: URLSearchParams) {
+	return Object.fromEntries(
+		Object.entries(defaults).map(([key, value]) => ["param_" + key, search.get(key) ?? value]),
+	);
+}
