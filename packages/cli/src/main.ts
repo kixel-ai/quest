@@ -158,7 +158,7 @@ import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
 import { BACKOFF_START, background, flushRequest, parseInstant, queue, reportIncident } from "./send";
-import { RECORDS_INTERVAL, flush, requestReprice, startFlush } from "./flush";
+import { type FlushDependencies, RECORDS_INTERVAL, flush, repriceFlush, startFlush } from "./flush";
 import { lockFile } from "./lock";
 import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
@@ -2524,11 +2524,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a host's own exporters do.\n\n" +
 				"A sent session whose record, or a sub-agent's, token-max priced incompletely, as when it lacked a model's rates, is sent again, " +
 				"rebuilt from its stop, once by the first pass after a different token-max version is installed, until its transcript is gone. " +
-				"--reprice-incomplete, as the first step of the next pass, which starts at once (or of the running flush's next pass), asks the ingest " +
-				"server's /api/query, with QUEST_QUERY_TOKEN or query.json as quest query reads them, for every incomplete session record it stores, " +
-				"since --since's local date if given, and sends each whose transcript token-max lists on this host again as stored, read just before, " +
-				"with only its models, cost, and completeness priced afresh, when they changed. It needs the query and ingest servers to be one; " +
-				"a record it cannot read, or the store refuses, is left as stored, and the pass still runs.\n\n" +
+				"--reprice-incomplete, as the first step of the next pass, which starts at once, asks the ingest server's /api/query, with " +
+				"QUEST_QUERY_TOKEN or query.json as quest query reads them, for every incomplete session record it stores, since --since's local " +
+				"date if given, and sends each whose transcript token-max lists on this host again as stored, read just before, with only its " +
+				"models, cost, and completeness priced afresh, when they changed. It needs the query and ingest servers to be one; a record it " +
+				"cannot read, or the store refuses, is left as stored, and the pass still runs. When another flush holds the lock, that flush runs " +
+				"the backfill at its next pass, refusing it if it sends to another ingest server, and this command waits for and prints its outcome.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
 		.option(
@@ -2543,34 +2544,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((options: { repriceIncomplete?: boolean; since?: string }) => {
 			if (options.since !== undefined && !options.repriceIncomplete)
 				throw new UsageError("--since only applies with --reprice-incomplete");
-			if (options.repriceIncomplete) {
-				repriceTarget(process.env);
-				requestReprice(
-					process.env,
-					options.since === undefined ? null : new Date(`${options.since}T00:00:00`).getTime(),
-				);
-			}
+			// Fails before asking a running flush for a backfill this host could not run.
+			const reprice = options.repriceIncomplete
+				? {
+						since: options.since === undefined ? null : new Date(`${options.since}T00:00:00`).getTime(),
+						url: repriceTarget(process.env).url,
+					}
+				: null;
 			background();
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
-			settle(
-				flush(
-					{
-						env: process.env,
-						github: () => gitHubDependencies(warn),
-						sessions: (since) => runTokenMax(since, []),
-						tokenMaxVersion,
-						waits: (since) => readWaits(since),
-						fetch: globalThis.fetch,
-						now: Date.now,
-						interval: BACKOFF_START,
-						host: hostname(),
-						lock: lockFile,
-						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-					},
-					log,
-				),
-				(ok) => (ok ? 0 : 1),
-			);
+			const deps: FlushDependencies = {
+				env: process.env,
+				github: () => gitHubDependencies(warn),
+				sessions: (since) => runTokenMax(since, []),
+				tokenMaxVersion,
+				waits: (since) => readWaits(since),
+				fetch: globalThis.fetch,
+				now: Date.now,
+				interval: BACKOFF_START,
+				host: hostname(),
+				lock: lockFile,
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+			};
+			settle(reprice === null ? flush(deps, log) : repriceFlush(deps, log, reprice), (ok) => (ok ? 0 : 1));
 		});
 	recordsCommand
 		.command("install")

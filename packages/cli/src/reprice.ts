@@ -6,10 +6,8 @@
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
-import { type RecordUpload, type SessionRecord, INGEST, QUERY_LIMIT, parseRecord } from "@kixel-ai/quest-core/core";
-import { GitHub } from "@kixel-ai/quest-core/github/client";
+import { type RecordUpload, type SessionRecord, INGEST, parseRecord } from "@kixel-ai/quest-core/core";
 
-import { currentRepository } from "./claims";
 import { query, queryTarget } from "./query";
 import { priced, spendOf } from "./records";
 import { type SendDependencies, postIngest, refusal, refuse } from "./send";
@@ -84,10 +82,17 @@ export function repriceTarget(env: NodeJS.ProcessEnv) {
 
 /**
  * Price again each incomplete session record the configured ingest server stores since `since` (epoch ms, or all of
- * them) whose transcript token-max lists on this host. Fails before sending anything when {@link repriceTarget} does.
+ * them) whose transcript token-max lists on this host. Fails before sending anything when {@link repriceTarget} does,
+ * or names another telemetry URL than `asked`, the one the backfill was asked for.
  */
-export async function repriceIncomplete(deps: SendDependencies, since: number | null): Promise<Repriced> {
+export async function repriceIncomplete(
+	deps: SendDependencies,
+	since: number | null,
+	asked: string,
+): Promise<Repriced> {
 	const { target, url } = repriceTarget(deps.env);
+	if (url !== asked)
+		throw new Error(`--reprice-incomplete was asked for ${asked}, but the flush running it sends to ${url}`);
 	const ask = (sql: string) => query(sql, "json", { env: deps.env, fetch: deps.fetch });
 
 	const stored: Stored[] = rows(
@@ -105,15 +110,13 @@ WHERE session != '' AND ${INCOMPLETE}${
 	const result: Repriced = { stored: stored.length, local: 0, sent: 0, exact: 0, unread: [] };
 	if (stored.length === 0) return result;
 
-	const sessions = deps.sessions(new Date(Math.min(...stored.map((s) => s.start))));
+	const sessions = deps.sessions(new Date(stored.reduce((first, s) => Math.min(first, s.start), Infinity)));
 	if (sessions === null) throw new Error(TOKEN_MAX_MISSING);
 	const local = new Map<string, Session>();
 	for (const s of fold(sessions).kept) if (s.host === null && s.id !== null) local.set(name(s.harness, s.id), s);
 	const found = stored.filter((s) => local.has(name(s.harness, s.session)));
 	result.local = found.length;
 
-	const client = new GitHub(deps.github());
-	const ids = new Map<string, number>();
 	const endpoint = `${url}/records`;
 	// Each batch's raw records are read just before they are sent, so the resend carries what the store last held.
 	for (let at = 0; at < found.length; at += BATCH) {
@@ -121,8 +124,12 @@ WHERE session != '' AND ${INCOMPLETE}${
 			.slice(at, at + BATCH)
 			.map((s) => `(${literal(s.harness)}, ${literal(s.session)})`)
 			.join(", ");
-		const sql = `SELECT harness, session, toString(repository_id) AS repository_id, raw FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
-		if (Buffer.byteLength(sql) > QUERY_LIMIT) throw new Error("a raw-record read is longer than the query allows");
+		// A row from before senders carried a repository ID takes the one its name resolved to when it was read, as the
+		// store's own views resolve it.
+		const sql = `WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+SELECT harness, session, toString(if(repository_id != 0, repository_id,
+	tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2))) AS repository_id, raw
+FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 		// Each changed record by the repository ID the store resolved its name to and that name, since an upload
 		// names one repository, and a renamed one's records carry both its old and new names.
 		const changed = new Map<string, { id: number; repository: string; records: SessionRecord[] }>();
@@ -143,6 +150,12 @@ WHERE session != '' AND ${INCOMPLETE}${
 			if (isDeepStrictEqual(spend, { models: record.models, cost: record.cost, complete: record.complete }))
 				continue;
 			const repositoryId = Number(field(row, "repository_id"));
+			if (repositoryId === 0) {
+				result.unread.push(
+					`${harness} session ${id}: the store resolves ${record.repository} to no repository`,
+				);
+				continue;
+			}
 			const key = `${repositoryId}\0${record.repository}`;
 			const group = changed.get(key) ?? { id: repositoryId, repository: record.repository, records: [] };
 			group.records.push({ ...record, ...spend });
@@ -150,14 +163,7 @@ WHERE session != '' AND ${INCOMPLETE}${
 		}
 
 		for (const group of changed.values()) {
-			// A row from before senders carried a repository ID is sent under its name's current one.
-			let repositoryId = group.id > 0 ? group.id : ids.get(group.repository);
-			if (repositoryId === undefined) {
-				const [owner, repo] = group.repository.split("/") as [string, string];
-				repositoryId = (await currentRepository(client, { owner, repo })).id;
-				ids.set(group.repository, repositoryId);
-			}
-			const upload: RecordUpload = { repositoryId, records: group.records, breakages: [] };
+			const upload: RecordUpload = { repositoryId: group.id, records: group.records, breakages: [] };
 			const { response, oversized, refused } = await postIngest(deps.fetch, endpoint, target.token, upload);
 			if (response !== null && (response.status === 401 || response.status === 403)) {
 				refuse(deps.env, url, target.token);

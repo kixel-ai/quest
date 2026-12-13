@@ -28,7 +28,7 @@ import {
 	parseWorkerUpload,
 } from "../packages/core/src/core";
 import { agyHook, hook } from "../packages/cli/src/hooks";
-import { type FlushDependencies, RECORDS_INTERVAL, flush, requestReprice } from "../packages/cli/src/flush";
+import { type FlushDependencies, RECORDS_INTERVAL, flush, repriceFlush } from "../packages/cli/src/flush";
 import {
 	HEARTBEAT_INTERVAL,
 	type Pending,
@@ -3266,6 +3266,9 @@ const storedRecord = (id: string, extra: Partial<SessionRecord> = {}): SessionRe
 	...extra,
 });
 
+/** The telemetry URL an ingest host sends to. */
+const INGEST_URL = `${URL_}/ingest`;
+
 /** A user whose host sends to, and queries, one ingest server. */
 const ingestHome = () => ({ ...home(), QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static", QUEST_QUERY_TOKEN: "q" });
 
@@ -3347,6 +3350,7 @@ test("--reprice-incomplete reprices only stored incomplete records with transcri
 		codex("exact"),
 		repriced(kept),
 		repriced(codex("moved")),
+		repriced(codex("orphan")),
 	];
 	const stored = [
 		{ id: 1001, record: storedRecord("old") },
@@ -3357,23 +3361,27 @@ test("--reprice-incomplete reprices only stored incomplete records with transcri
 		{ id: 1001, record: storedRecord("kept", { harness: "claude", role: "implementing", pulls: [7] }) },
 		// Sent before its repository was renamed, so the store no longer admits it under that name.
 		{ id: 1001, record: storedRecord("moved", { repository: "acme/old" }) },
+		// Neither its sender nor the store's name history names its repository.
+		{ id: 0, record: storedRecord("orphan", { repository: "acme/gone" }) },
 	];
 	const pass = store(env, sessions, stored, ["acme/old"]);
-	const done = await repriceIncomplete(pass.deps, Date.parse("2026-11-01T00:00:00Z"));
+	const done = await repriceIncomplete(pass.deps, Date.parse("2026-11-01T00:00:00Z"), INGEST_URL);
 	expect(done).toEqual({
-		stored: 5,
-		local: 4,
+		stored: 6,
+		local: 5,
 		sent: 2,
 		exact: 2,
 		unread: [
+			"codex session orphan: the store resolves acme/gone to no repository",
 			`${URL_}/ingest/records refused 1 records of acme/old: repository acme/old (id 1001) is not one the Kixel Quest App admits here`,
 		],
 	});
 	expect(pass.sql[0]).toContain("NOT (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))");
 	expect(pass.sql[0]).toContain(`start >= fromUnixTimestamp64Milli(toInt64(${Date.parse("2026-11-01T00:00:00Z")}))`);
 	expect(pass.sql[0]).toContain("FROM sessions FINAL");
+	expect(pass.sql[1]).toContain("aliases[repository]");
 	expect(pass.sql[1]).toContain(
-		"FROM sessions FINAL WHERE (harness, session) IN (('codex', 'old'), ('codex', 'unknown'), ('claude', 'kept'), ('codex', 'moved')) AND NOT (complete",
+		"FROM sessions FINAL WHERE (harness, session) IN (('codex', 'old'), ('codex', 'unknown'), ('claude', 'kept'), ('codex', 'moved'), ('codex', 'orphan')) AND NOT (complete",
 	);
 	expect(pass.windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	// Only its pricing changes: the detached reviewer's and the remembered session's role, PR, routing, and rules
@@ -3405,41 +3413,52 @@ test("--reprice-incomplete runs first in the next locked pass, at once, and the 
 	const old = session("old", "fix/x", { harness: "codex", files: [transcript()] });
 	const s1 = session("s1", "quest/m0/a");
 	const pass = store(env, [repriced(old), s1], [{ id: 1001, record: storedRecord("old") }]);
-	const { run, log, waits, lock } = flushing(pass);
+	const { deps, run, log, waits, lock } = flushing(pass);
 	const sent = `sent 1 records and 0 decisions of acme/proj to ${URL_}/ingest/records`;
+	const repriceLine =
+		"1 incomplete session records are stored, 1 with transcripts here: sent 1 priced afresh, 1 now exact";
 	// The lines of the reprice and record steps, apart from the heartbeat and quota steps these tests leave failing.
 	const records = () => log.splice(0).filter((line) => !/heartbeat|quota/.test(line));
+	const asked = { since: null, url: INGEST_URL };
 	await run();
 	records();
 
-	// Another flush holds the lock, so the request waits for it rather than being dropped.
+	// Another flush holds the lock, so the command waits for it to run the backfill at its next pass, at once and
+	// before it sends the queued stop, and reports its outcome.
 	lock.held = true;
-	requestReprice(env, null);
 	queue(stopped(root), env);
-	await run();
-	expect(records()).toEqual(["another flush is running, which takes up this request"]);
-	expect(pass.sql).toEqual([]);
-
-	// The next pass takes it up at once, before it sends the queued stop.
-	lock.held = false;
-	await run();
-	expect(waits).toEqual([]);
+	const holder = { ...deps, sleep: async () => ((lock.held = false), void (await run())) };
+	expect(await repriceFlush(holder, (line) => log.push(line), asked)).toBe(true);
 	expect(records()).toEqual([
-		"1 incomplete session records are stored, 1 with transcripts here: sent 1 priced afresh, 1 now exact",
+		"another flush is running, which takes up this request",
+		"waiting for the running flush's next pass to run the backfill",
+		repriceLine,
 		sent,
 	]);
+	expect(waits).toEqual([]);
 	expect(pass.bodies.map((b) => b.records.map((r) => r.session))).toEqual([["old"], ["s1"]]);
 
-	// A failing backfill leaves the pass to send, and is not retried on the next.
+	// A failing backfill fails the command but leaves the pass to send.
 	pass.down.query = true;
-	requestReprice(env, null);
 	queue(stopped(root), env);
-	await run();
+	expect(await repriceFlush(deps, (line) => log.push(line), asked)).toBe(false);
 	const failed = records();
 	expect(failed).toHaveLength(2);
 	expect(failed[0]).toContain("503");
 	expect(failed[1]).toBe(sent);
 	pass.down.query = false;
+
+	// A flush sending elsewhere refuses a backfill asked for another server.
+	queue(stopped(root), env);
+	expect(
+		await repriceFlush(deps, (line) => log.push(line), { since: null, url: "https://other.example/ingest" }),
+	).toBe(false);
+	expect(records()).toEqual([
+		`--reprice-incomplete was asked for https://other.example/ingest, but the flush running it sends to ${INGEST_URL}`,
+		sent,
+	]);
+
+	// Neither is retried on the next pass.
 	pass.clock.now += RECORDS_INTERVAL;
 	queue(stopped(root), env);
 	await run();
@@ -3450,14 +3469,14 @@ test("--reprice-incomplete runs first in the next locked pass, at once, and the 
 test("--reprice-incomplete fails before reading anything without an ingest server, or querying another", async () => {
 	const env = home();
 	const { deps } = sender(env, 200, []);
-	await expect(repriceIncomplete(deps, null)).rejects.toThrow("none is configured");
+	await expect(repriceIncomplete(deps, null, INGEST_URL)).rejects.toThrow("none is configured");
 	Object.assign(env, { QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" });
 	writeFileSync(
 		join(env.XDG_CONFIG_HOME!, "quest", "query.json"),
 		JSON.stringify({ url: "https://other.example", token: "q" }),
 		{ mode: 0o600 },
 	);
-	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
+	await expect(repriceIncomplete(deps, null, INGEST_URL)).rejects.toThrow(
 		"the query server https://other.example is not the ingest server",
 	);
 });
