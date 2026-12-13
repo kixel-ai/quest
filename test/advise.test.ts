@@ -577,6 +577,8 @@ fakes(
 		const asking = asked(s, {}, { signal: interrupted.signal }).catch((caught: unknown) => caught);
 		await started;
 		const escaped = Number(readFileSync(`${process.env.FAKE_HANG_STATUS}.pid`, "utf8"));
+		// PID 0 would signal the test runner's own process group.
+		expect(escaped).toBeGreaterThan(0);
 		try {
 			// The grace period runs on a mocked clock, and the escaped process still holds the pipes when it ends.
 			vi.useFakeTimers();

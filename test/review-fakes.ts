@@ -252,9 +252,10 @@ const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
 // FAKE_HANG_STATUS names a FIFO that a descendant holds open, sharing the status check's pipes, while the check hangs.
 if (argv[0] === "login" && fake("FAKE_HANG_STATUS")) {
-	// FAKE_ESCAPE has it leave the check's process group, saving its PID beside the FIFO.
-	const held = require("node:child_process").spawn("/bin/sh", ["-c", 'exec 3>"$0"; exec /bin/sleep 300', fake("FAKE_HANG_STATUS")], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
-	if (process.env.FAKE_ESCAPE) fs.writeFileSync(fake("FAKE_HANG_STATUS") + ".pid", String(held.pid));
+	// FAKE_ESCAPE has it leave the check's process group, saving its PID beside the FIFO before opening it, so the PID
+	// is there once the FIFO's reader sees it open.
+	const escape = process.env.FAKE_ESCAPE ? 'echo $$ > "$0.pid"; ' : "";
+	require("node:child_process").spawn("/bin/sh", ["-c", escape + 'exec 3>"$0"; exec /bin/sleep 300', fake("FAKE_HANG_STATUS")], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
 	setInterval(() => {}, 1000);
 	return;
 }
