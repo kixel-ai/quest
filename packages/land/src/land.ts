@@ -2,7 +2,7 @@ import { ALLOWS, METHOD_NAMES, CONTEXTS, contexts, git, tryGit } from "../../cli
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
+import { afkUnsure, isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-core/github/land";
 import {
 	GitHub,
@@ -37,9 +37,13 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 	return object((await github.graphql(PULL, { id })).node);
 }
 
-/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
+/**
+ * Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`, or its description
+ * holds an unsettled `AFK (unsure)` decision for `/quest-back`.
+ */
 export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
+	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name))) ||
+	(typeof pull.body === "string" && afkUnsure(pull.body) > 0);
 
 /** Why the live PR description blocks landing, or null if it passes. */
 export function causedByRefusal(pull: ObjectValue): string | null {

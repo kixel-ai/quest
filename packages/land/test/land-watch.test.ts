@@ -414,6 +414,7 @@ function deps(world: World): GitHubDependencies {
 										number: pull.number,
 										url: `https://github.com/upstream/project/pull/${pull.number}`,
 										title: `PR ${pull.number}`,
+										body: pull.body ?? "",
 										headRefOid: headOf(world, pull),
 										headRefName: branchOf(pull),
 										maintainerCanModify: false,
@@ -947,6 +948,48 @@ test("an armed pick GitHub never queued is enqueued once ready, only at the head
 	// Queued now: nothing more to do.
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.mutations).toHaveLength(2);
+});
+
+test("a queued or armed pick whose description holds an unsettled AFK (unsure) decision leaves the queue, once", async () => {
+	const state = tempDir();
+	const body = "Fix.\n\n## Decisions\n\n- AFK (unsure): kept the old flag - the new one breaks callers\n";
+	const github = world([
+		{
+			number: 40,
+			head: HEAD,
+			enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+			removals: [],
+			armed: at(2),
+			queued: at(2),
+			body,
+		},
+		{ number: 41, head: HEAD, enqueues: [], removals: [], armed: at(2), mergeState: "BLOCKED", body },
+		// Settled: /quest-back rewrote the line.
+		{
+			number: 42,
+			head: HEAD,
+			enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+			removals: [],
+			armed: at(2),
+			queued: at(2),
+			body: body.replace("AFK (unsure):", "Maintainer:"),
+		},
+	]);
+	github.now = Date.parse(at(4));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		`dequeued 40 ${HEAD} afk-unsure`,
+		`disarmed 41 ${HEAD} afk-unsure`,
+	]);
+	expect(github.mutations).toEqual(["dequeuePullRequest 40", "disablePullRequestAutoMerge 41"]);
+	expect(github.comments[40]).toHaveLength(1);
+	expect(github.comments[40][0].body).toContain(
+		"since its `## Decisions` holds an unsettled `AFK (unsure)` decision. Settle it with /quest-back, then land it again.",
+	);
+	expect(github.comments[40][0].body).toContain("<!-- quest land: afk_unsure -->");
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.mutations).toHaveLength(2);
+	expect(github.comments[41]).toHaveLength(1);
+	expect(github.comments[42]).toBeUndefined();
 });
 
 test("a queued or armed pick that draws a required reviewer's finding leaves the queue, once, and is not enqueued again, unless retargeted", async () => {
@@ -1984,7 +2027,7 @@ exec "$@"
 		expect(await watch()).toContain("held 5");
 		// A hold ends the pick without a landing-stopped reason, which would ask the author to repair it.
 		const said = github.comments[5].at(-1)!.body;
-		expect(said).toContain("Another session holds this pull request");
+		expect(said).toContain("A hold keeps this pull request");
 		expect(EJECTED.exec(said)).toBeNull();
 		expect(headOf(github, pull)).toBe(head);
 		expect(github.mutations).toHaveLength(1);

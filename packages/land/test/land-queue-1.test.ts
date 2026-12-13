@@ -356,6 +356,20 @@ describe("the watcher's own queue", () => {
 		expect(pull.autoMerge).toEqual(pick);
 	});
 
+	test("an unsettled AFK (unsure) decision holds a pick until the line is settled", async () => {
+		const { forge, pass } = setup();
+		const body = "## Decisions\n\n- AFK (unsure): kept the old flag - the new one breaks callers";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
+		const pick = pull.autoMerge;
+		expect(await pass()).toEqual([]);
+		expect(queued(forge)).toBeNull();
+		expect(forge.comment(1)).toBeUndefined();
+
+		pull.body = body.replace("AFK (unsure):", "Maintainer:");
+		expect(await pass()).toEqual(["building 1"]);
+		expect(pull.autoMerge).toEqual(pick);
+	});
+
 	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for recovery", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });

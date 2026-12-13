@@ -1117,7 +1117,7 @@ export async function ownPass(
 					conclusion: "neutral",
 					title: "Left the queue",
 					summary: held.has(entry.number)
-						? "Another session holds this pull request."
+						? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
 						: "The pick ended while it was building.",
 				});
 			}
@@ -1260,7 +1260,8 @@ export async function ownPass(
 				? {
 						status: "queued",
 						title: "Held",
-						summary: "Another session holds this pull request; it keeps its place until the hold clears.",
+						summary:
+							"A hold keeps this pull request (another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles); it keeps its place until the hold clears.",
 					}
 				: suspected(entry)
 					? {
