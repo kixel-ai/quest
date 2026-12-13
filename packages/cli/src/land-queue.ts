@@ -598,32 +598,18 @@ class Queue {
 		return { ...candidate, members, tip };
 	}
 
-	/**
-	 * The commit `ref` holds on the remote, or "" when it has none, fetched when another checkout pushed it, so a push
-	 * can diff workflows against it. A head that moves or goes between the lookup and the fetch is looked up again; one
-	 * that stays and cannot be fetched fails the pass.
-	 */
-	async observe(ref: string): Promise<string> {
-		const { root, read } = this.queue;
-		for (let attempt = 1; ; attempt++) {
-			const lease = (await remoteHead(root, this.remote, ref, read)) ?? "";
-			if (lease === "" || tryGit(root, ["cat-file", "-e", `${lease}^{commit}`]).status === 0) return lease;
-			try {
-				await read(root, ["fetch", "--quiet", "--no-tags", this.remote, lease]);
-				return lease;
-			} catch (error) {
-				if (attempt === 3 || (await remoteHead(root, this.remote, ref, read)) === lease) throw error;
-			}
-		}
-	}
-
 	/** Push `candidate` to the candidate branch for the queue workflow, and record it as the active one. */
 	async publish(candidate: Candidate): Promise<void> {
-		const { root, token } = this.queue;
+		const { root, read, token } = this.queue;
 		const branch = candidateBranch(this.base);
 		const ref = `refs/heads/${branch}`;
 		// A branch an earlier candidate left behind, as before a crash, is replaced.
-		const lease = await this.observe(ref);
+		const lease = (await remoteHead(root, this.remote, ref, read)) ?? "";
+		// Another checkout may have pushed it, so fetch it to diff workflows against. A head that moved or went away before
+		// the fetch fails the pass, and the next pass looks it up again.
+		if (lease !== "" && tryGit(root, ["cat-file", "-e", `${lease}^{commit}`]).status !== 0) {
+			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, lease]);
+		}
 		const workflows = touchesWorkflows(root, candidate.base, candidate.tip);
 		const pushed = await push(this.github, root, {
 			remote: this.remote,

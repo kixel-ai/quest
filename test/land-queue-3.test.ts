@@ -298,7 +298,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			expect(grants.includes(true)).toBe(workflows);
 		});
 
-		test("looks the candidate up again when it moves before it can be fetched", async () => {
+		test("fails the pass when the candidate moves before it can be fetched, and the next pass replaces it", async () => {
 			let first = "";
 			let second = "";
 			const forged: { forge?: Forge } = {};
@@ -315,24 +315,13 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			await pass();
 			first = foreign(forge);
 			forge.pull("Code", { "code.txt": "one" });
-			expect(await pass()).toEqual(["building 1"]);
-			expect(second).not.toBe("");
-			expect(queued(forge)).not.toBe(second);
-		});
-
-		test("fails the pass when the candidate stays and cannot be fetched", async () => {
-			let first = "";
-			const { forge, pass } = queueSetup({
-				read: async (root, args) => {
-					if (args[0] === "fetch" && args.includes(first)) throw new Error("not our ref");
-					return readRemote(root, args);
-				},
-			});
-			await pass();
-			first = foreign(forge);
-			forge.pull("Code", { "code.txt": "one" });
 			await expect(pass()).rejects.toThrow("not our ref");
-			expect(queued(forge)).toBe(first);
+			expect(second).not.toBe("");
+			// Nothing was pushed over the concurrent writer's head.
+			expect(queued(forge)).toBe(second);
+			// The next pass looks the moved head up and replaces it.
+			expect(await pass()).toEqual(["building 1"]);
+			expect(queued(forge)).not.toBe(second);
 		});
 	});
 });
