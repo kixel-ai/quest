@@ -2,7 +2,7 @@
 
 ## Goal
 
-Give agents a supported way to run `quest gate` commands whose queue wait plus execution time exceeds Claude Code's 55-minute foreground Bash cap (such as queued `just ci` runs or multi-hour proofs from [gate-learned-deadline.md](/quest/m0/gate-learned-deadline.md)) while preserving exact exit status, cancelling queued or running work on abandonment, preventing double submission, and printing queue position so agents can tell load from a hang.
+Give agents a supported way to run `quest gate` commands whose queue wait plus execution time exceeds Claude Code's 55-minute foreground Bash cap (such as queued `just ci` runs or multi-hour proofs that `quest gate` now allows from learned deadlines) while preserving exact exit status, cancelling queued or running work on abandonment, preventing double submission, and printing queue position so agents can tell load from a hang.
 
 Non-goals: introducing a detached background daemon or resurrecting `quest agent`'s launcher, or changing `quest gate`'s CPU/memory admission math.
 
@@ -26,4 +26,3 @@ Decided 2026-12-13 (maintainer, `/quest-import` of [#1981](https://github.com/ki
 ## Related
 
 - [#1981](https://github.com/kixel-ai/quest/issues/1981) - closed by [the epic README](/quest/m0/gate-backlog/README.md)
-- [Size quest gate default deadline from recent successful run times](/quest/m0/gate-learned-deadline.md) - raises `quest gate`'s own execution deadline for long commands once admitted

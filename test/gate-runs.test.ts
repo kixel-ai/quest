@@ -3,22 +3,25 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import {
 	charge,
+	deadline,
 	fileRuns,
 	LIGHT_CPU,
 	LIGHT_MEMORY,
 	LIGHT_MS,
 	light,
+	MAX_DEFAULT_TIMEOUT,
 	RECENT_RUNS,
 	RUN_AGE_MS,
 	runsDirectory,
 	workContext,
 } from "../packages/cli/src/gate-runs";
+import { DEFAULT_TIMEOUT } from "../packages/cli/src/gate-lifetime";
 import { tempDir } from "./fixture";
 
 const MiB = 2 ** 20;
 
-/** A run of `ms` that kept one CPU busy and held 64 MiB. */
-const took = (ms: number) => ({ ms, cpu: 1, memory: 64 * MiB });
+/** A successful run of `ms` that kept one CPU busy and held 64 MiB. */
+const took = (ms: number) => ({ ms, cpu: 1, memory: 64 * MiB, ok: true });
 
 test("a command is light only once it has RECENT_RUNS runs, each short, on at most one CPU, and small", () => {
 	const short = Array(RECENT_RUNS).fill(took(LIGHT_MS - 1));
@@ -37,8 +40,8 @@ test("a command is charged the most its recent runs used, or as cold without any
 	expect(
 		charge(
 			[
-				{ ms: 1, cpu: 6.5, memory: 100 * MiB },
-				{ ms: 1, cpu: 0.5, memory: 9000 * MiB },
+				{ ms: 1, cpu: 6.5, memory: 100 * MiB, ok: true },
+				{ ms: 1, cpu: 0.5, memory: 9000 * MiB, ok: false },
 			],
 			cold,
 		),
@@ -59,8 +62,9 @@ test("runs roll over a command's latest ones, age out, and stay apart per comman
 	expect(runs.read(work).map(({ ms }) => ms)).toEqual([5 * LIGHT_MS, 1, 2, 3, 4, 5, 6, 7]);
 	// One more run drops the oldest one.
 	now += 1000;
-	runs.record(work, { ms: 100, cpu: 2.5, memory: 300 * MiB });
-	expect(runs.read(work)).toEqual([...[1, 2, 3, 4, 5, 6, 7].map(took), { ms: 100, cpu: 2.5, memory: 300 * MiB }]);
+	const failed = { ms: 100, cpu: 2.5, memory: 300 * MiB, ok: false };
+	runs.record(work, failed);
+	expect(runs.read(work)).toEqual([...[1, 2, 3, 4, 5, 6, 7].map(took), failed]);
 	expect(runs.read({ ...work, command: ["bun", "test", "--watch"] })).toEqual([]);
 	expect(runs.read({ ...work, cwd: tempDir() })).toEqual([]);
 	// `quest test` narrows a workspace task to some units through QUEST_UNITS, not its arguments.
@@ -92,6 +96,32 @@ test("a malformed run file reads as unknown and is replaced by the next run", ()
 	}
 	runs.record(work, took(2000));
 	expect(runs.read(work)).toEqual([took(2000)]);
+});
+
+test("a run recorded without an outcome still charges its use but proves no success", () => {
+	const directory = join(tempDir(), "runs");
+	const runs = fileRuns(directory, () => 1000);
+	const work = { command: ["just", "test"], cwd: tempDir(), units: undefined };
+	runs.record(work, took(1));
+	const [file] = readdirSync(directory);
+	writeFileSync(join(directory, file!), '[{"at":1,"ms":5400000,"cpu":3,"memory":1}]');
+	expect(runs.read(work)).toEqual([{ ms: 5_400_000, cpu: 3, memory: 1, ok: false }]);
+	expect(deadline(runs.read(work))).toBe(DEFAULT_TIMEOUT);
+	writeFileSync(join(directory, file!), '[{"at":1,"ms":1,"cpu":1,"memory":1,"ok":"yes"}]');
+	expect(runs.read(work)).toEqual([]);
+});
+
+test("a command's default deadline is twice its longest recent success, within bounds", () => {
+	const minutes = (n: number) => n * 60_000;
+	// Cold, or only quick successes, keep the default.
+	expect(deadline([])).toBe(DEFAULT_TIMEOUT);
+	expect(deadline([took(minutes(20))])).toBe(DEFAULT_TIMEOUT);
+	// Drift headroom for a success just under the default, and more for one that ran past it under --timeout.
+	expect(deadline([took(minutes(10)), took(minutes(40))])).toBe(minutes(80));
+	expect(deadline([took(minutes(90))])).toBe(minutes(180));
+	expect(deadline([took(minutes(300))])).toBe(MAX_DEFAULT_TIMEOUT);
+	// A long failure, cancellation, or expiry never lengthens it.
+	expect(deadline([took(minutes(10)), { ...took(minutes(120)), ok: false }])).toBe(DEFAULT_TIMEOUT);
 });
 
 test("every worktree of a repository shares its commands' runs", () => {
