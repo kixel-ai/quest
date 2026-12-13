@@ -51,11 +51,17 @@ worked AS (
 	FROM pull_events FINAL WHERE event = 'pull_request_review'
 	GROUP BY id, unresolved, number
 ), decided AS (
-	-- `at` is when the person answered, `answer_ms` how long they took.
-	SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2) AS id,
-		if(id = 0, repository, '') AS unresolved, assumeNotNull(number) AS number,
-		groupArray((at, assumeNotNull(answer_ms))) AS answers
-	FROM decisions FINAL WHERE number IS NOT NULL AND answer_ms IS NOT NULL
+	-- `at` is when the person answered, `answer_ms` how long they took. Questions batched into one dialog share its
+	-- wall-clock wait, so each dialog counts once at its latest answer and longest wait; a question with no dialog
+	-- counts alone. An answer implies a surfaced decision, so the ordinal alone tells a session's dialogless ones apart.
+	SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= answered_at, aliases[repository]), 2) AS id,
+		if(id = 0, repository, '') AS unresolved, number, groupArray((answered_at, wait_ms)) AS answers
+	FROM (
+		SELECT repository, assumeNotNull(number) AS number, max(at) AS answered_at,
+			max(assumeNotNull(answer_ms)) AS wait_ms
+		FROM decisions FINAL WHERE number IS NOT NULL AND answer_ms IS NOT NULL
+		GROUP BY repository, number, harness, session, dialog_id, if(dialog_id IS NULL, ordinal, 0)
+	)
 	GROUP BY id, unresolved, number
 ), queued AS (
 	SELECT id, unresolved, number,
@@ -147,7 +153,8 @@ rounds AS (
 		ON g.harness = s.harness AND g.session = s.session
 	WHERE g.repository IS NULL OR g.repository = s.repository
 	UNION ALL
-	-- Per-question answer waits until dialog identity is available. The recorded instant is the answer.
+	-- One row per question, its `duration_ms` the answer wait, which questions batched into one dialog share. The recorded
+	-- instant is the answer.
 	SELECT resolve(repository, at), repository, assumeNotNull(number), 'decision', at, NULL, answer_ms, model,
 		if(surfaced, ifNull(answer, 'asked'), 'unasked'), title
 	FROM decisions FINAL WHERE number IS NOT NULL
