@@ -4,7 +4,7 @@
 
 Prevent coordinator agent admission from flooding `quest gate`'s CPU queue beyond what the host can drain, and give agents a supported way to run gated commands whose queue wait plus execution time exceeds harness foreground Bash caps without losing exit status or leaking queued/running work on abandonment.
 
-Non-goals: capping agents by hardcoded counts or host load polling, or reintroducing a detached agent launcher (`quest agent` is deleted by [delete-worktree-and-agent.md](/quest/m1/slim-quest/delete-worktree-and-agent.md)).
+Non-goals: capping agents by hardcoded counts or host load polling, or reintroducing a detached agent launcher (`quest agent` is deleted by [#1979](https://github.com/kixel-ai/quest/pull/1979)).
 
 ## Plan
 

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Make coordinator agent admission (`packages/cli/src/admission.ts`, exposed as `quest gate admit` once [delete-worktree-and-agent.md](/quest/m1/slim-quest/delete-worktree-and-agent.md) lands) pause admitting new agents while the gate ledger's queued CPU charges exceed a bounded multiple of the host's CPU budget, distinguishing CPU saturation from memory holds and recording queue-backlog waits in host metrics.
+Make coordinator agent admission (`packages/cli/src/admission.ts`, exposed as `quest gate admit` since [#1979](https://github.com/kixel-ai/quest/pull/1979)) pause admitting new agents while the gate ledger's queued CPU charges exceed a bounded multiple of the host's CPU budget, distinguishing CPU saturation from memory holds and recording queue-backlog waits in host metrics.
 
 Non-goals: pausing or stopping already-running agents, changing `quest gate`'s own command scheduling or backfill rules.
 
@@ -24,4 +24,4 @@ Decided 2026-12-13 (maintainer, `/quest-import` of [#1981](https://github.com/ki
 ## Related
 
 - [#1981](https://github.com/kixel-ai/quest/issues/1981) - closed by [the epic README](/quest/m0/gate-backlog/README.md)
-- [Delete quest worktree and quest agent](/quest/m1/slim-quest/delete-worktree-and-agent.md) - moves `admission.ts`'s CLI surface from `quest agent admit` to `quest gate admit`
+- [#1979](https://github.com/kixel-ai/quest/pull/1979) - moves `admission.ts`'s CLI surface from `quest agent admit` to `quest gate admit`
