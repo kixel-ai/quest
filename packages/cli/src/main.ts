@@ -84,7 +84,7 @@ import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
-import { gate } from "./gate";
+import { BACKLOG, gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { attributeGitHubRequests } from "./github-requests";
@@ -476,7 +476,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Each task's summary line reads cached " +
 				"(hit) or ran with its time.\n\n" +
 				"On a host that opted in to host metrics (quest setup --host-metrics), each pass also records its run's " +
-				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run but a weekly one appends one line " +
+				"CPU time, peak memory, and I/O, as this Quest's own gate measures them, and each run appends one line " +
 				"to $XDG_STATE_HOME/quest/cache-savings/ with each unit's outcome (ran, a cache hit with the time, CPU, " +
 				"and memory its pass's run took, or skipped by the diff), the dev shell's evaluation and capture times, " +
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
@@ -2053,8 +2053,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"commands run in it, leaves min(4 GiB, RAM/4) after taking that much " +
 				`for every agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work ` +
 				"until its first build; an agent start or resume runs counts only until its turn ends. On macOS, with no " +
-				"such agent, the next starts whatever memory vm_stat reports. The admissions " +
-				"and queue of quest gate do not count. Agents already running are never paused.\n\n" +
+				"such agent, the next starts whatever memory vm_stat reports. With memory to spare, it also waits while " +
+				`quest gate's queued CPU charges exceed ${BACKLOG} CPU budgets and the head of its queue has no room ` +
+				"beside the commands running. Agents already running are never paused.\n\n" +
 				"Exits 0 once admitted, 128 plus the signal number when interrupted, and 1 otherwise.",
 		)
 		.action(() => {

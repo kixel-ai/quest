@@ -50,8 +50,6 @@ type Unemitted = {
 		| `decisions.disputes.${string}`
 		| "decisions.category=review-dispute"
 		| "decisions.actor.role=breaking";
-	// quest test logs no weekly run's cache savings until a server that accepts the tier is live (issue 1772).
-	"host-metrics": "cacheSavings.tier=weekly";
 };
 
 /**
@@ -872,7 +870,7 @@ const ENUMS = {
 		"admitWaits.harness": HARNESSES,
 		"admitWaits.waitReason": WAIT_REASONS,
 		"cacheSavings.kind": { run: null },
-		"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null },
+		"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null, weekly: null },
 		"cacheSavings.units.baselineProvenance": { local: null, remote: null },
 		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran: null, "skipped-diff": null },
 		"cacheScrapes.kind": { scrape: null },

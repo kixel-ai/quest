@@ -46,13 +46,11 @@ test("a PR's writers are every model it spent on, most first, skipping a null mo
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "A", cohort: "old" });
 });
 
-test("an iterate fails when its cohort has ended or it ran no arm", () => {
-	const armed = { harness: "codex", model: "gpt-6.3-astra", effort: "medium", arm: "B" as const };
-	expect(() => iterateEntry({ ...armed, cohort: "m-backup-writer" })).toThrow(
-		"cohort m-backup-writer has ended, no writer A/B is running",
-	);
-	expect(() => iterateEntry({ ...armed, cohort: "ended" })).toThrow("cohort ended has ended");
-	expect(() => iterateEntry({ ...armed, arm: null, cohort: null })).toThrow("ran no writer A/B arm");
+test("an iterate returns to the size ladder for ended or absent arms", () => {
+	for (const arm of ["A", "B"] as const) {
+		expect(() => iterateEntry({ arm, cohort: "m-backup-writer" })).toThrow("cohort m-backup-writer has ended");
+	}
+	expect(() => iterateEntry({ arm: null, cohort: null })).toThrow("ran no writer A/B arm");
 });
 
 test("the writer query names only a well-formed PR, and its rows parse strictly", () => {

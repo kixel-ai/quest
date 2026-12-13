@@ -261,7 +261,8 @@ describe("the watcher's own queue", () => {
 		"a member %s between the pass's checks and its landing gives the candidate up",
 		async (mode) => {
 			const { forge, pass, intercept } = setup();
-			const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer Pullfrog)";
+			const body =
+				"## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer Pullfrog; severity low)";
 			const one = forge.pull("One", { "one.txt": "1\n" }, { pull: { body } });
 			await pass();
 			const tested = queued(forge)!;

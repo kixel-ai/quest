@@ -921,7 +921,9 @@ It is moving to Kixel Quest's queue, which squashes its picks in order onto
 build runs on each push there, checking every pick's quest with the base's
 `quest check` and running `just gate` against the base once for the whole
 candidate, and reports `Queue` on the candidate's commit; the queue
-fast-forwards `main` to a candidate whose required checks pass. Once `main`'s
+fast-forwards `main` to a candidate whose required checks pass; there, unlike on
+a PR head, a required check run passes only on `success`, so one a pick makes
+skip or conclude neutral fails it. Once `main`'s
 ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
 an emergency fix, such as one for a deploy that broke the queue, by merging its
 PR past the ruleset after running `just ci` on its head:
@@ -1372,7 +1374,8 @@ armed, until its hold clears.
 
 Before building an unheld pick, the watcher checks its `## Caused by` lines.
 A line that names a culprit needs a recognized finder. After `found by reviewer`,
-give the name of the reviewer who found the bug. The ejection comment
+give the name of the reviewer who found the bug. It also needs a `severity`
+(`low`, `medium`, or `high`). The ejection comment
 identifies the lines to fix. Edit the description and pick the same head again.
 
 In the daemon's private repository it merges each pick's head onto the one
@@ -2133,11 +2136,15 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 shell before reusing its derivation in every worktree of the same clone;
 other clones verify their own. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
-For relative path inputs rooted in the checkout, Quest includes the tracked
-working files, including edits inside a submodule. If the filtered copy can't
-reproduce a shell with a path input, Quest keeps evaluating it live. External
-paths, inputs Git cannot identify, missing lockfiles and custom existence
-probes also keep evaluation live.
+For relative path inputs rooted in the checkout, such as `path:./sub` naming a
+submodule, Quest keys and copies the input's whole tracked working tree, so
+existence checks of literal relative paths inside it are covered. Nix reads a
+submodule's working tree only while the checkout's own tracked files differ
+from its commit, so a clean checkout leaves the lookup to Nix's evaluation
+cache. If the filtered copy can't reproduce a shell with a path input, Quest
+keeps evaluating it live. External paths, nested or uninitialized submodules,
+links out of an input, missing lockfiles and other custom existence probes also
+keep evaluation live.
 
 Quest evaluates each distinct shell needed for a digest once per run. The
 run's shell evaluation and capture times sum the work across those shells.
@@ -2817,15 +2824,14 @@ nix = false
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Claude Code
-writes first on `XS`–`S` with Codex Astra behind it, Codex Astra writes first on
-`M`–`XL` with Claude Opus behind it, and Antigravity's Neon sits last on
-every size; no size writes with Fable:
+the same for every repository unless its `AGENTS.md` names others. Codex Astra
+leads every code size, followed by Claude Code and then Antigravity's Neon.
+No size writes with Fable.
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| XS | Codex `gpt-6.3-astra` medium, then Claude Code `claude-sonnet-5-5` high, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | M | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
@@ -2839,10 +2845,11 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-While writer A/B cohorts run, each enrolled size's `code` quests split by path
-hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. No writer
-A/B cohort is currently running, so `arm` and `cohort` are `null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
+No writer A/B is running. New quests have `null` for `arm` and `cohort`.
+PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
+Iterates on either arm now use the current size's ladder.
+
+Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2853,8 +2860,8 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 
 ```console
 $ quest models XS
-claude	claude-sonnet-5-5	high
 codex	gpt-6.3-astra	medium
+claude	claude-sonnet-5-5	high
 agy	gemini-4-neon	medium
 
 $ quest models M --role advice
@@ -2870,14 +2877,7 @@ coordinator passes to the iterate's `quest records route`. It reads the PR's
 sessions as Kixel Quest records them, through the visibility server's
 `/api/query` (see `quest query`), by the repository's GitHub ID, which it looks
 up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
-sessions recorded under a former name count:
-
-When a writer A/B cohort is active, `quest writer` prints the arm's entry, followed by the arm and cohort:
-
-```console
-$ quest writer 1234 XS
-codex	gpt-6.3-astra	medium	B	m-backup-writer
-```
+sessions recorded under a former name count.
 
 It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
 as after a resize. A PR Kixel Quest records no writer for, or whose
@@ -4271,9 +4271,11 @@ starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent
 counting when its turn ends. On Linux, where the gate runs commands in the
 user's `background.slice`, admission uses that slice's budget for the agent's
 builds. A full slice holds agents back even when the host has memory free.
-The coordinator's private scope cap does not constrain those builds. The gate's
-admissions and queue do not hold agents back. An agent mostly waits on its
-model, and its builds wait their turn in the gate.
+The coordinator's private scope cap does not constrain those builds. With memory to
+spare, an agent still waits while the gate's queued CPU charges exceed 2 CPU
+budgets and the head of its queue has no room beside the commands running, so
+builds already queued drain first; a queue waiting only for memory, with CPUs
+idle, does not hold agents back.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.
