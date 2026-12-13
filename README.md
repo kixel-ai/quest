@@ -4669,6 +4669,11 @@ hook on shell commands and question dialogs denies, with the rule as the reason:
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
+- `gh run view --job` (or `-j`) with `--log` or `--log-failed`, which can drain
+  the shared GitHub REST quota. Download the run archive once with
+  `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` or use
+  `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only
+  when the user explicitly asks for one job's log.
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
   or more options none of which ends with `(Recommended)` (for `ask_question`,
