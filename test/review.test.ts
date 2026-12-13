@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -551,6 +552,43 @@ agyFakes(
 				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "high", input: 1000 }),
 			}),
 		);
+	},
+);
+
+agyFakes(
+	"a malformed Neon backup verdict repairs via --resume in the same preserved workspace and cleans it up",
+	async () => {
+		const s = setup(null);
+		stubEnv("FAKE_FAILS", "claude-opus-5-5");
+		stubEnv("FAKE_LIMITED", "unknown");
+		stubEnv("FAKE_AGY_REPLY", JSON.stringify({ reviewed: true, score: 8, findings: [] }));
+		stubEnv(
+			"FAKE_REPAIR",
+			JSON.stringify({ score: 8, rationale: "Repaired verdict.", recommendation: null, findings: [] }),
+		);
+		try {
+			const result = await review({ root: s.repo }, { env: process.env, queue: () => {} });
+			expect(result.rounds.map((r) => `${r.reviewer} ${r.model}`)).toEqual([
+				"codex gpt-6.3-astra",
+				"agy gemini-4-neon",
+			]);
+			const agyTurns = s
+				.calls()
+				.filter(
+					(c) =>
+						c.argv.includes("--model") &&
+						c.argv.includes("gemini-4-neon") &&
+						!c.stdin.includes("<peer-findings>"),
+				);
+			expect(agyTurns).toHaveLength(2);
+			expect(agyTurns[1]!.argv).toContain("--resume");
+			expect(agyTurns[1]!.argv[agyTurns[1]!.argv.indexOf("--resume") + 1]).toBe("conversation-1");
+			expect(agyTurns[1]!.cwd).toBe(agyTurns[0]!.cwd);
+			expect(existsSync(agyTurns[0]!.cwd)).toBe(false);
+		} finally {
+			stubEnv("FAKE_AGY_REPLY", undefined);
+			stubEnv("FAKE_REPAIR", undefined);
+		}
 	},
 );
 

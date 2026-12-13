@@ -396,8 +396,9 @@ if (argv[0] === "models") {
 }
 const schemaPath = argv.includes("--json-schema") ? argv[argv.indexOf("--json-schema") + 1] : undefined;
 const findingsTurn = schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings");
-const conversation = argv.includes("--conversation")
-	? process.env.FAKE_REPAIR_SESSION ?? argv[argv.indexOf("--conversation") + 1]
+const resumeAt = argv.indexOf("--resume");
+const conversation = resumeAt >= 0
+	? process.env.FAKE_REPAIR_SESSION ?? argv[resumeAt + 1]
 	: findingsTurn
 		? "conversation-1"
 		: "conversation-ask";
@@ -430,7 +431,7 @@ if (fake("FAKE_CUT")) {
 }
 if (findingsTurn) {
 	${REPLY}
-	const out = process.env.FAKE_AGY_REPLY ?? reply;
+	const out = stdin.includes("<validation-error>") ? reply : (process.env.FAKE_AGY_REPLY ?? reply);
 	result({ response: out + "\\n", structured_output: JSON.parse(out) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
 } else {
 	const reply = ${ASK_REPLY};

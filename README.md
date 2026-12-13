@@ -2822,6 +2822,8 @@ sessions as Kixel Quest records them, through the visibility server's
 up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
 sessions recorded under a former name count:
 
+When a writer A/B cohort is active, `quest writer` prints the arm's entry, followed by the arm and cohort:
+
 ```console
 $ quest writer 1234 XS
 codex	gpt-6.3-astra	medium	B	m-backup-writer
@@ -3373,7 +3375,7 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 Neon and Fable run at the same effort and Codex one step above them, and
 none runs at `low`.
 
-`agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs read-only here (as well as as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
