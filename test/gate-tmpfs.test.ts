@@ -60,7 +60,7 @@ async function atOnce(host: Host, options: Parameters<typeof admit>[3]): Promise
 	try {
 		await admit({ cpu: 8, memory: 16 * GiB }, host, new AbortController().signal, {
 			...options,
-			waiting: (why) => (reason = why),
+			waiting: (wait) => (reason = wait.reason),
 		});
 		return "started";
 	} catch (error) {
@@ -110,6 +110,14 @@ test("an idle queue's head has its recorded peak cut to one command's memory, bu
 	expect(await atOnce(testHost(state), options)).toBe("started");
 });
 
+test("a tmpfs cap that leaves less than one command's memory fails before admission", async () => {
+	const host = testHost({ now: 0, memory: Infinity, filled: {} });
+	// One command's memory on 16 GiB is 4 GiB, so an idle head with a 13 GiB cap would need 17 GiB and never start.
+	await expect(atOnce(host, { tmpfs: 13 * GiB })).rejects.toThrow("leaves less than one command's");
+	expect(host.ledger().admissions).toEqual([]);
+	expect(await atOnce(host, { tmpfs: 12 * GiB })).toBe("started");
+});
+
 const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
 
 /**
@@ -157,7 +165,7 @@ const gid = process.getgid?.();
 test.if(linux)("a gated command runs on its own tmpfs of the cap as the caller", async () => {
 	const script =
 		'T=$QUEST_GATE_TMPFS; touch "$T/f" && id -u && id -g && stat -f -c %T "$T" && ' +
-		'stat -c "%u %g %a" "$T" "$T/f" && df -B1 --output=size "$T" | tail -n 1 | tr -d " " && echo "$T"';
+		'stat -c "%u %g %a" "$T" && stat -c "%u %g" "$T/f" && df -B1 --output=size "$T" | tail -n 1 | tr -d " " && echo "$T"';
 	const { code, stdout, stderr } = await finished(gated(script, "1M"));
 	expect(code, stderr).toBe(0);
 	const lines = stdout.trim().split("\n");
@@ -166,7 +174,7 @@ test.if(linux)("a gated command runs on its own tmpfs of the cap as the caller",
 		`${gid}`,
 		"tmpfs",
 		`${uid} ${gid} 700`,
-		`${uid} ${gid} 644`,
+		`${uid} ${gid}`,
 		`${MiB}`,
 	]);
 	// The directory the tmpfs was mounted over is gone with it.

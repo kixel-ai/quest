@@ -1648,18 +1648,19 @@ quest gate --tmpfs 8G sh -c 'TMPDIR=$QUEST_GATE_TMPFS exec bun run test'
 The tmpfs is mounted at a per-run directory, exported in `QUEST_GATE_TMPFS`,
 inside a user and mount namespace of the command's own that keeps the
 caller's UID and GID, so files it creates are the caller's; other users and
-groups, such as `root`, show as `nobody`, and supplementary groups are
-dropped. Only the command's processes see the mount, and it and its memory
-go when the last of them exits, as the gate's owner ensures once the command
-ends or is cancelled. A command that fills it gets `ENOSPC`. The cap adds to
-the command's memory charge, and while it runs the part of its cap it has not
-filled stays claimed against every later command's available memory, so
-concurrent tmpfs runs cannot together overrun the `background.slice`. Its
-recorded working set leaves out the tmpfs, which the cap already charges.
+groups, such as `root`, show as `nobody`, as do the caller's supplementary
+groups, which still grant access. Only the command's processes see the mount,
+and it and its memory go when the last of them exits, as the gate's owner
+ensures once the command ends or is cancelled. A command that fills it gets
+`ENOSPC`. The cap adds to the command's memory charge, and while it runs the
+part of its cap it has not filled stays claimed against every later gated
+command's available memory, so later gated commands cannot start into the
+room a tmpfs run may still fill. Its recorded working set leaves out the
+tmpfs, which the cap already charges.
 Keep caches and failure artifacts that must outlive the run on disk. The gate
 fails, before admission, on other platforms, where unprivileged user
 namespaces are disabled, without util-linux 2.38's `unshare --map-user`, or
-for a cap above usable memory.
+for a cap that leaves less than one command's memory of usable memory.
 
 Like every command Quest runs, the gated command gets the environment Quest was
 started with. Quest never loads the working directory's `.env` files, as Bun

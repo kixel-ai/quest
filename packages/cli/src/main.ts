@@ -337,12 +337,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`ssh -S none host 'cd <dir> && exec quest gate <command>'` in a POSIX shell, " +
 				"or run `quest gate <command>` as the last command in cmd.exe or PowerShell.\n\n" +
 				"On Linux, --tmpfs <size> runs the command on a private tmpfs of that cap, mounted in a user and mount " +
-				"namespace of its own that keeps the caller's UID and GID (other users and groups show as nobody), at a " +
+				"namespace of its own that keeps the caller's UID and GID (other users and groups, including supplementary " +
+				"groups, which still grant access, show as nobody), at a " +
 				"per-run directory exported in QUEST_GATE_TMPFS; point TMPDIR or build output there to keep scratch writes " +
 				"off disk. The mount and its memory go when the command's last process exits. The cap adds to the " +
 				"command's memory charge, and each running command's unfilled cap stays claimed against later commands' " +
-				"available memory. It fails on other platforms and where unprivileged user namespaces or util-linux " +
-				"2.38+ unshare are missing.\n\n" +
+				"available memory. It fails on other platforms, where unprivileged user namespaces or util-linux " +
+				"2.38+ unshare are missing, and for a cap that leaves less than one command's memory.\n\n" +
 				"In an agent session, where CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID is set, an outermost gate logs " +
 				"its time queued and running under $XDG_STATE_HOME/quest/waits for the session's record; a log it cannot " +
 				"write fails the gate.",

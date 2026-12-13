@@ -928,6 +928,11 @@ export async function admit(
 	signal: AbortSignal,
 	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits), tmpfs, unit }: AdmitOptions = {},
 ): Promise<{ id: string; admission: Admission; waited: Waited; expires: boolean }> {
+	// An idle head still needs one command's memory beside its uncut cap, so a larger cap could never start.
+	if (tmpfs !== undefined && tmpfs + commandMemory(limits.memory) > limits.memory)
+		throw new Error(
+			`--tmpfs ${tmpfs} bytes leaves less than one command's ${commandMemory(limits.memory)} bytes of the ${limits.memory} bytes of usable memory`,
+		);
 	const id = randomUUID();
 	let admission: Admission | undefined;
 	const waited: Waited = { queue: 0, memory: 0 };
@@ -1621,8 +1626,6 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			if (tmpfs !== undefined && tmpfs.size > limits.memory)
-				throw new Error(`--tmpfs ${tmpfs.size} bytes exceeds the ${limits.memory} bytes of usable memory`);
 			// A cache that cannot be read charges the command as cold, and it waits in the queue.
 			const recent = advisory(() => history.read(work)) ?? [];
 			const { id, admission, waited, expires } = await admit(limits, host, cancel.signal, {
