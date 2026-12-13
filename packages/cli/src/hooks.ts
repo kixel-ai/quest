@@ -74,9 +74,9 @@ const SESSION_END_TIMEOUT = 60;
  * without the session's. A second hook on each adds the checkout's primary
  * language packs, within its own context cap. PreToolUse blocks the shell
  * calls and question dialogs that break a rule a program can check. Stop and
- * SubagentStop refuse to end a turn while a gate the agent started still runs
- * in the background, and so do agent turns and waits, except in an attended
- * session's Stop. Stop, SubagentStop and SessionEnd queue records and start a
+ * SubagentStop refuse to end a turn while a gate, agent turn, or wait the agent
+ * started still runs in the background, except in an attended session's Stop,
+ * which wakes when each ends. Stop, SubagentStop and SessionEnd queue records and start a
  * flush.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
@@ -471,8 +471,8 @@ const BLOCK_ON_TASKS =
  * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
  * rule as the reason. Stop and SubagentStop refuse to end the turn while a
- * gate the agent started runs in the background, and so do agent turns and
- * waits, except in an attended session's Stop (see `runningTasks`).
+ * gate, agent turn, or wait the agent started runs in the background, except
+ * in an attended session's Stop (see `runningTasks`).
  */
 export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
 	const value = input as Partial<HookInput> | null;
@@ -563,8 +563,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			if (!Array.isArray((value as StopInput).background_tasks))
 				throw new Error(`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`);
 			// A subagent's or headless session's background commands end with it; an attended session wakes when they end.
-			const waits = event === "SubagentStop" || !attended(deps.env);
-			const tasks = runningTasks(value as StopInput, waits);
+			const held = event === "SubagentStop" || !attended(deps.env);
+			const tasks = held ? runningTasks(value as StopInput) : [];
 			if (tasks.length === 0) return stopped(value, "claude", deps);
 			const named = tasks.map((command) => `- ${command}`).join("\n");
 			return JSON.stringify({

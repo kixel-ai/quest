@@ -66,9 +66,35 @@ test("a skill prints its own instructions first, then what it builds on, each on
 	expect(grillAt).toBeGreaterThan(planAt);
 	expect(text.split("# The grill skill").length).toBe(2);
 	// The guide follows with every section any of them names, once and in the guide's order.
-	const sections = [...new Set([...skill("import")!.guide, ...plan.guide, "Questions"])];
+	const sections = [...new Set([...skill("import")!.guide, ...plan.guide, ...skill("merge")!.guide, "Questions"])];
 	expect(text.endsWith(`# Quest guide\n\n${guideSections(sections)}\n`)).toBe(true);
 	expect(text.split("\n## Questions\n").length).toBe(2);
+});
+
+test("import loops independently and keeps triage read-only for delegates", () => {
+	const { body, instructions } = skill("import")!;
+	expect(instructions).toContain("# /quest-merge");
+	expect(body).toMatch(/read-only triage[^\n]*no edits or GitHub writes/i);
+	expect(body).toContain("quest models M --role advice");
+	expect(body).toContain("quest models <size> --role advice");
+	expect(body).toContain("Stop when idle");
+	expect(body).toContain("blank-line spacing");
+	expect(body).toContain("selectable options");
+	expect(body).toContain("Author unconfirmed");
+	expect(skill("run")!.body).toContain("Never triage or list GitHub issues");
+});
+
+test("only import can waive the planning branch exclusion under the shared merge rules", () => {
+	const rules = guideSections(["Merge picks"]);
+	expect(rules).toContain("unless `CONTRIBUTING.md` opts out");
+	expect(rules).toContain("**Ask first**");
+	expect(rules).toContain("`quest-import/*`");
+	for (const name of ["run", "import"]) {
+		expect(skill(name)!.instructions.split(rules)).toHaveLength(2);
+		expect(skill(name)!.body).not.toContain("**Auto-merge**");
+	}
+	expect(skill("import")!.body).toMatch(/explicitly picked every keeper.*`Agent:`/);
+	expect(skill("run")!.body).not.toContain("picked every keeper");
 });
 
 /** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */

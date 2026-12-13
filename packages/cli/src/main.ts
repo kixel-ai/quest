@@ -464,7 +464,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes using id-token: write. QUEST_TASK_CACHE_TOKEN supplies a read-only org token (required for private " +
 				"lookups; public lookups also work anonymously). QUEST_TASK_CACHE_URL names another cache server (HTTPS, or " +
 				"HTTP to loopback or a Tailscale address) read with QUEST_TASK_CACHE_URL_TOKEN or read and written with " +
-				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. " +
+				"QUEST_TASK_CACHE_URL_WRITE_TOKEN; QUEST_TASK_CACHE_FALLBACK_URL is read for what it misses. When none of " +
+				"these four variables is set, each run rereads them from $XDG_CONFIG_HOME/quest/task-cache.json " +
+				'(owner-only {"url", "fallback_url", "read_token", "write_token"}, only url required), so replacing the ' +
+				"file rotates tokens; mount its directory, not the file, into containers so replacements show. " +
 				"--no-cache bypasses all caches. " +
 				"--no-remote-cache keeps disk caching. --no-local-cache skips all disk caches " +
 				"and uses the remote cache for reads only. " +
@@ -601,7 +604,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"SIGINT, SIGTERM and SIGHUP drain uploads before exit. " +
 				"Public passes allow anonymous reads. Private reads require either token and all uploads require the " +
 				"write token. Each file holds one base64url token for all repositories. Outside loopback, configure " +
-				"both files and bind only on a trusted network such as Tailscale. See quest test --help for client settings.",
+				"both files and bind only on a trusted network such as Tailscale. Clients take the URL and tokens from " +
+				"QUEST_TASK_CACHE_URL, its token, and fallback variables or $XDG_CONFIG_HOME/quest/task-cache.json; " +
+				"see quest test --help.",
 		)
 		.option("--listen <host:port>", "HTTP address, port 0 picks a free port", "127.0.0.1:0")
 		.option("--dir <dir>", "Dedicated pass directory (default: $XDG_CACHE_HOME/quest/served-tasks)", nonEmpty)
@@ -3523,8 +3528,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"calls there that break a rule a program can check: a push without an " +
 				"explicit refspec, a force-push or rebase, killing processes by name, loading the CPU with `stress`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
-				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
-				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
+				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start`, `resume`, or `wait`, " +
+				"or `quest wait` it started runs in the background, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
 				"(`quest hook --packs` for Claude Code's language packs), or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
@@ -3634,7 +3639,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
-				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
+				"command ends, waits on none. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
 				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
 				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
 				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +

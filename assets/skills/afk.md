@@ -1,6 +1,6 @@
 ---
 description: Use when the user says afk or afk soon (or /quest-run afk, /quest-yolo afk, /quest-import afk), to keep work running by making decisions automatically and flagging uncertain ones for /quest-back. Not for ending afk or relitigating past decisions.
-guide: Summaries
+guide: Merge picks, Summaries
 ---
 
 The user is away (triggered by `afk`, `afk soon`, or as an arg on `/quest-run`, `/quest-yolo`, or `/quest-import`). Keep the current session's work going (or run `/quest-run` if idle).
@@ -11,7 +11,7 @@ Default to making decisions instead of blocking on user input so work keeps adva
   - **Confident & reversible**: add `- AFK: <choice> — <brief rationale> (alternatives: ...)` to PR `## Decisions` (plus `Decided <date> (afk, /quest-afk): ...` in quest `## Plan` for quest edits), and post an `AFK decision:` PR comment when dispatching PR answers.
   - **Unsure**: add `- AFK (unsure): <choice> — <brief rationale> (alternatives: ...)` to PR `## Decisions` on every such PR, since that line is what holds it unmerged (plus `Decided <date> (afk, unsure, /quest-afk): ...` in quest `## Plan` for quest edits), and post an `AFK decision (unsure):` comment. Always mark as unsure: genuine design/trade-off forks, public API/wire/schema choices, scope cuts or deferrals, quest drops or PR closes, agent-instruction/rule or merge-gate edits (`CODEOWNERS`, `docs/CODEOWNERS`, `.github/`), and anything you aren't sure the user would agree with. Implement the chosen path and finish `/quest-review` to ready so work does not stall.
 - **Merge**:
-  - When continuing a user-started `/quest-run`, `/quest-yolo`, or `/quest-import` (or carrying an existing user merge pick), auto-merge via `/quest-merge` only when `/quest-run`'s `Auto-merge` rules pass (honoring `CONTRIBUTING.md` opt-out, manual-dequeue stop, head re-verification, and every `Ask first` exclusion—including standalone `quest-plan/*` and `quest-import/*` PRs, untracked feature/API PRs, agent-instruction/merge-gate edits, findings, and verification gaps) and the PR has no unresolved `AFK (unsure)` entry. When `/quest-afk` started `/quest-run` from an idle or unrelated session, take no new merge picks.
+  - When continuing a user-started `/quest-run`, `/quest-yolo`, or `/quest-import` (or carrying an existing user merge pick), auto-merge via `/quest-merge` only when Merge picks' `Auto-merge` rules pass (which exclude unresolved `AFK (unsure)` entries). When `/quest-afk` started `/quest-run` from an idle or unrelated session, take no new merge picks.
   - Hold ready (unmerged) any PR carrying an `AFK (unsure)` decision or hitting an `Ask first` exclusion so `/quest-back` can relitigate before landing.
 - **Hard gates (always wait for the user, never auto-decide or auto-merge)**:
   - Review lockouts (`next decide` checkpoints and `--accept` on disputed findings): never set `QUEST_USER_ASKED=1` without the user; return the PR to draft with the choice (and `/quest-advice`) in `## Waiting` for `/quest-back`.

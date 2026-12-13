@@ -4,7 +4,7 @@
 
 Make coordinator agent admission (`packages/cli/src/admission.ts`, exposed as `quest gate admit` once [delete-worktree-and-agent.md](/quest/m1/slim-quest/delete-worktree-and-agent.md) lands) pause admitting new agents while the gate ledger's queued CPU charges exceed a bounded multiple of the host's CPU budget, distinguishing CPU saturation from memory holds and recording queue-backlog waits in host metrics.
 
-Non-goals: pausing or stopping already-running agents, changing `quest gate`'s own command scheduling or backfill rules, or changing `assets/CONTEXT.md` (owned by [async-wait.md](/quest/m0/gate-backlog/async-wait.md)).
+Non-goals: pausing or stopping already-running agents, changing `quest gate`'s own command scheduling or backfill rules.
 
 ## Plan
 
