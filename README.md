@@ -396,12 +396,16 @@ them broken.
 ```sh
 quest mv quest/m0/export.md quest/m1/export.md
 quest mv quest/m0/drain quest/m1/drain
+quest mv quest/m0/export.md quest/m0/drain quest/m1
 quest rm quest/m0/download.md
 quest rm -r quest/m1/drain
 ```
 
-`mv` rewrites every root-absolute link to the moved path, and to everything
-under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
+`mv` takes its destination last, as `git mv` does: several sources move into an
+existing directory, and a single source moves into one or is renamed to any
+other path. It checks every move and claim before changing anything, then
+rewrites every root-absolute link to the moved paths, and to everything under
+a moved epic, in one pass. `rm` drops each `Required`, `Related`, or `Closes` entry
 that links to what it deleted, and the heading if that was the last entry,
 and turns any other link to it, such as one in prose, into its plain text.
 It also drops every `Required` link to a finished milestone, including one it
@@ -419,8 +423,8 @@ never moved. `rm` retires a milestone only once it holds no other quest
 checks; an open PR that adds quests into it is not checked. `rm`
 deletes only the quest documents git tracks: an epic's other tracked files,
 such as designs, and its untracked drafts stay and are named on stderr, and it
-refuses an untracked draft on its own. `mv` refuses a destination that exists,
-and refuses to move a quest while it has a claim branch or open PR on
+refuses an untracked draft on its own. `mv` refuses an existing destination other than a directory to move into,
+overlapping moves, untracked sources, and refuses to move a quest while it has a claim branch or open PR on
 `origin`, or on the upstream that holds its claims, since the branch would no
 longer name it.
 Neither command touches branches or PRs.
@@ -1827,6 +1831,7 @@ task_cache = "public"             # optional: "public" or "private" to opt into 
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
 shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
+ci = true                         # set false to strip CI from every task that sets no ci of its own
 
 [tests.lint]
 dev_shell = "rust"
@@ -1848,6 +1853,7 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
+ci = false                        # never gets CI, so hosts and CI runners share its passes
 dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
@@ -2096,7 +2102,8 @@ without Nix has no digest, so a task after one is not cached.
 List files the dev shells read in `[repo] shell`. Quest already includes
 `flake.nix`, `flake.lock`, and for derivation lookup, the root files
 `mkFlake` probes. It checks that those tracked inputs alone reproduce each
-shell before reusing its derivation in this checkout. If the check fails,
+shell before reusing its derivation in every worktree of the same clone;
+other clones verify their own. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
 For relative path inputs rooted in the checkout, Quest includes the tracked
 working files, including edits inside a submodule. If the filtered copy can't
@@ -2139,7 +2146,7 @@ a stale entered shell. A keyed task gets:
 
 - its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
-- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
+- the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI` (unless `ci = false`), `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
   `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_RESOLVER_*`, and `NEXTEST_*` variables, over the
@@ -2160,6 +2167,15 @@ a stale entered shell. A keyed task gets:
 - unrecorded, each variable its `pass` list names, such as
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
+
+A task with `ci = false`, its own or `[repo] ci`'s, never gets the caller's
+`CI`, cached or not, and its digest records none, so a pass on a CI runner
+(`CI=true`) serves a host without `CI` on the same commit; set it only on a task
+whose result `CI` cannot change, such as one without snapshot tests that `CI`
+makes strict. Such a task cannot name `CI` in `pass` or `environment`; one that
+sets `ci = true` keeps it over `[repo] ci = false`. Its digest covers those of
+the tasks it runs after, so they need `ci = false` too for its pass to be
+shared.
 
 Every `QUEST_TASK_CACHE_*` variable and the Actions OIDC request variables
 (`ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) stay in
@@ -2930,7 +2946,7 @@ merge base's `.gitattributes` marks `linguist-generated`, and binary files,
 which the line names, quoted, up to three, and a rename counts only its edits. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
-it. The writers are every model Kixel Quest records the open PR's implementing
+it, and a review reads the writers only when `--model` names Sonnet. The writers are every model Kixel Quest records the open PR's implementing
 and iterating sessions spending on, read through `/api/query` when this host
 holds a query token, in `QUEST_QUERY_TOKEN` or `query.json` as for `quest query`,
 and the model of the latest turn naming one in the agent
@@ -3010,7 +3026,8 @@ them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. None returns a JSON schema
 itself, so the round resumes that session for one turn that reads nothing and
-reports the review in one schema, with a score from 0 to 10 for how ready the
+reports the review in one schema (a reply that breaks the schema gets one more
+turn quoting the error and schema, and fails the run if still invalid), with a score from 0 to 10 for how ready the
 head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.
 Notes never lower the score. A reply without a valid score fails like any
@@ -3878,8 +3895,9 @@ first and split into posts under its 1 MB limit. Each answer to a blocking quest
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
 role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
 whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
-or was typed instead; and the minutes the person took. It names the PR the branch the session was on when the person
-answered heads from the session's own repositories, opened by the answer and open when the session reached that
+or was typed instead; and the minutes the person took. It names the one PR its question or header links by URL, if
+that PR is among those read; otherwise a coordinating, merging, advising, or auditing session's names none, and
+another role's names the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
 branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch
 heading no PR yet or where the session's repositories are unknown), and that PR's open
 `## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm
@@ -3954,7 +3972,8 @@ $ quest query --schema --format markdown
 The curated views join and deduplicate the raw tables: `v_quests` (each
 repository's latest quest tree), `v_claims` (each quest's live claim),
 `v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
-GitHub or landed by the trusted merge queue),
+GitHub or landed by the trusted merge queue, with the head the queue tested),
+`v_pr_review_coverage` (which landed head a passing review names),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
 for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
@@ -4095,6 +4114,11 @@ harness with the routing-capable Quest first on its `PATH` (see
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
+A Codex call the hook did not rewrite fails, naming why: Quest's hooks missing
+or drifted from `hooks.json`, untrusted or modified since trusted (re-trust
+them with `/hooks`), or trust Codex could not report. `quest setup --status`
+reports the same, and `quest setup --status --probe` runs one short Codex turn
+to check that `SessionStart` and `PreToolUse` actually ran.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity
@@ -4622,7 +4646,9 @@ the hook leaves out, for agents without it.
 
 `quest` must be on the `PATH` the agent starts with, as for the worktree
 hooks. Codex asks you to trust the hooks once, and after each upgrade that
-changes them, through `/hooks`; `quest review` runs Codex without your
+changes them, through `/hooks`; until then it silently skips them. `quest
+setup --status` asks Codex which of Quest's hooks it trusts, and `--probe`
+also checks they run in a fresh turn. `quest review` runs Codex without your
 config, so its reviewers run none of them.
 
 It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,

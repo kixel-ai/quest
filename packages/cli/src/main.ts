@@ -97,7 +97,7 @@ import { requestRegate } from "./land-bump";
 import { tryGit } from "./land";
 import { defaultState } from "./land-daemon";
 import { currentBranch, landed, landingCheck } from "./landed";
-import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
+import { type Report, fixHeadings, fixLinks, moveQuests, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARM_NAMES,
@@ -148,10 +148,12 @@ import {
 	WORKTREE_HOOKS,
 	checkPin,
 	hook as handleHook,
+	hookState,
 	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
+import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { checkoutRepository, messageLines, messages } from "./messages";
 import { logWait, pullWaitKind, readWaits } from "./waits";
@@ -392,7 +394,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"task it runs after, runs directly in the dev shell's environment, captured with nix develop " +
 				"--command env -0 and kept for every checkout of the shell that it names nowhere, from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_UNITS, " +
-				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
+				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI unless the task sets ci = false, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
 				"and nix outside that dev shell, to confirm it, or while the run uses the cache.\n\n" +
@@ -442,7 +444,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same inputs instead of running, or looks it up in Kixel Quest's task cache after a disk miss. " +
 				"It records each pass whose inputs did not change as it ran under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
-				"user. Quest caches verified shell derivations per checkout under $XDG_CACHE_HOME/quest/dev-shell-drv " +
+				"user. Quest caches verified shell derivations per repository, shared by its worktrees, under $XDG_CACHE_HOME/quest/dev-shell-drv " +
 				"and the sanitized non-secret dev-shell environment delta under " +
 				"$XDG_CACHE_HOME/quest/dev-shell-env (disabled by --no-cache, [repo] shell_env_cache = false, or " +
 				"QUEST_NO_SHELL_ENV_CACHE=1). It merges the delta with live carried credentials at runtime. The inputs are the derivation of the task's dev_shell, which nix path-info --derivation gives, the run " +
@@ -2296,7 +2298,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
 				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
-				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds) " +
+				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds, v_pr_review_coverage) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
 				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
 				"instead. Pass - as the SQL to read it from stdin.",
@@ -2445,10 +2447,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action((options: RouteOptions & { claudeSession?: string }) => {
-			if (options.harness === "codex")
-				throw new UsageError(
-					"run the routing command in a standalone Bash call with Quest's trusted Codex hook",
+			if (options.harness === "codex") {
+				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
+				settle(
+					unrouted(process.env, process.cwd()).then((reason) => {
+						throw new InputError(
+							`Quest's Codex PreToolUse hook did not intercept this routing call: ${reason}`,
+						);
+					}),
+					() => {},
 				);
+				return;
+			}
 			if (options.harness === "agy") {
 				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
 				if (!conversation) throw new UsageError("the environment names no agy conversation");
@@ -2682,7 +2692,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
-				"so a reviewer is never weaker than a writer: every model the implementing and iterating sessions spent on, as " +
+				"so writers are read only when --model names Sonnet; they are every model the implementing and iterating sessions spent on, as " +
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
@@ -2724,7 +2734,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`/code-review <effort> <merge-base>...HEAD` with text after it), given the range, Quest's shared review rules, the base's REVIEW.md, if " +
 				"any (which adds to them and takes precedence), and any responses up front, then resumes that session " +
 				"for one turn that reports the review in one " +
-				"JSON schema without reading anything again. Each finding is high, medium, or low, its body ending with the " +
+				"JSON schema without reading anything again; a reply that breaks the schema gets one more turn quoting the " +
+				"error and schema, and fails the run if still invalid. Each finding is high, medium, or low, its body ending with the " +
 				"fix the reviewer recommends; a low one is a note, printed and recorded for the author to take or leave, " +
 				"never numbered, answered, or carried, so a round with only notes passes the head. --responses gives the author's fixes and refutations of " +
 				"the last round's findings, required while that round reported any; the reply settles each of those " +
@@ -3275,23 +3286,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("mv")
-		.summary("Move a quest or epic and rewrite the links to it")
+		.summary("Move quests or epics and rewrite the links to them")
 		.description(
-			"Move a quest, or an epic directory and everything under it, with git mv, and rewrite every " +
-				"root-absolute link to it under quest/. The change is staged, except edits to untracked drafts.\n\n" +
-				"Refuses the root epic and milestones, which are permanent. Refuses outside a git work tree, when " +
-				"the destination exists, and while a moved quest has a claim branch or open PR on origin, or on " +
-				"the upstream that holds origin's claims (see quest start), since the old branch would no longer name it. A " +
-				"quest belongs to the epic whose directory holds it, so moving it into another directory moves it " +
-				"into that epic.\n\n" +
-				"Prints R for the move and M for each edited document. Mentions of the old path that are not links, " +
-				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
-				"exits 1 if it fails.",
+			"Move quests, or epic directories and everything under them, with git mv, and rewrite every " +
+				"root-absolute link to them under quest/ in one pass. As with git mv, the last path is the " +
+				"destination: with several sources it must be an existing directory they all move into; with one, " +
+				"an existing directory receives the source, and any other path is its new name. The change is " +
+				"staged, except edits to untracked drafts.\n\n" +
+				"Checks every move first and changes nothing if any is refused. Refuses the root epic and " +
+				"milestones, which are permanent. Refuses outside a git work tree, when a destination exists, when " +
+				"two moves overlap or one moves into another's source, and while a moved quest has a claim branch or " +
+				"open PR on origin, or on the upstream that holds origin's claims (see quest start), since the old " +
+				"branch would no longer name it. A quest belongs to the epic whose directory holds it, so moving it " +
+				"into another directory moves it into that epic.\n\n" +
+				"Prints R for each move and M for each edited document. Mentions of the old paths that are not links, " +
+				"or are outside quest/, are reported on stderr and left alone. Runs quest check once on the result " +
+				"and exits 1 if it fails.",
 		)
-		.argument("<from>", "Quest file or epic directory, as /quest/..., quest/..., or a filesystem path")
-		.argument("<to>", "Its new path, which must not exist")
-		.action((from: string, to: string) => {
-			pending = moveQuest(root(), from, to, claimDependencies()).then(report, (error: unknown) => {
+		.argument(
+			"<paths...>",
+			"Quest files or epic directories, then the destination, as /quest/..., quest/..., or filesystem paths",
+		)
+		.action((paths: string[]) => {
+			pending = moveQuests(root(), paths, claimDependencies()).then(report, (error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});
@@ -3440,6 +3457,50 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	const listed = (hooks: readonly HookEntry[]) =>
 		[...new Set(hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)))].join(", ");
+	type SetupOptions = Parameters<typeof setupTelemetry>[0] & {
+		remove?: boolean;
+		worktrees?: boolean;
+		status?: boolean;
+		probe?: boolean;
+	};
+	// Report each agent's hooks; for Codex, whether it trusts them, and with `probe`, whether they ran in a fresh turn.
+	const setupStatus = async (wantProbe: boolean): Promise<boolean> => {
+		let ok = true;
+		const found = targets();
+		const codex = found.find((target) => target.kind === "codex");
+		if (wantProbe && codex === undefined)
+			throw new UsageError("--probe needs Codex's home directory ($CODEX_HOME, else ~/.codex)");
+		for (const target of found) {
+			if (target.kind === "codex") {
+				const hooks = await codexHooks(target, () => listHooks(process.env, process.cwd()));
+				print(`${target.name}: ${describe(hooks)}`);
+				if (hooks.kind !== "trusted") ok = false;
+				continue;
+			}
+			let state: ReturnType<typeof hookState>;
+			try {
+				state = hookState(target);
+			} catch (error) {
+				print(`${target.name}: ${error instanceof Error ? error.message : String(error)}`);
+				ok = false;
+				continue;
+			}
+			if (state === "current") print(`${target.name}: ${target.path} holds Quest's hooks`);
+			else {
+				print(
+					`${target.name}: ${target.path} ${state === "missing" ? "lacks Quest's hooks" : `holds Quest hooks other than quest ${version} installs`}; run \`quest setup\``,
+				);
+				ok = false;
+			}
+		}
+		if (wantProbe && codex !== undefined) {
+			const observed = await probe(process.env, codex.path);
+			print(`Codex probe: ${describeObservation("SessionStart", observed.sessionStart)}`);
+			print(`Codex probe: ${describeObservation("PreToolUse", observed.preToolUse)}`);
+			if (!probeOk(observed)) ok = false;
+		}
+		return ok;
+	};
 	program
 		.command("setup")
 		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
@@ -3483,7 +3544,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
 				"Validates each whole file, then writes it once and prints each change; settings that are not a JSON " +
 				"object, or whose env or hooks are malformed, are an error and stay unchanged. Rerun it after " +
-				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.",
+				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.\n\n" +
+				"With --status, setup changes nothing and reports whether each settings file holds this quest's hooks, " +
+				"and, from Codex's own `codex app-server` hooks/list, whether Codex trusts them: Codex silently skips a " +
+				"hook it has not trusted or whose trusted hash a later setup invalidated, until it is trusted again " +
+				"through /hooks. Trust that cannot be read is reported unknown, never trusted. --probe also runs one " +
+				"short, ephemeral, read-only Codex turn in an empty directory and reports whether Quest's SessionStart " +
+				"and PreToolUse hooks ran in it. Exits 1 unless every hook is current, trusted, and, with --probe, ran.",
 		)
 		.option("--worktrees", "Also install the worktree hooks")
 		.option("--no-worktrees", "Remove the worktree hooks")
@@ -3501,7 +3568,22 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
-		.action((options: Parameters<typeof setupTelemetry>[0] & { remove?: boolean; worktrees?: boolean }) => {
+		.option(
+			"--status",
+			"Change nothing; report whether each agent has Quest's current hooks, and whether Codex trusts them",
+		)
+		.option(
+			"--probe",
+			"With --status, run one short Codex turn and report whether its SessionStart and PreToolUse hooks ran",
+		)
+		.action((options: SetupOptions) => {
+			if (options.probe && !options.status) throw new UsageError("--probe needs --status");
+			if (options.status) {
+				const { status: _, probe: wantProbe, ...rest } = options;
+				if (Object.values(rest).some((value) => value !== undefined))
+					throw new UsageError("--status changes nothing; give it no other option but --probe");
+				return settle(setupStatus(wantProbe === true), (ok) => (ok ? 0 : 1));
+			}
 			const hooks = () => {
 				for (const target of targets()) {
 					const changes = setup(target, options);

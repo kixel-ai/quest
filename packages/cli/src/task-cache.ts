@@ -54,14 +54,44 @@ const CARGO_PATH_KEYS = new Set([
 	"target-dir",
 ]);
 
+// Linker switches that take no operand, so they cannot name a file; anything else, such as `--version-script=x` or
+// `-Map=x`, may name one relative to the directory the linker runs in.
+const OPERAND_FREE_LINKER_SWITCHES = new Set([
+	"as-needed",
+	"build-id",
+	"export-dynamic",
+	"gc-sections",
+	"no-as-needed",
+	"no-gc-sections",
+	"no-undefined",
+	"strip-all",
+	"strip-debug",
+]);
+
+/** Whether `-C` option `option` is a link argument that names a library or switch but no file. */
+function portableCodegenOption(option: string): boolean {
+	const linkArg = /^link-arg=(.*)$/.exec(option)?.[1];
+	if (linkArg === undefined) return false;
+	// `-l:name` names a file, so only a bare library name passes.
+	if (/^-l[\w+.-]+$/.test(linkArg)) return true;
+	const linker = /^-Wl,--([\w-]+)$/.exec(linkArg)?.[1];
+	return linker !== undefined && OPERAND_FREE_LINKER_SWITCHES.has(linker);
+}
+
 function portableCompilerFlags(value: unknown): boolean {
 	const args = typeof value === "string" ? value.trim().split(/\s+/).filter(Boolean) : value;
 	if (!Array.isArray(args)) return false;
-	// Only lint and cfg options have operands we know cannot name files. Other flags can pass bare paths to
+	// Only an explicit allowlist of flags has operands we know cannot name files. Other flags can pass bare paths to
 	// rustc, rustdoc, or the linker, even when neither the flag nor its operand contains a path separator.
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
 		if (typeof arg !== "string") return false;
+		const codegen = /^-C(.*)$/.exec(arg)?.[1];
+		if (codegen !== undefined) {
+			const option = codegen === "" ? args[++index] : codegen;
+			if (typeof option !== "string" || !portableCodegenOption(option)) return false;
+			continue;
+		}
 		const flag = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints)(?=$|=))(.*)$/.exec(arg);
 		if (flag === null) return false;
 		if (flag[1] === "") {
@@ -136,9 +166,15 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	}
 	if (home !== null) dirs.push(["home", home]);
 
+	let canonicalHome: string | null = null;
+	try {
+		if (home !== null) canonicalHome = realpathSync(home);
+	} catch {}
 	const found: CargoConfig[] = [];
 	const ancestorDirs = new Map<string, string>();
 	for (const [origin, dir] of dirs) {
+		// Cargo reads a home that is also an ancestor once, at the ancestor's place.
+		if (origin === "home" && ancestorDirs.has(dir)) continue;
 		for (const name of ["config", "config.toml"]) {
 			const path = join(dir, name);
 			let text: string;
@@ -159,10 +195,14 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 			if (config.include !== undefined)
 				return { uncached: `the Cargo configuration ${path} includes other files` };
 			if ((config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined) return OVERRIDDEN_LOCK;
-			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			let provenance = origin;
-			if (origin !== "home") ancestorDirs.set(dir, canonical);
-			else if (ancestorDirs.has(dir)) provenance = "home:ancestor";
+			if (origin !== "home") {
+				ancestorDirs.set(dir, canonical);
+				// The Cargo home as an ancestor is labeled as the home, not by its depth, so checkouts at any depth under
+				// it, or outside it, share keys; its place in the list still keeps Cargo's precedence.
+				if (dir === home || canonical === canonicalHome) provenance = "home";
+			}
+			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
 			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
 			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
@@ -517,7 +557,7 @@ export async function cachedDevShell(
 	const { nix, env, patterns } = options;
 	if (
 		!options.useCache ||
-		["NIX_CONFIG", "NIX_PATH", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
+		["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
 	)
 		return devShell(options);
 	const top = canonicalPath(options.top);
@@ -527,10 +567,15 @@ export async function cachedDevShell(
 	// A probe inside a path input sees files no key covers, so the shell can never be reused.
 	if ([...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes)))
 		return devShell(options);
+	// Every worktree of a clone shares entries: the filtered evaluation below proved the declared files alone
+	// give the derivation. Distinct clones still keep their own.
+	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
-		version: 1,
-		top,
+		version: 2,
+		repository: canonicalPath(repository),
 		nix: canonicalPath(nix),
+		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
+		nixPath: env.NIX_PATH ?? null,
 		system: nixSystem(),
 		output: options.name,
 		patterns,

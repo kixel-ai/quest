@@ -2,7 +2,16 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Model, REVIEWS, fill, higher, reviewShift, shifted, weaker } from "../packages/cli/src/models";
+import {
+	type Model,
+	REVIEWS,
+	fill,
+	higher,
+	outrankable,
+	reviewShift,
+	shifted,
+	weaker,
+} from "../packages/cli/src/models";
 import {
 	SIZES,
 	type Size,
@@ -112,6 +121,13 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(at("XS", authored({}, ["anthropic/claude-fable-5-2"]))).toBe("codex gpt-6.3-astra low");
 	expect(weaker("gpt-6.3-astra", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-5")).toBe(true);
+	// No listed reviewer can be outranked, so no default review needs the PR's writers.
+	expect(
+		Object.values(REVIEWS)
+			.flatMap((l) => l.models)
+			.some((e) => outrankable(e.model)),
+	).toBe(false);
+	expect(outrankable("claude-sonnet-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.
 	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" }, () => false)).toEqual({
 		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "high" },
@@ -615,4 +631,21 @@ fakes("Codex sent to a gateway with no credential never gets the stored login", 
 	);
 	// Refused before Codex runs at all, not even its status check.
 	expect(s.calls()).toEqual([]);
+});
+
+fakes.each([
+	["0", "review", "exit status 0"],
+	["2", "review", "exit status 2"],
+	["SIGTERM", "review", "terminated by signal SIGTERM"],
+	["SIGKILL", "findings", "terminated by signal SIGKILL"],
+])("a Claude turn that exits %s without a result reports its %s phase and how it ended", async (how, phase, ended) => {
+	const s = setup();
+	stubEnv("FAKE_NO_RESULT", how);
+	if (phase === "findings") stubEnv("FAKE_NO_RESULT_TURN", "findings");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(1);
+	expect(result.stderr).toContain(`claude printed no result in the ${phase} phase (${ended})`);
+	// Not a pass, and nothing but the diagnosis: no model output or stderr.
+	expect(result.stderr).not.toContain("Found an off-by-one");
+	expect(result.stderr).not.toContain("socket hang up");
 });
