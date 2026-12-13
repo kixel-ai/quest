@@ -1098,7 +1098,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the claim check still come from the default branch, so a quest is claimed once whichever branch it targets. " +
 				"Once that PR merges, delete the quest on the default branch in a deletion-only PR linking it.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
-				"while that tip is still an empty commit on the default branch, or on the --base branch when given.\n\n" +
+				"while that tip is still an empty commit on the branch its open PR targets (the --base branch when given, else " +
+				"the default branch).\n\n" +
 				"Run by a lone Codex or Antigravity session (only one of CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID " +
 				"set, without CLAUDE_CODE_SESSION_ID) whose start Quest's hooks kept, it notes the claimed branch in " +
 				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though a Codex transcript names only " +
@@ -1124,10 +1125,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const onto = options.base ?? null;
 			const deps = claimDependencies();
 			if (options.release) {
-				settle(releaseQuest(root(), find(load(root()), path).path, options.remote, deps, onto), (released) => {
-					print(`deleted ${released.branch}`);
-					for (const url of released.closed) print(`closed ${url}`);
-				});
+				settle(
+					(async () => {
+						// A backport quest may be missing from a checkout on the release branch; the default branch names it.
+						const at = await target(root(), options.remote, deps);
+						const doc = locate(at.tree.docs, path) ?? find(load(root()), path);
+						return releaseQuest(root(), doc.path, options.remote, deps, onto);
+					})(),
+					(released) => {
+						print(`deleted ${released.branch}`);
+						for (const url of released.closed) print(`closed ${url}`);
+					},
+				);
 				return;
 			}
 			settle(

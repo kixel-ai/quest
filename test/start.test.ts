@@ -1697,13 +1697,35 @@ describe("start --base on GitHub", () => {
 		await expect(start(other, github)).rejects.toThrow(Refusal);
 		await expect(start(other, github, [], ONE, "release")).rejects.toThrow(Refusal);
 
-		// Released against the default branch, the claim looks like work on it; against its base, it is released.
-		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow(Refusal);
-		expect(await releaseQuest(work, ONE, "origin", deps(github), "release")).toEqual({
+		// Without --base, release reads the branch the claim builds on from its open PR.
+		expect(await releaseQuest(work, ONE, "origin", deps(github))).toEqual({
 			branch: BRANCH,
 			closed: [started.url],
 		});
 		expect(tip(bare)).toBe("");
+	});
+
+	test("an explicit default base refuses a release-based claim as work on it", async () => {
+		const { bare } = diverged();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		await start(work, github, [], ONE, "release");
+		await expect(releaseQuest(work, ONE, "origin", deps(github), "main")).rejects.toThrow(Refusal);
+		expect(await releaseQuest(work, ONE, "origin", deps(github), "release")).toMatchObject({ branch: BRANCH });
+	});
+
+	test("retrying a released default-branch claim with --base restarts it on the base branch", async () => {
+		const { bare, release, trunk } = diverged();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		await start(work, github);
+		await releaseQuest(work, ONE, "origin", deps(github));
+		const warnings: string[] = [];
+		const started = await start(work, github, warnings, ONE, "release");
+		expect(warnings.filter((warning) => warning.includes("earlier attempt"))).toEqual([]);
+		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
+		expect(git(bare, "rev-parse", `${started.sha}^@`)).toBe(release);
+		expect(() => git(work, "merge-base", "--is-ancestor", trunk, BRANCH)).toThrow();
 	});
 
 	test("fails on a base branch the upstream lacks before pushing a claim", async () => {

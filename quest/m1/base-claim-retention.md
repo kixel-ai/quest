@@ -8,7 +8,7 @@ Non-goals: new claim state on the forge, or changing claims that target the defa
 
 ## Plan
 
-Found in [kixel-ai/quest#1893](https://github.com/kixel-ai/quest/pull/1893): `held()` (`packages/core/src/github/claims.ts`) frees a claim branch only for a PR merged into the default branch, but it and `v_claims` only see claims through a live branch or open PR, so auto-delete frees the quest as soon as the release PR merges. `v_claims` (`packages/server/src/shared/sync-tree.ts`) also still frees a branch merged into any base.
+Found in [kixel-ai/quest#1893](https://github.com/kixel-ai/quest/pull/1893): `held()` (`packages/core/src/github/claims.ts`) frees a claim branch only for a PR merged into the default branch, but it and `v_claims` only see claims through a live branch or open PR, so auto-delete frees the quest as soon as the release PR merges. `v_claims` and its seed (`packages/server/src/shared/sync-tree.ts`) still free a branch merged into any base.
 
 ## Waiting
 

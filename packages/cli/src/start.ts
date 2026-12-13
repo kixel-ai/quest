@@ -151,6 +151,15 @@ async function staleLocal(
 	if (!succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) return null;
 	const tip = git(root, ["rev-parse", ref]);
 	if (succeeds(root, ["merge-base", "--is-ancestor", tip, base])) return tip;
+	// A released empty claim built on another branch, as when a claim on the default branch is retried with --base,
+	// holds nothing, and resuming it would carry that branch's commits into the PR.
+	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
+	if (
+		parents.length === 1 &&
+		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
+		!succeeds(root, ["merge-base", "--is-ancestor", parents[0], base])
+	)
+		return tip;
 	const github = up.github;
 	if (github === null) return null;
 	// Only landings on the branch the claim builds on count: a PR merged into another may not have reached it.
@@ -461,7 +470,16 @@ export async function releaseQuest(
 	const tip = remoteBranches(root, up.push).get(branch);
 	if (!tip) throw new Error(`${remote} has no branch ${branch} to release`);
 	ensure(root, up.push, tip);
-	const base = onto === null ? upstreamRefs(root, up.git).base : upstreamTip(root, up.git, onto);
+	const pulls: OpenPull[] = [];
+	const hosting = up.github;
+	if (hosting) {
+		const head = `${hosting.head.owner}/${hosting.head.repo}`.toLowerCase();
+		const open = (await (await hosting.forge()).pulls(hosting.repository)).value;
+		pulls.push(...pullsFrom(open, branch).filter((pull) => pull.head?.toLowerCase() === head));
+	}
+	// Without --base, the claim's open PR names the branch it builds on.
+	const into = onto ?? pulls[0]?.base ?? null;
+	const base = into === null ? upstreamRefs(root, up.git).base : upstreamTip(root, up.git, into);
 	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
 	// Only the claim itself: one empty commit straight on the branch it builds on, not one following pushed work.
 	const claim =
@@ -472,14 +490,6 @@ export async function releaseQuest(
 		throw new Refusal(
 			`${branch} on ${remote} has work beyond its empty claim commit; close its PR yourself to abandon that work`,
 		);
-	}
-
-	const pulls: OpenPull[] = [];
-	const hosting = up.github;
-	if (hosting) {
-		const head = `${hosting.head.owner}/${hosting.head.repo}`.toLowerCase();
-		const open = (await (await hosting.forge()).pulls(hosting.repository)).value;
-		pulls.push(...pullsFrom(open, branch).filter((pull) => pull.head?.toLowerCase() === head));
 	}
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);

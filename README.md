@@ -334,8 +334,8 @@ quest start --base stable quest/m2/port-fix.md
 ```
 
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
-only while the tip is still an empty commit on the default branch, or on the
-`--base` branch when given. Once work is on the branch, hand
+only while the tip is still an empty commit on the branch its open PR targets
+(the `--base` branch when given, else the default branch). Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 

@@ -280,8 +280,8 @@ export async function reaches(
 }
 
 /**
- * The URL of the PR from `head`'s `branch` that merged into `repository`'s `into` branch with `tip` as its head, or
- * `null`. A PR merged into another branch, such as a release, is not counted.
+ * The URL of the PR from `head`'s `branch` that merged into `repository`'s `into` branch (any branch when `null`) with
+ * `tip` as its head, or `null`.
  */
 export async function mergedPull(
 	github: GitHubReader,
@@ -289,9 +289,11 @@ export async function mergedPull(
 	head: Repository,
 	branch: string,
 	tip: string,
-	into: string,
+	into: string | null,
 ): Promise<string | null> {
-	const pulls = (await mergedPulls(github, repository, head, branch)).filter(({ base }) => base === into);
+	const pulls = (await mergedPulls(github, repository, head, branch)).filter(
+		({ base }) => into === null || base === into,
+	);
 	const pull = landed(
 		tip,
 		pulls.map(({ head, url }) => ({ head, merged: true, url })),
