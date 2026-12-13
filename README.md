@@ -3016,18 +3016,22 @@ quest review --branch quest/m1/foo --responses .tmp/responses.md  # a detached c
 Every turn reviews only the branch's own change, from the merge base of `HEAD`
 with the base's tip, so a branch behind its base draws no findings on code the
 base gained since, which a diff against its tip shows as reverted.
-The first round explores the change once. It runs the reviewer's own review,
-`codex exec review` with custom instructions or Claude Code's `/code-review
-<effort> <merge-base>...HEAD` with text after the target, given the range and a file
+The first round explores the change once. Each reviewer gets the range and a file
 of its diff, written with flags that keep the checkout's config and the head's
 `.gitmodules` and `.gitattributes` from hiding a change, Quest's shared
 review rules (`assets/REVIEW.md`), the base's `REVIEW.md`, if any (which adds to
 them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
-the diff for the dependents left on the old one. None returns a JSON schema
-itself, so the round resumes that session for one turn that reads nothing and
-reports the review in one schema (a reply that breaks the schema gets one more
-turn quoting the error and schema, and fails the run if still invalid), with a score from 0 to 10 for how ready the
+the diff for the dependents left on the old one. `codex exec --output-schema`
+reads the change and reports the verdict in the same turn. Claude Code runs
+`/code-review <effort> <merge-base>...HEAD`, then reports in the same session
+without reading the change again. Both must confirm they reviewed this head.
+Quest rejects empty output and JSON verdicts with missing, invalid or negative
+confirmation or a zero score without findings. The error names the harness,
+model, turn and failed check without printing the reply. Nonempty prose and
+other schema errors get one repair turn in the same session. That turn must
+confirm review under the same rule and preserve any refusal.
+Each review includes a score from 0 to 10 for how ready the
 head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.
 Notes never lower the score. A reply without a valid score fails like any

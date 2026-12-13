@@ -341,8 +341,9 @@ const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
 const schemaPath = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : undefined;
 const findingsTurn = argv[1] === "resume" || (schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings"));
 if (argv[1] === "review") {
-	event({ type: "thread.started", thread_id: model === "gpt-6.2-astra" ? "thread-astra" : "thread-1" });
-	message("Found an off-by-one.");
+	// Native review reports only the parent ID. Its child reads the diff and returns a summary.
+	event({ type: "thread.started", thread_id: "parent" });
+	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
 	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-ask";
@@ -350,11 +351,13 @@ if (argv[1] === "review") {
 	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
-	const threadId = argv[1] === "resume" ? argv[argv.length - 2] : "thread-" + require("node:crypto").randomUUID().slice(0, 8);
+	const threadId = argv[1] === "resume" ? process.env.FAKE_REPAIR_SESSION ?? argv.at(-2)
+		: stdin.startsWith("The branch is now at ") ? "thread-" + require("node:crypto").randomUUID().slice(0, 8) : "thread-1";
 	event({ type: "thread.started", thread_id: threadId });
 	message("Checking the findings.");
 	${REPLY}
-	message(reply);
+	message(threadId === "parent" ? JSON.stringify({ reviewed: false, score: 9, rationale: "No reads.", findings: [] })
+		: process.env.FAKE_CODEX_REPLY ?? reply);
 	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
 }
 `,
