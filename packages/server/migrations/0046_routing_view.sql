@@ -12,8 +12,14 @@
 CREATE OR REPLACE VIEW ui_writer_pulls AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
+-- Releases embed X.Y.Z (0.39.13 was the last tag before the M share changed). Flakes embed a short
+-- main commit. Resolve those against Quest's push history, never the date a session ran an old build.
+builds AS (
+	SELECT left(commit, 7) AS rev, min(pushed_at) AS pushed
+	FROM quest_trees WHERE repository = 'kixel-ai/quest' GROUP BY rev HAVING uniqExact(commit) = 1
+),
 writing AS (
-	SELECT harness, session, start, role, size, arm, cohort, repository, pulls,
+	SELECT harness, session, start, role, size, rules_version, arm, cohort, repository, pulls,
 		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved,
 		JSONLength(raw, 'routing', 'passed') > 0 AS fell,
@@ -39,7 +45,7 @@ firsts AS (
 		argMinIf(arm, start, arm IS NOT NULL) AS first_arm,
 		argMinIf(cohort, start, arm IS NOT NULL) AS first_cohort, max(fell) AS any_fell,
 		argMinIf(size, start, role = 'implementing') AS routed_size,
-		argMinIf(advice, start, advice IS NOT NULL) AS first_advice, argMinIf(size, start, advice IS NOT NULL) AS advice_size
+		argMin((advice, size, rules_version), (advice IS NULL, start, harness, session)) AS draw
 	FROM writing ARRAY JOIN pulls AS number
 	GROUP BY id, unresolved, number
 ),
@@ -93,8 +99,13 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 	coalesce(p.size, f.routed_size) AS size, tupleElement(w.writer, 1) AS harness, tupleElement(w.writer, 2) AS model,
 	tupleElement(w.writer, 3) AS effort,
 	concat('writer:', ifNull(size, '-'), ':', harness, ':', model, ':', effort) AS cell,
-	nullIf(f.first_arm, '') AS arm, nullIf(f.first_cohort, '') AS cohort, f.first_advice AS plan_advice,
-	if(plan_advice IS NULL, NULL, f.advice_size) AS advice_size, f.any_fell::Bool AS fell_through,
+	nullIf(f.first_arm, '') AS arm, nullIf(f.first_cohort, '') AS cohort, f.draw.1 AS plan_advice,
+	multiIf(match(f.draw.3, '^[0-9]+[.][0-9]+[.][0-9]+$'),
+		multiIf(arrayMap(n -> toUInt32OrZero(n), splitByChar('.', f.draw.3)) > [0, 39, 13], 2,
+			arrayMap(n -> toUInt32OrZero(n), splitByChar('.', f.draw.3)) >= [0, 39, 3], 1, 0),
+		b.pushed >= toDateTime('2026-12-13 20:19:35', 'UTC'), 2,
+		b.pushed >= toDateTime('2026-12-09 20:17:47', 'UTC'), 1, 0) AS advice_phase,
+	if(plan_advice IS NULL, NULL, f.draw.2) AS advice_size, f.any_fell::Bool AS fell_through,
 	f.started_at AS started_at, (r.rounds > 0)::Bool AS reviewed, r.rounds AS rounds,
 	r.first_round_findings AS first_round_findings,
 	((w.id, w.unresolved, w.number) IN (SELECT id, unresolved, number FROM asked) OR p.waiting)::Bool AS handed_back,
@@ -104,6 +115,7 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 	ifNull(landed_at <= now64(3) - INTERVAL 28 DAY, false)::Bool AS mature_28d, (mature_28d AND e.escaped_28d)::Bool AS escaped_28d
 FROM writers AS w
 INNER JOIN firsts AS f ON (f.id, f.unresolved, f.number) = (w.id, w.unresolved, w.number)
+LEFT JOIN builds AS b ON b.rev = f.draw.3
 LEFT JOIN reviews AS r ON (r.id, r.unresolved, r.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (w.id, w.unresolved, w.number)

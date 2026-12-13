@@ -8,9 +8,10 @@ import { createHash } from "node:crypto";
 import { COHORTS, preStartAdvice } from "../../cli/src/models";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
-import { EXPERIMENTS, targets } from "../dashboards/routing";
+import { EXPERIMENTS, experimentQueries, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
+import { syntheticWriter } from "./fixture";
 import { DAY, admit, breakage, finding, iso, pull, round, session, sha } from "./seed";
 
 const REPOSITORY = "routing/view";
@@ -18,7 +19,7 @@ const NOW = Date.now();
 const OPUS = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 const SOL = { harness: "codex", model: "gpt-6.2-sol", effort: "high" };
 const landed = { 1: NOW - 29.5 * DAY, 2: NOW - 19 * DAY, 3: NOW - 10 * DAY, 4: NOW - 3 * DAY, 8: NOW - 2 * DAY };
-const WRITER_COHORT = "m-backup-writer";
+const WRITER_COHORT = syntheticWriter.cohort;
 
 let db: Connection;
 let reader: Connection;
@@ -64,6 +65,14 @@ beforeAll(async () => {
 	reader = clickhouse.reader;
 	db = clickhouse.db;
 	await admit(db, REPOSITORY);
+	await insert(db, "quest_trees", [
+		{
+			repository: "kixel-ai/quest",
+			commit: "2885eff9b93dbeef9d32e7931747d699e6f4418a",
+			pushed_at: "2026-12-13 20:19:35",
+			quests: 1,
+		},
+	]);
 	const merged = (number: number, fields: Record<string, unknown> = {}) =>
 		pull({
 			repository: REPOSITORY,
@@ -110,7 +119,7 @@ beforeAll(async () => {
 			models: [spend(SOL.model, "xhigh", 2)],
 		}),
 		writer("w2", 2, 4),
-		writer("w3", 3, 2),
+		writer("w3", 3, 2, { raw: routed({ planAdvice: true }) }),
 		writer("w4", 4, 2, { arm: "A", cohort: WRITER_COHORT }),
 		// PR 4's iterate fell back past a routed entry after its first writer ran normally.
 		writer("w4i", 4, 0, {
@@ -121,6 +130,7 @@ beforeAll(async () => {
 		// PR 6 drew arm B and plan advice, but its entry fell back to Sonnet, which priced nothing; PR 7 drew no advice, and
 		// its plan-advice control arm counts it whichever writer ran. PR 9 started today with no assignment on record.
 		writer("w6", 6, 1, {
+			rules_version: "0.40.0",
 			model: "claude-sonnet-5-5",
 			effort: "medium",
 			models: [],
@@ -128,9 +138,13 @@ beforeAll(async () => {
 			cohort: WRITER_COHORT,
 			raw: routed({ arm: "B", cohort: WRITER_COHORT, planAdvice: true }),
 		}),
-		writer("w7", 7, 1, { models: [spend("claude-haiku-5-5", "low", 1)], raw: routed({ planAdvice: false }) }),
+		writer("w7", 7, 1, {
+			rules_version: "0.39.13",
+			models: [spend("claude-haiku-5-5", "low", 1)],
+			raw: routed({ planAdvice: false }),
+		}),
 		writer("w7i", 7, 0.5, { role: "iterating", start: iso(NOW - 39 * DAY), raw: routed({ planAdvice: true }) }),
-		writer("w9", 9, 1, { start: iso(NOW - DAY) }),
+		writer("w9", 9, 1, { rules_version: "2885eff", start: iso(NOW) }),
 		session({ repository: REPOSITORY, session: "rv1", harness: "codex", role: "reviewing", pulls: [1], cost: 3 }),
 		session({ repository: REPOSITORY, session: "rv2", role: "reviewing", pulls: [1], cost: 5 }),
 		session({ repository: REPOSITORY, session: "rv3", harness: "codex", role: "reviewing", pulls: [3], cost: 1 }),
@@ -352,16 +366,19 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 
 test("A/B arms count PRs by their assigned arm, unknown apart, with one design's targets and an ETA", async () => {
 	const before = Date.now();
-	const arms = await data("experiments");
+	const seeded = experimentQueries([syntheticWriter, ...EXPERIMENTS]);
+	const arms = await rows<Record<string, unknown>>(reader, seeded.experiments("true"), {
+		output_format_json_quote_64bit_integers: "0",
+	});
 	const after = Date.now();
 	const arm = (cohort: string, name: string) => arms.find((row) => row.cohort === cohort && row.arm === name);
-	const design = targets(EXPERIMENTS.find((x) => x.cohort === WRITER_COHORT)!);
+	const design = targets(syntheticWriter);
 	// Arm A holds PRs 1 and 4, its target from the cohort's one design.
 	expect(arm(WRITER_COHORT, "A")).toMatchObject({ prs: 2, merged_prs: 2, target_prs: design.A, share: 64 });
 	// Its rate counts the landings in its recent window, the last 14 days or since the cohort started if later, as at
 	// least a day; the rest come at that rate, then mature for 7 days.
 	const eta = arm(WRITER_COHORT, "A")!.eta_at;
-	const start = Date.parse(`${EXPERIMENTS.find((x) => x.cohort === WRITER_COHORT)!.start}T00:00:00Z`);
+	const start = Date.parse(`${syntheticWriter.start}T00:00:00Z`);
 	const bound = (now: number) => {
 		const since = Math.max(start, now - 14 * DAY);
 		const recent = [landed[1], landed[4]].filter((at) => at >= since).length;
@@ -389,10 +406,17 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 		arms.filter((row) => row.cohort === "plan-advice-M").map(({ arm, prs, cell }) => ({ arm, prs, cell })),
 	).toEqual([
 		{ arm: "advised", prs: 1, cell: "arm:plan-advice-M:advised" },
-		{ arm: "control", prs: 1, cell: "arm:plan-advice-M:control" },
 		{ arm: "unknown", prs: 1, cell: "arm:plan-advice-M:unknown" },
 	]);
-	expect((await data("cellPulls", { cell: "arm:plan-advice-M:control" })).map((row) => row.number)).toEqual([7]);
+	expect(arm("plan-advice-M", "advised")).toMatchObject({ share: 192 });
+	expect(arm("plan-advice-M-25%", "control")).toMatchObject({ prs: 1, share: 192 });
+	expect(arm("plan-advice-M-unknown", "advised")).toMatchObject({
+		prs: 1,
+		share: null,
+		target_prs: null,
+		eta_at: null,
+	});
+	expect((await data("cellPulls", { cell: "arm:plan-advice-M-25%:control" })).map((row) => row.number)).toEqual([7]);
 	// An ended cohort's arms leave the table.
 	await insert(db, "sessions", [
 		writer("ended", 10, 1, {

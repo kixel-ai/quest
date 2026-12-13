@@ -1116,15 +1116,17 @@ function models() {
 					`<div class="pad divider"><div class="stack">${join(arms, (x, i) => {
 						const c = i ? "gold" : "blue",
 							mature = Number(x.merged_7d),
-							target = Number(x.target_prs);
-						return `<div><div class="split"><b class="${c}">Arm ${e(x.arm)}</b><span class="mono">${cellCount(x)} PRs · ${pct(ratio(x.prs, n))} of ${pct((100 * x.share) / 256)}</span></div><div style="padding:9px 0">${meter(ratio(mature, target), c)}</div><div class="split"><small>${num(mature)} / ${num(target)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small><small>${mature > 0 ? escapes(x, "7d") : "No mature PRs"}</small></div><div class="split"><small>${money(x.mean_usd)}${x.mean_usd_complete ? "" : " *"} API / merged PR</small><small>Ran: ${e(x.writers.join(", "))}</small></div></div>`;
+							target = x.target_prs,
+							goal = target === null ? "target share unknown" : `target ${pct((100 * x.share) / 256)}`,
+							progress = target === null ? "" : meter(ratio(mature, target), c);
+						return `<div><div class="split"><b class="${c}">Arm ${e(x.arm)}</b><span class="mono">${cellCount(x)} PRs · ${pct(ratio(x.prs, n))} · ${goal}</span></div><div style="padding:9px 0">${progress}</div><div class="split"><small>${num(mature)} / ${target === null ? "—" : num(target)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small><small>${mature > 0 ? escapes(x, "7d") : "No mature PRs"}</small></div><div class="split"><small>${money(x.mean_usd)}${x.mean_usd_complete ? "" : " *"} API / merged PR</small><small>Ran: ${e(x.writers.join(", "))}</small></div></div>`;
 					})}</div></div>` + (unknown ? note(`Unknown assignment: ${cellCount(unknown)} recent PRs.`) : ""),
 					pill("Observed", "green"),
 				);
 			})}</div>` +
 				(!ks.length ? empty("No PRs assigned to a running A/B yet.") : "") +
 				note(
-					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Plan advice counts only draws its routing recorded. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
+					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Plan advice counts recorded draws. M splits by Quest build into the earlier 25% and current 75% advised shares. Unidentified builds have no target. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
 				),
 		);
 	} else if (analysis === "Coverage") {

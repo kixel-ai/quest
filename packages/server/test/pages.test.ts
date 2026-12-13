@@ -3,7 +3,7 @@ import { pages } from "../dashboards/pages";
 import { queries } from "../dashboards/queries";
 import { dashboard } from "../dashboards/server";
 import { sharedClickHouse, concurrent } from "./clickhouse";
-import { populate } from "./fixture";
+import { populate, syntheticWriter } from "./fixture";
 import { seedIssues, issueEvent } from "../src/shared/issues";
 import { admit, iso, pull, repositoryId, reviewRun, round, session } from "./seed";
 import { insert, rows, type Connection } from "../src/shared/clickhouse";
@@ -41,8 +41,8 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		if (name === "models") {
 			for (const key of ["writers", "reviewers", "coverage"]) expect(data[key]!.length, key).toBeGreaterThan(0);
 			const arms = new Set((data.experiments as { cell: string }[]).map((row) => row.cell));
-			for (const cell of ["arm:m-backup-writer:A", "arm:m-backup-writer:B", "arm:plan-advice-M:advised"])
-				expect(arms.has(cell), cell).toBe(true);
+			expect(arms.has("arm:plan-advice-M:advised")).toBe(true);
+			for (const arm of ["A", "B"]) expect(arms.has(`arm:${syntheticWriter.cohort}:${arm}`)).toBe(false);
 		}
 		if (name === "overview") {
 			expect(data.releases).toMatchObject([
