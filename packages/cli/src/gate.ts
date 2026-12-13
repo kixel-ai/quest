@@ -862,6 +862,28 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
 	);
 }
 
+/** How many CPU budgets of queued charges the gate may hold before agent admission pauses (see `backlogged`). */
+export const BACKLOG = 2;
+
+/**
+ * Whether the gate's queue holds more CPU than the host drains soon: its head has no room in the CPU budget beside
+ * the admitted commands, and the live queued charges exceed BACKLOG CPU budgets. A head that fits the CPU budget, as
+ * one waiting only for memory while CPUs sit idle, never counts as backlog.
+ */
+export function backlogged(limits: Limits, host: Host): boolean {
+	const present = live(host, host.ledger(), host.now());
+	const queued = queue(present);
+	const head = queued[0];
+	if (head === undefined || sum(queued, "cpu") <= BACKLOG * limits.cpu) return false;
+	return !room(
+		limits,
+		"queue",
+		head,
+		present.filter((entry) => entry.queued === undefined),
+		[],
+	);
+}
+
 /**
  * Wait until the host has room for a command charged `charge`, then record its admission, which holds that charge
  * until `release` or until its gate ends; a release frees it for the next caller at once, a gate's end within POLL_MS.
