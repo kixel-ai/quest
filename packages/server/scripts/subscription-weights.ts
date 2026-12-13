@@ -16,8 +16,6 @@ export interface Hour {
 	hour: string;
 	/** Weekly-window capacity $ the pool's seats burned in the hour. */
 	burn_usd: number;
-	/** Weekly readings of the pool's seats in the hour. */
-	readings: number;
 	/** Whether a reading over a gap or an unknown burn (refund or ambiguous drop) touches the hour. */
 	flagged: boolean;
 	/** Whether a reading that burned quota had no seat price, leaving the hour's capacity $ unknown. */
@@ -28,62 +26,77 @@ export interface Hour {
 	models: { model: string; api_usd: number; tokens: number }[];
 }
 
-/** The hourly pool burn and per-model spend over the last `days` days, joined on pool and hour. */
+/**
+ * The hourly pool burn and per-model spend over the last `days` days, joined on pool and hour. Only whole hours that
+ * have settled count: the current and previous hour may hold burn from turns whose sessions have not posted yet.
+ */
 export function hourlySql(days: number): string {
 	if (!Number.isInteger(days) || days < 1 || days > 366)
 		throw new Error(`days must be an integer in 1..366, not ${days}`);
-	const since = `now64(3) - INTERVAL ${days} DAY`;
+	const since = `toStartOfHour(now64(3) - INTERVAL ${days} DAY)`;
+	const until = "toStartOfHour(now64(3)) - INTERVAL 1 HOUR";
 	return `WITH
 	quota AS (
-		SELECT pool, toStartOfHour(at) AS hour, sum(ifNull(capacity_usd, 0)) AS burn_usd, count() AS readings,
+		SELECT pool, toStartOfHour(at) AS hour, sum(ifNull(capacity_usd, 0)) AS burn_usd,
 			countIf(delta_percent > 0 AND monthly_usd IS NULL) > 0 AS unpriced
-		FROM v_subscription_quota WHERE window = 'seven_day' AND at >= ${since}
+		FROM v_subscription_quota WHERE window = 'seven_day' AND at >= ${since} AND at < ${until}
 		GROUP BY pool, hour
 	),
 	-- A gap's burn spans every hour since the previous reading, and an unknown burn has no size, so each hour they touch
-	-- is out of the fit.
+	-- is out of the fit, including a gap closing after the window that reaches back into it.
 	flagged AS (
 		SELECT DISTINCT pool, arrayJoin(arrayMap(i -> toStartOfHour(at) - toIntervalHour(i),
 			range(toUInt32(dateDiff('hour', toStartOfHour(at - toIntervalSecond(ifNull(interval_seconds, 0))), toStartOfHour(at)) + 1)))) AS hour
 		FROM v_subscription_quota
 		WHERE window = 'seven_day' AND at >= ${since} AND (gap OR (delta_percent IS NULL AND boundary != 'first'))
 	),
-	-- Each session's per-model cost spread over the hours it ran, mapped to the pool its harness and model bill.
+	-- Each session's per-model cost spread over the hours it ran, by the time it spent outside timed waits (which burn
+	-- no quota), and mapped to the pool its harness and model bill. Parts recording more than the session's cost scale
+	-- down to it, as v_subscription_cost does; a session whose named parts leave cost unattributed is incompletely
+	-- priced, and keeps a zero-spend row in each pool it may bill even with no named part.
+	sessions AS (
+		SELECT harness, start, end, waits,
+			arrayFilter(m -> tupleElement(m, 'model') IS NOT NULL, models) AS named,
+			arraySum(m -> tupleElement(m, 'cost'), named) AS recorded,
+			cost_complete AND cost <= recorded + 1e-9 AS complete, if(recorded > cost, cost / recorded, 1) AS scale,
+			dateDiff('millisecond', start, end) AS span,
+			span - arraySum(w -> greatest(0, dateDiff('millisecond', greatest(start, tupleElement(w, 'start')),
+				least(end, tupleElement(w, 'end')))), waits) AS active
+		FROM v_priced_sessions
+		WHERE harness IN ('codex', 'claude', 'agy') AND end >= ${since} AND start < ${until}
+	),
 	parts AS (
-		SELECT hour,
-			multiIf(harness = 'codex', 'codex', harness = 'claude', 'claude',
-				startsWith(model, 'gemini'), 'gemini', 'antigravity_claude_gpt') AS pool,
-			model, api_usd, tokens, complete
+		SELECT pool, hour, model, api_usd, tokens, complete
 		FROM (
-			SELECT harness, complete, tupleElement(m, 'model') AS model,
+			SELECT harness, complete, tupleElement(part, 1) AS model,
+				arrayJoin(multiIf(harness IN ('codex', 'claude'), [harness], model IS NULL, ['gemini', 'antigravity_claude_gpt'],
+					startsWith(model, 'gemini'), ['gemini'], ['antigravity_claude_gpt'])) AS pool,
 				arrayJoin(arrayMap(i -> toStartOfHour(start) + toIntervalHour(i),
 					range(toUInt32(dateDiff('hour', toStartOfHour(start), toStartOfHour(end)) + 1)))) AS hour,
-				dateDiff('millisecond', start, end) AS span,
-				if(span <= 0, 1, dateDiff('millisecond', greatest(start, hour), least(end, hour + INTERVAL 1 HOUR)) / span) AS share,
-				tupleElement(m, 'cost') * share AS api_usd,
-				(tupleElement(m, 'input') + tupleElement(m, 'cache_write') + tupleElement(m, 'cache_read')
-					+ tupleElement(m, 'output')) * share AS tokens
-			FROM (
-				-- A session whose models leave some of its cost unattributed is incompletely priced in every pool.
-				SELECT harness, start, end, models,
-					cost_complete AND cost <= arraySum(m -> tupleElement(m, 'cost'), models) + 1e-9 AS complete
-				FROM v_priced_sessions
-				WHERE harness IN ('codex', 'claude', 'agy') AND end >= ${since}
-			) ARRAY JOIN models AS m
-			WHERE tupleElement(m, 'model') IS NOT NULL
+				greatest(start, hour) AS lo, least(end, hour + INTERVAL 1 HOUR) AS hi,
+				dateDiff('millisecond', lo, hi) - arraySum(w -> greatest(0, dateDiff('millisecond',
+					greatest(lo, tupleElement(w, 'start')), least(hi, tupleElement(w, 'end')))), waits) AS here,
+				-- A session with no active time (zero length, or all waits) spreads over its whole span.
+				multiIf(active > 0, here / active, span > 0, dateDiff('millisecond', lo, hi) / span, 1) AS share,
+				tupleElement(part, 2) * scale * share AS api_usd, tupleElement(part, 3) * share AS tokens
+			FROM sessions
+			ARRAY JOIN arrayConcat(
+				arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'cost'),
+					toFloat64(tupleElement(m, 'input') + tupleElement(m, 'cache_write') + tupleElement(m, 'cache_read')
+						+ tupleElement(m, 'output'))), named),
+				if(complete, [], [(NULL, 0., 0.)])) AS part
 		)
-		WHERE hour >= toStartOfHour(${since})
+		WHERE hour >= ${since} AND hour < ${until}
 	),
 	spend AS (
-		SELECT pool, hour, min(complete) AS complete,
-			groupArray((model, api_usd, tokens)) AS models
+		SELECT pool, hour, min(complete) AS complete, groupArrayIf((assumeNotNull(model), api_usd, tokens), model IS NOT NULL) AS models
 		FROM (
 			SELECT pool, hour, model, sum(api_usd) AS api_usd, sum(tokens) AS tokens, min(complete) AS complete
 			FROM parts GROUP BY pool, hour, model
 		)
 		GROUP BY pool, hour
 	)
-SELECT q.pool AS pool, toString(q.hour) AS hour, q.burn_usd AS burn_usd, q.readings AS readings,
+SELECT q.pool AS pool, toString(q.hour) AS hour, q.burn_usd AS burn_usd,
 	(q.pool, q.hour) IN (SELECT pool, hour FROM flagged) AS flagged, q.unpriced AS unpriced,
 	s.pool != '' AND NOT s.complete AS incomplete,
 	if(s.pool = '', [], s.models) AS models
@@ -151,6 +164,8 @@ export interface PoolFit {
 	warnings: PoolWarning[];
 }
 
+const sumSquares = (values: number[]) => values.reduce((sum, v) => sum + v * v, 0);
+
 /** Least squares of `b` on the columns, dropping each column the earlier ones already span; dropped columns get 0. */
 function leastSquares(columns: number[][], b: number[]): number[] {
 	const rows = b.length;
@@ -166,8 +181,8 @@ function leastSquares(columns: number[][], b: number[]): number[] {
 			coefficients.push(dot);
 			for (let row = 0; row < rows; row++) v[row]! -= dot * qi[row]!;
 		}
-		const scale = Math.hypot(...column);
-		const norm = Math.hypot(...v);
+		const scale = Math.sqrt(sumSquares(column));
+		const norm = Math.sqrt(sumSquares(v));
 		if (scale === 0 || norm <= 1e-9 * scale) continue;
 		q.push(v.map((x) => x / norm));
 		kept.push(j);
@@ -197,7 +212,8 @@ export function nnls(columns: number[][], b: number[]): number[] {
 	const passive = new Array<boolean>(k).fill(false);
 	// A column the passive ones already span cannot lower the residual, however positive its gradient rounds.
 	const spanned = new Array<boolean>(k).fill(false);
-	const scale = Math.max(1, ...b.map(Math.abs)) * Math.max(1, ...columns.flat().map(Math.abs));
+	const largest = (values: number[]) => values.reduce((max, v) => Math.max(max, Math.abs(v)), 1);
+	const scale = largest(b) * columns.reduce((max, column) => Math.max(max, largest(column)), 1);
 	const tolerance = 1e-10 * scale * Math.max(1, b.length);
 	for (let outer = 0; outer < 3 * k + 3; outer++) {
 		const residual = residuals(columns, x, b);
@@ -209,7 +225,8 @@ export function nnls(columns: number[][], b: number[]): number[] {
 		if (best < 0) return x;
 		passive[best] = true;
 		for (let inner = 0; inner <= k; inner++) {
-			// The entering column goes last, so it is the one least squares drops if the others span it.
+			// The entering column goes last, so it is the one least squares drops if the others span it; one that then
+			// gets no positive coefficient would only re-enter forever.
 			const indices = [...passive.keys()].filter((j) => passive[j] && j !== best);
 			if (passive[best]) indices.push(best);
 			const solved = leastSquares(
@@ -220,7 +237,7 @@ export function nnls(columns: number[][], b: number[]): number[] {
 			indices.forEach((j, i) => {
 				s[j] = solved[i]!;
 			});
-			if (inner === 0 && s[best] === 0) {
+			if (inner === 0 && s[best]! <= 0) {
 				passive[best] = false;
 				spanned[best] = true;
 				break;
@@ -247,7 +264,6 @@ const centered = (values: number[]) => {
 	const mean = values.reduce((a, b) => a + b, 0) / values.length;
 	return values.map((v) => v - mean);
 };
-const sumSquares = (values: number[]) => values.reduce((sum, v) => sum + v * v, 0);
 const correlation = (a: number[], b: number[]) => {
 	const [x, y] = [centered(a), centered(b)];
 	const denominator = Math.sqrt(sumSquares(x) * sumSquares(y));
@@ -257,7 +273,11 @@ const correlation = (a: number[], b: number[]) => {
 /** Each pool's fit over its hours, flagged, unpriced, and incompletely priced hours left out. */
 export function estimate(hours: Hour[]): PoolFit[] {
 	const byPool = new Map<string, Hour[]>();
-	for (const h of hours) byPool.set(h.pool, [...(byPool.get(h.pool) ?? []), h]);
+	for (const h of hours) {
+		const list = byPool.get(h.pool);
+		if (list) list.push(h);
+		else byPool.set(h.pool, [h]);
+	}
 	return [...byPool.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([pool, all]) => fitPool(pool, all));
 }
 
@@ -364,7 +384,7 @@ export async function report(target: Target, days: number) {
 if (import.meta.main) {
 	const url = process.env.QUEST_INGEST_URL?.trim();
 	const token = process.env.QUEST_QUERY_TOKEN?.trim();
-	if (!url || !token) throw new Error("set QUEST_INGEST_URL and QUEST_QUERY_TOKEN, as for quest query");
+	if (!url || !token) throw new Error("set QUEST_INGEST_URL and QUEST_QUERY_TOKEN (query.json is not read)");
 	const flag = process.argv.indexOf("--days");
 	const days = flag < 0 ? 28 : Number(process.argv[flag + 1]);
 	console.log(JSON.stringify(await report({ url, token }, days), null, "\t"));

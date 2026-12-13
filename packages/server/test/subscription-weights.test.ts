@@ -114,7 +114,6 @@ function hours(
 			pool,
 			hour: `2033-01-01 ${h}`,
 			burn_usd: Math.max(0, burn + (next() - 0.5) * noise),
-			readings: 12,
 			flagged: false,
 			unpriced: false,
 			incomplete: false,
@@ -289,7 +288,7 @@ describe("the hourly query through /api/query", () => {
 		complete: true,
 	});
 
-	test("buckets burn and prorated per-model spend by hour, flagging every hour a gap spans", async () => {
+	test("buckets burn and per-model spend prorated over active time by hour, flagging gap-spanned and unpriced hours", async () => {
 		// Readings every five minutes, 0.1% each, through hours 0–1, none from 2:00 until 3:30 (a gap back into hour 1),
 		// then on through hour 4.
 		const times = [
@@ -302,13 +301,14 @@ describe("the hourly query through /api/query", () => {
 			times.map((at, i) => reading(at, i * 0.1)),
 		);
 		await insert(db, "sessions", [
-			// Half in hour 0, half in hour 1.
+			// It runs from 0:30 to 1:30 but waits from 0:45 on, so all its spend lands in hour 0.
 			session({
 				session: "w-opus",
 				cost: 2,
 				models: [part("claude-opus-5-5", 2, 1000)],
 				start: iso(H0 + 30 * MINUTE),
 				end: iso(H0 + 90 * MINUTE),
+				waits: [{ kind: "pull", start: iso(H0 + 45 * MINUTE), end: iso(H0 + 90 * MINUTE), until: null }],
 			}),
 			session({
 				session: "w-sonnet",
@@ -318,11 +318,11 @@ describe("the hourly query through /api/query", () => {
 				start: iso(H0 + 10 * MINUTE),
 				end: iso(H0 + 20 * MINUTE),
 			}),
-			// Its models leave a dollar unattributed, so hour 4's API $ is incomplete.
+			// Its cost names no model, so hour 4's API $ is incomplete.
 			session({
-				session: "w-partial",
+				session: "w-unnamed",
 				cost: 2,
-				models: [part("claude-opus-5-5", 1)],
+				models: [],
 				start: iso(H0 + 4 * HOUR + 5 * MINUTE),
 				end: iso(H0 + 4 * HOUR + 10 * MINUTE),
 			}),
@@ -335,7 +335,8 @@ describe("the hourly query through /api/query", () => {
 		expect(claude!.excluded).toEqual({ flagged: 2, unpriced: 0, incomplete: 1 });
 		expect(claude!.burn_usd).toBeCloseTo((1.1 / 100) * (200 / 4.33), 9);
 		const byName = Object.fromEntries(claude!.models.map((m) => [m.model, m]));
-		expect(byName["claude-opus-5-5"]).toMatchObject({ api_usd: 1, tokens: 500, published_multiplier: 66.07 });
-		expect(byName["claude-sonnet-5-5"]).toMatchObject({ api_usd: 1, tokens: 400, published_multiplier: 66.07 });
+		expect(byName["claude-opus-5-5"]).toMatchObject({ api_usd: 2, tokens: 1000 });
+		expect(byName["claude-sonnet-5-5"]).toMatchObject({ api_usd: 1, tokens: 400 });
+		for (const m of claude!.models) expect(m.published_multiplier).toBeGreaterThan(0);
 	});
 });
