@@ -2503,7 +2503,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
 				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
-				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
+				"upload with skipped lines or token-max deferred bytes (a line it had not yet read when it scanned) keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +

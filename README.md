@@ -3859,7 +3859,7 @@ from its earliest eligible session start. One flush runs per user at a time,
 under an OS file lock, so passes never overlap and a session's uploads reach the
 store in order; a flush that finds another running leaves it the request, which
 the running one takes up. The running one exits once no stop queued since its
-last pass, resend, or unfinished transcript asks for another pass, so a queued
+last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. It never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
 tries that group again:
@@ -3957,9 +3957,9 @@ says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or a flush finds an unfinished last
-line in a session or its sub-agents, it keeps the stop for one more pass so the
-next upload can replace the partial record. A fully read transcript with unknown
+stops it sent. If token-max skipped lines or reported deferred bytes (a line it had not yet
+read when it scanned) in a session or its sub-agents, it keeps the stop for one more
+pass so the next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or 403 stops uploads
 using that credential until it changes. An ingest rejection keeps the
