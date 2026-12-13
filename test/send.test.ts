@@ -3365,6 +3365,7 @@ test("--reprice-incomplete fails before reading anything without an ingest serve
 	writeFileSync(
 		join(env.XDG_CONFIG_HOME!, "quest", "query.json"),
 		JSON.stringify({ url: "https://other.example", token: "q" }),
+		{ mode: 0o600 },
 	);
 	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
 		"the query server https://other.example is not the ingest server",
