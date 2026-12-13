@@ -90,20 +90,19 @@ export interface StopInput {
 /**
  * The `quest gate`, `quest agent start`, `resume`, or `wait`, and `quest wait` commands
  * still running in the background that the agent ending its turn started, in
- * a repository that uses Quest. Claude Code lists the whole session's
- * background work, subagents' included, so a command counts as this agent's
- * when its transcript holds the ID Claude Code gave the command on
- * backgrounding it (`ID: <id>`). Without a transcript, every gate counts, since
- * a gate is short, but no agent turn or wait does, since another agent's could
- * hold this one for hours. Claude Code stops a subagent's background commands
- * when it ends, so ending on one loses its result, and it lists a command only
- * while it runs, so a refusal lasts no longer than the command. Input without
- * the list, from a Claude Code older than it, has none. Agent turns and waits
- * count only when `waits` is set: a session someone attends keeps its own
- * background commands across turns and is woken when each ends.
+ * a repository that uses Quest, for a turn whose background commands end with it, as
+ * a subagent's or a headless session's do, so ending on one loses its result (a
+ * session someone attends keeps them across turns and wakes when each ends).
+ * Claude Code lists the whole session's background work, subagents' included, so a
+ * command counts as this agent's when its transcript holds the ID Claude Code gave
+ * the command on backgrounding it (`ID: <id>`). Without a transcript, every gate
+ * counts, since losing one loses a whole build, but no agent turn or wait does,
+ * since another agent's could hold this one for hours. Claude Code lists a command
+ * only while it runs, so a refusal lasts no longer than the command. Input without
+ * the list, from a Claude Code older than it, has none.
  */
-export function runningTasks(input: StopInput, waits: boolean): string[] {
-	const held = (input.background_tasks ?? []).flatMap((task) => {
+export function runningTasks(input: StopInput): string[] {
+	const running = (input.background_tasks ?? []).flatMap((task) => {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
 		const gate = calls.some((call) => call[0] === "gate");
@@ -111,9 +110,9 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 			(call) =>
 				call[0] === "wait" || (call[0] === "agent" && ["start", "resume", "wait"].includes(call[1] ?? "")),
 		);
-		return gate || (waits && blocking) ? [{ id: task.id, command: task.command, gate }] : [];
+		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
 	});
-	if (held.length === 0 || !usesQuest(input.cwd)) return [];
+	if (running.length === 0 || !usesQuest(input.cwd)) return [];
 	const path = input.hook_event_name === "SubagentStop" ? input.agent_transcript_path : input.transcript_path;
 	let transcript: string | undefined;
 	try {
@@ -121,7 +120,7 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	return held
+	return running
 		.filter((task) => (transcript === undefined ? task.gate : transcript.includes(`ID: ${task.id}`)))
 		.map((task) => task.command);
 }

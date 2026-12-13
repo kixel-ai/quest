@@ -1,0 +1,134 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
+
+import { access } from "../src/access";
+import { routes } from "../src/main";
+const issuer = "https://test-team.cloudflareaccess.com";
+const EMAIL = "user@example.com";
+let signer: CryptoKey;
+let token: string;
+let keyReads = 0;
+let server: ReturnType<typeof Bun.serve>;
+let disabled: ReturnType<typeof Bun.serve>;
+
+const sign = (extra: JWTPayload = {}) =>
+	new SignJWT({
+		iss: issuer,
+		aud: ["dashboard"],
+		sub: "user-id",
+		email: EMAIL,
+		type: "app",
+		exp: Math.floor(Date.now() / 1000) + 600,
+		...extra,
+	})
+		.setProtectedHeader({ alg: "RS256", kid: "test-key" })
+		.sign(signer);
+
+const serve = (verifyAccess?: ReturnType<typeof access>) =>
+	Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		...routes({
+			query: { readonly: { url: "http://127.0.0.1:1", user: "reader", password: "" }, tokens: [] },
+			ingest: {
+				db: { url: "http://127.0.0.1:1", user: "writer", password: "" },
+				tokens: [],
+				oidc: null,
+				now: Date.now,
+			},
+			verifyAccess,
+		}),
+	});
+let verifier: ReturnType<typeof access>;
+
+beforeAll(async () => {
+	const pair = await generateKeyPair("RS256");
+	signer = pair.privateKey;
+	const jwk = { ...(await exportJWK(pair.publicKey)), kid: "test-key" };
+	verifier = access("test-team", "dashboard", (async (url) => {
+		expect(String(url)).toBe(issuer + "/cdn-cgi/access/certs");
+		keyReads++;
+		return Response.json({ keys: [jwk] });
+	}) as typeof fetch);
+	token = await sign();
+	server = serve(verifier);
+	disabled = serve();
+});
+afterAll(async () => {
+	await Promise.all([server?.stop(true), disabled?.stop(true)]);
+});
+
+// Concatenated rather than resolved, so a path such as `//host/x` reaches the server as written.
+const get = (path: string, assertion: string | null = token, init: RequestInit = {}) =>
+	fetch(server.url.origin + path, {
+		...init,
+		headers: { ...(assertion === null ? {} : { "Cf-Access-Jwt-Assertion": assertion }), ...init.headers },
+	});
+
+test("a token Access's keys cannot settle is refused, and an unreachable key set is an outage", async () => {
+	const keys = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
+	const jwks = { keys: await Promise.all(keys.map(async (pair) => exportJWK(pair.publicKey))) };
+	const request = (assertion: string) =>
+		new Request("http://dashboard/", { headers: { "Cf-Access-Jwt-Assertion": assertion } });
+	const unkeyed = await new SignJWT({ iss: issuer, aud: "dashboard", sub: "u", email: "u@example.com", type: "app" })
+		.setProtectedHeader({ alg: "RS256" })
+		.setExpirationTime("10m")
+		.sign(keys[0].privateKey);
+	const both = access("test-team", "dashboard", (async () => Response.json(jwks)) as unknown as typeof fetch);
+	expect(await both(request(unkeyed))).toBeNull();
+	const down = access(
+		"test-team",
+		"dashboard",
+		(async () => new Response("", { status: 503 })) as unknown as typeof fetch,
+	);
+	await expect(down(request(unkeyed))).rejects.toThrow();
+	// An outage answers 503 rather than a refusal.
+	const outage = serve(down);
+	try {
+		const response = await fetch(new URL("/", outage.url), { headers: { "Cf-Access-Jwt-Assertion": unkeyed } });
+		expect(response.status).toBe(503);
+	} finally {
+		await outage.stop(true);
+	}
+});
+
+test("only a verified Access application token reaches pages, scripts and data", async () => {
+	const paths = ["/", "/dashboard.js", "/dashboard.css", "/dashboard/overview", "/reports/pulse"];
+	for (const path of paths) {
+		expect((await get(path, null)).status, path).toBe(401);
+		// A client's own user header never stands in for Access.
+		expect((await get(path, null, { headers: { "X-Webauth-User": "admin" } })).status, path).toBe(401);
+	}
+	for (const assertion of [
+		"invalid",
+		await sign({ iss: issuer + ".example" }),
+		await sign({ aud: "other" }),
+		await sign({ exp: 1 }),
+		await sign({ nbf: Math.ceil(Date.now() / 1000) + 100 }),
+		await sign({ type: "org" }),
+		await sign({ email: undefined }),
+		await sign({ email: "" }),
+		await sign({ exp: undefined }),
+	])
+		expect((await get("/dashboard/overview", assertion, { method: "POST", body: "{}" })).status).toBe(401);
+	const forged = token.split(".");
+	forged[2] = (forged[2]![0] === "A" ? "B" : "A") + forged[2]!.slice(1);
+	expect((await get("/", forged.join("."))).status).toBe(401);
+	expect(keyReads).toBe(1);
+	for (const path of paths) expect((await fetch(new URL(path, disabled.url))).status).toBe(404);
+	expect((await get("/api/query", token, { method: "POST", body: "SELECT 1" })).status).toBe(401);
+	expect((await get("/ingest/records", token, { method: "POST", body: "{}" })).status).toBe(401);
+	expect((await get("/webhooks/github", token, { method: "POST", body: "{}" })).status).toBe(404);
+});
+test("only packaged assets and named reads are exposed", async () => {
+	for (const path of ["/", "/dashboard.css", "/dashboard.js", "/logo.svg"]) {
+		const response = await get(path);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("Cache-Control")).toContain("no-store");
+		expect((await response.text()).length).toBeGreaterThan(0);
+	}
+	for (const path of ["/dashboard/constructor", "/reports/__proto__", "/api/ds/query", "/server.ts"])
+		expect((await get(path)).status).toBe(404);
+	expect((await get("/dashboard/overview", token, { method: "POST" })).status).toBe(405);
+	expect((await get("/reports/pulse?days=-1")).status).toBe(400);
+});

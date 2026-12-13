@@ -378,7 +378,7 @@ test("bumpBody waits on a maintainer only for findings", () => {
 	expect(bumpBody(options)).toContain("lands it with no review");
 });
 
-test("bumpBody states that a high bump needs a review, and never that it lands without one", () => {
+test("bumpBody states that a bump changing a protected path needs a review, and never that it lands without one", () => {
 	const body = bumpBody({
 		source: SOURCE,
 		input: "quest",
@@ -388,9 +388,12 @@ test("bumpBody states that a high bump needs a review, and never that it lands w
 		unpinned: false,
 		pins: [".github/workflows/nightly.yml"],
 		changed: ["flake.lock", ".github/workflows/nightly.yml", "stub.md"],
-		high: "it changes flake.lock, which is always high: it supplies the release shell",
+		guarded:
+			"it changes .github/workflows/nightly.yml, which is protected: workflows run with the repository's secrets",
 	});
-	expect(body).toContain("## Waiting\n\n- Maintainer (action): this bump is high, since it changes flake.lock");
+	expect(body).toContain(
+		"## Waiting\n\n- Maintainer (action): this bump needs a review, since it changes .github/workflows/nightly.yml",
+	);
 	expect(body).toContain("`quest review`");
 	expect(body).not.toContain("no review");
 	expect(body).toContain("pins in `.github/workflows/nightly.yml` to v1.0.0");
@@ -498,22 +501,6 @@ describe("bumpPass", () => {
 		expect(landed).not.toHaveBeenCalled();
 	});
 
-	test("leaves a bump touching a path RISK.md holds high for review, never landing it", async () => {
-		const target = world();
-		commitBase(target, { "RISK.md": "# Risk\n\n## High\n\n- `flake.lock` - it supplies the release shell\n" });
-		const ctx = context(target);
-		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW} review`]);
-		// Ready, not a draft, which GitHub Free's private repositories cannot open.
-		expect(target.pulls[0]).toMatchObject({ draft: false });
-		expect(target.pulls[0].body).toContain(
-			"this bump is high, since it changes flake.lock, which is always high: it supplies the release shell",
-		);
-		expect(target.pulls[0].body).not.toContain("no review");
-		// Later passes at the same release leave it to the maintainer.
-		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
-		expect(landed).not.toHaveBeenCalled();
-	});
-
 	test("moves a workflow's QUEST_TAG and QUEST_SHA256 pin to the release and its asset's digest", async () => {
 		const target = world();
 		commitBase(target, { ".github/workflows/nightly.yml": nightly("v0.9.0", "a".repeat(64)) });
@@ -523,8 +510,11 @@ describe("bumpPass", () => {
 			nightly("v1.0.0", "c".repeat(64)).trimEnd(),
 		);
 		expect(target.pulls[0].body).toContain("pins in `.github/workflows/nightly.yml` to v1.0.0");
-		// Workflows are always high, so the bump waits for a review rather than landing.
-		expect(target.pulls[0].body).toContain("since it changes .github/workflows/nightly.yml");
+		// Workflows are protected, so the bump waits for a review rather than landing.
+		expect(target.pulls[0].body).toContain(
+			"this bump needs a review, since it changes .github/workflows/nightly.yml",
+		);
+		expect(target.pulls[0].body).not.toContain("no review");
 		expect(target.pulls[0]).toMatchObject({ draft: false });
 		expect(landed).not.toHaveBeenCalled();
 	});

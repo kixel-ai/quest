@@ -13,7 +13,7 @@ Non-goals: executing PR code inside `quest review` itself; running untrusted con
 Decided 2026-12-09 (maintainer, `/quest-plan`):
 
 - ✅ **Integration & trust boundary:** separate `quest break` command called by `/quest-review` on write-access or taken-over + live-cleared heads as an additive pass after prose review settles, preserving `quest review`'s zero-execution sandbox invariant (rejected: executing code inside `quest review` on trusted heads; replacing Seat 2 Opus during the pilot).
-- ✅ **Eligibility, A/B split, & model:** 25% deterministic pilot (75% control) on `L`-`XL` PRs (amended 2026-12-10 when `RISK.md` and `low`/`medium`/`high` risk tiers were scheduled for deletion in [delete-risk-classification.md](/quest/m1/delete-risk-classification.md), replacing the original High-risk `M`-`XL` filter with size-only `L`-`XL` to keep a comparable volume without `tier`), running `gpt-6.2-sol` at the nominal `REVIEWS[size]` Codex effort (`sol("xhigh")` across `L`/`XL`, unaffected by `reviewShift`, so cost and catch rate are not confounded with rung exploration) in an isolated disposable worktree through `quest gate` (rejected: 75% on `L`/`XL`; 25% on all `M`-`XL` PRs).
+- ✅ **Eligibility, A/B split, & model:** 25% deterministic pilot (75% control) on `L`-`XL` PRs (amended 2026-12-10 when [kixel-ai/quest#1823](https://github.com/kixel-ai/quest/pull/1823) deleted `RISK.md` and `low`/`medium`/`high` risk tiers, replacing the original High-risk `M`-`XL` filter with size-only `L`-`XL` to keep a comparable volume without `tier`), running `gpt-6.2-sol` at the nominal `REVIEWS[size]` Codex effort (`sol("xhigh")` across `L`/`XL`, unaffected by `reviewShift`, so cost and catch rate are not confounded with rung exploration) in an isolated disposable worktree through `quest gate` (rejected: 75% on `L`/`XL`; 25% on all `M`-`XL` PRs).
 - ✅ **Gating behavior:** blocking in `/quest-review` on a verified failing reproducer that violates a documented contract, stated quest Goal, or explicit invariant, evaluated skeptically like a review finding (normally fixed, keeping the reproducer as a regression test when existing suites lack that coverage, or refuted/accepted via `QUEST_USER_ASKED=1` if it challenges an intended change) (rejected: shadow / report-only first).
 
 Shared design, settled here for every child:
@@ -25,6 +25,5 @@ Shared design, settled here for every child:
 
 ## Related
 
-- [Upgrade shipped rules and skills for code-level verification, 10x planning, and prose sunset](/quest/m1/deterministic-verification-and-plan-ambition.md) - sibling quest updating Quest's rules and skills
-- [Mistake audit](/quest/m1/mistake-audit.md) - tracks contract (25%) and race (22%) escapes that `quest break` targets
+- [Mistake audit](/quest/m1/mistake-audit.md) - tracks contract and race escapes that `quest break` targets
 - [Model check](/quest/m1/model-check.md) - reviews pilot cost/quality readouts and ladder updates

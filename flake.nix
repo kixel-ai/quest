@@ -131,17 +131,22 @@
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          shell.packages = with pkgs; [
-            # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
-            # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
-            nodejs_24
-            # Exports and prices `quest usage`'s sessions.
-            token-max.packages.${system}.default
-            # GNU time, which the gate's cancellation tests put between Bash and their leaf.
-            time
-            # The visibility server's database, which packages/server's tests start a throwaway copy of.
-            clickhouse
-          ];
+          shell.packages =
+            with pkgs;
+            [
+              # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
+              # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
+              nodejs_24
+              # Exports and prices `quest usage`'s sessions.
+              token-max.packages.${system}.default
+              # GNU time, which the gate's cancellation tests put between Bash and their leaf.
+              time
+              # The visibility server's database, which packages/server's tests start a throwaway copy of.
+              clickhouse
+            ]
+            # The node_modules hook's lock, which `lib.mkFlake`'s util-linux provides on Linux.
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ flock ];
+          shell.shellHook = builtins.readFile ./nix/node-modules-hook.sh;
           # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
           # have no /usr/share/zoneinfo.
           shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";

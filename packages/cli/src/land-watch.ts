@@ -976,6 +976,7 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 	const active = new Map<number, { id: string; head: string; enqueued: number }>();
 	const removed = new Map<number, Set<string>>();
 	return (pulls: ObjectValue[], github: GitHub) => {
+		const picks: Parameters<QueueReporter["snapshot"]>[0] = [];
 		const current = new Set<number>();
 		const open = new Set<number>();
 		for (const pull of pulls) {
@@ -1004,8 +1005,11 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 			const entry = object(pull.mergeQueueEntry);
 			active.set(number, { id: string(pull.id), head, enqueued: Date.parse(string(entry.enqueuedAt)) });
 			const state = entry.state;
-			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
+			const testing = state === "AWAITING_CHECKS" || state === "MERGEABLE";
+			report(number, head, testing ? "testing" : "queued");
+			picks.push({ number, enqueuedAt: string(entry.enqueuedAt), testing });
 		}
+		report.snapshot(picks);
 		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
 		for (const [number, { id, head }] of active) {
 			if (current.has(number)) continue;

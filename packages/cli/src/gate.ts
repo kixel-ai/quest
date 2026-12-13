@@ -8,7 +8,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	createReadStream,
-	existsSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
@@ -18,6 +17,8 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	type FSWatcher,
+	watch,
 	writeFileSync,
 } from "node:fs";
 import { availableParallelism, constants, cpus, hostname, tmpdir, totalmem, userInfo } from "node:os";
@@ -41,7 +42,7 @@ import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import { cgroupMetrics, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
+import { cgroupMetrics, ciSlice, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import { type Charge, charge, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
 
@@ -102,7 +103,8 @@ export interface Host<T extends Entry = Admission> {
 	 * published since `base` was read, so the caller reads the ledger again and decides afresh.
 	 */
 	publish(base: Ledger<T>, admissions: T[]): boolean;
-	sleep(ms: number, signal: AbortSignal): Promise<void>;
+	/** Resolves after `ms`, or, given the `version` a waiting caller decided against, as soon as a newer one is published. */
+	sleep(ms: number, signal: AbortSignal, version?: number): Promise<void>;
 }
 
 /**
@@ -123,7 +125,11 @@ export type Waiting = Exclude<WaitReason, "load">;
 /** Milliseconds a caller waited in the queue, and for available memory once the CPU budget had room for it. */
 export type Waited = Record<Waiting, number>;
 
-/** How often a waiting caller reads the ledger again, which bounds how long freed room stays unused. */
+/**
+ * How often a waiting caller reads the ledger again when nothing publishes, which bounds how long freed memory, or room
+ * a dead caller held, stays unused. A publish, such as a release, wakes callers waiting in the queue at once (see
+ * `wake`); callers waiting for memory still read every POLL_MS.
+ */
 export const POLL_MS = 250;
 
 /**
@@ -246,10 +252,9 @@ function sliceCap(shown: string): number {
 }
 
 /**
- * Count reclaimable host cache and the headroom of every enclosing memory cgroup. With `uid`,
- * a command that runs in that user's `background.slice` also counts the slice's headroom, so a
- * slice at its cap reads as full however much the host and the caller's own cgroups have free.
- * Its cap bounds `total` too, so a command's budget (see `hostLimits`) fits under it.
+ * Bound host RAM and available memory by the command's cgroup and its ancestors. With `uid`,
+ * the command gets a new scope in that user's `background.slice`, so the caller's own scope
+ * limits neither the command's budget nor the headroom shared with other gated commands.
  */
 export function linuxMemory({
 	proc = "/proc",
@@ -305,22 +310,16 @@ export function linuxMemory({
 		}
 		return own;
 	};
-	const path = /^0::(.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
-	if (path === undefined) throw new Error("gate needs the unified cgroup hierarchy (cgroup v2)");
-	bound(resolve(cgroups), path);
-	// The slice need not enclose the caller, as for a login session outside the user manager.
-	if (uid !== undefined && existsSync(join(cgroups, "cgroup.controllers"))) {
-		const slice = slicePath(uid);
-		// The slice has no cgroup until a scope first runs in it, as after login, though systemd
-		// caps it from then, and it may vanish again: ask systemd whenever its own limits went
-		// unread (see `showSlice`). Nothing runs in it then, so its cap is all its headroom. Once
-		// it exists its files answer. A walk from a slice that does not exist still reads its
-		// ancestors' limits.
-		if (!bound(resolve(cgroups), slice)) {
-			const cap = sliceCap(show(uid));
-			total = Math.min(total, cap);
-			available = Math.min(available, cap);
-		}
+	if (uid === undefined) {
+		const path = /^0::(.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
+		if (path === undefined) throw new Error("gate needs the unified cgroup hierarchy (cgroup v2)");
+		bound(resolve(cgroups), path);
+	} else if (!bound(resolve(cgroups), slicePath(uid))) {
+		// Before the first scope starts, or after the last exits, the slice may have no cgroup.
+		// The walk still counts its ancestors. The empty slice has its full configured cap free.
+		const cap = sliceCap(show(uid));
+		total = Math.min(total, cap);
+		available = Math.min(available, cap);
 	}
 	return { total, available };
 }
@@ -703,8 +702,61 @@ function ledgerHost<T extends Entry>(
 			}
 			return true;
 		},
-		sleep: (ms, signal) => sleep(ms, undefined, { signal }),
+		sleep: (ms, signal, version) =>
+			version === undefined ? sleep(ms, undefined, { signal }) : wake(directory, latest, version, ms, signal),
 	};
+}
+
+/**
+ * Resolve after `ms`, or once `latest()` passes `version`. Watches the ledger's directory, registered before reading
+ * `latest()` so a publish during setup still wakes. An event only prompts the caller to decide again on the ledger;
+ * it never admits. Where the directory cannot be watched, as before any publish created it or past the host's watch
+ * limits, the timeout alone wakes, as a plain poll.
+ */
+function wake(
+	directory: string,
+	latest: () => number,
+	version: number,
+	ms: number,
+	signal: AbortSignal,
+): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) return reject(signal.reason);
+		let watcher: FSWatcher | undefined;
+		const done = (error?: unknown) => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", abort);
+			watcher?.close();
+			watcher = undefined;
+			if (error === undefined) resolve();
+			else reject(error);
+		};
+		const abort = () => done(signal.reason);
+		const check = () => {
+			try {
+				if (latest() !== version) done();
+			} catch {
+				// The caller's next ledger read reports it.
+				done();
+			}
+		};
+		const timer = setTimeout(done, ms);
+		signal.addEventListener("abort", abort, { once: true });
+		try {
+			// A publish writes a draft, links it as the new version, removes the draft, and prunes older versions:
+			// only the link can move `latest()`, so draft events are skipped.
+			watcher = watch(directory, { persistent: false }, (_, name) => {
+				if (!name?.endsWith(".tmp")) check();
+			});
+			watcher.on("error", () => {
+				watcher?.close();
+				watcher = undefined;
+			});
+		} catch {
+			watcher = undefined;
+		}
+		check();
+	});
 }
 
 /**
@@ -770,10 +822,21 @@ export async function hold(host: Host, admission: Admission, signal: AbortSignal
  */
 export type Lane = "queue" | "light" | "priority";
 
+/** What holds a waiting caller, and where it stands. */
+export interface Wait {
+	reason: Waiting;
+	/** Callers ranked ahead of it in the queue; none for a priority caller, which takes no place. */
+	ahead: number;
+	/** Callers waiting in the queue, it included where it holds a place. */
+	queued: number;
+	/** Admitted commands still running. */
+	running: number;
+}
+
 /** How `admit` waits for one caller. */
 export interface AdmitOptions {
 	/** Told each time the caller waits, with what holds it. */
-	waiting?: (reason: Waiting) => void;
+	waiting?: (wait: Wait) => void;
 	/** How the caller is admitted; `queue` when omitted. */
 	lane?: Lane;
 	/** Which callers a queued one waits behind (see `rank`); `start` when omitted. */
@@ -812,7 +875,7 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
 
 /**
  * Wait until the host has room for a command charged `charge`, then record its admission, which holds that charge
- * until `release` or until its gate ends; either frees it for the next caller within POLL_MS.
+ * until `release` or until its gate ends; a release frees it for the next caller at once, a gate's end within POLL_MS.
  *
  * A queued or light caller records its place, with its charge, when it starts waiting. Waiting callers start in rank
  * order: every `finish` caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its
@@ -918,8 +981,9 @@ export async function admit(
 			admission = entry;
 			return true;
 		}
-		waiting?.(reason);
-		await host.sleep(POLL_MS, signal);
+		waiting?.({ reason, ahead: ahead.length, queued: queued.length, running: admitted.length });
+		// Only a publish can make room in the queue; a memory waiter would spend a reading, a spawn on macOS, per publish.
+		await host.sleep(POLL_MS, signal, reason === "queue" ? ledger.version : undefined);
 		// A clock stepped backward measures no wait.
 		waited[reason] += Math.max(0, host.now() - now);
 		return false;
@@ -1078,7 +1142,7 @@ function background(unit: string, enclosing: string | null): Measuring {
 				env: { ...env, [GROUP]: undefined },
 				cancel,
 				within: enclosing,
-				slice: BACKGROUND_SLICE,
+				slice: ciSlice(enclosing) ?? BACKGROUND_SLICE,
 				// Not sampled on entry, which would read the launcher's shell before the command starts. A run too short
 				// for one sample has no peak here, so the gate falls back to the cgroup's `memory.peak`.
 				entered(group) {
@@ -1328,6 +1392,10 @@ const notices: Record<Waiting, string> = {
 	queue: "quest gate: waiting for room in the host's CPU budget",
 };
 
+/** The line a waiting gate prints, so a caller can tell a draining queue from a hang. */
+export const waitNotice = ({ reason, ahead, queued, running }: Wait) =>
+	`${notices[reason]} (${ahead} ahead of ${queued} queued, ${running} running)`;
+
 /**
  * Set to `finish` by work on an open PR, such as /quest-iterate and /quest-review, so its commands wait
  * ahead of new work's (see `admit`); `start`, the default, otherwise.
@@ -1497,13 +1565,14 @@ async function gated(
 	// A nested invocation executes inside the already admitted command.
 	if (history !== undefined) {
 		const tier = stageTier();
-		const shown = new Set<Waiting>();
+		// The place last printed for each reason, so a caller flipping between them is not reprinted every poll.
+		const shown = new Map<Waiting, number>();
 		try {
-			const notice = (reason: Waiting) => {
-				if (collect) observed.waitReason ??= reason;
-				if (shown.has(reason)) return;
-				shown.add(reason);
-				process.stderr.write(`${notices[reason]}\n`);
+			const notice = (wait: Wait) => {
+				if (collect) observed.waitReason ??= wait.reason;
+				if (shown.get(wait.reason) === wait.ahead) return;
+				shown.set(wait.reason, wait.ahead);
+				process.stderr.write(`${waitNotice(wait)}\n`);
 			};
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);

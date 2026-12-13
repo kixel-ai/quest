@@ -1,7 +1,8 @@
 name: nix-cache
 
-# Publishes this repository's dev shell to nix.kixel.quest with the pushed commit's own quest cache push, so hosts and
-# jobs substitute it instead of building it. Nothing waits on it, so it runs on GitHub's runners. Every push runs, not
+# Publishes this repository's dev shell and quest package to nix.kixel.quest, on x86_64-linux and aarch64-linux, with the
+# pushed commit's own quest cache push, so hosts and jobs substitute them instead of building them. Nothing waits on it,
+# so it runs on GitHub's runners and never contends with the merge queue. Every push runs, not
 # only one changing the flake: the CI cache drops a path 30 days after its last upload, and a push that reuses a path
 # copies it anew once it is over 7 days old. The heavier verification steps (second idempotency push and fresh-store
 # substitution) run only when the push uploaded new paths, on manual dispatch, or on the daily schedule: never gated on
@@ -25,7 +26,12 @@ permissions:
 jobs:
   push:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    # One native runner per architecture; a transient failure on one never cancels the other's publish.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -35,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
-      - name: Publish the dev shell
+      - name: Publish the dev shell and quest package
         id: publish
         run: |
           set -o pipefail
@@ -60,12 +66,13 @@ jobs:
             echo "::error::a second quest cache push still found paths to upload" >&2
             exit 1
           fi
-      # A store that trusts only nix.kixel.quest's key substitutes the profile quest cache push published, as a host
-      # entering the dev shell would.
-      - name: Check a fresh store substitutes the dev shell
+      # A store that trusts only nix.kixel.quest's key substitutes the profile and package quest cache push published, as
+      # a host entering the dev shell or installing quest would.
+      - name: Check a fresh store substitutes the dev shell and quest package
         if: github.event_name != 'push' || steps.publish.outputs.uploaded == 'true'
         run: |
           nix develop --profile "$RUNNER_TEMP/shell" --command true
+          package=$(nix build --no-link --print-out-paths .#default)
           nix copy --from https://nix.kixel.quest --to "$RUNNER_TEMP/fresh" \
             --option trusted-public-keys "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" \
-            "$(readlink -f "$RUNNER_TEMP/shell")"
+            "$(readlink -f "$RUNNER_TEMP/shell")" "$package"
