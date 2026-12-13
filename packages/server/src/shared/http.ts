@@ -1,7 +1,7 @@
 // Request and response helpers the handlers share.
 
-/** The request body as bytes, or null once it passes `limit` bytes, read no further than that. */
-export async function boundedBytes(request: Request, limit: number): Promise<Buffer | null> {
+/** The body as bytes, or null once it passes `limit` bytes, read no further than that. */
+export async function boundedBytes(request: Request | Response, limit: number): Promise<Buffer | null> {
 	if (Number(request.headers.get("Content-Length") ?? 0) > limit) return null;
 	if (request.body === null) return Buffer.alloc(0);
 	const chunks: Uint8Array[] = [];
@@ -14,8 +14,8 @@ export async function boundedBytes(request: Request, limit: number): Promise<Buf
 	return Buffer.concat(chunks);
 }
 
-/** Decode a bounded request as UTF-8. */
-export async function bounded(request: Request, limit: number): Promise<string | null> {
+/** Decode a bounded body as UTF-8. */
+export async function bounded(request: Request | Response, limit: number): Promise<string | null> {
 	return (await boundedBytes(request, limit))?.toString("utf8") ?? null;
 }
 

@@ -1334,6 +1334,10 @@ test("a nested gate can own its descendants without admitting them again", () =>
 	const beside = owner({}, worktree);
 	expect([direct, inside]).not.toContain(beside.run);
 	expect(beside.unit).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
+	expect(beside.group).toBe(beside.unit);
+	// Beside a CI stage, the scope runs in the stage's slice, where others read its tmpfs.
+	const stage = owner({}, cgroup("quest-ci-0f18849e-1c60.scope"));
+	expect(stage.group).toBe(`background-questci0f18849e1c60.slice/${stage.unit}`);
 });
 
 /** Gone, or a zombie its new parent has not reaped yet: either way it runs no code. */

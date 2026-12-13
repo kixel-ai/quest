@@ -80,9 +80,11 @@ const swapped = (path: string) =>
 	[...path].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join("");
 
 test("the profile quotes paths as SBPL strings and refuses a control character", () => {
-	const at = { programs: ['/opt/a"b\\c/agy'] as [string], turn: "/t", home: "/t/home" };
-	expect(agyProfile(at)).toContain('(subpath "/opt/a\\"b\\\\c/agy")');
-	expect(() => agyProfile({ ...at, turn: "/t\nx" })).toThrow("control character");
+	const turn = realpathSync(tempDir());
+	const program = join(turn, 'a"b\\c', "agy");
+	const at = { programs: [program] as [string], turn, home: join(turn, "home") };
+	expect(agyProfile(at)).toContain(`(subpath ${JSON.stringify(program)})`);
+	expect(() => agyProfile({ ...at, turn: `${turn}\nx` })).toThrow("control character");
 });
 
 test("the run's home holds a copy of the login's scope and a link to the keychains, and nothing else of the user's", () => {

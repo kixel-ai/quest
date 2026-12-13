@@ -451,8 +451,8 @@ rewrote, or one side removed while the other edited, keep the usual conflict
 markers. A binary file the driver still receives, through an older
 `quest/**` line, is left as ours with an exit status of 1 when this version's
 `quest resolve` is on the merge's PATH, so git records an ordinary binary
-conflict instead of aborting the merge. Any `quest`
-command registers the driver in a fresh clone or worktree whose
+conflict instead of aborting the merge. A repository
+command such as `quest check` registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr
 that the file's link lists were not auto-resolved. GitHub's merges ignore
@@ -466,7 +466,7 @@ invocation defaults to seven-character markers and `ours`/`base`/`theirs`;
 them. Labels must fit on one line. The fallback carries the same Git metadata
 when `quest` is missing or too old to accept those options.
 
-The next `quest` command registers the driver when no config sets one; a driver
+The next repository command registers the driver when no config sets one; a driver
 already configured is preserved.
 
 A clean merge can still leave this branch's list links to quests the base
@@ -1653,9 +1653,108 @@ and later picks, so only a writer's push, which moves the head away, ends it.
 A writer can push to the repository: an owner, or a member or collaborator
 whose permission GitHub reports as write or higher. A bot is never one.
 
+## Publish live host metrics
+
+Run `quest host-metrics /etc/quest/host.json` in the foreground on an opted-in
+host. Stop with Ctrl-C. Only this command starts the publisher. It needs no
+checkout or Quest login. It has no role in gate admission, CI or the durable
+records configured by `quest setup`.
+
+Use a private MoQ project. Only `host`, `relay` and `grant` are required.
+Use absolute paths, HTTPS (loopback HTTP works for local services), and
+public-safe aliases for the host and each resource. The command rejects
+unknown fields. Here is a complete example.
+
+```json
+{
+  "host": "build",
+  "relay": "https://cdn.moq.pro/example",
+  "grant": "/run/quest/publish.jwt",
+  "intervalMs": 5000,
+  "node": "http://127.0.0.1:9100/metrics",
+  "cache": "http://127.0.0.1:9090/metrics",
+  "cgroup": "/sys/fs/cgroup/ci.slice",
+  "mounts": [{"id":"data","path":"/data","floorBytes":10737418240}],
+  "services": [{"id":"worker","unit":"worker.service"}],
+  "disks": [{"id":"storage","device":"sda"}],
+  "interfaces": [{"id":"lan","device":"eth0"}]
+}
+```
+
+The grant file contains a raw signed JWT. On Unix it must belong to the
+service user with mode 0400 or 0600. For the example, set `root` to
+`example`, `publish` to exactly `["hosts/build"]` (no wildcard spelling)
+and `exp` to Unix seconds. The publisher checks these claims locally and
+the relay verifies the signature. Replace the file atomically to rotate.
+The publisher checks every second and at expiry, disconnects on loss and
+waits for a valid grant. Change other settings by restarting.
+
+- Each tick (default interval five seconds) reads configured Prometheus text
+  endpoints. Node exporter supplies CPU, memory, pressure, file systems,
+  device bytes and systemd failed state. Set `"check":true` on a mount or
+  service to use existing textfile checks exclusively. Match by the configured
+  `id` label. Expose `quest_service_failed` or `quest_mount_present` as 0/1,
+  with `quest_mount_total_bytes`, `quest_mount_free_bytes` for present mounts
+  and optional `quest_mount_floor_bytes` overriding the configured floor.
+  Absent checks are unchecked. A missing mount is distinct from zero free bytes.
+- Omit `node` for native CPU and configured mount checks, Linux and macOS
+  memory, and Linux pressure. Device counters then report unavailable and
+  services unchecked. Only the optional aggregate Linux cgroup measures CI.
+- The cache endpoint supplies `mbx_cache_action_hits_total` and
+  `mbx_cache_action_misses_total`. Divide hit deltas by total lookup deltas
+  only within an epoch and with a positive denominator. An empty interval
+  has unknown hit rate. Local hits can bypass this server entirely.
+
+### Read one snapshot
+
+Give a separate reader a subscribe-only JWT for the same project and path.
+Run this as a Bun script at the checkout root with dependencies installed.
+The publisher serves complete state on the timed `snapshot` track over
+MoQ Lite 07 on WebSocket. Each reader can skip directly to the newest frame.
+
+```ts
+import { readFileSync } from "node:fs";
+import { Connection, Origin, Path } from "@moq/net";
+import { Snapshot } from "@moq/json";
+import { parseHostSnapshot } from "./packages/protocol/src/host";
+
+const scope = Path.from("hosts/build");
+const origin = new Origin.Producer();
+const session = await Connection.connect({
+  url: new URL("https://cdn.moq.pro/example"),
+  versions: ["moq-lite-07"],
+  tokens: [readFileSync("/run/quest/read.jwt", "utf8").trim()],
+  consume: origin,
+});
+const request = origin.request(scope);
+try {
+  const broadcast = await request.broadcast();
+  const reader = new Snapshot.Consumer({ track: broadcast.track("snapshot") });
+  try {
+    const frame = await reader.latest();
+    if (frame) console.log(parseHostSnapshot(frame.value, scope));
+  } finally {
+    reader.close();
+    broadcast.close();
+  }
+} finally {
+  request.close();
+  session.abort();
+  origin.close();
+}
+```
+
+Version 1 identifies a producer by `startedAt` and `incarnation`. Its
+`sample` increases across reconnects. Times are Unix milliseconds. Key
+each source by kind and id. An error retains the last observation with
+its original `observedAt`, if any. Deduplicate on that time. Compare
+cumulative seconds, device bytes or lookup counts only between observations
+in the same epoch. Memory, core counts, mount readings and checks are point
+samples. The [fixture](packages/protocol/test/host.json) shows these states.
+
 ## Gate CPU-heavy commands
 
-`quest gate [--timeout <duration>] <command> [args...]` holds a CPU-heavy command until the host has
+`quest gate [--timeout <duration>] [--tmpfs <size>] <command> [args...]` holds a CPU-heavy command until the host has
 room for it, across all of a user's repositories and worktrees:
 
 ```sh
@@ -1691,6 +1790,35 @@ With cmd.exe or PowerShell, run plain `quest gate` as the session's last
 command. The local SSH client runs outside the gate. If the SSH server leaves
 the gate's parent running after disconnect, the deadline still bounds the
 remote command.
+
+On Linux, `--tmpfs <size>` (such as `512M` or `8G`) runs the command on a
+private tmpfs of that cap, so scratch writes stay in memory rather than
+wearing the disk:
+
+```sh
+quest gate --tmpfs 8G sh -c 'TMPDIR=$QUEST_GATE_TMPFS exec bun run test'
+```
+
+The tmpfs is mounted at a per-run directory, exported in `QUEST_GATE_TMPFS`,
+inside a user and mount namespace of the command's own that keeps the
+caller's UID and GID, so files it creates are the caller's; other users and
+groups, such as `root`, show as `nobody`, as do the caller's supplementary
+groups, which still grant access. Only the command's processes see the mount,
+and it and its memory go when the last of them exits, as the gate's owner
+ensures once the command ends or is cancelled. A command that fills it gets
+`ENOSPC`. The cap adds to the command's memory charge, and while it runs the
+part of its cap it has not filled stays claimed against every later gated
+command's available memory, so later gated commands cannot start into the
+room a tmpfs run may still fill. Its recorded working set leaves out the
+tmpfs, which the cap already charges, read as its scope's shared memory up to
+the cap.
+Keep caches and failure artifacts that must outlive the run on disk. The gate
+fails, before admission, on other platforms, where unprivileged user
+namespaces are disabled, without util-linux 2.38's `unshare --map-user`, or
+for a cap that leaves less than one command's memory of usable memory. A
+nested gate, such as one in a `quest test` task, refuses `--tmpfs` before
+mounting anything, since it runs inside an admitted command and no admission
+would charge its cap; pass it to the outermost gate instead.
 
 Like every command Quest runs, the gated command gets the environment Quest was
 started with. Quest never loads the working directory's `.env` files, as Bun
@@ -3823,8 +3951,8 @@ which only an older `quest` sent. Cache savings include each unit’s cache look
 time and SHA-256 key (which hashes keyed variables by value) and, for units
 that ran, the batch finish time and whether they passed. Skipped units, units
 without a lookup, and passes with malformed reports or changed inputs carry
-no key. Quest samples no OS or cache-server metrics;
-run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
+no key. `quest records flush` samples no OS or cache-server metrics.
+Run [`quest host-metrics`](#publish-live-host-metrics) separately for live snapshots. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a
 scope), which stays on this host. Uploads stay queued under

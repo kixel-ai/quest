@@ -91,15 +91,10 @@ export interface Upstream {
  * stops the walk. An ancestor is reached with the same URL scheme as the
  * remote. Off GitHub, the remote is its own upstream. The head repository is where the
  * remote pushes, which may be a fork even when it fetches from upstream. Repository metadata may be up to
- * {@link METADATA_TTL} old unless `fresh`, which a caller acting on push permission asks for.
+ * {@link METADATA_TTL} old.
  */
-export async function upstream(
-	root: string,
-	remote: Remote,
-	deps: ClaimDependencies,
-	{ fresh = false }: { fresh?: boolean } = {},
-): Promise<Upstream> {
-	const ttl = fresh ? undefined : METADATA_TTL;
+export async function upstream(root: string, remote: Remote, deps: ClaimDependencies): Promise<Upstream> {
+	const ttl = METADATA_TTL;
 	const source = remoteRepository(remote);
 	if (source.repository === null) {
 		return {
@@ -228,7 +223,7 @@ async function repositoryInfo(
 }
 
 /** Whether `repository`'s default branch has `path`. Only a 404 says no; any other failure throws. */
-async function has(client: GitHub, repository: Repository, path: string): Promise<boolean> {
+export async function has(client: GitHub, repository: Repository, path: string): Promise<boolean> {
 	const encoded = path.split("/").map(encodeURIComponent).join("/");
 	const response = await client.request(`${repositoryPath(repository)}/contents/${encoded}`, { allow: [404] });
 	return response.status !== 404;

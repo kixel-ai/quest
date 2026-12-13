@@ -85,7 +85,9 @@ import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
 import { BACKLOG, gate } from "./gate";
+import { tmpfsSize } from "./gate-tmpfs";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
+import { localHistory } from "./local-history";
 import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
@@ -241,7 +243,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		fetch: globalThis.fetch,
 		now: Date.now,
 		sleep,
-		github: () => gitHubDependencies(warn, quota),
+		github: () => ({
+			...gitHubDependencies(warn, quota),
+			localHistory: localHistory(root()),
+		}),
 		warn: (line) => {
 			if (forgeWarned.has(line)) return;
 			forgeWarned.add(line);
@@ -272,7 +277,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	/** The PR `value` names, with the GitHub forge taking its writes. */
 	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
 		pull: pullRequest(value, root()),
-		writes: new GitHubWrites(gitHubDependencies(warn), landingCheck(root())),
+		writes: new GitHubWrites(
+			{ ...gitHubDependencies(warn), localHistory: localHistory(root()) },
+			landingCheck(root()),
+		),
 	});
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
@@ -338,6 +346,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"For SSH, gate the remote command on its own connection without a pty. Use " +
 				"`ssh -S none host 'cd <dir> && exec quest gate <command>'` in a POSIX shell, " +
 				"or run `quest gate <command>` as the last command in cmd.exe or PowerShell.\n\n" +
+				"On Linux, --tmpfs <size> runs the command on a private tmpfs of that cap, mounted in a user and mount " +
+				"namespace of its own that keeps the caller's UID and GID (other users and groups, including supplementary " +
+				"groups, which still grant access, show as nobody), at a " +
+				"per-run directory exported in QUEST_GATE_TMPFS; point TMPDIR or build output there to keep scratch writes " +
+				"off disk. The mount and its memory go when the command's last process exits. The cap adds to the " +
+				"command's memory charge, and each running command's unfilled cap stays claimed against later commands' " +
+				"available memory. It fails on other platforms, where unprivileged user namespaces or util-linux " +
+				"2.38+ unshare are missing, for a cap that leaves less than one command's memory, and in a nested gate, " +
+				"whose cap no admission would charge.\n\n" +
 				"In an agent session, where CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID is set, an outermost gate logs " +
 				"its time queued and running under $XDG_STATE_HOME/quest/waits for the session's record; a log it cannot " +
 				"write fails the gate.",
@@ -348,14 +365,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Time from admission, such as 90m, 2h, or 250ms (default: 55m, or longer as learned from recent successes up to 4h; none for a nested gate)",
 			gateTimeout,
 		)
+		.option("--tmpfs <size>", "Linux only: run on a private tmpfs of this cap, such as 512M or 8G", gateTmpfs)
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { metricsOut?: string; timeout?: number }) => {
-			pending = gate([command, ...args], options).catch((error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			});
-		});
+		.action(
+			(command: string, args: string[], options: { metricsOut?: string; timeout?: number; tmpfs?: number }) => {
+				pending = gate([command, ...args], options).catch((error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				});
+			},
+		);
 
 	program
 		.command("test")
@@ -2272,6 +2292,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("host-metrics <config>")
+		.description("Publish live host snapshots over MoQ until interrupted, using a host JSON config")
+		.action((config: string) => {
+			settle(
+				import("./host/publish").then(({ publish }) => publish(config)),
+				() => {},
+			);
+		});
+
+	program
 		.command("sync-tree <repository>")
 		.description(
 			"Seed ClickHouse with the latest release, flake pins, open issues, the quest tree, open PRs, and claim branches before webhook cutover. Run on the server with its ClickHouse environment and GitHub App with Issues read access.",
@@ -2502,8 +2532,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
-				"changes. With host metrics off it removes what it queued. Quest samples no OS or cache-server metrics; " +
-				"a host's own exporters do.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
+				"changes. With host metrics off it removes what it queued. This command samples no OS or cache-server metrics. " +
+				"Run quest host-metrics separately for live snapshots.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
 		.action(() => {
 			background();
@@ -3718,7 +3748,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
+		if (
+			action.parent !== program ||
+			!["init", "uninstall", "setup", "hook", "host-metrics"].includes(action.name())
+		)
+			heal(root());
 	});
 
 	try {
@@ -3796,6 +3830,14 @@ export function argumentBoundary(argv: string[]): string[] {
 	const command = gateBoundary(argv, index + 1);
 	if (!argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
+}
+
+function gateTmpfs(value: string): number {
+	try {
+		return tmpfsSize(value);
+	} catch (error) {
+		throw new InvalidArgumentError((error as Error).message);
+	}
 }
 
 function gateTimeout(value: string): number {
