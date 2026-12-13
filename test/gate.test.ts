@@ -763,7 +763,7 @@ test("a command whose last runs were all short and light backfills, until one ru
 	const runs = fileRuns(join(tempDir(), "runs"));
 	const command = [process.execPath, "-e", ""];
 	const work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
-	const short = { ms: 1000, cpu: 0.5, memory: 64 * 2 ** 20 };
+	const short = { ms: 1000, cpu: 0.5, memory: 64 * 2 ** 20, ok: true };
 	// With fewer than RECENT_RUNS short runs, it waits in the queue.
 	for (let run = 1; run < RECENT_RUNS; run++) runs.record(work, short);
 	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
