@@ -135,6 +135,11 @@ export interface Routing {
 	 */
 	cohort: string | null;
 	passed: (RoutedModel & { reason: PassedReason })[];
+	/**
+	 * Whether the quest drew pre-start `quest advise --quest` in the plan-advice A/B: true advised, false its control.
+	 * Absent where the session runs outside that A/B, and from senders older than it.
+	 */
+	planAdvice?: boolean;
 }
 
 /** One agent session, as `quest` sends it. */
@@ -385,12 +390,12 @@ function routed(value: Record<string, unknown>, what: string, extra: string[]): 
 }
 
 /**
- * A routing decision, failing on an entry passed over twice, the one it ran among those it passed over, or an arm
+ * A routing decision, with `planAdvice` only where given, failing on an entry passed over twice, the one it ran among those it passed over, or an arm
  * without its cohort or a cohort without an arm.
  */
 export function parseRouting(value: unknown): Routing {
 	if (!isObject(value)) return fail("the routing");
-	exact(value, ["size", "picked", "arm", "cohort", "passed"], "the routing");
+	exact(value, ["size", "picked", "arm", "cohort", "passed", "planAdvice"], "the routing");
 	if (!Array.isArray(value.passed)) return fail("the routing's passed entries");
 	const picked = isObject(value.picked) ? value.picked : fail("the routed entry");
 	const routing: Routing = {
@@ -403,6 +408,7 @@ export function parseRouting(value: unknown): Routing {
 			const reason = oneOf(p.reason, PASSED_REASONS, "a passed entry's reason");
 			return { ...routed(p, "a passed entry", ["reason"]), reason };
 		}),
+		...(value.planAdvice === undefined ? {} : { planAdvice: flag(value.planAdvice, "the routing's plan advice") }),
 	};
 	if ((routing.arm === null) !== (routing.cohort === null)) fail("the routing's arm and cohort go together");
 	const key = (e: RoutedModel) => `${e.harness}\0${e.model}\0${e.effort}`;

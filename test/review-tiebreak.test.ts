@@ -117,7 +117,7 @@ agyFakes(
 			// The fixture's absolute diff path can contain the host harness name.
 			const prompt = call.stdin.replaceAll(s.repo, "<fixture>");
 			// Neither seat learns which model raised what it judges.
-			for (const name of ["gpt-6.2-sol", "claude-opus-5-5", "codex", "Codex", "Opus", "Sol"])
+			for (const name of ["gpt-6.3-astra", "claude-opus-5-5", "codex", "Codex", "Opus", "Astra"])
 				expect(prompt).not.toContain(name);
 			expect(call.stdin).toContain("[A1] medium src/lib.ts:2 Rounds down");
 		}
@@ -393,10 +393,10 @@ agyFakes("a cross-check turn that crashes is a failed check, not a failed run", 
 });
 
 agyFakes("with no advice model able to run, a disputed finding stops the run as an outage", async () => {
-	// agy offline, and Astra xhigh and Fable rejected.
+	// agy offline, and Astra xhigh rejected.
 	const { s, second } = await twoRounds(MEDIUM, {
 		FAKE_CROSS: JSON.stringify({ A1: "refute" }),
-		FAKE_FAILS: "agy,gpt-6.3-astra:xhigh,claude-fable-5-2",
+		FAKE_FAILS: "agy,gpt-6.3-astra:xhigh",
 		FAKE_OFFLINE: "1",
 		FAKE_REJECTED: "status",
 	});
@@ -543,9 +543,9 @@ agyFakes("a tiebreaker that fails over queues every cross-check and tiebreaker s
 
 agyFakes("a tiebreaker outage queues the spent cross-check and tiebreaker sessions", async () => {
 	const queued: Started[] = [];
-	// Neon's turn is cut off after spending tokens, and Astra xhigh and Fable are logged out.
+	// Neon's turn is cut off after spending tokens, and Astra xhigh is logged out.
 	const { s, run } = await disputedRun(queued, {
-		FAKE_FAILS: "gemini-4-neon,gpt-6.3-astra:xhigh,claude-fable-5-2",
+		FAKE_FAILS: "gemini-4-neon,gpt-6.3-astra:xhigh",
 		FAKE_CUT: "1",
 		FAKE_LOGGED_OUT: "1",
 	});

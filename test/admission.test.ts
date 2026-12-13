@@ -29,7 +29,6 @@ function host() {
 		now: 10 * PENDING_MS,
 		memory: Infinity,
 		dead: new Set<number>(),
-		stop: Infinity,
 	};
 	const sleeps: number[] = [];
 	const notices: string[] = [];
@@ -40,8 +39,6 @@ function host() {
 		pressure: () => 0,
 		running: (entry) => entry.pid !== undefined && !state.dead.has(entry.pid),
 		sleep: async (ms) => {
-			// A wait that outlasts the test's patience ends it, as a cancelled caller's would.
-			if (state.now >= state.stop) throw new Error("still waiting");
 			sleeps.push(ms);
 			state.now += ms;
 		},
@@ -56,15 +53,14 @@ function host() {
 	};
 	const gated = (admissions: Admission[]) => gate.publish(gate.ledger(), admissions);
 	/** Whether one more agent is admitted without waiting. */
-	const atOnce = async (held?: number) => {
-		state.stop = state.now;
-		try {
-			await admit(deps, signal, held);
-			return true;
-		} catch (error) {
-			if ((error as Error).message !== "still waiting") throw error;
-			return false;
-		}
+	const atOnce = (held?: number) => {
+		const agents = {
+			...deps.agents,
+			sleep: async () => {
+				throw new Error("unexpected sleep");
+			},
+		};
+		return admit({ ...deps, agents }, signal, { held, tryOnly: true });
 	};
 	return { state, sleeps, notices, deps, gated, atOnce };
 }
@@ -75,14 +71,11 @@ test("a fan-out fills the host's memory, and each agent frees its share once it 
 	// 15 GiB less 0, 1, and 2 agents not yet building still leaves one command's 4 GiB; a fourth would not.
 	expect([await atOnce(), await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, true, false]);
 	// The fourth waits, and starts once the first three no longer count.
-	state.stop = Infinity;
 	await admit(deps, signal);
 	expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBe(PENDING_MS);
 	expect(new Set(sleeps)).toEqual(new Set([AGENT_POLL_MS]));
 	// Each waiting call names what it waits for once, however long it waits.
-	expect(notices.filter((text) => text.startsWith("waiting"))).toEqual(
-		Array(2).fill("waiting for free memory before starting an agent"),
-	);
+	expect(notices).toEqual(["busy (memory)", "waiting for free memory before starting an agent"]);
 });
 
 test("where the host has no idle floor, as on macOS, the first agent starts whatever memory reads", async () => {
@@ -124,15 +117,44 @@ const queued = (count: number, cpu: number, pid = process.pid): Admission[] =>
 		queued: "start" as const,
 	}));
 
+test.each(["memory", "queue"])(
+	"try admission refuses %s without sleeping, logging a wait or publishing",
+	async (reason) => {
+		const { state, deps, gated, notices, atOnce } = host();
+		if (reason === "memory") state.memory = 0;
+		else gated([{ id: "run", at: state.now, ...me, cpu: 16, memory: GiB }, ...queued(20, 4)]);
+		deps.waited = async () => {
+			throw new Error("unexpected wait");
+		};
+		const before = deps.agents.ledger();
+		expect(await atOnce()).toBe(false);
+		expect(notices).toEqual([`busy (${reason})`]);
+		expect(deps.agents.ledger()).toEqual(before);
+	},
+);
+
+test.each([1, 2])("try admission rechecks %i available slots after a concurrent claim", async (slots) => {
+	const { state, deps, atOnce } = host();
+	state.memory = slots * deps.need;
+	const { publish } = deps.agents;
+	deps.agents.publish = (base, entries) => {
+		if (base.version === 0) publish(base, [{ id: "other", at: state.now }]);
+		return publish(base, entries);
+	};
+	expect(await atOnce()).toBe(slots === 2);
+	const { admissions } = deps.agents.ledger();
+	expect(admissions).toHaveLength(slots);
+	expect(admissions[0]?.id).toBe("other");
+});
+
 test("a gate queue over two CPU budgets whose head has no room pauses admission until it drains", async () => {
 	const { state, deps, gated, notices, sleeps, atOnce } = host();
 	// Three commands of 5 CPUs leave no room for a fourth on a 16-CPU budget, though they do not fill it.
 	const running = [0, 1, 2].map((i) => ({ id: `run-${i}`, at: state.now, ...me, cpu: 5, memory: GiB }));
 	gated([...running, ...queued(7, 5)]);
 	expect(await atOnce()).toBe(false);
-	expect(notices).toEqual(["waiting for gate queue backlog to drain before starting an agent"]);
+	expect(notices).toEqual(["busy (queue)"]);
 	// Once the queue is no more than two budgets, the waiting call starts.
-	state.stop = Infinity;
 	deps.agents.sleep = async (ms) => {
 		sleeps.push(ms);
 		state.now += ms;
@@ -142,6 +164,7 @@ test("a gate queue over two CPU budgets whose head has no room pauses admission 
 	deps.waited = async (start, end, reason) => void waits.push([start, end, reason]);
 	const start = state.now;
 	await admit(deps, signal);
+	expect(notices[1]).toBe("waiting for gate queue backlog to drain before starting an agent");
 	expect(waits).toEqual([[start, start + AGENT_POLL_MS, "queue"]]);
 });
 
@@ -163,7 +186,7 @@ test("memory holds name memory, even beside a backlog", async () => {
 	state.memory = 0;
 	gated([{ id: "run", at: state.now, ...me, cpu: 16, memory: GiB }, ...queued(20, 4)]);
 	expect(await atOnce()).toBe(false);
-	expect(notices).toEqual(["waiting for free memory before starting an agent"]);
+	expect(notices).toEqual(["busy (memory)"]);
 });
 
 test("an agent whose launcher exited no longer counts, and one still running counts only while it may yet build", async () => {

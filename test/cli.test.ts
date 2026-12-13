@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { ADVICE, REVIEWS, WRITERS } from "../packages/cli/src/models";
+import { ADVICE, COHORTS, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -271,6 +271,16 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 	});
 });
 
+test("no role routes work to Sol or Fable", () => {
+	const entries = [
+		...Object.values(WRITERS).flat(),
+		...COHORTS.flatMap(({ arms }) => Object.values(arms)),
+		...Object.values(REVIEWS).flatMap(({ models }) => models),
+		...Object.values(ADVICE).flatMap(({ models }) => models),
+	];
+	expect(entries.filter(({ model }) => /\b(sol|fable)\b/i.test(model))).toEqual([]);
+});
+
 test("models ranks each role's list and rejects ended writer cohorts", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
@@ -299,7 +309,7 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 	expect(tree.run("models", "XXL").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "advice")).toEqual({
 		code: 0,
-		stdout: "agy\tgemini-4-neon\thigh\ncodex\tgpt-6.3-astra\txhigh\nclaude\tclaude-fable-5-2\thigh\n",
+		stdout: "agy\tgemini-4-neon\thigh\ncodex\tgpt-6.3-astra\txhigh\n",
 		stderr: "",
 	});
 	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
