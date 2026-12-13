@@ -422,6 +422,8 @@ describe("sessionDecisions", () => {
 			...ask("q5", 5, "Pick https://github.com/Acme/Proj/pull/8, i.e. https://github.com/acme/proj/pull/8?"),
 			// A number the repository has no such PR for.
 			...ask("q6", 6, "Pick https://github.com/acme/proj/pull/99?"),
+			// Two links, one to a PR not read, which still makes it ambiguous.
+			...ask("q7", 7, "Land https://github.com/acme/proj/pull/8 or https://github.com/acme/proj/pull/99?"),
 		);
 		// The session sits on #7's branch throughout, as a coordinator may while asking about another PR.
 		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
@@ -429,9 +431,9 @@ describe("sessionDecisions", () => {
 		const on = (role: Role) =>
 			build([path], role, { branches }, { record: record(role, [7]), pulls }).map((d) => d.number);
 		for (const role of ["coordinating", "merging", "advising", "auditing"] as const)
-			expect(on(role)).toEqual([8, null, null, null, 8, null]);
+			expect(on(role)).toEqual([8, null, null, null, 8, null, null]);
 		for (const role of ["implementing", "planning", "breaking", "iterating", "reviewing"] as const)
-			expect(on(role)).toEqual([8, 7, 7, 7, 8, 7]);
+			expect(on(role)).toEqual([8, 7, 7, 7, 8, 7, 7]);
 	});
 });
 

@@ -16,7 +16,7 @@ import {
 	handBackWaits,
 } from "@kixel-ai/quest-core/core";
 import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
-import { FORK_COPY, type Posted, postedEntries } from "./posted";
+import { FORK_COPY, PULL_URL, type Posted, postedEntries } from "./posted";
 import { RECOMMENDED } from "./rules";
 import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
 import { transcriptFacts } from "./transcript";
@@ -230,15 +230,18 @@ const BRANCH_BOUND: Record<Role, boolean> = {
 function linkedPulls(answer: Answer, repository: string): Set<number> {
 	const found = new Set<number>();
 	for (const text of [answer.question, answer.header ?? ""])
-		for (const [, repo, n] of text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi))
+		for (const [, repo, n] of text.matchAll(new RegExp(PULL_URL.source, "gi")))
 			if (repo!.toLowerCase() === repository) found.add(Number(n));
 	return found;
 }
 
-/** The one PR of the repository's `pulls` an answer's question or header links, or null for none or several. */
+/**
+ * The one PR an answer's question or header links, if it is among the repository's read `pulls`, else null; several
+ * links are null even where only one was read, as `pulls` holds only recently updated PRs.
+ */
 function askedPull(answer: Answer, repository: string, pulls: Pull[]): number | null {
-	const linked = [...linkedPulls(answer, repository)].filter((n) => pulls.some((p) => p.number === n));
-	return linked.length === 1 ? linked[0]! : null;
+	const linked = [...linkedPulls(answer, repository)];
+	return linked.length === 1 && pulls.some((p) => p.number === linked[0]) ? linked[0]! : null;
 }
 
 /** The branch the session last began naming at or before `at`, epoch ms, and when, or null where it named none by then. */
