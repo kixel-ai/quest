@@ -12,7 +12,7 @@ invalidate_all = ["bunfig.toml"]
 # Nix test. Its digest names the derivation, so an edit that leaves the shell alone reuses its passes.
 shell = ["nix/", "bun.lock"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest after each main push.
-cache = ["devShells.default"]
+cache = ["devShells.default", "packages.default"]
 
 # Read-only checks, never treefmt, whose Prettier writes: a test must not rewrite the files the tests beside it read.
 [tests.format]
