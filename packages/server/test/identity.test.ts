@@ -77,6 +77,9 @@ beforeAll(async () => {
 				secret: "secret",
 				seed: tracker(db, listing, ["kq"], () => clock).seed,
 				resolve,
+				tagCommit: async () => {
+					throw new Error("unexpected release");
+				},
 				onRef: async () => {},
 				culprits: () => void culprits.schedule(),
 			},

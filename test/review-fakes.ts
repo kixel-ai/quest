@@ -65,7 +65,8 @@ try {
 	const parsed = JSON.parse(reply);
 	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
 	// Each finding above low carries the next earlier one kept open, in order; the rest are new.
-	const final = JSON.parse(reply);
+	const final = { reviewed: true, ...JSON.parse(reply) };
+	reply = JSON.stringify(final);
 	const kept = (Array.isArray(final.earlier) ? final.earlier : []).filter((each) => each.disposition === "open").map((each) => each.finding);
 	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
 	if (earlier.length > 0 && Array.isArray(final.findings)) reply = JSON.stringify({ ...final, findings: final.findings.map(carry) });
@@ -208,6 +209,7 @@ if (argv.includes("--session-id") && argv.includes("--json-schema") && !findings
 	result({
 		session_id: at("--session-id"),
 		result: "Found an off-by-one.",
+		...JSON.parse(process.env.FAKE_REVIEW_RESULT ?? "{}"),
 		usage,
 		modelUsage: {
 			"claude-small": { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },

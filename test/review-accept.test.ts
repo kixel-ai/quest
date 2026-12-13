@@ -122,9 +122,15 @@ fakes("a reply that does not match the schema fails rather than reads as clean",
 });
 
 test("the verdict is checked field by field, settling each earlier finding once", () => {
-	const scored = { score: 7, rationale: "Fix the finding.", recommendation: null, earlier: [] };
+	const scored = { reviewed: true, score: 7, rationale: "Fix the finding.", recommendation: null, earlier: [] };
+	expect(() => verdict({ structured: { ...scored, reviewed: undefined, findings: [] } }, 0)).toThrow(
+		"did not review",
+	);
 	expect(verdict({ structured: { ...scored, findings: [{ ...FINDING, line: null }] } }, 0)).toEqual({
-		...scored,
+		score: 7,
+		rationale: scored.rationale,
+		recommendation: null,
+		earlier: [],
 		findings: [{ ...FINDING, line: null }],
 	});
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
