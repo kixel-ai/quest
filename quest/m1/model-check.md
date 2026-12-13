@@ -12,7 +12,7 @@ Current ladders in `packages/cli/src/models.ts` (as of 2026-12-12, calibrated fo
 
 - **`WRITERS`:** `XS`: Sonnet 5.5 high → Astra 6.3 med → Neon med; `S`: Opus 5.5 medium → Astra 6.3 med → Neon med; `M`: Opus 5.5 high → Astra 6.3 med → Neon high (25/75 `m-backup-writer` A/B: arm A Opus high first, arm B Astra med first); `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high.
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, zero fallback, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med; `S`: Astra 6.3 med + Opus med; `M`: Astra 6.3 med + Opus high; `L`: Astra 6.3 high + Opus high; `XL`: Astra 6.3 xhigh + Opus xhigh.
-- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 → Fable 5.2 (`XS`/`S`: Neon and Fable med, Astra high; `M`-`XL`: high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%.
+- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 (`XS`/`S`: Neon med, Astra high; `M`-`XL`: Neon high, Astra xhigh). **`PLAN_ADVICE_SHARE`:** `M` 25%, `L`/`XL` 75%.
 
 What to check each milestone:
 
@@ -23,7 +23,7 @@ What to check each milestone:
    - Any proposal to relax or remove a gate needs a preregistered minimum sample size and confidence bounds per decision category, plus maintainer sign-off before changing the gate. `quest usage`'s `Decisions` table (and ClickHouse `decisions`) reports the lower bound on maintainer agreement and the upper bound on 7-day escapes, counting escapes once per PR ([Maintainer decision](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)).
    - Recommend any order, harness, or effort change as a maintainer decision in the PR; never change policy unasked.
 2. **Vendor model pins & cloud provider IDs (`packages/cli/src/models.ts`):**
-   - Compare pinned IDs (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.2-sol`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
+   - Compare pinned IDs (`claude-sonnet-5-5`, `claude-opus-5-5`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
    - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up quest if any provider lacks the new ID).
    - Refresh external benchmark rows (only suites with stated effort and cost/task) if comparing a new model generation against the PR frontier.
 3. **Sandbox check:**

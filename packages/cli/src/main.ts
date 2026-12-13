@@ -3128,7 +3128,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
 				"not fit the schema, and the output names each in a skipped line. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
 				"--effort replaces them, and passes it over to none. Each runs read-only: Codex as in `quest review`, " +
-				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
+				"in the checkout in a read-only sandbox with user configuration ignored, and agy with no shell, reading " +
 				"an export of the head (or base with --quest) and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
 				"rules case-sensitively, so on macOS it also runs on a home of its own in that directory, holding only its " +
