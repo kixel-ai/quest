@@ -822,10 +822,21 @@ export async function hold(host: Host, admission: Admission, signal: AbortSignal
  */
 export type Lane = "queue" | "light" | "priority";
 
+/** What holds a waiting caller, and where it stands. */
+export interface Wait {
+	reason: Waiting;
+	/** Callers ranked ahead of it in the queue; none for a priority caller, which takes no place. */
+	ahead: number;
+	/** Callers waiting in the queue, it included where it holds a place. */
+	queued: number;
+	/** Admitted commands still running. */
+	running: number;
+}
+
 /** How `admit` waits for one caller. */
 export interface AdmitOptions {
 	/** Told each time the caller waits, with what holds it. */
-	waiting?: (reason: Waiting) => void;
+	waiting?: (wait: Wait) => void;
 	/** How the caller is admitted; `queue` when omitted. */
 	lane?: Lane;
 	/** Which callers a queued one waits behind (see `rank`); `start` when omitted. */
@@ -970,7 +981,7 @@ export async function admit(
 			admission = entry;
 			return true;
 		}
-		waiting?.(reason);
+		waiting?.({ reason, ahead: ahead.length, queued: queued.length, running: admitted.length });
 		// Only a publish can make room in the queue; a memory waiter would spend a reading, a spawn on macOS, per publish.
 		await host.sleep(POLL_MS, signal, reason === "queue" ? ledger.version : undefined);
 		// A clock stepped backward measures no wait.
@@ -1381,6 +1392,10 @@ const notices: Record<Waiting, string> = {
 	queue: "quest gate: waiting for room in the host's CPU budget",
 };
 
+/** The line a waiting gate prints, so a caller can tell a draining queue from a hang. */
+export const waitNotice = ({ reason, ahead, queued, running }: Wait) =>
+	`${notices[reason]} (${ahead} ahead of ${queued} queued, ${running} running)`;
+
 /**
  * Set to `finish` by work on an open PR, such as /quest-iterate and /quest-review, so its commands wait
  * ahead of new work's (see `admit`); `start`, the default, otherwise.
@@ -1550,13 +1565,14 @@ async function gated(
 	// A nested invocation executes inside the already admitted command.
 	if (history !== undefined) {
 		const tier = stageTier();
-		const shown = new Set<Waiting>();
+		let shown: Wait | undefined;
 		try {
-			const notice = (reason: Waiting) => {
-				if (collect) observed.waitReason ??= reason;
-				if (shown.has(reason)) return;
-				shown.add(reason);
-				process.stderr.write(`${notices[reason]}\n`);
+			// Printed again only when the reason or its place changes, as the queue drains, not on every poll.
+			const notice = (wait: Wait) => {
+				if (collect) observed.waitReason ??= wait.reason;
+				if (shown?.reason === wait.reason && shown.ahead === wait.ahead) return;
+				shown = wait;
+				process.stderr.write(`${waitNotice(wait)}\n`);
 			};
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);

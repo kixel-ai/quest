@@ -55,6 +55,8 @@ import {
 	STARVE_MS,
 	stageTier,
 	type Tier,
+	type Wait,
+	waitNotice,
 	job,
 	scope,
 	workingSet,
@@ -152,7 +154,7 @@ const signal = new AbortController().signal;
 
 /** Admit with `options` on `host`, logging each wait to `events`. */
 const admitted = (limits: Limits, host: Host, events: string[], options: AdmitOptions = {}) =>
-	admit(limits, host, signal, { ...options, waiting: (reason) => events.push(reason) });
+	admit(limits, host, signal, { ...options, waiting: (wait) => events.push(wait.reason) });
 
 /** Whether a caller with `options` starts on `host` without waiting, else what it first waited on. */
 async function atOnce(limits: Limits, host: Host, options: AdmitOptions = {}): Promise<string> {
@@ -196,6 +198,81 @@ test("commands fill the budgets at once, and the next caller starts within a pol
 	expect(running).not.toContain(first.id);
 	expect(running).toContain(third.id);
 });
+
+test("a queued caller learns its place each time it waits, as those ahead of it start or leave", async () => {
+	const state = { now: 0, memory: Infinity };
+	const host = testHost(tempDir(), state);
+	// A build fills the budget, and two callers queued before this one.
+	const entries = [
+		{ id: "build", at: 0, ...recorded, cpu: 2, memory: GiB },
+		{ id: "a", at: 0, ...recorded, ...unit, queued: "start" as const },
+		{ id: "b", at: 0, ...recorded, ...unit, queued: "start" as const },
+	];
+	expect(host.publish(host.ledger(), entries)).toBe(true);
+	const waits: Wait[] = [];
+	const leave = ["a", "b", "build"];
+	host.sleep = async () => {
+		state.now += POLL_MS;
+		release(host, leave.shift()!);
+	};
+	await admit({ cpu: 2, memory: 64 * GiB }, host, signal, { charge: unit, waiting: (wait) => waits.push(wait) });
+	expect(waits).toEqual([
+		{ reason: "queue", ahead: 2, queued: 3, running: 1 },
+		{ reason: "queue", ahead: 1, queued: 2, running: 1 },
+		{ reason: "queue", ahead: 0, queued: 1, running: 1 },
+	]);
+	expect(waitNotice(waits[0]!)).toBe(
+		"quest gate: waiting for room in the host's CPU budget (2 ahead of 3 queued, 1 running)",
+	);
+});
+
+test.skipIf(process.platform === "win32")(
+	"a gate whose caller exits while it queues says where it waits, then leaves the queue",
+	async () => {
+		const dir = tempDir();
+		const ledger = join(dir, "ledger");
+		// A command charged past any host's CPU budget runs as this test, so the gate below waits behind it.
+		const blocker = { id: "blocker", at: Date.now(), ...recorded, cpu: 1e6, memory: 0 };
+		expect(fileHost(ledger).publish(fileHost(ledger).ledger(), [blocker])).toBe(true);
+		const gateModule = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+		const runsModule = fileURLToPath(new URL("../packages/cli/src/gate-runs.ts", import.meta.url));
+		const script = `
+			const { fileHost, gate } = await import(${quote(gateModule)});
+			const { fileRuns } = await import(${quote(runsModule)});
+			const host = { ...fileHost(${quote(ledger)}), memory: () => Infinity, pressure: () => 0 };
+			process.exitCode = await gate([process.execPath, "-e", ""], { host, runs: fileRuns(${quote(join(dir, "runs"))}) });
+		`;
+		// The gate's caller, which a harness stopping a background task kills, leaving the gate behind.
+		const caller = spawn(
+			process.execPath,
+			[
+				"-e",
+				`require("node:child_process").spawn(process.execPath, ["-e", ${quote(script)}], { stdio: "inherit" });
+				setInterval(() => {}, 1000);`,
+			],
+			{
+				stdio: ["ignore", "ignore", "pipe"],
+				env: { ...process.env, QUEST_GATE_ADMITTED: "", QUEST_GATE_PRIORITY: "", QUEST_GATE_STAGE: "" },
+			},
+		);
+		let stderr = "";
+		caller.stderr.setEncoding("utf8");
+		// The gate holds the pipe too, so it closes only once the gate exits.
+		const closed = once(caller.stderr, "close");
+		await new Promise<void>((resolve) =>
+			caller.stderr.on("data", (data: string) => {
+				stderr += data;
+				if (stderr.includes("running)\n")) resolve();
+			}),
+		);
+		expect(stderr).toBe("quest gate: waiting for room in the host's CPU budget (0 ahead of 1 queued, 1 running)\n");
+		const queued = fileHost(ledger).ledger().admissions;
+		expect(queued.map(({ queued }) => queued)).toEqual([undefined, "start"]);
+		caller.kill("SIGKILL");
+		await closed;
+		expect(fileHost(ledger).ledger().admissions).toEqual([blocker]);
+	},
+);
 
 test("a command's charge frees as soon as its gate ends, however recently it was admitted", async () => {
 	const exited = spawnSync(process.execPath, ["-e", ""]).pid;
