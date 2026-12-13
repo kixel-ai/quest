@@ -522,7 +522,7 @@ function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
 			if (entry.mode === "120000") {
 				// A link out of the input reads bytes no key covers.
 				const target = readlinkSync(join(full, entry.path), "utf8");
-				if (!inside(posix.join(posix.dirname(entry.path), target))) return null;
+				if (posix.isAbsolute(target) || !inside(posix.join(posix.dirname(entry.path), target))) return null;
 			}
 			const path = `${input}/${entry.path}`;
 			paths.set(path, { ...entry, path, input });

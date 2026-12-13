@@ -774,6 +774,11 @@ test.if(posix)("dev-shell lookup reuses an in-tree submodule path input while th
 	await expectOutcome("live", "a link out of the submodule");
 	git(sub, "rm", "-q", "--cached", "escape");
 	await expectOutcome("hit", "the link untracked again");
+	symlinkSync("/go.mod", join(sub, "absolute"));
+	git(sub, "add", "absolute");
+	await expectOutcome("live", "an absolute link");
+	git(sub, "rm", "-q", "--cached", "absolute");
+	await expectOutcome("hit", "the absolute link untracked again");
 	// An edit between reading the key and copying the snapshot leaves nothing checked or cached.
 	writeFileSync(join(sub, "data"), "before");
 	expect((await lookup(top, { EDIT: join(sub, "data") })).outcome).toBe("live");
