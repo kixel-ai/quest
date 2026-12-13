@@ -175,6 +175,29 @@ fakes("a private fork of a public upstream records only on its own PR, never ups
 	}
 });
 
+fakes("a remote fetching a public upstream and pushing to its private fork records only on the fork", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 11, body: "Upstream." }], true, [{ number: 5, body: "Own." }]);
+	writes.privateFork = true;
+	const local = /^url\.(.+)\.insteadof /.exec(git(s.repo, "config", "--get-regexp", "^url\\..*\\.insteadof$"))![1]!;
+	git(s.repo, "config", "--add", `url.${local}.insteadOf`, "https://github.com/upstream/widget.git");
+	git(s.repo, "remote", "set-url", "origin", "https://github.com/upstream/widget.git");
+	git(s.repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	try {
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stdout).toContain(
+			`record https://github.com/acme/widget/pull/5; post skipped: ${KIXEL} does not serve acme/widget\n`,
+		);
+		expect(writes.posts).toEqual([]);
+		expect(writes.attestedIn).toEqual(["acme/widget"]);
+		expect(writes.upstreamLists).toBe(0);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes(
 	"a fork with no PR upstream records its status on its own PR, posting only where Kixel Quest serves it",
 	async () => {

@@ -165,49 +165,77 @@ export interface RequestOptions {
 export const METADATA_TTL = 15 * 60_000;
 
 /**
- * Lowercase `owner/repo` names seen this process to be private forks of public parents, such as a security advisory's
- * temporary fork. Their answers are never kept on disk nor named in request logs.
+ * Whether each repository read is a private fork of a public parent, such as a security advisory's temporary fork,
+ * keyed by lowercase `owner/repo` and by `#<id>`. An isolated repository's answers are never kept on disk nor named in
+ * request logs.
  */
-const isolatedRepositories = new Set<string>();
+export type Isolation = Map<string, boolean>;
 
-/** The lowercase `owner/repo` a REST path under `/repos/` names, or null. */
-function pathRepository(pathname: string): string | null {
-	const [, root, owner, repo] = pathname.split("/");
-	if (root !== "repos" || !owner || !repo) return null;
-	return `${decodeURIComponent(owner)}/${decodeURIComponent(repo)}`.toLowerCase();
+/** The isolation each response cache's readers share, so every reader of one cache classifies a repository once. */
+const isolations = new WeakMap<ResponseCache, Isolation>();
+
+/**
+ * The key a REST path under `/repos/:owner/:repo` or `/repositories/:id` names its repository by, and whether the path
+ * is that repository's own metadata; null for any other path.
+ */
+function pathRepository(pathname: string): { key: string; metadata: boolean } | null {
+	const parts = pathname.split("/");
+	const [, root, first, second] = parts;
+	if (root === "repos" && first && second)
+		return {
+			key: `${decodeURIComponent(first)}/${decodeURIComponent(second)}`.toLowerCase(),
+			metadata: parts.length === 4,
+		};
+	if (root === "repositories" && first && /^\d+$/.test(first))
+		return { key: `#${first}`, metadata: parts.length === 3 };
+	return null;
+}
+
+/** Whether `url` reads a repository's own metadata, the answer {@link sensitive} classifies it by. */
+export function repositoryMetadata(url: URL): boolean {
+	return url.origin === API && pathRepository(url.pathname)?.metadata === true;
 }
 
 /**
- * Whether a GitHub answer at `url` must stay off disk and out of request logs: a security advisory read, a read of a
- * repository known private with a public parent, or that repository's own metadata `body`, which it then remembers for
- * the rest of the process.
+ * Whether a GitHub answer at `url` must stay off disk and out of request logs: a security advisory read, or a read of a
+ * repository `isolation` holds isolated. Given a successful metadata answer's `body`, it classifies that repository
+ * there, under its path, its current name, and its ID.
  */
-export function sensitive(url: URL, body?: string): boolean {
+export function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
 	if (url.origin !== API) return false;
 	if (url.pathname.split("/").includes("security-advisories")) return true;
 	const named = pathRepository(url.pathname);
 	if (named === null) return false;
-	if (isolatedRepositories.has(named)) return true;
-	if (body === undefined || url.pathname.split("/").length !== 4) return false;
 	let info: unknown;
-	try {
-		info = JSON.parse(body);
-	} catch {
-		return false;
-	}
-	if (typeof info !== "object" || info === null) return false;
-	const { private: hidden, fork, parent, full_name } = info as Record<string, unknown>;
+	if (body !== undefined && named.metadata)
+		try {
+			info = JSON.parse(body);
+		} catch {}
+	if (typeof info !== "object" || info === null) return isolation.get(named.key) === true;
+	const { private: hidden, parent, full_name, id } = info as Record<string, unknown>;
 	const isolated =
 		hidden === true &&
-		fork === true &&
 		typeof parent === "object" &&
 		parent !== null &&
 		(parent as Record<string, unknown>).private === false;
-	if (!isolated) return false;
-	isolatedRepositories.add(named);
-	// A renamed repository answers under its current name too.
-	if (typeof full_name === "string") isolatedRepositories.add(full_name.toLowerCase());
-	return true;
+	isolation.set(named.key, isolated);
+	// A renamed repository answers under its current name too, and `/repositories/:id` under its ID.
+	if (typeof full_name === "string") isolation.set(full_name.toLowerCase(), isolated);
+	if (typeof id === "number") isolation.set(`#${id}`, isolated);
+	return isolated;
+}
+
+/**
+ * The metadata path to read before an answer at `url` may be kept: that of a repository it names that `isolation` has
+ * not classified yet, or null.
+ */
+function unclassified(url: URL, isolation: Isolation): string | null {
+	const named = pathRepository(url.pathname);
+	if (named === null || named.metadata || isolation.has(named.key)) return null;
+	return url.pathname
+		.split("/")
+		.slice(0, named.key.startsWith("#") ? 3 : 4)
+		.join("/");
 }
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
@@ -233,12 +261,20 @@ export class GitHubReader {
 	pollInterval = 0;
 	/** The response cache, dropped after its first failure. */
 	private cache: ResponseCache | undefined;
+	/** Which repositories read are isolated, shared with every reader of the same cache. */
+	private readonly isolation: Isolation;
 
 	constructor(
 		protected readonly deps: GitHubReadDependencies,
 		protected readonly deadline = Infinity,
 	) {
 		this.cache = deps.cache;
+		let isolation = deps.cache && isolations.get(deps.cache);
+		if (!isolation) {
+			isolation = new Map();
+			if (deps.cache) isolations.set(deps.cache, isolation);
+		}
+		this.isolation = isolation;
 	}
 
 	/** The `owner/name` of the repository with `id`, or null when the read token cannot see it. */
@@ -308,13 +344,23 @@ export class GitHubReader {
 		const repeat = options.repeat ?? (await this.repeatable(url, options, started));
 		const accept = options.accept ?? "application/vnd.github+json";
 		const get = options.body === undefined && options.method === undefined;
+		// A repository is classified before any answer under it is served from or kept on disk, so a new process never
+		// caches an isolated fork's reads before it rereads the fork's metadata, which is never kept.
+		const classify =
+			get && this.cache && !sensitive(url, this.isolation) ? unclassified(url, this.isolation) : null;
+		if (classify !== null) {
+			await this.send(classify, { allow: [403, 404, 451], ttl: METADATA_TTL });
+			// Unreadable metadata tells nothing, and leaves nothing under it readable either.
+			const named = pathRepository(classify)!.key;
+			if (!this.isolation.has(named)) this.isolation.set(named, false);
+		}
 		// A sensitive answer is neither served from nor kept on disk.
-		const cache = get && !sensitive(url) ? this.cache : undefined;
+		const cache = get && !sensitive(url, this.isolation) ? this.cache : undefined;
 		const digest = options.read === "digest";
 		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
 		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
 		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
-		const cached = stored && sensitive(url, stored.body) ? undefined : stored;
+		const cached = stored && sensitive(url, this.isolation, stored.body) ? undefined : stored;
 		if (cached && options.ttl !== undefined) {
 			const age = this.deps.now() - cached.cachedAt;
 			// A clock set back leaves an age below zero, which proves nothing about freshness.
@@ -371,12 +417,15 @@ export class GitHubReader {
 				) {
 					const { status, statusText, headers } = response;
 					const etag = headers.get("etag");
+					// Classifies the repository a metadata answer describes, whether or not it is kept.
+					const hidden =
+						"text" in read && response.ok && !digest && sensitive(url, this.isolation, read.text);
 					if (
 						"text" in read &&
 						key !== undefined &&
 						status === 200 &&
 						etag &&
-						(digest || (settled(response, url, read.text) && !sensitive(url, read.text)))
+						(digest || (settled(response, url, read.text) && !hidden))
 					)
 						await this.cached(() =>
 							cache!.set(key, {

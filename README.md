@@ -177,7 +177,8 @@ the upstream is the project it forked, and the fork's own branches and PRs
 count too; a remote that fetches from upstream and pushes to a fork works the
 same way. A fork whose parent keeps no quests is its own upstream, and so is a
 private fork of a public repository, such as a security advisory's temporary
-fork, so its sessions, PRs, and reviews are never attributed to that parent. A failed
+fork, whether the remote fetches from it or only pushes to it, so its sessions,
+PRs, and reviews are never attributed to that parent. A failed
 lookup, such as an expired token or a network error, fails the command rather
 than picking a different upstream. `--remote` picks a remote other than `origin`.
 Off GitHub, only branches are checked.
@@ -508,8 +509,9 @@ unchanged read costs none of the token's GitHub quota. A repository's own
 metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
 its upstream, serves from that cache without asking GitHub for 15 minutes after
 such a read last fetched or confirmed it. Security advisory reads, and every read
-of a private fork of a public repository once its metadata shows it as one, are
-never kept. Reads acting on permissions or merge settings,
+of a private fork of a public repository, by name or by ID, are never kept: each
+process reads a repository's metadata, itself never kept for such a fork, before
+keeping any answer under it. Reads acting on permissions or merge settings,
 such as recording a review, landing, or deciding whose review or decision
 counts, always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing

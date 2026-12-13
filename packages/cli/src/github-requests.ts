@@ -12,7 +12,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { QUOTA_AGE, QUOTA_REQUEST_LIMIT } from "@kixel-ai/quest-core/core";
-import { sensitive, uncharged } from "@kixel-ai/quest-core/github/client";
+import { type Isolation, repositoryMetadata, sensitive, uncharged } from "@kixel-ai/quest-core/github/client";
 import { points } from "@kixel-ai/quest-core/github/points";
 
 export const REQUEST_HOUR = 3_600_000;
@@ -111,6 +111,8 @@ export function countGitHubRequests(
 	const dir = directory(env);
 	let lastHour: number | undefined;
 	let warned = false;
+	// Which repositories this process read are isolated, classified by their metadata as it passes.
+	const isolation: Isolation = new Map();
 	const failed = (error: unknown) => {
 		if (!warned) warn(`could not count GitHub requests: ${error instanceof Error ? error.message : String(error)}`);
 		warned = true;
@@ -165,15 +167,15 @@ export function countGitHubRequests(
 		return answered.then(
 			async (response) => {
 				// A repository's own metadata is what shows it private with a public parent.
-				const metadata = method === "GET" && response.ok && url.pathname.split("/").length === 4;
+				const metadata = method === "GET" && response.ok && repositoryMetadata(url);
 				record(
 					await charge(response, cost),
-					sensitive(url, metadata ? await response.clone().text() : undefined),
+					sensitive(url, isolation, metadata ? await response.clone().text() : undefined),
 				);
 				return response;
 			},
 			(error: unknown) => {
-				record("error", sensitive(url));
+				record("error", sensitive(url, isolation));
 				throw error;
 			},
 		);

@@ -336,10 +336,28 @@ test.each([
 		expect(found).toEqual({
 			repository: { owner: to, repo: "project" },
 			id: to === "example" ? 1 : 2,
-			fixed: false,
+			fixed: isolated,
 			isolated,
 		});
 		expect(requested.includes("/repos/example/project/contents/quest/README.md")).toBe(!isolated);
+	},
+);
+
+test.each([
+	{ fork: false, parent: false, to: "example", isolated: false },
+	{ fork: true, parent: true, to: "example", isolated: false },
+	// Fetching the public repository and pushing to its security advisory's fork works on that fork alone.
+	{ fork: true, parent: false, to: "someone", isolated: true },
+])(
+	"a checkout fetching the parent (private: $parent) and pushing to a fork (private: $fork) opens its PRs on $to",
+	async ({ fork: hidden, parent, to, isolated }) => {
+		const { client } = forkChain({ fork: hidden, parent });
+		expect(await destination(client, upstream, "", fork)).toEqual({
+			repository: { owner: to, repo: "project" },
+			id: to === "example" ? 1 : 2,
+			fixed: true,
+			isolated,
+		});
 	},
 );
 

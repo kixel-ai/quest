@@ -433,6 +433,11 @@ test("a security advisory or a private fork of a public repository is counted wi
 		),
 		Response.json({}, { headers: { "x-ratelimit-resource": "core" } }),
 		Response.json(
+			{ id: 9, full_name: "me/by-id-ghsa", private: true, fork: true, parent: { private: false } },
+			{ headers: { "x-ratelimit-resource": "core" } },
+		),
+		Response.json({}, { headers: { "x-ratelimit-resource": "core" } }),
+		Response.json(
 			{ full_name: "me/private", private: true, fork: false },
 			{ headers: { "x-ratelimit-resource": "core" } },
 		),
@@ -451,11 +456,14 @@ test("a security advisory or a private fork of a public repository is counted wi
 	// The caller still reads the whole answer.
 	expect(((await metadata.json()) as { private: boolean }).private).toBe(true);
 	await count("https://api.github.com/repos/me/quest-ghsa-xxxx/pulls/1");
+	// Read by ID, as a sender reads a fork its review was recorded on.
+	await count("https://api.github.com/repositories/9");
+	await count("https://api.github.com/repos/me/by-id-ghsa/pulls/1");
 	await count("https://api.github.com/repos/me/private");
 	attributeGitHubRequests("-");
 	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
-	expect(readFileSync(hour, "utf8")).toBe("....");
+	expect(readFileSync(hour, "utf8")).toBe("......");
 	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
-		"advisories\tGET :private\t200 core\n".repeat(3) + "advisories\tGET /repos/me/private\t200 core\n",
+		"advisories\tGET :private\t200 core\n".repeat(5) + "advisories\tGET /repos/me/private\t200 core\n",
 	);
 });

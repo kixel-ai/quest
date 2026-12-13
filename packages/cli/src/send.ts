@@ -105,6 +105,8 @@ export interface Pending {
 	/** The checkout's quest root, its `origin` on GitHub as `owner/repo`, and where its quest tree sits below the top level. */
 	root: string;
 	origin: string;
+	/** The `owner/repo` its `origin` pushes to, when that differs from where it fetches, as a fork it pushes to does. */
+	pushed?: string;
 	prefix: string;
 	/**
 	 * For a session `quest review` started, the PR it recorded on, the branch it reviewed, and the role it played
@@ -207,6 +209,8 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	// A checkout off GitHub has no PRs for a record to name.
 	if (origin === null) return { notices, queued: false };
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
+	const pushTarget = remote && remoteRepository(remote, true).repository;
+	const pushed = pushTarget && `${pushTarget.owner}/${pushTarget.repo}`.toLowerCase();
 	const target = ingestTarget(env);
 	const url = telemetryUrl(env, target);
 	const token = telemetryToken(url, env, url, target);
@@ -264,6 +268,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 		url,
 		root,
 		origin: repository,
+		...(pushed && pushed !== repository && { pushed }),
 		rules: version,
 		prefix: run(["rev-parse", "--show-prefix"]).stdout.trim(),
 		...(reviewed && { reviewed }),
@@ -491,7 +496,13 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 
 // A fork's own PR adds the fork, so every other group keeps the ID its saved cursor, backoff, and resends are under.
 const groupId = (p: Pending) =>
-	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
+	JSON.stringify([
+		p.url,
+		p.origin,
+		p.prefix,
+		...(p.reviewed?.base ? [p.reviewed.base] : []),
+		...(p.pushed ? [{ pushed: p.pushed }] : []),
+	]);
 
 type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
 
@@ -663,7 +674,7 @@ async function prepare(
 	};
 	const resolved: Prepared["groups"] = new Map();
 	for (const [id, group] of groups) {
-		const { origin, prefix, reviewed } = group[0]!.pending;
+		const { origin, pushed, prefix, reviewed } = group[0]!.pending;
 		const fork = reviewed?.base;
 		try {
 			const [owner, repo] = origin.split("/") as [string, string];
@@ -688,7 +699,12 @@ async function prepare(
 				fixed,
 			} = fork && current
 				? { repository: ownerRepo(current), id: fork.id, fixed: true }
-				: await destination(client, { owner, repo }, prefix);
+				: await destination(
+						client,
+						{ owner, repo },
+						prefix,
+						pushed === undefined ? undefined : ownerRepo(pushed),
+					);
 			if (await kixel.serves(repository)) {
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
@@ -1111,7 +1127,8 @@ export async function reportIncident(
 		encoding: "utf8",
 		env: discoveryEnv(),
 	}).stdout.trim();
-	const { repository, id: repositoryId } = await destination(client, origin, prefix);
+	const pushed = remote && remoteRepository(remote, true).repository;
+	const { repository, id: repositoryId } = await destination(client, origin, prefix, pushed ?? undefined);
 	let culprit: BreakageRecord["culprit"] = null;
 	if (incident.pull !== null) {
 		const found = await readPull(client, repository, incident.pull);

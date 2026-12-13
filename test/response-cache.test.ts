@@ -47,7 +47,9 @@ function client(cache: ResponseCache, replies: Response[], token = "token", now 
 		sleep: async () => {},
 		warn: () => {},
 		cache,
-		fetch: (async (_input, init) => {
+		fetch: (async (input, init) => {
+			// A public repository's metadata, which a reader reads once before keeping any answer under it.
+			if (new URL(String(input)).pathname === repo) return json({ full_name: "example/project", private: false });
 			sent.push(new Headers(init?.headers).get("If-None-Match"));
 			const reply = replies.shift();
 			if (!reply) throw new Error("unexpected request");
@@ -184,7 +186,9 @@ describe("ETag revalidation", () => {
 			sleep: async () => {},
 			warn: (text) => warnings.push(text),
 			cache: broken,
-			fetch: (async (_input, init) => {
+			fetch: (async (input, init) => {
+				if (new URL(String(input)).pathname === repo)
+					return json({ full_name: "example/project", private: false });
 				sent.push(new Headers(init?.headers).get("If-None-Match"));
 				return json({ id: 1 }, { etag: '"a"' });
 			}) as typeof fetch,
@@ -211,7 +215,7 @@ describe("TTL", () => {
 			"token",
 			() => clock,
 		);
-		const name = () => github.currentName({ owner: "example", repo: "project" });
+		const name = () => github.currentName({ owner: "example", repo: "meta" });
 		expect(await name()).toBe("example/project");
 		clock += METADATA_TTL - 1;
 		expect(await name()).toBe("example/project");
@@ -229,9 +233,9 @@ describe("TTL", () => {
 		const cache = diskResponseCache(directory());
 		let clock = 10_000;
 		const { github, sent } = client(cache, [json({ v: 1 }, { etag: '"c"' }), notModified()], "token", () => clock);
-		await github.request(repo, { ttl: METADATA_TTL });
+		await github.request("/repos/example/meta", { ttl: METADATA_TTL });
 		clock = 0;
-		expect(await (await github.request(repo, { ttl: METADATA_TTL })).json()).toEqual({ v: 1 });
+		expect(await (await github.request("/repos/example/meta", { ttl: METADATA_TTL })).json()).toEqual({ v: 1 });
 		expect(sent).toEqual([null, '"c"']);
 	});
 
@@ -350,6 +354,41 @@ describe("sensitive reads", () => {
 		await github.request("/repos/ME/Advisory-ghsa/pulls/1");
 		expect(sent).toEqual([null, null, null]);
 		expect(kept(path)).toBe(0);
+	});
+
+	test("a private fork read by ID is never kept, nor any read of it by name or ID after", async () => {
+		const path = directory();
+		const { github, sent } = client(diskResponseCache(path), [
+			json({ ...metadata("me/by-id-ghsa", { private: true, parent: false }), id: 77 }, { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		expect(await github.repositoryName(77)).toBe("me/by-id-ghsa");
+		await github.request("/repositories/77/pulls/1");
+		await github.request("/repos/me/by-id-ghsa/pulls/1");
+		expect(sent).toEqual([null, null, null]);
+		expect(kept(path)).toBe(0);
+	});
+
+	test("a new process rereads a repository's metadata before keeping any answer under it", async () => {
+		const path = directory();
+		// A process that read the fork's PR first, before anything told it the fork is private.
+		const first = client(diskResponseCache(path), [
+			json(metadata("me/first-ghsa", { private: true, parent: false }), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		await first.github.request("/repos/me/first-ghsa/pulls/1");
+		expect(first.sent).toEqual([null, null]);
+		expect(kept(path)).toBe(0);
+		// A public repository's metadata is kept, so the next process classifies it without asking GitHub again.
+		const second = client(diskResponseCache(path), [
+			json(metadata("me/public-of-public", { private: false, parent: false }), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		await second.github.request("/repos/me/public-of-public/pulls/1");
+		const third = client(diskResponseCache(path), [notModified({ etag: '"p"' })]);
+		await third.github.request("/repos/me/public-of-public/pulls/1");
+		expect(third.sent).toEqual(['"p"']);
 	});
 
 	test.each([

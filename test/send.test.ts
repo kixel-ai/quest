@@ -729,10 +729,27 @@ function forkOfAcme(deps: SendDependencies, visibility = { fork: false, parent: 
 }
 
 test("a private fork of a public repository sends nothing under its parent, while one of a private repository does", async () => {
-	for (const parent of [false, true]) {
+	for (const [parent, split] of [
+		[false, false],
+		[true, false],
+		// Fetching the parent and pushing to the fork, as a security advisory's checkout of its public repository does.
+		[false, true],
+		[true, true],
+	]) {
 		const env = home();
 		const root = checkout();
-		execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+		if (split) {
+			execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/acme/proj.git"]);
+			execFileSync("git", [
+				"-C",
+				root,
+				"remote",
+				"set-url",
+				"--push",
+				"origin",
+				"https://github.com/me/proj.git",
+			]);
+		} else execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
 		queue(stopped(root), env);
 		const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
 		const asked = forkOfAcme(pass.deps, { fork: true, parent });

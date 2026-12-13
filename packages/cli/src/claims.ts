@@ -126,7 +126,9 @@ export async function upstream(
 	const head = headInfo.repository;
 	// The README where this checkout's tree sits, which may be below the top level.
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
-	const up = await base(client, self, prefix, ttl);
+	// Pushing to a private fork of a public parent, such as fetching the parent and pushing to its security advisory's
+	// fork, works on that fork alone.
+	const up = headInfo.isolated ? headInfo : await base(client, self, prefix, ttl);
 	let forge: Promise<Forge> | undefined;
 	let writes: ForgeWrites | undefined;
 	const { owner, repo } = up.repository;
@@ -178,19 +180,22 @@ async function base(client: GitHub, self: Info, prefix: string, ttl: number | un
 }
 
 /**
- * The repository a checkout of `repository`, whose tree sits at `prefix`, opens its PRs on, as `upstream` finds it,
- * with its GitHub ID, and whether it is `fixed`: only a repository that is no fork opens its PRs on itself whatever its
- * parents adopt, where a fork's moves to its upstream once that keeps the quest tree. It reads fresh, since a sender
- * drops records for a name Kixel Quest does not serve.
+ * The repository a checkout fetching `repository` and pushing to `pushed`, whose tree sits at `prefix`, opens its PRs
+ * on, as `upstream` finds it, with its GitHub ID, and whether it is `fixed`: only a repository that is no fork, or an
+ * isolated one, opens its PRs on itself whatever its parents adopt, where a fork's moves to its upstream once that keeps
+ * the quest tree. It reads fresh, since a sender drops records for a name Kixel Quest does not serve.
  */
 export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
+	pushed?: Repository,
 ): Promise<{ repository: Repository; id: number; fixed: boolean; isolated: boolean }> {
 	const self = await repositoryInfo(client, repository, undefined);
-	const up = await base(client, self, prefix, undefined);
-	return { repository: up.repository, id: up.id, fixed: self.parent === null, isolated: up.isolated };
+	const head =
+		pushed === undefined || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed, undefined);
+	const up = head.isolated ? head : await base(client, self, prefix, undefined);
+	return { repository: up.repository, id: up.id, fixed: self.parent === null || up.isolated, isolated: up.isolated };
 }
 
 /** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
