@@ -95,12 +95,12 @@ describe.skipIf(process.platform === "win32")("a generator sandbox", () => {
 		writeFileSync(path, '#!/bin/sh\nset -eu\ntest -z "$' + '{QUEST_LAND_KEY:-}"\nexec "$@"\n', { mode: 0o755 });
 		return path;
 	};
-	test("only publishes declared output on trusted parents, ignoring the generator's Git metadata", () => {
+	test("only publishes declared output on trusted parents, ignoring the generator's Git metadata", async () => {
 		const { root, head, base } = history();
 		const state = tempDir();
 		const pass = generation(root, head, base) as Generation;
 		pass.generated.command[2] += " && echo tampered > code.txt && git add code.txt && echo broken > .git/config";
-		const sha = regenerate(root, state, 1, pass, sandbox(), true)!;
+		const sha = (await regenerate(root, state, 1, pass, sandbox(), true))!;
 		expect(git(root, "rev-parse", sha + "^1", sha + "^2").split("\n")).toEqual([head, base]);
 		expect(git(root, "show", sha + ":code.txt")).toBe("one");
 		expect(git(root, "show", sha + ":nix/hash")).toBe("2");
@@ -108,14 +108,14 @@ describe.skipIf(process.platform === "win32")("a generator sandbox", () => {
 		expect(generatedBy(state, 1, sha)).toEqual({ kind: "generated", parents: [head, base], earlier: [] });
 		expect(generatedBy(state, 1, head)).toBeUndefined();
 	});
-	test("only a conflict justifies publishing unchanged output, and a failed command never publishes", () => {
+	test("only a conflict justifies publishing unchanged output, and a failed command never publishes", async () => {
 		const { root, head, base } = history();
 		const pass = generation(root, head, base) as Generation;
 		const run = (conflict: boolean) => regenerate(root, tempDir(), 1, pass, sandbox(), conflict);
 		pass.generated.command = ["sh", "-c", 'test "$1" = ""', "sh", ""];
-		expect(run(false)).toBeUndefined();
-		expect(run(true)).toBeString();
+		expect(await run(false)).toBeUndefined();
+		expect(await run(true)).toBeString();
 		pass.generated.command = ["sh", "-c", "exit 3"];
-		expect(() => run(true)).toThrow("[land.generated] exited 3");
+		await expect(run(true)).rejects.toThrow("[land.generated] exited 3");
 	});
 });

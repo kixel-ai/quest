@@ -9,7 +9,7 @@ import { redactTokens } from "./land-checks";
 import type { Carried } from "@kixel-ai/quest-core/github/signals";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 export class Handback extends Error {}
-export class ReviewRefusal extends Handback {}
+
 export const COLLECTION_ATTEMPTS = 3;
 const carryPath = (state: string, number: number, head: string) => join(state, `carry-${number}-${head}.json`);
 /**
@@ -41,6 +41,22 @@ export function carriedOf(state: string, pulls: ObjectValue[]): Map<number, Carr
 			return carried ? [[Number(pull.number), carried] as const] : [];
 		}),
 	);
+}
+
+/**
+ * The failing jobs' blocks that fit in `room`, in order, so a PR whose workflow names many jobs, or
+ * long ones, cannot make the comment too long to post and stall the watcher on it.
+ */
+export function jobsSection(blocks: string[], room: number): string {
+	const NOTE = 120;
+	let text = "";
+	for (const [index, block] of blocks.entries()) {
+		if (text.length + block.length > room - NOTE) {
+			return `${text}\n\n${blocks.length - index} more failing jobs do not fit in this comment.`;
+		}
+		text += block;
+	}
+	return text;
 }
 
 const COMMENT_LIMIT = 65_536;

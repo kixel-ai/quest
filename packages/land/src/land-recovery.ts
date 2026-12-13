@@ -19,15 +19,36 @@ import { contains, enqueue, type RemoteRead } from "../../cli/src/land";
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
 import { generatedBy, generation, regenerate, GenerateRefusal } from "./land-generated";
 import { regeneratedFrom } from "./land-regenerate";
-import { save } from "./land-daemon";
-import { carriedBy, saveCarry, post, publishHead, Handback, ReviewRefusal, quoted } from "./land-publish";
+import { IDLE_DELAY, save } from "./land-daemon";
+import {
+	carriedBy,
+	saveCarry,
+	post,
+	publishHead,
+	Handback,
+	COLLECTION_ATTEMPTS,
+	jobsSection,
+	quoted,
+} from "./land-publish";
 import type { Removal } from "./land-watch";
+
+class ReviewRefusal extends Handback {}
+class SignalRefusal extends Handback {}
+
+interface Running {
+	number: number;
+	event: string;
+	done: Promise<void>;
+	result?: { repair: Repair } | { error: unknown };
+}
 
 export interface Recovery {
 	root: string;
 	read: RemoteRead;
 	token: (workflows: boolean) => Promise<string>;
 	generator?: string;
+	/** One host sandbox per watcher. Only a later pass can publish its result. */
+	running?: Running;
 }
 
 export interface Repair {
@@ -109,7 +130,7 @@ async function repair(
 	removal: Removal,
 	current: Base,
 	record: History,
-): Promise<Repair> {
+): Promise<Repair | undefined> {
 	const { root, read, generator } = context;
 	const { head, number, runner } = removal;
 	const {
@@ -140,17 +161,69 @@ async function repair(
 		const pass = generation(root, head, base.sha);
 		if ("merge" in pass) {
 			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
+			if (context.running) return;
 			await refuseContributor(github, repository, entry, base.ref);
-			const next = regenerate(root, state, number, pass, generator, conflict);
-			if (next)
-				return {
-					kind: "generate",
-					head: next,
-					reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
-				};
+			const job: Running = {
+				number,
+				event: removal.event,
+				done: regenerate(root, state, number, pass, generator, conflict).then(
+					(next) => {
+						job.result = next
+							? {
+									repair: {
+										kind: "generate",
+										head: next,
+										reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
+									},
+								}
+							: { error: new Handback("the generator made no changes") };
+					},
+					(error: unknown) => {
+						job.result = { error };
+					},
+				),
+			};
+			context.running = job;
+			return;
 		}
 	}
 	throw new Handback(conflict ? "the base merge still conflicts" : "the build failed without a deterministic repair");
+}
+
+/** A refused drop notice waits with its removal, never in the queue's shared progress. */
+export async function announceDrop(
+	github: GitHub,
+	repository: string,
+	state: string | undefined,
+	removal: Removal,
+	now: number,
+	warn: (text: string) => void,
+): Promise<void> {
+	const { number, event, pick, notice } = removal;
+	if (!notice) return;
+	try {
+		await post(
+			github,
+			{ repository },
+			{ number, enabledAt: pick.at },
+			notice.text,
+			`removed ${event}`,
+			MERGER,
+			undefined,
+			(room) => jobsSection(notice.blocks, room),
+		);
+	} catch (error) {
+		const attempts = (removal.failed?.attempts ?? 0) + 1;
+		if (state && removal.failure && attempts < COLLECTION_ATTEMPTS) {
+			removal.failed = { attempts, at: now };
+			save(removalPath(state, number), removal);
+			warn(`quest-land: will retry drop comment on PR ${number}: ${String(error)}`);
+			return;
+		}
+		warn(`quest-land: set aside drop comment on PR ${number}: ${String(error)}`);
+	}
+	delete removal.notice;
+	delete removal.failed;
 }
 
 /** Process the latest pending removal of each PR. A restart resumes publication at the recorded SHA. */
@@ -164,15 +237,70 @@ export async function advanceRemovals(
 ): Promise<string[]> {
 	const github = new GitHub(deps);
 	const lines: string[] = [];
+	const job = context.running;
+	if (job?.result) {
+		const latest = readRemoval(state, job.number);
+		if (latest?.event !== job.event || latest.taken) context.running = undefined;
+	}
 	for (const file of readdirSync(state)) {
 		const match = /^removal-(\d+)\.json$/.exec(file);
 		if (!match) continue;
 		const number = Number(match[1]);
 		const removal = readRemoval(state, number)!;
-		if (!removal.failure || removal.taken !== undefined) continue;
+		if (!removal.failure || (removal.taken && !removal.announcement)) continue;
+		const { failed } = removal;
+		const elapsed = failed && deps.now() - failed.at;
+		if (elapsed !== undefined && elapsed >= 0 && elapsed < IDLE_DELAY) continue;
+		const path = join(state, file);
+		if (removal.notice) {
+			await announceDrop(github, repository, state, removal, deps.now(), (line) => deps.warn(line));
+			if (removal.notice) continue;
+			save(path, removal);
+		}
 		const { plan } = removal.failure;
 		const [entry] = plan.queue;
-		const path = join(state, file);
+		try {
+			if (!removal.taken) {
+				await recover(removal, removal.failure, path);
+				if (!removal.taken) continue;
+				delete removal.failed;
+				save(path, removal);
+			}
+			if (removal.announcement) {
+				const { text, reason } = removal.announcement;
+				await post(
+					github,
+					plan,
+					entry,
+					text,
+					`${removal.taken === "handback" ? "handback" : "requeued"} ${removal.event}`,
+					MERGER,
+					reason,
+				);
+				delete removal.announcement;
+				delete removal.failed;
+				save(path, removal);
+			}
+		} catch (error) {
+			const attempts = (removal.failed?.attempts ?? 0) + 1;
+			removal.failed = { attempts, at: deps.now() };
+			const exhausted = attempts >= COLLECTION_ATTEMPTS;
+			if (exhausted) {
+				removal.taken ??= "ended";
+				delete removal.announcement;
+			}
+			save(path, removal);
+			deps.warn(
+				`quest-land: ${exhausted ? "set aside" : "will retry"} recovery for PR ${number} after attempt ${attempts}: ${String(error)}`,
+			);
+		}
+	}
+	return lines;
+
+	async function recover(removal: Removal, failure: NonNullable<Removal["failure"]>, path: string) {
+		const { number } = removal;
+		const { plan } = failure;
+		const [entry] = plan.queue;
 		const pick = entry.enabledAt;
 		const earlier = requeuedHeads(state, number);
 		const record: History = earlier?.pick === pick ? earlier : { pick, heads: [], retried: false };
@@ -186,12 +314,21 @@ export async function advanceRemovals(
 				(pull.headRefOid !== entry.head && pull.headRefOid !== removal.repair?.head) ||
 				(!removal.repair && queued(pull, removal.at))
 			) {
-				save(path, { ...removal, taken: "ended" });
-				continue;
+				removal.taken = "ended";
+				return;
 			}
 			if (isHeld(pull)) throw new Handback(HELD);
 			if (!removal.repair) {
-				removal.repair = await repair(github, context, state, removal, current, record);
+				const running = context.running;
+				if (running?.number === number && running.event === removal.event) {
+					if (!running.result) return;
+					context.running = undefined;
+					if ("error" in running.result) throw running.result.error;
+					removal.repair = running.result.repair;
+				} else {
+					removal.repair = await repair(github, context, state, removal, current, record);
+					if (!removal.repair) return;
+				}
 				save(path, removal);
 			}
 			const { kind, head, reason } = removal.repair;
@@ -203,8 +340,8 @@ export async function advanceRemovals(
 				isHeld(live) ||
 				(!removal.requeuing && queued(live, removal.at))
 			) {
-				save(path, { ...removal, taken: "ended" });
-				continue;
+				removal.taken = "ended";
+				return;
 			}
 			if (!record.heads.includes(head)) record.heads.push(head);
 			if (kind === "retry") record.retried = true;
@@ -223,37 +360,33 @@ export async function advanceRemovals(
 			removal.requeuing = true;
 			save(path, removal);
 			const result = await requeue(github, entry, head, current.ref, removal.at, queue, state, context.root);
+			removal.taken = result;
 			if (result !== "merged") {
-				await post(
-					github,
-					plan,
-					entry,
-					`quest-land: ${result === "armed" ? "armed auto-merge" : "re-enqueued"} at ${head}${kind === "retry" ? " unchanged" : ""}. ${quoted(reason)}`,
-					`requeued ${removal.event}`,
-					MERGER,
-				);
+				removal.announcement = {
+					text: `quest-land: ${result === "armed" ? "armed auto-merge" : "re-enqueued"} at ${head}${kind === "retry" ? " unchanged" : ""}. ${quoted(reason)}`,
+				};
 				lines.push(`requeued ${number} ${head}`);
 			}
-			save(path, { ...removal, taken: result });
 		} catch (error) {
 			if (!(error instanceof Handback || error instanceof GenerateRefusal)) throw error;
 			if (error instanceof ReviewRefusal && removal.repair)
 				save(historyPath(state, number), { ...record, paused: removal.repair.head });
-			await post(
-				github,
-				plan,
-				entry,
-				`quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with /quest-iterate before requesting another merge.`,
-				`handback ${removal.event}`,
-				MERGER,
-			);
-			save(path, { ...removal, taken: "handback" });
-			// A failed comment resumes this removal, so it must still see the spent retry.
-			if (!(error instanceof ReviewRefusal && removal.repair)) endPick(state, number, pick);
+			else endPick(state, number, pick);
+			const reason =
+				error instanceof ReviewRefusal
+					? "unreviewed"
+					: error instanceof SignalRefusal
+						? "unanswered_signal"
+						: failure.reason;
+			const action = reason === "unreviewed" ? "/quest-review" : "/quest-iterate";
+			removal.taken = "handback";
+			removal.announcement = {
+				text: `quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with ${action} before requesting another merge.`,
+				reason,
+			};
 			lines.push(`handback ${number}`);
 		}
 	}
-	return lines;
 }
 
 async function requeue(
@@ -316,7 +449,7 @@ async function requeue(
 			);
 		if (unreviewed !== null) throw new ReviewRefusal(`its head ${unreviewed}`);
 		if (uncleared !== null) throw new ReviewRefusal(`its head ${uncleared}`);
-		throw new Handback(`its head is held by ${describe(held.signals)}`);
+		throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
 	}
 	if (!queued(pull, dropped)) {
 		try {

@@ -39,7 +39,7 @@ import {
 } from "./land";
 
 import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
-import { carriedBy, post } from "./land-publish";
+import { carriedBy } from "./land-publish";
 import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import { push, remoteHead } from "./land-head";
 import {
@@ -49,7 +49,6 @@ import {
 	type FailedJob,
 	failingJobs,
 	jobBlocks,
-	jobsSection,
 	listed,
 	login,
 	type QueuePick,
@@ -57,7 +56,7 @@ import {
 	removalLog,
 } from "./land-watch";
 import { type PassState, save } from "./land-daemon";
-import { advanceRemovals, endPick, type Recovery, readRemoval, requeuedHeads } from "./land-recovery";
+import { advanceRemovals, announceDrop, endPick, type Recovery, readRemoval, requeuedHeads } from "./land-recovery";
 import { runnerFailure } from "./land-watch-flaky";
 
 /** Where a base's builds are pushed, outside the reserved `quest/` namespace, for the queue workflow to build. */
@@ -735,8 +734,8 @@ class Queue {
 		const { entry, removal, comment, blocks } = this.data.drop!;
 		const number = removal.number;
 		// A newer removal's record, as one the watcher took since, stays.
-		if ((readRemoval(this.queue.state, number)?.at ?? "") <= removal.at)
-			save(join(this.queue.state, `removal-${number}.json`), removal);
+		const latest = (readRemoval(this.queue.state, number)?.at ?? "") <= removal.at;
+		if (latest) save(join(this.queue.state, `removal-${number}.json`), removal);
 		const pull = await readPull(this.github, entry.id);
 		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
 		if (pull.state === "OPEN" && request !== null && string(request.enabledAt) === entry.enabledAt)
@@ -744,15 +743,14 @@ class Queue {
 				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 				{ id: entry.id },
 			);
-		await post(
+		removal.notice = { text: comment, blocks };
+		await announceDrop(
 			this.github,
-			{ repository: this.name },
-			{ number, enabledAt: removal.pick.at },
-			comment,
-			`removed ${removal.event}`,
-			"quest land watch",
-			undefined,
-			(room) => jobsSection(blocks, room),
+			this.name,
+			latest ? this.queue.state : undefined,
+			removal,
+			this.deps.now(),
+			(line) => this.deps.warn(line),
 		);
 		await this.show(number, entry.head, {
 			status: "completed",

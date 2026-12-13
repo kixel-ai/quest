@@ -40,6 +40,7 @@ import {
 } from "./land-daemon";
 import {
 	advanceRemovals,
+	announceDrop,
 	endPick,
 	HELD,
 	readRemoval,
@@ -116,7 +117,11 @@ export interface Removal {
 	log: string;
 	/** For a `fix` verdict: the watcher's input, the dropped head as the pick's one entry on the base it was built on. */
 	failure?: QueueFailure;
-	taken?: string;
+	taken?: "queued" | "armed" | "merged" | "handback" | "ended";
+	/** Saved with the outcome so retrying a comment cannot repeat the action. */
+	announcement?: { text: string; reason?: Reason };
+	failed?: { attempts: number; at: number };
+	notice?: { text: string; blocks: string[] };
 	repair?: Repair;
 	requeuing?: boolean;
 	runner?: RunnerFailure;
@@ -636,22 +641,6 @@ export function jobBlocks(jobs: (FailedJob & { log: string })[]): string[] {
 	);
 }
 
-/**
- * The failing jobs' blocks that fit in `room`, in order, so a PR whose workflow names many jobs, or
- * long ones, cannot make the comment too long to post and stall the watcher on it.
- */
-export function jobsSection(blocks: string[], room: number): string {
-	const NOTE = 120;
-	let text = "";
-	for (const [index, block] of blocks.entries()) {
-		if (text.length + block.length > room - NOTE) {
-			return `${text}\n\n${blocks.length - index} more failing jobs do not fit in this comment.`;
-		}
-		text += block;
-	}
-	return text;
-}
-
 /** What happens to the dropped pick. */
 export const AFTER: Record<Verdict, (current: string) => string> = {
 	fix: () =>
@@ -785,27 +774,17 @@ async function handle(
 	};
 	// Recorded before its comment, so a hold ends the pick whatever becomes of the comment. A removal
 	// GitHub showed late never replaces the record of a newer one.
-	if ((prior?.at ?? "") <= at) {
+	const latest = (prior?.at ?? "") <= at;
+	if (latest) {
 		save(join(state, `removal-${number}.json`), removal);
 		// Any other verdict ends the pick: its retry history goes, so a later enqueue starts afresh.
 		if (verdict !== "fix") endPick(state, number, pick.at);
 	}
-	const said = post(
-		github,
-		{ repository },
-		{ number, enabledAt: pick.at },
-		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current)}${missing}`,
-		`removed ${string(event.id)}`,
-		"quest land watch",
-		undefined,
-		(room) => jobsSection(blocks, room),
-	);
-	// A held removal's comment is the hold's, so it is best-effort: a refusal fails no pass and is not retried.
-	if (verdict === "held")
-		await said.catch((error: unknown) =>
-			note(`quest land watch: hold comment on ${number} not posted: ${String(error)}`),
-		);
-	else await said;
+	removal.notice = {
+		text: `quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current)}${missing}`,
+		blocks,
+	};
+	await announceDrop(github, repository, latest ? state : undefined, removal, now, note);
 	return `removed ${number} ${reason} ${verdict}`;
 }
 

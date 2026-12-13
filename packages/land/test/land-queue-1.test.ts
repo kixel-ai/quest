@@ -670,19 +670,20 @@ describe("the watcher's own queue", () => {
 		expect(shown(forge)).toEqual({ 1: "queued Held", 2: "in_progress Building on main" });
 	});
 
-	test("a drop interrupted before its comment is finished on the next pass, once", async () => {
+	test("a refused drop comment retries independently while the next PR builds", async () => {
 		const { forge, pass, refuse } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		await pass();
 		report(forge, "FAILURE", "boom\n");
+		forge.pull("Two", { "two.txt": "2\n" });
 		// GitHub refuses the comment once, after the drop disarmed the PR.
 		refuse.push(
 			(url, init) => url.endsWith("/issues/1/comments") && init?.method !== "GET" && init?.body !== undefined,
 		);
-		await expect(pass()).rejects.toThrow();
+		expect(await pass()).toEqual(["removed 1", "building 2"]);
 		expect(one.landing).toBe(false);
-		expect(await pass()).toEqual(["removed 1", "handback 1"]);
-		expect(await pass()).toEqual([]);
+		expect(await pass(1)).toEqual(["handback 1"]);
+		expect(await pass(2)).toEqual([]);
 		expect(one.comments!.filter(({ body }) => body.includes("the queue removed this pull request"))).toHaveLength(
 			1,
 		);

@@ -1,9 +1,10 @@
 import { reviewTarget } from "../../core/src/github/review-trust";
-import { carriedBy } from "../src/land-publish";
+import { EJECTED } from "../../core/src/github/land";
+import { carriedBy, jobsSection } from "../src/land-publish";
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, openSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,13 +22,7 @@ import {
 	type RateLimit,
 	recordRateLimit,
 } from "../src/land-daemon";
-import {
-	createWatchIteration,
-	jobsSection,
-	SETTLE,
-	watchPass as runWatchPass,
-	watchPermissions,
-} from "../src/land-watch";
+import { createWatchIteration, SETTLE, watchPass as runWatchPass, watchPermissions } from "../src/land-watch";
 import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
 
 const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
@@ -1653,6 +1648,8 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		expect(out).toContain("requeued 3 " + merged);
 		expect(out).toContain("handback 4");
 		expect(out).toContain("handback 6");
+		expect(EJECTED.exec(github.comments[4].at(-1)!.body)?.[1]).toBe("merge_conflict");
+		expect(EJECTED.exec(github.comments[6].at(-1)!.body)?.[1]).toBe("failed_checks");
 		expect(git(repo.origin, "rev-parse", "refs/heads/branch-4")).toBe(code);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
@@ -1704,6 +1701,109 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			}
 		});
 	}
+	function dropped(number: number, head: string, reason = "checks_timed_out"): Pull {
+		return {
+			number,
+			head,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [{ id: `R${number}`, createdAt: at(5), actor: "github-merge-queue", before: head, reason }],
+		};
+	}
+
+	test.each(["CLEAN", "BLOCKED"])(
+		"a cancelled %s retry never requeues when its announcement resumes",
+		async (mergeState) => {
+			const { repo, state, context } = setup();
+			const head = repo.pull(5, { feature: "new" });
+			const pull = { ...dropped(5, head), mergeState };
+			const github = world([pull]);
+			github.origin = repo.origin;
+			github.now = Date.parse(at(6));
+			github.refuse = ["requeued R5"];
+			const watch = () => watchPass(REPOSITORY, { state }, deps(github), { ...context });
+			expect(await watch()).toContain("requeued 5 " + head);
+			expect(github.mutations).toHaveLength(1);
+			expect(github.comments[5]).toHaveLength(1);
+			pull.queued = pull.armed = undefined;
+			github.now += IDLE_DELAY;
+			await watch();
+			await watch();
+			expect(github.mutations).toHaveLength(1);
+			expect(github.comments[5]).toHaveLength(2);
+			expect(github.comments[5][1].body).toContain("requeued R5");
+		},
+	);
+
+	test("repeated publication refusals isolate one PR and leave its neighbors recoverable", async () => {
+		const { repo, state, context } = setup();
+		const pulls = [5, 6].map((n) => dropped(n, repo.pull(n, { feature: String(n) }), "failed_checks"));
+		const github = world(pulls);
+		github.origin = repo.origin;
+		github.now = Date.parse(at(6));
+		github.refuse = Array(4).fill("handback R5");
+		const warnings: string[] = [];
+		const watch = () =>
+			watchPass(REPOSITORY, { state }, { ...deps(github), warn: (line) => warnings.push(line) }, context);
+		expect(await watch()).toContain("handback 6");
+		expect(github.comments[6].at(-1)!.body).toContain("handback R6");
+		await watch();
+		expect(github.refuse).toHaveLength(3);
+		for (let minute = 1; minute <= 3; minute++) {
+			github.now += IDLE_DELAY;
+			await watch();
+		}
+		expect(github.refuse).toHaveLength(1);
+		expect(warnings.at(-1)).toMatch(/set aside.*5/);
+	});
+
+	test("a refused removal notice cannot block another PR's retry", async () => {
+		const { repo, state, context } = setup();
+		const github = world([5, 6].map((n) => dropped(n, repo.pull(n, { feature: String(n) }))));
+		github.origin = repo.origin;
+		github.now = Date.parse(at(6));
+		github.refuse = Array(3).fill("removed R5");
+		const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(await watch()).toContain("requeued 6 " + github.pulls[1].head);
+		for (let minute = 1; minute <= 2; minute++) {
+			github.now += IDLE_DELAY;
+			await watch();
+		}
+		expect(github.refuse).toEqual([]);
+		expect(github.mutations).toEqual([
+			`enqueuePullRequest 6 ${github.pulls[1].head}`,
+			`enqueuePullRequest 5 ${github.pulls[0].head}`,
+		]);
+	});
+
+	test("a required finding and an uncovered protected head keep distinct landing-stopped reasons", async () => {
+		const { repo, state, context } = setup();
+		const signal = dropped(5, repo.pull(5, { feature: "new" }));
+		signal.activity = {
+			reviews: {
+				pageInfo: { hasNextPage: false, endCursor: null },
+				nodes: [
+					{
+						id: "r1",
+						url: "https://github.com/upstream/project/pull/5#pullrequestreview-1",
+						author: { __typename: "Bot", login: "rabbit" },
+						body: "[P1] Drops the last frame",
+						submittedAt: at(3),
+						commit: { oid: signal.head },
+					},
+				],
+			},
+		};
+		signal.requiredBy = { [signal.head]: ["rabbit[bot]"] };
+		const protectedPull = dropped(6, repo.pull(6, { ".github/workflows/ci.yml": "new" }));
+		const github = world([signal, protectedPull]);
+		github.origin = repo.origin;
+		github.now = Date.parse(at(6));
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(EJECTED.exec(github.comments[5].at(-1)!.body)?.[1]).toBe("unanswered_signal");
+		expect(EJECTED.exec(github.comments[6].at(-1)!.body)?.[1]).toBe("unreviewed");
+		expect(github.mutations).toEqual([]);
+	});
+
 	test("a runner that fails before a PR's code runs requeues it unfixed once, and hands back a second failure", async () => {
 		const { repo, state, context } = setup();
 		const base = repo.main();
@@ -1773,6 +1873,45 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		};
 	}
 
+	test("a running generator leaves other picks live and cannot publish after a hold", async () => {
+		const { repo, state, context } = setup();
+		repo.advance(GENERATED);
+		const head = repo.pull(5, { lock: "2\n" });
+		const pull = dropped(5, head, "failed_checks");
+		const github = world([pull]);
+		github.origin = repo.origin;
+		github.now = Date.parse(at(6));
+		context.generator = join(state, "generator");
+		const release = join(state, "release");
+		execFileSync("mkfifo", [release]);
+		writeFileSync(
+			context.generator,
+			`#!/bin/sh
+read -r _ < "${release}"
+exec "$@"
+`,
+			{ mode: 0o755 },
+		);
+		const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
+		const pipe = openSync(release, "r+");
+		try {
+			await watch();
+			const job = context.running!;
+			const next = dropped(6, repo.pull(6, { feature: "new" }));
+			github.pulls.push(next);
+			expect(await watch()).toContain("requeued 6 " + next.head);
+			expect(context.running).toBe(job);
+			pull.labels = ["quest:active"];
+		} finally {
+			writeFileSync(pipe, "go\n");
+			await context.running?.done;
+			closeSync(pipe);
+		}
+		expect(await watch()).toContain("handback 5");
+		expect(headOf(github, pull)).toBe(head);
+		expect(github.mutations).toHaveLength(1);
+	});
+
 	test("a conflict only in [land.generated] files is regenerated with no agent, and the PR's review carries", async () => {
 		const { repo, state, context } = setup();
 		repo.advance(GENERATED);
@@ -1800,9 +1939,12 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 
 		context.generator = join(state, "generator");
 		writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
-		const result = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(await watch()).toEqual(["removed 5 merge_conflict fix"]);
+		await context.running!.done;
+		const result = await watch();
 		const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
-		expect(result).toEqual(["removed 5 merge_conflict fix", "requeued 5 " + fixed()]);
+		expect(result).toEqual(["requeued 5 " + fixed()]);
 		// The watcher's own commit merges the base into the reviewed head, regenerated from the merged lockfile.
 		expect(git(repo.origin, "rev-parse", `${fixed()}^1`, `${fixed()}^2`).split("\n")).toEqual([head, base]);
 		expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
@@ -1825,7 +1967,9 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		});
 		github.now = Date.parse(at(21));
 
-		const next = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(await watch()).toEqual(["removed 5 merge_conflict fix"]);
+		await context.running!.done;
+		const next = await watch();
 		expect(next).toContain("requeued 5 " + fixed());
 		expect(git(repo.origin, "rev-parse", fixed() + "^1", fixed() + "^2").split("\n")).toEqual([first, newer]);
 		expect(carriedBy(state, 5, fixed())).toEqual({ heads: [head, first], picked: at(1) });

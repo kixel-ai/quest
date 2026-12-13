@@ -1,5 +1,6 @@
 // A sandbox receives a disposable checkout and the base's argv. Only the watcher can write the published tree.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { commandEnvironment, contains, git, tryGit } from "../../cli/src/land";
 import { BOT, mergeBase } from "./land";
@@ -94,27 +95,28 @@ export function generation(root: string, head: string, base: string): Generation
 }
 
 /** Run the base's generator via the host sandbox and publish only its declared paths, using a private index. */
-export function regenerate(
+export async function regenerate(
 	root: string,
 	state: string,
 	number: number,
 	pass: Generation,
 	sandbox: string,
 	conflict: boolean,
-): string | undefined {
+): Promise<string | undefined> {
 	const dir = mkdtempSync(join(state, "generate-"));
 	try {
 		const checkout = join(dir, "checkout");
 		git(root, ["init", "--quiet", checkout]);
 		git(checkout, ["fetch", "--quiet", "--no-tags", root, pass.merge]);
 		git(checkout, ["checkout", "--quiet", "--detach", pass.merge]);
-		const result = spawnSync(sandbox, pass.generated.command, {
+		const child = spawn(sandbox, pass.generated.command, {
 			cwd: checkout,
 			env: commandEnvironment(),
 			stdio: "ignore",
 		});
-		if (result.error) throw result.error;
-		if (result.status !== 0) throw new GenerateRefusal(`[land.generated] exited ${result.signal ?? result.status}`);
+		await once(child, "close");
+		if (child.exitCode !== 0)
+			throw new GenerateRefusal(`[land.generated] exited ${child.signalCode ?? child.exitCode}`);
 		// Never use the sandbox's Git metadata, objects, index or config. Preserve the trusted merge outside declared paths.
 		const index = (...args: string[]) =>
 			git(root, ["--literal-pathspecs", `--work-tree=${checkout}`, ...args], {

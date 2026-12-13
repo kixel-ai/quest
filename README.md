@@ -956,7 +956,11 @@ and `quest check --fix`. It retries an unchanged head
 once per pick for runner setup failures or expired checks without a reported
 build failure. Other failures and unresolved conflicts go back to the author
 for `/quest-iterate`. Repairs use a leased push and must pass the review and
-contributor checks before re-enqueue.
+contributor checks before re-enqueue. The watcher records a successful
+requeue before announcing it. A refused announcement retries only the comment,
+so cancelling the pick still ends it. A failed publication on one PR leaves
+the others running. The watcher logs and sets aside a publication after three
+failed attempts at least a minute apart.
 
 ### Regenerated files
 
@@ -981,7 +985,9 @@ failed build it publishes only changed output. The host must provide
 The executable receives the command as separate arguments and runs it in a
 disposable checkout of the merge. It must isolate that directory from host
 files and credentials, bound runtime and resources, and stop all children
-before returning. An absent sandbox or a nonzero exit hands the PR back.
+before returning. Each watcher runs one sandbox at a time. It continues
+polling the queue and checks the pick again before publishing the result.
+An absent sandbox or a nonzero exit hands the PR back.
 The watcher stages only the declared paths with its own Git index and
 writes the commit on the original head and any merged base.
 
