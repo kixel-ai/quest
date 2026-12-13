@@ -3958,7 +3958,8 @@ $ quest query --schema --format markdown
 The curated views join and deduplicate the raw tables: `v_quests` (each
 repository's latest quest tree), `v_claims` (each quest's live claim),
 `v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
-GitHub or landed by the trusted merge queue),
+GitHub or landed by the trusted merge queue, with the head the queue tested),
+`v_pr_review_coverage` (which landed head a passing review names),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
 for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),

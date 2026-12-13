@@ -44,10 +44,10 @@ SELECT l.repository AS repository, l.repository_id AS repository_id, l.unresolve
 		'none'
 	), 'Enum8(\'tested\' = 1, \'head\' = 2, \'earlier\' = 3, \'none\' = 4)') AS matched,
 	multiIf(matched = 'tested', l.tested_head, matched = 'head', toNullable(l.head_sha), NULL) AS reviewed_head,
-	if(isNull(reviewed_head), NULL, r.tiers[assumeNotNull(reviewed_head)]) AS tier
+	if(isNull(reviewed_head), NULL, nullIf(r.tiers[assumeNotNull(reviewed_head)], '')) AS tier
 FROM (SELECT *, if(repository_id = 0, repository, '') AS unresolved FROM v_landed) AS l
 LEFT JOIN reviews AS r ON (r.id, r.unresolved, r.number) = (l.repository_id, l.unresolved, l.number)
-COMMENT 'Each landed PR once per landing with the head its passing or accepted review names: `tested` (the queue-tested head), `head` (GitHub''s head), `earlier` (only other heads passed), or `none`; `reviewed_head` and its run''s `tier` are NULL unless tested or head matched';
+COMMENT 'Each landed PR once per landing with the head its passing or accepted review names: `tested` (the queue-tested head), `head` (GitHub''s head), `earlier` (only other heads passed), or `none`; `reviewed_head` and its run''s `tier` are NULL unless tested or head matched, and `tier` is NULL for an unclassified run';
 
 -- 0023's culprit rates, with a landed head's tier from v_pr_review_coverage so a queue-moved branch keeps its tier.
 CREATE OR REPLACE VIEW ui_culprits AS
@@ -57,7 +57,7 @@ WITH writers AS (
 )
 SELECT days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
 FROM (
-	SELECT c.repository AS repository, c.landed_at AS at, nullIf(w.model, '') AS model, nullIf(c.tier, '') AS risk_tier,
+	SELECT c.repository AS repository, c.landed_at AS at, nullIf(w.model, '') AS model, c.tier AS risk_tier,
 		(c.repository_id, c.number) IN (SELECT repository_id, culprit FROM v_breakages WHERE at <= now64(3)) AS culprit
 	FROM v_pr_review_coverage AS c
 	LEFT JOIN writers AS w ON w.repository_id = c.repository_id AND w.unresolved = c.unresolved AND w.number = c.number
