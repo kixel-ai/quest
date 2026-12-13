@@ -13,8 +13,8 @@ export const SUBSCRIPTION_QUOTA_AGE = 90 * DAY;
 /** How far the host's clock may run ahead of the server's. */
 const SKEW = 5 * 60_000;
 
-/** The most samples one post takes: a five-minute tick holds about thirty. */
-export const SUBSCRIPTION_QUOTA_SAMPLES = 2_000;
+/** The most samples one post takes, so even the longest fit the body limit: a five-minute tick holds about thirty. */
+export const SUBSCRIPTION_QUOTA_SAMPLES = 1_500;
 
 /** The longest opaque label, such as an account or grant name. */
 const LABEL = 100;

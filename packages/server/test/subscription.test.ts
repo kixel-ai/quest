@@ -207,7 +207,7 @@ describe("ingest", () => {
 		expect(seat.reduce((s, r) => s + (r.capacity_usd ?? 0), 0)).toBeCloseTo((10 / 100) * (200 / 4.33));
 	});
 
-	test("starts a period at a weekly reset, a refund, and an unexplained drop, inventing no burn", async () => {
+	test("starts a period at a weekly reset or a refund, and invents no burn from jitter or an unexplained drop", async () => {
 		const claude = { provider: "claude", pool: "claude", account: "claude-a" };
 		const reset = D0 + 12 * HOUR;
 		await posted([
@@ -221,6 +221,18 @@ describe("ingest", () => {
 			["", 5],
 			["reset", 2],
 			["", 1],
+		]);
+		// A reset time that has passed but moved under an hour is jitter: the stale 95% is no new period's burn.
+		const jitter = { ...claude, account: "claude-jitter" };
+		await posted([
+			sample(reset - 2 * MINUTE, 95, { ...jitter, resets_at: iso(reset) }),
+			sample(reset + MINUTE, 95, { ...jitter, resets_at: iso(reset + MINUTE) }),
+			sample(reset + 6 * MINUTE, 2, { ...jitter, resets_at: iso(reset + 7 * 24 * HOUR) }),
+		]);
+		expect((await readings("claude-jitter")).map((r) => [r.boundary, r.delta_percent])).toEqual([
+			["first", null],
+			["", 0],
+			["reset", 2],
 		]);
 		const fable = (at: number, used: number, fields: Sample = {}) =>
 			sample(D0 + at * MINUTE, used, {
@@ -239,6 +251,7 @@ describe("ingest", () => {
 			fable(15, 8, { grant_claim: claim }),
 			fable(20, 2, { grant_claim: claim }),
 			fable(25, 2.5, { grant_claim: claim }),
+			fable(30, 9, { grant_claim: claim }),
 		]);
 		expect((await readings("claude-a", "fable")).map((r) => [r.boundary, r.delta_percent, r.capacity_usd])).toEqual(
 			[
@@ -247,15 +260,17 @@ describe("ingest", () => {
 				["refund", null, null],
 				["", 3, null],
 				["ambiguous", null, null],
-				["", 0.5, null],
+				// After an unexplained drop, use counts again only past the period's earlier high of 8%.
+				["", 0, null],
+				["", 1, null],
 			],
 		);
 		// Fable stays out of the weekly burn and its unknown intervals.
 		const [pool] = (await pools(D0)).filter((p) => p.pool === "claude");
 		// No session ran on the pool that day: zero API $, none of it unpriced.
 		expect(pool).toMatchObject({
-			accounts: 1,
-			weekly_burn_percent: 8,
+			accounts: 2,
+			weekly_burn_percent: 10,
 			unknown_intervals: 0,
 			api_usd: 0,
 			api_complete: true,
@@ -296,8 +311,9 @@ describe("ingest", () => {
 		expect(gem.seat_usd! + shared.seat_usd!).toBeCloseTo(seat);
 		expect(gem.seat_usd).toBeCloseTo(seat * 0.75);
 		expect(gem.gaps).toBe(2);
-		// The agy session's unattributed remainder names no model family, so neither pool takes it.
-		expect([gem.api_usd, shared.api_usd, gem.api_complete]).toEqual([3, 2, true]);
+		// The agy session's unattributed remainder names no model family, so neither pool takes it...
+		// ... and marks both pools' API $ incomplete.
+		expect([gem.api_usd, shared.api_usd, gem.api_complete, shared.api_complete]).toEqual([3, 2, false, false]);
 		expect(gem.api_per_usd).toBeCloseTo(3 / (seat * 0.75));
 		expect(codex).toMatchObject({
 			weekly_burn_percent: 4,

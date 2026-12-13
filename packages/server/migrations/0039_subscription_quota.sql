@@ -25,11 +25,12 @@ COMMENT 'Subscription quota readings by seat, pool, window, and sampling host';
 
 -- Each seat window's readings in time order, one per instant whichever hosts sent it, and the burn since the previous
 -- reading. Use rises against the highest earlier reading of the same period, so interleaved hosts' rounding never
--- counts twice. A period ends at a reset (the previous reading's reset time passed, or use fell while the reset time
--- moved forward by over an hour), a refund (use fell and the reading claims a grant since the previous one), or an
--- ambiguous drop (use fell over a point with neither): a reset's first reading burned its whole use, while a refund's
--- or an ambiguous drop's burn is unknown (NULL), never invented. A gap over three five-minute ticks is flagged; its
--- burn still counts, since use is cumulative within a period, but it cannot be placed in time.
+-- counts twice. A period ends at a reset or a refund. A reset moves the reset time forward by over an hour, either
+-- once the previous one passed or as use fell; jitter under an hour never resets. A refund is use falling with a grant
+-- claimed since the previous reading. A reset's first reading burned its whole use, while a refund's burn is unknown
+-- (NULL). Any other fall over a point is ambiguous: its burn is unknown, and later rises still count only past the
+-- period's earlier high, so a glitch never invents burn. A gap over three five-minute ticks is flagged; its burn still
+-- counts, since use is cumulative within a period, but it cannot be placed in time.
 -- Every step windows over the table's own key order, which ClickHouse reads without sorting; a GROUP BY would lose it.
 -- Copies of one instant (a retry, or hosts reading the seat together) sort next to each other and agree, so each
 -- reading but the first at its instant is dropped.
@@ -51,7 +52,8 @@ WITH
 			used_percent < prev_used - 1 AS dropped,
 			multiIf(
 				prev_at IS NULL, 'first',
-				ifNull(prev_resets_at <= at AND (resets_at IS NULL OR resets_at > prev_resets_at), false), 'reset',
+				ifNull(prev_resets_at <= at AND (resets_at > prev_resets_at + INTERVAL 1 HOUR
+					OR (resets_at IS NULL AND (dropped OR used_percent = 0))), false), 'reset',
 				ifNull(dropped AND grant_at > prev_at, false), 'refund',
 				ifNull(dropped AND resets_at > prev_resets_at + INTERVAL 1 HOUR, false), 'reset',
 				ifNull(dropped, false), 'ambiguous',
@@ -60,7 +62,7 @@ WITH
 		WINDOW previous AS (PARTITION BY provider, account, pool, window ORDER BY at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
 	),
 	periods AS (
-		SELECT *, sum(boundary != '') OVER (PARTITION BY provider, account, pool, window ORDER BY at
+		SELECT *, sum(boundary IN ('first', 'reset', 'refund')) OVER (PARTITION BY provider, account, pool, window ORDER BY at
 			ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS period
 		FROM steps
 	)
@@ -81,28 +83,26 @@ COMMENT 'Subscription quota readings per seat window with positive burn since th
 -- realized seat $ (each seat's monthly price prorated over the day's calendar month, counted once per seat and split
 -- over the pools it supplies by their weekly burn, evenly on a day with none), and the API list-price $ of sessions on
 -- the pool's harness (agy split by model family). Sessions name no seat, so the join is pool-wide. An unpriced seat
--- leaves the pool's $ NULL rather than partial; `coverage` is the share of the day's five-minute ticks its seats read.
+-- leaves the pool's $ NULL rather than partial, as does an agy session's cost its models leave unattributed for API $
+-- completeness. `coverage` is the share of the day's five-minute ticks with a weekly reading of the pool's seats.
 CREATE OR REPLACE VIEW v_subscription_cost AS
 WITH
 	weekly AS (
 		SELECT toDate(at) AS day, provider, pool, account, sum(ifNull(delta_percent, 0)) AS burn,
 			countIf(delta_percent IS NULL AND boundary != 'first') AS unknown_intervals, countIf(gap) AS gaps,
-			if(countIf(delta_percent > 0 AND monthly_usd IS NULL) = 0, sum(ifNull(capacity_usd, 0)), NULL) AS capacity
+			if(countIf(delta_percent > 0 AND monthly_usd IS NULL) = 0, sum(ifNull(capacity_usd, 0)), NULL) AS capacity,
+			uniqExact(toStartOfFiveMinutes(at)) / 288 AS coverage, countIf(monthly_usd IS NULL) AS unpriced,
+			sum(ifNull(monthly_usd, 0)) AS price_sum, count(monthly_usd) AS priced
 		FROM v_subscription_quota WHERE window = 'seven_day'
 		GROUP BY day, provider, pool, account
 	),
-	seats AS (
-		SELECT toDate(at) AS day, provider, account,
-			if(countIf(monthly_usd IS NULL) = 0, avg(monthly_usd) / toDayOfMonth(toLastDayOfMonth(day)), NULL) AS seat,
-			uniqExact(toStartOfFiveMinutes(at)) / 288 AS coverage
-		FROM subscription_quota_samples
-		GROUP BY day, provider, account
-	),
+	-- A seat's day costs its average price over its readings in every pool, once, split over those pools.
 	pools AS (
 		SELECT day, provider, pool, account, burn, unknown_intervals, gaps, capacity, coverage,
-			s.seat * if(sum(burn) OVER seat > 0, burn / sum(burn) OVER seat, 1 / count() OVER seat) AS seat_share
-		FROM weekly AS w
-		INNER JOIN seats AS s USING (day, provider, account)
+			if(sum(unpriced) OVER seat = 0,
+				sum(price_sum) OVER seat / sum(priced) OVER seat / toDayOfMonth(toLastDayOfMonth(day)), NULL)
+			* if(sum(burn) OVER seat > 0, burn / sum(burn) OVER seat, 1 / count() OVER seat) AS seat_share
+		FROM weekly
 		WINDOW seat AS (PARTITION BY day, provider, account)
 	),
 	api AS (
@@ -113,7 +113,7 @@ WITH
 			sum(tupleElement(part, 2)) AS api_usd, min(complete) AS api_complete
 		FROM (
 			WITH arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale
-			SELECT start, harness, cost_complete AS complete,
+			SELECT start, harness, cost_complete AND (harness != 'agy' OR cost <= recorded + 1e-9) AS complete,
 				arrayConcat(arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'cost') * scale), models),
 					[(NULL, greatest(0, cost - recorded))]) AS parts
 			FROM v_priced_sessions WHERE harness IN ('codex', 'claude', 'agy')

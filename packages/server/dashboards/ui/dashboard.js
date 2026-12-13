@@ -353,6 +353,8 @@ function attention() {
 }
 /** Minutes a quota reading stays current: three missed five-minute ticks. */
 const PLAN_FRESH = 15;
+/** Whether a reading is current, allowing the five minutes a sender's clock may run ahead, as ingest does. */
+const planFresh = (x) => x != null && now - utc(x) <= PLAN_FRESH * 60000 && utc(x) <= now + 300000;
 const WINDOWS = [
 	["five_hour", "5h"],
 	["seven_day", "7d"],
@@ -365,7 +367,7 @@ function seats() {
 		const key = x.o + "\u0000" + x.a;
 		const s = map.get(key) ?? { o: x.o, p: x.p, a: x.a, x: null, m: null, w: {} };
 		const reset = x.r != null && utc(x.r) <= now;
-		s.w[x.w] = { u: fresh(x.x, PLAN_FRESH) ? (reset ? 0 : x.u) : null, r: reset ? null : x.r };
+		s.w[x.w] = { u: planFresh(x.x) ? (reset ? 0 : x.u) : null, r: reset ? null : x.r };
 		if (!s.x || utc(x.x) > utc(s.x)) Object.assign(s, { x: x.x, m: x.m });
 		map.set(key, s);
 	}
@@ -428,7 +430,7 @@ function plans() {
 				s.limit ? WINDOWS.find(([w]) => w === s.limit)[1] : "—",
 				untilReset(s.reset),
 				money(s.m),
-				fresh(s.x, PLAN_FRESH) ? age(s.x) : pill("Stale · " + age(s.x), "gold"),
+				planFresh(s.x) ? age(s.x) : pill("Stale · " + age(s.x), "gold"),
 			]),
 		) +
 			note(
@@ -443,7 +445,17 @@ function pools() {
 	return panel(
 		"Subscription pools",
 		table(
-			["Pool", "Weekly burn", "Trend", "Capacity $", "Seat $", "API value", "API $ per $1", "Coverage", "Gaps"],
+			[
+				"Pool",
+				"Burn · seat-week %",
+				"Trend",
+				"Capacity $",
+				"Seat $",
+				"API value",
+				"API $ per $1",
+				"Coverage",
+				"Gaps",
+			],
 			uniq(rows.map((x) => x.o))
 				.sort()
 				.map((o) => {
@@ -462,13 +474,13 @@ function pools() {
 						money(seat),
 						money(api) + (here.every((x) => x.ok) ? "" : " *"),
 						seat ? num(api / seat) : "—",
-						pct((100 * sum(here, (x) => x.v)) / here.length),
-						num(sum(here, (x) => x.g + x.u)),
+						pct((100 * sum(here, (x) => x.v)) / range),
+						num(sum(here, (x) => x.g) + sum(here, (x) => x.u)),
 					];
 				}),
 		) +
 			note(
-				"Weekly burn sums each seat's 7-day window use; capacity $ prices it at the seat's weekly rate (monthly / 4.33). Seat $ prorates each monthly price once per seat, split over the pools it supplies by burn. API value is the list price of every session on the pool's harness, whichever account ran it. A dash means an unpriced seat; * incomplete API pricing; gaps count missing ticks and unexplained drops.",
+				"Burn sums each seat's 7-day window use over the period, so three seats each burning 60% read 180%; capacity $ prices it at the seat's weekly rate (monthly / 4.33). Seat $ prorates each monthly price once per seat, split over the pools it supplies by burn. API value is the list price of every session on the pool's harness, whichever account ran it. Coverage counts days without readings as 0%. A dash means an unpriced seat; * incomplete API pricing; gaps count missing ticks and unexplained drops.",
 			),
 	);
 }

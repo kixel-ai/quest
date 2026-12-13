@@ -3697,7 +3697,7 @@ stalled queue can be distinguished from a missing watcher.
 
 Hosts that read subscription quotas outside `quest` post them to
 `POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`
-of up to 2,000 readings from the last 90 days. Each has `at` (ISO 8601 UTC
+of up to 1,500 readings from the last 90 days. Each has `at` (ISO 8601 UTC
 ending in `Z`), `provider` (`codex`, `claude`, or `antigravity`), `pool`
 (`codex`, `claude`, or Antigravity's `gemini` and `antigravity_claude_gpt`),
 an opaque `account` that is stable across hosts, `window` (`five_hour`,
