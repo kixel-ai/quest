@@ -12,6 +12,8 @@ Decided 2026-12-13 (maintainer, [kixel-ai/quest#1879](https://github.com/kixel-a
 
 - Make the draw tri-state where it is computed: eligible (`code` role at a size with a share) and drawn, eligible and not drawn, or ineligible, so a control is never inferred from an ineligible quest.
 - Carry it wherever routing is written for a start: `quest agent start --quest`'s `Routed`, and a `--plan-advice <advised|control>` option on `quest records route` (and its Codex trusted hook) that `/quest-run` and `/quest-start` pass beside `--arm`/`--cohort` from `quest unblocked --json`'s entry.
+- Omit the field outside the A/B rather than sending `null`, which the parser refuses.
+- Strip `routing.planAdvice` in `legacy()` (`packages/cli/src/send.ts`) for hosts that post to the `kixel.quest` Worker, whose `parseRouting` copy refuses unknown keys until it is redeployed.
 - Remove `planAdvice` from `Unsent` in `packages/server/test/wire.ts`, fill it in the canonical records payload, and verify `server-skew` passes.
 
 Tests: a routed start's saved routing carries the draw for an advised, a control, and an ineligible quest, and `quest records flush` posts it.

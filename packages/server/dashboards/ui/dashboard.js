@@ -925,14 +925,23 @@ const escapes = (x, d) =>
 		? interval(x[`escape_${d}_pct`], x[`escape_${d}_low_pct`], x[`escape_${d}_high_pct`], pct) +
 			`<small> ${num(x["escaped_" + d])} / ${num(x["merged_" + d])}</small>`
 		: "—";
-function frontier(rows, axes, axis, key, xKey, xLabel, label) {
+/**
+ * A routing XY chart of `rows`' cost `xKey` against the picked axis. A cost resting on incomplete pricing is a lower
+ * bound, marked in its tip, and one with no priced spend at all is left out rather than plotted as free.
+ */
+function frontier(rows, axes, axis, key, xKey, completeKey, xLabel, label) {
 	const [k, name, f] = axes.find((a) => a[0] === axis) ?? axes[0];
 	return `<div class="pad"><div class="split"><b>${e(xLabel)} against ${e(name)}</b>${select(
 		key,
 		axes.map(([v, n]) => [v, n]),
 		k,
 	)}</div>${scatter(
-		rows.map((x) => ({ label: label(x), x: x[xKey], y: x[k], faint: x.thin })),
+		rows.map((x) => ({
+			label: label(x) + (x[completeKey] ? "" : " · lower bound"),
+			x: x[completeKey] || Number(x[xKey]) > 0 ? x[xKey] : null,
+			y: x[k],
+			faint: x.thin,
+		})),
 		money,
 		f,
 	)}</div>`;
@@ -1003,6 +1012,7 @@ function models() {
 						writerAxis,
 						"writerAxis",
 						"mean_usd",
+						"mean_usd_complete",
 						"Mean API cost per merged PR",
 						(x) => `${x.size ?? "—"} ${x.model} ${x.effort}`,
 					) +
@@ -1036,7 +1046,7 @@ function models() {
 							]),
 						) +
 						note(
-							"Lifetime · Each PR counts under the writer with most of its implementing and iterating spend. Cost is API list price with later fixes, with a 95% interval; rates carry 95% Wilson intervals. Escapes count only PRs 7 or 28 days past landing. Hand-backs are PRs whose writer recorded a decision while their body held waits; fall-throughs passed over a routed entry. The chart leaves out cells missing either value. Thin cells have under 10 PRs. * Partial API pricing.",
+							"Lifetime · Each PR counts under the writer with most of its implementing and iterating spend. Cost is API list price with later fixes, with a 95% interval; rates carry 95% Wilson intervals. Escapes count only PRs 7 or 28 days past landing. Hand-backs are PRs whose writer recorded a decision while their body held waits, or whose body holds waits now; fall-throughs are PRs a writing session passed over a routed entry on. The chart leaves out cells missing either value or with no priced spend, and marks lower-bound costs. Thin cells have under 10 PRs. * Partial API pricing.",
 						),
 				),
 		);
@@ -1050,6 +1060,7 @@ function models() {
 				reviewerAxis,
 				"reviewerAxis",
 				"per_pr_usd",
+				"spend_usd_complete",
 				"API cost per PR",
 				(x) => `${x.size ?? "—"} ${x.model} ${x.effort} ${x.seat}`,
 			) +
@@ -1088,7 +1099,7 @@ function models() {
 					]),
 				) +
 				note(
-					"Lifetime · By the model and effort that ran each seat and the PR's quest size. Fixed and refuted rates are of settled findings; open and superseded findings count apart. Wrong approach counts PRs scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed; missed bugs escaped later. Est. / fix is the subscription estimate. Thin cells have under 10 PRs. * Partial API pricing.",
+					"Lifetime · By the model and effort that ran each seat and the PR's quest size. Fixed and refuted rates are of settled findings; open and superseded findings count apart. Wrong approach counts PRs scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed, charted per PR another seat also reviewed; missed bugs escaped later. Findings leave out copies carried into later rounds. Est. / fix is the subscription estimate. Thin cells have under 10 PRs. * Partial API pricing.",
 				),
 			`<div class="line flow">${sizes}</div>`,
 		);
@@ -1106,14 +1117,14 @@ function models() {
 						const c = i ? "gold" : "blue",
 							mature = Number(x.merged_7d),
 							target = Number(x.target_prs);
-						return `<div><div class="split"><b class="${c}">Arm ${e(x.arm)}</b><span class="mono">${cellCount(x)} PRs · ${pct(ratio(x.prs, n))} of ${pct((100 * x.share) / 256)}</span></div><div style="padding:9px 0">${meter(ratio(mature, target), c)}</div><div class="split"><small>${num(mature)} / ${num(target)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small><small>${mature > 0 ? escapes(x, "7d") : "No mature PRs"}</small></div><div class="split"><small>${money(x.mean_usd)} API / merged PR</small><small>Ran: ${e(x.writers.join(", "))}</small></div></div>`;
+						return `<div><div class="split"><b class="${c}">Arm ${e(x.arm)}</b><span class="mono">${cellCount(x)} PRs · ${pct(ratio(x.prs, n))} of ${pct((100 * x.share) / 256)}</span></div><div style="padding:9px 0">${meter(ratio(mature, target), c)}</div><div class="split"><small>${num(mature)} / ${num(target)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small><small>${mature > 0 ? escapes(x, "7d") : "No mature PRs"}</small></div><div class="split"><small>${money(x.mean_usd)}${x.mean_usd_complete ? "" : " *"} API / merged PR</small><small>Ran: ${e(x.writers.join(", "))}</small></div></div>`;
 					})}</div></div>` + (unknown ? note(`Unknown assignment: ${cellCount(unknown)} recent PRs.`) : ""),
 					pill("Observed", "green"),
 				);
 			})}</div>` +
 				(!ks.length ? empty("No PRs assigned to a running A/B yet.") : "") +
 				note(
-					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's last 14 days' merge rate. Plan advice counts only draws its routing recorded. Unknown counts quest PRs at the A/B's size from the last 14 days with no assignment on record; some may be ineligible.",
+					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Plan advice counts only draws its routing recorded. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
 				),
 		);
 	} else if (analysis === "Coverage") {
@@ -1663,8 +1674,9 @@ function cellSheet(cell) {
 		() => new URLSearchParams({ cell }),
 		(rows) =>
 			table(
-				["PR", "Title", "Landed", "Spend"],
+				["Repository", "PR", "Title", "Landed", "Spend"],
 				rows.map((x) => [
+					slug(x.repository),
 					linkPR(x.repository, x.number),
 					e(x.title || "—"),
 					time(x.landed_at) || "—",

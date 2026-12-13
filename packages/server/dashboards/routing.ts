@@ -10,12 +10,12 @@ const Z_POWER = 0.841621;
 /** The 7-day escape rates every A/B target is sized to tell apart: its control arm's 10% against 15%. */
 const BASE_ESCAPE = 0.1;
 const DETECTED_ESCAPE = 0.15;
-/** An arm's ETA extrapolates its merges over the last two weeks. */
+/** An arm's ETA extrapolates its merges over the last two weeks, or since its A/B started if later. */
 const RATE_DAYS = 14;
 
 /**
- * One running A/B: its name, its control arm, each arm's share of the draw in 256ths, and the writer PR sizes it
- * enrolls. Writer cohorts read the arm a PR's first armed writing session recorded; plan-advice reads the draw its
+ * One running A/B: its name, its control arm, each arm's share of the draw in 256ths, the writer PR sizes it
+ * enrolls, and the UTC date it started drawing. Writer cohorts read the arm a PR's first armed writing session recorded; plan-advice reads the draw its
  * routing recorded, apart by size since M and L/XL draw different shares. `routing.test.ts` holds these to
  * `COHORTS` and `preStartAdvice` in packages/cli/src/models.ts.
  */
@@ -24,13 +24,26 @@ export interface Experiment {
 	control: string;
 	arms: Record<string, number>;
 	sizes: string[];
+	start: string;
 }
 
 /** The A/Bs `quest` runs now, so an ended cohort's arms leave the table. */
 export const EXPERIMENTS: readonly Experiment[] = [
-	{ cohort: "m-backup-writer", control: "A", arms: { A: 64, B: 192 }, sizes: ["M"] },
-	{ cohort: "plan-advice-M", control: "control", arms: { advised: 64, control: 192 }, sizes: ["M"] },
-	{ cohort: "plan-advice-L/XL", control: "control", arms: { advised: 192, control: 64 }, sizes: ["L", "XL"] },
+	{ cohort: "m-backup-writer", control: "A", arms: { A: 64, B: 192 }, sizes: ["M"], start: "2026-12-12" },
+	{
+		cohort: "plan-advice-M",
+		control: "control",
+		arms: { advised: 64, control: 192 },
+		sizes: ["M"],
+		start: "2026-12-09",
+	},
+	{
+		cohort: "plan-advice-L/XL",
+		control: "control",
+		arms: { advised: 192, control: 64 },
+		sizes: ["L", "XL"],
+		start: "2026-12-09",
+	},
 ];
 
 /**
@@ -98,7 +111,7 @@ export const reviewers = (where: string) => `SELECT cell, size, harness, model, 
 	sum(fixed + refuted + deferred) AS settled_findings, 100 * fixed_findings / nullIf(settled_findings, 0) AS fixed_pct,
 	100 * sum(refuted) / nullIf(settled_findings, 0) AS refuted_pct, sum(open) AS open_findings,
 	sum(superseded) AS superseded_findings, countIf(wrong_approach) AS wrong_approach_prs, sum(unique_fixed) AS unique_catches,
-	unique_catches / prs AS unique_per_pr, sum(missed_bugs) AS missed_bugs, missed_bugs / prs AS missed_per_pr,
+	countIf(shared) AS shared_prs, unique_catches / nullIf(shared_prs, 0) AS unique_per_pr, sum(missed_bugs) AS missed_bugs, missed_bugs / prs AS missed_per_pr,
 	spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd, sub_spend_usd / nullIf(fixed_findings, 0) AS sub_per_fix_usd,
 	(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete, (prs < ${THIN})::Bool AS thin
 	FROM ui_reviewer_pulls WHERE ${where} GROUP BY cell, size, harness, model, effort, seat
@@ -106,6 +119,10 @@ export const reviewers = (where: string) => `SELECT cell, size, harness, model, 
 
 const writerCohorts = EXPERIMENTS.filter((x) => !x.cohort.startsWith("plan-advice-"));
 const adviceCohorts = EXPERIMENTS.filter((x) => x.cohort.startsWith("plan-advice-"));
+/** When each running A/B's recent window opens: the last {@link RATE_DAYS} days, or since it started if later. */
+const since = (cohort: string) =>
+	`greatest(map(${EXPERIMENTS.map((x) => `${quote(x.cohort)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
+		now64(3) - INTERVAL ${RATE_DAYS} DAY)`;
 /** The running cohort a quest PR of `size` would enroll in, from `experiments`, or ''. */
 const enrolled = (experiments: readonly Experiment[], size: string) =>
 	`multiIf(${experiments.map((x) => `${size} IN (${list(x.sizes)}), ${quote(x.cohort)}`).join(", ")}, '')`;
@@ -113,18 +130,19 @@ const enrolled = (experiments: readonly Experiment[], size: string) =>
 /**
  * Each written PR once per running A/B it belongs to, by the arm it was assigned, never the writer that ran: a
  * writer cohort's arm from its first armed writing session, and plan-advice's recorded draw. A quest PR at a running
- * cohort's size whose first writing session started in the last {@link RATE_DAYS} days with no assignment on record
- * counts under arm `unknown`, never control; it may be ineligible, as an advice-role quest is.
+ * cohort's size whose first writing session started in its recent window with no assignment on record counts under
+ * arm `unknown`, never control; it may be ineligible, as an advice-role quest is.
  */
 export const assigned = (where: string) => `SELECT repository, number, title, pr_url, harness, model, effort, landed_at,
 	total_cost, total_cost_complete, mature_7d, escaped_7d, mature_28d, escaped_28d, tupleElement(a, 1) AS in_cohort,
 	tupleElement(a, 2) AS in_arm, concat('arm:', in_cohort, ':', in_arm) AS cell
 	FROM ui_writer_pulls ARRAY JOIN [
-		multiIf(arm IS NOT NULL, (ifNull(cohort, ''), assumeNotNull(arm)), quest IS NOT NULL AND started_at >= now64(3) - INTERVAL ${RATE_DAYS} DAY,
+		multiIf(arm IS NOT NULL, (ifNull(cohort, ''), assumeNotNull(arm)),
+			quest IS NOT NULL AND started_at >= ${since(enrolled(writerCohorts, "size"))},
 			(${enrolled(writerCohorts, "size")}, 'unknown'), ('', '')),
 		multiIf(plan_advice IS NOT NULL, (${enrolled(adviceCohorts, "advice_size")}, if(plan_advice, 'advised', 'control')),
-			quest IS NOT NULL AND started_at >= now64(3) - INTERVAL ${RATE_DAYS} DAY, (${enrolled(adviceCohorts, "size")}, 'unknown'),
-			('', ''))
+			quest IS NOT NULL AND started_at >= ${since(enrolled(adviceCohorts, "size"))},
+			(${enrolled(adviceCohorts, "size")}, 'unknown'), ('', ''))
 	] AS a
 	WHERE in_cohort IN (${list(EXPERIMENTS.map((x) => x.cohort))}) AND ${where}`;
 
@@ -138,7 +156,8 @@ const byArm = (pick: (x: Experiment) => Record<string, number>) =>
 
 /**
  * Each running arm's PRs, cost and mature escapes, the writers that ran its PRs, its share and target, and its ETA:
- * when its target-th merged PR matures, extrapolating its last {@link RATE_DAYS} days of merges until it has them.
+ * when its target-th merged PR matures, extrapolating its merges over its recent window (at least a day) until it
+ * has them.
  */
 export const experiments = (where: string) => `SELECT in_cohort AS cohort, in_arm AS arm, cell, count() AS prs,
 	${MERGED_COST}, ${ESCAPES},
@@ -146,7 +165,8 @@ export const experiments = (where: string) => `SELECT in_cohort AS cohort, in_ar
 		AS writers,
 	if(in_arm = 'unknown', NULL, ${byArm((x) => x.arms)}[cell]) AS share,
 	if(in_arm = 'unknown', NULL, ${byArm(targets)}[cell]) AS target_prs,
-	countIf(landed_at >= now64(3) - INTERVAL ${RATE_DAYS} DAY) / ${RATE_DAYS} AS merged_per_day,
+	countIf(landed_at >= ${since("in_cohort")}) / (greatest(dateDiff('second', ${since("in_cohort")}, now64(3)), 86400) / 86400)
+		AS merged_per_day,
 	multiIf(target_prs IS NULL, NULL, merged_prs >= target_prs,
 		arraySort(groupArrayIf(landed_at, landed_at IS NOT NULL))[assumeNotNull(target_prs)] + INTERVAL 7 DAY,
 		merged_per_day = 0, NULL,
@@ -164,13 +184,16 @@ export const coverage = (where: string, days: string) => `SELECT host, uniqExact
 	FROM ui_pr_coverage WHERE landed_at BETWEEN now64(3) - toIntervalDay(${days}) AND now64(3) AND ${where}
 	GROUP BY host ORDER BY host = '(no sessions)' DESC, prs DESC, host`;
 
-/** The PRs behind the writer, reviewer or A/B cell `cell`, newest landing first. */
+/** The PRs behind the writer, reviewer or A/B cell `cell`, newest landing first, reading only the source its prefix names. */
 export const cellPulls = (
 	where: string,
 	cell: string,
 ) => `SELECT cell, repository, number, title, landed_at, spend_usd, pr_url
 	FROM (
 		SELECT cell, repository, number, title, landed_at, total_cost AS spend_usd, pr_url FROM ui_writer_pulls
+			WHERE startsWith(${cell}, 'writer:')
 		UNION ALL SELECT cell, repository, number, title, landed_at, cost, pr_url FROM ui_reviewer_pulls
+			WHERE startsWith(${cell}, 'reviewer:')
 		UNION ALL SELECT cell, repository, number, title, landed_at, total_cost, pr_url FROM (${assigned("true")})
+			WHERE startsWith(${cell}, 'arm:')
 	) WHERE cell = ${cell} AND ${where} ORDER BY landed_at DESC NULLS FIRST, repository, number`;

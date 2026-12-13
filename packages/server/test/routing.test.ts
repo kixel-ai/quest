@@ -84,7 +84,15 @@ beforeAll(async () => {
 		merged(8),
 		pull({ repository: REPOSITORY, number: 6, size: "M", quest: "quest/m1/six.md", opened_at: iso(NOW - DAY) }),
 		pull({ repository: REPOSITORY, number: 7, size: "M", quest: "quest/m1/seven.md", opened_at: iso(NOW - DAY) }),
-		pull({ repository: REPOSITORY, number: 9, size: "M", quest: "quest/m1/nine.md", opened_at: iso(NOW - DAY) }),
+		// PR 9's writer left a wait in its body without recording a decision.
+		pull({
+			repository: REPOSITORY,
+			number: 9,
+			size: "M",
+			quest: "quest/m1/nine.md",
+			opened_at: iso(NOW - DAY),
+			waits: ["Maintainer: pick a schema"],
+		}),
 	]);
 	await insert(db, "sessions", [
 		// PR 1's first writer fell past a routed entry and drew arm A; the iterate after it ran less on Sol from another
@@ -104,6 +112,12 @@ beforeAll(async () => {
 		writer("w2", 2, 4),
 		writer("w3", 3, 2),
 		writer("w4", 4, 2, { arm: "A", cohort: WRITER_COHORT }),
+		// PR 4's iterate fell back past a routed entry after its first writer ran normally.
+		writer("w4i", 4, 0, {
+			role: "iterating",
+			start: iso(NOW - 30 * DAY),
+			raw: routed({ passed: [{ ...SOL, reason: "limited" }] }),
+		}),
 		// PR 6 drew arm B and plan advice, but its entry fell back to Sonnet, which priced nothing; PR 7 drew no advice, and
 		// its plan-advice control arm counts it whichever writer ran. PR 9 started today with no assignment on record.
 		writer("w6", 6, 1, {
@@ -120,6 +134,15 @@ beforeAll(async () => {
 		session({ repository: REPOSITORY, session: "rv1", harness: "codex", role: "reviewing", pulls: [1], cost: 3 }),
 		session({ repository: REPOSITORY, session: "rv2", role: "reviewing", pulls: [1], cost: 5 }),
 		session({ repository: REPOSITORY, session: "rv3", harness: "codex", role: "reviewing", pulls: [3], cost: 1 }),
+		// The pick restarted on PR 3 in a fresh session, whose rounds number from 1 again.
+		session({
+			repository: REPOSITORY,
+			session: "rv3b",
+			harness: "codex",
+			role: "reviewing",
+			pulls: [3],
+			start: iso(NOW - DAY / 2),
+		}),
 	]);
 	// PR 2 fixed PR 1 ten days after it landed; PR 3 broke two days after landing; PR 4 a day after, too young to judge.
 	await insert(db, "breakage_reports", [
@@ -141,6 +164,7 @@ beforeAll(async () => {
 		round({ ...second, number: 1, head: sha(1), session: "rv2", findings: 2, score: 8 }),
 		round({ ...pick, number: 1, head: sha(1), session: "shadow", seat: "shadow", findings: 9 }),
 		round({ ...pick, number: 3, head: sha(3), session: "rv3", findings: 1 }),
+		round({ ...pick, number: 3, head: sha(3), session: "rv3b", findings: 3 }),
 	]);
 	const raised = (session: string, number: number, n: number, path: string, line: number) =>
 		finding({
@@ -257,10 +281,11 @@ test("a writer cell charges each merged PR its sessions and later fixes, and cou
 	expect(opus.escape_7d_pct).toBeCloseTo(sevenDay.pct, 9);
 	expect(opus.escape_7d_low_pct).toBeCloseTo(sevenDay.low, 9);
 	expect(opus.escape_7d_high_pct).toBeCloseTo(sevenDay.high, 9);
-	// PR 1's two seats raised 6 in round 1, the shadow left out; PR 3's one seat raised 1. PR 4's writer asked with no
-	// wait in its body, and a reviewer's ask on PR 3 is no hand-back.
-	expect(opus).toMatchObject({ first_round_findings_per_pr: 3.5, rounds_per_pr: 1.5, fall_through_pct: 20 });
-	expect(opus).toMatchObject({ hand_back_pct: 0, thin: true });
+	// PR 1's two seats raised 6 in round 1, the shadow left out; PR 3's seat raised 1 in its first session, and its
+	// restart's round 1 is a later review. PRs 1 and 4 fell past an entry, PR 4 only in its iterate. PR 4's writer
+	// asked with no wait in its body, and a reviewer's ask on PR 3 is no hand-back; PR 9's body holds a wait.
+	expect(opus).toMatchObject({ first_round_findings_per_pr: 3.5, rounds_per_pr: 2, fall_through_pct: 40 });
+	expect(opus).toMatchObject({ hand_back_pct: 20, thin: true });
 	// PR 6's writer priced nothing, so its routed entry stands; it was handed back and has not landed, so it has no rates.
 	expect(cells.find((row) => row.cell === "writer:M:claude:claude-sonnet-5-5:medium")).toMatchObject({
 		prs: 1,
@@ -284,13 +309,16 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 		"reviewer:M:codex:gpt-6.2-sol:high:pick",
 	]);
 	const pick = seats.find((row) => row.seat === "pick")!;
-	// The superseded finding counts in neither rate, and the open one apart; PR 3's fix stands alone on its head, so it
-	// is no unique catch, and the pick's a.ts:10 is, while the second seat's d.ts:7 sits beside the pick's d.ts:5.
+	// The superseded finding counts in neither rate nor findings, and the open one apart; PR 3's fix stands alone on its
+	// head, so it is no unique catch and PR 3 no shared PR, and the pick's a.ts:10 is, while the second seat's d.ts:7
+	// sits beside the pick's d.ts:5.
 	expect(pick).toMatchObject({
 		prs: 2,
 		spend_usd: 4,
 		per_pr_usd: 2,
-		findings_per_pr: 2.5,
+		findings_per_pr: 3.5,
+		shared_prs: 1,
+		unique_per_pr: 1,
 		fixed_findings: 2,
 		settled_findings: 3,
 		open_findings: 1,
@@ -330,11 +358,21 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 	const design = targets(EXPERIMENTS.find((x) => x.cohort === WRITER_COHORT)!);
 	// Arm A holds PRs 1 and 4, its target from the cohort's one design.
 	expect(arm(WRITER_COHORT, "A")).toMatchObject({ prs: 2, merged_prs: 2, target_prs: design.A, share: 64 });
-	// One of them landed in the last 14 days, so the rest come at 1/14 a day, then mature for 7 days.
-	const eta = Date.parse(`${String(arm(WRITER_COHORT, "A")!.eta_at).replace(" ", "T")}Z`);
-	const wait = (design.A! - 2) * 14 * DAY + 7 * DAY;
-	expect(eta).toBeGreaterThanOrEqual(before + wait - 1000);
-	expect(eta).toBeLessThanOrEqual(after + wait + 1000);
+	// Its rate counts the landings in its recent window, the last 14 days or since the cohort started if later, as at
+	// least a day; the rest come at that rate, then mature for 7 days.
+	const eta = arm(WRITER_COHORT, "A")!.eta_at;
+	const start = Date.parse(`${EXPERIMENTS.find((x) => x.cohort === WRITER_COHORT)!.start}T00:00:00Z`);
+	const bound = (now: number) => {
+		const since = Math.max(start, now - 14 * DAY);
+		const recent = [landed[1], landed[4]].filter((at) => at >= since).length;
+		return recent === 0 ? null : now + ((design.A! - 2) * Math.max(DAY, now - since)) / recent + 7 * DAY;
+	};
+	if (bound(after) === null) expect(eta).toBeNull();
+	else {
+		const at = Date.parse(`${String(eta).replace(" ", "T")}Z`);
+		expect(at).toBeGreaterThanOrEqual(Math.min(bound(before)!, bound(after)!) - 1000);
+		expect(at).toBeLessThanOrEqual(Math.max(bound(before)!, bound(after)!) + 1000);
+	}
 	// PR 6 fell back to Sonnet and stays in arm B, the model that ran listed apart; PR 9 has no arm on record.
 	expect(arm(WRITER_COHORT, "B")).toMatchObject({
 		prs: 1,
@@ -365,10 +403,8 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 });
 
 test("one design per A/B sizes each arm by its share, matching the readout's ~685 per arm at 50/50", () => {
-	expect(targets({ cohort: "even", control: "A", arms: { A: 128, B: 128 }, sizes: ["M"] })).toEqual({
-		A: 686,
-		B: 686,
-	});
+	const even = { cohort: "even", control: "A", arms: { A: 128, B: 128 }, sizes: ["M"], start: "2026-12-01" };
+	expect(targets(even)).toEqual({ A: 686, B: 686 });
 	for (const experiment of EXPERIMENTS) {
 		const goal = targets(experiment);
 		const { control } = experiment;
@@ -386,6 +422,7 @@ test("the running A/Bs and their shares are the ones `quest` draws with", () => 
 			control: "A",
 			arms: { A: 256 - shareB, B: shareB },
 			sizes: [size],
+			start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
 		})),
 	);
 	// Plan advice draws a code quest when `sha256('plan-advice:<path>')[0]` falls under its size's advised share.
@@ -406,7 +443,7 @@ test("merged PR coverage splits each host's measured PRs from those no session n
 	const totals = { merged_prs: 5 };
 	expect(await data("prCoverage")).toEqual([
 		{ host: "(no sessions)", prs: 1, complete_prs: 0, incomplete_prs: 1, sessions: 0, ...totals, merged_pct: 20 },
-		{ host: "workstation", prs: 4, complete_prs: 4, incomplete_prs: 0, sessions: 7, ...totals, merged_pct: 80 },
+		{ host: "workstation", prs: 4, complete_prs: 4, incomplete_prs: 0, sessions: 9, ...totals, merged_pct: 80 },
 		{ host: "laptop", prs: 1, complete_prs: 0, incomplete_prs: 1, sessions: 1, ...totals, merged_pct: 20 },
 	]);
 	// The 7-day window holds only PRs 4 and 8.

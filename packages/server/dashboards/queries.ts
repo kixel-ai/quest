@@ -165,17 +165,17 @@ export const queries = {
 	},
 	writers: {
 		title: "Writer frontier",
-		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is API list price per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Hand-backs are PRs whose writing session recorded a decision while their body held waits. Thin cells have under ${routing.THIN} PRs; cellPulls lists a cell's PRs.`,
+		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is API list price per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Hand-backs are PRs whose writing session recorded a decision while their body held waits, or whose body holds waits now; fall-throughs are PRs any writing session passed over a routed entry on. First-round findings take each seat's first review. Thin cells have under ${routing.THIN} PRs; cellPulls lists a cell's PRs.`,
 		sql: routing.writers(REPO),
 	},
 	reviewers: {
 		title: "Reviewer ROI",
-		description: `Lifetime, by the model and effort that ran each seat and the PR's quest size. Spend splits each reviewing session, its sub-agents included, over its rounds; sub_*_usd estimates $200/mo subscription-effective spend. Fixed and refuted rates are of settled findings (fixed, refuted or deferred); superseded and still-open findings count apart. Wrong approach counts PRs it scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed; missed bugs are escaped bugs later found in its PRs. Thin cells have under ${routing.THIN} PRs.`,
+		description: `Lifetime, by the model and effort that ran each seat and the PR's quest size. Spend splits each reviewing session, its sub-agents included, over its rounds; sub_*_usd estimates $200/mo subscription-effective spend. Fixed and refuted rates are of settled findings (fixed, refuted or deferred); superseded and still-open findings count apart. Wrong approach counts PRs it scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed, per PR another seat also reviewed (shared_prs); findings leave out copies carried into later rounds; missed bugs are escaped bugs later found in its PRs. Thin cells have under ${routing.THIN} PRs.`,
 		sql: routing.reviewers(REPO),
 	},
 	experiments: {
 		title: "A/B cohorts",
-		description: `Lifetime, by running cohort and the arm each PR was assigned, whichever writer ran it. Target PRs are the mature merged PRs each arm needs, in one design per cohort sized by its shares, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's last 14 days' merge rate. Unknown counts recent quest PRs at the cohort's size with no assignment on record.`,
+		description: `Lifetime, by running cohort and the arm each PR was assigned, whichever writer ran it. Target PRs are the mature merged PRs each arm needs, in one design per cohort sized by its shares, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts quest PRs at the cohort's size started in that window with no assignment on record.`,
 		sql: routing.experiments(REPO),
 	},
 	prCoverage: {

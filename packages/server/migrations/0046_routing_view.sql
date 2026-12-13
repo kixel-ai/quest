@@ -6,7 +6,7 @@
 -- Each PR with a writing session: the writer that ran, as the model, effort and harness most of its implementing and
 -- iterating spend ran on (the routed entry where a session priced none); the PR's first armed writing session's arm;
 -- when its first writing session started; the plan-advice draw (`plan_advice`, null where no writing session recorded one) of its first writing session to
--- record one, at that session's routed size; whether its first implementing session fell past a routed entry; and its
+-- record one, at that session's routed size; whether any of its writing sessions fell past a routed entry; and its
 -- lifetime cost, reviews, hand-back, and escapes. A PR is mature for a window once it landed that many days ago; it
 -- escaped within it when a breakage, as maintainer corrections leave it, names it in that many days after landing.
 CREATE OR REPLACE VIEW ui_writer_pulls AS
@@ -37,19 +37,29 @@ writers AS (
 firsts AS (
 	SELECT id, unresolved, number, any(repository) AS seen, min(start) AS started_at,
 		argMinIf(arm, start, arm IS NOT NULL) AS first_arm,
-		argMinIf(cohort, start, arm IS NOT NULL) AS first_cohort, argMinIf(fell, start, role = 'implementing') AS first_fell,
+		argMinIf(cohort, start, arm IS NOT NULL) AS first_cohort, max(fell) AS any_fell,
 		argMinIf(size, start, role = 'implementing') AS routed_size,
 		argMinIf(advice, start, advice IS NOT NULL) AS first_advice, argMinIf(size, start, advice IS NOT NULL) AS advice_size
 	FROM writing ARRAY JOIN pulls AS number
 	GROUP BY id, unresolved, number
 ),
+-- A seat that restarts in a fresh session numbers its rounds from 1 again, so only its first session's first round
+-- counts toward the writer's first-round findings.
+seats AS (
+	SELECT r.id AS id, r.unresolved AS unresolved, r.number AS number, uniqExact(r.session, r.round) AS rounds,
+		argMin(r.findings, (if(s.session = '', r.ingested_at, s.start), r.round)) AS first_findings
+	FROM v_review_rounds AS r LEFT JOIN (SELECT harness, session, start FROM v_sessions) AS s
+		ON s.harness = r.harness AND s.session = r.session
+	WHERE r.seat != 'shadow'
+	GROUP BY id, unresolved, number, r.harness, r.seat
+),
 reviews AS (
-	SELECT id, unresolved, number, uniqExactIf((harness, session, round), seat != 'shadow') AS rounds,
-		sumIf(findings, round = 1 AND seat != 'shadow') AS first_round_findings
-	FROM v_review_rounds GROUP BY id, unresolved, number
+	SELECT id, unresolved, number, sum(rounds) AS rounds, sum(first_findings) AS first_round_findings
+	FROM seats GROUP BY id, unresolved, number
 ),
 -- A PR its writer handed back: a writing session's decision on it while its body held `## Waiting` items, which
--- `quest ready` strips from the body once settled, so the decision keeps what the body loses.
+-- `quest ready` strips from the body once settled, so the decision keeps what the body loses; or waits in its body
+-- now, which a writer that recorded no decision leaves.
 asked AS (
 	SELECT DISTINCT tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2) AS id,
 		if(id = 0, repository, '') AS unresolved, assumeNotNull(number) AS number
@@ -68,7 +78,8 @@ escapes AS (
 	GROUP BY id, number
 ),
 pulls AS (
-	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, title, quest, size
+	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, title, quest, size,
+		notEmpty(waits) AS waiting
 	FROM v_pulls
 ),
 costs AS (
@@ -83,10 +94,10 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 	tupleElement(w.writer, 3) AS effort,
 	concat('writer:', ifNull(size, '-'), ':', harness, ':', model, ':', effort) AS cell,
 	nullIf(f.first_arm, '') AS arm, nullIf(f.first_cohort, '') AS cohort, f.first_advice AS plan_advice,
-	if(plan_advice IS NULL, NULL, f.advice_size) AS advice_size, f.first_fell::Bool AS fell_through,
+	if(plan_advice IS NULL, NULL, f.advice_size) AS advice_size, f.any_fell::Bool AS fell_through,
 	f.started_at AS started_at, (r.rounds > 0)::Bool AS reviewed, r.rounds AS rounds,
 	r.first_round_findings AS first_round_findings,
-	((w.id, w.unresolved, w.number) IN (SELECT id, unresolved, number FROM asked))::Bool AS handed_back,
+	((w.id, w.unresolved, w.number) IN (SELECT id, unresolved, number FROM asked) OR p.waiting)::Bool AS handed_back,
 	if(l.landed_at = toDateTime64(0, 3, 'UTC'), NULL, l.landed_at) AS landed_at,
 	c.total_cost AS total_cost, c.total_cost_complete AS total_cost_complete,
 	ifNull(landed_at <= now64(3) - INTERVAL 7 DAY, false)::Bool AS mature_7d, (mature_7d AND e.escaped_7d)::Bool AS escaped_7d,
@@ -102,8 +113,9 @@ COMMENT 'Dashboard: each written PR''s writer that ran (most writing spend), fir
 
 -- Each reviewer seat's returns on each PR it reviewed, under the model and effort that ran it and the PR's quest size
 -- (else the level its session was routed at): its rounds and their cost, as the reviewing session's split over its
--- rounds plus its sub-agents' shares; its findings by outcome as v_finding_outcomes settles them, superseded and
--- unobserved (open) ones apart; whether it scored a round 0 to 3, the wrong approach; its fixed findings no other seat
+-- rounds plus its sub-agents' shares; its findings net of superseded copies carried into later rounds, by outcome as
+-- v_finding_outcomes settles them, superseded and unobserved (open) ones apart; whether another seat reviewed one of
+-- its heads (`shared`); whether it scored a round 0 to 3, the wrong approach; its fixed findings no other seat
 -- raised on the same head within 3 lines (`unique_fixed`), counted only on heads another seat reviewed; and the escaped
 -- bugs later found naming the PR, which it missed. `sub_cost` prices its cost on a $200 subscription, as ui_reviewers
 -- did, which this replaces.
@@ -183,8 +195,9 @@ SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
 	any(if(l.landed_at = toDateTime64(0, 3, 'UTC'), NULL, l.landed_at)) AS landed_at, coalesce(p.size, s.size) AS size,
 	r.harness AS harness, r.model AS model, r.effort AS effort, r.seat AS seat,
 	concat('reviewer:', ifNull(size, '-'), ':', harness, ':', model, ':', effort, ':', seat) AS cell,
-	count() AS rounds, sum(r.findings) AS findings, sum(o.fixed) AS fixed, sum(o.refuted) AS refuted,
+	count() AS rounds, toInt64(sum(r.findings)) - toInt64(sum(o.superseded)) AS findings, sum(o.fixed) AS fixed, sum(o.refuted) AS refuted,
 	sum(o.deferred) AS deferred, sum(o.superseded) AS superseded, sum(o.open) AS open, sum(o.unique_fixed) AS unique_fixed,
+	(max(h.seats) > 1)::Bool AS shared,
 	(countIf(r.score <= 3) > 0)::Bool AS wrong_approach, any(ifNull(b.bugs, 0)) AS missed_bugs,
 	sum(s.cost / r.session_rounds + c.cost / r.pull_rounds + u.cost / r.repository_rounds) AS cost,
 	if(mapContains(multipliers, r.model), cost / multipliers[r.model], NULL) AS sub_cost,
@@ -200,6 +213,7 @@ LEFT JOIN unscoped AS u ON u.harness = r.harness AND u.reviewer = r.session AND 
 	AND u.unresolved = r.unresolved
 LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (r.id, r.unresolved, r.number)
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (r.id, r.unresolved, r.number)
+LEFT JOIN heads AS h ON (h.id, h.unresolved, h.number, h.head) = (r.id, r.unresolved, r.number, r.head)
 LEFT JOIN bugs AS b ON (b.id, b.number) = (r.id, r.number)
 WHERE r.seat != 'shadow'
 GROUP BY r.id, r.unresolved, r.number, size, r.harness, r.model, r.effort, r.seat
