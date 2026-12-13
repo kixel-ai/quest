@@ -15,6 +15,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -399,28 +400,93 @@ const SHELL_PROBES = new Set([
 	"taplo.toml",
 ]);
 
+/** A path input's file, holding the exact bytes (or link target) both its key and the filtered copy use. */
+interface PathFile {
+	path: string;
+	mode: string;
+	bytes: Buffer;
+}
+
+/** A relative input inherits the parent flake's Git filtering. Only root-relative locks identify a local tree. */
+function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
+	const paths = new Map<string, PathFile>();
+	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
+	let nodes: Record<string, { locked?: { type?: string; path?: string }; parent?: string[] }> | undefined;
+	try {
+		({ nodes } = JSON.parse(lock));
+	} catch {
+		// Leave a broken lock for the live evaluation to report.
+		return null;
+	}
+	if (!nodes) return null;
+	for (const node of Object.values(nodes)) {
+		if (node.locked?.type !== "path") continue;
+		const path = node.locked.path;
+		if (typeof path !== "string" || !path || isAbsolute(path) || node.parent?.length) return null;
+		const full = resolve(top, path);
+		const dir = relative(top, full);
+		if (!dir || dir === ".." || dir.startsWith(`..${sep}`) || !existsSync(full) || realpathSync(full) !== full)
+			return null;
+		const submodule = gitlinks.has(dir);
+		if (submodule && !existsSync(join(full, ".git"))) return null;
+		// Git decides membership; the working tree supplies each file's bytes and mode.
+		const entries = submodule
+			? git(full, ["ls-files", "-z"])
+					.split("\0")
+					.filter(Boolean)
+					.map((path) => `${dir}/${path}`)
+			: git(top, ["ls-files", "-z", "--", `:(literal)${dir}`])
+					.split("\0")
+					.filter(Boolean);
+		if (submodule) gitlinks.set(dir, false);
+		if (!entries.length) return null;
+		for (const name of entries) {
+			const file = join(top, name);
+			// A deleted file or nested gitlink (a directory) can't be snapshotted.
+			const info = lstatSync(file, { throwIfNoEntry: false });
+			if (info?.isSymbolicLink())
+				paths.set(name, { path: name, mode: "120000", bytes: Buffer.from(readlinkSync(file, "utf8")) });
+			else if (info?.isFile())
+				paths.set(name, {
+					path: name,
+					mode: info.mode & 0o100 ? "100755" : "100644",
+					bytes: readFileSync(file),
+				});
+			else return null;
+		}
+	}
+	return paths;
+}
+
 /** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
 function shellInputs(top: string, patterns: string[]) {
 	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
 	const present = new Map<string, "file" | "directory">();
-	for (const path of git(top, ["ls-files", "-z"]).split("\0")) {
-		if (!path) continue;
+	// A declared gitlink must be covered by a relative input before we can reproduce it.
+	const gitlinks = new Map<string, boolean>();
+	for (const entry of git(top, ["ls-files", "--stage", "-z"]).split("\0")) {
+		if (!entry) continue;
+		const path = entry.slice(entry.indexOf("\t") + 1);
 		const root = path.split("/", 1)[0]!;
 		const include = path === "rust-toolchain.toml" || patterns.some((pattern) => matches(pattern, path));
+		if (entry.startsWith("160000 ")) {
+			gitlinks.set(path, include || SHELL_PROBES.has(root));
+			continue;
+		}
 		if (!include && (!SHELL_PROBES.has(root) || present.has(root))) continue;
 		const full = join(top, path);
 		const info = lstatSync(full, { throwIfNoEntry: false });
 		if (!info) continue;
-		// Don't follow links or try to reproduce submodules in the filtered tree.
+		// Don't follow links in the filtered tree.
 		if (!info.isFile() || realpathSync(full) !== full) return null;
 		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
 		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
 	}
 	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
 	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
-	// A path input can reach outside the checkout and has no equivalent relative to a temporary flake.
-	if (/"type"\s*:\s*"path"/.test(files.get("flake.lock")?.bytes.toString() ?? "")) return null;
-	return { files, present };
+	const paths = shellPaths(top, files.get("flake.lock")!.bytes.toString(), gitlinks);
+	if ([...gitlinks.values()].includes(true)) return null;
+	return paths && { files, present, paths };
 }
 
 /**
@@ -457,7 +523,10 @@ export async function cachedDevShell(
 	const top = canonicalPath(options.top);
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShell(options);
-	const { files, present } = inputs;
+	const { files, present, paths } = inputs;
+	// A probe inside a path input sees files no key covers, so the shell can never be reused.
+	if ([...paths.values()].some(({ path, mode, bytes }) => mode !== "120000" && customProbe(path, bytes)))
+		return devShell(options);
 	const key = digest({
 		version: 1,
 		top,
@@ -466,6 +535,13 @@ export async function cachedDevShell(
 		output: options.name,
 		patterns,
 		present: [...present],
+		paths: paths.size
+			? [...paths.values()].map(({ path, mode, bytes }) => [
+					path,
+					mode,
+					createHash("sha256").update(bytes).digest("hex"),
+				])
+			: undefined,
 		files: [...files].map(([path, { bytes, executable }]) => [
 			path,
 			executable,
@@ -484,7 +560,7 @@ export async function cachedDevShell(
 	const dir = mkdtempSync(join(tmpdir(), "quest-flake-"));
 	try {
 		for (const [path, kind] of present) {
-			if (files.has(path)) continue;
+			if (files.has(path) || paths.has(path)) continue;
 			if (kind === "directory") mkdirSync(join(dir, path));
 			// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
 			// valid TOML and mask a content dependency until a later edit changes a default.
@@ -495,15 +571,25 @@ export async function cachedDevShell(
 			mkdirSync(dirname(dest), { recursive: true });
 			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
 		}
+		for (const { path, mode, bytes } of paths.values()) {
+			if (files.has(path)) continue;
+			const dest = join(dir, path);
+			mkdirSync(dirname(dest), { recursive: true });
+			if (mode === "120000") symlinkSync(bytes.toString(), dest);
+			else writeFileSync(dest, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
+		}
 		let filtered: string;
 		try {
 			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
 			filtered = devShell({ ...options, top: dir, flake: `path:${dir}` });
 		} catch (error) {
+			if (paths.size) return drv;
 			throw new Error(
 				`cannot reproduce the dev shell with [repo] shell inputs alone. Add missing files to [repo] shell in quest.toml.\n${error}`,
 			);
 		}
+		// A relative input can embed its parent store path, which changes when the snapshot omits files.
+		if (filtered !== drv && paths.size) return drv;
 		if (filtered !== drv)
 			throw new Error(
 				`the dev shell depends on files outside [repo] shell or captures self directly (${drv} vs ${filtered}). Declare its inputs in quest.toml or avoid embedding self.`,
