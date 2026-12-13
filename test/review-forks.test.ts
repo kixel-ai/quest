@@ -286,6 +286,14 @@ fakes(
 				"record skipped: no open PR from feature into main in upstream/widget; for a PR into acme/widget, pass a base on a remote that fetches from it\n",
 			);
 			expect(writes.attestedIn).toHaveLength(2);
+
+			writes.privateFork = true;
+			const before = writes.upstreamLists;
+			const isolated = await quest("--root", s.repo, "review");
+			expect(isolated.code, isolated.stderr).toBe(0);
+			expect(isolated.stdout).toContain("pass a base on a remote that fetches from it");
+			expect(writes.upstreamLists).toBe(before);
+			expect(writes.attestedIn).toEqual(["acme/widget", "acme/widget"]);
 		} finally {
 			unstubAllGlobals();
 		}

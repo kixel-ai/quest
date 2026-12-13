@@ -57,20 +57,22 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 		requests.push(new URL(input).pathname);
 		return fetch(input, init);
 	});
-	const selected = await selectPull(repo, url, undefined, {
-		github: () => ({
-			token: "token",
-			fetch: globalThis.fetch,
-			now: Date.now,
-			sleep: async () => {},
+	const select = () =>
+		selectPull(repo, url, undefined, {
+			github: () => ({
+				token: "token",
+				fetch: globalThis.fetch,
+				now: Date.now,
+				sleep: async () => {},
+				warn: () => {},
+				quota: "fail",
+			}),
+			forge: async () => {
+				throw Error("unexpected list");
+			},
 			warn: () => {},
-			quota: "fail",
-		}),
-		forge: async () => {
-			throw Error("unexpected list");
-		},
-		warn: () => {},
-	});
+		});
+	const selected = await select();
 	expect(selected).toMatchObject({
 		repositoryId: 3002,
 		canPush: true,
@@ -87,6 +89,11 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 		"/repos/upstream/widget/pulls/7",
 		...Array(2).fill(`/repos/upstream/widget/commits/${head}/statuses`),
 	]);
+
+	// A private push target cannot change the repository an explicit --pr fetches from.
+	git(repo, "remote", "set-url", "--push", "upstream", "https://github.com/acme/widget.git");
+	writes.privateFork = true;
+	expect(await select()).toMatchObject({ repository: "upstream/widget", head });
 });
 
 fakes("--pr reviews a fork's main in isolation, using the exact upstream head and body", async () => {

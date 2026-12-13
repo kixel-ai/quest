@@ -299,8 +299,8 @@ type ReviewPull = {
 	number: number;
 	/** The PR's base branch. */
 	base: string;
-	/** Whether the PR is the head fork's own, found there when its upstream has none. */
-	fork: boolean;
+	/** A fallback PR on the head fork, a private repository isolated from its public parent, or the usual upstream. */
+	location: "fork" | "isolated" | "upstream";
 	/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
 	canPush: boolean | null;
 	/** GitHub on the person's token, for the land gate's own reads. */
@@ -348,8 +348,7 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 	const fetched = remoteRepository(remote).repository;
 	if (!fetched) return null;
 	const client = new GitHub(deps.github());
-	const read = async ({ owner, repo }: Repository) => {
-		const pull = typeof selection === "number";
+	const read = async ({ owner, repo }: Repository, pull = typeof selection === "number") => {
 		const query = (include: boolean) =>
 			client.graphql(PREFLIGHT, {
 				owner,
@@ -395,10 +394,9 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 		};
 	};
 	const pushed = remoteRepository(remote, true).repository;
-	// Check a separate push target first so a private fork never probes its public parent for a PR.
-	const separate = pushed && !same(pushed, fetched) ? await read(pushed) : null;
-	const self = separate?.isolated ? separate : await read(fetched);
-	const head = separate ?? self;
+	// The remote's fetch URL determines the base even when it pushes to a private fork.
+	const self = await read(fetched);
+	const head = pushed && !same(pushed, self.repository) ? await read(pushed, false) : self;
 	let up = self;
 	while (up.parent && !up.isolated && (await has(client, up.parent, "quest/README.md"))) up = await read(up.parent);
 	return { client, fetched: self.repository, head, up };
@@ -505,6 +503,11 @@ async function openPull(
 	const head = github.head.repository;
 	const repository = github.up.repository;
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
+	if (github.head.isolated && !same(github.fetched, head))
+		return {
+			skipped: `for a PR into ${name}, pass a base on a remote that fetches from it`,
+			canPush: github.head.push,
+		};
 	const candidates = pullsFrom((await (await deps.forge(repository)).pulls(repository)).value, branch).filter(
 		(each) => each.base === base,
 	);
@@ -573,7 +576,7 @@ function reviewPull(
 		repositoryId: id,
 		number: pull.number,
 		base,
-		fork: fork || isolated,
+		location: fork ? "fork" : isolated ? "isolated" : "upstream",
 		canPush: push,
 		reader: github.client,
 		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
@@ -701,7 +704,7 @@ export async function pullBody(
 				body: await pull.body(),
 				repository: pull.repository,
 				number: pull.number,
-				...(pull.fork && { fork: { repository: pull.repository, id: pull.repositoryId } }),
+				...(pull.location === "fork" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
 			};
 }
 
@@ -743,7 +746,7 @@ export async function requirePosting(
 			return { ...at, localOnly: true };
 		}
 	}
-	const token = !pull.fork ? requireToken(url, deps.env) : null;
+	const token = pull.location === "upstream" ? requireToken(url, deps.env) : null;
 	if (token === null) {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
 		// the fork, so the base this checkout reviewed against could be one the fork's land gate no longer reads.
@@ -798,12 +801,13 @@ export async function recordRounds(
 		);
 	if (reviewed.localOnly !== undefined && pull.canPush === false)
 		return { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` };
-	const token = !pull.fork && pull.canPush !== false ? requireToken(url, deps.env) : tokenFor(url, deps.env);
+	const token =
+		pull.location === "upstream" && pull.canPush !== false ? requireToken(url, deps.env) : tokenFor(url, deps.env);
 	// A fork's own PR, and a run by someone who cannot push, post only where Kixel Quest serves the repository;
 	// elsewhere a fork's status alone records the run, and a non-writer skips both.
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	let unservedTarget = false;
-	if (token !== null && (pull.fork || pull.canPush === false)) {
+	if (token !== null && (pull.location !== "upstream" || pull.canPush === false)) {
 		try {
 			const deadline = pull.canPush === false ? deps.now() + OPTIONAL_PROBE_MS : Infinity;
 			unservedTarget = !(await new KixelQuest(url, token, deps).serves({ owner, repo }, deadline));
@@ -827,7 +831,7 @@ export async function recordRounds(
 		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
-	if (pull.fork) {
+	if (pull.location !== "upstream") {
 		const theirs = await pull.mergeBase(reviewed.head);
 		if (theirs !== null && theirs !== mergeBase)
 			return {
@@ -839,7 +843,10 @@ export async function recordRounds(
 			};
 	}
 	const at = { repository: pull.repository, number: pull.number };
-	const on = { url: pull.url, ...(pull.fork && { fork: { repository: pull.repository, id: pull.repositoryId } }) };
+	const on = {
+		url: pull.url,
+		...(pull.location === "fork" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
+	};
 	// With nothing to post, a non-writer skips recording altogether and a fork's status is set once, as it ends.
 	if (token === null || unservedTarget) {
 		if (pull.canPush === false) {
@@ -860,7 +867,7 @@ export async function recordRounds(
 	const kixel = new KixelQuest(url, token, deps);
 	// Ingest refuses an uncovered repository only once a status names the run, and the round's preflight checked only a
 	// PR it already had, so one opened during the round is checked here first.
-	if (ingest && !pull.fork && reviewed.pull === undefined && !(await kixel.serves({ owner, repo })))
+	if (ingest && pull.location === "upstream" && reviewed.pull === undefined && !(await kixel.serves({ owner, repo })))
 		throw new Error(
 			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
 		);
@@ -980,7 +987,8 @@ export async function recordCarry(
 	const pull = await openPull(root, carry.baseRef, carry.branch, deps);
 	if ("skipped" in pull) throw new Error(`--carry records on the branch's open PR, but there is ${pull.skipped}`);
 	// A fork's own PR is gated by the fork's own writers, which a carry from upstream's reviews cannot speak for.
-	if (pull.fork) throw new Error(`--carry records only on a PR into ${pull.repository} itself, not a fork's own PR`);
+	if (pull.location === "fork")
+		throw new Error(`--carry records only on a PR into ${pull.repository} itself, not a fork's own PR`);
 	if (pull.canPush !== true)
 		throw new Error(
 			`--carry needs a token that can push to ${pull.repository}, since only a writer's status counts`,
