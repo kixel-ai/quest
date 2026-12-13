@@ -33,6 +33,7 @@ import {
 	action,
 	meter,
 	chart,
+	scatter,
 } from "/display.js";
 const art = illustration();
 let D, now, today, dates;
@@ -52,6 +53,8 @@ let page = "home",
 	analysis = "Writers",
 	role = "",
 	size = "",
+	writerAxis = "escape_7d_pct",
+	reviewerAxis = "findings_per_pr",
 	pipe = "All",
 	mode = "table",
 	beforeFocus;
@@ -898,94 +901,253 @@ function pipeline() {
 			),
 	);
 }
+const WRITER_AXES = [
+	["escape_7d_pct", "7-day escapes", pct],
+	["escape_28d_pct", "28-day escapes", pct],
+	["first_round_findings_per_pr", "Round 1 findings / PR", num],
+	["rounds_per_pr", "Review rounds / PR", num],
+	["hand_back_pct", "Hand-backs", pct],
+	["fall_through_pct", "Fall-throughs", pct],
+];
+const REVIEWER_AXES = [
+	["findings_per_pr", "Findings / PR", num],
+	["fixed_per_pr", "Fixed / PR", num],
+	["unique_per_pr", "Unique catches / PR", num],
+	["missed_per_pr", "Missed bugs / PR", num],
+];
+/** A cell's PR count, which lists the PRs behind it, marked thin under the threshold. */
+const cellCount = (x) =>
+	button("cell:" + encodeURIComponent(x.cell), num(x.prs), "chip", "PRs behind this cell") +
+	(x.thin ? ` <small class="gold">thin</small>` : "");
+const interval = (v, lo, hi, f) => (v == null ? "—" : f(v) + (lo == null ? "" : `<small> ${f(lo)} – ${f(hi)}</small>`));
+const escapes = (x, d) =>
+	+x["merged_" + d] > 0
+		? interval(x[`escape_${d}_pct`], x[`escape_${d}_low_pct`], x[`escape_${d}_high_pct`], pct) +
+			`<small> ${num(x["escaped_" + d])} / ${num(x["merged_" + d])}</small>`
+		: "—";
+/**
+ * A routing XY chart of `rows`' cost `xKey` against the picked axis. A cost resting on incomplete pricing is a lower
+ * bound, marked in its tip, and one with no priced spend at all is left out rather than plotted as free.
+ */
+function frontier(rows, axes, axis, key, xKey, completeKey, xLabel, label) {
+	const [k, name, f] = axes.find((a) => a[0] === axis) ?? axes[0];
+	return `<div class="pad"><div class="split"><b>${e(xLabel)} against ${e(name)}</b>${select(
+		key,
+		axes.map(([v, n]) => [v, n]),
+		k,
+	)}</div>${scatter(
+		rows.map((x) => ({
+			label: label(x) + (x[completeKey] ? "" : " · lower bound"),
+			x: x[completeKey] || Number(x[xKey]) > 0 ? x[xKey] : null,
+			y: x[k],
+			faint: x.thin,
+		})),
+		money,
+		f,
+	)}</div>`;
+}
 function models() {
 	const menu = tabs(
 			"analysis",
 			[
 				["Writers", "By model"],
-				["Seats", "Reviewers"],
+				["Seats", "Reviewer ROI"],
 				["Tests", "Experiments"],
+				["Coverage", "Coverage"],
 				["Trend", "Spend trend"],
 			],
 			analysis,
 		),
 		roles = uniq(D.models.map((x) => x.r)).sort();
+	const sizes = select("size", [["", "All sizes"], ...["XS", "S", "M", "L", "XL"].map((s) => [s, s])], size);
 	let body = "",
-		controls = `<div class="line flow">${select("role", [["", "All roles"], ...roles.map((r) => [r, r])], role)}${select("size", [["", "All sizes"], ...["XS", "S", "M", "L", "XL"].map((s) => [s, s])], size)}</div>`;
+		controls = `<div class="line flow">${select("role", [["", "All roles"], ...roles.map((r) => [r, r])], role)}${sizes}</div>`;
+	const sized = (rows) => rows.filter((x) => !size || x.size === size);
 	if (analysis === "Writers") {
 		const items = D.models.filter((x) => (!role || role === x.r) && (!size || x.z === size));
-		body = panel(
-			"Model performance " + count(items.length),
-			(items.length
-				? table(
-						[
-							"Model",
-							"Effort",
-							"Role",
-							"Size",
-							"14d trend · 7d runs",
-							"Sessions",
-							"Est. cost",
-							"API list",
-							"Rounds / PR",
-							"R1 findings / PR",
-							"7d escapes",
-						],
-						items.map((x) => [
-							e(x.m || "Unknown"),
-							e(x.e || "—"),
-							e(x.r),
-							e(x.z || "—"),
-							sparkruns(x),
-							num(x.n),
-							money(x.c),
-							money(x.a) + (x.complete ? "" : " *"),
-							num(x.l),
-							num(x.f),
-							x.d > 0 ? `<span class="${x.b > 0 ? "gold" : "green"}">${x.b} / ${x.d}</span>` : "—",
-						]),
-					)
-				: empty("No matching cells.")) +
-				note(
-					"Lifetime totals · Activity covers 14 complete UTC days. Grouped by model and effort that ran. Escapes use only PRs with seven days of follow-up. Missing denominators stay blank. Subscription estimates exclude unpriced usage. * Partial API pricing.",
+		const writers = sized(D.writers);
+		body = stack(
+			panel(
+				"Model performance " + count(items.length),
+				(items.length
+					? table(
+							[
+								"Model",
+								"Effort",
+								"Role",
+								"Size",
+								"14d trend · 7d runs",
+								"Sessions",
+								"Est. cost",
+								"API list",
+								"Rounds / PR",
+								"R1 findings / PR",
+								"7d escapes",
+							],
+							items.map((x) => [
+								e(x.m || "Unknown"),
+								e(x.e || "—"),
+								e(x.r),
+								e(x.z || "—"),
+								sparkruns(x),
+								num(x.n),
+								money(x.c),
+								money(x.a) + (x.complete ? "" : " *"),
+								num(x.l),
+								num(x.f),
+								x.d > 0 ? `<span class="${x.b > 0 ? "gold" : "green"}">${x.b} / ${x.d}</span>` : "—",
+							]),
+						)
+					: empty("No matching cells.")) +
+					note(
+						"Lifetime totals · Activity covers 14 complete UTC days. Grouped by model and effort that ran. Escapes use only PRs with seven days of follow-up. Missing denominators stay blank. Subscription estimates exclude unpriced usage. * Partial API pricing.",
+					),
+				controls,
+			) +
+				panel(
+					"Writer frontier " + count(writers.length),
+					frontier(
+						writers,
+						WRITER_AXES,
+						writerAxis,
+						"writerAxis",
+						"mean_usd",
+						"mean_usd_complete",
+						"Mean API cost per merged PR",
+						(x) => `${x.size ?? "—"} ${x.model} ${x.effort}`,
+					) +
+						table(
+							[
+								"Size",
+								"Writer",
+								"PRs",
+								"Mean / merged PR",
+								"Median",
+								"R1 findings / PR",
+								"Rounds / PR",
+								"Hand-backs",
+								"Fall-throughs",
+								"7d escapes",
+								"28d escapes",
+							],
+							writers.map((x) => [
+								e(x.size || "—"),
+								e(`${x.model} ${x.effort}`) + `<small> ${e(x.harness)}</small>`,
+								cellCount(x),
+								interval(x.mean_usd, x.mean_low_usd, x.mean_high_usd, money) +
+									(x.mean_usd_complete ? "" : " *"),
+								money(x.median_usd),
+								num(x.first_round_findings_per_pr),
+								num(x.rounds_per_pr),
+								pct(x.hand_back_pct),
+								pct(x.fall_through_pct),
+								escapes(x, "7d"),
+								escapes(x, "28d"),
+							]),
+						) +
+						note(
+							"Lifetime · Each PR counts under the writer with most of its implementing and iterating spend. Cost is API list price with later fixes, with a 95% interval; rates carry 95% Wilson intervals. Escapes count only PRs 7 or 28 days past landing. Hand-backs are PRs whose writer recorded a decision while their body held waits, or whose body holds waits now; fall-throughs are PRs a writing session passed over a routed entry on. The chart leaves out cells missing either value or with no priced spend, and marks lower-bound costs. Thin cells have under 10 PRs. * Partial API pricing.",
+						),
 				),
-			controls,
 		);
 	} else if (analysis === "Seats") {
-		let rows = D.seats;
+		const rows = sized(D.reviewers);
 		body = panel(
-			"Reviewer outcomes",
-			table(
-				["Model", "Effort", "Seat", "Size", "PRs", "Fixed", "Refuted", "Settled", "Est. / fix"],
-				rows.map((x) => [
-					e(x.m || "Unknown"),
-					e(x.e || "—"),
-					e(x.s),
-					e(x.z || "—"),
-					num(x.p),
-					num(x.f),
-					num(x.b),
-					num(x.n),
-					x.f > 0 && x.c != null ? money(x.c / x.f) : "—",
-				]),
-			) + note("Lifetime · PRs can have multiple seats. Missing prices are excluded."),
+			"Reviewer ROI " + count(rows.length),
+			frontier(
+				rows,
+				REVIEWER_AXES,
+				reviewerAxis,
+				"reviewerAxis",
+				"per_pr_usd",
+				"spend_usd_complete",
+				"API cost per PR",
+				(x) => `${x.size ?? "—"} ${x.model} ${x.effort} ${x.seat}`,
+			) +
+				table(
+					[
+						"Model",
+						"Effort",
+						"Seat",
+						"Size",
+						"PRs",
+						"API / PR",
+						"Est. / fix",
+						"Findings / PR",
+						"Fixed",
+						"Refuted",
+						"Open · superseded",
+						"Wrong approach",
+						"Unique catches",
+						"Missed bugs",
+					],
+					rows.map((x) => [
+						e(x.model || "Unknown"),
+						e(x.effort || "—"),
+						e(x.seat),
+						e(x.size || "—"),
+						cellCount(x),
+						money(x.per_pr_usd) + (x.spend_usd_complete ? "" : " *"),
+						money(x.sub_per_fix_usd),
+						num(x.findings_per_pr),
+						pct(x.fixed_pct),
+						pct(x.refuted_pct),
+						num(x.open_findings) + " · " + num(x.superseded_findings),
+						num(x.wrong_approach_prs),
+						num(x.unique_catches),
+						num(x.missed_bugs),
+					]),
+				) +
+				note(
+					"Lifetime · By the model and effort that ran each seat and the PR's quest size. Fixed and refuted rates are of settled findings; open and superseded findings count apart. Wrong approach counts PRs scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed, charted per PR another seat also reviewed; missed bugs escaped later. Findings leave out copies carried into later rounds. Est. / fix is the subscription estimate. Thin cells have under 10 PRs. * Partial API pricing.",
+				),
+			`<div class="line flow">${sizes}</div>`,
 		);
 	} else if (analysis === "Tests") {
-		const ks = uniq(D.cohorts.map((x) => x.k));
-		const coverage = D.assignmentCoverage[0];
+		const ks = uniq(D.experiments.map((x) => x.cohort));
 		body = stack(
 			`<div class="cards">${join(ks, (k) => {
-				let rows = D.cohorts.filter((x) => x.k === k),
-					n = sum(rows, (x) => x.n);
+				const rows = D.experiments.filter((x) => x.cohort === k),
+					arms = rows.filter((x) => x.arm !== "unknown"),
+					unknown = rows.find((x) => x.arm === "unknown"),
+					n = sum(arms, (x) => x.prs);
 				return panel(
 					e(k),
-					`<div class="pad divider"><div class="stack">${join(rows, (x) => `<div><div class="split"><b class="${x.a === "A" ? "blue" : "gold"}">Arm ${e(x.a)}</b><span class="mono">${x.n} PRs · ${pct(ratio(x.n, n))}</span></div><div style="padding:9px 0">${meter(ratio(x.n, n), x.a === "A" ? "blue" : "gold")}</div><div class="split"><small>${money(x.c / x.n)} API / PR</small><small>${x.d > 0 ? x.b + " / " + x.d + " escapes" : "No mature PRs"}</small></div></div>`)}</div></div>`,
+					`<div class="pad divider"><div class="stack">${join(arms, (x, i) => {
+						const c = i ? "gold" : "blue",
+							mature = Number(x.merged_7d),
+							target = x.target_prs,
+							goal = target === null ? "target share unknown" : `target ${pct((100 * x.share) / 256)}`,
+							progress = target === null ? "" : meter(ratio(mature, target), c);
+						return `<div><div class="split"><b class="${c}">Arm ${e(x.arm)}</b><span class="mono">${cellCount(x)} PRs · ${pct(ratio(x.prs, n))} · ${goal}</span></div><div style="padding:9px 0">${progress}</div><div class="split"><small>${num(mature)} / ${target === null ? "—" : num(target)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small><small>${mature > 0 ? escapes(x, "7d") : "No mature PRs"}</small></div><div class="split"><small>${money(x.mean_usd)}${x.mean_usd_complete ? "" : " *"} API / merged PR</small><small>Ran: ${e(x.writers.join(", "))}</small></div></div>`;
+					})}</div></div>` + (unknown ? note(`Unknown assignment: ${cellCount(unknown)} recent PRs.`) : ""),
 					pill("Observed", "green"),
 				);
 			})}</div>` +
-				(!ks.length ? empty("No writer assignments linked to PRs in this window.") : "") +
+				(!ks.length ? empty("No PRs assigned to a running A/B yet.") : "") +
 				note(
-					`Unknown assignment for ${num(coverage.unknown)} of ${num(coverage.total)} linked writer PRs over 14 days. These may include ineligible PRs and are excluded from arm totals. Each arm counts distinct PRs. Escapes use seven days of follow-up. Costs exclude later fixes.`,
+					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Plan advice counts recorded draws. M splits by Quest build into the earlier 25% and current 75% advised shares. Unidentified builds have no target. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
+				),
+		);
+	} else if (analysis === "Coverage") {
+		const merged = Number(D.coverage[0]?.merged_prs ?? 0),
+			none = D.coverage.find((x) => x.host === "(no sessions)");
+		body = panel(
+			"Merged PR coverage · 30 days",
+			`<div class="pad divider"><div class="split"><b>${num(merged)} merged PRs</b><span class="mono">${pct(ratio(merged - Number(none?.prs ?? 0), merged))} with sessions on record</span></div></div>` +
+				table(
+					["Host", "PRs", "Share", "Complete", "Lower bound", "Sessions"],
+					D.coverage.map((x) => [
+						e(x.host),
+						num(x.prs),
+						pct(x.merged_pct),
+						num(x.complete_prs),
+						num(x.incomplete_prs),
+						num(x.sessions),
+					]),
+				) +
+				note(
+					"PRs landed in the last 30 days by each host that uploaded a session on them; a PR several hosts worked on counts under each. Lower bound counts PRs where that host's spend is incomplete.",
 				),
 		);
 	} else {
@@ -1424,7 +1586,7 @@ function sources() {
 						[
 							"models",
 							"Experiments",
-							"Observed writer arms. Eligibility is unavailable.",
+							"Assigned writer and plan-advice arms. Recent PRs without one show as unknown.",
 							"analysis:Tests",
 						],
 					],
@@ -1504,6 +1666,26 @@ function showReport(id) {
 		void run();
 	};
 	if (!report.filters.includes("pr")) void run();
+}
+/** The PRs behind a writer, reviewer or A/B cell, across every repository. */
+function cellSheet(cell) {
+	openSheet(`PRs behind <span class="mono">${e(cell)}</span>`, `<div id="result"></div>`);
+	void reportPages(
+		$("result"),
+		"cellPulls",
+		() => new URLSearchParams({ cell }),
+		(rows) =>
+			table(
+				["Repository", "PR", "Title", "Landed", "Spend"],
+				rows.map((x) => [
+					slug(x.repository),
+					linkPR(x.repository, x.number),
+					e(x.title || "—"),
+					time(x.landed_at) || "—",
+					money(x.spend_usd),
+				]),
+			),
+	)();
 }
 function reportPages(result, id, filters, renderRows) {
 	let seq = 0;
@@ -1935,6 +2117,7 @@ function dispatch(command) {
 	}
 	if (key === "imports") return openSheet("Import inbox", panel("Issues without a quest label", importsList()));
 	if (key === "report") return showReport(a);
+	if (key === "cell") return cellSheet(decodeURIComponent(a));
 
 	if (key === "schema")
 		return openSheet(
@@ -2027,6 +2210,12 @@ document.addEventListener("change", (ev) => {
 			break;
 		case "size":
 			size = value;
+			break;
+		case "writerAxis":
+			writerAxis = value;
+			break;
+		case "reviewerAxis":
+			reviewerAxis = value;
 			break;
 		case "repoSelect":
 			selected = value;

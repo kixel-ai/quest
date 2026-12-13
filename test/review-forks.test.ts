@@ -716,6 +716,8 @@ test("an Implementer line reads as agents write it", () => {
 	// Comparisons fold the spellings of a listed or retired model, and keep an unlisted one's namespace.
 	expect(sameModel("openai/gpt-6.2-astra", "gpt-6.2-astra")).toBe(true);
 	expect(sameModel("gpt-6.1-sol", "gpt-6.2-sol")).toBe(false);
+	expect(sameModel("openai/gpt-6.2-sol", "GPT 6.2 Sol")).toBe(true);
+	expect(sameModel("anthropic/claude-fable-5-2", "Fable 5.2")).toBe(true);
 	expect(sameModel("internal/gpt-5-mini", "openai/gpt-5-mini")).toBe(false);
 	// So do those of a model no table lists, which runs only when named, so a writer's spelling still avoids it.
 	expect(sameModel("openai/gpt-6.2-astra", "GPT 6.2 Astra")).toBe(true);

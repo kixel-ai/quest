@@ -254,6 +254,27 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
+test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
+	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa1", pulls: [71], routing: routing(false) })],
+		breakages: [],
+	});
+	expect(
+		await select(
+			`SELECT plan_advice, advice_size FROM ui_writer_pulls WHERE repository_id = ${QUEST_ID} AND number = 71`,
+		),
+	).toEqual([{ plan_advice: false, advice_size: "L" }]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa2", routing: routing("yes") })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("plan advice");
+});
+
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {
 	const at = (ms: number) => iso(NOW + ms);
 	const interval = (start: number, end: number) => ({ start: at(start), end: at(end) });
