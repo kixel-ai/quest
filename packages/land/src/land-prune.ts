@@ -10,7 +10,7 @@ const LOG = /^removal-\d+-[0-9TZ]+\.log$/;
 function inUse(state: string, names: string[]): Set<string> {
 	const used = new Set<string>();
 	for (const name of names) {
-		if (!/^removal-\d+\.json$/.test(name)) continue;
+		if (!/^recovery-\d+\.json$/.test(name)) continue;
 		const record = JSON.parse(readFileSync(join(state, name), "utf8")) as Removal;
 		if (record.failure && record.taken === undefined) used.add(basename(record.log));
 	}

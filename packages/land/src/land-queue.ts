@@ -56,7 +56,15 @@ import {
 	removalLog,
 } from "./land-watch";
 import { type PassState, save } from "./land-daemon";
-import { advanceRemovals, announceDrop, endPick, type Recovery, readRemoval, requeuedHeads } from "./land-recovery";
+import {
+	advanceRemovals,
+	announceDrop,
+	endPick,
+	type Recovery,
+	readRemoval,
+	removalPath,
+	requeuedHeads,
+} from "./land-recovery";
 import { runnerFailure } from "./land-watch-flaky";
 
 /** Where a base's builds are pushed, outside the reserved `quest/` namespace, for the queue workflow to build. */
@@ -735,7 +743,7 @@ class Queue {
 		const number = removal.number;
 		// A newer removal's record, as one the watcher took since, stays.
 		const latest = (readRemoval(this.queue.state, number)?.at ?? "") <= removal.at;
-		if (latest) save(join(this.queue.state, `removal-${number}.json`), removal);
+		if (latest) save(removalPath(this.queue.state, number), removal);
 		const pull = await readPull(this.github, entry.id);
 		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
 		if (pull.state === "OPEN" && request !== null && string(request.enabledAt) === entry.enabledAt)

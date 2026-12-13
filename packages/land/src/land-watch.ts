@@ -44,6 +44,7 @@ import {
 	endPick,
 	HELD,
 	readRemoval,
+	removalPath,
 	requeuedHeads,
 	type Recovery,
 	type Repair,
@@ -96,7 +97,7 @@ export interface QueuePick {
 	at: string;
 }
 
-/** One PR the merge queue dropped unmerged, as the watcher recorded it in `removal-<number>.json`. */
+/** One PR the merge queue dropped unmerged, as the watcher recorded it in `recovery-<number>.json`. */
 export interface Removal {
 	/** The removal event's node ID. */
 	event: string;
@@ -799,7 +800,7 @@ async function handle(
 	// GitHub showed late never replaces the record of a newer one.
 	const latest = (prior?.at ?? "") <= at;
 	if (latest) {
-		save(join(state, `removal-${number}.json`), removal);
+		save(removalPath(state, number), removal);
 		// Any other verdict ends the pick: its retry history goes, so a later enqueue starts afresh.
 		if (verdict !== "fix") endPick(state, number, pick.at);
 	}

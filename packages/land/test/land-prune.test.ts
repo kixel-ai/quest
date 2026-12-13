@@ -18,10 +18,10 @@ test("prunes expired logs of the daemon and keeps every cited or unrelated file"
 		// Expired and unreferenced: a finished watcher's logs.
 		const gone = ["removal-7-20261101T000000Z.log"];
 		for (const name of gone) write(name);
-		json("removal-7.json", { failure: "x", taken: 1, log: join(state, "removal-7-20261101T000000Z.log") });
+		json("recovery-7.json", { failure: "x", taken: 1, log: join(state, "removal-7-20261101T000000Z.log") });
 		// A removal awaiting recovery keeps its log across a restart.
 		write("removal-8-20261101T000000Z.log");
-		json("removal-8.json", {
+		json("recovery-8.json", {
 			failure: "x",
 			log: join(state, "removal-8-20261101T000000Z.log"),
 		});
@@ -62,7 +62,7 @@ test("an unreadable record warns and deletes nothing", () => {
 	try {
 		writeFileSync(join(state, "removal-7-20261101T000000Z.log"), "");
 		utimesSync(join(state, "removal-7-20261101T000000Z.log"), 0, 0);
-		writeFileSync(join(state, "removal-8.json"), "{");
+		writeFileSync(join(state, "recovery-8.json"), "{");
 		const warnings: string[] = [];
 		expect(pruneLogs(state, Date.now(), (message) => warnings.push(message))).toEqual([]);
 		expect(warnings).toHaveLength(1);

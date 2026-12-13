@@ -154,7 +154,8 @@ export const HELD =
 const queued = (pull: ObjectValue, since = "") =>
 	pull.mergeQueueEntry != null ||
 	(pull.autoMergeRequest != null && string(object(pull.autoMergeRequest).enabledAt) > since);
-const removalPath = (state: string, number: number) => join(state, `removal-${number}.json`);
+/** The retired fixer left removal-*.json behind even after handing back a pick. */
+export const removalPath = (state: string, number: number) => join(state, `recovery-${number}.json`);
 
 /** The latest removal the watcher recorded for PR `number`, if any. */
 export function readRemoval(state: string, number: number): Removal | undefined {
@@ -201,7 +202,9 @@ async function repair(
 	// Only jobs that never started leave an expired run transient. A job that ran out of time, still running or
 	// cancelled at its limit, is a hang as much as a reported failure is, so it is never retried on a guess.
 	const timeout =
-		removal.reason === "checks_timed_out" && removal.jobs.every((job) => NOT_STARTED.includes(job.conclusion));
+		removal.reason === "checks_timed_out" &&
+		removal.jobs.length > 0 &&
+		removal.jobs.every((job) => NOT_STARTED.includes(job.conclusion));
 	if (!conflict && (runner || timeout)) {
 		if (record.retried) throw new Handback("the unchanged retry also failed");
 		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };
@@ -303,7 +306,7 @@ export async function advanceRemovals(
 		if (latest?.event !== job.event || latest.taken) context.running = undefined;
 	}
 	for (const file of readdirSync(state)) {
-		const match = /^removal-(\d+)\.json$/.exec(file);
+		const match = /^recovery-(\d+)\.json$/.exec(file);
 		if (!match) continue;
 		const number = Number(match[1]);
 		const removal = readRemoval(state, number)!;

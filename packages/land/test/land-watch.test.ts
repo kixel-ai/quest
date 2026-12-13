@@ -1775,12 +1775,49 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		},
 	);
 
+	function waitingRun(number: number, base: string): Run {
+		const run = failedRun(number, at(3), base);
+		run.id = number;
+		run.jobs = [{ id: number, name: "test", status: "queued", conclusion: null, log: "" }];
+		return run;
+	}
+
+	test("expired checks without job evidence hand back the pick", async () => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(5, { feature: "new" });
+		const github = {
+			...world([dropped(5, head)]),
+			origin: repo.origin,
+			now: Date.parse(at(6)),
+		};
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("handback 5");
+		expect(github.mutations).toEqual([]);
+	});
+
+	test("a legacy removal cannot requeue a pick on startup", async () => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(5, { feature: "new" });
+		const github = {
+			...world([dropped(5, head)], [waitingRun(5, repo.main())]),
+			origin: repo.origin,
+			now: Date.parse(at(6)),
+		};
+		const old = tempDir();
+		await watchPass(REPOSITORY, { state: old }, deps(github));
+		writeFileSync(join(state, "removal-5.json"), JSON.stringify(readRemoval(old, 5)));
+		writeFileSync(join(state, "watch.json"), readFileSync(join(old, "watch.json")));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(github.mutations).toEqual([]);
+	});
+
 	test("expired checks whose job never started retry unchanged once", async () => {
 		const { repo, state, context } = setup();
 		const head = repo.pull(5, { feature: "new" });
-		const run = failedRun(5, at(3), repo.main());
-		Object.assign(run.jobs[3], { status: "queued", conclusion: null });
-		const github = { ...world([dropped(5, head)], [run]), origin: repo.origin, now: Date.parse(at(6)) };
+		const github = {
+			...world([dropped(5, head)], [waitingRun(5, repo.main())]),
+			origin: repo.origin,
+			now: Date.parse(at(6)),
+		};
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("requeued 5 " + head);
 		expect(github.mutations).toEqual([`enqueuePullRequest 5 ${head}`]);
 	});
@@ -1820,7 +1857,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			const { repo, state, context } = setup();
 			const head = repo.pull(5, { feature: "new" });
 			const pull = { ...dropped(5, head), mergeState };
-			const github = world([pull]);
+			const github = world([pull], [waitingRun(5, repo.main())]);
 			github.origin = repo.origin;
 			github.now = Date.parse(at(6));
 			github.refuse = ["requeued R5"];
@@ -1862,7 +1899,10 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 
 	test("a refused removal notice cannot block another PR's retry", async () => {
 		const { repo, state, context } = setup();
-		const github = world([5, 6].map((n) => dropped(n, repo.pull(n, { feature: String(n) }))));
+		const github = world(
+			[5, 6].map((n) => dropped(n, repo.pull(n, { feature: String(n) }))),
+			[5, 6].map((n) => waitingRun(n, repo.main())),
+		);
 		github.origin = repo.origin;
 		github.now = Date.parse(at(6));
 		github.refuse = Array(3).fill("removed R5");
@@ -1899,7 +1939,10 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		};
 		signal.requiredBy = { [signal.head]: ["rabbit[bot]"] };
 		const protectedPull = dropped(6, repo.pull(6, { ".github/workflows/ci.yml": "new" }));
-		const github = world([signal, protectedPull]);
+		const github = world(
+			[signal, protectedPull],
+			[5, 6].map((n) => waitingRun(n, repo.main())),
+		);
 		github.origin = repo.origin;
 		github.now = Date.parse(at(6));
 		await watchPass(REPOSITORY, { state }, deps(github), context);
@@ -2016,6 +2059,7 @@ exec "$@"
 			const job = context.running!;
 			const next = dropped(6, repo.pull(6, { feature: "new" }));
 			github.pulls.push(next);
+			github.runs.push(waitingRun(6, repo.main()));
 			expect(await watch()).toContain("requeued 6 " + next.head);
 			expect(context.running).toBe(job);
 			pull.labels = ["quest:active"];
