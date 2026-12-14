@@ -240,7 +240,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
 			expect(statement).toMatch(
-				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf|INSERT INTO (\w+)\s[^;]*NOT IN \(\s*SELECT [^;]* FROM \2)\b/,
 			);
 	}
 });
@@ -1452,7 +1452,12 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 	});
 	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
 	// Simulate deploying the migration over existing reviews.
-	for (const sql of statements(migrations().find((m) => m.name === "dispute_rulings")!.sql)) await exec(db, sql);
+	const upgrade = statements(migrations().find((m) => m.name === "dispute_rulings")!.sql);
+	for (const sql of upgrade) await exec(db, sql);
+	for (const sql of upgrade) await exec(db, sql);
+	expect(await rows(db, "SELECT toUInt32(count()) AS n FROM finding_acceptances WHERE session = 'rl-b'")).toEqual([
+		{ n: 1 },
+	]);
 	const spent = (model: string, cost: number) => ({
 		model,
 		effort: "high",

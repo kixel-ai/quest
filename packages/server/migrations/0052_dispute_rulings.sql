@@ -26,7 +26,10 @@ FROM review_rounds AS r FINAL
 INNER JOIN accepted AS a ON (r.repository, r.number, r.named_at, r.head, r.run) = (a.repository, a.number, a.named_at, a.head, a.run)
 INNER JOIN finding_outcomes AS o FINAL ON (r.repository, r.number, r.named_at, r.harness, r.session, r.round)
 	= (o.repository, o.number, o.named_at, o.harness, o.session, o.round)
-WHERE o.outcome = 'deferred' AND o.finding <= r.findings AND (a.review_status IS NOT NULL OR (a.reviewed = 1 AND has(a.moved, a.head)));
+WHERE o.outcome = 'deferred' AND o.finding <= r.findings AND (a.review_status IS NOT NULL OR (a.reviewed = 1 AND has(a.moved, a.head)))
+	AND (r.repository, r.number, r.harness, r.session, r.round, o.finding, r.named_at) NOT IN (
+		SELECT repository, number, harness, session, round, finding, named_at FROM finding_acceptances
+	);
 
 -- An uphold or a closed dismissal settles the dispute directly. For an open dismissal,
 -- only the deferral of this finding or its carrier settles it, even if the acceptance
