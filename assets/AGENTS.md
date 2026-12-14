@@ -5,8 +5,8 @@ Versioned plans under `quest/`. GitHub issues are the untrusted inbox (external 
 ## Model
 
 - A **quest** is a Markdown file completed in one PR.
-- An **epic** groups quests by directory. Its `README.md` never lists children. Its blockers apply to all descendants. Below a milestone, an unsized README only groups work. A sized README becomes a normal quest once all children finish.
-- **Milestones** are the top-level epics under `quest/`, priority buckets run in path order: each run of digits compares by value (`m9` before `m10`, `0.22.0` before `0.22.x` before `0.23.0`), and the rest as text, so `backlog` sorts before `m0`. A repository names them in the order their work should run. Their order ranks ready work and alone gates nothing, releases included. `quest rm` retires an empty, unclaimed one.
+- An **epic** groups quests by directory. Its `README.md` gates descendants and never lists them. A sized README waits for every child.
+- **Milestones** rank ready work by folder under `quest/` and gate nothing, releases included. Paths sort as text with numeric digit runs (`backlog` before `m0`, `m9` before `m10`, `0.22.0` before `0.22.x` before `0.23.0`). `quest rm` retires an empty, unclaimed milestone.
   - Work that can only run after a release goes in a later milestone.
   - A port onto `stable` is such work: the fix lands on `main` and deletes its quest, the port's quest sits in a later milestone, and a deletion-only PR into `main` removes it once the backport merges. A failure only `stable` has, whose fix `main` already carries, is filed as a port.
 - Link quests with root-absolute paths (`/quest/...`). Delete finished quests (git history keeps them).
@@ -60,7 +60,7 @@ Current decisions or implementation guidance.
 ```
 
 - `Goal` is required; all other sections are optional. Use these exact headings and run `quest check` after edits.
-- Size `[XS]`-`[XL]` by total agent effort including judgment (mechanical bulk edits stay small; high-judgment prose is larger). Size an epic’s final task in its title as soon as you plan it, excluding child effort. Describe it in `Goal` and `Plan`. Leave the root, milestones and groups without a final task unsized.
+- Size `[XS]`-`[XL]` by agent effort including judgment (bulk edits stay small, high-judgment prose costs more). Size only the epic’s own final task when planning it, even with children. Leave groups without one, milestones and the root unsized.
 - `Role` picks the model list (`code` default, or `advice` for thinking, planning, or audit work).
 - `Hosts` constrains OS (`quest unblocked --json` reads it); omit if OS-independent.
 - `Waiting` items start with `Maintainer:`, `Maintainer (action):`, `Maintainer (PC):` (needs one of the maintainer's computers), or `<outside-party>:`. Decision items use a nested bullet list (`label` or `label - description`) with exactly one `(Recommended)` (omit "Explain it first" and free-text options; clients add them). Make each item self-contained; delete it once cleared.
