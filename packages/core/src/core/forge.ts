@@ -6,6 +6,7 @@ import { SIZES, storedSize } from "./doc";
 import {
 	type CarriedRun,
 	type FindingOutcome,
+	type FindingRef,
 	parseCheckpoint,
 	type PostedCarry,
 	type PostedDispute,
@@ -934,6 +935,7 @@ const reviewsPage = shape<ReviewsPage>({
 					finding: count,
 					outcome: oneOf(SETTLED),
 					reason: string,
+					carriedTo: maybe(shape<FindingRef>({ harness: name, session: name, round: count, finding: count })),
 				}),
 			),
 		}),

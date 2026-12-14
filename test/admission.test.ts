@@ -6,6 +6,7 @@ import {
 	type AdmissionDependencies,
 	PENDING_MS,
 	admit,
+	probe,
 	processAdmission,
 } from "../packages/cli/src/admission";
 import { type Admission, type Entry, type Host, entryHost, fileHost, room } from "../packages/cli/src/gate";
@@ -76,6 +77,7 @@ test("where the host has no idle floor, as on macOS, the first agent starts what
 	state.memory = 0;
 	expect(await atOnce()).toBe(false);
 	deps.gate = { ...deps.gate, idleFloor: false };
+	expect(probe(deps).ready).toBe(true);
 	// With none pending, one starts, and the next waits.
 	expect([await atOnce(), await atOnce()]).toEqual([true, false]);
 });
@@ -281,4 +283,36 @@ test("in a mixed workload, backpressure completes as many checks with a shorter 
 	// checks, so the tail shrinks severalfold rather than vanishing.
 	expect(bounded.completed).toBeGreaterThanOrEqual(unbounded.completed);
 	expect(bounded.tail).toBeLessThan(unbounded.tail / 2);
+});
+
+test("a probe counts future reservations without repairing the clock or recording a wait", () => {
+	const { state, deps, gated, notices, sleeps } = host();
+	state.memory = 3 * GiB;
+	deps.agents.publish(deps.agents.ledger(), [
+		{ id: "future", at: state.now + 1 },
+		{ id: "expired", at: state.now - PENDING_MS },
+	]);
+	state.dead.add(2);
+	gated([
+		{ id: "run", at: state.now, ...me, cpu: 16, memory: GiB },
+		...queued(9, 4),
+		...queued(1, 100, 2).map((entry) => ({ ...entry, id: "dead" })),
+	]);
+	const before = deps.agents.ledger();
+	deps.waited = async () => {
+		throw new Error("unexpected wait");
+	};
+	expect(probe(deps)).toEqual({
+		memory: { total: 64 * GiB, available: 3 * GiB, need: 4 * GiB, headroom: -GiB },
+		pending: 1,
+		cpu: { budget: 16, running: 1, runningCpu: 16, queued: 9, queuedCpu: 36, backlog: true },
+		ready: false,
+		reason: "memory",
+	});
+	state.memory = 8 * GiB;
+	expect(probe(deps)).toMatchObject({ ready: false, reason: "queue" });
+	gated([]);
+	expect(probe(deps)).toMatchObject({ ready: true, reason: null });
+	expect(deps.agents.ledger()).toEqual(before);
+	expect([...notices, ...sleeps]).toEqual([]);
 });

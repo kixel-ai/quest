@@ -2773,3 +2773,21 @@ test("gate admit waits for coordinator admission without launching a process", a
 		admit.mockRestore();
 	}
 });
+
+test("gate admit --probe prints capacity without reserving, and excludes --try", async () => {
+	const output: string[] = [];
+	const stdout = (line: string) => {
+		output.push(line);
+	};
+	const stderr = () => {};
+	expect(await main(["gate", "admit", "--probe"], { stdout, stderr })).toBe(0);
+	expect(JSON.parse(output.join(""))).toMatchObject({
+		os: expect.any(String),
+		arch: expect.any(String),
+		nix: expect.any(Boolean),
+		ready: expect.any(Boolean),
+		pending: expect.any(Number),
+		cpu: { budget: expect.any(Number) },
+	});
+	expect(await main(["gate", "admit", "--probe", "--try"], { stdout, stderr })).toBe(2);
+});

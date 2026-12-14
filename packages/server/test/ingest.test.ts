@@ -379,7 +379,13 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		outcome: "fixed",
 		reason: "fixed in the next head",
 	};
-	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
+	const superseded = {
+		...outcome,
+		finding: 2,
+		outcome: "superseded",
+		reason: "Carried to the next round.",
+		carriedTo: { harness: "codex", session: "r1", round: 3, finding: 1 },
+	};
 	expect(
 		await postTwice(INGEST.reviews.path, {
 			repositoryId: QUEST_ID,
@@ -469,6 +475,23 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		{ session: "r1", round: 2, finding: 2, outcome: "superseded" },
 		{ session: "r1", round: 2, finding: 3, outcome: "" },
 	]);
+	// A carried finding names its carrier as a dispute names its round; a supersession naming none stores null.
+	expect(
+		await select(
+			"SELECT finding, carried_round, carried_finding FROM finding_supersessions FINAL WHERE number = 7 ORDER BY finding",
+		),
+	).toEqual([
+		{ finding: 1, carried_round: null, carried_finding: null },
+		{ finding: 2, carried_round: "codex:r1:3", carried_finding: 1 },
+	]);
+	// Only a supersession has a carrier, so a verdict naming one is refused whole.
+	const refused = await post(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [],
+		outcomes: [{ ...outcome, carriedTo: superseded.carriedTo }],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("only a superseded outcome names what carried it");
 	expect(
 		await select(`SELECT countIf(outcome = 'fixed') AS fixed, countIf(outcome IN ('fixed', 'refuted')) AS judged,
 			countIf(outcome = '') AS open FROM v_finding_outcomes WHERE number = 7`),

@@ -11,7 +11,7 @@ import {
 } from "../packages/core/src/github/review-trust";
 import { commit, gitRoutes, repository } from "./git-history";
 import { git, quest, setup, write } from "./review-fakes";
-import { OVERRIDDEN, onGitHub } from "./review-shared";
+import { onGitHub } from "./review-shared";
 import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 import { unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -53,7 +53,7 @@ describe("quest review --carry", () => {
 	test("sets the head's status naming the carried commit and posts a run with no rounds", async () => {
 		const { s, writes, reviewed, head, mergeBase } = passed(typo);
 		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "comment  only");
-		expect(run.stderr).toBe(OVERRIDDEN);
+		expect(run.stderr).toBe("");
 		expect(run.code).toBe(0);
 		expect(run.stdout.split("\n")).toEqual([
 			`carried ${reviewed} to ${head}: comment only`,
