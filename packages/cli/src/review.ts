@@ -3059,13 +3059,16 @@ const CONFIRM =
 	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
 	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
 
+const DECISIONS =
+	"List in `decisions`, never as findings, only the unasked choices the shared review rules call decisions, each with " +
+	"its file and line, a title naming the choice, and a body naming the alternatives; report an empty list when there is none.";
+
 const REPORT =
 	`${CONFIRM} ${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
 	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
 	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
 	"build the change another way: then give that approach and why, never the findings' fixes again. " +
-	"List in `decisions`, never as findings, only the unasked choices the shared review rules call decisions, each with " +
-	"its file and line, a title naming the choice, and a body naming the alternatives; report an empty list when there is none.";
+	DECISIONS;
 
 /** The base's REVIEW.md, if it has one. */
 export interface Rules {
@@ -3299,7 +3302,7 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 		DEPENDENTS,
 		format === "schema"
 			? `Report as JSON matching the response schema every finding that holds at ${change.head}. ${REPORT}`
-			: `${SEVERITY} End with a score from 0 to 10 for how ready the head is to land, and one sentence on why.`,
+			: `${SEVERITY} ${DECISIONS} End with a score from 0 to 10 for how ready the head is to land, and one sentence on why.`,
 	].join("\n\n");
 }
 

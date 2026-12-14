@@ -56,6 +56,13 @@ fakes(
 		const writes = onGitHub(s.repo, pulls, true);
 		writes.pushAccess = { "upstream/widget": false, "acme/widget": true };
 		writes.served = [];
+		// A contributor cannot verify a member through the collaborators query.
+		writes.comments.push({
+			body: "Keep the default.",
+			user: { login: "member", type: "User" },
+			author_association: "MEMBER",
+			created_at: "2026-10-01T00:00:00Z",
+		});
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
 			// Signed out: review runs locally and skips recording instead of asking for `quest login`.
@@ -630,7 +637,7 @@ fakes("another checkout's pass keeps the decisions a writer's earlier status on 
 	}
 });
 
-fakes("a round with findings open keeps the decisions it flags for another checkout's later pass", async () => {
+fakes("a round with findings open keeps the decisions it flags for the next local pass", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
 	writes.permissions.acme = "write";
@@ -644,18 +651,13 @@ fakes("a round with findings open keeps the decisions it flags for another check
 		expect(writes.statuses.at(-1)).toMatchObject({
 			sha: git(s.repo, "rev-parse", "HEAD"),
 			state: "failure",
-			description: "Review: findings open, decisions",
+			description: "Review: findings open",
 		});
 
-		// A clone that never saw the round fixes the finding, and no reviewer flags the decision again.
-		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
-			recursive: true,
-			force: true,
-		});
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix");
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
-		const passing = await quest("--root", s.repo, "review");
+		const passing = await quest("--root", s.repo, "review", "--new");
 		expect(passing.code, passing.stderr).toBe(0);
 		expect(writes.statuses.at(-1)).toMatchObject({
 			sha: git(s.repo, "rev-parse", "HEAD"),

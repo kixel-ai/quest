@@ -686,7 +686,9 @@ export async function reviewAuthor(
 	if ("skipped" in pull) return null;
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const author = await pull.author();
-	return { ...author, comments: await writerComments(pull.reader, { owner, repo, number: pull.number }) };
+	const comments =
+		pull.canPush === false ? [] : await writerComments(pull.reader, { owner, repo, number: pull.number });
+	return { ...author, comments };
 }
 
 /**
@@ -844,7 +846,8 @@ export async function recordRounds(
 	// token that cannot push sets no status that counts, so it reads none.
 	const decisions =
 		(reviewed.decisions?.length ?? 0) > 0 ||
-		(pull.canPush !== false &&
+		(outcome !== "findings open" &&
+			pull.canPush !== false &&
 			(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base })));
 	const attest = (state: "success" | "failure", unrecorded = false) =>
 		pull.attest({

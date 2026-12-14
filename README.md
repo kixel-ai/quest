@@ -679,7 +679,7 @@ comes last, and a missing value prints as `-`:
 | `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when the forge does not say, as a Kixel Quest older than this line, which `QUEST_FORGE=github` reads from GitHub. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`). |
-| `decisions` | Only with a review that counts: `pending` when its status ends in `, decisions` or an earlier trusted status on the open PR flagged consequential choices, otherwise `clear`. `pending` holds only automatic merge selection under `/quest-run`; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
+| `decisions` | Only with a review that counts: `pending` when its status ends in `, decisions`, otherwise `clear`. `pending` holds only automatic merge selection under `/quest-run`; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
@@ -3039,12 +3039,12 @@ as its number, disposition, severity, `path:line`, and title over its reason.
 After the rounds, `decisions` lists each consequential choice the branch's
 rounds flagged unasked (a public API, wire format, or schema beyond the quest's
 Plan, a pick between competing designs, or a policy or default shift that no
-base quest Plan or writer comment settles; quest reads the PR's comments,
+base quest Plan or writer comment settles; with push access, quest reads the PR's comments,
 review bodies, and inline review comments by accounts with write access before
 any reviewer runs and gives them to every prompt) as `- <seats> path:line title` over
 its body, the seats that flagged it comma-separated (`pick`, `second`).
 Decisions take no number or answer and never fail the review; they stay listed
-on later runs, `--new` included, until the maintainer picks the PR. A run
+on later runs in this checkout, `--new` included. A run
 that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, or `failed` and why when an unusable reply left its peer's
 findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
@@ -3075,12 +3075,13 @@ on the GitHub token (`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so push
 the head first: `failure`, which a run with no finding open sets to `success`
 only once the post below is stored. Its description names the outcome, as in
 `Review: passed`. A pass or acceptance awaiting its post and success status
-ends with `, unrecorded`, as in `Review: passed, unrecorded`. A status on a
+ends with `, unrecorded`, as in `Review: passed, unrecorded`. A passing outcome on a
 branch with flagged decisions, its own or those any writer's earlier
 `quest review` status on the PR bound to the PR's current base attests (as
-from another clone), ends with `, decisions`, a failing round's too, as in
+from another clone), ends with `, decisions`, as in
 `Review: passed, decisions`, which `quest status` prints as `decisions pending`
-and the land gate accepts as a pass. The land gate still
+and the land gate accepts as a pass. Open findings keep the unsuffixed failure
+format. Choices first flagged in a failed round remain local until a pass. The land gate still
 reads the `Risk <tier>` descriptions an older `quest` set.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
 someone who can push, and a failing one blocks `quest merge --land` as any

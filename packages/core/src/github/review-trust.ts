@@ -37,9 +37,8 @@ export const securityFinding = (title: string): boolean => /^security pass:/i.te
 
 /**
  * The status description `quest review` sets: a contributor PR's security pass or the reviewed commit a
- * `quest review --carry` carries the pass of, its outcome, and whether the branch's reviewers flagged decisions no one
- * has settled, kept on a failed round too so a later pass from another checkout inherits them. At most 106 characters,
- * within GitHub's 140.
+ * `quest review --carry` carries the pass of, its outcome, and the decision marker on a pass.
+ * Open findings must stay unsuffixed so deployed readers recognize the failure.
  */
 export function attestation(
 	outcome: Outcome,
@@ -48,7 +47,7 @@ export function attestation(
 	decisions = false,
 ): string {
 	const passed = outcome !== "findings open";
-	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${decisions ? ", decisions" : ""}`;
+	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${passed && decisions ? ", decisions" : ""}`;
 	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
 	const from =
 		bound !== undefined && "carried" in bound && passed ? `, carried from ${bound.carried.slice(0, 12)}` : "";
@@ -78,7 +77,7 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 const ATTESTED =
 	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
 	// for nothing now, so a review it attested still counts once a host upgrades.
-	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?|findings open)(, decisions)?$/;
+	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open)$/;
 
 /** The outcome of an unrecorded review status, when its description names one. */
 export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
@@ -87,19 +86,15 @@ export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findi
 }
 
 /**
- * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history and in any state,
+ * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history,
  * attests decisions flagged on the branch: they stay pending until the maintainer's pick, so a later review from a
  * checkout that never saw them must keep them. A newer status on the same commit hides an older one from the commits'
  * latest, so each reviewed commit's full list is read. Only a status bound to its commit's diff from the merge base
  * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
  * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(
-	github: GitHubReader,
-	pr: PullRequest & { base: string },
-	statuses?: ReviewStatus[],
-): Promise<boolean> {
-	const reviewed = new Set((statuses ?? (await reviewStatuses(github, pr))).map((each) => each.oid));
+export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
+	const reviewed = new Set((await reviewStatuses(github, pr)).map((each) => each.oid));
 	const writers = new Map<string, boolean>();
 	for (const sha of reviewed) {
 		const rows = await github.all(`${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`);

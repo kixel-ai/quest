@@ -143,7 +143,6 @@ export function setup(
 		 * The latest `quest review` status on each commit of the PR, the later listed the later set; none by default.
 		 */
 		statuses?: Record<string, Node>;
-		history?: Record<string, Node[]>;
 		/** The status GitHub refuses every merge-base compare with, instead of naming `MERGE_BASE`. */
 		mergeBase?: number;
 		/** Each login's permission on the repository, or the status GitHub refuses it with; by default `maintainer` is an admin. */
@@ -171,8 +170,6 @@ export function setup(
 			const path = new URL(String(url));
 			const routed = await options.git?.(path, init);
 			if (routed) return routed;
-			const history = /^\/repos\/example\/project\/commits\/(\w+)\/statuses$/.exec(path.pathname);
-			if (history) return Response.json(options.history?.[history[1]!] ?? []);
 			// Without a repository, every commit is an ordinary one, merging nothing.
 			const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(path.pathname);
 			if (read)

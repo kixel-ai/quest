@@ -243,14 +243,14 @@ describe("the land gate's trust", () => {
 		expect(attestation("findings open", true, { carried: A })).toBe("Review: findings open");
 	});
 
-	test("writes the decisions marker last, on any outcome, as the gate reads it back", () => {
+	test("writes the decisions marker last, only on passing outcomes, as the gate reads it back", () => {
 		const carried = attestation("passed", true, { carried: A }, true);
 		expect(carried).toBe(`Review: passed, carried from ${A.slice(0, 12)}, unrecorded, decisions`);
 		expect(unrecordedOutcome(carried)).toBe("passed");
 		expect(attestation("findings accepted", false, undefined, true)).toBe("Review: findings accepted, decisions");
-		// A failed round keeps the marker, so another checkout's later pass inherits it, and it never reads as unrecorded.
+		// Deployed readers recognize failures only without suffixes.
 		const failed = attestation("findings open", true, { body: "a".repeat(22), pass: "clear" }, true);
-		expect(failed).toBe(`Review, body ${"a".repeat(22)}, security clear: findings open, decisions`);
+		expect(failed).toBe(`Review, body ${"a".repeat(22)}, security clear: findings open`);
 		expect(unrecordedOutcome(failed)).toBeNull();
 	});
 
@@ -266,12 +266,6 @@ describe("the land gate's trust", () => {
 		// The marker keeps an unrecorded status unrecorded, and a status without it reports none.
 		expect(unrecordedOutcome("Review: passed, unrecorded, decisions")).toBe("passed");
 		expect(unrecordedOutcome(flagged)).toBeNull();
-		// Open findings with the marker still read as a failed round, which carries nothing, and nothing may trail it.
-		expect(
-			await carriedReview(gate({ [A]: reviewStatus("FAILURE", `${open}, decisions`, A) }), base, A, [B]),
-		).toEqual({
-			refused: expect.stringContaining(`the newest on its diff, is failure: ${open}, decisions`),
-		});
 		expect(unrecordedOutcome("Review: passed, decisions, unrecorded")).toBeNull();
 		expect(unrecordedOutcome("Review: passed, decisions, decisions")).toBeNull();
 	});
