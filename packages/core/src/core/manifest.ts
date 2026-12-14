@@ -64,7 +64,7 @@ export interface Manifest {
 	tasks: ManifestTask[];
 	/** The `[fmt]` table that replaces treefmt for `quest fmt`, or null. */
 	fmt: ManifestFmt | null;
-	/** The `[land]` table: how `quest land watch` treats the base's PRs. */
+	/** The `[land]` table: how `quest-land` treats the base's PRs. */
 	land: ManifestLand;
 }
 
@@ -76,7 +76,7 @@ export interface ManifestLand {
 
 /**
  * `[land.generated]`: files a command regenerates from the rest of the tree, such as Nix hashes from lockfiles, which
- * `quest land watch` regenerates with no agent when a PR's merge with the base conflicts only in them or leaves them
+ * `quest-land` regenerates with no agent when a PR's merge with the base conflicts only in them or leaves them
  * stale. Only the base's copy counts, never a PR's.
  */
 export interface LandGenerated {

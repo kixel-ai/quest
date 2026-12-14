@@ -1,0 +1,123 @@
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { describe, test, expect } from "bun:test";
+import { generation, regenerate, generatedBy, type Generation } from "../src/land-generated";
+import { tempDir } from "../../../test/fixture";
+import { commit, git, repository } from "../../../test/git-history";
+import { questOnPath } from "./land-shared";
+questOnPath();
+
+const MANIFEST = (command: string) =>
+	`[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", ${JSON.stringify(command)}]\n`;
+/** Regenerates `nix/hash` from `lock`, as a Nix hash follows its lockfile, and leaves a stray file the pass never commits. */
+const REGENERATE = "mkdir -p nix && cat lock > nix/hash && echo stray > stray.txt";
+
+/**
+ * A base declaring `nix` generated from `lock`, and a PR branched before the base moved: with `conflict`, both edit the
+ * generated `nix/hash`; with `code`, both also edit `code.txt`, which is not generated.
+ */
+function history({ conflict = true, code = false } = {}) {
+	const root = repository();
+	commit(root, { "quest.toml": MANIFEST(REGENERATE), lock: "1\n", "nix/hash": "1\n", "code.txt": "one\n" });
+	git(root, "switch", "-q", "-c", "pr");
+	const head = commit(root, {
+		lock: "2\n",
+		...(conflict ? { "nix/hash": "2\n" } : {}),
+		...(code ? { "code.txt": "pr\n" } : {}),
+		// The PR's own command never runs: only the base's manifest counts.
+		"quest.toml": MANIFEST("touch pwned"),
+	});
+	git(root, "switch", "-q", "main");
+	const base = commit(root, {
+		"nix/hash": "base\n",
+		"other.txt": "base\n",
+		...(code ? { "code.txt": "base\n" } : {}),
+	});
+	return { root, head, base };
+}
+
+describe("generation", () => {
+	test("merges the base, taking its side of a conflict only in declared paths, with the base's command", () => {
+		const { root, head, base } = history();
+		const pass = generation(root, head, base) as Generation;
+		expect(pass.generated).toEqual({ paths: ["nix"], command: ["sh", "-c", REGENERATE] });
+		expect(pass.parents).toEqual([head, base]);
+		expect(git(root, "rev-parse", `${pass.merge}^1`, `${pass.merge}^2`).split("\n")).toEqual([head, base]);
+		expect(git(root, "show", `${pass.merge}:nix/hash`)).toBe("base");
+		expect(git(root, "show", `${pass.merge}:lock`)).toBe("2");
+		expect(git(root, "show", `${pass.merge}:other.txt`)).toBe("base");
+	});
+
+	test("leaves a conflict outside the declared paths, or a gitlink in them, unresolved", () => {
+		const { root, head, base } = history({ code: true });
+		expect(generation(root, head, base)).toEqual({
+			not: "the merge conflicts at code.txt, which [land.generated] does not cover",
+		});
+
+		const linked = history({ conflict: false });
+		const gitlink = (sha: string) => {
+			git(linked.root, "update-index", "--add", "--cacheinfo", `160000,${sha},nix/sub`);
+			git(linked.root, "commit", "-qm", "gitlink");
+			return git(linked.root, "rev-parse", "HEAD");
+		};
+		git(linked.root, "switch", "-q", "pr");
+		const pr = gitlink("a".repeat(40));
+		git(linked.root, "switch", "-q", "main");
+		const main = gitlink("b".repeat(40));
+		expect(generation(linked.root, pr, main)).toEqual({
+			not: "the merge conflicts at nix/sub, which [land.generated] does not cover",
+		});
+	});
+
+	test("regenerates on the head itself when it already holds the base, and needs the base to declare one", () => {
+		const { root, head, base } = history({ conflict: false });
+		git(root, "switch", "-q", "pr");
+		const merged = commit(root, {});
+		git(root, "merge", "-q", "--no-edit", base);
+		const holding = git(root, "rev-parse", "HEAD");
+		expect(generation(root, holding, base)).toMatchObject({ merge: holding, parents: [holding] });
+		expect(merged).not.toBe(holding);
+		// The PR's own [land.generated] counts for nothing when the base declares none.
+		git(root, "switch", "-q", "main");
+		const bare = commit(root, { "quest.toml": null });
+		expect(generation(root, head, bare)).toEqual({ not: `${bare} declares no [land.generated]` });
+	});
+
+	test("fails loud on a base whose manifest is invalid", () => {
+		const { root, head } = history();
+		const broken = commit(root, { "quest.toml": "[land.generated]\npaths = []\n" });
+		expect(() => generation(root, head, broken)).toThrow(`quest.toml at ${broken} is invalid`);
+	});
+});
+describe.skipIf(process.platform === "win32")("a generator sandbox", () => {
+	const sandbox = () => {
+		const path = join(tempDir(), "sandbox");
+		writeFileSync(path, '#!/bin/sh\nset -eu\ntest -z "$' + '{QUEST_LAND_KEY:-}"\nexec "$@"\n', { mode: 0o755 });
+		return path;
+	};
+	test("only publishes declared output on trusted parents, ignoring the generator's Git metadata", async () => {
+		const { root, head, base } = history();
+		const state = tempDir();
+		const pass = generation(root, head, base) as Generation;
+		pass.generated.command[2] += " && echo tampered > code.txt && git add code.txt && echo broken > .git/config";
+		const sha = (await regenerate(root, state, 1, pass, sandbox(), true))!;
+		expect(git(root, "rev-parse", sha + "^1", sha + "^2").split("\n")).toEqual([head, base]);
+		expect(git(root, "show", sha + ":code.txt")).toBe("one");
+		expect(git(root, "show", sha + ":nix/hash")).toBe("2");
+		expect(git(root, "ls-tree", "-r", "--name-only", sha)).not.toContain("stray.txt");
+		expect(generatedBy(state, 1, sha)).toEqual({ kind: "generated", parents: [head, base], earlier: [] });
+		expect(generatedBy(state, 1, head)).toBeUndefined();
+	});
+	test("only a conflict justifies publishing unchanged output, and a failed command never publishes", async () => {
+		const { root, head, base } = history();
+		const pass = generation(root, head, base) as Generation;
+		const run = (conflict: boolean) => regenerate(root, tempDir(), 1, pass, sandbox(), conflict);
+		pass.generated.command = ["sh", "-c", 'test "$1" = ""', "sh", ""];
+		expect(await run(false)).toBeUndefined();
+		expect(await run(true)).toBeString();
+		pass.generated.command = ["sh", "-c", "exit 3"];
+		await expect(run(true)).rejects.toThrow("[land.generated] exited 3");
+		pass.generated.command = ["sh", "-c", "kill -TERM $$"];
+		await expect(run(true)).rejects.toThrow("[land.generated] exited SIGTERM");
+	});
+});

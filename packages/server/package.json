@@ -10,6 +10,8 @@
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*",
+		"@moq/json": "0.22.1",
+		"@moq/net": "0.22.1",
 		"jose": "6.3.0"
 	}
 }

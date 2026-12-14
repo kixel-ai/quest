@@ -745,6 +745,42 @@ const agyDenial = (output: string) => {
 	return parsed.reason as string;
 };
 
+test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const blocked = [
+		"gh run view --repo owner/repo --job 123 --log",
+		'for id in 1 2; do gh run view --log-failed -j "$id"; done',
+		'while read id; do (command gh run view --job="$id" --log); done',
+		"sh -c 'gh -R owner/repo run view -j123 --log'",
+		"env gh run view -vj123 --log=true",
+		"gh run --job 123 view --log",
+	];
+	const allowed = [
+		"gh run view 123 --log-failed",
+		"gh run view --job 123",
+		"gh run view --job 123 --log --help",
+		"gh run view --job 123 --log=false",
+		"gh run view --job 123 && gh run view 456 --log",
+		`${USER_ASKED} sh -c 'gh run view -j 123 --log'`,
+	];
+	for (const command of [...blocked, ...allowed]) {
+		const expected = blocked.includes(command) ? RULES.ghJobLogs : "";
+		const call = {
+			hook_event_name: "PreToolUse",
+			cwd,
+			tool_name: "Bash",
+			tool_input: { command },
+		};
+		for (const codex of [false, true]) {
+			const result = hook(call, { ...deps, codex });
+			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
+		}
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		expect(agy && agyDenial(agy), command).toBe(expected);
+	}
+});
+
 test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming the same rules", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();

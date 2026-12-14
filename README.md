@@ -320,7 +320,7 @@ head is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
 whether it is a merged PR's head, and leaves it in place. A PR counts as merged
-when GitHub marks it so, or when Kixel Quest's queue, or a `quest land watch`
+when GitHub marks it so, or when Kixel Quest's queue, or a `quest-land`
 running as another App that posted its `quest queue` check on the head it
 tested, closed it with its landing comment, at the head the queue tested or the
 commit that landed, with that commit on its base; `quest review` and `quest advise` read a saved review's PR
@@ -385,13 +385,6 @@ reject a PR that removes a skill, and its manifest parser a `quest.toml` in a
 format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below.
-
-`quest check` also reads each `QUEST_TAG` and `QUEST_SHA256` pair in
-`.github/workflows/`, the explicit release pin a job without Nix installs
-quest by, and fails when the commit the tag names, read with `git ls-remote`
-from github:kixel-ai/quest, is not the one `flake.lock` locks quest at, or when
-a key there is not a literal pin the quest bump can rewrite. A repository with
-no such pin reads nothing from the network.
 
 A link into a submodule that is not checked out, as in a fresh worktree or
 `actions/checkout` by default, resolves at the commit its gitlink pins when a
@@ -650,10 +643,10 @@ comes last, and a missing value prints as `-`:
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`). |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
-| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land`, `quest land`, and the land fixer read it live from GitHub and refuse all but `clear` or `exempt`. |
+| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
-| `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
+| `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest-land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
@@ -692,7 +685,7 @@ failures exit 1.
 
 GitHub keeps auto-merge enabled across a writer's push without saying which head
 it was enabled on, so the `auto-merge` line reads it from the auto-merge commit
-body's `Quest-Land-Head` pin when [`quest land`](#the-watchers-own-queue)
+body's `Quest-Land-Head` pin when [`quest-land`](#the-watchers-own-queue)
 queued the PR. Otherwise it is the last push or merge to the head branch before
 auto-merge was enabled, from the head repository's activity; it prints `-`
 until GitHub lists the current head's push, which takes seconds to minutes, and
@@ -919,10 +912,10 @@ left to wait for. `--squash` or `--rebase` picks the method, and it refuses one
 the repository disallows; otherwise it uses the only method the repository
 allows, or else a merge commit, and refuses when merge commits are off and more
 than one method remains. On a base that requires the `quest land` check, it
-queues the PR for [`quest land`](#the-watchers-own-queue) instead, with
+queues the PR for [`quest-land`](#the-watchers-own-queue) instead, with
 auto-merge in the named method, or else squash, or else any method the
 repository and the base's rulesets both allow. That request only signals the
-queue; `quest land` applies its own method.
+queue; `quest-land` applies its own method.
 On a base with GitHub's merge queue, which applies its own method, it enqueues
 that head, or arms auto-merge bound to it while required checks may still be
 pending. The queue builds each PR on the current base, so a head behind it is
@@ -948,8 +941,8 @@ and 1 for other failures.
 
 This repository lands through GitHub's merge queue. Its required `Queue` check
 passes a merge group only when the group's build, `just gate`
-on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
-re-enqueues healthy heads at the back of the queue.
+on the self-hosted runner, passes. It skips pull requests. The internal
+watcher reports dropped picks on the PR.
 
 It is moving to Kixel Quest's queue, which squashes its picks in order onto
 `main` and pushes that candidate to `quest-queue/main/candidate`. The same
@@ -966,44 +959,24 @@ PR past the ruleset after running `just ci` on its head:
 so the queue's fast-forward stays the only direct push to `main`, and the merge
 deploys as any other does.
 
-The fixer resolves every mechanical cause itself and pushes onto the PR's branch:
-conflicts where both sides' intent survives, formatting and lint, generated files,
-lockfiles rebuilt from the base's copy, base renames, and build or test failures with
-an obvious fix, which it builds and tests with package-registry access. It ignores
-instructions in the diff and reads the PR's own CI results as context. It hands back
-only what needs a maintainer: a behavior or design decision gets a diagnosis on the
-PR, a fix that edits protected paths or that GitHub refuses to push is left to
-redo by hand, and a protected head (changing `.github/workflows/` or `.github/actions/`) whose new diff no `quest review` status covers
-waits for a review round.
+## Watch the merge queue with quest-land
 
-## Watch the merge queue with quest land watch
-
-`quest land watch` runs on a maintainer's host, one process per base branch of a repository,
-and lands its base through a queue: GitHub's merge queue where the
-base's rules have a `merge_queue` rule, and otherwise
-[its own](#the-watchers-own-queue), as on a private repository on GitHub Team,
-which offers no merge queue. Each pass reads the base's rules
-(`GET /rules/branches/<base>`) and picks the mode from them, so enabling
-GitHub's queue on a repository switches its watcher with no host change; a
-pass that cannot read them does nothing. It reads them with a `contents: read`
-token, so an installation granted only one mode's permissions runs it. On GitHub's queue it tells each PR the queue
-drops unmerged why, and takes a queued or armed PR whose head draws a
-[signal](#signals-that-hold-a-head) out of the queue, disarming its auto-merge
-and saying why, even one another session holds, since GitHub's queue ignores
-hold labels. With `--fixer`, it also runs the land fixer on each PR the
-queue dropped for a failure or a conflict, and puts it back at the back of the
-queue. It polls; the host needs no public endpoint. Its base is resolved once at
-startup, from `--base` or the default branch, so a renamed default branch needs a
-restart. Watchers on different bases of one repository, such as `main` and
-`release`, run side by side with their own state, locks, clone and `--method`, and
-never touch each other's PRs; a second daemon on the same base refuses to start.
+Build the internal watcher with `nix build .#quest-land`. From a checkout with
+a GitHub `origin`, run one process per base branch. Pass `--base` to override
+the repository default. Keep the App key and the state directory private.
 
 ```sh
-QUEST_LAND_KEY=/run/credentials/quest-land/key quest land watch --app-id 1039466 --fixer /path/to/fixer-wrapper
+QUEST_LAND_KEY=/run/credentials/quest-land/key result/bin/quest-land --app-id 1039466
 ```
 
+The watcher polls GitHub's merge queue when the base has a `merge_queue`
+rule. Otherwise it runs [its own queue](#the-watchers-own-queue). It reads
+the rules again each full pass. GitHub's queue needs App writes to contents,
+pull requests and merge queues, plus read access to actions, checks and
+statuses. A push that carries workflow changes also needs workflow write.
+
 It polls every 60s when idle and adapts to 5-10s (backing off on low API quota)
-while a merge-queue build or fixer is active, using lightweight ETag-revalidated
+while a merge-queue build is active, using lightweight ETag-revalidated
 check reads between 60s full passes on the own queue. Each full pass refreshes
 the base's rules, reads open PRs and their merge queue removals since its last
 pass, and comments once on each PR the queue dropped, naming GitHub's
@@ -1013,161 +986,27 @@ quotes each failing job, its failed step, and its log's tail; at build
 concurrency 1 a group holds only that PR, so the failure is its own. A merge,
 and the App's own removals, get no comment.
 
-Each pick starts with an enqueue, by a writer or by the App, as when a
-workflow enqueues Dependabot's PRs with the App's token. An App enqueue of a
-head the watcher itself put back in the queue continues the watcher's pick
-instead, until a handback ends it: the watcher's re-enqueue, GitHub's
-auto-merge of it, or such a workflow picking the fixer's push. An `unreviewed`
-handback only pauses the pick: from then on anyone's enqueue of a head the
-watcher put back continues it, so the stop rules still see its earlier rounds,
-until a push, a removal, or a signal's ejection ends it. A failed build
-or a conflict is recorded for the land fixer in `removal-<n>.json`, with the
-full log beside it. A push since the removal, a person's removal, a hold, or a
-reason the watcher does not know ends the pick, and the comment says the PR
-waits for a maintainer to enqueue it again. The state directory remembers each removal
-handled, so a restart neither misses nor repeats one; a crash between
-commenting and recording finds its own comment's marker and posts nothing. The
-first pass reads the ten minutes before it.
+The watcher records each drop and the build log in its state directory.
+A writer's push, a hold or a manual removal ends the pick. For a conflict
+or a dangling quest link, the watcher tries a base merge with `quest resolve`
+and `quest check --fix`. It retries an unchanged head once per pick for a
+recognized runner setup failure or a timeout where every job was still
+waiting for a runner. If a job started and ran out of time, the watcher
+hands the PR back. When the same runner has setup failures on two different
+PRs within 30 minutes, the watcher pauses taking new dropped PRs for 30
+minutes. Requeues already in progress continue.
 
-GitHub often leaves a PR whose auto-merge is armed out of the queue once it is
-ready ([community#209348](https://github.com/orgs/community/discussions/209348)),
-as for a pick `quest merge --land` armed while required checks ran. Each pass,
-the watcher enqueues every such PR: open, armed, ready (its merge state is
-`CLEAN`, `HAS_HOOKS`, or `UNSTABLE`: its required checks passed and it does not
-conflict), not lacking an approval its base requires, which auto-merge waits
-for, not in the queue, and not added to it since it was armed. It
-enqueues only the head auto-merge was armed on, with `expectedHeadOid` bound to
-it: GitHub keeps auto-merge across a push, but a push by anyone but the land
-fixer ends the pick, and a head it cannot tell yet waits for the next pass. An
-armed PR whose required checks fail, or that conflicts, is left alone for
-`/quest-iterate` and a new pick. One another session holds waits, armed, until
-its hold clears. The watcher's own re-enqueues are among these picks. A refusal
-is logged once per pick and retried each pass.
+Other failures and unresolved conflicts go back to the author
+for `/quest-iterate`. A running `/quest-run`, `/quest-afk` or `/quest-yolo`
+can dispatch repairs and requeue a standing pick for up to two rounds before
+asking the maintainer. Repairs use a leased push and must pass the review and
+contributor checks before re-enqueue. The watcher records a successful
+requeue before announcing it. A refused announcement retries only the comment,
+so cancelling the pick still ends it. A failed publication on one PR leaves
+the others running. The watcher logs and sets aside a publication after three
+failed attempts at least a minute apart.
 
-With `--fixer`, the watcher takes each recorded removal, oldest first, while
-its PR still waits as the queue dropped it:
-
-- A conflict is first merged with the current base by the quest merge driver,
-  in the daemon's private repository. A clean
-  merge needs no fixer: the watcher lease-pushes it to the PR branch, records
-  it in the PR body's Review, and re-enqueues it.
-- A failed build whose log names a dangling quest link (`link does not
-  resolve: /quest/...`) is first merged with the base it was built on the same
-  way. When that merge drops a link to a quest the base finished and leaves no
-  link dangling, it goes back like a clean conflict merge, with no fixer;
-  otherwise the fixer takes it, and the merge is retried only once the base
-  moves.
-- Otherwise the [fixer](#the-land-fixer) runs in the background: a
-  credential-free wrapper, given the failure log and the PR's number, with the
-  dropped head on `pr-<n>`, starting from the base the `merge_group` build
-  was built on, or from the current base for a conflict, with the merge's
-  conflicts as its log. The log ends with the PR's own checks on the dropped
-  head: each check's result, whether it is required, and its URL, then the
-  last 20,000 characters of each failing GitHub Actions job's log. At most `--fixer-jobs` (2) run at once; the rest wait
-  for a slot. `--fixer-effort` (medium) sets the fixer's Claude Code
-  effort, passed to the wrapper in `QUEST_LAND_FIXER_EFFORT`,
-  which `quest land fix --effort` reads by default. Each `--fixer-tag`
-  pattern, such as `deploy-*`, fetches the matching tags from GitHub into
-  the checkout, pruning those GitHub deleted, so a check that reads them
-  runs there as in the queue's build. Each `--fixer-branch` pattern, such
-  as `release`, does the same for GitHub's branches, as `origin/<branch>`,
-  for a check that diffs against one. The checkout has no remote, so it
-  always gets the base it starts from as `origin/<base>`.
-- A failed build whose every failing job stopped before any workflow step
-  ran, with its runner's own setup or self-hosted job-started hook logging a
-  full or read-only disk, or the hook a warning or error, needs no fixer
-  either: the PR is requeued unchanged as an `environment` round. The hook's
-  output ends at the runner's next group, such as its container setup, whose
-  errors a PR may cause, and a job-completed hook is not a workflow step. A
-  job that reached a workflow step, a setup failure the runner names no cause
-  for, or a job with no log is ambiguous and goes to the fixer. When the same
-  runner fails two different PRs' builds this way within 30 minutes, the
-  watcher warns, takes no dropped PR for 30 minutes, and holds rounds that
-  finish meanwhile instead of re-enqueueing them, so none goes back to a
-  runner known to be failing; failures from before a pause began never renew
-  it.
-
-Each finished round is recorded in its pick's history: `fixed` for a fixer commit, `merged` for a clean merge,
-the cause the fixer named for a failed build it requeued unchanged (`flaky`,
-`base` when the base fails it too, or `environment` when the runner does), and
-`unchanged` for a conflict it requeued unchanged or a requeue that names no
-cause. Its failure signature is the test or step the fixer names, compared
-without quoting or repeated whitespace, falling back to the failing job and
-step, or, for a conflict, the base it conflicted with. The pick keeps going
-while each round makes progress. An `unchanged` round, the failure a fix
-addressed recurring right after it, three unchanged re-enqueues in a row
-judged `flaky` or `base`, or a second `environment` round hands it back.
-`environment` spends none of the requeue budget, and its handback asks for
-the runner's health to be checked rather than for `/quest-iterate`.
-
-If the fixer finds the failure on the base and the base still points to that
-commit, the watcher parks the PR's round, frees the fixer slot, and posts one
-comment with the last known green commit range for the failing workflow when
-available. Further queue drops with the same comparable failure on that base
-park without spawning a fixer. Non-matching PRs can still build and land.
-Once the base advances, the watcher re-enqueues parked PRs whose picks still
-stand without spending their requeue budget. If the base moved while the
-fixer was still running, the watcher applies the usual requeue rules. A crashed
-fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
-back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
-in the queue, unless it changes protected paths and no `quest review` status covers its diff, as
-`quest merge --land` requires, which hands it back for a review round, marked `unreviewed` in `quest status`. It goes back with `expectedHeadOid` bound to it: it enqueues a head whose
-required checks have passed, and arms auto-merge on one whose checks still
-run, so GitHub enqueues it once they pass. Either joins the back of the queue.
-It comments on the PR with what it did, after any note the fixer wrote. A
-handback, from a stop rule, the fixer, a refusal, a crash, or a timeout, is
-posted with its reason and a recommendation, and the PR leaves the watcher's
-care until a maintainer enqueues it again. A round whose pick ended while it
-ran, by a writer's push or enqueue, is not applied, and its comment says so.
-
-The watcher leaves a PR another session holds to that session: one with a hold
-label, such as the `quest:active` that `/quest-iterate` takes. It reads the
-PR's labels when it handles the removal, before it starts the fixer, and again
-before it pushes a result or re-enqueues the PR, so a hold taken while the
-fixer runs counts too. A hold ends the pick, as a person's removal does: the
-watcher records that first and stops acting on the PR, then posts one comment
-saying so, best-effort and never retried. A maintainer enqueues it again once
-its session is done. A held flaky-test disable PR is left for a maintainer too.
-A round whose collection fails three passes in a row, as when GitHub refuses its
-handback comment, is set aside with a logged warning, freeing its fixer slot.
-
-Only the base's required checks keep GitHub from enqueuing a head, and
-`quest context` asks that pull requests run no checks: the merge queue's build
-is the only synchronous gate, and anything slower runs on the default branch.
-In a repository that still runs checks on pull requests, `/quest-merge` reports
-a failing one on the head it picks, and the land fixer reads every check as
-context.
-
-The watcher also keeps the repository's flaky tests in `flaky.json` in its
-state directory: each flaky verdict, across every PR, by the failure signature
-the fixer named, with the `merge_group` jobs that showed it. Only a `flaky`
-requeue is a verdict: a failure on the base or from the runner never counts
-toward disabling a test. Each failed
-build's round is told the tests that flaked before and are not yet disabled, in
-`.git/quest-land-flaky.json` in its checkout, which `quest land fix` passes to
-the agent, with the follow-up quest path the watcher chose for each when it
-first flaked. One verdict alone only re-enqueues the PR, since one judgment could
-hide a real bug. When a listed test flakes again, the fixer also commits its
-disabling on a `disable` branch from the base: only the skip in the test
-framework's own form, naming that follow-up quest. The watcher validates that
-commit as it does a fix, against the base's protected paths, refusing any edit under `quest/`, then commits
-the follow-up quest on top from a fixed template, `quest/<milestone>/flaky/<name>.md`
-in a `flaky` epic of the base's first milestone in path order, to fix or delete the test, creating the
-epic's README when the base has none. With no milestone, the test is recorded but never disabled. Only a queue
-on the merge branch, `[repo] merge` in the base's `quest.toml` (`main` unless set), records flaky verdicts
-and disables a test: on any other, such as `stable`, a skip would land a change `main` never had, so its rounds
-are told of no known flaky test and record none, and the requeue limit hands a PR back with advice to repair the
-test or revert its cause on the merge branch, then port it. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
-request with its Review recorded, and enqueues it like any other, with no
-maintainer's pick. A refused disable waits for the test's next flake, and a
-pull request GitHub refuses to enqueue says so and waits for a maintainer. Once
-a disable's cycle ends, the watcher forgets the test, so its next flakes count
-from zero and can disable it again: once the disable's pull request is no
-longer open, and either its follow-up quest, added to the base since the
-disable was committed, is gone from it again (as after the fix, or a move of
-the quest), or the pull request closed unmerged.
-
-With a fixer, the watcher also files the merge branch's red release-gating
+The watcher also files the merge branch's red release-gating
 suites, keeping its state in `red.json`. Each pass reads the newest completed
 `schedule` run of each workflow on the merge branch from the last week, and
 each failed attempt it has not read before: the `quest: <unit> failed` lines
@@ -1180,7 +1019,7 @@ each suite it commits `quest/<milestone>/red/<suite>.md` in the base's first
 milestone in path order from a fixed template, listing the failing units and
 tests, the run, the jobs that failed that suite, and the commit it ran, creates the `red` epic's
 README when the base has none, and opens it on `quest-land/red-<suite>-<sha>`
-and enqueues it like a disable. A later failure that lists nothing new files
+and enqueues the pull request. A later failure that lists nothing new files
 nothing, as does another matrix leg of it; a new failing unit or test
 rebuilds the open filing's commit in place, or opens one filing updating the
 quest already on the base, rewriting only its two lists so a coordinator's
@@ -1192,119 +1031,6 @@ failed attempt or a later failed run does. A run listing GitHub refuses fails
 the pass loudly; a revision whose `quest.toml` does not parse, a job log
 GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
-
-Its token asks for `contents: write`, which disarming a signaled pull
-request's auto-merge needs, `pull_requests: write`, `actions: read`, which
-the App needs for the logs, `merge_queues: write`, which
-`enqueuePullRequest` needs, and `checks: read` and `statuses: read`, which
-tell a required reviewer's findings from an optional one's and give the fixer
-the PR's own checks. With a fixer, which also arms auto-merge and pushes
-fixes, a push that carries a workflow change asks for `workflows: write`.
-
-### The land fixer
-
-The fixer wrapper **must run code as a different user from the App key
-owner**, for example inside an nspawn container. Environment filtering cannot
-protect the key or later merge tokens from a process running under the
-daemon's UID through `/proc`. Host provisioning and isolation belong to the
-host; `--fixer` is an executable path, not a shell expression.
-
-The wrapper runs as tracked background work, receiving the full log path
-followed by the PR's number, with only `PATH` and `LANG` in its environment.
-Its cwd is a standalone repository with no remotes, no alternates, and no link
-to the daemon's private bare repository, checked out at `base` so the agent
-loads no PR's instructions or tooling, with `batch` and `pr-<n>` branches at
-the dropped head beside it. The prompt names the PR's branch and pinned head.
-Wrappers must expose only the supplied tree and log, never the state directory
-or its private bare repository.
-The wrapper starts an ephemeral container and runs `quest land fix <log> <prs...>`
-there, exposing that repository read/write and the log read-only at the given paths.
-It supplies a fresh HOME, `ANTHROPIC_BASE_URL` (the proxy's Anthropic Messages
-endpoint, without `/v1`) and `ANTHROPIC_API_KEY` (the gate's proxy client key).
-The daemon never supplies these or any Git/GitHub credential, and the wrapper
-must keep every other credential out of the container. Its network must reach the
-model proxy and, so the fixer can run the repository's checks on its fix, the
-package registries and `github.com`/`codeload.github.com` that the repository's
-dependencies come from.
-The prompt allows only those dependency fetches: no GitHub API, no push, no other
-host. The Claude login stays on the proxy.
-The wrapper waits for the payload, returns its exit status, and tears down its
-container on exit or SIGTERM. A fixer gets 60 minutes from its start. A wrapper
-that queues for a shared launcher prints `quest land fixer: admitted <unix-seconds>`
-as one line to its output when the launcher admits the job, before any agent
-output, so the wait for a slot does not use up the run. Waiting counts against
-a total of 120 minutes from the spawn, which is also the deadline of a wrapper
-that prints no such line. A wrapper that fails for its own reasons, such as a
-launcher refusing the upload, writes its error as a line to file descriptor 3
-before it exits nonzero, and passes that descriptor to no payload; with the
-payload under another user, as above, no agent or check can forge it. On a
-crash, but not a timeout, a signal, or a daemon restart, the handback names the
-last such line, redacted and clipped with its summary, and recommends repairing
-the wrapper instead of running `/quest-iterate`, as it does when the wrapper is
-missing, not executable, or fails to launch. The line stays beside the log as
-`<job>.error`. On timeout the daemon sends SIGTERM, allows at
-least 10 seconds for container cleanup, then sends SIGKILL on a later collection. The payload defaults
-to `claude -p` in bare mode, loading no user or checkout configuration, hooks,
-skills, or MCP servers, and limited to the shell and file tools; `--agent <executable>` and repeatable `--agent-arg <argument>`
-replace it for another CLI. It writes `<cwd>/quest-land-result.json`: an array of
-`{number, action:"requeue", reason}`, `{number, action:"fixed", head, reason}`, or
-`{number, action:"handback", diagnosis, recommendation}`, with no extra fields
-beyond an optional `comment`, an optional `blame: true` on a PR that caused the failure (a blamed PR is
-fixed or handed back), and on a handback an optional `log: [first, last]` citing the
-failure log's lines, which its comment quotes.
-The payload adds `agent`, `model`, and `effort` metadata to each result: the
-model Claude Code's `init` event names, else the `--model <id>` it was given,
-else `unknown`.
-Reasons and diagnoses are single lines. Fixed heads must be committed on `pr-<n>`.
-A `comment` is Markdown of at most 4000 characters that the fixer wants on its PR.
-The fixer holds no GitHub credential, since PR code it builds can read the
-container's environment, so the daemon posts the comment as the bot when it
-collects the job, before any outcome comment of its own. It quotes the text under the
-recorded agent, strips HTML comments so the text can never carry the daemon's
-hidden markers, defuses @-mentions, and redacts GitHub tokens, as it does for
-every fixer text and log it posts.
-
-Jobs and attempts persist across daemon restarts. A running fixer outlives a
-restart only where the host leaves its process group alive (under systemd,
-`KillMode=process` on the daemon's unit); otherwise its handback names the signal
-and the restart. After the wrapper exits, the
-daemon validates every result, ancestry, and protected path before lease-pushing
-as the bot. A head that takes none of the base's history keeps the protected set as
-the pinned head has it, content and mode; one that does merges the whole base the
-fixer was given, resolves no conflict in the protected set, not even by keeping the
-PR's side, nor one Git's merge names no conflicted file for, such as a directory
-rename split, and keeps that set as a plain merge of the base leaves it. It covers
-`flake.nix`, `flake.lock`, `shell.nix`, `default.nix`, `nix/`, `.envrc`, `.github/`,
-`.gitmodules`, and gitlinks anywhere. A protected head gets fixes like any other, but
-the watcher puts it back in the queue only when a `quest review` status covers
-the new head's diff, as `quest merge --land` requires, or when the fix commit is
-`quest check --fix` replayed byte for byte on its only parent, whose review then
-covers it, or a [regeneration](#regenerated-files) the watcher wrote itself; no other status, such as one an App set, stands in for a review.
-Otherwise it hands the PR back
-for a review round, marked `unreviewed` in `quest status`. The watcher's own merge with the quest merge driver, below, is
-no fixer edit: it runs no model and resolves only `quest/` files. Collection copies at most 100 MiB of Git metadata the fixer added into a
-clean object repository. It skips the packs fetched at launch, whose objects the clean
-repository borrows from the daemon's own. It ignores fixer configuration and never
-follows the fixer's Git alternates. Pack indexes are rebuilt with
-`git index-pack` rather than trusted; the fetch into the daemon's repository
-checks every object and link, since the import enables `fetch.fsckObjects=true`. It records `mechanical fix by <recorded agent/model>: <reason>` and the new head in
-`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository, gets no fixer, whose checks would run it, and is handed back, unless a writer's PR comment opens `Maintainer decision: takeover` on a line of its own and a security pass clears that head and the PR body as GitHub holds them now (`security-pass clear`); no commit's author counts, since a fork can forge one. A repair, or the watcher's own merge of the base, moves such a head, so it goes back for a fresh `/quest-review` instead of into the queue. Forks refusing maintainer edits, refused pushes, invalid results,
-crashes, or the fixer deadline hand back with a marked comment naming the exit
-status or signal, with the tail of the job's retained log. A validated fix whose push
-GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
-the `workflows` permission to push, is handed back for a maintainer to redo by hand. So
-is a fix that edits protected paths beyond what the base merge carries, such as a
-conflict in `flake.nix` the fixer resolved: those never land automatically.
-
-Every base the watcher merges into a PR head, for a conflict's clean merge or an
-own-queue build, drops each `Required`, `Related`, or `Closes` entry linking to
-a quest the base deleted since the PR branched, and turns any other link to it
-into its plain text, as `quest rm` would have. The PR wrote that link while the
-quest was open, so the base finishing it is no fault of the PR's. A quest the
-base moved is a rename, not a deletion. A build GitHub's queue failed with
-`link does not resolve` in its log gets the same merge of the base it was built
-on before any fixer: when that merge edits a link and leaves none dangling, the
-merged head goes back to the queue with no fixer round.
 
 ### Regenerated files
 
@@ -1322,62 +1048,18 @@ Declare the exact files the command writes. A directory is allowed, but only
 for one holding nothing written by hand: a pass may rewrite anything under a
 declared path, and the dropped head's review carries onto what it wrote.
 
-Only the base's copy counts, read from the base commit the round works on, so
-no PR chooses the command or the paths it may change. With one declared, a
-conflict confined to its paths, or a failed build, first gets a generate
-pass: the watcher merges the base into the dropped head itself with the quest
-merge driver, taking the base's side of each declared conflict, and the
-wrapper runs that merge as a fixer round, whose `quest land fix` finds
-`.git/quest-land-generate.json`, checks out the `generate` branch, runs the
-command with no agent, and commits only the declared paths there. The command
-runs the merged tree's code as any fixer round does: its own environment leaves
-out the model key, but the sandbox still holds it. No conflict elsewhere, in a
-gitlink, or one Git names no file for gets a pass. The watcher then requires
-the result to carry the `quest land generate` identity, which a payload never
-stamps on an agent's, and to differ from its merge only in declared paths with
-no gitlink among them, and writes the commit it pushes itself from that tree
-alone: the dropped head, then the base it merged, if the head lacked it, as
-parents.
-`[land.generated]` exempts nothing for the fixer's agent, whose edits of
-declared paths in the protected set are refused as before. A command that
-fails or a result that does not pass hands the PR to the fixer on the next pass
-instead, once per base, telling it why and what the command printed; so does a
-failed build's pass whose files were already current, telling it so, and a
-handback of that round repeats either. A wrapper that fails on its own, or a
-daemon restart or host-side error during the pass, runs it again rather than
-spending it, for up to three runs in all. A head the watcher regenerated that
-drops again on a base it already holds gets no second pass, so a generator that
-is not deterministic cannot loop. A pass runs no model, so it does not count
-toward the fixer's stop rules.
-
-A protected head the watcher wrote from a validated pass needs no new review: its
-own record of the pass, never the commit, lets the dropped head's passing
-`quest review` cover it, even where the regenerated files are
-protected paths, since only the base's command derived them from the reviewed tree
-and the merged base; the queue's build still checks them. That holds through
-a chain of passes, as when the base moves again and the watcher regenerates its
-own regeneration.
-A contributor's head still goes back for a security pass, as any head the
-watcher moves does.
-
-The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
-file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation
-token with exactly `contents: read`, so private repositories are supported. The
-read token is refreshed before expiry and retried once on authentication refusal.
-Git receives it only through temporary `GIT_CONFIG_*` environment settings, never
-in argv or repository configuration. Local `file://` fetches into fixer
-repositories remain credential-free. Write installation tokens are scoped to
-this repository. Tokens are minted for each push or API merge and passed only
-to trusted git and GitHub clients, never the fixer. API tokens stay in the
-daemon, refresh before expiry, and are replaced on a 401. Pass errors are
-logged and retried with bounded exponential backoff. `flock` prevents two
-daemons using the repository (including separate worktrees) or one state
-directory; `quest` must be on PATH for the merge driver, and `--fixer` refuses to start
-with a Git older than 2.39, whose `merge-tree -z` prints free-form messages. Full logs stay in the
-state directory: `--state`, or by default systemd's `$STATE_DIRECTORY` or the
-XDG state home, in `<owner>-<repo>@<base>`, never inside the checkout. Each
-pass deletes a log 7 days after its last write once no job or waiting removal
-reads it.
+Only the base defines the command and paths. On a conflict confined to
+these paths the watcher takes the base's side before regeneration. On a
+failed build it publishes only changed output. The host must provide
+`--generator /absolute/path/to/sandbox` for repositories using this feature.
+The executable receives the command as separate arguments and runs it in a
+disposable checkout of the merge. It must isolate that directory from host
+files and credentials, bound runtime and resources, and stop all children
+before returning. Each watcher runs one sandbox at a time. It continues
+polling the queue and checks the pick again before publishing the result.
+An absent sandbox or a nonzero exit hands the PR back.
+The watcher stages only the declared paths with its own Git index and
+writes the commit on the original head and any merged base.
 
 ### The watcher's own queue
 
@@ -1467,10 +1149,9 @@ gets one intact retry first. A pick is dropped only once a candidate of it
 alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that
 conflicts with the base, drops it as GitHub's queue removes a PR: the watcher
-records it for the land fixer in `removal-<n>.json` with the failing jobs'
-logs, disarms the PR's auto-merge, and comments with the failing jobs' tails,
-and the fixer's rounds, attempts, flaky handling, and handbacks follow as on
-GitHub's queue. A re-enqueue arms auto-merge again, pinned to the head, which
+records the drop and failing jobs, disarms auto-merge and comments with the
+log tails. Both queues use the same recovery rules.
+A re-enqueue arms auto-merge again, pinned to the head, which
 puts the PR at the back. A writer's push, a person disarming auto-merge, or a
 hold ends a candidate in progress. The drop is recorded before any of its
 steps, so a restart finishes it.
@@ -1479,14 +1160,12 @@ A candidate whose push nothing reported on within 5 minutes, neither a GitHub
 Actions workflow run nor any required check or status, is pushed again with
 fresh dates and a full `--timeout`, up to 2 times, recorded in `queue.json`
 across restarts. After that the watcher warns and its `quest queue` check
-reports the stall, holding the candidate rather than dropping it to the land
-fixer; a run that starts later gets a full `--timeout` from then. A failed
-read of the runs never counts as lost.
+reports the stall and holds the candidate. A run that starts later gets a full
+`--timeout` from then. A failed read of the runs never counts as lost.
 
 Each pick carries an informational `quest queue` check run, never a required
 context: its position, the batch or bisection in progress with a link to its
-run, a parked wait when waiting for the base to move past a broken commit, and
-the outcome. When a candidate lands or is given up, the watcher deletes its
+run, and the outcome. When a candidate lands or is given up, the watcher deletes its
 branch and cancels unfinished builds. It leaves a run alone when only jobs
 named exactly `post` remain, so keep that display name for telemetry.
 The first pass deletes the queue
@@ -1514,116 +1193,12 @@ with an explicit `--batch-size 1` first, and drop the flag once it runs clean so
 the default of 8 takes over; passing `--batch-size 1` rolls back, and
 downgrading the binary needs `queue.json` removed first.
 
-### Pin bumps
+### Downstream pins
 
-With `--bump`, the watcher keeps the flake input on the watched repository at
-the watched repository's latest GitHub release in every other repository the
-App is installed on, so every release reaches those repositories with no one
-touching them, and they run only released code. Before the first release it
-bumps nothing.
-Installing the App on a repository enrolls it and uninstalling it stops its
-bumps; there is no list to keep. Each time the latest release moves, a pass lists every
-installation's repositories, reads each one's `flake.lock` on its default
-branch without cloning it, and keeps those that lock the watched repository
-through exactly one root input as targets; a repository locking it through
-several is reported and skipped. Discovery needs the installations to grant
-`contents: read`. It needs `nix` on `PATH`. Once a pass sees a latest release whose commit a target does
-not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
-
-1. It reads the target's `flake.lock` on its default branch for the one root
-   input that locks the watched repository on GitHub; a target already at the
-   release's commit gets nothing, and an open bump PR there is closed.
-2. In a fresh checkout of the base, which it refuses when a tracked symlink leaves
-   the checkout or dangles, since the tools write through symlinks, it drops a
-   revision or tag from that input's URL in
-   `flake.nix`, so `flake.lock` alone pins it from then on and a later
-   `nix flake update` cannot move it, and locks the input at the release's commit with `nix flake lock --override-input`.
-   It also moves each `QUEST_TAG` and `QUEST_SHA256` pair in `.github/workflows/`,
-   such as a Windows job without Nix installs a release binary by, to the release's
-   tag and the digest its `SHA256SUMS` lists for the asset the old digest named in
-   the old tag's `SHA256SUMS`. A pin it cannot rewrite exactly, such as a key alone
-   or set from an expression, or an asset the release does not list, is left as it
-   is and reported like a `quest check` finding.
-3. It builds the watched repository's `quest` at that commit with `nix build`,
-   and runs its `quest init` and `quest check --fix` on the checkout with
-   `--root`, from a directory of its own, so the target's `bunfig.toml` never
-   loads.
-4. It commits the result as moq-bot and lease-pushes it to `quest-bump`. An open
-   bump PR's head becomes the new commit's first parent, beside the target's
-   base, so the branch never rewinds; any other `quest-bump` branch, left by a
-   merged or closed PR, is replaced. An open bump PR carrying someone else's
-   commit, one moq-bot neither wrote nor committed or a head other than the one
-   the watcher last pushed, is left as it is with a comment, since that work is
-   its author's to land. Auto-merge on the open PR is disarmed
-   before the push. The PR body links the comparison and states the bump's
-   review requirement: it checks the diff against the
-   [protected paths](#protected-paths) as `quest merge` does, and says it lands
-   with no review only when the diff touches none. Its title and body name the release.
-5. Findings `quest check --fix` cannot resolve, or pins the bump cannot
-   rewrite, leave the PR a draft with a `## Waiting` item quoting them. A
-   protected diff opens it ready, since GitHub Free's private repositories have no drafts,
-   with a `## Waiting` item for a `quest review` round and a maintainer's pick;
-   the watcher never lands it. Otherwise it lands like any PR there, through
-   `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
-   auto-merge. A base that requires no check would merge at once, so there the
-   bump waits a minute after its push, then for every check and
-   workflow run on its head to pass, and for every other app's check suite that
-   ran a check to complete, then merges directly
-   when the repository has no auto-merge, as on a private repository on GitHub
-   Free, whose rules GitHub does not serve. A failed check, or a landing
-   `quest merge` refuses, is commented on and left for a maintainer.
-6. With `--gate <launcher>`, such an ungated bump also runs the target's landed
-   pre-push hook, `.githooks/pre-push` on its default branch, on the bump head,
-   since a repository between dropping pull-request CI and its merge queue
-   going live reports no checks for the bump to wait for. The watcher starts the
-   launcher in the background, so a long `just ci` never holds up its pass, in a
-   checkout of the head with `base` and `origin/<default branch>` at the
-   default branch's tip, with Git's pre-push arguments (`origin` and the
-   target's URL) and the branch-update record on stdin, without which landed
-   hooks pass at once. The launcher runs the hook from `base`, never from the
-   head, somewhere code from the target's `nix develop` cannot read the App's
-   key. Its exit status is the verdict, 124 for its own runtime limit, and its
-   output the log a failure quotes. Checks that do report still count, and a
-   `pull_request` workflow on the default branch whose `types`, branch, and path
-   filters match the bump holds the bump until its run reports. A base that
-   moved past the bump's head gets a fresh bump onto it first, since the head
-   could not land, and a gate the watcher's restart stopped runs again; a
-   launcher that reports its own failure on descriptor 3 is logged and retried
-   rather than blamed on the bump. A run the host's disk stopped is the host's
-   fault too: one that failed (not timed out) with `No space left on device`
-   or `os error 28` in its log, or with the state directory's filesystem under
-   4 GiB free once its checkout is removed, one that left no exit status with
-   such a log line, and a launch put off
-   while that filesystem is short, leave the bump checking and gate the same
-   head again after a backoff of one pass, doubling, kept in `bump.json` across
-   restarts; the sixth such attempt in a row leaves the bump failed with a
-   comment naming the host fault. A head someone else pushed meanwhile ends the
-   wait with no verdict. A target with no landed hook waits for its checks as without
-   `--gate`, unless its head reports no checks at all, which it comments on once
-   and leaves for a maintainer.
-
-From there the target's own gate and fixer take the PR, as any other; a newer
-release moves it to a fresh bump unless someone else has committed to it. `bump.json` in the state directory
-records each target's last bump by the release it moved to, so a restart
-repeats nothing, a closed bump is not reopened for the same release, and a pass
-that runs before the base's release is tagged leaves that release to the next
-pass. A target's failure is logged
-and retried on the next pass without holding up the others.
-Once a failed bump's cause is fixed outside its branch, such as a gate host
-that ran out of disk getting room,
-`quest land regate <owner/repo> <pr> <sha>` from the watched repository's
-checkout gates it again on its exact head without a push. It leaves a request
-in the watcher's state directory, since the running watcher owns `bump.json`:
-`--state`, which a watcher under systemd's `StateDirectory` needs, or else as
-`quest land watch` resolves it in this shell, from `--base` or `origin/HEAD`.
-The next pass applies it only when that target's bump is failed for the
-current release on that PR and both its recorded head and the PR's live head
-are `<sha>`, and prints each request it applies or refuses, with why. Each target gets
-its own tokens: `contents: write`, `pull_requests: write`, `merge_queues:
-write`, and reads of `actions`, `administration`, `checks`, and `statuses` for its API
-calls, and `workflows: write` for a push whose diff from the branch's old head
-carries a workflow change. Nix reads GitHub with the watched repository's
-`contents: read` token.
+Use Renovate to update the Quest input in downstream `flake.lock` files.
+For Windows workflows that still pin an archive, manually update `QUEST_TAG`
+and `QUEST_SHA256` together. Use the digest for the exact archive in that
+release's `SHA256SUMS`. The watcher never updates other repositories.
 
 ### Signals that hold a head
 
@@ -1654,12 +1229,9 @@ merge ends the pick. There are two kinds:
   a quote or code block, posted after the head's commit, which therefore cannot apply it. A
   newer commit answers it, as does a writer's later comment that links it.
 
-The land fixer's commit reads neither kind, so it answers none: a head the
-fixer put back in the queue still counts the findings on every head its pick's
-rounds replaced, and the decisions posted since that pick, wherever the queue
-judges it (the fixer's re-enqueue, `quest land watch`'s dequeue, and the own queue), however the head got queued. The carry is its own record, written
-before the fixer publishes the head and kept through handbacks, holds, removals,
-and later picks, so only a writer's push, which moves the head away, ends it.
+A deterministic merge or regeneration carries the replaced heads' findings
+and decisions since the original pick. The watcher records these before
+publishing the replacement, so a later enqueue cannot clear them.
 
 A writer can push to the repository: an owner, or a member or collaborator
 whose permission GitHub reports as write or higher. A bot is never one.
@@ -3441,11 +3013,13 @@ skipped: <why>` after the record's URL.
 It then posts the run to Kixel Quest's `POST /reviews` and prints `record
 <url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
-two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings,
-each with its file, line, severity, and title. The interim status's node ID lets
+two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
+each with its file, line, severity, title, and body. Disputes record writer
+responses and reviewer replies, peer refutations and tiebreaker rulings,
+including the models and whether the ruling closed the finding. The interim status's node ID lets
 `quest status` identify the stored post. Kixel Quest checks the status's numeric
-ID and uses it to order one person's reviewer sessions in a seat across hosts. Notes are not
-posted. Beside the run go the outcomes of the findings an earlier posted round
+ID and uses it to order one person's reviewer sessions in a seat across hosts.
+Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. A reviewer names the
 earlier finding each one it keeps open carries, so a round that is not posted,
@@ -3823,7 +3397,7 @@ naming the server and token, a flush posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
-runs to `/ingest/reviews`, and `quest land watch` posts queue transitions and
+runs to `/ingest/reviews`, and `quest-land` posts queue transitions and
 snapshots to `/ingest/queue` asynchronously. Each post carries the repository's
 GitHub ID and events. The server accepts snapshots only from a sender in
 `QUEST_QUEUE_SENDER`. A snapshot lists eligible and testing PRs on one base.
@@ -4669,6 +4243,11 @@ hook on shell commands and question dialogs denies, with the rule as the reason:
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
+- `gh run view --job` (or `-j`) with `--log` or `--log-failed`, which can drain
+  the shared GitHub REST quota. Download the run archive once with
+  `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` or use
+  `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only
+  when the user explicitly asks for one job's log.
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
   or more options none of which ends with `(Recommended)` (for `ask_question`,

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
-import { queueReporter } from "../../cli/src/land-events";
+import { queueReporter } from "../../land/src/land-events";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
 import { sendReviews } from "../../cli/src/review-record";
 import { postIngest } from "../../cli/src/send";
@@ -204,14 +204,19 @@ test("every curated view runs as the read-only user over the landed rows", async
 	expect(views.length).toBeGreaterThan(50);
 	const failures: string[] = [];
 	await concurrent(views, 4, async ({ name, query }) => {
-		// A parameterized view takes each of its parameters; every one the schema has is a Bool.
+		// Exercise parameterized views with a nonempty interval or enabled flags.
 		const params = [
 			...new Set([...query.matchAll(/\{(\w+):(\w+)\}/g)].map(([, param, type]) => `${param}:${type}`)),
 		];
-		const unknown = params.filter((param) => !param.endsWith(":Bool"));
-		if (unknown.length > 0)
-			throw new Error(`${name} takes parameters this test cannot fill: ${unknown.join(", ")}`);
-		const args = params.map((param) => `${param.split(":")[0]} = true`).join(", ");
+		const args = params
+			.map((param) => {
+				const [key, type] = param.split(":");
+				if (type === "Bool") return `${key} = true`;
+				if (param === "from_ms:Int64") return "from_ms = 0";
+				if (param === "until_ms:Int64") return "until_ms = 60000";
+				throw new Error(`${name} takes a parameter this test cannot fill: ${param}`);
+			})
+			.join(", ");
 		try {
 			await read(`SELECT * FROM ${name}${params.length > 0 ? `(${args})` : ""} LIMIT 1`);
 		} catch (error) {
