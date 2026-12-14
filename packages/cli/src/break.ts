@@ -178,6 +178,10 @@ export async function reproduce(root: string, sha: string, probe: Probe, runtime
 	}
 }
 
+function failed(result: Awaited<ReturnType<typeof reproduce>>, probe: Probe) {
+	return result.stage === "test" && result.code > 0 && result.code < 124 && result.tail.includes(probe.failure);
+}
+
 async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result> {
 	const { root, head, mergeBase, base, branch, size, body } = t;
 	const cwd = join(dir, "source");
@@ -233,11 +237,7 @@ async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result
 				return { verdict, summary: probe.contract };
 			}
 			const observed = await reproduce(root, head, probe, runtime);
-			const fails =
-				observed.stage === "test" &&
-				observed.code > 0 &&
-				observed.code < 124 &&
-				observed.tail.includes(probe.failure);
+			const fails = failed(observed, probe);
 			const control =
 				fails && probe.kind === "regression" ? await reproduce(root, mergeBase, probe, runtime) : null;
 			const evidence = JSON.stringify({ probe, head: observed, base: control });
@@ -298,6 +298,9 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 			? (JSON.parse(readFileSync(path, "utf8")) as Result & { head: string; mergeBase: string })
 			: null;
 		const same = prior?.head === head && prior.mergeBase === mergeBase;
+		const selected = force || breakerPilot(t.key, t.size);
+		if (!selected && prior?.verdict !== "reproduced")
+			return { verdict: "skipped", summary: "outside breaker pilot" };
 		if (prior && same && !force) {
 			if (prior.verdict !== "clean" && prior.verdict !== "reproduced")
 				throw new Error("invalid cached breaker verdict");
@@ -306,10 +309,23 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 		}
 		// A failed forced rerun must not revive a stale clean pass.
 		if (prior?.verdict === "clean" && same) rmSync(path);
-		if (prior?.verdict === "reproduced" && prior.head !== head) {
+		// Force can rerun the probe, but a new model answer cannot erase a verified defect.
+		if (prior?.verdict === "reproduced") {
 			const replay = await reproduce(root, head, prior.probe, runtime);
+			if (failed(replay, prior.probe)) {
+				await t.verify(t.body);
+				return {
+					verdict: "reproduced" as const,
+					summary: prior.summary + "\nReplay: " + JSON.stringify(replay),
+				};
+			}
 			if (replay.stage !== "test" || replay.code !== 0)
 				throw new Error("prior reproducer must pass first: " + JSON.stringify(replay));
+		}
+		if (!selected) {
+			await t.verify(t.body);
+			rmSync(path);
+			return { verdict: "skipped", summary: "prior reproducer passed outside breaker pilot" };
 		}
 		runtime.signal.throwIfAborted();
 		const scratch = workspace({}, process.env);
@@ -359,7 +375,7 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 		{ head, mergeBase },
 	).size;
 	const key = `${pull.repository}#${pull.number}`;
-	if (!options.force && !breakerPilot(key, size)) return { verdict: "skipped", summary: "outside breaker pilot" };
+
 	return checkBreaker(
 		{ root, base, mergeBase, head, branch, body, size, key, url, verify: pull.verify },
 		runtime,

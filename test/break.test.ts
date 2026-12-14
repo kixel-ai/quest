@@ -160,7 +160,7 @@ for (const verdict of ["upheld", "dismissed"]) {
 			git(target.root, "commit", "--allow-empty", "-qm", "unfixed");
 			await expect(
 				checkBreaker({ ...target, head: git(target.root, "rev-parse", "HEAD") }, runtime),
-			).rejects.toThrow("prior reproducer");
+			).resolves.toMatchObject({ verdict: "reproduced" });
 		} else {
 			stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "checked" }));
 			expect((await checkBreaker({ ...target, mergeBase: target.head }, runtime)).verdict).toBe("clean");
@@ -198,4 +198,14 @@ fakes("a new API claim needs the advisor's explicit contract ruling without a ba
 	stubEnv("FAKE_ASK", "{}");
 	await expect(checkBreaker(target, runtime, true)).rejects.toThrow();
 	await expect(checkBreaker(target, runtime)).rejects.toThrow();
+});
+
+fakes("forced rerun preserves an unfixed upheld defect on resume", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "x must remain 1" }));
+	expect((await checkBreaker(target, runtime)).verdict).toBe("reproduced");
+	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "No new claim" }));
+	await checkBreaker(target, runtime, true);
+	const resumed = await checkBreaker(target, runtime);
+	if (resumed.verdict !== "reproduced") throw new Error(`Unfixed breaker claim resumed as ${resumed.verdict}`);
 });
