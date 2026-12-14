@@ -299,7 +299,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 		},
 		tasks: [],
 		fmt: null,
-		land: { generated: null },
+		land: { generated: null, pruneEmptyEpics: false },
 	});
 	expect(manifest("[repo]\nshell_env_cache = false\n").repo.shellEnvCache).toBe(false);
 	expect(problems('[repo]\nshell_env_cache = "no"\n')).toEqual([
@@ -919,11 +919,12 @@ run = "x"
 });
 
 test("[land.generated] names exact paths and an argv, and every malformed one is refused", () => {
-	expect(manifest("").land).toEqual({ generated: null });
+	expect(manifest("").land).toEqual({ generated: null, pruneEmptyEpics: false });
 	expect(
 		manifest('[land.generated]\npaths = ["nix", "src/gen.rs"]\ncommand = ["nix", "run", ".#regen"]\n').land,
 	).toEqual({
 		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"] },
+		pruneEmptyEpics: false,
 	});
 	// An empty argument is an argument; only the program must be named.
 	expect(
@@ -954,6 +955,14 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 	]);
 	expect(problems("[land]\nother = 1\n")).toEqual(["quest.toml: [land]: unknown key `other`"]);
 	expect(problems("land = 1\n")).toEqual(["quest.toml: [land]: expected a table"]);
+});
+
+test("[land] prune_empty_epics is an opt-in boolean", () => {
+	expect(manifest("[land]\nprune_empty_epics = true\n").land).toEqual({ generated: null, pruneEmptyEpics: true });
+	expect(manifest("[land]\nprune_empty_epics = false\n").land.pruneEmptyEpics).toBe(false);
+	expect(problems('[land]\nprune_empty_epics = "yes"\n')).toEqual([
+		"quest.toml: [land] prune_empty_epics: expected true or false",
+	]);
 });
 
 test("a test's phase is main unless it sets fast, and a fast test runs after only fast tests and setup steps", () => {

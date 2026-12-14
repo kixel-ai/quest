@@ -64,7 +64,8 @@ import {
 } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
-import { PENDING_MS, admission, processAdmission } from "./admission";
+import { which } from "./program";
+import { PENDING_MS, admission, probe as probeAdmission, processAdmission } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
@@ -296,7 +297,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after reserving that much for each agent admitted in the last " +
 				`${PENDING_MS / 60_000} minutes. On macOS the first agent skips the memory check. ` +
 				`Admission also waits while queued CPU charges exceed ${BACKLOG} CPU budgets and the queue head cannot fit. ` +
-				"Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
+				"Use `quest gate admit --probe` for read-only JSON host capabilities, memory in bytes, pending agents, CPU backlog and readiness. Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
 				"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
 				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
@@ -349,13 +350,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--tmpfs <size>", "Linux only: run on a private tmpfs of this cap, such as 512M or 8G", gateTmpfs)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
+		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
 		.argument("<command>", "Executable to run, or admit to wait for room for a subagent")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action(
 			(
 				command: string,
 				args: string[],
-				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean },
+				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean; probe?: boolean },
 			) => {
 				if (gateBoundary(questCommand(argv), 1) === null) {
 					if (
@@ -364,8 +366,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						options.metricsOut !== undefined ||
 						options.timeout !== undefined
 					)
-						throw new UsageError("gate admit accepts only --try");
+						throw new UsageError("gate admit accepts only --try or --probe");
 					const deps = processAdmission(process.env, warn);
+					if (options.probe) {
+						const arch =
+							process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
+						print(
+							JSON.stringify({
+								os: nativeOs(),
+								arch,
+								nix: process.platform !== "win32" && which("nix", process.env) !== undefined,
+								...probeAdmission(deps),
+							}),
+						);
+						return;
+					}
 					const cancel = interrupts();
 					pending = admission
 						.admit(deps, cancel.signal, { tryOnly: options.try })
@@ -380,6 +395,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						.finally(cancel.close);
 					return;
 				}
+				if (options.probe) throw new UsageError("--probe requires gate admit");
 				if (options.try) throw new UsageError("--try requires gate admit");
 				pending = gate([command, ...args], options).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
@@ -880,8 +896,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"blocked quests: those with no future Scheduled date or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
-				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
+				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts is {os, arch, nix} from ## Hosts. Match any listed OS (linux, macos, windows) and architecture " +
+				"(x86_64, aarch64), empty lists allow any, and nix requires Nix when true. Role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), recorded by quest records route, and advise is true when " +
 				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
@@ -1003,7 +1019,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects (with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects (quest entries add hosts as in unblocked --json, with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -1068,7 +1084,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								found.map((entry) => {
 									if (entry.pr !== null || entry.path === null) return entry;
 									const doc = byPath.get(entry.path);
-									return { ...entry, advise: doc && questAdvice(doc) };
+									return { ...entry, hosts: doc && hosts(doc), advise: doc && questAdvice(doc) };
 								}),
 							),
 						);
@@ -1281,10 +1297,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"order, each starting at its url line (with --json, one object per line), batching the reads they share, so one " +
 				"call costs far less quota than a call per PR; any failed read fails the whole call.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, review-unrecorded, security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, decisions (only with a counting review), review-unrecorded, security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
+				"decisions gives pending when the counted pass flags unsettled decisions, otherwise clear. Pending only holds automatic merge selection, never a maintainer's pick. " +
 				"The review that counts, through Kixel Quest or from GitHub alike, is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
 				"as the land gate reads it: current when it is on the head, diff-identical on another such commit, stale when only an older diff passed, unknown when GitHub cannot compare them, " +
 				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub, as with QUEST_FORGE=github); " +
@@ -2248,7 +2265,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"check the head the last round reviewed, when that round found nothing, runs no reviewer and " +
 				"repeats that round, marked unchanged, so on the same head only a reviewer with findings to settle runs. " +
 				"Every prompt lists the findings the branch's rounds refuted or the maintainer accepted, with their reasons, so " +
-				"no reviewer reports them again. " +
+				"no reviewer reports them again, and the open PR's comments, review bodies, and inline review comments by accounts GitHub shows with write access, read when the token can push, so a choice a writer settled is not flagged as a decision. " +
 				"--new starts new review sessions, keeping that list and continuing each reviewer's tally of its findings on the branch, less those it drops unsettled, unless the saved state is one this quest cannot read. Each reviewer's state is kept per PR (per branch before one opens) in the clone's common Git directory, so any worktree of the clone continues it. " +
 				"A checked-out branch with an upstream other than the base continues its upstream branch's session, so a " +
 				"temporary branch tracking the PR's head shares the head's rounds. " +
@@ -2273,7 +2290,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
-				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
+				"their numbers and dispositions, then a decisions line with the count and each consequential choice the branch's rounds flagged unasked, unnumbered, with the seats that flagged it, listed again on later runs in this checkout; then the `record` line below and a last `next` line naming the author's next step: " +
 				"`next decide` when a seat fails to improve its score across consecutive rounds with open findings or the tiebreaker refers a decision to the maintainer, to stop until the user picks " +
 				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
 				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds. --new preserves progress and an attestation on an unlocked branch moves nothing. " +
@@ -2282,14 +2299,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `decisions`, the branch's flagged decisions, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), or under --pr from a checkout containing the PR head, the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
 				"Without --pr it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
 				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
 				"its description `Review`, a contributor PR's security pass, and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
-				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description. " +
+				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description, and a passing outcome on a branch with flagged decisions, its own or those any writer's earlier quest review status on the PR bound to the PR's current base attests, as from another clone, ends in `, decisions`, while open findings keep the unsuffixed failure format. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR was replaced after the round was sized, as by one opening upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
@@ -2306,7 +2323,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--carry <reviewed-sha> with --reason carries a passing review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer and taking none of the flags that run, reset, or settle a round. " +
 				"Only a head whose diff from its merge base changes a protected path (.github/workflows/ or .github/actions/, either side of a rename) needs one, since the land gate holds no other head for a review of its own, and none of those paths may differ between <reviewed-sha> and HEAD. " +
 				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, this host is signed in to a Kixel Quest that serves it, and the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff. " +
-				"It sets the quest review status on HEAD with that review's outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
+				"It sets the quest review status on HEAD with that review's outcome and `, carried from <12 characters of reviewed-sha>` and any `, decisions` it attests, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
 				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, an `outcome <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `outcome`, `record`, and `next`.\n\n" +
 				"--head <commit> with --base <commit> and the reviewer --harness, --model, and --effort name reviews that range offline, as a reviewer host does: the change from the merge base of the two commits, which the repository at --root, bare or not, must already hold, to the head, " +
 				"run once by that reviewer in a new session, with no fetch, PR lookup, Kixel Quest sign-in, size, level, cross-check, status, or post; it saves no review session and leaves no record or checkout behind. " +
@@ -2636,7 +2653,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								record !== undefined && "url" in record && record.post !== undefined,
 								record !== undefined && "url" in record ? (record.left ?? []) : [],
 							);
-						const step = nextStep(rounds, reviewed.checkpoint, !own, reviewed.tiebreak);
+						const step = nextStep(
+							rounds,
+							reviewed.checkpoint,
+							!own,
+							reviewed.tiebreak,
+							reviewed.decisions?.length,
+						);
 						const next =
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
@@ -2660,6 +2683,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									explored: reviewed.explored,
 									skipped,
 									tiebreak: reviewed.tiebreak ?? null,
+									decisions: reviewed.decisions ?? [],
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,
 									next,

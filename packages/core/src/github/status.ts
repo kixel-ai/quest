@@ -231,12 +231,14 @@ export async function pullRequestStatus(
 			status.unrecorded = { oid: counted.oid, outcome, status: string(counted.status.id), stored: null };
 		else deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
 	}
-	if (counted?.passed)
+	if (counted?.passed) {
 		status.reviewRecord = {
 			state: counted.state,
 			head: counted.oid,
 			localReview: counted.attested.outcome !== "passed with no local reviewer",
 		};
+		status.decisions = counted.attested.decisions ? "pending" : "clear";
+	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
 	// GitHub sends an empty body as "".
 	if (status.author?.access !== "write") {

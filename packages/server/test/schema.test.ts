@@ -12,9 +12,23 @@ import { ingestTokens, tokenDigests } from "../src/auth";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
+import { reviews } from "../src/rows";
 import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+import {
+	DAY,
+	admit,
+	breakage,
+	finding,
+	iso,
+	pull,
+	repositoryId,
+	reviewRun,
+	round,
+	session,
+	sha,
+	snapshot,
+} from "./seed";
 
 const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
@@ -61,8 +75,13 @@ beforeAll(async () => {
 		await insert(db, "host_gate_runs", [
 			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
 		]);
+		const authority = list.findIndex((migration) => migration.name === "review_authority");
+		expect(await migrate(server.admin, PASSWORD, list.slice(0, authority))).toEqual({
+			applied: list.slice(freshness, authority).map((m) => m.version),
+		});
+		await insert(db, "review_runs", [reviewRun({ repository: "legacy/unverified", review_status: "SC_legacy" })]);
 		expect(await migrate(server.admin, PASSWORD)).toEqual({
-			applied: list.slice(freshness).map((m) => m.version),
+			applied: list.slice(authority).map((m) => m.version),
 		});
 	});
 	await insert(db, "sessions", [
@@ -93,6 +112,13 @@ afterAll(async () => {
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
 const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
+
+test("upgrading leaves historical runs without proof out of checkpoint recovery", async () => {
+	expect(await read("SELECT push_verified FROM v_review_runs WHERE repository = 'legacy/unverified'")).toEqual([
+		{ push_verified: null },
+	]);
+	expect(await read("SELECT number FROM verified_review_runs WHERE repository = 'legacy/unverified'")).toEqual([]);
+});
 
 test("rows from before arrival times were recorded arrive at their observation, and new rows on receipt", async () => {
 	const arrivals = () =>
@@ -226,7 +252,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
 			expect(statement).toMatch(
-				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf|INSERT INTO (\w+)\s[^;]*NOT IN \(\s*SELECT [^;]* FROM \2)\b/,
 			);
 	}
 });
@@ -1313,6 +1339,623 @@ test("ui_tiebreaker_escapes joins only closed dismissals to later escapes in the
 			clean: true,
 		},
 	]);
+});
+
+/** `hits` of `n` as a percentage and its 95% Wilson interval, computed apart from the view's SQL. */
+function wilson(hits: number, n: number) {
+	const z = 1.96;
+	const p = hits / n;
+	const center = p + (z * z) / (2 * n);
+	const spread = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
+	const scale = 100 / (1 + (z * z) / n);
+	return { pct: 100 * p, low: (center - spread) * scale, high: (center + spread) * scale };
+}
+
+test("v_dispute_rulings settles each dispute once by tiebreaker or attested acceptance, and quest query reports seat win rates", async () => {
+	const repository = "rule/a";
+	await admit(db, repository);
+	const now = Date.now();
+	const at = (minutes: number) => iso(now - DAY + minutes * 60_000);
+	await insert(db, "review_rounds", [
+		round({ repository, number: 1, harness: "codex", session: "rl-a", model: "rule-a", seat: "pick" }),
+		round({
+			repository,
+			number: 2,
+			harness: "claude",
+			session: "rl-b",
+			model: "rule-b",
+			seat: "second",
+			head: sha(2),
+			run: "claude:rl-b:1",
+			findings: 3,
+			named_at: at(4),
+		}),
+		round({ repository, number: 3, harness: "codex", session: "rl-c", model: "rule-a", seat: "pick" }),
+	]);
+	const pr1 = [
+		dispute("codex:rl-a:1", "src/up.ts", { verdict: "uphold", closed: false }),
+		dispute("codex:rl-a:1", "src/closed.ts", { closed: true }, 2),
+	];
+	const pr2 = [
+		dispute("claude:rl-b:1", "src/high.ts", { closed: false }),
+		// Only a writer refuted it, so no tiebreaker ruled.
+		{ ...dispute("claude:rl-b:1", "src/writer.ts", {}, 2), peer: null, ruling: null },
+		// Handed back, then fixed: the acceptance reposts it with the seat's history but defers only finding 1.
+		dispute("claude:rl-b:1", "src/fixed.ts", { closed: false }, 3),
+	];
+	// An acceptance reposts its head's first round under the same run key, as rows.ts derives it, replacing the run.
+	await insert(db, "review_runs", [
+		// An earlier head's run still holds the uphold, so its ruling time survives the replacement.
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(11),
+			run: "codex:rl-a:1",
+			outcome: "findings open",
+			disputes: JSON.stringify([pr1[0]]),
+			named_at: at(0),
+			ingested_at: "1926-01-01T00:00:00Z",
+		}),
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(1),
+			run: "codex:rl-a:1",
+			outcome: "findings open",
+			disputes: JSON.stringify(pr1),
+			ingested_at: at(1),
+		}),
+		// The acceptance reposts PR 1's settled disputes, which count once and stay the tiebreaker's.
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(1),
+			run: "codex:rl-a:1",
+			outcome: "findings accepted",
+			review_status: "SC_rl1",
+			disputes: JSON.stringify(pr1),
+			ingested_at: at(2),
+		}),
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(2),
+			run: "claude:rl-b:1",
+			outcome: "findings open",
+			disputes: JSON.stringify(pr2),
+			ingested_at: at(3),
+		}),
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(2),
+			run: "claude:rl-b:1",
+			outcome: "findings accepted",
+			review_status: "SC_rl2",
+			disputes: JSON.stringify(pr2),
+			ingested_at: at(4),
+		}),
+		// Handed back, and never accepted.
+		reviewRun({
+			repository,
+			number: 3,
+			head: sha(3),
+			outcome: "findings open",
+			disputes: JSON.stringify([dispute("codex:rl-c:1", "src/wait.ts", { irreversible: true, closed: false })]),
+			ingested_at: at(5),
+		}),
+	]);
+	const id = repositoryId(repository);
+	await insert(db, "review_findings", [
+		finding({ repository, number: 2, harness: "claude", session: "rl-b", finding: 1 }),
+		finding({ repository, number: 2, harness: "claude", session: "rl-b", finding: 3 }),
+	]);
+	const outcome = (n: number, value: string) => ({
+		repository,
+		repository_id: id,
+		number: 2,
+		harness: "claude",
+		session: "rl-b",
+		named_at: at(4),
+		round: 1,
+		finding: n,
+		outcome: value,
+		reason: "",
+	});
+	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
+	// Simulate deploying the migration over existing reviews.
+	const upgrade = statements(migrations().find((m) => m.name === "dispute_rulings")!.sql);
+	for (const sql of upgrade) await exec(db, sql);
+	for (const sql of upgrade) await exec(db, sql);
+	expect(await rows(db, "SELECT toUInt32(count()) AS n FROM finding_acceptances WHERE session = 'rl-b'")).toEqual([
+		{ n: 1 },
+	]);
+	const spent = (model: string, cost: number) => ({
+		model,
+		effort: "high",
+		input: 0,
+		cache_write: 0,
+		cache_read: 0,
+		output: 0,
+		cost,
+		complete: true,
+	});
+	await insert(db, "sessions", [
+		session({
+			repository,
+			session: "rl-w1",
+			pulls: [1, 2],
+			model: "writer-a",
+			cost: 6,
+			models: [spent("writer-a", 6)],
+		}),
+		session({
+			repository,
+			session: "rl-w2",
+			role: "iterating",
+			pulls: [1],
+			model: "writer-b",
+			cost: 2,
+			models: [spent("writer-b", 2)],
+		}),
+		// The session's top-level model spent little: most of its cost fell back to another model, which outspends rl-w4.
+		session({
+			repository,
+			session: "rl-w3",
+			pulls: [3],
+			model: "writer-c",
+			cost: 10,
+			models: [spent("writer-c", 1), spent("writer-fallback", 9)],
+		}),
+		session({
+			repository,
+			session: "rl-w4",
+			pulls: [3],
+			model: "writer-d",
+			cost: 5,
+			models: [spent("writer-d", 5)],
+		}),
+		session({ repository, session: "rl-r", role: "reviewing", pulls: [1], model: "not-a-writer", cost: 50 }),
+	]);
+	expect(
+		await read(`SELECT number, path, ruled_by, sided_with, ruled_at, round_harness, round_session, round_number, seat,
+			raising_model, peer_model, tiebreaker_model, tiebreaker_verdict, tiebreaker_closed, irreversible, writer_model
+			FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY number, finding`),
+	).toEqual([
+		{
+			number: 1,
+			path: "src/up.ts",
+			ruled_by: "tiebreaker",
+			sided_with: "reviewer",
+			ruled_at: at(0).replace("T", " ").replace("Z", ""),
+			round_harness: "codex",
+			round_session: "rl-a",
+			round_number: 1,
+			seat: "pick",
+			raising_model: "rule-a",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			tiebreaker_verdict: "uphold",
+			tiebreaker_closed: false,
+			irreversible: false,
+			writer_model: "writer-a",
+		},
+		{
+			number: 1,
+			path: "src/closed.ts",
+			ruled_by: "tiebreaker",
+			sided_with: "refuter",
+			// The acceptance replaced the only run that held it, so its ruling time is unknown, never the epoch.
+			ruled_at: null,
+			round_harness: "codex",
+			round_session: "rl-a",
+			round_number: 1,
+			seat: "pick",
+			raising_model: "rule-a",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			tiebreaker_verdict: "dismiss",
+			tiebreaker_closed: true,
+			irreversible: false,
+			writer_model: "writer-a",
+		},
+		{
+			number: 2,
+			path: "src/high.ts",
+			ruled_by: "maintainer",
+			sided_with: "refuter",
+			ruled_at: at(4).replace("T", " ").replace("Z", ""),
+			round_harness: "claude",
+			round_session: "rl-b",
+			round_number: 1,
+			seat: "second",
+			raising_model: "rule-b",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			tiebreaker_verdict: "dismiss",
+			tiebreaker_closed: false,
+			irreversible: false,
+			writer_model: "writer-a",
+		},
+		{
+			number: 2,
+			path: "src/fixed.ts",
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: null,
+			round_harness: "claude",
+			round_session: "rl-b",
+			round_number: 1,
+			seat: "second",
+			raising_model: "rule-b",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			tiebreaker_verdict: "dismiss",
+			tiebreaker_closed: false,
+			irreversible: false,
+			writer_model: "writer-a",
+		},
+		{
+			number: 3,
+			path: "src/wait.ts",
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: null,
+			round_harness: "codex",
+			round_session: "rl-c",
+			round_number: 1,
+			seat: "pick",
+			raising_model: "rule-a",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			tiebreaker_verdict: "dismiss",
+			tiebreaker_closed: false,
+			irreversible: true,
+			writer_model: "writer-fallback",
+		},
+	]);
+	// Both views name the same writer from per-model spend.
+	expect(
+		await read(`SELECT number, model FROM ui_writer_pulls WHERE repository = '${repository}' ORDER BY number`),
+	).toEqual([
+		{ number: 1, model: "writer-a" },
+		{ number: 2, model: "writer-a" },
+		{ number: 3, model: "writer-fallback" },
+	]);
+
+	const env = { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
+	const rates = (
+		await query(
+			`SELECT seat, raising_model, rulings, reviewer_wins, refuter_wins, tiebreaker_rulings, maintainer_rulings,
+				reviewer_win_pct, reviewer_win_low_pct, reviewer_win_high_pct
+				FROM v_dispute_win_rates WHERE raising_model IN ('rule-a', 'rule-b') ORDER BY seat`,
+			"json",
+			{ env, fetch },
+		)
+	)
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as Record<string, number | string>);
+	expect(
+		rates.map(({ reviewer_win_pct: _, reviewer_win_low_pct: __, reviewer_win_high_pct: ___, ...counts }) => counts),
+	).toEqual([
+		{
+			seat: "pick",
+			raising_model: "rule-a",
+			rulings: 2,
+			reviewer_wins: 1,
+			refuter_wins: 1,
+			tiebreaker_rulings: 2,
+			maintainer_rulings: 0,
+		},
+		{
+			seat: "second",
+			raising_model: "rule-b",
+			rulings: 1,
+			reviewer_wins: 0,
+			refuter_wins: 1,
+			tiebreaker_rulings: 0,
+			maintainer_rulings: 1,
+		},
+	]);
+	for (const [row, expected] of [
+		[rates[0]!, wilson(1, 2)],
+		[rates[1]!, wilson(0, 1)],
+	] as const) {
+		expect(row.reviewer_win_pct as number).toBeCloseTo(expected.pct, 6);
+		expect(row.reviewer_win_low_pct as number).toBeCloseTo(expected.low, 6);
+		expect(row.reviewer_win_high_pct as number).toBeCloseTo(expected.high, 6);
+	}
+	expect(rates[0]!.reviewer_win_low_pct as number).toBeCloseTo(9.45, 2);
+	expect(rates[1]!.reviewer_win_high_pct as number).toBeCloseTo(79.35, 2);
+});
+
+test("v_dispute_rulings follows an upheld finding into the rounds that carried it, and counts only acceptances that stored their status", async () => {
+	const repository = "rule/c";
+	await admit(db, repository);
+	const id = repositoryId(repository);
+	const now = Date.now();
+	const at = (minutes: number) => iso(now - DAY + minutes * 60_000);
+	const former = "rule/former";
+	const seat = { repository, harness: "codex", model: "rule-c", seat: "pick" };
+	await insert(db, "review_rounds", [
+		round({
+			...seat,
+			repository: former,
+			repository_id: id,
+			number: 1,
+			session: "rc-a",
+			round: 1,
+		}),
+		round({ ...seat, number: 1, session: "rc-a", round: 2 }),
+		round({ ...seat, number: 1, session: "rc-a", round: 3 }),
+		round({ ...seat, number: 2, session: "rc-b", round: 1 }),
+	]);
+	const pr1 = [
+		// Carried into round 2 as its finding 2, then into round 3 as its finding 1, which the acceptance defers.
+		dispute("codex:rc-a:1", "src/carried.ts", { verdict: "uphold", closed: false }),
+		// Dropped by a later round, so nothing carried it to the acceptance.
+		dispute("codex:rc-a:1", "src/dropped.ts", { verdict: "uphold", irreversible: true, closed: false }, 2),
+	];
+	const pr2 = [dispute("codex:rc-b:1", "src/unattested.ts", { closed: false })];
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository: former,
+			repository_id: id,
+			number: 1,
+			head: sha(1),
+			run: "codex:rc-a:1",
+			outcome: "findings open",
+			disputes: JSON.stringify(pr1),
+			ingested_at: at(0),
+		}),
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(2),
+			outcome: "findings open",
+			disputes: JSON.stringify(pr2),
+			ingested_at: at(3),
+		}),
+		// A replacement PR reposts the same dispute.
+		reviewRun({
+			repository,
+			number: 3,
+			head: sha(3),
+			run: "codex:rc-b:1",
+			outcome: "findings accepted",
+			disputes: JSON.stringify(pr2),
+			ingested_at: at(4),
+		}),
+	]);
+	const key = (number: number, session: string, round: number, finding: number) => ({
+		repository,
+		number,
+		harness: "codex",
+		session,
+		round,
+		finding,
+	});
+	// The moved acceptance stores only the latest round, with the status on its carry.
+	const accepted = (number: number, session: string, round: number) => ({
+		repository,
+		number,
+		head: sha(number),
+		base: { ref: "main", sha: sha(0) },
+		outcome: "findings accepted" as const,
+		rounds: [
+			{
+				harness: "codex" as const,
+				session,
+				round,
+				model: "rule-c",
+				effort: "high" as const,
+				seat: "pick" as const,
+				score: 6,
+				rationale: "open",
+				findings: [
+					{
+						path: "a",
+						start: null,
+						end: null,
+						title: "a",
+						severity: "high" as const,
+						body: "b",
+					},
+				],
+			},
+		],
+	});
+	const moved = accepted(1, "rc-a", 3);
+	const uploads = [
+		reviews(
+			{
+				runs: [
+					moved,
+					{
+						...moved,
+						head: sha(4),
+						rounds: [],
+						carried: { from: moved.head, reason: "same diff" },
+						status: "SC_moved",
+					},
+				],
+				outcomes: [{ ...key(1, "rc-a", 3, 1), outcome: "deferred", reason: "ok" }],
+			},
+			{ person: "dev", host: "test", githubId: 1 },
+			at(5),
+			{ repositories: { [repository]: id } },
+		),
+		reviews(
+			{
+				runs: [{ ...accepted(2, "another", 1), status: "SC_other" }, accepted(2, "rc-b", 1)],
+				outcomes: [{ ...key(2, "rc-b", 1, 1), outcome: "deferred", reason: "ok" }],
+			},
+			{ person: "dev", host: "test", githubId: 1 },
+			at(5),
+			{ repositories: { [repository]: id } },
+		),
+	];
+	for (const upload of uploads)
+		for (const [table, values] of Object.entries(upload))
+			if (values.length)
+				await insert(
+					db,
+					table,
+					values.map((row) => ({ ...row, ingested_at: "1926-01-02T00:00:00Z" })),
+				);
+	await insert(db, "finding_outcomes", [
+		{
+			...key(1, "rc-a", 3, 1),
+			repository_id: id,
+			named_at: at(6),
+			outcome: "fixed",
+			reason: "fixed later",
+		},
+	]);
+	await exec(db, "OPTIMIZE TABLE finding_outcomes FINAL");
+	await insert(db, "finding_supersessions", [
+		{
+			...key(1, "rc-a", 1, 1),
+			repository: former,
+			reason: "",
+			carried_round: "codex:rc-a:2",
+			carried_finding: 2,
+		},
+		{
+			...key(1, "rc-a", 2, 2),
+			reason: "",
+			carried_round: "codex:rc-a:3",
+			carried_finding: 1,
+		},
+		{
+			...key(1, "rc-a", 1, 2),
+			repository: former,
+			reason: "A new review session dropped this finding.",
+			carried_round: null,
+			carried_finding: null,
+		},
+	]);
+	const time = (minutes: number) => at(minutes).replace("T", " ").replace("Z", "");
+	expect(
+		await read(`SELECT number, path, ruled_by, sided_with, ruled_at, round_number, seat
+			FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY number, finding`),
+	).toEqual([
+		{
+			number: 1,
+			path: "src/carried.ts",
+			ruled_by: "maintainer",
+			sided_with: "refuter",
+			ruled_at: time(5),
+			round_number: 1,
+			seat: "pick",
+		},
+		{
+			number: 1,
+			path: "src/dropped.ts",
+			ruled_by: "tiebreaker",
+			sided_with: "reviewer",
+			ruled_at: time(0),
+			round_number: 1,
+			seat: "pick",
+		},
+		{
+			number: 2,
+			path: "src/unattested.ts",
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: null,
+			round_number: 1,
+			seat: "pick",
+		},
+	]);
+	// A fresh uphold in the middle of the same chain takes the single acceptance.
+	await insert(db, "review_findings", [finding({ ...key(1, "rc-a", 2, 2), severity: "high" })]);
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository,
+			number: 1,
+			run: "codex:rc-a:2",
+			outcome: "findings open",
+			disputes: JSON.stringify([
+				dispute("codex:rc-a:2", "src/carried.ts", { verdict: "uphold", closed: false }, 2),
+			]),
+			ingested_at: at(2),
+		}),
+	]);
+	expect(
+		await read(`SELECT round_number, ruled_by, sided_with, ruled_at FROM v_dispute_rulings
+		WHERE repository = '${repository}' AND path = 'src/carried.ts' ORDER BY round_number`),
+	).toEqual([
+		{ round_number: 1, ruled_by: "superseded", sided_with: null, ruled_at: null },
+		{ round_number: 2, ruled_by: "maintainer", sided_with: "refuter", ruled_at: time(5) },
+	]);
+	expect(
+		await read(
+			"SELECT rulings, reviewer_wins, maintainer_rulings FROM v_dispute_win_rates WHERE raising_model = 'rule-c'",
+		),
+	).toEqual([{ rulings: 2, reviewer_wins: 1, maintainer_rulings: 1 }]);
+});
+
+test("v_dispute_rulings counts only the last dispute even without a deferral", async () => {
+	const repository = "rule/repeated";
+	await admit(db, repository);
+	const seat = { repository, number: 1, harness: "codex", session: "repeated", model: "repeated", seat: "pick" };
+	await insert(
+		db,
+		"review_rounds",
+		[1, 2, 3].map((n) => round({ ...seat, round: n, findings: 2 })),
+	);
+	const uphold = { verdict: "uphold", closed: false } as const;
+	await insert(
+		db,
+		"review_runs",
+		[1, 3].map((n) => {
+			const run = `codex:repeated:${n}`;
+			return reviewRun({
+				repository,
+				number: 1,
+				run,
+				head: sha(n),
+				outcome: "findings open",
+				disputes: JSON.stringify([
+					dispute(run, "a", uphold),
+					dispute(run, "b", n === 1 ? uphold : { closed: true }, 2),
+				]),
+			});
+		}),
+	);
+	await insert(
+		db,
+		"finding_supersessions",
+		[1, 2].flatMap((round) =>
+			[1, 2].map((finding) => ({
+				repository,
+				number: 1,
+				harness: seat.harness,
+				session: seat.session,
+				round,
+				finding,
+				reason: "",
+				carried_round: `codex:repeated:${round + 1}`,
+				carried_finding: finding,
+			})),
+		),
+	);
+	expect(
+		await read(`SELECT round_number, finding, ruled_by, sided_with, isNull(ruled_at) AS no_time
+		FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY round_number, finding`),
+	).toEqual([
+		{ round_number: 1, finding: 1, ruled_by: "superseded", sided_with: null, no_time: 1 },
+		{ round_number: 1, finding: 2, ruled_by: "superseded", sided_with: null, no_time: 1 },
+		{ round_number: 3, finding: 1, ruled_by: "tiebreaker", sided_with: "reviewer", no_time: 0 },
+		{ round_number: 3, finding: 2, ruled_by: "tiebreaker", sided_with: "refuter", no_time: 0 },
+	]);
+	expect(
+		await read(
+			"SELECT rulings, reviewer_wins, refuter_wins FROM v_dispute_win_rates WHERE raising_model = 'repeated'",
+		),
+	).toEqual([{ rulings: 2, reviewer_wins: 1, refuter_wins: 1 }]);
 });
 
 test("ui_rules_deltas counts each repository's merges, escapes, reviews, and spend by Quest build, blank and missing ones as unknown", async () => {

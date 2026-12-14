@@ -32,11 +32,14 @@ import {
 	type Attested,
 	REVIEW_CONTEXT,
 	type Security,
+	type WriterComment,
 	attestation,
 	bodyDigest,
 	carriedReview,
+	flaggedDecisions,
 	reviewTarget,
 	securityFinding,
+	writerComments,
 } from "@kixel-ai/quest-core/github/review-trust";
 import { GitError, git } from "./git";
 import { version } from "./version";
@@ -730,15 +733,24 @@ export async function pullOn(
 		: { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/** Read the author and PR body together so an acceptance can check the context of the last review. */
+/**
+ * Read the author and PR body together so an acceptance can check the context of the last review, with the comments,
+ * review bodies, and inline review comments writers left on the PR, oldest first, which a reviewer's sandbox cannot
+ * verify.
+ */
 export async function reviewAuthor(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
-): Promise<(Contributor & { writer: boolean }) | null> {
+): Promise<(Contributor & { writer: boolean; comments: WriterComment[] }) | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull ? null : pull.author();
+	if ("skipped" in pull) return null;
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const author = await pull.author();
+	const comments =
+		pull.canPush === false ? [] : await writerComments(pull.reader, { owner, repo, number: pull.number });
+	return { ...author, comments };
 }
 
 /**
@@ -878,13 +890,6 @@ export async function recordRounds(
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const security = await securityOf(reviewed);
-	const attest = (state: "success" | "failure", unrecorded = false) =>
-		pull.attest({
-			head: reviewed.head,
-			from: mergeBase,
-			state,
-			description: attestation(outcome, unrecorded, security),
-		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
 	if (pull.location !== "upstream") {
@@ -898,6 +903,21 @@ export async function recordRounds(
 				},
 			};
 	}
+	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them, including
+	// those a writer's earlier status on the PR attests that this checkout's state never saw, as from another clone. A
+	// token that cannot push sets no status that counts, so it reads none.
+	const decisions =
+		(reviewed.decisions?.length ?? 0) > 0 ||
+		(outcome !== "findings open" &&
+			pull.canPush !== false &&
+			(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base })));
+	const attest = (state: "success" | "failure", unrecorded = false) =>
+		pull.attest({
+			head: reviewed.head,
+			from: mergeBase,
+			state,
+			description: attestation(outcome, unrecorded, security, decisions),
+		});
 	const at = { repository: pull.repository, number: pull.number };
 	// Pin sessions to the PR repository so upload never walks from a private fork to its public parent.
 	const on = {
@@ -1012,7 +1032,7 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description: attestation(outcome, false, security),
+			description: attestation(outcome, false, security, decisions),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
@@ -1080,11 +1100,16 @@ export async function recordCarry(
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
 	const outcome = attested.outcome;
+	// A trivial edit after the review cannot drop the decisions it flagged, nor those any other writer's status on the
+	// PR attests, as a pass of a later diff that flagged one, since the carried pass may predate them.
+	const decisions =
+		attested.decisions === true ||
+		(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base }));
 	const failed = await pull.attest({
 		head: carry.head,
 		from: carry.mergeBase,
 		state: "failure",
-		description: attestation(outcome, true, { carried: carry.from }),
+		description: attestation(outcome, true, { carried: carry.from }, decisions),
 	});
 	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
 	const run: CarriedRun = {
@@ -1112,7 +1137,7 @@ export async function recordCarry(
 		head: carry.head,
 		from: carry.mergeBase,
 		failure: failed.id,
-		description: attestation(outcome, false, { carried: carry.from }),
+		description: attestation(outcome, false, { carried: carry.from }, decisions),
 	});
 	return passed === null ? { url: pull.url, attested } : { url: pull.url, attested, status: passed };
 }

@@ -8,7 +8,7 @@ import { carriedBy, jobsSection } from "../src/land-publish";
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, openSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, openSync, symlinkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,7 +31,7 @@ import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./la
 const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
 import { runnerFailure, clip } from "../src/land-watch-flaky";
 import { readRemoval, type Recovery } from "../src/land-recovery";
-import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
+import { CACHED_FLAKE, configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
 import { stubEnv } from "../../../test/stubs";
 import { collaborator } from "../../../test/collaborator";
 
@@ -1395,6 +1395,7 @@ function upstream() {
 	git(work, "push", "--quiet", origin, "HEAD:refs/heads/main");
 	const main = () => git(origin, "rev-parse", "refs/heads/main");
 	return {
+		work,
 		hub,
 		origin,
 		main,
@@ -1752,6 +1753,117 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			}
 		});
 	}
+	for (const kind of [
+		"opted in",
+		"existing finding",
+		"broken symlink target",
+		"valid symlink target",
+		"missing symlink target",
+		"existing unsized",
+		"default off",
+		"with another failure",
+		"with an unrelated finding",
+		"with an unrelated finding and [land.generated]",
+		"with a quest.toml problem",
+	] as const) {
+		const success = kind === "opted in" || kind === "existing finding" || kind === "valid symlink target";
+		test(`a failed build's emptied grouping epic (${kind}) is ${success ? "requeued" : "handed back"}`, async () => {
+			const { repo, state, context } = setup();
+			const group = "# Group\n\n## Goal\n\nGroup.\n\n## Plan\n\nShared decisions.\n";
+			const optIn = "[land]\nprune_empty_epics = true\n";
+			const generates = kind === "with an unrelated finding and [land.generated]";
+			repo.advance({
+				"flake.nix": CACHED_FLAKE,
+				...(kind === "existing finding" ? { "quest/m0/a.md": "# [S] A\n\nNo goal.\n" } : {}),
+				...(kind === "existing unsized" ? { "quest/m0/a.md": "# A\n\n## Goal\n\nA.\n" } : {}),
+
+				...(kind === "default off"
+					? {}
+					: generates
+						? {
+								"quest.toml": `${optIn}\n[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n`,
+								lock: "1\n",
+								"nix/hash": "1\n",
+							}
+						: { "quest.toml": optIn }),
+				"quest/m0/group/README.md": group,
+				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
+				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
+			});
+			if (generates) {
+				context.generator = join(state, "generator");
+				writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+			}
+			// The PR finishes y, and opts in itself, which counts for nothing.
+			if (kind.endsWith("symlink target"))
+				symlinkSync(
+					kind === "missing symlink target" ? "../../missing.md" : "../../notes.md",
+					join(repo.work, "quest/m0/b.md"),
+				);
+			const head = repo.pull(5, {
+				"quest/m0/group/y.md": null,
+				...(kind === "default off" ? { "quest.toml": optIn } : {}),
+				...(kind === "with another failure" ? { "quest/m0/b.md": "# B\n\n## Goal\n\nUnsized.\n" } : {}),
+				// Neither dangling nor unsized, so only validating the whole repaired tree sees it.
+				...(kind.startsWith("with an unrelated finding") ? { "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
+				// The generator would rewrite `nix/hash`, publishing the still-invalid merge.
+				...(generates ? { lock: "2\n" } : {}),
+				// `quest check` rejects the merged quest.toml, though every quest passes.
+				...(kind === "with a quest.toml problem" ? { "quest.toml": `${optIn}unknown = 1\n` } : {}),
+			});
+			// The base finished x meanwhile, so the merge leaves the group README with no child.
+			const built = repo.advance({
+				"quest/m0/group/x.md": null,
+				"notes.md": kind === "broken symlink target" ? "# Notes" : "# [S] Notes\n\n## Goal\n\nNotes.\n",
+			});
+			const run = failedRun(5, at(3), built);
+			run.jobs[3].log = `2026-11-01T12:03:00.1234567Z quest check\n2026-11-01T12:04:00.1234567Z quest/m0/group/README.md: quest title must be '# [XS|S|M|L|XL] Title'\n`;
+			const github = {
+				...world(
+					[
+						{
+							number: 5,
+							head,
+							enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+							removals: [
+								{
+									id: "R5",
+									createdAt: at(5),
+									reason: "failed_checks",
+									actor: "github-merge-queue",
+									before: head,
+								},
+							],
+						},
+					],
+					[run],
+				),
+				origin: repo.origin,
+			};
+			github.now = Date.parse(at(6));
+
+			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+			const merged = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (success) {
+				expect(out).toContain("requeued 5 " + merged);
+				expect(git(repo.origin, "rev-parse", merged + "^1", merged + "^2").split("\n")).toEqual([head, built]);
+				expect(git(repo.origin, "ls-tree", "-r", "--name-only", merged, "--", "quest/m0").split("\n")).toEqual([
+					"quest/m0/README.md",
+					"quest/m0/a.md",
+					...(kind === "valid symlink target" ? ["quest/m0/b.md"] : []),
+					"quest/m0/launch.md",
+				]);
+			} else {
+				expect(out).toContain("handback 5");
+				expect(merged).toBe(head);
+				// No generate pass starts on a merge that failed validation.
+				expect(context.running).toBeUndefined();
+			}
+			// A handed-back or requeued pick is never pushed again.
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(merged);
+		});
+	}
 	function dropped(number: number, head: string, reason = "checks_timed_out"): Pull {
 		return {
 			number,
@@ -2076,6 +2188,52 @@ exec "$@"
 		expect(headOf(github, pull)).toBe(head);
 		expect(github.mutations).toHaveLength(1);
 	});
+
+	for (const finding of ["none", "merge", "generated"]) {
+		test(`a [land.generated] conflict whose settled merge empties an epic (finding in ${finding})`, async () => {
+			const { repo, state, context } = setup();
+			repo.advance({
+				...GENERATED,
+				"flake.nix": CACHED_FLAKE,
+				"quest.toml": `[land]\nprune_empty_epics = true\n\n${finding === "generated" ? '[land.generated]\npaths = ["nix", "quest/m0/group/new.md"]\ncommand = ["sh", "-c", "cat lock > nix/hash && mkdir -p quest/m0/group && echo bad > quest/m0/group/new.md"]\n' : GENERATED["quest.toml"]}`,
+				"quest/m0/group/README.md": "# Group\n\n## Goal\n\nGroup.\n",
+				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
+				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
+			});
+			const head = repo.pull(5, {
+				lock: "2\n",
+				"nix/hash": "2\n",
+				"quest/m0/group/y.md": null,
+				// Neither dangling nor unsized, so only validating the settled merge sees it.
+				...(finding === "merge" ? { "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
+			});
+			// The base finished x and moved the generated file, so only the settled merge empties the group.
+			repo.advance({ "nix/hash": "base\n", "quest/m0/group/x.md": null });
+			const github = { ...world([dropped(5, head, "merge_conflict")]), origin: repo.origin };
+			github.now = Date.parse(at(6));
+			context.generator = join(state, "generator");
+			writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+			const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
+			const out = await watch();
+			const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (finding === "merge") {
+				expect(out).toContain("handback 5");
+				expect(context.running).toBeUndefined();
+				expect(fixed()).toBe(head);
+				return;
+			}
+			expect(out).toEqual(["removed 5 merge_conflict fix"]);
+			await context.running!.done;
+			if (finding === "generated") {
+				expect(await watch()).toContain("handback 5");
+				expect(fixed()).toBe(head);
+				return;
+			}
+			expect(await watch()).toEqual(["requeued 5 " + fixed()]);
+			expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
+			expect(git(repo.origin, "ls-tree", "-r", "--name-only", fixed(), "--", "quest/m0/group")).toBe("");
+		});
+	}
 
 	test("a conflict only in [land.generated] files is regenerated with no agent, and the PR's review carries", async () => {
 		const { repo, state, context } = setup();

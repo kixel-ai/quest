@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { move, remove } from "../packages/core/src/core";
+import { emptiedEpics, move, remove } from "../packages/core/src/core";
 import { GitHubForge } from "../packages/core/src/github/forge";
 import { reading, type GitHubDependencies } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
@@ -117,6 +117,93 @@ describe("move", () => {
 		expect(moved.texts.get("quest/m0/stay.md")).toContain("- [A](/quest/m1/a.md)\n");
 		// A missed link names its document where the move puts it.
 		expect(moved.missed).toEqual([{ path: "quest/m1/b.md", line: 7, target: "/quest/m0/a.md" }]);
+	});
+});
+
+describe("emptiedEpics", () => {
+	const quest = (title: string) => `# [S] ${title}\n\n## Goal\n\nG.\n`;
+	const group = (title: string, extra = "") => `# ${title}\n\n## Goal\n\nG.\n${extra}`;
+	const tree = (files: Record<string, string>) => Object.entries(files).map(([path, text]) => ({ path, text }));
+	const empties = (sources: ReturnType<typeof tree>, removed: string[], edits = new Map<string, string>()) =>
+		emptiedEpics(sources, edits, removed, (path) => sources.some((source) => source.path === path));
+
+	test("cascades up unsized grouping READMEs, one carrying a Plan, and stops at the milestone", () => {
+		const sources = tree({
+			"quest/README.md": "# Quests\n\n## Goal\n\nG.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nG.\n",
+			"quest/m0/outer/README.md": group("Outer", "\n## Plan\n\nShared decisions.\n"),
+			"quest/m0/outer/inner/README.md": group("Inner"),
+		});
+		expect([...empties(sources, ["quest/m0/outer/inner/last.md"])].sort()).toEqual([
+			"quest/m0/outer/README.md",
+			"quest/m0/outer/inner/README.md",
+		]);
+		// A milestone or the root left empty stays.
+		expect(empties(sources, ["quest/m0/x.md", "quest/y.md"]).size).toBe(0);
+	});
+
+	test("keeps an epic with a surviving or added child, a sized one, an obligation, or a malformed title", () => {
+		const sources = tree({
+			"quest/m0/kept/README.md": group("Kept"),
+			"quest/m0/kept/new.md": quest("New"),
+			"quest/m0/sized/README.md": "# [M] Sized\n\n## Goal\n\nThe epic's own final work.\n",
+			"quest/m0/waits/README.md": group("Waits", "\n## Waiting\n\n- A person\n"),
+			"quest/m0/needs/README.md": group("Needs", "\n## Required\n\n- [X](/quest/m0/x.md)\n"),
+			"quest/m0/owns/README.md": group("Owns", "\n## Closes\n\n- [#1](https://github.com/o/r/issues/1)\n"),
+			"quest/m0/bad/README.md": "# [Q] Bad\n\n## Goal\n\nG.\n",
+			"quest/m0/untitled/README.md": "## Goal\n\nG.\n",
+			"quest/m0/x.md": quest("X"),
+		});
+		const removed = ["kept", "sized", "waits", "needs", "owns", "bad", "untitled"].map(
+			(dir) => `quest/m0/${dir}/a.md`,
+		);
+		expect(empties(sources, removed).size).toBe(0);
+		// A parent keeps a sibling epic's subtree.
+		const parent = tree({
+			"quest/m0/p/README.md": group("P"),
+			"quest/m0/p/one/README.md": group("One"),
+			"quest/m0/p/two/README.md": group("Two"),
+			"quest/m0/p/two/left.md": quest("Left"),
+		});
+		expect([...empties(parent, ["quest/m0/p/one/a.md"])]).toEqual(["quest/m0/p/one/README.md"]);
+	});
+
+	test("keeps a README `quest check` rejects for more than its unsized title, so the finding still surfaces", () => {
+		const base = {
+			"quest/README.md": "# Quests\n\n## Goal\n\nG.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nG.\n",
+			"quest/m0/plain/README.md": group("Plain"),
+		};
+		const removed = ["quest/m0/plain/a.md", "quest/m0/odd/a.md"];
+		// `has` sees only `## ` sections, so a misleveled wait or a broken link would vanish with its README.
+		for (const odd of [
+			group("Odd", "\n### Waiting\n\n- A maintainer approves the rollout\n"),
+			group("Odd", "\nSee [gone](/quest/m0/gone.md).\n"),
+		])
+			expect([...empties(tree({ ...base, "quest/m0/odd/README.md": odd }), removed)]).toEqual([
+				"quest/m0/plain/README.md",
+			]);
+	});
+
+	test("judges obligations on the edited text, but malformation on the staged text an edit corrected too", () => {
+		const base = {
+			"quest/README.md": "# Quests\n\n## Goal\n\nG.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nG.\n",
+		};
+		const removed = ["quest/m0/odd/a.md"];
+		// `quest check --fix` promotes the misleveled `### Plan`, yet the staged README stays for `quest check`.
+		const misleveled = tree({ ...base, "quest/m0/odd/README.md": group("Odd", "\n### Plan\n\nShared.\n") });
+		const promoted = new Map([["quest/m0/odd/README.md", group("Odd", "\n## Plan\n\nShared.\n")]]);
+		expect(empties(misleveled, removed, promoted).size).toBe(0);
+		// An edit dropping the last link to a removed quest frees it, as the link itself was the only finding.
+		const linked = tree({
+			...base,
+			"quest/m0/odd/README.md": group("Odd", "\n## Required\n\n- [A](/quest/m0/odd/a.md)\n"),
+		});
+		expect(empties(linked, removed).size).toBe(0);
+		expect([...empties(linked, removed, new Map([["quest/m0/odd/README.md", group("Odd")]]))]).toEqual([
+			"quest/m0/odd/README.md",
+		]);
 	});
 });
 

@@ -17,9 +17,10 @@ import type { Body, Endpoint } from "../src/wire";
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
 // `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
+// `quest review` names a carried finding's carrier once this server has deployed (quest/m0/telemetry/carried-dispute-sender.md).
 type Unsent = {
 	records: "breakerVerdict";
-	reviews: "risk";
+	reviews: "risk" | "carriedTo";
 	decisions: "outcome" | "disputes";
 };
 
@@ -343,6 +344,7 @@ export const CANONICAL = {
 						locked: true,
 						remaining: 0,
 						afkUnlocked: true,
+						answered: ["codex:previous:2"],
 						scores: { pick: 8, second: 7, third: 6 },
 					},
 					disputes: [
