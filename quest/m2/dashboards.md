@@ -22,4 +22,4 @@ Tests: a seeded dashboard series is readable from the same metrics views as a CI
 
 ## Required
 
-- [Retire the legacy Cloudflare D1/DO Worker and /forge client plumbing](/quest/m0/visibility/retire-cf-worker.md) - completes the `packages/server` ClickHouse cutover first
+- [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - completes the `packages/server` ClickHouse cutover first
