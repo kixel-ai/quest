@@ -866,7 +866,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), which quest agent start --size records, and advise is true when " +
-				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
+				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
 				"records the arm and cohort with quest records route.\n\n" +
@@ -985,7 +985,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects (with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -1054,9 +1054,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									return {
 										...entry,
 										advise:
-											doc !== undefined &&
-											sized !== null &&
-											preStartAdvice(doc.path, sized, questRole(doc)),
+											doc && sized ? preStartAdvice(doc.path, sized, questRole(doc)) : undefined,
 									};
 								}),
 							),
@@ -1877,7 +1875,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.description(
 				"Start a new agent session in a worktree with a prompt. --size names the size whose ranked list the " +
 					"entry came from, as quest unblocked --json's size, so the session's record carries its routing: " +
-					"that size, the entry, --arm and --cohort when it runs a writer A/B arm, and each entry an earlier " +
+					"that size, the entry, the plan-advice draw with --quest, --arm and --cohort when it runs a writer A/B arm, and each entry an earlier " +
 					"start in the worktree fell past, because its CLI was missing or its session was logged out or at " +
 					"its usage limit, cleared once a turn in the worktree finishes.",
 			)

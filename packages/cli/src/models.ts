@@ -191,12 +191,12 @@ const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
 
 /**
  * Whether quest `path` of `sized` and `role` draws pre-start `quest advise --quest <path>` before starting work,
- * hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
+ * undefined outside the experiment. Hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
  */
-export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean {
-	if (role !== "code") return false;
+export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean | undefined {
+	if (role !== "code") return undefined;
 	const share = PLAN_ADVICE_SHARE[sized];
-	if (share === undefined) return false;
+	if (share === undefined) return undefined;
 	const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
 	return byte < share;
 }
@@ -212,7 +212,7 @@ export function questWriters(doc: Doc): {
 	arm: Arm | null;
 	cohort: string | null;
 	models: readonly Model[];
-	advise: boolean;
+	advise: boolean | undefined;
 } {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.

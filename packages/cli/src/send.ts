@@ -1028,16 +1028,18 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 	}
 }
 
-/**
- * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, or breaker outcome,
- * which it refuses.
- */
+/** Keep legacy /records payloads compatible with older Workers. */
 const legacy = ({
 	turns: _turns,
 	rulesVersion: _rulesVersion,
 	breakerVerdict: _breakerVerdict,
+	routing,
 	...record
-}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion" | "breakerVerdict"> => record;
+}: SessionRecord) => {
+	if (!routing) return { ...record, routing };
+	const { planAdvice: _draw, ...legacyRouting } = routing;
+	return { ...record, routing: legacyRouting };
+};
 
 /** Map each affected session to an incomplete transcript it brings into the upload. */
 function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Session, Session> {

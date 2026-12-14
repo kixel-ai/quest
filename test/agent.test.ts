@@ -501,9 +501,13 @@ test("start --quest queues /quest-start for each quest in the given order, each 
 				encoding: "utf8",
 			},
 		).trim();
-	for (const path of ["quest/m10/c.md", "quest/m9/b.md", "quest/m9/a.md"]) {
+	const quests = ["quest/m10/c.md", "quest/m9/f.md", "quest/m9/a.md"];
+	for (const path of quests) {
 		mkdirSync(join(s.worktree, path, ".."), { recursive: true });
-		writeFileSync(join(s.worktree, path), "# [S] Quest\n\n## Goal\n\nWork.\n");
+		writeFileSync(
+			join(s.worktree, path),
+			`# [M] Quest\n\n## Goal\n\nWork.\n${path === quests[2] ? "\n## Role\n\n- advice\n" : ""}`,
+		);
 	}
 	writeFileSync(join(s.worktree, ".gitignore"), ".worktrees/\n");
 	git("add", ".");
@@ -513,7 +517,6 @@ test("start --quest queues /quest-start for each quest in the given order, each 
 	const base = git("rev-parse", "HEAD");
 	git("commit", "-q", "--allow-empty", "-m", "local only");
 
-	const quests = ["quest/m10/c.md", "quest/m9/b.md", "quest/m9/a.md"];
 	const refused = await quest(
 		"--root",
 		s.worktree,
@@ -531,15 +534,21 @@ test("start --quest queues /quest-start for each quest in the given order, each 
 		"start",
 		...launch("claude"),
 		"--size",
-		"S",
+		"M",
 		...quests.flatMap((path) => ["--quest", path]),
 	);
 	expect(started.code).toBe(0);
 	const lines = started.stdout.trim().split("\n");
 	expect(lines.map((line) => line.split(": ")[0])).toEqual(quests);
 	const worktrees = lines.map((line) => /`quest agent wait (.+)` reports/.exec(line)![1]!.replace(/^'|'$/g, ""));
-	for (const worktree of worktrees) {
-		expect((await quest("agent", "wait", worktree)).code).toBe(0);
+	for (const [i, worktree] of worktrees.entries()) {
+		const waited = await quest("agent", "wait", worktree);
+		expect(waited).toMatchObject({ code: 0 });
+		const id = /^session (\S+)$/m.exec(waited.stdout)![1]!;
+		const routing = readRouting(process.env, "claude", id);
+		expect(routing).toMatchObject({ size: "M" });
+		if (i === 2) expect(routing).not.toHaveProperty("planAdvice");
+		else expect(routing?.planAdvice).toBe(i === 0);
 		expect(
 			execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], {
 				encoding: "utf8",

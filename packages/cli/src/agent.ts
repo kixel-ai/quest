@@ -34,12 +34,12 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import {
-	type Arm,
 	type Size,
 	type PassedReason,
 	type Routing,
 	isQuest,
 	normalize,
+	parse,
 	questBranch,
 } from "@kixel-ai/quest-core/core";
 import { type AdmissionOptions, admission, processAdmission } from "./admission";
@@ -50,6 +50,7 @@ import { codexRouted } from "./codex-route";
 import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
+import { questWriters } from "./models";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
 import {
@@ -88,12 +89,8 @@ export interface Launch {
 	routing?: Routed;
 }
 
-/** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
-export interface Routed {
-	size: Size;
-	arm: Arm | null;
-	cohort: string | null;
-}
+/** What a start names of its routing: the size whose list ranked its entry and its experiment assignments. */
+export type Routed = Pick<Routing, "size" | "arm" | "cohort" | "planAdvice">;
 
 /** Token counts one `agy` turn reported, counted only where token-max lists no transcript for its session. */
 export interface TurnUsage {
@@ -1438,8 +1435,12 @@ export async function startQuests(
 		const created = await worktrees.create(main, name, reserve, ref, scratch);
 		deps.stdout(`${path}: `);
 		const worktree = join(created.path, prefix);
+		const routing = launch.routing && {
+			...launch.routing,
+			planAdvice: questWriters(parse(path, readFileSync(join(worktree, path), "utf8"))).advise,
+		};
 		await startAgent(
-			{ ...launch, worktree },
+			{ ...launch, worktree, routing },
 			`${SKILL_PREFIX[launch.harness]}quest-start ${path}`,
 			undefined,
 			deps,
