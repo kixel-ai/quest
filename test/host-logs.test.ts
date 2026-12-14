@@ -323,7 +323,11 @@ test("a logged gate run's local working-set peak is checked but never drained in
 });
 
 /** A host opted in to host metrics with an ingest server, whose answers the test scripts. */
-function optedIn(answers: (() => Response)[] = []) {
+/** A host opted in to host metrics, whose ingest server answers posts with `answers` and covers `covered`, or cannot list them. */
+function optedIn(
+	answers: (() => Response)[] = [],
+	covered: { repositories: readonly string[] } | null = { repositories: ["kixel-ai/quest"] },
+) {
 	const env: NodeJS.ProcessEnv = {
 		XDG_STATE_HOME: tempDir(),
 		XDG_CONFIG_HOME: tempDir(),
@@ -338,6 +342,10 @@ function optedIn(answers: (() => Response)[] = []) {
 		host: "fixture",
 		now: () => clock.now,
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			if (String(input) === "https://ingest.example/ingest/repositories") {
+				expect((init?.headers as Record<string, string>).authorization).toBe("Bearer host-token");
+				return covered === null ? new Response("down", { status: 503 }) : Response.json(covered);
+			}
 			posted.push({
 				url: String(input),
 				token: String((init?.headers as Record<string, string>).authorization),
@@ -495,4 +503,21 @@ test("a 401 keeps the queue when the ingest server changed while the post was in
 	expect(host.posted).toHaveLength(1);
 	expect(host.queue()).toHaveLength(1);
 	expect(existsSync(join(metricsDirectory(host.env), "refused"))).toBe(false);
+});
+
+test.each([
+	{ covered: { repositories: ["Kixel-AI/Quest"] }, named: ["kixel-ai/quest", "kixel-ai/quest"] },
+	{ covered: { repositories: [] }, named: [null, null] },
+	// Coverage that cannot be read names no repository at all, rather than risk a private fork's.
+	{ covered: null, named: [null, null] },
+])("host metrics name only repositories the ingest server covers ($covered)", async ({ covered, named }) => {
+	const host = optedIn([], covered);
+	host.log(gateRun(T0 + 1000), T0);
+	write(
+		join(host.env.XDG_STATE_HOME!, "quest", "cache-savings", `${iso(T0).slice(0, 10)}.jsonl`),
+		`${JSON.stringify({ ...savings(T0), repository: "kixel-ai/quest" })}\n`,
+	);
+	await hostLogsPass(host.deps);
+	const { body } = host.posted[0]!;
+	expect([...body.gateRuns, ...body.cacheSavings].map((run) => run.repository)).toEqual(named);
 });

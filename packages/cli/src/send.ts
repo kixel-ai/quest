@@ -35,7 +35,7 @@ import {
 	unsent,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
-import { destination } from "./claims";
+import { destination, isolatedFrom } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
@@ -60,6 +60,7 @@ import {
 	startOf,
 	type StartedOf,
 	ownRepositories,
+	folderDestinations,
 	owners,
 	sessionRecords,
 	unheaded,
@@ -93,6 +94,8 @@ export interface Pending {
 	/** The checkout's quest root, its `origin` on GitHub as `owner/repo`, and where its quest tree sits below the top level. */
 	root: string;
 	origin: string;
+	/** The `owner/repo` its `origin` pushes to, when that differs from where it fetches, as a fork it pushes to does. */
+	pushed?: string;
 	prefix: string;
 	/**
 	 * For a session `quest review` started, the PR it recorded on, the branch it reviewed, and the role it played
@@ -195,6 +198,8 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	// A checkout off GitHub has no PRs for a record to name.
 	if (origin === null) return { notices, queued: false };
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
+	const pushTarget = remote && remoteRepository(remote, true).repository;
+	const pushed = pushTarget && `${pushTarget.owner}/${pushTarget.repo}`.toLowerCase();
 	const target = ingestTarget(env);
 	const url = telemetryUrl(env, target);
 	const token = telemetryToken(url, env, url, target);
@@ -252,6 +257,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 		url,
 		root,
 		origin: repository,
+		...(pushed && pushed !== repository && { pushed }),
 		rules: version,
 		prefix: run(["rev-parse", "--show-prefix"]).stdout.trim(),
 		...(reviewed && { reviewed }),
@@ -374,15 +380,56 @@ function readServed(env: NodeJS.ProcessEnv, id: string): string | null {
 	}
 }
 
-/** Name `group`'s stops, in `repository`, for `url`'s next heartbeat; a resend's session was named before. */
-function noteGroup(env: NodeJS.ProcessEnv, url: string, group: { pending: Pending }[], repository: string): void {
+/** Check the original checkout before naming a stop. Its folder may now resolve to an enclosing checkout. */
+async function noteGroup(
+	env: NodeJS.ProcessEnv,
+	url: string,
+	group: QueuedStop[],
+	repository: string,
+	resolved?: { client: GitHub; id: number },
+) {
+	const safe: PreparedStop[] = [];
+	for (const q of group) {
+		const { origin, pushed, harness, session } = q.pending;
+		const start = readStarted(env, harness, session);
+		const other =
+			start?.repositories.filter((name) => name !== origin && name !== pushed && name !== repository) ?? [];
+		// During backoff defer ambiguous stops until the next attempt, without contacting GitHub.
+		if (other.length && !resolved) continue;
+		if (resolved && (await separate(resolved.client, resolved.id, other))) {
+			settle(q);
+			forget(env, groupId(q.pending), q.pending);
+			continue;
+		}
+		// Codex queues children directly, even when only their transcript can identify a deleted fork.
+		safe.push({ ...q, deferred: harness === "codex" && start === null });
+	}
+	noteStops(
+		env,
+		url,
+		repository,
+		safe.filter((q) => !q.deferred),
+	);
+	return safe;
+}
+
+function noteStops(env: NodeJS.ProcessEnv, url: string, repository: string, safe: QueuedStop[]): void {
 	noteEnded(
 		env,
 		url,
-		[...bySession(group).values()]
+		[...bySession(safe).values()]
 			.filter((pending) => pending.read === undefined)
-			.map((pending) => ({ repository, harness: pending.harness, session: pending.session })),
+			.map((pending) => ({
+				repository,
+				harness: pending.harness,
+				session: pending.session,
+			})),
 	);
+}
+
+async function separate(client: GitHub, destinationId: number, names: string[]): Promise<boolean> {
+	for (const name of names) if (await isolatedFrom(client, ownerRepo(name), destinationId)) return true;
+	return false;
 }
 
 const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
@@ -481,7 +528,13 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 
 // A fork's own PR adds the fork, so every other group keeps the ID its saved cursor, backoff, and resends are under.
 const groupId = (p: Pending) =>
-	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
+	JSON.stringify([
+		p.url,
+		p.origin,
+		p.prefix,
+		...(p.reviewed?.base ? [p.reviewed.base] : []),
+		...(p.pushed ? [{ pushed: p.pushed }] : []),
+	]);
 
 /** `queuedFor` is where the hook queued the stop, which a retry keeps so a moved stop still waits on a refused ingest token. */
 type QueuedStop = { path: string; pending: Pending; retriedRead: boolean; queuedFor: string };
@@ -591,12 +644,14 @@ function ownerRepo(name: string): Repository {
 	return { owner, repo };
 }
 
+type PreparedStop = QueuedStop & { deferred: boolean };
+
 interface Prepared {
 	url: string;
 	token: string;
 	client: GitHub;
 	/** Each group's repository, with the GitHub ID its name resolved to when its sessions' PR was found or now. */
-	groups: Map<string, { repository: Repository; id: number; group: QueuedStop[] }>;
+	groups: Map<string, { repository: Repository; id: number; group: PreparedStop[] }>;
 	since: number;
 	failed(id: string, origin: string, error: unknown): void;
 	refuseAll(status: number, at: string, repository: string, records: number): void;
@@ -641,7 +696,7 @@ async function prepare(
 		const backoff = readBackoff(deps.env, id);
 		if (backoff === null || backoff.next <= deps.now()) continue;
 		const served = readServed(deps.env, id);
-		if (served !== null) noteGroup(deps.env, url, group, served);
+		if (served !== null) await noteGroup(deps.env, url, group, served);
 		groups.delete(id);
 	}
 	const client = new GitHub(deps.github());
@@ -693,7 +748,7 @@ async function prepare(
 	};
 	const resolved: Prepared["groups"] = new Map();
 	for (const [id, group] of groups) {
-		const { origin, prefix, reviewed } = group[0]!.pending;
+		const { origin, pushed, prefix, reviewed } = group[0]!.pending;
 		const fork = reviewed?.base;
 		try {
 			const [owner, repo] = origin.split("/") as [string, string];
@@ -720,18 +775,20 @@ async function prepare(
 				fixed,
 			} = fork && current
 				? { repository: ownerRepo(current), id: fork.id, fixed: true }
-				: await destination(
-						client,
-						{ owner, repo },
-						prefix,
-						served && (await kixel.serves(served)) ? served : undefined,
-					);
+				: await destination(client, { owner, repo }, prefix, {
+						pushed: pushed === undefined ? undefined : ownerRepo(pushed),
+						served: served && (await kixel.serves(served)) ? served : undefined,
+					});
 			if (await kixel.serves(repository)) {
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
 				// record, so a host whose records stop reaching the store still names what it saw end.
-				noteGroup(deps.env, url, group, key(repository));
-				resolved.set(id, { repository, id: repositoryId, group });
+				const safe = await noteGroup(deps.env, url, group, key(repository), {
+					client,
+					id: repositoryId,
+				});
+				if (safe.length) resolved.set(id, { repository, id: repositoryId, group: safe });
+				else clearBackoff(deps.env, id);
 				continue;
 			}
 			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub
@@ -774,17 +831,71 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
+	// A resumed review can acquire a push remote. Only reunite its copies after both routes have
+	// resolved to the same repository, keeping unrelated stops under their own cursor and backoff.
+	const duplicateKey = (id: number, p: Pending) =>
+		JSON.stringify([id, p.origin, p.prefix, p.reviewed?.base, p.harness, p.session]);
+	const pinnedGroups = new Map<string, { group: PreparedStop[] }>();
+	for (const found of groups.values())
+		for (const { pending } of found.group)
+			if (recorded(pending)) pinnedGroups.set(duplicateKey(found.id, pending), found);
+	for (const found of groups.values()) {
+		found.group = found.group.filter((stop) => {
+			const pinned = pinnedGroups.get(duplicateKey(found.id, stop.pending));
+			if (!pinned || pinned === found) return true;
+			pinned.group.push(stop);
+			return false;
+		});
+	}
 	const current = currentNamer(client, groups.values());
 	const waits = deps.waits(since);
-	for (const [id, { repository, id: repositoryId, group }] of groups) {
+	for (const [id, { repository, id: repositoryId, group: queued }] of groups) {
 		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
-		const { origin } = group[0]!.pending;
-		const roots = new Set(group.map((q) => q.pending.root));
+		if (!queued.length) {
+			clearBackoff(deps.env, id);
+			continue;
+		}
+		const { origin, pushed } = queued[0]!.pending;
 		try {
 			// Looked up here, so a repository GitHub fails to answer for holds back only the groups it fails for.
 			const exported = await currentNames(current, sessions);
 			const { kept } = fold(exported);
 			const byId = new Map(kept.flatMap((s) => (s.id === null ? [] : [[`${s.harness}\0${s.id}`, s] as const])));
+			const here = await current(origin);
+			const repositories = new Set([here, key(repository)]);
+			// A sub-agent's checkout pushing to a private fork of a public repository, other than where this group's
+			// pushes, never joins it, since its work belongs to that fork alone.
+			const elsewhere = (named: string[], push: string | undefined) =>
+				separate(
+					client,
+					repositoryId,
+					named.filter((name) => !repositories.has(name) && name !== push),
+				);
+			const started = await currentStarts(current, exported, (harness, session) =>
+				readStarted(deps.env, harness, session),
+			);
+			const known = owners(exported, started);
+			const destinations = folderDestinations(exported, started);
+			const group: QueuedStop[] = [];
+			const verified: QueuedStop[] = [];
+			for (const q of queued) {
+				const session = q.deferred && byId.get(`${q.pending.harness}\0${q.pending.session}`);
+				if (session) {
+					if (await elsewhere(destinations(session), q.pending.pushed)) {
+						settle(q);
+						forget(deps.env, id, q.pending);
+						continue;
+					}
+					verified.push(q);
+				}
+				group.push(q);
+			}
+			noteStops(deps.env, url, key(repository), verified);
+			if (!group.length) {
+				clearBackoff(deps.env, id);
+				continue;
+			}
+			const roots = new Set(group.map((q) => q.pending.root));
 			// PRs are read from the last upload's read, if earlier, so a PR opened on a sent session's branch since
 			// then is seen and the session resent. A resend reads from its earlier upload's read too, if earlier, so it
 			// drops no PR that upload named.
@@ -828,7 +939,6 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			}
 			// Pinned under the origin's current name, so a repository renamed since the review still matches its PR, and a
 			// fork's own PR under the name its ID goes by now, as its PRs were read.
-			const here = await current(origin);
 			const pinned = (reviewed: NonNullable<Pending["reviewed"]>) => {
 				const queued = reviewed.base && `https://github.com/${reviewed.base.repository}/pull/`;
 				const pull =
@@ -842,11 +952,6 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 					pending.reviewed ? [[name, pinned(pending.reviewed)] as const] : [],
 				),
 			);
-			const repositories = new Set([here, key(repository)]);
-			const started = await currentStarts(current, exported, (harness, session) =>
-				readStarted(deps.env, harness, session),
-			);
-			const known = owners(exported, started);
 			// Each queued session brings its sub-agents, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
 			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
@@ -856,16 +961,23 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				// clone of another, rule it out whatever checkout now holds its folder.
 				const own = ownRepositories(s, started);
 				if (own !== null && !own.some((r) => repositories.has(r))) return false;
+				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
+				// A deleted nested checkout can now resolve to its enclosing public checkout.
+				if (await elsewhere(destinations(s), pushed)) return false;
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;
 					if (roots.has(own)) return true;
 					const remote = readRemote(own, "origin");
 					const named = remote === null ? null : remoteRepository(remote).repository;
-					return named !== null && (await current(key(named))) === here;
+					const push = remote === null ? null : remoteRepository(remote, true).repository;
+					return (
+						named !== null &&
+						(await current(key(named))) === here &&
+						(push === null || !(await elsewhere([key(push)], pushed)))
+					);
 				}
 				// Its own start names the origin it fetched from, as a live checkout's does, or none off GitHub.
-				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
 				if (start !== null) return start.origin !== null && repositories.has(start.origin);
 				const names = known(s);
 				return names !== null && names.every((r) => repositories.has(r));
@@ -1128,7 +1240,8 @@ export async function reportIncident(
 		encoding: "utf8",
 		env: discoveryEnv(),
 	}).stdout.trim();
-	const { repository, id: repositoryId } = await destination(client, origin, prefix);
+	const pushed = remote && remoteRepository(remote, true).repository;
+	const { repository, id: repositoryId } = await destination(client, origin, prefix, { pushed: pushed ?? undefined });
 	let culprit: BreakageRecord["culprit"] = null;
 	if (incident.pull !== null) {
 		const found = await readPull(client, repository, incident.pull);

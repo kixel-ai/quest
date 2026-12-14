@@ -28,6 +28,8 @@ export interface GitHubReadDependencies {
 	quota: "wait" | "fail";
 	/** Where GET answers are kept to revalidate by ETag, so an unchanged read costs no quota; none when absent. */
 	cache?: ResponseCache;
+	/** Repository visibility shared with this token's request logger. */
+	isolation?: Isolation;
 	/** Optional checkout reads, with GitHub as the authority on misses. */
 	localHistory?: (remote: History, base: string, baseSha?: string) => History;
 }
@@ -52,6 +54,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		sleep: (milliseconds) => deps.sleep(milliseconds),
 		warn: (message) => deps.warn(message),
 		readToken: deps.token,
+		isolation: deps.isolation,
 		localHistory: deps.localHistory,
 		quota: deps.quota,
 		...(deps.cache === undefined ? {} : { cache: deps.cache }),
@@ -94,8 +97,43 @@ export interface CachedResponse {
 
 /** Stored GET answers by an opaque key, a hex SHA-256 that covers the token, so no token is stored. */
 export interface ResponseCache {
+	/** Process-local polling caches can revalidate without ever persisting an answer. */
+	readonly memoryOnly?: true;
 	get(key: string): Promise<CachedResponse | undefined>;
 	set(key: string, entry: CachedResponse): Promise<void>;
+}
+
+/** In-memory LRU {@link ResponseCache} bounded by entry count and bytes so long-lived daemons revalidate GETs by ETag. */
+export function memoryResponseCache(maxEntries = 256, maxBytes = 8 * 1024 * 1024): ResponseCache {
+	const entries = new Map<string, { value: CachedResponse; bytes: number }>();
+	let total = 0;
+	return {
+		memoryOnly: true,
+		async get(key) {
+			const hit = entries.get(key);
+			if (!hit) return undefined;
+			entries.delete(key);
+			entries.set(key, hit);
+			return hit.value;
+		},
+		async set(key, value) {
+			const bytes = value.body.length;
+			if (bytes > 1024 * 1024 || bytes > maxBytes) return;
+			const existing = entries.get(key);
+			if (existing) {
+				total -= existing.bytes;
+				entries.delete(key);
+			}
+			entries.set(key, { value, bytes });
+			total += bytes;
+			while (entries.size > maxEntries || total > maxBytes) {
+				const oldestKey = entries.keys().next().value;
+				if (oldestKey === undefined) break;
+				total -= entries.get(oldestKey)!.bytes;
+				entries.delete(oldestKey);
+			}
+		},
+	};
 }
 
 /** A request or pause reached the client's deadline; the caller decides what that means. */
@@ -167,6 +205,71 @@ export interface RequestOptions {
  */
 export const METADATA_TTL = 15 * 60_000;
 
+/**
+ * Whether each repository read is a private fork of a public parent, such as a security advisory's temporary fork,
+ * keyed by lowercase `owner/repo` and by `#<id>`. An isolated repository's answers are never kept on disk nor named in
+ * request logs.
+ */
+export type Isolation = Map<string, boolean>;
+
+/**
+ * The key a REST path under `/repos/:owner/:repo` or `/repositories/:id` names its repository by, and whether the path
+ * is that repository's own metadata; null for any other path.
+ */
+function pathRepository(pathname: string): { key: string; metadata: boolean } | null {
+	const parts = pathname.split("/");
+	const [, root, first, second] = parts;
+	if (root === "repos" && first && second)
+		return {
+			key: `${decodeURIComponent(first)}/${decodeURIComponent(second)}`.toLowerCase(),
+			metadata: parts.length === 4,
+		};
+	if (root === "repositories" && first && /^\d+$/.test(first))
+		return { key: `#${first}`, metadata: parts.length === 3 };
+	return null;
+}
+
+/** Whether `url` reads a repository's own metadata, the answer {@link sensitive} classifies it by. */
+export function repositoryMetadata(url: URL): boolean {
+	return url.origin === API && pathRepository(url.pathname)?.metadata === true;
+}
+
+/**
+ * Whether a GitHub answer at `url` must stay off disk and out of request logs: a security advisory read, or a read of a
+ * repository whose metadata has not established it is safe to cache. Given a successful metadata answer's `body`, it classifies that repository
+ * there, under its path, its current name, and its ID.
+ */
+export function sensitive(url: URL, isolation: Isolation, body?: string): boolean {
+	if (url.origin !== API) return false;
+	if (url.pathname.split("/").includes("security-advisories")) return true;
+	const named = pathRepository(url.pathname);
+	if (named === null) return false;
+	if (body === undefined || !named.metadata) return isolation.get(named.key) !== false;
+	let info: unknown;
+	try {
+		info = JSON.parse(body);
+	} catch {
+		info = null;
+	}
+	const { private: hidden, fork, parent, full_name, id } = (info ?? {}) as Record<string, unknown>;
+	// Only positive evidence permits caching. Missing or incomplete fork metadata stays private.
+	const isolated =
+		hidden !== false &&
+		!(
+			hidden === true &&
+			(fork === false ||
+				(fork === true &&
+					typeof parent === "object" &&
+					parent !== null &&
+					(parent as Record<string, unknown>).private === true))
+		);
+	isolation.set(named.key, isolated);
+	// A renamed repository answers under its current name too, and `/repositories/:id` under its ID.
+	if (typeof full_name === "string") isolation.set(full_name.toLowerCase(), isolated);
+	if (typeof id === "number") isolation.set(`#${id}`, isolated);
+	return isolated;
+}
+
 /** Advisory rename lookups tolerate a day of staleness even when pushes change the repository ETag. */
 export const RENAME_TTL = 24 * 60 * 60_000;
 
@@ -195,12 +298,18 @@ export class GitHubReader {
 	readonly localHistory: GitHubReadDependencies["localHistory"];
 	/** The response cache, dropped after its first failure. */
 	private cache: ResponseCache | undefined;
+	/** A wait can revalidate even when the repository cannot be persisted. */
+	private readonly polling: ResponseCache | undefined;
+	/** Which repositories may be named and cached with this token. */
+	private readonly isolation: Isolation;
 
 	constructor(
 		protected readonly deps: GitHubReadDependencies,
 		protected readonly deadline = Infinity,
 	) {
 		this.cache = deps.cache;
+		this.polling = deps.quota === "wait" && !deps.cache?.memoryOnly ? memoryResponseCache() : undefined;
+		this.isolation = deps.isolation ?? new Map();
 		this.localHistory = deps.localHistory;
 	}
 
@@ -226,7 +335,6 @@ export class GitHubReader {
 	 * or unwritable disk warns once and leaves the client reading GitHub uncached.
 	 */
 	private async cached<T>(operation: () => Promise<T>): Promise<T | undefined> {
-		if (!this.cache) return undefined;
 		try {
 			return await operation();
 		} catch (error) {
@@ -269,17 +377,52 @@ export class GitHubReader {
 		if (url.origin !== API || url.username || url.password) throw new Error("invalid GitHub pagination URL");
 		const started = this.deps.now();
 		const repeat = options.repeat ?? (await this.repeatable(url, options, started));
-		const accept = options.accept ?? "application/vnd.github+json";
+		const json = "application/vnd.github+json";
+		const accept = options.accept ?? json;
 		const get = options.body === undefined && options.method === undefined;
-		const cache = get ? this.cache : undefined;
 		const digest = options.read === "digest";
+		const named = this.cache?.memoryOnly ? null : pathRepository(url.pathname);
+		const advisory = url.pathname.split("/").includes("security-advisories");
+		// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
+		if (this.cache && !advisory && named && (!get || !named.metadata) && !this.isolation.has(named.key)) {
+			const metadata = new URL(
+				url.pathname
+					.split("/")
+					.slice(0, named.key.startsWith("#") ? 3 : 4)
+					.join("/"),
+				API,
+			);
+			const key = await cacheKey(this.deps.readToken, json, metadata.href);
+			const stored = await this.cached(() => this.cache!.get(key));
+			if (stored) {
+				const age = this.deps.now() - stored.cachedAt;
+				if (age >= 0 && age < METADATA_TTL) sensitive(metadata, this.isolation, stored.body);
+			}
+		}
+		const persistent =
+			!named ||
+			(named.metadata
+				? !digest && this.isolation.get(named.key) !== true
+				: this.isolation.get(named.key) === false);
+		const cache = !get || advisory ? undefined : persistent && this.cache ? this.cache : this.polling;
+		const memoryOnly = cache?.memoryOnly;
 		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
-		const cached = key === undefined ? undefined : await this.cached(() => cache!.get(key));
-		if (cached && options.ttl !== undefined) {
-			const age = this.deps.now() - cached.cachedAt;
+		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
+		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
+		// A day-old rename hint must not grant permission to log or persist other routes.
+		const age = stored && this.deps.now() - stored.cachedAt;
+		const visibility =
+			named?.metadata && age !== undefined && (age < 0 || age >= METADATA_TTL)
+				? new Map<string, boolean>()
+				: this.isolation;
+		const cached = stored && !memoryOnly && sensitive(url, visibility, stored.body) ? undefined : stored;
+		if (cached && age !== undefined && options.ttl !== undefined) {
 			// A clock set back leaves an age below zero, which proves nothing about freshness.
 			if (age >= 0 && age < options.ttl)
-				return new Response(cached.body, { status: 200, headers: cached.headers });
+				return new Response(cached.body, {
+					status: 200,
+					headers: cached.headers,
+				});
 		}
 		let limits = 0;
 		let failures = 0;
@@ -316,6 +459,7 @@ export class GitHubReader {
 				);
 				if (response.status === 304) {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
+					if (named?.metadata) sensitive(url, this.isolation, cached.body);
 					const headers = new Headers(cached.headers);
 					response.headers.forEach((value, name) => headers.set(name, value));
 					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves
@@ -331,11 +475,18 @@ export class GitHubReader {
 				) {
 					const { status, statusText, headers } = response;
 					const etag = headers.get("etag");
+					// Classifies the repository a metadata answer describes, whether or not it is kept.
+					const hidden =
+						!memoryOnly &&
+						"text" in read &&
+						response.ok &&
+						sensitive(url, this.isolation, digest ? undefined : read.text);
 					if (
 						"text" in read &&
 						key !== undefined &&
 						status === 200 &&
 						etag &&
+						!hidden &&
 						(digest || settled(response, url, read.text))
 					)
 						await this.cached(() =>

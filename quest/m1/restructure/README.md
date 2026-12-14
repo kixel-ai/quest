@@ -1,4 +1,4 @@
-# Restructure workspace packages, CLI modules, tests, and tooling
+# [M] Restructure workspace packages, CLI modules, tests, and tooling
 
 ## Goal
 

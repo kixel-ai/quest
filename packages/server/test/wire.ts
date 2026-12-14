@@ -19,7 +19,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	records: "breakerVerdict";
-	reviews: "risk";
+	reviews: "risk" | "checkpoint";
 	decisions: "outcome" | "disputes";
 };
 

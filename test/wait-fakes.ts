@@ -189,7 +189,10 @@ export function setup(
 	const deps: GitHubReadDependencies = {
 		readToken: "test-token",
 		quota: "wait",
-		cache: { get: async (key) => stored.get(key), set: async (key, entry) => void stored.set(key, entry) },
+		cache: {
+			get: async (key) => stored.get(key),
+			set: async (key, entry) => void stored.set(key, entry),
+		},
 		now: () => now,
 		sleep: async (ms) => {
 			sleeps.push(ms);

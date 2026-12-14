@@ -67,6 +67,11 @@ export interface Upstream {
 				headId: number;
 				push: boolean | null;
 				headPush: boolean | null;
+				/**
+				 * Whether `repository` is a private fork of a public parent, such as a security advisory's temporary
+				 * fork, whose sessions, PRs, and reviews must never be attributed to that parent.
+				 */
+				isolated: boolean;
 		  })
 		| null;
 }
@@ -103,7 +108,9 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 	const head = headInfo.repository;
 	// The README where this checkout's tree sits, which may be below the top level.
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
-	const up = await base(client, self, prefix, ttl);
+	// Pushing to a private fork of a public parent, such as fetching the parent and pushing to its security advisory's
+	// fork, works on that fork alone.
+	const up = headInfo.isolated ? headInfo : await base(client, self, prefix, ttl);
 	let forge: Promise<Forge> | undefined;
 	let writes: ForgeWrites | undefined;
 	const { owner, repo } = up.repository;
@@ -116,6 +123,7 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		headId: headInfo.id,
 		push: up.push,
 		headPush: headInfo.push,
+		isolated: up.isolated,
 		defaultBranch: up.defaultBranch,
 		prefix,
 		forge: () => (forge ??= deps.forge(up.repository)),
@@ -125,7 +133,15 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 	};
 	return {
 		// Reach an ancestor the way the remote is reached, so the same credentials work.
-		git: up === self ? remote.name : /^https:/.test(source.url) ? up.https : up.ssh,
+		// An isolated fork the remote only pushes to is reached the way it pushes there.
+		git:
+			up === self
+				? remote.name
+				: up === headInfo
+					? remote.used().push
+					: /^https:/.test(source.url)
+						? up.https
+						: up.ssh,
 		get push() {
 			return remote.used().push;
 		},
@@ -142,11 +158,14 @@ export function defaultBranch(root: string, remote: string): string {
 
 type Info = Awaited<ReturnType<typeof repositoryInfo>>;
 
-/** `self`, or the nearest fork ancestor whose default branch keeps the quest tree at `prefix`. */
+/**
+ * `self`, or the nearest fork ancestor whose default branch keeps the quest tree at `prefix`. The walk never crosses
+ * from a private repository to a public parent, so a private fork's work is never attributed to, or probed on, it.
+ */
 async function base(client: GitHub, self: Info, prefix: string, ttl: number | undefined): Promise<Info> {
 	let up = self;
-	while (up.parent !== null && (await has(client, up.parent, `${prefix}quest/README.md`)))
-		up = await repositoryInfo(client, up.parent, ttl);
+	while (up.parent !== null && !up.isolated && (await has(client, up.parent.repository, `${prefix}quest/README.md`)))
+		up = await repositoryInfo(client, up.parent.repository, ttl);
 	return up;
 }
 
@@ -160,16 +179,29 @@ export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
-	served?: Repository,
-): Promise<{ repository: Repository; id: number; fixed: boolean }> {
-	if (served) {
+	{ pushed, served }: { pushed?: Repository; served?: Repository } = {},
+): Promise<{ repository: Repository; id: number; fixed: boolean; isolated: boolean }> {
+	if (served && !pushed) {
 		const cached = await repositoryInfo(client, repository, RENAME_TTL);
 		if (cached.parent === null && same(cached.repository, served))
-			return { repository: cached.repository, id: cached.id, fixed: true };
+			return { repository: cached.repository, id: cached.id, fixed: true, isolated: false };
 	}
 	const self = await repositoryInfo(client, repository, undefined);
-	const up = await base(client, self, prefix, undefined);
-	return { repository: up.repository, id: up.id, fixed: self.parent === null };
+	const head =
+		pushed === undefined || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed, undefined);
+	const up = head.isolated ? head : await base(client, self, prefix, undefined);
+	return { repository: up.repository, id: up.id, fixed: self.parent === null && !pushed, isolated: up.isolated };
+}
+
+/** An unreadable target cannot be ruled out as a private fork, so its sessions also stay separate. */
+export async function isolatedFrom(client: GitHub, repository: Repository, destinationId: number): Promise<boolean> {
+	const response = await client.request(repositoryPath(repository), {
+		allow: [403, 404, 451],
+		ttl: METADATA_TTL,
+	});
+	if (!response.ok) return true;
+	const target = parseRepository(repository, await response.json());
+	return target.isolated && target.id !== destinationId;
 }
 
 /** `repository` as GitHub names it now, following a rename or transfer, with its ID. */
@@ -182,35 +214,52 @@ export async function currentRepository(
 }
 
 /**
- * A repository as GitHub names it, its ID, default branch and clone URLs, its parent when it is a fork, and push
- * permission, served from the cache unasked within `ttl`.
+ * A repository as GitHub names it, its ID, default branch and clone URLs, its parent and the parent's visibility when it
+ * is a fork, whether it is a private fork of a public parent, and push permission, served from the cache unasked within
+ * `ttl`. Missing visibility fails, since it decides what may be attributed upstream.
  */
-async function repositoryInfo(
-	client: GitHub,
+async function repositoryInfo(client: GitHub, named: Repository, ttl: number | undefined) {
+	const response = await client.request(repositoryPath(named), { ttl });
+	return parseRepository(named, await response.json());
+}
+
+function parseRepository(
 	named: Repository,
-	ttl: number | undefined,
-): Promise<{
+	value: unknown,
+): {
 	repository: Repository;
 	id: number;
 	defaultBranch: string;
 	https: string;
 	ssh: string;
-	parent: Repository | null;
+	parent: { repository: Repository; private: boolean } | null;
+	/** A private fork of a public parent. */
+	isolated: boolean;
 	push: boolean | null;
-}> {
-	const info = object(await (await client.request(repositoryPath(named), ttl === undefined ? {} : { ttl })).json());
+} {
+	const info = object(value);
 	const parent = info.fork === true && info.parent !== undefined && info.parent !== null ? object(info.parent) : null;
 	const permissions =
 		info.permissions != null && typeof info.permissions === "object" ? object(info.permissions) : null;
 	if (typeof info.id !== "number" || !Number.isSafeInteger(info.id) || info.id < 1)
 		throw new Error(`GitHub names no ID for ${repositoryPath(named)}`);
+	if (typeof info.private !== "boolean") throw new Error(`GitHub names no visibility for ${repositoryPath(named)}`);
+	if (parent !== null && typeof parent.private !== "boolean")
+		throw new Error(`GitHub names no visibility for ${repositoryPath(named)}'s parent`);
 	return {
 		repository: { owner: string(object(info.owner).login), repo: string(info.name) },
 		id: info.id,
 		defaultBranch: string(info.default_branch),
 		https: string(info.clone_url),
 		ssh: string(info.ssh_url),
-		parent: parent === null ? null : { owner: string(object(parent.owner).login), repo: string(parent.name) },
+		parent:
+			parent === null
+				? null
+				: {
+						repository: { owner: string(object(parent.owner).login), repo: string(parent.name) },
+						private: parent.private === true,
+					},
+		isolated: info.private && parent !== null && parent.private === false,
 		push: permissions !== null && typeof permissions.push === "boolean" ? permissions.push : null,
 	};
 }

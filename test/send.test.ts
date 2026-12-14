@@ -177,6 +177,7 @@ function sender(
 				clone_url: `https://github.com/acme/${named}.git`,
 				ssh_url: `git@github.com:acme/${named}.git`,
 				fork: false,
+				private: false,
 			});
 		// No PR body was ever edited, so each reads as it stands.
 		if (url.pathname === "/graphql") {
@@ -746,14 +747,16 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
 });
 
-/** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub. */
-function forkOfAcme(deps: SendDependencies): void {
+/** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub; returns the paths GitHub was asked. */
+function forkOfAcme(deps: SendDependencies, visibility = { fork: false, parent: false }): string[] {
+	const asked: string[] = [];
 	const github = deps.github;
 	deps.github = () => ({
 		...github(),
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
-			if (url.pathname === "/repos/me/proj")
+			asked.push(url.pathname);
+			if (url.pathname === "/repos/me/proj" || url.pathname === "/repos/former/proj")
 				return new Response(
 					JSON.stringify({
 						id: 2001,
@@ -762,15 +765,148 @@ function forkOfAcme(deps: SendDependencies): void {
 						default_branch: "main",
 						clone_url: "https://github.com/me/proj.git",
 						ssh_url: "git@github.com:me/proj.git",
+						private: visibility.fork,
 						fork: true,
-						parent: { owner: { login: "acme" }, name: "proj" },
+						parent: { owner: { login: "acme" }, name: "proj", private: visibility.parent },
 					}),
 				);
 			if (url.pathname === "/repos/acme/proj/contents/quest/README.md") return new Response("{}");
 			return (github().fetch as typeof fetch)(input, init);
 		}) as typeof fetch,
 	});
+	return asked;
 }
+
+test("a saved private fork follows its rename to the same served destination", async () => {
+	const env = home();
+	const root = checkout();
+	saveStarted(env, "claude", "s1", {
+		origin: "former/proj",
+		repositories: ["former/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	queue(stopped(root), env);
+	const pass = sender(env, 200, [session("s1", "fix/x", { repositories: ["me/proj"] })], undefined, [], ["me/proj"]);
+	forkOfAcme(pass.deps, { fork: true, parent: false });
+	const github = pass.deps.github;
+	pass.deps.github = () => ({
+		...github(),
+		fetch: (async (input, init) =>
+			new URL(String(input)).pathname === "/repos/me/proj/pulls"
+				? Response.json([])
+				: github().fetch(input, init)) as typeof fetch,
+	});
+	expect(await sendPass(pass.deps)).toMatchObject([{ repository: "me/proj", records: 1 }]);
+	await heartbeat(pass.deps);
+	expect(pass.beats[0]!.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
+});
+
+test("a private fork of a public repository sends nothing under its parent, while one of a private repository does", async () => {
+	for (const [parent, split] of [
+		[false, false],
+		[true, false],
+		// Fetching the parent and pushing to the fork, as a security advisory's checkout of its public repository does.
+		[false, true],
+		[true, true],
+	]) {
+		const env = home();
+		const root = checkout();
+		if (split) {
+			execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/acme/proj.git"]);
+			execFileSync("git", [
+				"-C",
+				root,
+				"remote",
+				"set-url",
+				"--push",
+				"origin",
+				"https://github.com/me/proj.git",
+			]);
+		} else execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+		queue(stopped(root), env);
+		const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
+		const asked = forkOfAcme(pass.deps, { fork: true, parent });
+		const sent = await sendPass(pass.deps);
+		await heartbeat(pass.deps);
+		if (parent) {
+			expect(sent).toMatchObject([{ repository: "acme/proj", records: 1 }]);
+			continue;
+		}
+		// Resolved to the fork itself, which Kixel Quest does not serve: dropped, never probed or named upstream.
+		expect(sent).toEqual([]);
+		expect(asked).not.toContain("/repos/acme/proj/contents/quest/README.md");
+		expect(pass.beats.flatMap((beat) => beat.body.ended)).toEqual([]);
+		expect(pass.uploads).toEqual([]);
+		expect(pass.transcripts).toEqual([]);
+	}
+});
+
+test.each([false, true])(
+	"queued Codex children wait for transcript and folder evidence (backoff %p)",
+	async (backoff) => {
+		const env = home();
+		const root = checkout();
+		const cwd = join(root, "gone");
+		const child = { harness: "codex", cwd, parent: "parent" };
+		let status = backoff ? 500 : 200;
+		const pass = sender(env, () => status, [
+			session("s1", "fix/x"),
+			session("private", "fix/x", {
+				...child,
+				recorded: true,
+				repositories: ["acme/proj", "me/proj"],
+			}),
+			session("borrower", "fix/x", { ...child, repositories: null }),
+			session("public", "fix/x", { ...child, recorded: true }),
+		]);
+		forkOfAcme(pass.deps, { fork: true, parent: false });
+		queue(stopped(root), env);
+		if (backoff) await expect(sendPass(pass.deps)).rejects.toThrow("answered 500");
+		for (const id of ["private", "borrower", "public"])
+			queue({ ...stopped(root), harness: "codex", session: id }, env);
+		if (backoff) {
+			await sendPass(pass.deps);
+			await heartbeat(pass.deps);
+			expect(pass.beats[0]!.body.ended.map((e) => e.session)).toEqual(["s1"]);
+			pass.clock.now += HEARTBEAT_INTERVAL;
+			status = 200;
+		}
+		await sendPass(pass.deps);
+		await heartbeat(pass.deps);
+		expect(
+			pass.beats
+				.at(-1)!
+				.body.ended.filter((e) => e.harness === "codex")
+				.map((e) => e.session),
+		).toEqual(["public"]);
+		expect(parseWorkerUpload(pass.uploads.at(-1)!.body).records.map((r) => r.session)).toEqual(["s1", "public"]);
+		expect(pending(env)).toEqual([]);
+	},
+);
+
+test("a saved destination excludes queued stops before reporting, including during backoff", async () => {
+	for (const backoff of [false, true]) {
+		const env = home();
+		const root = checkout();
+		const pass = sender(env, backoff ? 500 : 200, [session("s1", "fix/x"), session("secret", "fix/x")]);
+		forkOfAcme(pass.deps, { fork: true, parent: false });
+		queue(stopped(root), env);
+		if (backoff) await expect(sendPass(pass.deps)).rejects.toThrow("answered 500");
+		saveStarted(env, "claude", "secret", {
+			origin: "acme/proj",
+			repositories: ["acme/proj", "me/proj"],
+			branch: "fix/x",
+			transcript: transcript(),
+		});
+		queue({ ...stopped(root), session: "secret" }, env);
+		await sendPass(pass.deps);
+		await heartbeat(pass.deps);
+		expect(pass.beats.flatMap((b) => b.body.ended.map((e) => e.session))).toEqual(["s1"]);
+		expect(pass.uploads.flatMap((u) => parseWorkerUpload(u.body).records.map((r) => r.session))).toEqual(["s1"]);
+	}
+});
 
 test("a fork's stops are named once its next attempt finds where they go, not while it backs off", async () => {
 	const env = home();
@@ -1052,8 +1188,33 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 	const other = checkout();
 	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/fork.git"]);
 	const borrowed = checkout();
+	// A checkout of this origin that pushes to a private fork of it, as a security advisory's does.
+	const advisory = checkout();
+	execFileSync("git", ["-C", advisory, "remote", "set-url", "--push", "origin", "https://github.com/me/proj.git"]);
+	for (const target of ["me/proj", "unreadable/proj"])
+		saveStarted(env, "claude", target.split("/")[0]!, {
+			origin: "acme/proj",
+			repositories: ["acme/proj", target],
+			branch: "fix/x",
+			transcript: transcript(),
+		});
 	const sessions = [
 		session("s1", "quest/m0/a"),
+		session("me", "fix/x", {
+			parent: "s1",
+			cwd: join(root, "deleted", "nested"),
+		}),
+		session("unreadable", "fix/x", {
+			parent: "s1",
+			cwd: join(root, "deleted", "unreadable"),
+		}),
+		session("recorded", "fix/x", {
+			parent: "s1",
+			cwd: root,
+			recorded: true,
+			repositories: ["acme/proj", "me/proj"],
+		}),
+		session("advisory", "quest/m0/a", { parent: "s1", cwd: advisory }),
 		// Live checkouts: this one, another of the same origin, and another origin's.
 		session("here", "quest/m0/a", { parent: "s1", cwd: root }),
 		session("twin", "quest/m0/a", { parent: "s1", cwd: checkout() }),
@@ -1075,6 +1236,7 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 		session("unknown", "quest/m0/a", { parent: "s1", cwd: "/unknown", repositories: null }),
 	];
 	const { deps, uploads } = sender(env, 200, sessions);
+	forkOfAcme(deps, { fork: true, parent: false });
 	await sendPass(deps);
 	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual([
 		"s1",
@@ -1533,70 +1695,75 @@ test("a manual pass hands its resend to a detached scheduler without waiting an 
 });
 
 test("a session whose checkout is deleted names the repository and PR it started on", async () => {
-	const env = home();
-	const root = checkout();
-	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
-	// s2's start names the repository's former name, which GitHub now serves as acme/proj.
-	saveStarted(env, "claude", "s2", {
-		origin: "old/proj",
-		repositories: ["old/proj"],
-		branch: "fix/y",
-		transcript: transcript(),
-	});
-	for (const id of ["s1"])
-		hook(
-			{
-				hook_event_name: "SessionStart",
-				cwd: root,
-				session_id: id,
-				source: "startup",
-				transcript_path: transcript(),
-			},
-			{ env },
-		);
-	for (const id of ["s1", "s2", "s3"]) queue({ ...stopped(root), session: id }, env);
-	rmSync(root, { recursive: true });
-	// token-max resolves no repository for a deleted checkout.
-	const gone = { cwd: root, repositories: null, files: [transcript()] };
-	const sessions = [
-		// Its transcript names the branch it moved to; its start names the repository.
-		session("s1", "fix/x", gone),
-		// Its transcript names no branch, so the one it started on heads its PR.
-		session("s2", "fix/y", { ...gone, branches: [] }),
-		// It started before Quest's hooks kept starts, in a folder no other session's start names.
-		session("s3", "fix/x", { ...gone, cwd: join(root, "elsewhere") }),
-		// Its parent's sub-agent in the same deleted folder, which no stop names, goes with it.
-		session("sub", "HEAD", { ...gone, parent: "s1" }),
-		// A sub-agent in a deleted checkout of its own, whose origin pushes to a fork, goes by the origin it fetched from.
-		session("isolated", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
-		// One there with no start of its own borrows only the origin that one fetched from, not the fork it pushed to.
-		session("borrower", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
-		// One whose origin fetched from a mirror off GitHub has no origin to route by, as its live checkout had none.
-		session("mirrored", "fix/x", { ...gone, parent: "s1", cwd: join(root, "mirrored") }),
-	];
-	saveStarted(env, "claude", "isolated", {
-		origin: "acme/proj",
-		repositories: ["acme/proj", "me/proj"],
-		branch: "fix/x",
-		transcript: transcript(),
-	});
-	saveStarted(env, "claude", "mirrored", {
-		origin: null,
-		repositories: ["acme/proj"],
-		branch: "fix/x",
-		transcript: transcript(),
-	});
-	const pulls = [opened(9, "fix/x", "2026-11-06T10:20:00Z"), opened(10, "fix/y", "2026-11-06T10:20:00Z")];
-	const { deps, uploads } = sender(env, 200, sessions, () => {}, pulls);
-	await sendPass(deps);
-	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.branch])).toEqual([
-		["s1", [9], "fix/x"],
-		["s2", [10], "fix/y"],
-		["s3", [], "fix/x"],
-		["sub", [9], "fix/x"],
-		["isolated", [9], "fix/x"],
-		["borrower", [9], "fix/x"],
-	]);
+	// Whether the fork a sub-agent's origin pushed to is private, of this public repository.
+	for (const fork of [false, true]) {
+		const env = home();
+		const root = checkout();
+		execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+		// s2's start names the repository's former name, which GitHub now serves as acme/proj.
+		saveStarted(env, "claude", "s2", {
+			origin: "old/proj",
+			repositories: ["old/proj"],
+			branch: "fix/y",
+			transcript: transcript(),
+		});
+		for (const id of ["s1"])
+			hook(
+				{
+					hook_event_name: "SessionStart",
+					cwd: root,
+					session_id: id,
+					source: "startup",
+					transcript_path: transcript(),
+				},
+				{ env },
+			);
+		for (const id of ["s1", "s2", "s3"]) queue({ ...stopped(root), session: id }, env);
+		rmSync(root, { recursive: true });
+		// token-max resolves no repository for a deleted checkout.
+		const gone = { cwd: root, repositories: null, files: [transcript()] };
+		const sessions = [
+			// Its transcript names the branch it moved to; its start names the repository.
+			session("s1", "fix/x", gone),
+			// Its transcript names no branch, so the one it started on heads its PR.
+			session("s2", "fix/y", { ...gone, branches: [] }),
+			// It started before Quest's hooks kept starts, in a folder no other session's start names.
+			session("s3", "fix/x", { ...gone, cwd: join(root, "elsewhere") }),
+			// Its parent's sub-agent in the same deleted folder, which no stop names, goes with it.
+			session("sub", "HEAD", { ...gone, parent: "s1" }),
+			// A sub-agent in a deleted checkout of its own, whose origin pushes to a fork, goes by the origin it fetched from.
+			session("pushedToFork", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+			// One there with no start of its own borrows only the origin that one fetched from, not the fork it pushed to.
+			session("borrower", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+			// One whose origin fetched from a mirror off GitHub has no origin to route by, as its live checkout had none.
+			session("mirrored", "fix/x", { ...gone, parent: "s1", cwd: join(root, "mirrored") }),
+		];
+		saveStarted(env, "claude", "pushedToFork", {
+			origin: "acme/proj",
+			repositories: ["acme/proj", "me/proj"],
+			branch: "fix/x",
+			transcript: transcript(),
+		});
+		saveStarted(env, "claude", "mirrored", {
+			origin: null,
+			repositories: ["acme/proj"],
+			branch: "fix/x",
+			transcript: transcript(),
+		});
+		const pulls = [opened(9, "fix/x", "2026-11-06T10:20:00Z"), opened(10, "fix/y", "2026-11-06T10:20:00Z")];
+		const { deps, uploads } = sender(env, 200, sessions, () => {}, pulls);
+		forkOfAcme(deps, { fork, parent: false });
+		await sendPass(deps);
+		expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.branch])).toEqual([
+			["s1", [9], "fix/x"],
+			["s2", [10], "fix/y"],
+			["s3", [], "fix/x"],
+			["sub", [9], "fix/x"],
+			// A private fork of this public repository keeps its sub-agent's session to itself.
+			...(fork ? [] : [["pushedToFork", [9], "fix/x"]]),
+			...(fork ? [] : [["borrower", [9], "fix/x"]]),
+		]);
+	}
 });
 
 test("a session sent before a PR opened on the branch it started on is resent with that PR", async () => {
@@ -2898,11 +3065,13 @@ test("a migrated stop retried for its unfinished transcript waits, as the cutove
 });
 
 test.each([
-	["after", "a.json", "z.json"],
-	["before", "z.json", "a.json"],
+	["after", "a.json", "z.json", ""],
+	["before", "z.json", "a.json", ""],
+	["after", "a.json", "z.json", "acme/other"],
+	["before", "z.json", "a.json", "acme/other"],
 ])(
-	"a session queued to both the production Worker and ingest keeps the PR either copy recorded, uploaded %s the pinned copy",
-	async (_order, first, last) => {
+	"a session queued to both the production Worker and ingest keeps the PR either copy recorded, uploaded %s the pinned copy (%s, %s, push %s)",
+	async (_order, first, last, push) => {
 		const worker = "https://kixel.quest";
 		const ingest = "https://ingest.example";
 		const endpoint = `${ingest}/ingest/records`;
@@ -2918,6 +3087,16 @@ test.each([
 		const [unpinned] = pending(env);
 		const hooks = { ...env, QUEST_INGEST_URL: ingest, QUEST_INGEST_TOKEN: "static" };
 		// Resumed later, so the ingest queue's own cutoff is later than the backlog's.
+		if (push)
+			execFileSync("git", [
+				"-C",
+				root,
+				"remote",
+				"set-url",
+				"--push",
+				"origin",
+				`https://github.com/${push}.git`,
+			]);
 		const resumed = { ...reviewed, start: start + 30 * 60_000 };
 		expect(queue({ ...resumed, pull: "https://github.com/acme/proj/pull/8", branch: "fix/y" }, hooks).queued).toBe(
 			true,
@@ -2927,10 +3106,25 @@ test.each([
 		const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
 		renameSync(join(dir, pinned!), join(dir, first));
 		renameSync(join(dir, unpinned!), join(dir, last));
+		// Whichever queue is merged second must still check its child's original destination.
+		const second = first === "a.json" ? { ...env, QUEST_KIXEL_URL: worker } : hooks;
+		queue({ ...stopped(root), harness: "codex", session: "private" }, second);
+		const child = pending(env).find((name) => name !== first && name !== last)!;
+		renameSync(join(dir, child), join(dir, "zz.json"));
 		env.QUEST_INGEST_URL = ingest;
 		env.QUEST_INGEST_TOKEN = "static";
 		const pr = opened(8, "fix/y", "2026-11-06T11:30:00Z");
-		const { deps } = sender(env, 200, [session("rev", "kix-review/1")], () => {}, [pr]);
+		const { deps } = sender(
+			env,
+			200,
+			[
+				session("rev", "kix-review/1"),
+				session("private", "fix/y", { harness: "codex", recorded: true, repositories: ["me/proj"] }),
+			],
+			() => {},
+			[pr],
+		);
+		forkOfAcme(deps, { fork: true, parent: false });
 		// Both queues post to the one ingest, so they upload once from its earliest cutoff after one token-max export.
 		const exported: string[] = [];
 		const sessions = deps.sessions;

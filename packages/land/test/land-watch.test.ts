@@ -14,14 +14,13 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { type GitHubDependencies } from "../../core/src/github/client";
+import { type GitHubDependencies, memoryResponseCache } from "../../core/src/github/client";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,
 	activePollDelay,
 	daemonLoop,
 	IDLE_DELAY,
-	memoryResponseCache,
 	privateRepository,
 	type RateLimit,
 	recordRateLimit,

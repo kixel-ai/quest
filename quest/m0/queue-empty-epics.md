@@ -15,10 +15,6 @@ Decided 2026-12-13 (maintainer, /quest-run). ✅ Use the existing quest size and
 
 Reproduce with two sibling PRs that pass separately. Test both orders, a nested cascade, a concurrently added child, and a sized parent whose work becomes ready. Check exact candidate contents, link cleanup, repeated application and the drop-to-requeue path. Confirm a second failure unrelated to the epic still surfaces.
 
-## Required
-
-- [Size existing epic work](/quest/m0/size-epic-work.md)
-
 ## Waiting
 
 - Host configuration: [Verify sizing on all watched bases](https://github.com/kixel-ai/dotfiles/issues/1125) before shipping automatic deletion. Confirm the planning instructions in use reflect the sizing rule and the recorded revisions cover all queued bases, including release branches.

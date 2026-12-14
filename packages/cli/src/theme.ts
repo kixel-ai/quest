@@ -104,7 +104,7 @@ export class Theme {
 
 	/**
 	 * A quest as `! [M] Title`: its marker (none when `undefined`), size label
-	 * in its size colour, and name. An epic, or a title `quest check` would
+	 * in its size colour, and name. An unsized epic, or a title `quest check` would
 	 * reject, prints as written.
 	 */
 	private quest(docs: Map<string, Doc>, path: string, marker: Marker | undefined): Span {
