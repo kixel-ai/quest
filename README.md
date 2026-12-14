@@ -1125,10 +1125,12 @@ its own. When a merge removes a quest, the watcher deletes each epic README
 left with no child that names no size and owes no `## Waiting`,
 `## Scheduled`, `## Required` or `## Closes` entry, then each parent that
 empties in turn, and drops or unlinks links to them as `quest rm` does. A
-sized README is the epic's final work and stays, as do the root and the
-milestones. The own queue does this for each pick; on a drop for an unsized
-title, the watcher merges the base into the PR, as for a dangling link, and
-requeues only when the result passes those checks.
+sized README is the epic's final work and stays, as do the root, the
+milestones, and a README `quest check` rejects for anything but its emptied
+title, such as a misleveled `### Waiting`. The own queue does this for each
+pick; on a drop for an unsized title, the watcher merges the base into the
+PR, as for a dangling link, and requeues only when `quest check` then finds
+nothing.
 
 ### The watcher's own queue
 

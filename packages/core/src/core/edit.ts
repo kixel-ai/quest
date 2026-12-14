@@ -19,7 +19,7 @@ import {
 	rooted,
 	withoutFragment,
 } from "./doc";
-import { HEADINGS, LIST_SECTIONS, finishedMilestone } from "./rules";
+import { HEADINGS, LIST_SECTIONS, UNSIZED, check, finishedMilestone } from "./rules";
 
 /** One quest document as loaded: its repository-relative path and source text. */
 export interface Source {
@@ -189,21 +189,37 @@ const OBLIGATIONS = ["Waiting", "Scheduled", "Required", "Closes"];
 /**
  * The grouping epic READMEs that removing the `removed` quests from `sources` left with no child, then each parent
  * that removing those empties in turn. Only an unsized README owing no obligation counts: a sized one is the epic's
- * own final work, and an obligation, a malformed title, the root and the milestones stay for `quest check`.
+ * own final work, and an obligation, a malformed title, any `quest check` finding on it but the unsized title its
+ * emptying causes, the root and the milestones stay for `quest check`. `exists` answers for non-quest link targets.
  */
-export function emptiedEpics(sources: readonly Source[], removed: readonly string[]): Set<string> {
+export function emptiedEpics(
+	sources: readonly Source[],
+	removed: readonly string[],
+	exists: (path: string) => boolean,
+): Set<string> {
 	const docs = new Map(sources.map((source) => [source.path, source.text]));
+	const parsed = new Map(sources.map((source) => [source.path, parse(source.path, source.text)]));
+	// A malformed section, such as a misleveled `### Waiting`, may still hold an obligation `has` cannot see.
+	let malformed: Set<string> | undefined;
+	const flagged = (path: string) => {
+		malformed ??= new Set(
+			check([...parsed.values()], exists)
+				.filter((finding) => finding.message !== UNSIZED)
+				.map((finding) => finding.path),
+		);
+		return malformed.has(path);
+	};
 	const emptied = new Set<string>();
 	const pending = [...removed];
 	for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
 		const readme = `${owner(path)}/README.md`;
-		const text = docs.get(readme);
-		if (text === undefined || emptied.has(readme) || permanent(readme)) continue;
-		const doc = parse(readme, text);
+		const doc = parsed.get(readme);
+		if (doc === undefined || emptied.has(readme) || permanent(readme)) continue;
 		const grouping =
 			doc.title?.literal === true &&
 			!doc.title.text.startsWith("[") &&
-			!OBLIGATIONS.some((heading) => has(doc, heading));
+			!OBLIGATIONS.some((heading) => has(doc, heading)) &&
+			!flagged(readme);
 		if (!grouping || [...docs.keys()].some((other) => !emptied.has(other) && holds(readme, other))) continue;
 		emptied.add(readme);
 		pending.push(readme);

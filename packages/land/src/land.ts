@@ -534,7 +534,7 @@ function prune(dir: string, head: string, recovery: boolean, epics: boolean): Pr
 		: fixEdits(dir, tree.sources, tree.exists);
 	// Dropping finished links may have dropped an epic's last `Required` entry, so judge the edited texts.
 	const current = tree.sources.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
-	const emptied = epics ? emptiedEpics(current, removedQuests(dir)) : new Set<string>();
+	const emptied = epics ? emptiedEpics(current, removedQuests(dir), tree.exists) : new Set<string>();
 	if (emptied.size > 0) {
 		for (const path of emptied) texts.delete(path);
 		for (const [path, text] of remove(current, (path) => emptied.has(path))) texts.set(path, text);

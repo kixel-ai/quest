@@ -165,7 +165,7 @@ export function readRemoval(state: string, number: number): Removal | undefined 
 export function endPick(state: string, number: number, pick: string): void {
 	if (requeuedHeads(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
 }
-/** Whether every quest link in `tree` resolves and every quest names a size, as `quest check` reads it. */
+/** Whether `quest check` finds nothing in `tree`: a repair that fixed one finding but left another would only drop again. */
 function repaired(root: string, tree: string): boolean {
 	let read: ReturnType<typeof committedSources>;
 	try {
@@ -174,9 +174,7 @@ function repaired(root: string, tree: string): boolean {
 		return false;
 	}
 	const docs = read.sources.map((source) => parse(source.path, source.text));
-	return !check(docs, read.exists).some(
-		(finding) => finding.message.startsWith(`${DANGLING}:`) || finding.message === UNSIZED,
-	);
+	return check(docs, read.exists).length === 0;
 }
 
 const MERGER = "quest land watch";

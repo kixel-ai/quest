@@ -124,6 +124,8 @@ describe("emptiedEpics", () => {
 	const quest = (title: string) => `# [S] ${title}\n\n## Goal\n\nG.\n`;
 	const group = (title: string, extra = "") => `# ${title}\n\n## Goal\n\nG.\n${extra}`;
 	const tree = (files: Record<string, string>) => Object.entries(files).map(([path, text]) => ({ path, text }));
+	const empties = (sources: ReturnType<typeof tree>, removed: string[]) =>
+		emptiedEpics(sources, removed, (path) => sources.some((source) => source.path === path));
 
 	test("cascades up unsized grouping READMEs, one carrying a Plan, and stops at the milestone", () => {
 		const sources = tree({
@@ -132,12 +134,12 @@ describe("emptiedEpics", () => {
 			"quest/m0/outer/README.md": group("Outer", "\n## Plan\n\nShared decisions.\n"),
 			"quest/m0/outer/inner/README.md": group("Inner"),
 		});
-		expect([...emptiedEpics(sources, ["quest/m0/outer/inner/last.md"])].sort()).toEqual([
+		expect([...empties(sources, ["quest/m0/outer/inner/last.md"])].sort()).toEqual([
 			"quest/m0/outer/README.md",
 			"quest/m0/outer/inner/README.md",
 		]);
 		// A milestone or the root left empty stays.
-		expect(emptiedEpics(sources, ["quest/m0/x.md", "quest/y.md"]).size).toBe(0);
+		expect(empties(sources, ["quest/m0/x.md", "quest/y.md"]).size).toBe(0);
 	});
 
 	test("keeps an epic with a surviving or added child, a sized one, an obligation, or a malformed title", () => {
@@ -155,7 +157,7 @@ describe("emptiedEpics", () => {
 		const removed = ["kept", "sized", "waits", "needs", "owns", "bad", "untitled"].map(
 			(dir) => `quest/m0/${dir}/a.md`,
 		);
-		expect(emptiedEpics(sources, removed).size).toBe(0);
+		expect(empties(sources, removed).size).toBe(0);
 		// A parent keeps a sibling epic's subtree.
 		const parent = tree({
 			"quest/m0/p/README.md": group("P"),
@@ -163,7 +165,24 @@ describe("emptiedEpics", () => {
 			"quest/m0/p/two/README.md": group("Two"),
 			"quest/m0/p/two/left.md": quest("Left"),
 		});
-		expect([...emptiedEpics(parent, ["quest/m0/p/one/a.md"])]).toEqual(["quest/m0/p/one/README.md"]);
+		expect([...empties(parent, ["quest/m0/p/one/a.md"])]).toEqual(["quest/m0/p/one/README.md"]);
+	});
+
+	test("keeps a README `quest check` rejects for more than its unsized title, so the finding still surfaces", () => {
+		const base = {
+			"quest/README.md": "# Quests\n\n## Goal\n\nG.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nG.\n",
+			"quest/m0/plain/README.md": group("Plain"),
+		};
+		const removed = ["quest/m0/plain/a.md", "quest/m0/odd/a.md"];
+		// `has` sees only `## ` sections, so a misleveled wait or a broken link would vanish with its README.
+		for (const odd of [
+			group("Odd", "\n### Waiting\n\n- A maintainer approves the rollout\n"),
+			group("Odd", "\nSee [gone](/quest/m0/gone.md).\n"),
+		])
+			expect([...empties(tree({ ...base, "quest/m0/odd/README.md": odd }), removed)]).toEqual([
+				"quest/m0/plain/README.md",
+			]);
 	});
 });
 

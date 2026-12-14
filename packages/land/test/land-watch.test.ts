@@ -1752,7 +1752,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			}
 		});
 	}
-	for (const kind of ["opted in", "default off", "with another failure"] as const) {
+	for (const kind of ["opted in", "default off", "with another failure", "with an unrelated finding"] as const) {
 		test(`a failed build's emptied grouping epic ${kind === "opted in" ? "is removed by merging its base, without a model" : `is handed back ${kind}`}`, async () => {
 			const { repo, state, context } = setup();
 			const group = "# Group\n\n## Goal\n\nGroup.\n\n## Plan\n\nShared decisions.\n";
@@ -1767,6 +1767,8 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 				"quest/m0/group/y.md": null,
 				...(kind === "default off" ? { "quest.toml": "[land]\nprune_empty_epics = true\n" } : {}),
 				...(kind === "with another failure" ? { "quest/m0/b.md": "# B\n\n## Goal\n\nUnsized.\n" } : {}),
+				// Neither dangling nor unsized, so only validating the whole repaired tree sees it.
+				...(kind === "with an unrelated finding" ? { "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
 			});
 			// The base finished x meanwhile, so the merge leaves the group README with no child.
 			const built = repo.advance({ "quest/m0/group/x.md": null });
