@@ -147,6 +147,33 @@ export function onGitHub(
 			const { owner: at, number, sha } = variables;
 			const pulls = at === owner ? upstreamPulls : forkPulls;
 			const result = (repository: object) => json({ data: { repository } });
+			if (query.includes("reviewThreads(first:")) {
+				const number = Number(/p(\d+): pullRequest/.exec(query)![1]);
+				const headRefOid = pulls.find((p) => p.number === number)!.sha ?? baseTip;
+				const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+				const comment = (row: GitHubComment) => ({
+					body: row.body,
+					author: { __typename: row.user.type, login: row.user.login },
+					authorAssociation: row.author_association ?? "COLLABORATOR",
+					createdAt: row.created_at,
+					submittedAt: row.submitted_at,
+				});
+				return result({
+					[`p${number}`]: {
+						headRefOid,
+						commits: page([{ commit: { oid: headRefOid } }]),
+						comments: page(writes.comments.map(comment)),
+						reviews: page(writes.reviews.map(comment)),
+						reviewThreads: page(
+							writes.inline.map((row) => ({
+								path: row.path,
+								line: row.line,
+								comments: page([comment(row)]),
+							})),
+						),
+					},
+				});
+			}
 			if (query.includes("query QuestParent(")) return result({ object: { oid: baseTip } });
 			if (query.includes("query ReviewBase("))
 				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
@@ -334,22 +361,6 @@ export function onGitHub(
 		// The gate's walk of the head's merges of the base reads its commits from the checkout.
 		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname))
 			return (await objects(url, init))!;
-		// No closed PR here carries the queue's landing comment; `comments`, `reviews`, and `inline` are every open PR's.
-		if (
-			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&
-			(init?.method ?? "GET") === "GET"
-		)
-			return json(writes.comments.map((row) => ({ author_association: "COLLABORATOR", ...row })));
-		if (
-			/^\/repos\/(acme|upstream)\/widget\/pulls\/\d+\/reviews$/.test(url.pathname) &&
-			(init?.method ?? "GET") === "GET"
-		)
-			return json(writes.reviews.map((row) => ({ author_association: "COLLABORATOR", ...row })));
-		if (
-			/^\/repos\/(acme|upstream)\/widget\/pulls\/\d+\/comments$/.test(url.pathname) &&
-			(init?.method ?? "GET") === "GET"
-		)
-			return json(writes.inline.map((row) => ({ author_association: "COLLABORATOR", ...row })));
 		throw new Error(`unexpected ${init?.method ?? "GET"} ${url.pathname}`);
 	});
 	return writes;

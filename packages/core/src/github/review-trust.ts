@@ -21,6 +21,7 @@ import {
 	repositoryPath,
 	string,
 } from "./client";
+import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { history } from "./history";
 import { canPush, pullAuthor } from "./signals";
@@ -241,31 +242,25 @@ export function boundComments(comments: WriterComment[], budget = WRITER_COMMENT
  * has no network to verify them.
  */
 export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
-	const path = repositoryPath(pr);
+	const activity = (await readActivity(github, pr, [pr.number])).get(pr.number)!;
+	if (activity.moved) throw new Error(`the head of PR #${pr.number} changed while it was read; retry`);
 	const rows: { row: ObjectValue; at: unknown; on?: string }[] = [
-		...(await github.all(`${path}/issues/${pr.number}/comments?per_page=100`)).map((row) => ({
-			row,
-			at: row.created_at,
-		})),
-		...(await github.all(`${path}/pulls/${pr.number}/reviews?per_page=100`)).map((row) => ({
-			row,
-			at: row.submitted_at,
-		})),
-		// GitHub lists inline diff comments apart from both, and an outdated one has no current line.
-		...(await github.all(`${path}/pulls/${pr.number}/comments?per_page=100`)).map((row) => ({
-			row,
-			at: row.created_at,
-			on: typeof row.line === "number" ? `${string(row.path)}:${row.line}` : string(row.path),
-		})),
+		...activity.comments.map((row) => ({ row, at: row.createdAt })),
+		...activity.reviews.map((row) => ({ row, at: row.submittedAt })),
 	];
+	for (const thread of activity.reviewThreads) {
+		const path = string(thread.path);
+		const on = typeof thread.line === "number" ? `${path}:${thread.line}` : path;
+		for (const row of array(object(thread.comments).nodes)) rows.push({ row, at: row.createdAt, on });
+	}
 	const writers = new Map<string, boolean>();
 	const found: WriterComment[] = [];
 	for (const { row, at, on } of rows) {
 		const body = typeof row.body === "string" ? row.body.trim() : "";
-		const user = row.user == null ? null : object(row.user);
-		if (body === "" || typeof at !== "string" || user === null || user.type !== "User") continue;
+		const user = row.author == null ? null : object(row.author);
+		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
 		const login = string(user.login);
-		const association = row.author_association;
+		const association = row.authorAssociation;
 		const key = `${login.toLowerCase()}:${String(association)}`;
 		if (!writers.has(key)) writers.set(key, await canPush(github, pr, { login, bot: false, association }));
 		if (!writers.get(key)) continue;
