@@ -1,4 +1,4 @@
-# Quest posts every session's telemetry to Kixel Quest
+# [S] Quest posts every session's telemetry to Kixel Quest
 
 ## Goal
 

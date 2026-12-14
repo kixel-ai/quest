@@ -8,7 +8,7 @@ Verify end to end that the stateless B2 cache Worker serves the cache routes, th
 
 - ✅ Replace the provisioned Grafana checks from [#1665](https://github.com/kixel-ai/quest/pull/1665) with the built-in dashboard checks. Keep the original cutover, data parity and maintainer trial requirements.
 - Check that the page, assets and named reads require Access while machine routes retain their own authentication. Verify imports against GitHub, a milestone and its claim, a queued PR and a cross-repository fix traced to its culprit. Compare a complete UTC window against `quest query`, including a mature PR with seven days of follow-up in `v_escaped_bugs`. Compare actual and missing host readings. Dispute verification stays with the [sender](https://github.com/kixel-ai/quest/pull/2028).
-- After both waits clear, record evidence and any usability issues in the completion PR. Close [#1264](https://github.com/kixel-ai/quest/issues/1264) when all the epic's work is complete.
+- After both waits clear, record evidence and any usability issues in the completion PR. Leave [#1264](https://github.com/kixel-ai/quest/issues/1264) for the epic completion PR.
 
 ## Waiting
 
