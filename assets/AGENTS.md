@@ -111,6 +111,7 @@ Abandon unneeded quests via `quest rm` (fix reported mentions, explain why in PR
 
 - Run subagents in isolated worktrees as harness-managed tasks. Across compaction, trust fresh forge/tree state over memory.
 - Before each native/delegated dispatch the coordinator runs `quest gate admit --try` on the target host. On busy (exit 3), start at most one background `quest gate admit` waiter per busy host and continue triage, merges, other hosts and questions. Never block or loop on admission. Each success (including a waiter's) admits one dispatch on that host. At 5 minutes old, recheck with `--try` before dispatch.
+- Before handing back decisions or blockers, start/iterate workers follow the Workspace checkpoint rule. Preserve worktrees with unpushed work.
 - Relay no interim updates; report finished subagents briefly (PR URL, draft state, open decisions + recommendations). Start fix rounds/follow-ups fresh (brief, directives, report, branch) unless uncommitted state or a running process is costly to move.
 - Post a PR comment opening with `Maintainer decision` before dispatching PR decision answers. Share blockers two agents hit in later briefs, reporting once.
 - Resume (or restart with PR, worktree, and `quest status <pr>` hold token) agents stopped early by interim updates, transient errors, or unrequested cancellation. Wait out rate limits without spawning (not usage limits; see below).
