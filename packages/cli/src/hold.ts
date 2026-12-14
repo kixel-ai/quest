@@ -256,29 +256,39 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		throw new Refusal(
 			`${snapshot.url} head ${sha} fails quest check against ${snapshot.base}:\n${findings.map(formatFinding).join("\n")}\nfix the PR, then land it again`,
 		);
-	// A `--base` claim keeps its quest held through its retirement PR, which lands only after the claim's PR.
-	const trunk = string(object(await (await labels.github.request(repositoryPath(pr))).json()).default_branch);
-	await retire(labels.github, pr, snapshot, sha, trunk);
+	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
+	const trunk = string(repository.default_branch);
 	const needs = await requirements(labels.github, pr, snapshot.base);
-	if (needs.checks.some((check) => check.name === LAND_CHECK)) {
+	const gated = needs.checks.some((check) => check.name === LAND_CHECK);
+	const readyToLand = async () => {
+		const fresh = await unchanged();
+		await unsignaled(labels.github, pr, snapshot.url, sha);
+		if (!gated && !fresh.queue && fresh.unapproved && repository.allow_auto_merge !== true)
+			throw new Refusal(
+				`${snapshot.url} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
+			);
+		return fresh;
+	};
+	const prepare = async () => {
+		const fresh = await readyToLand();
+		// Opening the retirement PR writes to GitHub. Finish preflight first and recheck after the round trips.
+		const kind = await retire(labels.github, pr, fresh, sha, trunk);
+		return kind === "none" ? fresh : readyToLand();
+	};
+	if (gated) {
 		if (named !== undefined)
 			deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
-		const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
-		await unchanged();
-		// A finding or decision posted during the quest check above would otherwise ride into the queue.
-		await unsignaled(labels.github, pr, snapshot.url, sha);
+		await prepare();
 		return enqueue(labels.github, snapshot.id, snapshot.head, method);
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {
 		if (named !== undefined && named !== "merge")
 			deps.warn(`${snapshot.url} lands through a merge queue, which applies its own merge method`);
-		const fresh = await unchanged();
-		await unsignaled(labels.github, pr, snapshot.url, sha);
+		const fresh = await prepare();
 		return pick(labels, fresh, named ?? "merge");
 	}
-	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 	const method = mergeMethod(repository, named, snapshot.url);
 	if (!direct) {
 		// Otherwise auto-merge must be on.
@@ -306,13 +316,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			`${snapshot.url} head ${snapshot.head} does not contain ${snapshot.base} at ${base}; merge the base and rerun the repository's checks before landing`,
 		);
 	}
-	const fresh = await unchanged();
-	// A decision posted since the check above leaves the head as it was, so `expectedHeadOid` would not refuse it.
-	await unsignaled(labels.github, pr, snapshot.url, sha);
-	if (fresh.unapproved && repository.allow_auto_merge !== true)
-		throw new Refusal(
-			`${snapshot.url} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
-		);
+	const fresh = await prepare();
 	const submit = (action: "merge" | "arm") => labels.github.land({ action, id: fresh.id, head: fresh.head, method });
 	// Only --direct reaches here without auto-merge on; it merges at once rather than arm what GitHub refuses.
 	if (!fresh.unapproved && (repository.allow_auto_merge !== true || immediateMerge(fresh.mergeState, fresh.queue)))

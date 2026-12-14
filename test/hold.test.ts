@@ -1504,6 +1504,19 @@ describe("merge --land of a --base claim", () => {
 	const ARM = `enablePullRequestAutoMerge ${HEAD} MERGE`;
 	const link = `https://github.com/example/project/blob/main/${Retirements.QUEST}`;
 
+	test("a release PR writes nothing when preflight refuses to land", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		new Retirements(pull);
+		pull.allowAutoMerge = false;
+		await expect(merge(pull)).rejects.toThrow("auto-merge disabled");
+		expect(pull.writes).toEqual([]);
+		pull.allowAutoMerge = true;
+		pull.comparison = "diverged";
+		await expect(merge(pull)).rejects.toThrow("does not contain release");
+		expect(pull.writes).toEqual([]);
+	});
+
 	test("a release PR opens its quest's deletion-only retirement PR on main first, and reuses it on a retry", async () => {
 		const pull = new FakePull();
 		pull.baseRef = "release";

@@ -66,10 +66,11 @@ export async function retire(
 	{ url, branch, base, body }: { url: string; branch: string; base: string; body: string },
 	sha: string,
 	trunk: string,
-): Promise<void> {
+) {
 	const needs = retirement(branch, base, trunk);
 	if (needs.kind === "backport") await prepare(github, pull, url, needs.branch, base, trunk);
 	if (needs.kind === "retirement") await merged(github, pull, url, body, sha, needs.branch, base, trunk);
+	return needs.kind;
 }
 
 async function prepare(

@@ -5,6 +5,7 @@ import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfi
 import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
+import { identity, observation } from "../src/shared/repositories";
 import { seedIssues } from "../src/shared/issues";
 import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { pins } from "../src/shared/releases";
@@ -869,7 +870,7 @@ test("a landing recorded without its default branch is judged by the one its rep
 	);
 	const at = new Date().toISOString().slice(0, 19).replace("T", " ");
 	const landed = (number: number, base: string) => {
-		// Written before 0051, the row has no default branch and reads as NULL.
+		// Written before 0052, the row has no default branch and reads as NULL.
 		const { default_branch: _, ...row } = seedPull({
 			repository,
 			number,
@@ -891,7 +892,10 @@ test("a landing recorded without its default branch is judged by the one its rep
 		{ quest: "quest/m0/main.md" },
 		{ quest: "quest/m0/release.md" },
 	]);
-	// Once one does, the landing on it frees its branch, and the one on the release branch still holds.
+	// The startup listing supplies the default even if the repository never gets another PR.
+	const repo = identity({ id, full_name: repository, default_branch: "main" });
+	await insert(db, "repository_names", [observation(repo, new Date().toISOString(), "seed")]);
+	expect(await claims()).toEqual([{ quest: "quest/m0/current.md" }, { quest: "quest/m0/release.md" }]);
 	await insert(db, "pulls", [
 		seedPull({
 			repository,

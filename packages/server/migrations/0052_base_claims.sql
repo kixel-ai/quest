@@ -2,7 +2,10 @@
 -- repository's default branch frees its branch, as `held()` decides, and an open deletion-only PR from
 -- `retire/<quest branch>` keeps holding the quest once GitHub deletes that branch.
 ALTER TABLE pulls ADD COLUMN IF NOT EXISTS default_branch LowCardinality(Nullable(String)) DEFAULT NULL
-	COMMENT 'The repository''s default branch when the row was written; NULL when what wrote it did not carry it (rows before 0051, replayed seeds), read as the repository''s latest recorded one.' AFTER base;
+	COMMENT 'The repository''s default branch when the row was written; NULL when what wrote it did not carry it (rows before 0052, replayed seeds), read as the repository''s latest recorded one.' AFTER base;
+
+ALTER TABLE repository_names ADD COLUMN IF NOT EXISTS default_branch LowCardinality(Nullable(String)) DEFAULT NULL
+	COMMENT 'Default branch observed in repository metadata, including the startup and hourly installation listings.';
 
 -- 0017's claims, with a branch freed only by a landing on the default branch. A PR's quest names the claim its head
 -- branch holds, a retirement branch's included. A row that recorded no default branch is judged by the latest one its
@@ -12,8 +15,15 @@ CREATE OR REPLACE VIEW v_claims AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 landed AS (SELECT repository_id, if(repository_id = 0, repository, ''), base, number, candidate FROM queue_landings FINAL),
 trunks AS (
-	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(default_branch, updated_at) AS trunk
-	FROM pulls FINAL WHERE default_branch IS NOT NULL GROUP BY repository_id, unresolved
+	SELECT repository_id, unresolved, argMax(default_branch, observed) AS trunk
+	FROM (
+		SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, default_branch, updated_at AS observed
+		FROM pulls FINAL WHERE default_branch IS NOT NULL
+		UNION ALL
+		SELECT repository_id, '' AS unresolved, default_branch, at AS observed
+		FROM repository_names FINAL WHERE default_branch IS NOT NULL
+	)
+	GROUP BY repository_id, unresolved
 )
 -- The claim's open PR, linked unless its repository's name is marked, else its claim branch.
 SELECT repository, repository_id, unresolved, quest,
