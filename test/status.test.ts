@@ -1166,6 +1166,36 @@ describe("the review record", () => {
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
+	test("an older writer's plain pass cannot clear a held pass on the same commit", async () => {
+		const history = { [A]: [held(A)] };
+		const found = await read({ statuses: { [A]: passed(A) }, history });
+		expect(found.status.decisions).toBe("pending");
+	});
+
+	function held(sha: string) {
+		return {
+			context: "quest review",
+			description: "Review: passed, decisions",
+			creator: { type: "User", login: "writer" },
+			target_url: passed(sha).targetUrl,
+		};
+	}
+
+	test("a force push preserves a writer hold even on an ancestor of the removed head, only for its base", async () => {
+		const options = { statuses: { [A]: passed(A) }, formerHeads: { [C]: [B] } };
+		const readWith = async (row: Node) => (await read({ ...options, history: { [B]: [row] } })).status;
+		expect((await readWith(held(B))).decisions).toBe("pending");
+		expect((await readWith({ ...held(B), target_url: passed(A).targetUrl })).decisions).toBe("clear");
+		expect(
+			(
+				await readWith({
+					...held(B),
+					creator: { type: "User", login: "alice" },
+				})
+			).decisions,
+		).toBe("clear");
+	});
+
 	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {
 		for (const [description, decisions] of [
 			["Review: passed, decisions", "pending"],

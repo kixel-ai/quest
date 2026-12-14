@@ -85,6 +85,54 @@ export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findi
 	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
 }
 
+// A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
+// keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
+const REWRITES = `query ReviewRewrites($owner: String!, $repo: String!, $number: Int!, $before: String) {
+	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+		timelineItems(last: 100, before: $before, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+			pageInfo { hasPreviousPage startCursor }
+			nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } }
+		}
+	} }
+}`;
+const FORMER = `query FormerReviews($owner: String!, $repo: String!, $number: Int!, $head: String!, $before: String) {
+	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+		baseRef { compare(headRef: $head) { commits(last: 100, before: $before) {
+			pageInfo { hasPreviousPage startCursor }
+			nodes { oid status { context(name: "${REVIEW_CONTEXT}") { id } } }
+		} } }
+	} }
+}`;
+
+async function* reviewedCommits(github: GitHubReader, pr: PullRequest, statuses?: ReviewStatus[]) {
+	for (const { oid } of statuses ?? (await reviewStatuses(github, pr))) yield oid;
+	const { owner, repo, number } = pr;
+	const heads = new Set<string>();
+	let before: string | null = null;
+	for (;;) {
+		const data = await github.graphql(REWRITES, { owner, repo, number, before });
+		const events = object(object(object(data.repository).pullRequest).timelineItems);
+		for (const event of array(events.nodes)) heads.add(string(object(event.beforeCommit).oid));
+		const page = object(events.pageInfo);
+		if (!page.hasPreviousPage) break;
+		before = string(page.startCursor);
+	}
+	for (const head of heads) {
+		before = null;
+		for (;;) {
+			const data = await github.graphql(FORMER, { owner, repo, number, head, before });
+			const base = object(object(object(data.repository).pullRequest).baseRef);
+			const commits = object(object(base.compare).commits);
+			for (const commit of array(commits.nodes))
+				if (commit.status != null && object(commit.status).context != null)
+					yield string(commit.oid).toLowerCase();
+			const page = object(commits.pageInfo);
+			if (!page.hasPreviousPage) break;
+			before = string(page.startCursor);
+		}
+	}
+}
+
 /**
  * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history,
  * attests decisions flagged on the branch: they stay pending until the maintainer's pick, so a later review from a
@@ -93,10 +141,16 @@ export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findi
  * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
  * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
-	const reviewed = new Set((await reviewStatuses(github, pr)).map((each) => each.oid));
+export async function flaggedDecisions(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	statuses?: ReviewStatus[],
+): Promise<boolean> {
+	const reviewed = new Set<string>();
 	const writers = new Map<string, boolean>();
-	for (const sha of reviewed) {
+	for await (const sha of reviewedCommits(github, pr, statuses)) {
+		if (reviewed.has(sha)) continue;
+		reviewed.add(sha);
 		const rows = await github.all(`${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`);
 		for (const row of rows) {
 			if (row.context !== REVIEW_CONTEXT) continue;

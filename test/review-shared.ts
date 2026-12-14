@@ -277,6 +277,10 @@ export function onGitHub(
 					},
 				});
 			}
+			if (query.includes("query ReviewRewrites(")) {
+				const timelineItems = { nodes: [], pageInfo: { hasPreviousPage: false } };
+				return json({ data: { repository: { pullRequest: { timelineItems } } } });
+			}
 			if (query.includes("query ReviewStatuses(")) {
 				const newest = new Map<string, Record<string, unknown>>();
 				writes.statuses.forEach((status, i) =>

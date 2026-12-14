@@ -145,8 +145,13 @@ class FakePull {
 				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
 			});
+		if (/^\/repos\/example\/project\/commits\/[0-9a-f]{40}\/statuses$/.test(url.pathname)) return json(200, []);
 		if (url.pathname === "/graphql") {
 			const query = String(body.query);
+			if (query.includes("query ReviewRewrites(")) {
+				const timelineItems = { nodes: [], pageInfo: { hasPreviousPage: false } };
+				return json(200, { data: { repository: { pullRequest: { timelineItems } } } });
+			}
 			if (query.includes("collaborators(")) {
 				const login = String((body.variables as ObjectValue).login);
 				return collaborator(login, this.forbidden.has(login) ? 403 : login === "maintainer" ? "write" : 404);
