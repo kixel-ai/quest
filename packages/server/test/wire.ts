@@ -15,14 +15,13 @@ import type { Body, Endpoint } from "../src/wire";
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
-// `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
 // `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
 	records: "breakerVerdict" | "planAdvice";
 	reviews: "risk";
-	decisions: "outcome" | "disputes" | "dialogId";
+	decisions: "outcome" | "disputes";
 };
 
 /**
@@ -437,6 +436,7 @@ export const CANONICAL = {
 					actor: { role: "implementing", ...seat, arm: "A", cohort: "m-writer-effort" },
 					category: "scope",
 					surfaced: true,
+					dialogId: "call_1",
 					recommended: "Keep it",
 					picked: "Keep it",
 					answer: "agreed",
