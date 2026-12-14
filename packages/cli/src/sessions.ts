@@ -148,6 +148,20 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	return start.origin === null ? null : [start.origin];
 };
 
+/**
+ * The version `token-max --version` prints, whose release fixes the rates it prices with, or null when it is not
+ * installed.
+ */
+export function tokenMaxVersion(): string | null {
+	const result = spawnSync("token-max", ["--version"], { encoding: "utf8" });
+	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+	if (result.error) throw result.error;
+	if (result.status !== 0) throw new Error(`token-max --version exited ${result.status}: ${result.stderr.trim()}`);
+	const version = result.stdout.trim();
+	if (version === "") throw new Error("token-max --version printed no version");
+	return version;
+}
+
 /** Minimum token-max release for targeted session reads and how to install it. */
 export const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install --locked token-max`";
 
@@ -381,6 +395,29 @@ export async function readPull(client: GitHub, repository: Repository, number: n
 	return response.ok ? pull(object(await response.json())) : null;
 }
 
+const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
+
+/** Saved targets constrain borrowing even though only fetch origins can attribute a borrower to a PR. */
+export function folderDestinations(sessions: Session[], started: StartedOf): (session: Session) => string[] {
+	const targets = (s: Session) => [
+		...(startOf(s, started)?.repositories ?? []),
+		...(s.recorded ? (s.repositories ?? []) : []),
+	];
+	const folders = new Map<string, Set<string>>();
+	for (const s of sessions) {
+		if (s.cwd === null || startOf(s, started)?.copied) continue;
+		const names = folders.get(where(s)) ?? new Set<string>();
+		for (const name of targets(s)) names.add(name);
+		folders.set(where(s), names);
+	}
+	return (s) => {
+		const own = targets(s);
+		return own.length || s.cwd === null || ownRepositories(s, started) !== null
+			? own
+			: [...(folders.get(where(s)) ?? [])];
+	};
+}
+
 /**
  * Which repositories the directory `cwd` on `host` belongs to: the session's own ({@link ownRepositories}), else those
  * another session in that exact directory on the same host fetched from ({@link fetchedFrom}), as after the checkout
@@ -389,7 +426,6 @@ export async function readPull(client: GitHub, repository: Repository, number: n
  */
 export function owners(sessions: Session[], started?: StartedOf): (session: Session) => string[] | null {
 	const own = (session: Session) => ownRepositories(session, started);
-	const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
 	const known = new Map<string, Set<string>>();
 	for (const session of sessions) {
 		const names = fetchedFrom(session, started);
@@ -452,7 +488,7 @@ export interface Fork {
 }
 
 /**
- * The PR `quest review`, `quest advise`, or `quest agent` recorded a session it started on, by URL so a same-numbered
+ * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered
  * PR in another repository never claims it, or null when it recorded on none; its branch; and, when fixed by the
  * command, its role.
  */

@@ -10,6 +10,7 @@ import {
 	type ReviewUpload,
 	decisionKey,
 	parseDecisions,
+	parseForgeAnswer,
 	parseReviews,
 	parseWorkerReviews,
 } from "../packages/core/src/core";
@@ -101,6 +102,7 @@ describe("parseReviews calibration fields", () => {
 		const parsed = parseReviews(post);
 		expect(parsed).toEqual(post);
 		expect(Object.keys(parsed.runs[0]!)).not.toContain("level");
+		expect(parsed.runs[0]).not.toHaveProperty("checkpoint");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!)).not.toContain("notes");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!.findings[0]!)).not.toContain("body");
 	});
@@ -383,21 +385,71 @@ describe("parseDecisions", () => {
 	});
 });
 
-test("review checkpoint snapshots are strict and older posts remain readable", () => {
+test("both receivers and forge reads preserve review checkpoints", () => {
 	const checkpoint = { round: 3, locked: false, remaining: 1, afkUnlocked: true, scores: { pick: 6 } };
 	const post = upload([run({ checkpoint })]);
+	const { runs, outcomes } = post;
+	const worker = { runs, outcomes };
+	expect(parseWorkerReviews(worker)).toEqual(worker);
+	const answer = { asOf: null, value: { pulls: [{ number: 1, ...worker }], next: null } };
+	expect(parseForgeAnswer("reviews", answer)).toEqual(answer);
 	expect(parseReviews(post)).toEqual(post);
+	const forge = (runs: unknown[]) =>
+		parseForgeAnswer("reviews", { asOf: null, value: { pulls: [{ number: 1, runs, outcomes }], next: null } });
+	const rejectUpload = (runs: unknown[]) => {
+		expect(() => parseReviews({ ...post, runs })).toThrow("checkpoint");
+		expect(() => parseWorkerReviews({ runs, outcomes })).toThrow("checkpoint");
+	};
 	for (const extra of [
 		{ round: 0 },
+		{ round: Number.MAX_SAFE_INTEGER - 1 },
 		{ remaining: 3 },
 		{ locked: true },
 		{ afkUnlocked: 1 },
-		{ scores: { shadow: 5 } },
 		{ scores: { pick: 11 } },
-		{ unknown: 1 },
-	])
-		expect(() => parseReviews(upload([run({ checkpoint: { ...checkpoint, ...extra } as never })]))).toThrow(
-			"checkpoint",
-		);
-	expect(() => parseReviews(upload([run({ checkpoint, outcome: "findings accepted" })]))).toThrow("status");
+		{ scores: { third: -1 } },
+	]) {
+		const invalid = [{ ...run(), checkpoint: { ...checkpoint, ...extra } }];
+		expect(() => forge(invalid)).toThrow("checkpoint");
+		rejectUpload(invalid);
+	}
+	for (const extra of [{ scores: { ...checkpoint.scores, future: 5 } }, { unknown: 1 }]) {
+		const extended = [{ ...run(), checkpoint: { ...checkpoint, ...extra } }];
+		expect(forge(extended)).toEqual(answer);
+		rejectUpload(extended);
+	}
+});
+
+test("moved acceptance shares the interim status and only the reviewed head holds a checkpoint", () => {
+	const checkpoint = {
+		round: 1,
+		locked: true,
+		remaining: 0,
+		afkUnlocked: false,
+		scores: { pick: 6 },
+	};
+	const status = "SC_moved";
+	const reviewed = run({ checkpoint, status, outcome: "findings accepted" });
+	const carry: ReviewRun = {
+		repository: reviewed.repository,
+		number: reviewed.number,
+		head: "c".repeat(40),
+		base: { ref: "main", sha: "d".repeat(40) },
+		outcome: "findings accepted",
+		status,
+		rounds: [],
+		carried: { from: reviewed.head, reason: "trivial change" },
+	};
+	const post = upload([reviewed, carry]);
+	const worker = { runs: post.runs, outcomes: post.outcomes };
+	expect(parseReviews(post)).toEqual(post);
+	expect(parseWorkerReviews(worker)).toEqual(worker);
+	for (const runs of [
+		[run({ checkpoint, outcome: "findings accepted" }), carry],
+		[{ ...reviewed, status: "" }, carry],
+		[reviewed, { ...carry, checkpoint }],
+	]) {
+		expect(() => parseReviews({ ...post, runs })).toThrow(/status|checkpoint/);
+		expect(() => parseWorkerReviews({ ...worker, runs })).toThrow(/status|checkpoint/);
+	}
 });

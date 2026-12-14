@@ -4,7 +4,7 @@
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
-import type { HarnessName, ReviewHarness } from "./agent";
+import type { HarnessName, ReviewHarness } from "./harness";
 
 /** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors and planning). */
 export const MODEL_ROLES = ["code", "review", "advice"] as const;
@@ -181,7 +181,7 @@ const drawArm = (path: string, shareB: number): Arm => {
 
 /**
  * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
- * 75% on `M`/`L`/`XL` (keeping a 25% control arm); 0% on `XS`/`S` and `advice` quests.
+ * 75% on `M`/`L`/`XL` (keeping a 25% control arm); `XS`/`S` and `advice` quests are not enrolled.
  */
 const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
 	M: 192,
@@ -191,14 +191,20 @@ const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
 
 /**
  * Whether quest `path` of `sized` and `role` draws pre-start `quest advise --quest <path>` before starting work,
- * hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
+ * undefined outside the experiment. Hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
  */
-export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean {
-	if (role !== "code") return false;
+export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean | undefined {
+	if (role !== "code") return undefined;
 	const share = PLAN_ADVICE_SHARE[sized];
-	if (share === undefined) return false;
+	if (share === undefined) return undefined;
 	const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
 	return byte < share;
+}
+
+/** The draw from the quest itself, absent for unsized epics and unenrolled quests. */
+export function questAdvice(doc: Doc): boolean | undefined {
+	const sized = size(doc);
+	return sized === null ? undefined : preStartAdvice(doc.path, sized, questRole(doc));
 }
 
 /**
@@ -212,7 +218,7 @@ export function questWriters(doc: Doc): {
 	arm: Arm | null;
 	cohort: string | null;
 	models: readonly Model[];
-	advise: boolean;
+	advise: boolean | undefined;
 } {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.

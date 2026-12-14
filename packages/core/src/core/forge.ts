@@ -852,7 +852,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 		}),
 	),
 	level: maybe((value, at, strict) => oneOf(SIZES)(storedSize(value), at, strict)),
-	checkpoint: maybe(parseCheckpoint),
+	checkpoint: maybe((value, _at, strict) => parseCheckpoint(value, strict)),
 	disputes: maybe(
 		list(
 			shape<PostedDispute>({
@@ -907,7 +907,7 @@ const reviewRun: Parse<ReviewRun> = (value, at, strict) => {
 		checkpoint !== undefined ||
 		outcome === "findings open"
 	)
-		return fail(at, "a carried run with no rounds, level, disputes, or open findings");
+		return fail(at, "a carried run with no rounds, level, disputes, checkpoint, or open findings");
 	return { ...fields, outcome, rounds: [], carried } satisfies CarriedRun;
 };
 

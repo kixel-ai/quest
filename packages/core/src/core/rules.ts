@@ -124,7 +124,7 @@ function uniqueCloses(found: Finding[], docs: Doc[]) {
 				found.push({
 					path: doc.path,
 					line,
-					message: `'## Closes' also lists ${issue} in ${first}. Keep it on the epic README.md or final quest and use '## Related' on the others`,
+					message: `'## Closes' also lists ${issue} in ${first}. Keep it on the sized epic README.md or final quest and use '## Related' on the others`,
 				});
 			}
 		}

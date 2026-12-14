@@ -1125,92 +1125,130 @@ fakes("a reviewer's new session gains no rounds past the branch's checkpoint", a
 	}
 });
 
-fakes("an acceptance no status attests leaves the checkpoint locked", async () => {
-	const s = setup();
-	const { repo } = s;
-	const github = onGitHub(repo, [{ number: 7, body: "" }]);
-	const responses = join(repo, ".tmp", "responses.md");
-	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
-	stubEnv("FAKE_DISPOSITION", "open");
-	try {
-		for (const args of [[], ["--responses", responses]])
-			expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
-		const fetching = globalThis.fetch;
-		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-			init?.method === "POST" &&
-			new URL(input).pathname.includes("/statuses/") &&
-			String(init.body).includes('"success"')
-				? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
-				: fetching(input, init),
-		);
-		const before = github.posts.length;
-		const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
-		expect(unattested.code).toBe(1);
-		// The post stored the accepted rounds before GitHub refused the success status.
-		expect(github.posts.length).toBe(before + 1);
-		stubGlobal("fetch", fetching);
-		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
-		const failed = github.posts.at(-1)!.runs[0]!;
-		expect(failed).toMatchObject({ checkpoint: { round: 2, locked: true } });
-		const success = await asked("--root", repo, "review", "--accept", "Fine.");
-		expect(success.code, success.stderr).toBe(0);
-		const accepted = github.posts.at(-1)!.runs[0]!;
-		rmSync(sessionFile(join(repo, ".git"), "feature"));
-		stubEnv("QUEST_INGEST_URL", "https://query.test");
-		stubEnv("QUEST_QUERY_TOKEN", "reader");
-		let posted = failed;
-		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-			if (new URL(input).origin !== "https://query.test") return fetching(input, init);
-			if ("carried" in posted) throw new Error("unexpected carry");
-			const { repository, head, status, level, checkpoint, base, outcome, rounds } = posted;
-			return new Response(
-				rounds
-					.map((r) =>
-						JSON.stringify({
-							repository,
-							head,
-							status,
-							level,
-							checkpoint: JSON.stringify(checkpoint),
-							base: base.sha,
-							outcome,
-							run: "snapshot",
-							turn: `${r.harness}:${r.session}:${r.round}`,
-							seat: r.seat,
-							score: r.score,
-							findings: r.findings.length,
-							rulings: [],
-							high: [],
-						}),
-					)
-					.join("\n"),
+for (const moved of [false, true])
+	fakes(`an unattested acceptance stays locked (moved head: ${moved})`, async () => {
+		const s = setup();
+		const { repo } = s;
+		const github = onGitHub(repo, [{ number: 7, body: "" }]);
+		const responses = join(repo, ".tmp", "responses.md");
+		write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+		stubEnv("FAKE_DISPOSITION", "open");
+		try {
+			for (const args of [[], ["--responses", responses]])
+				expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
+			const merge = (name: string) => {
+				moveBase(repo, (dir) => write(dir, name, "base change\n"));
+				git(repo, "worktree", "remove", join(repo, "..", "base"));
+				git(repo, "merge", "-q", "--no-edit", "origin/main");
+			};
+			if (moved) merge("first.md");
+			github.forbidden = true;
+			const count = github.posts.length;
+			const refused = await asked("--root", repo, "review", "--accept", "Fine.");
+			expect(refused.code).toBe(1);
+			expect(github.posts).toHaveLength(count);
+			github.forbidden = false;
+			expect((await quest("--root", repo, "review", "--new")).stderr).toContain("locked at its Round 2");
+			const fetching = globalThis.fetch;
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+				init?.method === "POST" &&
+				new URL(input).pathname.includes("/statuses/") &&
+				String(init.body).includes('"success"')
+					? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
+					: fetching(input, init),
 			);
-		});
-		// A later acceptance on the same diff must not answer the first one's interim failure.
-		const held = await quest("--root", repo, "review", "--new");
-		expect(held.stderr).toContain("locked at its Round 2");
-		posted = accepted;
-		const resumed = await quest("--root", repo, "review", "--new");
-		expect(resumed.code, resumed.stderr).toBe(0);
-		expect(github.posts.at(-1)!.runs[0]).toMatchObject({
-			checkpoint: { round: 3, locked: false, remaining: 1, afkUnlocked: false },
-		});
-		// Move to an empty checkout between every turn, including both halves of the AFK window.
-		for (const [run, round, locked, afkUnlocked] of [
-			[quest, 4, true, false],
-			[afk, 5, false, true],
-			[quest, 6, true, true],
-		] as const) {
+			const before = github.posts.length;
+			const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
+			expect(unattested.code).toBe(1);
+			// The post stored the accepted rounds before GitHub refused the success status.
+			expect(github.posts.length, unattested.stderr).toBe(before + 1);
+			stubGlobal("fetch", fetching);
+			expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+			const failed = github.posts.at(-1)!.runs.at(-1)!;
+			const failedCarry = moved ? github.posts.at(-1)!.runs[0]! : undefined;
+			if (moved) merge("second.md");
+			expect(failed).toMatchObject({ checkpoint: { round: 2, locked: true } });
+			const success = await asked("--root", repo, "review", "--accept", "Fine.");
+			expect(success.code, success.stderr).toBe(0);
+			const accepted = github.posts.at(-1)!.runs.at(-1)!;
+			const carry = moved ? github.posts.at(-1)!.runs[0]! : undefined;
+			if (carry) {
+				expect(carry.status).toBeDefined();
+				expect(accepted.status).toBe(carry.status);
+				expect(carry).not.toHaveProperty("checkpoint");
+				expect(carry.head).not.toBe(failedCarry!.head);
+			}
+			rmSync(sessionFile(join(repo, ".git"), "feature"));
+			stubEnv("QUEST_INGEST_URL", "https://query.test");
+			stubEnv("QUEST_QUERY_TOKEN", "reader");
+			let posted = failed;
+			let carries = failedCarry ? [[failedCarry.head, failedCarry.base.sha]] : [];
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				if (new URL(input).origin !== "https://query.test") return fetching(input, init);
+				if ("carried" in posted) throw new Error("unexpected carry");
+				const { repository, head, status, level, checkpoint, base, outcome, rounds } = posted;
+				return new Response(
+					rounds
+						.map((r) =>
+							JSON.stringify({
+								repository,
+								head,
+								carries,
+								status,
+								level,
+								checkpoint: JSON.stringify(checkpoint),
+								base: base.sha,
+								outcome,
+								run: "snapshot",
+								turn: `${r.harness}:${r.session}:${r.round}`,
+								seat: r.seat,
+								score: r.score,
+								findings: r.findings.length,
+								rulings: [],
+								high: [],
+							}),
+						)
+						.join("\n"),
+				);
+			});
+			// A later acceptance on the same diff must not answer the first one's interim failure.
+			const held = await quest("--root", repo, "review", "--new");
+			expect(held.stderr).toContain("locked at its Round 2");
+			posted = accepted;
+			if (carry) {
+				const exact = [carry.head, carry.base.sha];
+				for (const wrong of [
+					[],
+					[exact, ...carries],
+					[[carry.head, accepted.base.sha]],
+					[[accepted.head, carry.base.sha]],
+				]) {
+					carries = wrong;
+					expect((await quest("--root", repo, "review", "--new")).stderr).toContain("locked at its Round 2");
+				}
+				carries = [exact];
+			}
+			const resumed = await quest("--root", repo, "review", "--new");
+			expect(resumed.code, resumed.stderr).toBe(0);
+			expect(github.posts.at(-1)!.runs[0]).toMatchObject({
+				checkpoint: { round: 3, locked: false, remaining: 1, afkUnlocked: false },
+			});
+			// Move to an empty checkout between every turn, including both halves of the AFK window.
+			for (const [run, round, locked, afkUnlocked] of [
+				[quest, 4, true, false],
+				[afk, 5, false, true],
+				[quest, 6, true, true],
+			] as const) {
+				posted = github.posts.at(-1)!.runs[0]!;
+				rmSync(sessionFile(join(repo, ".git"), "feature"));
+				const result = await run("--root", repo, "review", "--new");
+				expect(result.code, result.stderr).toBe(0);
+				expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round, locked, afkUnlocked } });
+			}
 			posted = github.posts.at(-1)!.runs[0]!;
 			rmSync(sessionFile(join(repo, ".git"), "feature"));
-			const result = await run("--root", repo, "review", "--new");
-			expect(result.code, result.stderr).toBe(0);
-			expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round, locked, afkUnlocked } });
+			expect((await afk("--root", repo, "review", "--new")).stderr).toContain("already unlocked it once");
+		} finally {
+			unstubAllGlobals();
 		}
-		posted = github.posts.at(-1)!.runs[0]!;
-		rmSync(sessionFile(join(repo, ".git"), "feature"));
-		expect((await afk("--root", repo, "review", "--new")).stderr).toContain("already unlocked it once");
-	} finally {
-		unstubAllGlobals();
-	}
-});
+	});

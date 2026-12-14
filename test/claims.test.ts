@@ -1,4 +1,7 @@
+import { collaborator } from "./collaborator";
 import { expect, test } from "bun:test";
+import { destination } from "../packages/cli/src/claims";
+import { permission } from "../packages/core/src/github/permission";
 import { skipped } from "../packages/cli/src/start";
 import type { Claim, OpenPull } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
@@ -27,6 +30,7 @@ function github(world: {
 			requested.push(url.pathname + url.search);
 			const [, , owner, repo, ...rest] = url.pathname.split("/");
 			const name = `${owner}/${repo}`;
+			if (rest.length === 0) return Response.json({ default_branch: "main" });
 			if (rest.join("/") === "git/matching-refs/heads/quest/")
 				return Response.json(
 					Object.entries(world.refs[name] ?? {}).map(([ref, sha]) => ({ ref, object: { sha } })),
@@ -108,6 +112,35 @@ test("held reads no branches the caller already passed", async () => {
 	expect(requested.some((path) => path.includes("matching-refs"))).toBe(false);
 });
 
+test("only a truncated collaborator search without an exact login uses REST", async () => {
+	const paths: string[] = [];
+	const github = new GitHub({
+		token: "token",
+		quota: "fail",
+		now: () => 0,
+		sleep: async () => {},
+		warn: () => {},
+		fetch: async (input, init) => {
+			const path = new URL(String(input)).pathname;
+			paths.push(path);
+			if (path !== "/graphql") return Response.json({ permission: "read" });
+			const { login } = JSON.parse(String(init?.body)).variables;
+			const edges = [{ node: { login: "WRITER" }, permission: "MAINTAIN" }];
+			return Response.json({
+				data: { repository: { collaborators: { edges, pageInfo: { hasNextPage: login !== "write" } } } },
+			});
+		},
+	});
+	expect(await permission(github, upstream, "writer")).toEqual({ kind: "write" });
+	expect(await permission(github, upstream, "write")).toEqual({ kind: "no-write", role: "no" });
+	expect(await permission(github, upstream, "other")).toEqual({ kind: "no-write", role: "read" });
+	expect(paths).toEqual([
+		"/graphql",
+		"/graphql",
+		"/graphql",
+		"/repos/example/project/collaborators/other/permission",
+	]);
+});
 test("held names a claim's author as a contributor only when GitHub says they cannot push", async () => {
 	const permission: Record<string, number | string> = { writer: "write", reader: "read", gone: 404, hidden: 403 };
 	const requested: string[] = [];
@@ -117,16 +150,14 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 		now: () => 0,
 		sleep: async () => undefined,
 		warn: () => undefined,
-		fetch: async (input) => {
+		fetch: async (input, init) => {
 			const url = new URL(String(input));
 			requested.push(url.pathname);
 			if (url.pathname.endsWith("/git/matching-refs/heads/quest/")) return Response.json([]);
-			const asked = /\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
-			if (asked) {
-				const found = permission[asked[1]!]!;
-				return typeof found === "number"
-					? Response.json({ message: "no" }, { status: found })
-					: Response.json({ permission: found });
+			if (url.pathname === "/graphql") {
+				const { login } = JSON.parse(String(init?.body)).variables;
+				requested.push(login);
+				return collaborator(login, permission[login]);
 			}
 			if (url.searchParams.get("state") === "open")
 				return Response.json(
@@ -150,7 +181,7 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 	// in the listing is not named.
 	expect(found.claims.map((claim) => claim.contributor)).toEqual([null, "reader", "reader", "gone", null, null]);
 	// Each author's permission is read once.
-	expect(requested.filter((path) => path.endsWith("/collaborators/reader/permission"))).toHaveLength(1);
+	expect(requested.filter((path) => path === "reader")).toHaveLength(1);
 });
 
 test("skipped lists writers' claims alone, then each contributor's quests under one line with their newest activity", () => {
@@ -282,4 +313,121 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	expect(await landedHeads(client, upstream, marked)).toEqual([tested, commit]);
 	// A merge GitHub made itself names no queue's tested head, and reads no comments.
 	expect(await landedHeads(client, upstream, { ...marked, merge_commit_sha: "e".repeat(40) })).toEqual([commit]);
+});
+
+/** A GitHub where `someone/project` forks `example/project`, which keeps the quest tree, each with the given visibility. */
+function forkChain(visibility: { fork: boolean | undefined; parent: boolean | undefined }) {
+	const requested: string[] = [];
+	const info = (repository: { owner: string; repo: string }, extra: object) => ({
+		id: repository.owner === "example" ? 1 : 2,
+		owner: { login: repository.owner },
+		name: repository.repo,
+		default_branch: "main",
+		clone_url: `https://github.com/${repository.owner}/${repository.repo}.git`,
+		ssh_url: `git@github.com:${repository.owner}/${repository.repo}.git`,
+		...extra,
+	});
+	const client = new GitHub({
+		token: "test-token",
+		quota: "wait",
+		now: () => 0,
+		sleep: async () => undefined,
+		warn: () => undefined,
+		fetch: async (input) => {
+			const path = new URL(String(input)).pathname;
+			requested.push(path);
+			if (path === "/repos/someone/project")
+				return Response.json(
+					info(fork, {
+						private: visibility.fork,
+						fork: true,
+						parent: { owner: { login: "example" }, name: "project", private: visibility.parent },
+					}),
+				);
+			if (path === "/repos/example/project")
+				return Response.json(info(upstream, { private: visibility.parent, fork: false }));
+			if (path === "/repos/example/project/contents/quest/README.md") return Response.json({});
+			return new Response("not found", { status: 404 });
+		},
+	});
+	return { client, requested };
+}
+
+test.each([
+	{ fork: false, parent: false, to: "example", isolated: false },
+	{ fork: true, parent: true, to: "example", isolated: false },
+	// A security advisory's temporary fork: private, of a public repository, so never attributed to or probed on it.
+	{ fork: true, parent: false, to: "someone", isolated: true },
+])(
+	"a fork (private: $fork) of a parent (private: $parent) opens its PRs on $to",
+	async ({ fork: hidden, parent, to, isolated }) => {
+		const { client, requested } = forkChain({ fork: hidden, parent });
+		const found = await destination(client, fork, "");
+		expect(found).toEqual({
+			repository: { owner: to, repo: "project" },
+			id: to === "example" ? 1 : 2,
+			fixed: false,
+			isolated,
+		});
+		expect(requested.includes("/repos/example/project/contents/quest/README.md")).toBe(!isolated);
+	},
+);
+
+test.each([
+	{ fork: false, parent: false, to: "example", isolated: false },
+	{ fork: true, parent: true, to: "example", isolated: false },
+	// Fetching the public repository and pushing to its security advisory's fork works on that fork alone.
+	{ fork: true, parent: false, to: "someone", isolated: true },
+])(
+	"a checkout fetching the parent (private: $parent) and pushing to a fork (private: $fork) opens its PRs on $to",
+	async ({ fork: hidden, parent, to, isolated }) => {
+		const { client } = forkChain({ fork: hidden, parent });
+		expect(await destination(client, upstream, "", { pushed: fork })).toEqual({
+			repository: { owner: to, repo: "project" },
+			id: to === "example" ? 1 : 2,
+			fixed: false,
+			isolated,
+		});
+	},
+);
+
+test("a repository GitHub names no visibility for, or whose parent's it omits, fails rather than walking", async () => {
+	await expect(destination(forkChain({ fork: undefined, parent: false }).client, fork, "")).rejects.toThrow(
+		"GitHub names no visibility for /repos/someone/project",
+	);
+	await expect(destination(forkChain({ fork: true, parent: undefined }).client, fork, "")).rejects.toThrow(
+		"GitHub names no visibility for /repos/someone/project's parent",
+	);
+});
+
+test("held keeps a branch whose PR merged only into another branch, such as a release", async () => {
+	const merged = (ref: string, sha: string, into: string, n: number) => ({
+		label: `example:${ref}`,
+		head: { sha },
+		base: { ref: into },
+		merged_at: "2026-10-20T00:00:00Z",
+		merge_commit_sha: "f".repeat(40),
+		html_url: `https://github.com/example/project/pull/${n}`,
+	});
+	const { client } = github({
+		refs: {},
+		open: {},
+		closed: {
+			"example/project": [
+				merged("quest/m0/released", "a".repeat(40), "release", 1),
+				merged("quest/m0/landed", "b".repeat(40), "main", 2),
+			],
+		},
+	});
+	const tips = new Map([
+		["quest/m0/released", "a".repeat(40)],
+		["quest/m0/landed", "b".repeat(40)],
+	]);
+	const found = await held(client, { upstream: { repository: upstream, tips } }, [
+		"quest/m0/released",
+		"quest/m0/landed",
+	]);
+	// The default branch still keeps a quest only a release landed, until a deletion-only PR retires it.
+	expect(found.claims.map((claim) => claim.branch)).toEqual(["quest/m0/released"]);
+	expect(found.landed).toEqual(new Map([["quest/m0/landed", "b".repeat(40)]]));
 });

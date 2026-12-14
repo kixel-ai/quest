@@ -87,7 +87,6 @@ test.each([
 	"ls test",
 ])("%j is no command name", (name) => expect(isCommandName(name)).toBe(false));
 
-// The validator takes labels a later CLI release will emit, so a server deployed first does not reject them.
 test.each([
 	"lake env",
 	"lake build",
@@ -97,7 +96,7 @@ test.each([
 	"nix shell ?",
 	"nix-shell ?",
 	"cd; nix develop ?; lake build",
-])("%j is a command name before the CLI emits it", (name) => expect(isCommandName(name)).toBe(true));
+])("%j is a command name", (name) => expect(isCommandName(name)).toBe(true));
 
 test.each([
 	"lake password",
@@ -110,15 +109,14 @@ test.each([
 	"nix-shell x",
 	"cargo ?",
 	"lake ?",
-])("%j is no command name yet", (name) => expect(isCommandName(name)).toBe(false));
+])("%j is no command name", (name) => expect(isCommandName(name)).toBe(false));
 
-// Temporary: delete when the CLI starts emitting `lake <verb>` and `nix develop ?`.
-test("the formatters still emit the labels the deployed validator already took", () => {
+test("lake keeps fixed verbs and drops arbitrary arguments", () => {
 	const all = () => true;
-	expect(argvName(["go", "env"], all)).toBe("go");
-	expect(argvName(["lake", "build"], all)).toBe("lake");
-	expect(commandName("lake env lean x", all)).toBe("lake");
-	expect(argvName(["nix", "develop", "-c", "cargo", "check"], (program) => program === "nix")).toBe("nix develop");
+	expect(argvName(["go", "env"], all)).toBe("go env");
+	expect(argvName(["lake", "build"], all)).toBe("lake build");
+	expect(commandName("lake env lean x", all)).toBe("lake env");
+	expect(commandName("lake password", all)).toBe("lake");
 });
 
 // Windows finds a program by its extension rather than a mode bit.
@@ -172,8 +170,6 @@ for (const argv of [
 		"cargo check hidden",
 	],
 	["quest", "gate", "--metrics-out", "/private/file", "--", "cargo", "check", "hidden"],
-	["quest", "worktree", "run", "hidden", "--", "cargo", "check", "hidden"],
-	["quest", "worktree", "run", "hidden", "cargo", "check", "hidden"],
 	["sudo", "-n", "cargo", "check", "hidden"],
 	["taskset", "-c", "2", "cargo", "check", "hidden"],
 ])
@@ -190,15 +186,24 @@ test("arbitrary shell scripts cannot assign program identity from positional arg
 
 test("a Nix wrapper names the run when its command is unavailable on the caller's PATH", () => {
 	const fromHost = (program: string) => program === "nix" || program === "nix-shell";
-	expect(argvName(["nix", "shell", "nixpkgs#hello", "-c", "hello"], fromHost)).toBe("nix shell");
-	expect(commandName("nix-shell --run 'hello secret'", fromHost)).toBe("nix-shell");
+	expect(argvName(["nix", "shell", "nixpkgs#hello", "-c", "hello"], fromHost)).toBe("nix shell ?");
+	expect(commandName("nix-shell --run 'hello secret'", fromHost)).toBe("nix-shell ?");
 	expect(commandName("nix develop --command secret", () => false)).toBe("?");
 });
 
-test("a relative Nix fallback resolves in its own worktree", () => {
-	const fromCheckout = (program: string, cd: string[], worktree?: string) =>
-		program === "./nix" && cd.length === 0 && worktree === "checkout";
+test("a relative Nix fallback resolves after cd", () => {
+	const fromCheckout = (program: string, cd: string[]) => program === "./nix" && cd.join("/") === "sub";
+	expect(commandName("cd sub && ./nix shell nixpkgs#hello -c hello", fromCheckout)).toBe("cd; nix shell ?");
+});
+
+test("Nix option values never become commands", () => {
 	expect(
-		commandName("cd sub && quest worktree run checkout -- ./nix shell nixpkgs#hello -c hello", fromCheckout),
-	).toBe("cd; nix shell");
+		argvName(["nix", "develop", "--argstr", "value", "-c", "flake", "--command", "lake", "env"], () => true),
+	).toBe("lake env");
+	expect(argvName(["nix-shell", "--argstr", "value", "--run", "file.nix"], () => true)).toBe("nix-shell");
+});
+
+test("gate admit is a Quest command unless escaped", () => {
+	expect(argvName(["quest", "gate", "admit"], () => true)).toBe("quest gate");
+	expect(argvName(["quest", "gate", "--", "admit"], () => true)).toBe("admit");
 });

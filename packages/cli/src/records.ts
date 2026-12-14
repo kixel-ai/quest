@@ -204,18 +204,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			quest: branch?.startsWith("quest/") ? branchQuest(branch) : null,
 			pulls: pulls.map((p) => p.number),
 			role: roleOf(s),
-			models: s.models.map((m) => ({
-				model: m.model,
-				effort: m.effort,
-				input: m.input,
-				cacheWrite: m.cacheWrite,
-				cacheRead: m.cacheRead,
-				output: m.output,
-				cost: m.cost,
-				complete: m.complete,
-			})),
-			cost: s.cost,
-			complete: s.complete,
+			...spendOf(s),
 			start: iso(s.start),
 			end: iso(s.end),
 			waits: timed,
@@ -230,6 +219,28 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	}
 	return records;
 }
+
+/** A record's pricing and token fields, as token-max priced `s`. */
+export function spendOf(s: Session): Pick<SessionRecord, "models" | "cost" | "complete"> {
+	return {
+		models: s.models.map((m) => ({
+			model: m.model,
+			effort: m.effort,
+			input: m.input,
+			cacheWrite: m.cacheWrite,
+			cacheRead: m.cacheRead,
+			output: m.output,
+			cost: m.cost,
+			complete: m.complete,
+		})),
+		cost: s.cost,
+		complete: s.complete,
+	};
+}
+
+/** Whether `record`'s cost is exact, as the store's `cost_complete` reads it: no request or model went unpriced. */
+export const priced = (record: Pick<SessionRecord, "models" | "complete">): boolean =>
+	record.complete && record.models.every((m) => m.complete);
 
 /** The waits a logged line times: a gate run's queue until its admission, and its run from then. */
 function timedWaits(w: LoggedWait): SessionWait[] {

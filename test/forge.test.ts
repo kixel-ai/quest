@@ -311,6 +311,7 @@ function claimsGitHub(): GitHubReadDependencies {
 		warn: () => {},
 		fetch: async (input) => {
 			const url = new URL(String(input));
+			if (url.pathname === "/repos/example/project") return Response.json({ default_branch: "main" });
 			if (url.pathname !== "/repos/example/project/pulls") throw new Error(`unexpected ${url.pathname}`);
 			if (url.searchParams.get("state") === "open") return Response.json(open);
 			const head = url.searchParams.get("head");

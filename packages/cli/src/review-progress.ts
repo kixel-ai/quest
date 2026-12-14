@@ -113,6 +113,11 @@ export function progressSql(pull: WrittenPull) {
 	return `WITH runs AS (
  SELECT id, unresolved, number, head, run, level, rules_version, outcome, disputes, ingested_at, checkpoint, review_status, base_sha, repository
  FROM v_review_runs WHERE ${where} AND number = ${pull.number} AND run != ''
+), carries AS (
+ SELECT id, unresolved, repository, number, carried_from, review_status, groupArray(2)([head, base_sha]) AS targets
+ FROM v_review_runs WHERE ${where} AND number = ${pull.number} AND carried_from IS NOT NULL
+  AND review_status IS NOT NULL AND outcome = 'findings accepted'
+ GROUP BY id, unresolved, repository, number, carried_from, review_status
 ), seats AS (
  SELECT id, unresolved, repository, number, head, run, seat, score, findings,
   concat(harness, ':', session, ':', toString(round)) AS turn
@@ -129,12 +134,14 @@ export function progressSql(pull: WrittenPull) {
  GROUP BY repository, number, turn
 )
 SELECT if(r.checkpoint IS NULL, if(o.first_order = 0, r.run, toString(o.first_order)), concat('snapshot:',r.head,':',r.run)) AS run,
- r.checkpoint AS checkpoint, r.review_status AS status, r.head AS head, r.base_sha AS base, r.repository AS repository, r.level AS level,
+ c.targets AS carries, r.checkpoint AS checkpoint, r.review_status AS status, r.head AS head, r.base_sha AS base, r.repository AS repository, r.level AS level,
  r.rules_version AS rulesVersion, r.outcome AS outcome, s.turn AS turn, s.seat AS seat,
  s.score AS score, s.findings AS findings, h.high AS high,
  arrayFilter(d -> JSONExtractString(d, 'roundId') = s.turn AND JSONHas(d, 'ruling')
   AND JSONExtractRaw(d, 'ruling') != 'null', JSONExtractArrayRaw(r.disputes)) AS rulings
 FROM runs r INNER JOIN seats s USING (id, unresolved, number, head, run)
+LEFT JOIN carries c ON (c.id, c.unresolved, c.repository, c.number, c.carried_from, c.review_status)
+ = (r.id, r.unresolved, r.repository, r.number, r.head, r.review_status)
 LEFT JOIN highs h ON (h.id, h.unresolved, h.number, h.turn) = (s.id, s.unresolved, s.number, s.turn)
 LEFT JOIN orders o ON (o.repository, o.number, o.turn) = (s.repository, s.number, s.turn)
 ORDER BY o.first_order, r.ingested_at, r.run, s.seat`;
@@ -144,18 +151,20 @@ ORDER BY o.first_order, r.ingested_at, r.run, s.seat`;
 // review status after that exact interim failure can establish that this acceptance landed.
 async function attested(
 	pull: WrittenPull,
-	row: { head: string; base: string; repository: string; status: string },
+	row: { head: string; base: string; repository: string; status: string; carries: [string, string][] },
 	deps: Pick<ClaimDependencies, "github">,
 ) {
-	if (!/^[0-9a-f]{40}$/.test(row.head) || !/^[0-9a-f]{40}$/.test(row.base) || !row.status)
-		throw new Error("invalid posted acceptance");
+	// Without a carry, only the original commit can attest this attempt.
+	if (!row.status || row.carries.length > 1) return false;
+	const [head, base] = row.carries[0] ?? [row.head, row.base];
+	if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(base)) return false;
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const [originalOwner, originalRepo] = row.repository.split("/") as [string, string];
-	const target = reviewTarget({ owner: originalOwner, repo: originalRepo }, row.base, row.head);
+	const target = reviewTarget({ owner: originalOwner, repo: originalRepo }, base, head);
 	const client = new GitHub(deps.github());
 	let newer: ObjectValue | undefined;
 	for (
-		let next: string | undefined = `${repositoryPath({ owner, repo })}/commits/${row.head}/statuses?per_page=100`;
+		let next: string | undefined = `${repositoryPath({ owner, repo })}/commits/${head}/statuses?per_page=100`;
 		next;
 	) {
 		const { rows, response } = await client.list(next);

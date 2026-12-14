@@ -149,3 +149,24 @@ test("the rules every task loads fit in one hook's context", () => {
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# Shared review rules");
 	expect(() => contextPack("nope")).toThrow("no context pack named nope");
 });
+
+test("only blocked draft writers may retry a failed check hook", () => {
+	const docs = readFileSync(join(import.meta.dirname, "../docs/context.md"), "utf8");
+	expect(docs.startsWith(CONTEXT.trim())).toBe(true);
+	const workspace = CONTEXT.split("## Workspace")[1]?.split("\n## ")[0] ?? "";
+	expect(workspace).toMatch(/with unpushed or unfinished work.*commit WIP.*draft first/);
+	expect(workspace).toMatch(
+		/normal `git push` first.*Only .*pre-push checks, tests or lints.*QUEST_DRAFT_CHECKPOINT=1 git push/,
+	);
+	expect(workspace).toContain("never for secret, credential or policy failures");
+	expect(workspace).toContain("never on ready PRs, `/quest-review` or `/quest-merge`");
+	expect(workspace).toContain("stop without pushing (no `--no-verify`)");
+	expect(workspace).toMatch(/## Waiting.*release any hold/);
+	expect(workspace).toMatch(/next decide.*Ask first.*no unpushed or unfinished work.*ready/);
+	for (const name of ["start", "iterate", "run"]) {
+		expect(skill(name)!.body).toContain("Workspace checkpoint");
+	}
+	for (const name of ["review", "merge"]) {
+		expect(skill(name)!.instructions).not.toContain("QUEST_DRAFT_CHECKPOINT");
+	}
+});

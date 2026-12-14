@@ -11,6 +11,7 @@ import {
 } from "../core";
 import { eachPull } from "./batch";
 import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import { permission } from "./permission";
 import { history } from "./history";
 import { pullAuthor } from "./signals";
 
@@ -78,9 +79,6 @@ export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findi
 	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
 	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
 }
-
-/** Repository permissions that can push. */
-const WRITE = ["admin", "maintain", "write"];
 
 /** The most files GitHub's compare API lists. */
 const FILE_LIMIT = 300;
@@ -512,20 +510,11 @@ async function writerFault(
 	const name = String(login);
 	if (kind !== "User")
 		return fault(`${name}, who set the ${REVIEW_CONTEXT} status on ${sha}, is a ${String(kind)}, not a user`);
-	const permission = await github.request(
-		`/repos/${pr.owner}/${pr.repo}/collaborators/${encodeURIComponent(name)}/permission`,
-		{ allow: [403, 404] },
-	);
-	if (permission.status === 403)
-		return fault(
-			`cannot read the permission of ${name}, who set the ${REVIEW_CONTEXT} status on ${sha}: ${String(object(await permission.json()).message)}`,
-			true,
-		);
-	const found = permission.status === 404 ? "no" : string(object(await permission.json()).permission);
-	if (!WRITE.includes(found))
-		return fault(
-			`${name}, who set the ${REVIEW_CONTEXT} status on ${sha}, has ${found} access to ${pr.owner}/${pr.repo}, not write`,
-		);
+	const result = await permission(github, pr, name);
+	const setter = `${name}, who set the ${REVIEW_CONTEXT} status on ${sha}`;
+	if ("unreadable" in result) return fault(`cannot read the permission of ${setter}: ${result.unreadable}`, true);
+	if (result.kind === "no-write")
+		return fault(`${setter}, has ${result.role} access to ${pr.owner}/${pr.repo}, not write`);
 	return null;
 }
 

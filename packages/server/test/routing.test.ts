@@ -482,7 +482,7 @@ test("the running A/Bs and their shares are the ones `quest` draws with", () => 
 			const path = `quest/m1/draw-${i}.md`;
 			const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
 			expect(preStartAdvice(path, size, "code"), `${size} ${path}`).toBe(
-				experiment !== undefined && byte < experiment.arms.advised!,
+				experiment === undefined ? undefined : byte < experiment.arms.advised!,
 			);
 		}
 	}
@@ -563,10 +563,23 @@ test("review progress and weekly scores read gating seats and count mature PRs o
 			checkpoint,
 			review_status: "SC_1",
 		}),
+		...[2, 3, 4, 5].map((n) =>
+			reviewRun({
+				repository: REPOSITORY,
+				number: n === 5 ? 2 : 1,
+				head: sha(n),
+				base_sha: sha(10 + n),
+				carried_from: sha(n === 4 ? 2 : 1),
+				review_status: n === 2 ? "SC_old" : "SC_1",
+				outcome: "findings accepted",
+			}),
+		),
 	]);
 	expect(
 		await rows(reader, progressSql({ repository: REPOSITORY, repositoryId: repositoryId(REPOSITORY), number: 1 })),
-	).toMatchObject([{ checkpoint, status: "SC_1", outcome: "findings accepted", turn: "codex:rv1:1" }]);
+	).toMatchObject([
+		{ checkpoint, status: "SC_1", carries: [[sha(3), sha(13)]], outcome: "findings accepted", turn: "codex:rv1:1" },
+	]);
 	const sql = await Bun.file(new URL("../scripts/review-scores.sql", import.meta.url)).text();
 	const scores = await rows(
 		reader,

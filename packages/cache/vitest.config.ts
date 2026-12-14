@@ -43,17 +43,18 @@ export default defineConfig({
 					NIX_SIGNING_KEY_PUBLIC:
 						"nix.test-1:OIcrHhDzzL2WqsV++6ETgBD4koUkHG5paGeNaCY+VnaLeHp3riERyN3avcSEjvzDzLWHopHaNY3hRM2R1EXThA==",
 					...signingKeys,
+					NIX_R2_ENDPOINT: "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/",
 					...Object.fromEntries(
 						[
-							"NIX_B2_PUBLIC_RELEASE",
-							"NIX_B2_PUBLIC_CI",
-							...privateOwners.map((owner) => `NIX_B2_PRIVATE_${owner}`),
+							"NIX_R2_PUBLIC_RELEASE",
+							"NIX_R2_PUBLIC_CI",
+							...privateOwners.map((owner) => `NIX_R2_PRIVATE_${owner}`),
 							"TASKS_B2_PUBLIC",
 							"TASKS_B2_PRIVATE",
 						].flatMap((bucket) =>
 							["READ", "WRITE"].flatMap((access) => [
 								[`${bucket}_${access}_KEY_ID`, `${bucket}_${access}`],
-								[`${bucket}_${access}_KEY`, "test-b2-key"],
+								[`${bucket}_${access}_KEY`, "test-s3-key"],
 							]),
 						),
 					),

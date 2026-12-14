@@ -1,6 +1,6 @@
 import { Command, InvalidArgumentError, Option } from "commander";
 import { InputError, SIZES, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
-import { HARNESSES } from "./agent";
+import { HARNESSES } from "./harness";
 import { ARM_NAMES } from "./models";
 
 /** Options shared by the shell command and the trusted Codex hook. */
@@ -8,6 +8,7 @@ export type RouteOptions = Routing["picked"] & {
 	size: Routing["size"];
 	arm?: Routing["arm"];
 	cohort?: Routing["cohort"];
+	planAdvice?: "advised" | "control";
 	passed?: Routing["passed"];
 };
 
@@ -37,6 +38,12 @@ export function routeCommand(command = new Command("route")): Command {
 		.requiredOption("--effort <effort>", "Reasoning effort of the selected entry")
 		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "Writer A/B cohort")
+		.addOption(
+			new Option("--plan-advice <draw>", "Pre-start advice draw, only for enrolled quests").choices([
+				"advised",
+				"control",
+			]),
+		)
 		.option("--passed <harness/model/effort=reason>", "An entry passed over, with its reason", passedEntry)
 		.allowExcessArguments(false);
 }
@@ -49,10 +56,18 @@ export function routeOptions({
 	effort,
 	arm = null,
 	cohort = null,
+	planAdvice,
 	passed = [],
 }: RouteOptions): Routing {
 	if (effort === "max") throw new InputError("max is never run; use a stronger model instead");
-	return { size, picked: { harness, model, effort }, arm, cohort, passed };
+	return {
+		size,
+		picked: { harness, model, effort },
+		arm,
+		cohort,
+		passed,
+		...(planAdvice === undefined ? {} : { planAdvice: planAdvice === "advised" }),
+	};
 }
 
 /** One passed entry, appended in the order the coordinator ranked it. */

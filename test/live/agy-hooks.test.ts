@@ -15,7 +15,7 @@ if (process.env.QUEST_LIVE !== "1")
 	);
 
 import { REFERENCE_LINE } from "../../packages/core/src/core";
-import { strippedEnvironment } from "../../packages/cli/src/agent";
+import { strippedEnvironment } from "../../packages/cli/src/harness";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/hooks";
 import { RULES } from "../../packages/cli/src/rules";
 

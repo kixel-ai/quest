@@ -108,17 +108,6 @@ after a final yes.
 `quest implementer` needs token-max 0.2.0 or newer for `sessions --session`.
 Ask before installing it globally with `cargo install --locked token-max`.
 
-## Opt into worktree hooks
-
-Quest can create and reclaim Claude Code's worktrees through hooks in the user's own Claude Code
-settings rather than the repository's, since repository settings apply to
-every contributor. Offer them, explaining that they then apply in every
-repository the user opens in Claude Code and need `quest` on the `PATH`
-Claude Code runs hooks with. If `~/.claude/settings.json` already has a
-`WorktreeCreate` or `WorktreeRemove` hook, ask the user which to keep. With
-consent, run `quest setup --worktrees`, which keeps the file's other settings;
-see [Claude Code checkouts](README.md#claude-code-checkouts).
-
 ## Adapt the instructions
 
 Read the root instructions with the new line in place:
@@ -174,7 +163,7 @@ Windows scheduled task `Quest Records <SID>` by hand.
    `Quests: ` line, and the merge driver, and never deletes the quest tree.
 2. Keep the host install if any other repository uses it. Otherwise ask
    before changing the host. With consent, run `quest setup --remove` first
-   so worktree hooks can still find Quest during removal. Remove the profile
+   so agent hooks can still find Quest during removal. Remove the profile
    entry with `nix profile remove <name>` (see `nix profile list`), run
    `mise unuse -g github:kixel-ai/quest`, or delete the standalone binary
    and any PATH entry added just for it. Keep flake inputs still in use.

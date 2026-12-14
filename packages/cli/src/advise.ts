@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
 
 import { type Size, branchQuest, parse, questBranch, size } from "@kixel-ai/quest-core/core";
-import type { HarnessName } from "./agent";
+import type { HarnessName } from "./harness";
 import { git } from "./git";
 import { lockFile } from "./lock";
 import { ADVICE, DEFAULT_SIZE, type Model } from "./models";
@@ -30,7 +30,7 @@ import {
 	skipLine,
 } from "./review";
 import type { Fork, Session, Spent } from "./sessions";
-import { save } from "./worktree";
+import { save } from "./state-io";
 
 /** The advisor's recommended disposition for the PR. */
 export const VERDICTS = ["keep", "revise", "accept", "drop"] as const;
