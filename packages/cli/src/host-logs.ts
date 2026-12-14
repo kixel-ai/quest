@@ -1,4 +1,4 @@
-// Uploading an opted-in host's gate runs, agent admission waits, and cache savings, which `quest gate`, `quest agent
+// Uploading an opted-in host's gate runs, agent admission waits, and cache savings, which `quest gate`, `quest gate
 // admit`, and `quest test` log under `$XDG_STATE_HOME/quest/{host-runs,cache-savings}/`, to the ingest server's
 // `POST /ingest/host-metrics`. Each `quest records flush` queues what was logged since and posts the queue, which keeps
 // through an outage until a week old. Only the separate host-metrics command samples live OS and cache metrics.

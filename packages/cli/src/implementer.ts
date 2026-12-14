@@ -5,7 +5,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { HarnessName } from "./agent";
+import type { HarnessName } from "./harness";
 import { claudeLogs, eachLine, parseLine } from "./transcript-parse";
 import { HARNESSES } from "./review-record";
 import { readRouting } from "./routing";

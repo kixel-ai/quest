@@ -44,12 +44,31 @@ Queue the reviewed head with `quest merge <pr> --land <sha>` (`/quest-merge` doe
 No online reviewer's approval is required, and none is waited for.
 The required `Queue` check skips on pull requests; the merge group runs `just gate` against the base on the self-hosted runner, which skips the tests in `quest.toml` that the change cannot affect.
 That build lives in `.github/workflows/queue-build.yml`, which the merge group calls from `main`, so a PR's edit to it runs only after the PR lands.
-The host runs one `quest land watch` daemon per base, here `main`'s; it runs the Claude Code fixer when the queue drops a PR for a failed build or a conflict, and re-enqueues healthy heads at the back of the queue.
-The fixer resolves mechanical causes itself and pushes the fix onto the PR's branch: conflicts that keep both sides' intent, formatting and lint, generated files, lockfiles rebuilt from the base's copy, and build or test failures with an obvious fix, built and tested with registry access.
-It hands back, with a diagnosis on the PR, anything that needs a behavior or design decision; a fix that edits protected paths (`flake.nix`, `.github/`, ...) or that GitHub refuses to push is handed back naming the refusal, for `/quest-iterate`.
 The admin bypass of `main`'s ruleset is for emergencies.
 
 The package stays `private`; GitHub releases will ship the `quest` binary.
+
+## When the queue drops a PR
+
+The live service still uses the legacy fixer. Once the host switches to
+[`quest-land`](README.md#watch-the-merge-queue-with-quest-land), the watcher
+will try only deterministic repairs and retries.
+
+- For conflicts or dangling quest links, it tries to merge the base with
+  `quest resolve` and `quest check --fix`. It can regenerate outputs after
+  a failed build or a conflict confined to generated files when the base
+  declares `[land.generated]` and the host provides a sandbox.
+- It retries the unchanged head once per pick for a recognized runner setup
+  fault or a timeout before any job starts. If the same runner has setup
+  faults on two different PRs within 30 minutes, the watcher pauses taking
+  new dropped PRs for 30 minutes. Requeues already underway continue.
+
+The watcher hands unresolved failures back to the author with a diagnosis
+on the PR. On `landing-stopped`, a running `/quest-run`, `/quest-afk` or
+`/quest-yolo` dispatches `/quest-iterate` for repairs or `/quest-review` for
+`unreviewed` on the same head. Contributor clearance and maintainer decisions
+still gate requeueing. A standing merge pick allows up to two repair and
+requeue rounds before the agent must ask again.
 
 ## Releases
 

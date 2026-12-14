@@ -5,7 +5,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { REFERENCE_MARKER, lines, programName, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
+import {
+	REFERENCE_MARKER,
+	gateBoundary,
+	lines,
+	programName,
+	shellScript,
+	simpleCommands,
+	unwrap,
+} from "@kixel-ai/quest-core/core";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, or single job log, or picked
@@ -67,7 +75,7 @@ export function questRoot(cwd: string): string | null {
 /**
  * The `CLAUDE_CODE_ENTRYPOINT` values of Claude Code sessions someone attends,
  * which keep their background commands across turns and wake when each ends.
- * Print mode (`sdk-cli`, as `quest agent` runs), the Agent SDK, and any other
+ * Print mode (`sdk-cli`), the Agent SDK, and any other
  * entrypoint end with the turn.
  */
 const ATTENDED = new Set(["cli", "claude-desktop", "claude-vscode", "t3-code"]);
@@ -90,28 +98,26 @@ export interface StopInput {
 }
 
 /**
- * The `quest gate`, `quest agent start`, `resume`, or `wait`, and `quest wait` commands
- * still running in the background that the agent ending its turn started, in
- * a repository that uses Quest, for a turn whose background commands end with it, as
- * a subagent's or a headless session's do, so ending on one loses its result (a
- * session someone attends keeps them across turns and wakes when each ends).
- * Claude Code lists the whole session's background work, subagents' included, so a
- * command counts as this agent's when its transcript holds the ID Claude Code gave
- * the command on backgrounding it (`ID: <id>`). Without a transcript, every gate
- * counts, since losing one loses a whole build, but no agent turn or wait does,
- * since another agent's could hold this one for hours. Claude Code lists a command
- * only while it runs, so a refusal lasts no longer than the command. Input without
- * the list, from a Claude Code older than it, has none.
+ * The `quest gate <command>` and `quest wait` commands still running in the
+ * background that the agent ending its turn started, in a repository that uses
+ * Quest, for a turn whose background commands end with it, as a subagent's or a
+ * headless session's do, so ending on one loses its result (a session someone
+ * attends keeps them across turns and wakes when each ends). Admission can run
+ * in the background. Claude Code lists the whole session's background work,
+ * subagents' included, so a command counts as this agent's when its transcript
+ * holds the ID Claude Code gave the command on backgrounding it (`ID: <id>`).
+ * Without a transcript, every gated command counts, since losing one loses a
+ * whole build, but no wait does, since another agent's could hold this one for
+ * hours. Claude Code lists a command only while it runs, so a refusal lasts no
+ * longer than the command. Input without the list, from a Claude Code older
+ * than it, has none.
  */
 export function runningTasks(input: StopInput): string[] {
 	const running = (input.background_tasks ?? []).flatMap((task) => {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
-		const gate = calls.some((call) => call[0] === "gate");
-		const blocking = calls.some(
-			(call) =>
-				call[0] === "wait" || (call[0] === "agent" && ["start", "resume", "wait"].includes(call[1] ?? "")),
-		);
+		const gate = calls.some((call) => call[0] === "gate" && gateBoundary(call, 1) !== null);
+		const blocking = calls.some((call) => call[0] === "wait");
 		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
 	});
 	if (running.length === 0 || !usesQuest(input.cwd)) return [];

@@ -22,7 +22,7 @@ import { InputError } from "@kixel-ai/quest-core/core";
 import { boundedBytes, json } from "../../server/src/shared/http";
 import { interrupts } from "./interrupt";
 import { bearerToken } from "./task-cache-remote";
-import { acquire, unlock } from "./worktree";
+import { acquire, unlock } from "./state-io";
 
 // As in program.ts, importing all Bun globals would change the type of every fetch mock in the CLI.
 declare const Bun: {

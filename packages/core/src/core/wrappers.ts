@@ -27,7 +27,6 @@ interface NixWrapper {
 	/** Where to observe the shell, after any PATH-restoring shim, in the original vector. */
 	start: number;
 	argv: string[];
-	worktree?: string;
 }
 
 /** A recognized shell's script flag, stopping at a script filename or the option boundary. */
@@ -48,12 +47,11 @@ export function shellScript(argv: string[]): string | undefined {
 	return flag < 0 ? undefined : argv[flag + 1];
 }
 
-/** The command after wrappers, with the last worktree it enters and any wrapper options the caller collects. */
+/** The command after wrappers, with any wrapper options the caller collects. */
 export function unwrap(
 	argv: string[],
 	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[]): void } = {},
-): { argv: string[]; worktree?: string; nix?: NixWrapper } {
-	let worktree: string | undefined;
+): { argv: string[]; nix?: NixWrapper } {
 	let nix: NixWrapper | undefined;
 	let rest = argv;
 	for (;;) {
@@ -71,7 +69,7 @@ export function unwrap(
 			name === "command" &&
 			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
 		)
-			return { argv: [], worktree, nix };
+			return { argv: [], nix };
 		else if (PREFIXES.has(name) && args.length) {
 			const start = argv.length - rest.length;
 			rest = dropOptions(args, OPTION_VALUES[name]);
@@ -96,12 +94,12 @@ export function unwrap(
 		else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
 			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= { start: argv.length - args.length + at + 1, argv: [path, args[0]], worktree };
+			nix ??= { start: argv.length - args.length + at + 1, argv: [path, args[0]] };
 			rest = args.slice(at + 1);
 		} else if (name === "nix-shell") {
 			const at = nixCommand(args, true);
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= { start: argv.length - args.length + at + 1, argv: [path], worktree };
+			nix ??= { start: argv.length - args.length + at + 1, argv: [path] };
 			rest = ["sh", "-c", args[at + 1]!];
 		} else if (name === "quest") {
 			const command = questCommand(args);
@@ -110,11 +108,6 @@ export function unwrap(
 				const next = gateCommand(command.slice(1));
 				if (!next.length) break;
 				rest = next;
-			} else if (command[0] === "worktree" && command[1] === "run" && command[2] && command[3]) {
-				const first = command[3] === "--" ? 4 : 3;
-				if (!command[first] || (first === 3 && command.slice(first).some((word) => /^-.+/.test(word)))) break;
-				worktree = command[2];
-				rest = command.slice(first);
 			} else break;
 		} else if (name === "sh" && args[0] === "-c" && args[1] === SHIM_FIRST && args[3] !== undefined) {
 			if (nix && nix.start === argv.length - rest.length) nix.start += 4;
@@ -122,7 +115,7 @@ export function unwrap(
 		} else break;
 		options.wrappers?.add(name);
 	}
-	return { argv: rest, worktree, nix };
+	return { argv: rest, nix };
 }
 
 /** A flag used as option data must never become an execution boundary. */
@@ -141,18 +134,19 @@ function nixCommand(args: string[], legacy: boolean): number {
 /** The options of `quest gate` (and the global `--root`) that take a value. */
 const GATE_VALUES = ["--root", "--metrics-out", "--timeout", "--tmpfs"];
 
-/** The first argument owned by the executable in `quest gate`. */
-export function gateBoundary(args: string[], index: number): number {
+/** The first argument owned by the executable in `quest gate`, or null for coordinator admission. */
+export function gateBoundary(args: string[], index: number): number | null {
 	for (;;) {
 		const arg = args[index];
 		const option = GATE_VALUES.find((name) => arg === name || arg?.startsWith(`${name}=`));
 		if (option !== undefined) index += arg === option ? 2 : 1;
-		else return index;
+		else return arg === "admit" ? null : index;
 	}
 }
 
 function gateCommand(args: string[]): string[] {
 	const index = gateBoundary(args, 0);
+	if (index === null) return [];
 	if (args[index] === "--") return args.slice(index + 1);
 	return args[index]?.startsWith("-") ? [] : args.slice(index);
 }

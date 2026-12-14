@@ -34,7 +34,7 @@ if (process.env.QUEST_LIVE !== "1")
 
 import { advise } from "../../packages/cli/src/advise";
 import { listHooks } from "../../packages/cli/src/codex-hooks";
-import { strippedEnvironment } from "../../packages/cli/src/agent";
+import { strippedEnvironment } from "../../packages/cli/src/harness";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
 import {
 	agyTurn,

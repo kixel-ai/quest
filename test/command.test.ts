@@ -170,8 +170,6 @@ for (const argv of [
 		"cargo check hidden",
 	],
 	["quest", "gate", "--metrics-out", "/private/file", "--", "cargo", "check", "hidden"],
-	["quest", "worktree", "run", "hidden", "--", "cargo", "check", "hidden"],
-	["quest", "worktree", "run", "hidden", "cargo", "check", "hidden"],
 	["sudo", "-n", "cargo", "check", "hidden"],
 	["taskset", "-c", "2", "cargo", "check", "hidden"],
 ])
@@ -193,12 +191,9 @@ test("a Nix wrapper names the run when its command is unavailable on the caller'
 	expect(commandName("nix develop --command secret", () => false)).toBe("?");
 });
 
-test("a relative Nix fallback resolves in its own worktree", () => {
-	const fromCheckout = (program: string, cd: string[], worktree?: string) =>
-		program === "./nix" && cd.length === 0 && worktree === "checkout";
-	expect(
-		commandName("cd sub && quest worktree run checkout -- ./nix shell nixpkgs#hello -c hello", fromCheckout),
-	).toBe("cd; nix shell ?");
+test("a relative Nix fallback resolves after cd", () => {
+	const fromCheckout = (program: string, cd: string[]) => program === "./nix" && cd.join("/") === "sub";
+	expect(commandName("cd sub && ./nix shell nixpkgs#hello -c hello", fromCheckout)).toBe("cd; nix shell ?");
 });
 
 test("Nix option values never become commands", () => {
@@ -206,4 +201,9 @@ test("Nix option values never become commands", () => {
 		argvName(["nix", "develop", "--argstr", "value", "-c", "flake", "--command", "lake", "env"], () => true),
 	).toBe("lake env");
 	expect(argvName(["nix-shell", "--argstr", "value", "--run", "file.nix"], () => true)).toBe("nix-shell");
+});
+
+test("gate admit is a Quest command unless escaped", () => {
+	expect(argvName(["quest", "gate", "admit"], () => true)).toBe("quest gate");
+	expect(argvName(["quest", "gate", "--", "admit"], () => true)).toBe("admit");
 });

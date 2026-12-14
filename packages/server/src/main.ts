@@ -24,6 +24,7 @@
 //   host_gate_runs, cache_savings) this deployment never receives; `/api/health` and the dashboard report them disabled,
 //   and a disabled queue_snapshots never degrades it. queue_snapshots is disabled without a QUEST_QUEUE_SENDER, since
 //   only a queue sender may post one
+// - QUEST_HOST_DASHBOARD: optional JSON with relay, owner-only signing key path and Access viewers (see README).
 // - QUEST_HOST_HISTORY: optional JSON {"relay":"https://relay.example/project","hosts":["build"],
 //   "grant":"/run/secrets/subscribe.jwt","cadenceMs":60000}. Rotate the owner-only JWT before exp.
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
@@ -72,6 +73,7 @@ export interface Config {
 	ingest: IngestConfig;
 	/** Cloudflare Access verifier. Without it there is no dashboard. */
 	verifyAccess?: Verify;
+	hostDashboard?: string;
 }
 
 const notFound = () => new Response("not found\n", { status: 404 });
@@ -83,7 +85,9 @@ export function routes(config: Config) {
 		staleMinutes: STALE_MINUTES,
 		redelivery: () => ({ status: "unconfigured" }),
 	};
-	const site = config.verifyAccess && dashboard(config.verifyAccess, config.query.readonly, health);
+	const site =
+		config.verifyAccess &&
+		dashboard(config.verifyAccess, config.query.readonly, health, Date.now, config.hostDashboard);
 	return {
 		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
@@ -177,6 +181,7 @@ if (import.meta.main) {
 		// Each handler bounds its own body; this only stops Bun buffering more than the largest takes.
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
 		...routes({
+			hostDashboard: process.env.QUEST_HOST_DASHBOARD,
 			verifyAccess,
 			webhook,
 			health: {

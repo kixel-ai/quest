@@ -5,8 +5,6 @@ import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-import { worktreePath } from "./worktree";
-
 // The full Bun ambient types augment Node's globals, including the fetch API the CLI mocks in tests.
 declare const Bun: {
 	spawn<In extends "pipe" | "ignore" | Blob>(
@@ -210,18 +208,13 @@ export function directProgram(
  * then each directory the command changed to, to a launchable file. Each answer is cached, since one script often
  * names a program many times.
  */
-export function runs(
-	env: NodeJS.ProcessEnv,
-	cwd: string,
-): (program: string, cd: string[], worktree?: string) => boolean {
+export function runs(env: NodeJS.ProcessEnv, cwd: string): (program: string, cd: string[]) => boolean {
 	const platform = process.platform;
 	const paths = platform === "win32" ? win32 : posix;
 	const cache = new Map<string, boolean>();
-	return (program, cd, worktree) => {
+	return (program, cd) => {
 		const named = platform === "win32" ? /[\\/]/.test(program) : program.includes("/");
-		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env, cwd);
-		if (directory === null) return false;
-		const path = named ? paths.resolve(directory, ...cd, program) : program;
+		const path = named ? paths.resolve(cwd, ...cd, program) : program;
 		let found = cache.get(path);
 		if (found === undefined) {
 			found = named ? launchable(path, platform) : which(program, env) !== undefined;

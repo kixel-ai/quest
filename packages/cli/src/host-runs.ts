@@ -11,7 +11,6 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { GitError, git } from "./git";
 import { appendLog, envSessions, logDirectory } from "./waits";
-import { worktreePath } from "./worktree";
 
 /** The subset of gate measurements handed to a task runner. */
 export type UnitMetrics = Pick<CommandMetrics, "cpuMs" | "peakMemBytes" | "ioReadBytes" | "ioWriteBytes">;
@@ -85,20 +84,16 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 	return false;
 }
 
-function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): string | null {
+function justRecipe(command: string[], cwd: string): string | null {
 	const candidate = recipeWord(command);
 	if (candidate === null) return null;
-	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env, cwd);
-	if (directory === null) return null;
-	const file = findJustfile(directory);
+	const file = findJustfile(cwd);
 	if (file === null) return null;
 	// A checkout may put a FIFO or a device at this path. Inspect a regular file only, without executing Just.
 	let fd: number | undefined;
 	try {
 		fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-		return fstatSync(fd).isFile() && declaresRecipe(readFileSync(fd, "utf8"), candidate.recipe)
-			? candidate.recipe
-			: null;
+		return fstatSync(fd).isFile() && declaresRecipe(readFileSync(fd, "utf8"), candidate) ? candidate : null;
 	} catch (error) {
 		if (["ENOENT", "ENOTDIR", "EACCES", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
 		throw error;
@@ -134,7 +129,7 @@ export function gateSource(
 		...caller,
 		context: gateContext(env) ?? (caller ? "agent" : "manual"),
 		repository: repository(cwd),
-		recipe: justRecipe(command, cwd, env),
+		recipe: justRecipe(command, cwd),
 		task: env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK) ? env.QUEST_RUN_TASK : null,
 		// A batch of one crate or package is that unit's run; a batch of several stays at the task's scope.
 		crate:

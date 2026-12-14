@@ -94,7 +94,7 @@ const BUILTINS = new Set([
  * Whether a command's program word, a name or a path, runs on the host that ran it, a relative path resolved from
  * the directories the script changed to before it, in order, from where it started.
  */
-export type Runs = (program: string, cd: string[], worktree?: string) => boolean;
+export type Runs = (program: string, cd: string[]) => boolean;
 
 /** Words that open a construct naming no program, whose simple command is left out. */
 const SKIPPED = new Set(["for", "case", "select", "function", "done", "fi", "esac", "in", "[", "[["]);
@@ -121,62 +121,52 @@ export function isCommandName(name: string): boolean {
 
 /** The programs a shell command line runs, in order and each once, as a record keeps them. */
 export function commandName(script: string, runs: Runs): string {
-	return join(scriptNames(script, runs, [], undefined));
+	return join(scriptNames(script, runs, []));
 }
 
 /** The programs an argument vector runs. A gate passes the inner Nix resolver, or null if the shell never reported. */
 export function argvName(argv: string[], runs: Runs, shell?: Runs | null): string {
-	return join(argvNames(argv, runs, [], undefined, shell));
+	return join(argvNames(argv, runs, [], shell));
 }
 
-function scriptNames(script: string, runs: Runs, parent: string[], worktree: string | undefined): (string | null)[] {
+function scriptNames(script: string, runs: Runs, parent: string[]): (string | null)[] {
 	// Each literal cd applies to the rest of this script, starting from the caller's working directory.
 	const cd = [...parent];
 	return simpleCommands(script).flatMap(({ argv }) => {
 		if (argv[0] === "cd" && argv[1] !== undefined && argv[1] !== "-" && !argv[1].includes("$")) cd.push(argv[1]);
-		return argvNames(argv, runs, cd, worktree);
+		return argvNames(argv, runs, cd);
 	});
 }
 
-function argvNames(
-	argv: string[],
-	runs: Runs,
-	cd: string[],
-	inherited: string | undefined,
-	shell?: Runs | null,
-): (string | null)[] {
+function argvNames(argv: string[], runs: Runs, cd: string[], shell?: Runs | null): (string | null)[] {
 	if (SKIPPED.has(argv[0] ?? "")) return [];
-	const { argv: command, worktree, nix } = unwrap(argv);
+	const { argv: command, nix } = unwrap(argv);
 	// A gate observes the cwd after entering the outer wrapper. Only changes inside it still apply.
 	const inner = nix && shell !== undefined;
 	const lookup = (inner && shell) || runs;
-	const directories = inner || worktree !== undefined ? [] : cd;
-	const target = inner && worktree === nix.worktree ? undefined : (worktree ?? inherited);
+	const directories = inner ? [] : cd;
 	const script = shellScript(command);
 	const names =
 		inner && shell === null
 			? ["?"]
 			: script === undefined
-				? [simple(command, (program) => lookup(program, directories, target))]
-				: scriptNames(script, lookup, directories, target);
+				? [simple(command, (program) => lookup(program, directories))]
+				: scriptNames(script, lookup, directories);
 	if (nix && names.includes("?")) {
-		const fallback = simple(nix.argv, (program) =>
-			runs(program, nix.worktree === undefined ? cd : [], nix.worktree ?? inherited),
-		);
+		const fallback = simple(nix.argv, (program) => runs(program, cd));
 		if (fallback && fallback !== "?") return names.map((name) => (name === "?" ? `${fallback} ?` : name));
 	}
 	return names;
 }
 
 /** The first word passed to a single Just invocation, before validating it against its justfile. */
-export function recipeWord(argv: string[]): { recipe: string; worktree?: string } | null {
+export function recipeWord(argv: string[]): string | null {
 	let command = unwrap(argv);
-	let worktree = command.worktree;
+
 	for (let script = shellScript(command.argv); script !== undefined; script = shellScript(command.argv)) {
 		const commands = simpleCommands(script);
 		if (commands.length !== 1) return null;
 		command = unwrap(commands[0]!.argv);
-		worktree = command.worktree ?? worktree;
 	}
 	const [program, recipe] = command.argv;
 	return program !== undefined &&
@@ -184,7 +174,7 @@ export function recipeWord(argv: string[]): { recipe: string; worktree?: string 
 		recipe !== undefined &&
 		recipe !== "?" &&
 		PROGRAM.test(recipe)
-		? { recipe, worktree }
+		? recipe
 		: null;
 }
 

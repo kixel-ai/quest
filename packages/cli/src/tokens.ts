@@ -14,7 +14,7 @@ import {
 	readTarget,
 	writeObject,
 } from "./user-config";
-import { acquire, unlock, waiting } from "./worktree";
+import { acquire, unlock, waiting } from "./state-io";
 
 /** Kixel Quest's own URL. */
 const KIXEL_QUEST = "https://kixel.quest";

@@ -1662,6 +1662,12 @@ test("clearing an incident ID preserves sibling incidents sharing the same pair"
 		JSON.stringify({ target: { repository: repository[0], incident: "first" }, replacement: { incident: null } }),
 	);
 	expect(await listed()).toEqual([{ ...first, incident: "" }, second]);
+	expect(
+		await rows(
+			reader,
+			"SELECT incident, culprit, fix, found FROM v_reported_breakages WHERE repository_id = 1711 ORDER BY incident",
+		),
+	).toEqual([first, second]);
 });
 
 test("a decision refuses an incident with no indexed fix", async () => {

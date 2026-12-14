@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileS
 import { dirname, join, relative } from "node:path";
 import { afterEach, expect } from "bun:test";
 
-import { REVIEW_HARNESSES } from "../packages/cli/src/agent";
+import { REVIEW_HARNESSES } from "../packages/cli/src/harness";
 import { REVIEWS } from "../packages/cli/src/models";
 import { exportHead } from "../packages/cli/src/review";
 import { SIZES } from "../packages/core/src/core";

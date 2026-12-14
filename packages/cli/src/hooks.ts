@@ -21,7 +21,6 @@ import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCo
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import { languageContext } from "./context";
-import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
@@ -39,9 +38,6 @@ export const CODEX_HOOK_COMMAND = "quest hook --codex";
 
 /** The command Antigravity's rule hook runs, since its input differs from Claude Code's and Codex's. */
 export const AGY_HOOK_COMMAND = "quest hook --agy";
-
-/** The command the worktree hooks run; README-pasted entries ending in it are recognized too. */
-export const WORKTREE_COMMAND = "quest worktree hook";
 
 /** Claude Code truncates longer hook context to a preview and a file path it never asks Claude to read. */
 export const CONTEXT_LIMIT = 10_000;
@@ -70,8 +66,8 @@ const SESSION_END_TIMEOUT = 60;
  * without the session's. A second hook on each adds the checkout's primary
  * language packs, within its own context cap. PreToolUse blocks the shell
  * calls and question dialogs that break a rule a program can check. Stop and
- * SubagentStop refuse to end a turn while a gate, agent turn, or wait the agent
- * started still runs in the background, except in an attended session's Stop,
+ * SubagentStop refuse to end a turn while a gate or wait the agent started
+ * still runs in the background, except in an attended session's Stop,
  * which wakes when each ends. Stop, SubagentStop and SessionEnd queue records and start a
  * flush.
  */
@@ -128,8 +124,7 @@ export const AGY_HOOK_NAME = "quest";
 
 /**
  * A settings file `quest setup` writes: its path, its hooks, and whose it is.
- * Claude Code's also holds the foreground timeouts and takes the worktree
- * hooks; Antigravity's groups hooks under names rather than events.
+ * Claude Code's also holds the foreground timeouts. Antigravity groups hooks under names.
  */
 export interface Target {
 	kind: "claude" | "codex" | "agy";
@@ -182,16 +177,6 @@ function home(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * The entries `quest setup --worktrees` adds, handing Claude Code's worktrees,
- * and the subagent and session lifecycles that hold them, to `quest worktree`.
- */
-export const WORKTREE_HOOKS: readonly HookEntry[] = HOOK_EVENTS.map((event) => ({
-	event,
-	command: WORKTREE_COMMAND,
-	...(event === "SessionEnd" ? { settings: { timeout: SESSION_END_TIMEOUT } } : {}),
-}));
-
-/**
  * Claude Code's cap on a foreground command's timeout: 55 minutes, just under the
  * 1h prompt-cache TTL, so a blocking wait returns while the session's cache is warm.
  */
@@ -217,15 +202,13 @@ type Json = Record<string, unknown>;
 
 /**
  * Set Quest's settings in `target`'s file: its hooks (in Antigravity's, its
- * named hook), and in Claude Code's
- * `CLAUDE_ENV` and the worktree hooks when `worktrees` is true, or when it is
- * unset and the file already has them. With `remove`, take Quest's hooks out,
+ * named hook), and in Claude Code's `CLAUDE_ENV`. With `remove`, take Quest's hooks out,
  * and each `CLAUDE_ENV` variable that still holds Quest's value. Keeps every other setting and
  * hook, and writes once. Returns a line per change. A file that is not a JSON
  * object, or whose `env` or `hooks` is malformed, throws before anything is
  * written.
  */
-export function setup(target: Target, options: { remove?: boolean; worktrees?: boolean } = {}): string[] {
+export function setup(target: Target, options: { remove?: boolean } = {}): string[] {
 	const { path } = target;
 	const { remove = false } = options;
 	const original = existsSync(path) ? readFileSync(path, "utf8") : null;
@@ -247,9 +230,7 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 	const env = settings.env ?? {};
 	if (!isObject(env)) throw new Error(`${path}: env is not an object`);
 	const claude = target.kind === "claude";
-	const worktrees = claude && (options.worktrees ?? hasWorktreeHooks(settings));
-	const entries = worktrees ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
-	const hooked = withHooks(settings, remove ? [] : entries, path);
+	const hooked = withHooks(settings, remove ? [] : target.hooks, path);
 
 	const changes: string[] = [];
 	let updated = hooked;
@@ -277,7 +258,7 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 
 /**
  * Whether `target`'s file holds exactly the hooks this `quest` installs (`current`), none of them (`missing`), or
- * others, as an older or newer `quest setup` wrote (`drifted`). Worktree hooks count when present. A malformed file
+ * others, as an older or newer `quest setup` wrote (`drifted`). A malformed file
  * throws, as `setup` does.
  */
 export function hookState(target: Target): "current" | "missing" | "drifted" {
@@ -295,8 +276,6 @@ export function hookState(target: Target): "current" | "missing" | "drifted" {
 		return withNamedHook(settings, target.hooks, path) === settings ? "current" : "drifted";
 	}
 	if (withHooks(settings, [], path) === settings) return "missing";
-	const entries =
-		target.kind === "claude" && hasWorktreeHooks(settings) ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
 	// Only Quest's own handlers count, not where other tools' groups sit around them: Codex keys trust by a group's
 	// index, so advising a rewrite over another tool's appended group would invalidate trust that still holds.
 	const installed = Object.entries(settings.hooks as Json).flatMap(([event, groups]) =>
@@ -304,7 +283,7 @@ export function hookState(target: Target): "current" | "missing" | "drifted" {
 			(group.hooks as unknown[]).filter(isOurs).map((handler) => ({ event, matcher: group.matcher, handler })),
 		),
 	);
-	const wanted = entries.map(({ event, matcher, command = HOOK_COMMAND, settings: extra }) => ({
+	const wanted = target.hooks.map(({ event, matcher, command = HOOK_COMMAND, settings: extra }) => ({
 		event,
 		matcher,
 		handler: { type: "command", command, ...extra },
@@ -400,22 +379,7 @@ function isOurs(handler: unknown): handler is Json & { command: string } {
 		(handler.command === HOOK_COMMAND ||
 			handler.command === PACKS_HOOK_COMMAND ||
 			handler.command === CODEX_HOOK_COMMAND ||
-			handler.command.endsWith(WORKTREE_COMMAND))
-	);
-}
-
-/** Whether `settings` holds any of Quest's worktree hooks. */
-function hasWorktreeHooks(settings: Json): boolean {
-	if (!isObject(settings.hooks)) return false;
-	return Object.values(settings.hooks).some(
-		(groups) =>
-			Array.isArray(groups) &&
-			groups.some(
-				(group) =>
-					isObject(group) &&
-					Array.isArray(group.hooks) &&
-					group.hooks.some((handler) => isOurs(handler) && handler.command.endsWith(WORKTREE_COMMAND)),
-			),
+			handler.command.endsWith("quest worktree hook"))
 	);
 }
 
@@ -465,8 +429,8 @@ const BLOCK_ON_TASKS =
  * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
  * rule as the reason. Stop and SubagentStop refuse to end the turn while a
- * gate, agent turn, or wait the agent started runs in the background, except
- * in an attended session's Stop (see `runningTasks`).
+ * gate or wait the agent started runs in the background, except in an
+ * attended session's Stop (see `runningTasks`).
  */
 export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
 	const value = input as Partial<HookInput> | null;

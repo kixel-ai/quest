@@ -5,7 +5,7 @@ import { declineTranscripts, kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
-import { acquire, unlock, waiting } from "./worktree";
+import { acquire, unlock, waiting } from "./state-io";
 
 interface Config {
 	telemetry?: {

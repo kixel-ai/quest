@@ -10,15 +10,16 @@ install:
 
 wrangler := "node ../../node_modules/wrangler/bin/wrangler.js"
 
-# Run the gate tests, or on Windows the native suite's nightly ones, whose names match a regex and that the change
-# affects, with the setup steps they run after: `--all` runs them whatever changed, and `--base <ref>` diffs against
-# another base. Without Nix, the contributor's own tools run each test uncached.
+# Run affected tests and their prerequisites, optionally filtered by tag.
+# Pass --all to ignore the diff or --base <ref> to change its base.
+# Without Nix, the contributor's own tools run each test uncached.
 [private]
 [positional-arguments]
-_test pattern *args:
+_test tag *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    shift # The first positional argument is the test filter.
+    tag=$1
+    shift
     args=("$@")
     if [[ ${1:-} && $1 != -* ]]; then
         args=(--base "$@")
@@ -40,28 +41,23 @@ _test pattern *args:
     tier=gate
     # Nix runs no gate test on Windows, so the native suite's nightly tests stand in for them.
     if [[ ${OS:-} == Windows_NT ]]; then tier=nightly; fi
-    extra=()
+    args=(--tier "$tier" ${args[@]+"${args[@]}"})
+    if [[ -n $tag ]]; then args+=(--tag "$tag"); fi
     if ! command -v nix >/dev/null && [[ -z "${QUEST_DEV_SHELL:-}" ]]; then
         export QUEST_DEV_SHELL=$PWD
-        extra=(--no-cache)
+        # Only package needs the Nix evaluator. Leave setup steps to their dependents.
+        picked=$(quest test --query "${args[@]}")
+        names=$(jq -r '.include[] | select(.tier != null and .task != "package") | .task' <<<"$picked")
+        if [[ -z $names ]]; then echo "quest: no affected tests without Nix"; exit 0; fi
+        while read -r task; do args+=(--only "$task"); done <<<"$names"
+        args+=(--no-cache)
     fi
-    # Not piped, so a failed query fails the recipe instead of reading as no affected test.
-    picked=$(quest test --tier "$tier" --query ${args[@]+"${args[@]}"})
-    # This check needs the Nix evaluator even when the contributor supplies the shell tools.
-    skip='^$'
-    if ((${#extra[@]})); then skip='^package$'; fi
-    # Assigned first too, since a failed jq inside a process substitution would read as no test. Setup steps, which have
-    # no tier, are left to the tests that run after them.
-    names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test("{{pattern}}")) | select(test($skip) | not)' <<<"$picked")
-    only=()
-    while read -r task; do [[ -z $task ]] || only+=(--only "$task"); done <<<"$names"
-    if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} test is affected"; exit 0; fi
-    quest test --tier "$tier" "${only[@]}" ${extra[@]+"${extra[@]}"} ${args[@]+"${args[@]}"}
+    quest test "${args[@]}"
 
 # Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.
 [positional-arguments]
 gate *args:
-    @just _test '.' "$@"
+    @just _test '' "$@"
 
 # Alias for the merge gate.
 alias ci := gate
@@ -69,12 +65,12 @@ alias ci := gate
 # Check code, repository tooling, and the quest tree.
 [positional-arguments]
 check *args:
-    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|server-skew|windows-check)' "$@"
+    @just _test check "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
 test *args:
-    @just _test '^(test|lifecycle|windows-test)' "$@"
+    @just _test test "$@"
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
 # plants, with the real Codex and Claude Code CLIs, and Antigravity's for
