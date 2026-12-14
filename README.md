@@ -302,15 +302,14 @@ repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
 that branch if it is already checked out; when another worktree has the branch
 checked out, the checkout stays as it is and the second line prints that
-worktree's directory to work in. A local branch the base holds, or
-whose tip a merged PR from it landed (a squash merge leaves the base without its
-commits), starts over at the claim, keeping uncommitted changes; one with
-commits past a merged PR's head is refused before the claim, rather than
-discarded. Any other local branch left from an earlier attempt is not moved:
-the claim still succeeds, with a warning to merge the claim commit into it. A fork pushes to itself and opens the PR on its upstream, found
+worktree's directory to work in. A local tip landed on the default or selected branch
+(including by squash merge) restarts at the claim, keeping uncommitted changes.
+Quest refuses commits past a merged PR's head before claiming. Other unlanded
+work stays in place. Replay only the intended work onto the claim commit to
+avoid merging divergent histories. A fork pushes to itself and opens the PR on its upstream, found
 as for `unblocked --unclaimed`, so a fork with its own quests claims on
 itself. It reads
-readiness from the upstream default branch it builds on, not your checkout. It
+readiness from the upstream default branch, not your checkout. It
 fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
 blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
 and one someone else holds; a rejected push means
@@ -333,8 +332,20 @@ deletes them; the claim's PR deletes them instead. It still refuses while any
 `Maintainer` item remains, decision, action, PC step, or prose: only the
 maintainer settles those, by deleting them on the default branch.
 
+`--base <branch>` builds the claim commit on that upstream branch instead, such
+as a release or `stable` branch, and opens the draft PR against it, failing when
+the upstream has no such branch. Readiness, the claim's branch, and the claim
+check still come from the default branch, so a quest is claimed once whichever
+branch it targets. Once that PR merges, delete the quest on the default branch
+in a deletion-only PR linking it.
+
+```sh
+quest start --base stable quest/m2/port-fix.md
+```
+
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
-only while the tip is still an empty commit. Once work is on the branch, hand
+only while the tip is still an empty commit on the branch its open PR targets
+(the `--base` branch when given, else the default branch). Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 
