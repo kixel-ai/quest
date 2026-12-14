@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { hostLogsPass } from "./host-logs";
 import { questExecutable } from "./program";
 import { type QuotaDependencies, quotaPass } from "./quota";
+import { repriceIncomplete } from "./reprice";
 import {
 	type SendDependencies,
 	flushRequest,
@@ -30,6 +31,80 @@ export const RECORDS_INTERVAL = 15 * 60_000;
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
+const repricePath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "reprice");
+const repricedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "repriced");
+
+/** How often `quest records flush --reprice-incomplete` looks for the running flush's result. */
+const REPRICE_POLL = 5_000;
+
+/** A backfill asked for by hand: its cutoff (epoch ms, or every stored record), and the telemetry URL it was asked for. */
+interface RepriceRequest {
+	since: number | null;
+	url: string;
+}
+
+/** A backfill's outcome, for the command that asked for it to print: whether it succeeded, its lines, and its runner. */
+interface RepriceResult {
+	ok: boolean;
+	lines: string[];
+	pid: number;
+}
+
+/** Read and remove the JSON object at `path`, or undefined when there is none. */
+function take(path: string): Record<string, unknown> | undefined {
+	let text: string;
+	try {
+		text = readFileSync(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	// Removed before it is acted on, so a failing backfill is not retried on every pass.
+	rmSync(path, { force: true });
+	return JSON.parse(text) as Record<string, unknown>;
+}
+
+function takeReprice(env: NodeJS.ProcessEnv): RepriceRequest | undefined {
+	const value = take(repricePath(env));
+	if (value === undefined) return undefined;
+	const { since, url } = value;
+	if ((since !== null && typeof since !== "number") || typeof url !== "string")
+		throw new Error(`${repricePath(env)} holds no reprice request`);
+	return { since, url };
+}
+
+function takeRepriced(env: NodeJS.ProcessEnv): RepriceResult | undefined {
+	const value = take(repricedPath(env));
+	if (value === undefined) return undefined;
+	const { ok, lines, pid } = value;
+	if (typeof ok !== "boolean" || !Array.isArray(lines) || typeof pid !== "number")
+		throw new Error(`${repricedPath(env)} holds no reprice result`);
+	return { ok, lines: lines.map(String), pid };
+}
+
+/**
+ * `quest records flush --reprice-incomplete`: flush, with the backfill `request` asks for as the first step of the next
+ * pass, which starts at once. When another flush holds the lock, that flush runs it at its next pass, and this waits
+ * for its result. Logs the backfill's lines either way; returns whether it and the flush succeeded.
+ */
+export async function repriceFlush(
+	deps: FlushDependencies,
+	log: (line: string) => void,
+	request: RepriceRequest,
+): Promise<boolean> {
+	mkdirSync(flushDirectory(deps.env), { recursive: true, mode: 0o700 });
+	rmSync(repricedPath(deps.env), { force: true });
+	writeFileSync(repricePath(deps.env), JSON.stringify(request satisfies RepriceRequest));
+	const ok = await flush(deps, log);
+	let done = takeRepriced(deps.env);
+	if (done === undefined) log("waiting for the running flush's next pass to run the backfill");
+	while (done === undefined) {
+		await deps.sleep(REPRICE_POLL);
+		done = takeRepriced(deps.env);
+	}
+	if (done.pid !== process.pid) for (const line of done.lines) log(line);
+	return ok && done.ok;
+}
 
 /** What a flush reads, posts, locks, and waits with. */
 export interface FlushDependencies extends SendDependencies, Omit<QuotaDependencies, keyof SendDependencies> {
@@ -56,8 +131,8 @@ function nextPass(deps: FlushDependencies): number | null {
 	if (!existsSync(flushRequest(deps.env))) return null;
 	const now = deps.now();
 	const last = lastPass(deps.env);
-	// A clock set back never holds passes off for good.
-	return last === null || last > now ? now : last + RECORDS_INTERVAL;
+	// A clock set back never holds passes off for good, and a backfill asked for by hand waits for no interval.
+	return last === null || last > now || existsSync(repricePath(deps.env)) ? now : last + RECORDS_INTERVAL;
 }
 
 /**
@@ -109,7 +184,10 @@ async function run(deps: FlushDependencies, log: (line: string) => void): Promis
 	}
 }
 
-/** One pass; each step's failure is logged and leaves the others to run. */
+/**
+ * One pass; each step's failure is logged and leaves the others to run. A reprice asked for runs first, so no other
+ * pass sends a session's newer record between its read and its resend, and the pass's own sends land after it.
+ */
 async function pass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
 	// Stamped at the start, so the stops of turns ending during the pass start no other.
 	writeFileSync(passedPath(deps.env), String(deps.now()));
@@ -122,6 +200,28 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 			log(error instanceof Error ? error.message : String(error));
 		}
 	};
+	await step(async () => {
+		const request = takeReprice(deps.env);
+		if (request === undefined) return [];
+		let result: RepriceResult;
+		try {
+			const done = await repriceIncomplete(deps, request.since, request.url);
+			result = {
+				ok: done.unread.length === 0,
+				lines: [
+					`${done.stored} incomplete session records are stored, ${done.local} with transcripts here: ` +
+						`sent ${done.sent} priced afresh, ${done.exact} now exact`,
+					...done.unread.map((line) => `left as stored: ${line}`),
+				],
+				pid: process.pid,
+			};
+		} catch (error) {
+			result = { ok: false, lines: [error instanceof Error ? error.message : String(error)], pid: process.pid };
+		}
+		writeFileSync(repricedPath(deps.env), JSON.stringify(result));
+		if (!result.ok) ok = false;
+		return result.lines;
+	});
 	await step(async () =>
 		(await sendPass(deps)).map((each) =>
 			each.refused
