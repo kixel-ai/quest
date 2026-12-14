@@ -19,6 +19,8 @@ import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
 
 const TOKEN = "laptop-token";
+const READER_TOKEN = "reader-token";
+const OUTAGE_TOKEN = "outage-token";
 const QUEUE_TOKEN = "land-token";
 const QUERY_TOKEN = "query-token";
 // A static token shaped like a JWT is still a static token.
@@ -62,8 +64,14 @@ beforeAll(async () => {
 			ingest: {
 				db,
 				tokens: ingestTokens(
-					`kixelated:1@laptop=${digest(TOKEN)}, kixelated:1@land=${digest(QUEUE_TOKEN)}, kixelated:1@dotted=${digest(DOTTED_TOKEN)}`,
+					`reader:2@reader=${digest(READER_TOKEN)}, error:3@error=${digest(OUTAGE_TOKEN)}, kixelated:1@laptop=${digest(TOKEN)}, kixelated:1@land=${digest(QUEUE_TOKEN)}, kixelated:1@dotted=${digest(DOTTED_TOKEN)}`,
 				),
+				canPush: async ({ installation, repository, sender }) => {
+					expect(installation).toBe(1);
+					expect(repository).toBe(QUEST_ID);
+					if (sender === 3) throw new Error("GitHub unavailable");
+					return sender === 1;
+				},
 				oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },
 				now: () => NOW,
 			},
@@ -336,6 +344,29 @@ test("per-PR query shares session measurements and keeps historical time unknown
 	]);
 });
 
+test("only admitted runs require a push decision and a failed lookup writes nothing", async () => {
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 71,
+		head: sha(71),
+		base: { ref: "main", sha: sha(1) },
+		outcome: "passed",
+		rounds: [],
+		carried: { from: sha(70), reason: "same diff" },
+	};
+	const body = { repositoryId: QUEST_ID, runs: [run], outcomes: [] };
+	const send = (value: unknown) => post(INGEST.reviews.path, value, OUTAGE_TOKEN);
+	expect((await send({ ...body, runs: [] })).status).toBe(200);
+	expect((await send({ ...body, repositoryId: 1 })).status).toBe(422);
+	expect((await send({ ...body, runs: [{ ...run, pushVerified: true }] })).status).toBe(400);
+	const response = await send(body);
+	expect(response.status).toBe(503);
+	expect(response.headers.get("Retry-After")).toBe("60");
+	expect(await read("SELECT number FROM v_review_runs WHERE number = 71")).toEqual([]);
+	await postTwice(INGEST.reviews.path, body, READER_TOKEN);
+	expect(await read("SELECT push_verified FROM v_review_runs WHERE number = 71")).toEqual([{ push_verified: false }]);
+});
+
 test("reviews land as runs, rounds, findings, notes, and outcomes", async () => {
 	const finding = (title: string, severity = "high") => ({
 		path: "src/a.ts",
@@ -345,7 +376,14 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		title,
 		body: "why",
 	});
-	const checkpoint = { round: 2, locked: true, remaining: 0, afkUnlocked: true, scores: { pick: 6 } };
+	const checkpoint = {
+		round: 2,
+		locked: true,
+		remaining: 0,
+		afkUnlocked: true,
+		scores: { pick: 6 },
+		answered: ["codex:r1:1"],
+	};
 	const run = {
 		repository: "kixel-ai/quest",
 		number: 7,
@@ -407,6 +445,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	).toEqual({
 		rows: {
 			review_runs: 2,
+			verified_review_runs: 2,
 			review_rounds: 1,
 			review_findings: 4,
 			review_round_orders: 0,
@@ -431,7 +470,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	]);
 	expect(
 		await read(
-			"SELECT head, base_sha, carried_from, checkpoint, review_status FROM v_review_runs WHERE number = 7 ORDER BY head",
+			"SELECT head, base_sha, carried_from, checkpoint, review_status, push_verified FROM v_review_runs WHERE number = 7 ORDER BY head",
 		),
 	).toEqual([
 		{
@@ -440,6 +479,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 			carried_from: null,
 			checkpoint: JSON.stringify(checkpoint),
 			review_status: "SC_test",
+			push_verified: true,
 		},
 		{
 			head: sha(9),
@@ -447,6 +487,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 			carried_from: run.head,
 			checkpoint: null,
 			review_status: "SC_test",
+			push_verified: true,
 		},
 	]);
 	expect(await select("SELECT repository_id, run, findings, notes, score FROM review_rounds FINAL")).toEqual([
@@ -631,6 +672,9 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 	expect(await select("SELECT count() AS n FROM review_runs FINAL WHERE number = 9")).toEqual([{ n: 0 }]);
 	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [refuted] });
 
+	expect(await read("SELECT seats.open_findings AS open FROM verified_review_runs WHERE number = 9")).toEqual([
+		{ open: [[], []] },
+	]);
 	const query = async (sql: string) => {
 		const response = await fetch(`${origin}/api/query?format=json`, {
 			method: "POST",
@@ -1365,4 +1409,66 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 	} finally {
 		rmSync(report, { recursive: true, force: true });
 	}
+});
+
+test("a non-writer cannot replace the verified run or its moved-head carry", async () => {
+	const repository = "kixel-ai/quest";
+	const number = 72;
+	const base = { ref: "main", sha: sha(1) };
+	const checkpoint = { round: 4, locked: true, remaining: 0, afkUnlocked: false, scores: { pick: 6 } };
+	const round = {
+		harness: "codex",
+		model: "gpt-5",
+		effort: "high",
+		seat: "pick",
+		session: "verified",
+		round: 1,
+		score: 6,
+		rationale: "blocking",
+		findings: [{ path: "a", start: 1, end: 1, title: "bug", severity: "high" }],
+	};
+	const upload = (status: string, score: number) => {
+		const fields = { repository, number, base, status, outcome: "findings accepted" };
+		return {
+			repositoryId: QUEST_ID,
+			outcomes: [],
+			runs: [
+				{ ...fields, head: sha(72), checkpoint, rounds: [{ ...round, score }] },
+				{ ...fields, head: sha(73), rounds: [], carried: { from: sha(72), reason: "same diff" } },
+			],
+		};
+	};
+	const verified = () =>
+		read(`SELECT head, review_status, seats.score AS scores, seats.open_high_findings AS highs,
+		toUInt32(review_order) AS ord FROM verified_review_runs WHERE repository_id = ${QUEST_ID} AND number = 72 ORDER BY head, outcome DESC`);
+	await postTwice(INGEST.reviews.path, upload("SC_reader", 1), READER_TOKEN);
+	expect(await verified()).toEqual([]);
+	const original = {
+		repositoryId: QUEST_ID,
+		outcomes: [],
+		runs: [
+			{
+				repository,
+				number,
+				base,
+				head: sha(72),
+				outcome: "findings open",
+				order: 55,
+				rounds: [round, { ...round, session: "shadow", seat: "shadow" }],
+			},
+		],
+	};
+	await postTwice(INGEST.reviews.path, original);
+	await postTwice(INGEST.reviews.path, upload("SC_writer", 6));
+	const expected = [
+		{ head: sha(72), review_status: null, scores: [6], highs: [[1]], ord: 55 },
+		{ head: sha(72), review_status: "SC_writer", scores: [6], highs: [[1]], ord: null },
+		{ head: sha(73), review_status: "SC_writer", scores: [], highs: [], ord: null },
+	];
+	expect(await verified()).toEqual(expected);
+	await postTwice(INGEST.reviews.path, upload("SC_reader", 1), READER_TOKEN);
+	expect(await read("SELECT DISTINCT push_verified, review_status FROM v_review_runs WHERE number = 72")).toEqual([
+		{ push_verified: false, review_status: "SC_reader" },
+	]);
+	expect(await verified()).toEqual(expected);
 });
