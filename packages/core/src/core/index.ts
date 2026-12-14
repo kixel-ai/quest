@@ -196,6 +196,7 @@ export {
 	type DecisionRecord,
 	type DecisionUpload,
 	type DecisionAnswer,
+	afkUnsure,
 	decisionKey,
 	parseDecisions,
 } from "./decisions";
@@ -268,6 +269,21 @@ export {
 	type QuotaUpload,
 	parseQuota,
 } from "./quota";
+export {
+	type GrantClaim,
+	QUOTA_WINDOWS,
+	SUBSCRIPTION_POOLS,
+	SUBSCRIPTION_PROVIDERS,
+	SUBSCRIPTION_QUOTA_AGE,
+	SUBSCRIPTION_QUOTA_SAMPLES,
+	type QuotaWindow,
+	type SubscriptionPool,
+	type SubscriptionProvider,
+	type SubscriptionQuotaSample,
+	type SubscriptionQuotaUpload,
+	type SubscriptionSeat,
+	parseSubscriptionQuota,
+} from "./subscription-quota";
 export {
 	type CacheSavingsSummary,
 	type CacheScrapeDelta,

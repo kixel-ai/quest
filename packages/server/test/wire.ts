@@ -4,6 +4,8 @@
 // check can load a merge base's copy beside this one. Beside them, one variant per value of each enum field varies that
 // field alone, so a value one tree emits and the other's parser refuses fails the check too.
 
+import type { SubscriptionSeat } from "@kixel-ai/quest-core/core";
+
 import type { Body, Endpoint } from "../src/wire";
 
 /**
@@ -15,14 +17,12 @@ import type { Body, Endpoint } from "../src/wire";
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
 // `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
-// `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
-// `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
+// `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
-	records: "breakerVerdict";
+	records: "breakerVerdict" | "planAdvice";
 	reviews: "risk" | "closed";
 	decisions: "outcome" | "disputes" | "dialogId";
-	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
 };
 
 /**
@@ -48,8 +48,6 @@ type Unemitted = {
 		| `decisions.disputes.${string}`
 		| "decisions.category=review-dispute"
 		| "decisions.actor.role=breaking";
-	// quest test logs no weekly run's cache savings until a server that accepts the tier is live (issue 1772).
-	"host-metrics": "cacheSavings.tier=weekly";
 };
 
 /**
@@ -111,6 +109,21 @@ const HOUR = 60 * MINUTE;
 const HOUR_START = Math.floor(NOW / HOUR) * HOUR - HOUR;
 const SESSION = "0d8f2c1e-5b6a-4c3d-9e8f-1a2b3c4d5e6f";
 const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+
+type QuotaSample = Body<"subscription-quota">["samples"][number];
+/** A seven-day sample; the quota variants start from it with one seat field replaced. */
+const quotaSample = {
+	at: iso(NOW - MINUTE),
+	provider: "claude",
+	pool: "claude",
+	account: "personal",
+	window: "seven_day",
+	used_percent: 10,
+	resets_at: iso(NOW + HOUR),
+	monthly_usd: 100,
+	share_of_weekly: null,
+	grant_claim: null,
+} satisfies QuotaSample;
 
 const usage = {
 	cpuMs: 1,
@@ -586,6 +599,7 @@ export const CANONICAL = {
 					admitted: iso(NOW - 19 * MINUTE),
 					end: iso(NOW - 18 * MINUTE),
 					waitReason: "load",
+					waited: { load: 10000, memory: 20000, queue: 30000 },
 					exit: 0,
 					cancelled: false,
 					...command,
@@ -618,6 +632,10 @@ export const CANONICAL = {
 							task: "test",
 							crate: "quest-cli",
 							outcome: "hit-remote",
+							digest: "a".repeat(64),
+							lookedUpAt: iso(NOW - 19 * MINUTE),
+							passed: null,
+							finishedAt: null,
 							baselineProvenance: "remote",
 							seconds: 1,
 							cpuMs: 2,
@@ -709,12 +727,46 @@ export const CANONICAL = {
 		},
 	],
 	transcripts: [],
+	"subscription-quota": [
+		{
+			samples: [
+				{
+					at: iso(NOW - MINUTE),
+					provider: "claude",
+					pool: "claude",
+					account: "personal",
+					window: "fable",
+					used_percent: 42.5,
+					resets_at: iso(NOW + 2 * HOUR),
+					monthly_usd: 200,
+					share_of_weekly: 0.25,
+					grant_claim: { grant: "weekly-reset", result: "claimed", at: iso(NOW - 2 * MINUTE) },
+				},
+			],
+		},
+		// A sample leaving `grant_claim` out, as senders do and the parser reads as null, which its output type always
+		// names (so the cast); one with no reset or price. skew.test.ts's round trip expects that null.
+		{
+			samples: [
+				{ ...quotaSample, window: "five_hour", grant_claim: undefined } as unknown as QuotaSample,
+				{ ...quotaSample, resets_at: null, monthly_usd: null },
+			],
+		},
+	],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
 const [record] = records.records;
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
+const [metrics] = CANONICAL["host-metrics"];
+const ran = {
+	...metrics,
+	cacheSavings: metrics.cacheSavings.map((run) => ({
+		...run,
+		units: run.units.map((unit) => ({ ...unit, passed: true, finishedAt: iso(NOW - 18 * MINUTE) })),
+	})),
+};
 const [reviews, unreviewed] = CANONICAL.reviews;
 /** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
 const refuted = { ...reviews, outcomes: reviews.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
@@ -733,6 +785,14 @@ const ROLES = {
 } as const;
 const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
 const HARNESSES = { claude: null, codex: null } as const;
+
+const quota = (seat: SubscriptionSeat): Body<"subscription-quota"> => ({
+	samples: [{ ...quotaSample, ...seat }],
+});
+const claude = quota({ provider: "claude", pool: "claude" });
+const codex = quota({ provider: "codex", pool: "codex" });
+// Antigravity's pools both come from one seat, so a pool variant keeps its provider.
+const gemini = quota({ provider: "antigravity", pool: "gemini" });
 
 /** Each endpoint's variants; tsc fails here until each enum value a sender emits has one. */
 const ENUMS = {
@@ -821,14 +881,26 @@ const ENUMS = {
 		"admitWaits.harness": HARNESSES,
 		"admitWaits.waitReason": WAIT_REASONS,
 		"cacheSavings.kind": { run: null },
-		"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null },
+		"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null, weekly: null },
 		"cacheSavings.units.baselineProvenance": { local: null, remote: null },
-		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran: null, "skipped-diff": null },
+		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran, "skipped-diff": null },
 		"cacheScrapes.kind": { scrape: null },
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},
 	"task-cache": {},
 	transcripts: {},
+	// A pool belongs to one provider, so each value starts from a body of its own provider.
+	"subscription-quota": {
+		"samples.provider": { claude, codex, antigravity: gemini },
+		"samples.pool": {
+			claude,
+			codex,
+			gemini,
+			antigravity_claude_gpt: gemini,
+		},
+		// Only a fable sample may carry a share, so the window variants start from a body that has none.
+		"samples.window": { five_hour: claude, seven_day: claude, fable: claude },
+	},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */

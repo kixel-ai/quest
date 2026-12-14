@@ -27,6 +27,10 @@ beforeAll(async () => {
 		{ host: "laptop", at: ago(5 * HOUR), ended: [] },
 		{ host: "gone", at: ago(10 * 24 * HOUR), ended: [] },
 	]);
+	// A live, empty queue, so only the tests that mean to degrade the queue check do.
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 2, repository: "org/idle", base: "main", at: ago(0), entries: [] },
+	]);
 });
 
 const unconfigured = () => ({ status: "unconfigured" }) as const;

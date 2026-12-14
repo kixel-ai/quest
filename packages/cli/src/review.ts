@@ -1,18 +1,16 @@
 // `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
 // picked by the PR's size from the lists in `models.ts`, in its own session.
 //
-// A branch's first round runs the reviewer CLI's own review, given the scope, the
-// base's REVIEW.md, and any responses up front, then resumes that session for one
-// turn that only reports the review in the schema, since neither CLI's built-in
-// review returns a schema itself. Later rounds start a fresh session with the new
-// head, the rules, the open findings, and the author's responses, checking only
+// The first round reviews the full range and reports findings in one Codex turn,
+// or Claude Code's /code-review followed by a report in that session.
+// Later rounds start a fresh session with the new head, the rules, the open
+// findings, and the author's responses, checking only
 // what changed since the last round and those findings, so each round starts from
 // a clean context instead of re-sending prior-round transcripts, and a finding
 // the author refuted with evidence does not recur.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -24,7 +22,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -80,7 +78,7 @@ import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./worktree";
-import type { KeptSession, Untracked } from "./advise";
+import type { Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
 	type CrossRuling,
@@ -132,6 +130,13 @@ export class ReviewerUnavailableError extends Error {
 	}
 }
 
+/** A reviewer's login status check ran past {@link STATUS_TIMEOUT_MS}, so its CLI counts as unavailable. */
+export class StatusTimeoutError extends ReviewerUnavailableError {
+	constructor(harness: HarnessName, status: string[], ms: number) {
+		super(harness, "unavailable", `\`${status.join(" ")}\` did not finish within ${ms / 1000}s`);
+	}
+}
+
 /** No model could run to answer a question, an outage, with the turns that failed partway, which the caller may still count. */
 export class UnrunError extends ReviewerUnavailableError {
 	constructor(
@@ -170,7 +175,20 @@ function passedReason(error: ReviewerUnavailableError | undefined): PassedReason
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Model {
 	reason: string;
+	/** What timed out, for a status check that never answered. */
+	detail?: string;
 }
+
+/** A skipped model as `quest review` and `quest advise` print it, after `skipped `. */
+export const skipLine = (skip: Skip) =>
+	`${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}${skip.detail === undefined ? "" : ` (${skip.detail})`}`;
+
+/** A skip for `error`, keeping what timed out when it was a status check. */
+const skipFor = (entry: Model, error: ReviewerUnavailableError): Skip => ({
+	...entry,
+	reason: error.reason,
+	...(error instanceof StatusTimeoutError && { detail: error.message }),
+});
 
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
 export class ReviewOutageError extends Error {
@@ -342,9 +360,8 @@ const EARLIER = {
 } as const;
 
 /**
- * The reply a round's last turn must match; both CLIs enforce it, and `verdict` checks it again. Only a
- * round with the last round's findings to settle has `earlier`: given one, a first round settled its own
- * review turn's findings there, and bounded to none, it never finished its reply.
+ * Only include `earlier` when the round has previous findings to settle. Otherwise the reviewer may
+ * try to settle the findings it just raised.
  */
 export const schema = (earlier: number) =>
 	earlier === 0
@@ -574,6 +591,8 @@ export function floorPlanned(root: string, sized: Sized, change: Pick<Change, "m
 type BaseOptions = { base?: string; fetched?: false } | { base: string; fetched: true };
 
 export type ReviewOptions = BaseOptions & {
+	/** The open PR selected by --pr, independent of the checkout's branch. */
+	selected?: { ref: string; head: string; branch: string; number: number };
 	/** The checkout to review. */
 	root: string;
 	/** The reviewer; defaults to the first of its list whose model is not weaker than the PR's writers'. */
@@ -658,8 +677,8 @@ export interface Started {
 	untracked?: Untracked;
 }
 
-/** A session a round started, before the run adds the branch it reviews. */
-type Spent = Omit<Started, "branch">;
+/** A session a round started, before the run adds the caller’s checkout and the branch reviewed. */
+type Spent = Omit<Started, "branch" | "cwd">;
 
 /** One reviewer's findings across every round on a branch, which a `--new` session continues. */
 export interface Tally {
@@ -822,10 +841,11 @@ export async function savedReview(
 	baseSha: string,
 	pull: PostedOn | undefined,
 	merged: ReviewDependencies["merged"],
+	baseBranch?: string,
 ): Promise<{ level: Size | null; rounds: string | null }> {
 	let state: State | undefined;
 	try {
-		state = savedState(sessionFile(common, branch), undefined);
+		state = reviewState(common, branch, pull, { isolated: branch === baseBranch }).saved;
 	} catch (error) {
 		// Its caller, `quest advise`, has no --new of its own.
 		if (!(error instanceof ReviewInputError)) throw error;
@@ -865,6 +885,8 @@ interface SavedTiebreak extends Tiebreak {
  */
 interface State {
 	branch: string;
+	/** The previous checkout PR state this one continued, so switching back keeps its later rounds. */
+	continuedFrom?: string;
 	sessions: Session[];
 	tallies: Tally[];
 	/** Every finding the branch's rounds refuted or the maintainer accepted, which `--new` keeps. */
@@ -890,12 +912,15 @@ interface State {
  * The branch's `next decide` checkpoint. `round` counts the branch's runs that ran a reviewer since it started or its
  * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. The branch
  * locks at the round its open findings reach `unlockedUntilRound`, and a locked branch runs no round, `--new`, or
- * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds.
+ * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds. An unattended
+ * `/quest-afk` session may instead unlock it once for a round or `--new`, never `--accept`, with `QUEST_AFK_UNLOCK=1`.
  */
 export interface Checkpoint {
 	round: number;
 	lockedAtRound: number | null;
 	unlockedUntilRound: number;
+	/** An AFK unlock spent since the user's last unlock, kept across `--new`, which refuses another. */
+	afkUnlocked?: true;
 }
 
 /** The checkpoint a branch starts with, and `--new` starts over at. */
@@ -978,6 +1003,12 @@ export interface Context {
 	head?: string;
 	/** Each `git diff` range the prompt names, as it names it, which a CLI with no shell is handed as a file. */
 	ranges?: string[];
+	/**
+	 * Shared turn directory kept across turns of one isolated review round (e.g. an initial turn and its verdict
+	 * repair) so the resumed turn sees the same exported head/diffs and, on macOS, the same isolated HOME. The caller
+	 * removes `path` once the round ends.
+	 */
+	isolatedDir?: { path?: string };
 }
 
 /** A custom model provider the user's CLI config selects, carried into a CLI that skips that config. */
@@ -1017,7 +1048,7 @@ interface Turn {
 	 * A private directory outside any repository, removed once the turn ends, and the directory in it the turn runs in
 	 * instead of the checkout.
 	 */
-	workspace?: { dir: string; cwd: string };
+	workspace?: { dir: string; cwd: string; keep?: true };
 	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
 	sandbox?: string;
 }
@@ -1032,6 +1063,8 @@ interface Reply {
 	error?: string;
 	/** The API's HTTP status when the turn failed on an API error, if the CLI reports one. */
 	status?: number;
+	/** The CLI ended without the final result event, so `error` is only the reader's fallback, not the CLI's own. */
+	noResult?: true;
 	/**
 	 * The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn.
 	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
@@ -1102,10 +1135,10 @@ interface Asker {
 	reader(route?: CodexRoute): Reader;
 }
 
-/** A CLI that also reviews a change, resuming its session each round. */
+/** A reviewer can resume a session to report findings or repair their format. */
 interface Reviewer extends Asker {
-	/** The CLI's own review, given `prompt`'s scope, rules, and responses. */
-	review(context: Context, session: string, prompt: string): Turn;
+	/** A native review that needs a separate reporting turn in the same session. */
+	review?(context: Context, session: string, prompt: string): Turn;
 	resume(context: Context, session: string, prompt: string): Turn;
 }
 
@@ -1256,7 +1289,8 @@ const claude: Reviewer = {
 					LIMIT.test(`${error ?? ""}\n${stderr}`)
 				)
 					limited = { until: null, outranksLogin: false };
-				if (result === undefined) return { session, error: "claude printed no result", limited };
+				if (result === undefined)
+					return { session, error: "claude printed no result", noResult: true, limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
 				input += count(usage.cache_creation_input_tokens);
@@ -1346,13 +1380,8 @@ const codex: Reviewer = {
 	codexRoute,
 	unauthorized: LOGINS.codex.unauthorized,
 	unreachable: /^Connection failed: /,
-	// Custom instructions replace `--base`, so the prompt names the range. Review mode ignores
-	// `--output-schema`, so the schema waits for the next turn.
-	review: (context, _session, prompt) => ({
-		argv: ["codex", "exec", "review", "--json", ...codexFlags(context), "-"],
-		stdin: prompt,
-		env: {},
-	}),
+	// `exec review` runs in a child but reports the parent thread ID, so resuming it loses the reads.
+	// Use `ask` for the whole review, with the schema in the very turn that reads the diff.
 	resume: (context, session, prompt) => ({
 		argv: [
 			"codex",
@@ -1456,8 +1485,6 @@ const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.all
  * has no `--ignore-user-config`, so it runs on an empty home, needing no login, and the review's stripped environment.
  */
 async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
-	// A Codex that is not installed passes the seat on as missing before its workspace can fail the run.
-	installed("codex", userEnv);
 	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
 	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
 	try {
@@ -1484,7 +1511,7 @@ async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal):
 			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
 		const started = await sandboxed("exit 0");
 		if (started.code !== 0) {
-			const code = started.code >>> 0;
+			const code = (started.code ?? 1) >>> 0;
 			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
 			const said = started.stderr.trim();
 			throw unavailable(
@@ -1805,7 +1832,7 @@ function seatbelt(env: NodeJS.ProcessEnv): void {
  * The Seatbelt profile that keeps an agy run in `dir`, run on a home of its own in `dir` so that none of the user's agy
  * state or configuration is readable; none off macOS, where agy's rules alone hold.
  */
-function agySandbox(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined {
+function agySandbox(dir: string, env: NodeJS.ProcessEnv, reuse = false): Sandbox | undefined {
 	if (!SEATBELT) return undefined;
 	const program = installed("agy", env);
 	let programs: ReturnType<typeof agyPrograms>;
@@ -1815,7 +1842,7 @@ function agySandbox(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined {
 		throw new ReviewerUnavailableError("agy", "not supported", (error as Error).message);
 	}
 	const home = join(dir, AGY_HOME);
-	agyHome(userHome(env), home);
+	if (!reuse) agyHome(userHome(env), home);
 	return { profile: agyProfile({ programs, turn: dir, home }), env: { HOME: home } };
 }
 
@@ -1927,14 +1954,31 @@ function agySettings(dir: string, env: NodeJS.ProcessEnv): string {
 	});
 }
 
+// No shell launched in the review directory should source a hook from the calling shell.
+function withoutHooks(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(BASH_ENV$|ENV$|ZDOTDIR$|DIRENV_)/i.test(key)));
+}
+
+function exportEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	return {
+		...Object.fromEntries(Object.entries(withoutHooks(env)).filter(([key]) => !/^GIT_/i.test(key))),
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_ATTR_NOSYSTEM: "1",
+		GIT_TERMINAL_PROMPT: "0",
+	};
+}
+
 /**
  * Write the tracked files of `head` in the checkout at `root` to `into` exactly as committed. A scratch Git directory
- * beside it borrows the checkout's objects and reads no configuration or attributes: the head's `.gitattributes`
+ * borrows the checkout's objects and reads no configuration or attributes: the head's `.gitattributes`
  * could otherwise run a filter driver or hide a file, as an archive leaves out what it marks `export-ignore`, and the
- * user's could run one the head's own attributes turn off. The checkout's own index stays untouched. A symlink becomes
- * a file holding its target, so no read follows one.
+ * user's could run one the head's own attributes turn off, or a hook path run a hook. The checkout's own index stays
+ * untouched. A symlink becomes a file holding its target, so no read follows one. The scratch directory's HEAD is detached at
+ * `head`; with `keep` as `"keep"` it is `into`'s `.git`, so a reviewer reading `into` can run `git` there, and with
+ * `"drop"` it is removed.
  */
-function exportHead(root: string, head: string, into: string): void {
+function exportHead(root: string, head: string, into: string, keep: "keep" | "drop"): void {
 	// The scratch directory has no refs, so the head is named by its commit.
 	const commit = git(root, ["rev-parse", "--verify", `${head}^{commit}`]);
 	const objects = join(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "objects");
@@ -1945,25 +1989,25 @@ function exportHead(root: string, head: string, into: string): void {
 	const listed = git(root, ["rev-list", "--objects", "--missing=print", "--no-walk", commit]);
 	if (listed.split("\n").some((line) => line.startsWith("?")))
 		git(root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", empty, commit]);
-	const scratch = `${into}.git`;
+	const scratch = keep === "keep" ? join(into, ".git") : `${into}.git`;
 	mkdirSync(join(scratch, "objects", "info"), { recursive: true, mode: 0o700 });
 	mkdirSync(join(scratch, "refs"), { mode: 0o700 });
-	writeFileSync(join(scratch, "HEAD"), "ref: refs/heads/export\n");
+	writeFileSync(join(scratch, "HEAD"), `${commit}\n`);
 	writeFileSync(join(scratch, "objects", "info", "alternates"), `${objects}\n`);
-	if (format !== "sha1")
-		writeFileSync(
-			join(scratch, "config"),
-			`[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = ${format}\n`,
-		);
+	// The files hold symlinks as their targets, which a kept repository's own `git` must read the same way. Its own
+	// configuration outranks the user's, so a reviewer's `git` there runs no hook or fsmonitor the user's names, and
+	// Git reads no attributes file of the user's, which it otherwise does even with no configuration.
+	writeFileSync(
+		join(scratch, "config"),
+		`[core]\n\trepositoryformatversion = ${format === "sha1" ? 0 : 1}\n\tsymlinks = false\n` +
+			"\thooksPath = /dev/null\n\tfsmonitor = false\n\tattributesFile = /dev/null\n" +
+			(format === "sha1" ? "" : `[extensions]\n\tobjectFormat = ${format}\n`),
+	);
 	// None of the caller's Git variables, such as GIT_CONFIG_PARAMETERS, carries configuration in.
 	const env = {
-		...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+		...exportEnvironment(process.env),
 		GIT_DIR: scratch,
 		GIT_INDEX_FILE: join(scratch, "index"),
-		GIT_CONFIG_NOSYSTEM: "1",
-		GIT_CONFIG_GLOBAL: "/dev/null",
-		GIT_ATTR_NOSYSTEM: "1",
-		GIT_TERMINAL_PROMPT: "0",
 	};
 	const run = (command: string, args: string[]) => {
 		const result = spawnSync("git", args, {
@@ -1978,19 +2022,9 @@ function exportHead(root: string, head: string, into: string): void {
 	};
 	try {
 		run("read-tree", ["read-tree", commit]);
-		run("checkout-index", [
-			"-c",
-			"core.symlinks=false",
-			// Git reads the user's own attributes file even with no configuration, so none is named.
-			"-c",
-			"core.attributesFile=/dev/null",
-			`--attr-source=${empty}`,
-			"checkout-index",
-			"--all",
-			`--prefix=${into}/`,
-		]);
+		run("checkout-index", [`--attr-source=${empty}`, "checkout-index", "--all", `--prefix=${into}/`]);
 	} finally {
-		rmSync(scratch, { recursive: true, force: true });
+		if (keep === "drop") rmSync(scratch, { recursive: true, force: true });
 	}
 }
 
@@ -2026,25 +2060,36 @@ function agyAgent(context: Context): string {
  * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux. With `schema`, the reply must fit
  * the context's schema, which the turn's directory holds, since on macOS agy reads nothing outside it.
  */
-export function agyTurn(context: Context, prompt: string, schema: boolean): Turn {
-	const files: Record<string, string> = {
-		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
-		...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
-		...headList(context),
-	};
-	// Created last, since a turn that is never run leaves its directory behind.
-	const dir = workspace(files, context.env, "agy");
-	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
-	const settings = join(dir, AGY_SETTINGS);
+export function agyTurn(context: Context, prompt: string, schema: boolean, session?: string): Turn {
+	const reused = context.isolatedDir?.path;
+	let dir: string;
+	let settings: string;
 	let sandbox: Sandbox | undefined;
-	try {
-		// The rules first, since they refuse a host agy cannot be confined on before any export.
-		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
-		sandbox = agySandbox(dir, context.env);
-		exported(context, dir);
-	} catch (error) {
-		rmSync(dir, { recursive: true, force: true });
-		throw error;
+	if (reused !== undefined) {
+		dir = reused;
+		settings = join(dir, AGY_SETTINGS);
+		if (schema) writeFileSync(join(dir, AGY_SCHEMA), JSON.stringify(context.schema), { mode: 0o600 });
+		sandbox = agySandbox(dir, context.env, true);
+	} else {
+		const files: Record<string, string> = {
+			[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
+			...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
+			...headList(context),
+		};
+		// Created last, since a turn that is never run leaves its directory behind.
+		dir = workspace(files, context.env, "agy");
+		// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
+		settings = join(dir, AGY_SETTINGS);
+		try {
+			// The rules first, since they refuse a host agy cannot be confined on before any export.
+			writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
+			sandbox = agySandbox(dir, context.env);
+			exported(context, dir);
+		} catch (error) {
+			rmSync(dir, { recursive: true, force: true });
+			throw error;
+		}
+		if (context.isolatedDir !== undefined) context.isolatedDir.path = dir;
 	}
 	return {
 		argv: [
@@ -2065,11 +2110,16 @@ export function agyTurn(context: Context, prompt: string, schema: boolean): Turn
 			"--disable-slash-commands",
 			"--settings",
 			settings,
+			...(session !== undefined ? ["--resume", session] : []),
 			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
-		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
+		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: session === undefined ? exportPrompt(context, dir, prompt) : prompt } })}\n`,
 		env: sandbox?.env ?? {},
-		workspace: { dir, cwd: join(dir, "workspace") },
+		workspace: {
+			dir,
+			cwd: join(dir, "workspace"),
+			...(context.isolatedDir !== undefined && { keep: true as const }),
+		},
 		sandbox: sandbox?.profile,
 	};
 }
@@ -2099,7 +2149,7 @@ function headList(context: Context): Record<string, string> {
  * binaries makes a patch no string holds, and the head could mark its own hunks binary.
  */
 function exported(context: Context, dir: string): void {
-	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"));
+	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"), "drop");
 	const ranges = context.ranges ?? [];
 	const empty = ranges.length > 0 ? emptyTree(context.root) : "";
 	for (const [index, range] of ranges.entries())
@@ -2134,13 +2184,14 @@ function exportPrompt(context: Context, dir: string, prompt: string): string {
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions but reviews nothing. It runs on the user's own login and, off macOS, configuration
- * directory, where it keeps its login when no keyring holds it, as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out,
- * except their skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the
- * account's models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
+ * Google's Antigravity CLI, which answers `quest advise`'s questions and serves as the backup reviewer seat. It runs
+ * on the user's own login and, off macOS, configuration directory, where it keeps its login when no keyring holds it,
+ * as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out, except their
+ * skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the account's
+ * models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
  * GOOGLE_API_KEY in favor of the login, so no credential is added.
  */
-const agy: Asker = {
+const agy: Reviewer = {
 	status: ["agy", "models"],
 	isolated: true,
 	remoteStatus: true,
@@ -2157,6 +2208,7 @@ const agy: Asker = {
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
 	ask: (context, _session, prompt) => agyTurn(context, prompt, true),
+	resume: (context, session, prompt) => agyTurn(context, prompt, true, session),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
 	// the whole conversation, every earlier turn's included, so the turn's own is its steps'.
@@ -2186,6 +2238,7 @@ const agy: Asker = {
 				if (result === undefined)
 					return {
 						error: "agy printed no result",
+						noResult: true,
 						session,
 						...(steps.size > 0 && { usage }),
 						limited: limit(stderr),
@@ -2217,17 +2270,17 @@ const agy: Asker = {
  * other user can write, and outside any repository, since Antigravity loads the agent configuration of every
  * directory from its working directory, symlinks resolved, up to the one holding `.git`.
  */
-function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness: HarnessName): string {
+function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness?: HarnessName): string {
 	const dir = realpathSync(mkdtempSync(join(privateDirectory(agentDirectory(env)), "review-")));
 	try {
 		for (let up = dir; up !== dirname(up); up = dirname(up))
-			if (existsSync(join(up, ".git")))
-				throw new ReviewerUnavailableError(
-					harness,
-					"not supported",
+			if (existsSync(join(up, ".git"))) {
+				const message =
 					`the reviewer's workspace ${dir} lies in the repository at ${up}, whose agent configuration the ` +
-						"reviewer would load; set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory outside any repository",
-				);
+					"reviewer would load; set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory outside any repository";
+				if (!harness) throw new ReviewInputError(message);
+				throw new ReviewerUnavailableError(harness, "not supported", message);
+			}
 		for (const [path, content] of Object.entries(files)) {
 			mkdirSync(dirname(join(dir, path)), { recursive: true, mode: 0o700 });
 			writeFileSync(join(dir, path), content, { mode: 0o600 });
@@ -2239,11 +2292,10 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harnes
 	return dir;
 }
 
-const CLIS: Record<HarnessName, Asker> = { claude, codex, agy };
-/** The CLIs that review; agy never reviews. */
-const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex };
+const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex, agy };
+const CLIS: Record<HarnessName, Asker> = REVIEWERS;
 
-/** Codex's review turn reports all zeros, which is no measurement. */
+/** All-zero usage carries no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
 	usage !== undefined && usage.input + usage.output > 0;
 
@@ -2281,21 +2333,23 @@ async function run(
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
-): Promise<{ code: number; stderr: string }> {
+): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string }> {
 	signal?.throwIfAborted();
 	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
 	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
+	const windows = process.platform === "win32";
 	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
 	// which Bun reports as one or the other depending on the platform.
 	let child: ReturnType<typeof spawnPiped<Blob>>;
 	try {
 		// Bun's exit promise, since a fast CLI can exit inside node:child_process.spawn() before a close listener is
-		// attached, leaving the turn waiting forever.
+		// attached, leaving the turn waiting forever. On Unix the CLI leads its own process group, so stopping it also
+		// stops what it started, such as agy's language server; Windows stops the tree with taskkill instead.
 		child = spawnPiped([command.file, ...command.args], {
 			cwd,
 			env: command.env,
 			stdin: new Blob([stdin]),
-			detached: false,
+			detached: !windows,
 		});
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
@@ -2311,14 +2365,18 @@ async function run(
 		}
 		throw error;
 	}
-	const windows = process.platform === "win32";
 	let terminated = false;
 	// A CLI that cannot be stopped fails the turn at once rather than when it next exits on its own.
 	let failed!: (error: unknown) => void;
 	const unstoppable = new Promise<never>((_, reject) => (failed = reject));
 	const forward = (name: NodeJS.Signals) => {
-		if (!windows) child.kill(name);
-		else if (child.exitCode === null && !terminated) {
+		if (!windows) {
+			try {
+				process.kill(-child.pid, name);
+			} catch {
+				// The group already exited.
+			}
+		} else if (child.exitCode === null && !terminated) {
 			try {
 				signalProcess(child.pid, name, env);
 				terminated = true;
@@ -2330,13 +2388,20 @@ async function run(
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 	const handlers = signals.map((name) => [name, () => forward(name)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
+	const stdout = child.stdout.getReader();
+	const stderrReader = child.stderr.getReader();
 	// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
-	// once it has exited.
+	// once it has exited. A process that left the group, or outlived the kill, can still hold a pipe open, so the
+	// pipes are closed then too rather than read until it exits.
 	let killing: ReturnType<typeof setTimeout> | undefined;
 	const stop = () => {
 		if (killing !== undefined) return;
 		forward("SIGTERM");
-		if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
+		killing = setTimeout(() => {
+			if (!windows) forward("SIGKILL");
+			void stdout.cancel().catch(() => {});
+			void stderrReader.cancel().catch(() => {});
+		}, ABORT_GRACE_MS);
 	};
 	signal?.addEventListener("abort", stop, { once: true });
 	try {
@@ -2346,15 +2411,15 @@ async function run(
 		let stderr = "";
 		const finished = Promise.all([
 			child.exited,
-			decode(child.stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
-			decode(child.stderr, (chunk) => {
+			decode(stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
+			decode(stderrReader, (chunk) => {
 				stderr = (stderr + chunk).slice(-TAIL);
 			}),
 		]);
 		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
-		// A CLI ended by a signal has no exit code, and fails.
-		return { code: child.exitCode ?? 1, stderr };
+		// The code is null when a signal ended the CLI.
+		return { code: child.exitCode, signal: child.signalCode, stderr };
 	} finally {
 		for (const [name, handler] of handlers) process.off(name, handler);
 		signal?.removeEventListener("abort", stop);
@@ -2362,15 +2427,30 @@ async function run(
 	}
 }
 
-/** Read `stream` as UTF-8 text, a chunk at a time. */
-async function decode(stream: ReadableStream<Uint8Array>, read: (chunk: string) => void) {
+/** How a CLI ended, for an error message: its exit status, or the signal that killed it. */
+function ended({ code, signal }: { code: number | null; signal: NodeJS.Signals | number | null }): string {
+	return signal !== null || code === null ? `terminated by signal ${signal ?? "unknown"}` : `exit status ${code}`;
+}
+
+/** Read `stream` as UTF-8 text, a chunk at a time, until it ends or is cancelled. */
+async function decode(
+	stream: { read(): Promise<{ done: boolean; value?: Uint8Array }> },
+	read: (chunk: string) => void,
+) {
 	const decoder = new TextDecoder();
-	for await (const chunk of stream) read(decoder.decode(chunk, { stream: true }));
+	for (;;) {
+		const { done, value } = await stream.read();
+		if (done) break;
+		read(decoder.decode(value, { stream: true }));
+	}
 	read(decoder.decode());
 }
 
 /** How long an aborted reviewer CLI has to exit before it is killed. */
-const ABORT_GRACE_MS = 10_000;
+export const ABORT_GRACE_MS = 10_000;
+
+/** How long a reviewer's login status check may run before its CLI counts as unavailable. */
+export const STATUS_TIMEOUT_MS = 60_000;
 
 /** The reviewer CLI with the environment it runs in and the error for a login the API rejects. */
 interface Cli {
@@ -2423,8 +2503,11 @@ async function prepare(
 	userEnv: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
 ): Promise<Cli> {
-	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
+	userEnv = withoutHooks(userEnv);
 	const reviewer = CLIS[harness];
+	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
+	installed(reviewer.status[0]!, userEnv);
+	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
@@ -2448,8 +2531,6 @@ async function prepare(
 	const host = managed ? ", ignoring the host-managed provider's route" : "";
 	const loggedOut = `${harness} is not logged in${profile(reviewer, env)}${through}${host}; run \`${reviewer.login}\``;
 	const loggedIn = async (env: NodeJS.ProcessEnv) => {
-		// A CLI that is not installed passes the question on before its workspace can fail the run.
-		if (reviewer.isolated) installed(reviewer.status[0]!, env);
 		const dir = reviewer.isolated ? workspace({}, env, harness) : cwd;
 		let printed = "";
 		const reader: Reader = {
@@ -2461,12 +2542,25 @@ async function prepare(
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
+			// A check that never answers, as one whose CLI waits on a stalled server, passes the question on, while the
+			// caller's own abort still stops the run.
 			const sandbox = reviewer.sandbox?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
-				reader,
-				signal,
-				sandbox: sandbox?.profile,
-			});
+			const probe = new AbortController();
+			const timer = setTimeout(
+				() => probe.abort(new StatusTimeoutError(harness, reviewer.status, STATUS_TIMEOUT_MS)),
+				STATUS_TIMEOUT_MS,
+			);
+			let exit: Awaited<ReturnType<typeof run>>;
+			try {
+				exit = await run(reviewer.status, dir, { ...env, ...sandbox?.env }, "", {
+					reader,
+					signal: signal === undefined ? probe.signal : AbortSignal.any([signal, probe.signal]),
+					sandbox: sandbox?.profile,
+				});
+			} finally {
+				clearTimeout(timer);
+			}
+			const { code, stderr } = exit;
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
 			// still leaves this CLI unable to answer, so the question passes on.
@@ -2474,7 +2568,7 @@ async function prepare(
 				throw new ReviewerUnavailableError(
 					harness,
 					"unavailable",
-					`\`${reviewer.status.join(" ")}\` failed: ${output || `exit ${code}`}`,
+					`\`${reviewer.status.join(" ")}\` failed: ${output || ended(exit)}`,
 				);
 			return code === 0;
 		} finally {
@@ -2531,9 +2625,9 @@ export async function reviewerEnvironment(
 }
 
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
-async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<Reply> {
+async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
-	let ran: { code: number; stderr: string };
+	let ran: Awaited<ReturnType<typeof run>>;
 	try {
 		const at = call.workspace?.cwd ?? cwd;
 		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
@@ -2550,15 +2644,17 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 		}
 		throw error;
 	} finally {
-		if (call.workspace) rmSync(call.workspace.dir, { recursive: true, force: true });
+		if (call.workspace && !call.workspace.keep) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
-	const { code, stderr } = ran;
+	const { stderr } = ran;
+	// A CLI ended by a signal has no exit code, and fails.
+	const code = ran.code ?? 1;
 	const reply = reader.reply(code, stderr);
 	// Some CLIs report provider failures as ordinary messages on successful exits.
 	const message = reply.text?.trim() ?? "";
 	if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
 	if (code !== 0 || reply.error !== undefined) {
-		const error = failure(cli, call, model, reply, stderr, code);
+		const error = failure(cli, call, model, reply, stderr, ran, phase);
 		// A rejected login spent nothing; a limit or any other failure may have.
 		const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
 		if (reply.session !== undefined && !rejected) {
@@ -2579,7 +2675,15 @@ const POLICY =
 	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
 
 /** Why a turn failed: a policy refusal, logged out, at its usage limit, or the CLI's own error. */
-function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: string, code: number): Error {
+function failure(
+	cli: Cli,
+	call: Turn,
+	model: string,
+	reply: Reply,
+	stderr: string,
+	exit: Awaited<ReturnType<typeof run>>,
+	phase: string,
+): Error {
 	// A revoked login can also return 403. Only the current error can distinguish it from a refusal.
 	if (LOGIN_ERROR.test(reply.error ?? ""))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
@@ -2596,11 +2700,20 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
+	if (reply.noResult) return new Error(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
-	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
+	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
 	return new Error(message);
+}
+
+/** A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. */
+export class UnreviewedError extends Error {
+	constructor(reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings") {
+		super(`no completed verdict (${reason})`);
+	}
 }
 
 /**
@@ -2609,18 +2722,21 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
  */
 export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
-	const list = fields?.findings;
+	// A parsed verdict must confirm review before any of its other fields can be repaired.
+	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed");
+	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false");
+	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed");
+	const list = fields.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
-	if (fields!.reviewed !== true || (fields!.score === 0 && list.length === 0))
-		throw new Error("the reviewer did not review the head; no completed verdict");
-	const score = fields!.score;
+	const score = fields.score;
+	if (score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings");
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
 	}
-	if (typeof fields!.rationale !== "string" || fields!.rationale.trim() === "") {
+	if (typeof fields.rationale !== "string" || fields.rationale.trim() === "") {
 		throw new Error("the reviewer's reply has no rationale for its score");
 	}
-	const recommendation = fields!.recommendation;
+	const recommendation = fields.recommendation;
 	if (!(recommendation === null || (typeof recommendation === "string" && recommendation.trim() !== ""))) {
 		throw new Error("the reviewer's reply has no recommendation, null or text");
 	}
@@ -2656,7 +2772,7 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 			...(typeof carries === "number" && finding.severity !== "low" && { carries }),
 		};
 	});
-	const answers = earlier === 0 && fields!.earlier === undefined ? [] : fields!.earlier;
+	const answers = earlier === 0 && fields.earlier === undefined ? [] : fields.earlier;
 	if (!Array.isArray(answers)) throw new Error("the reviewer's reply has no earlier list");
 	const settled = answers.map((item, index) => {
 		const answer = record(item);
@@ -2696,7 +2812,7 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 	}
 	return {
 		score: score as number,
-		rationale: fields!.rationale,
+		rationale: fields.rationale,
 		recommendation,
 		findings: found,
 		earlier: settled,
@@ -2714,6 +2830,34 @@ function replied(reply: { structured?: unknown; text?: string }, what: string): 
 }
 
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+
+/**
+ * What a round of `mergeBase..head` follows from the base commit `base`: the instructions for every path it changes
+ * and the base's REVIEW.md, if any.
+ */
+export function baseRules(
+	root: string,
+	base: string,
+	mergeBase: string,
+	head: string,
+): { files: { path: string; text: string }[]; rules: Rules | null } {
+	// Both sides of a rename, so moving a file out of an instructed directory counts, and every submodule update,
+	// whatever the local config hides.
+	const changed = git(root, [
+		"diff",
+		"--name-only",
+		"--no-renames",
+		"--ignore-submodules=none",
+		"-z",
+		`${mergeBase}..${head}`,
+	])
+		.split("\0")
+		.filter(Boolean);
+	return {
+		files: baseInstructions(root, base, changed),
+		rules: exists(root, base, "REVIEW.md") ? { sha: base, text: show(root, base, "REVIEW.md") } : null,
+	};
+}
 
 /**
  * The base's agent instructions for this change: `AGENTS.md` and `CLAUDE.md`
@@ -2817,10 +2961,12 @@ const SEVERITY =
 	"until fixed or refuted. Low ones are notes: the author takes or leaves them unanswered, so never report one again " +
 	"in a later round.";
 
-const REPORT =
+const CONFIRM =
 	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
-	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`. " +
-	`${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
+	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
+
+const REPORT =
+	`${CONFIRM} ${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
 	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
 	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
 	"build the change another way: then give that approach and why, never the findings' fixes again.";
@@ -2917,8 +3063,7 @@ function scope({ base, mergeBase, head }: Change): string {
  */
 function reading(file: string): string {
 	return (
-		`The change's diff is in ${file}, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`, ` +
-		"and replaces any diff step of the review command's own. " +
+		`The change's diff is in ${file}, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`. ` +
 		"Read the change from the diff files named here, never a plain `git diff`, `git show`, or `git log -p`: the " +
 		"checkout's git config and the head's own .gitmodules and .gitattributes can leave a submodule update out of " +
 		"those or show a file as binary or rewritten."
@@ -2985,30 +3130,33 @@ function rulesParts(rules: Rules | null): string[] {
 	];
 }
 
-/**
- * A session's review turn, which the CLI's own review runs with everything the round needs up front: the
- * change, the base's REVIEW.md, and the findings and responses of an earlier session it answers.
- */
-export function reviewPrompt(
-	change: Change,
-	diff: string,
-	rules: Rules | null,
-	earlier: Finding[] = [],
-	responses?: string,
-	first = 1,
-	past: Past[] = [],
-	contributor: Contributor | null = null,
-): string {
+interface FullRound extends Change {
+	diff: string;
+	rules: Rules | null;
+	earlier: Finding[];
+	first?: number;
+	responses?: string;
+	past?: Past[];
+	contributor?: Contributor | null;
+}
+
+/** Review the full range, reporting either directly in the schema or via a native review command. */
+export function reviewPrompt(change: FullRound, format: "schema" | "native"): string {
+	const { diff, rules, earlier, first = 1, responses, past = [], contributor = null } = change;
 	return [
 		scope(change),
 		reading(diff),
 		...rulesParts(rules),
-		...(earlier.length > 0 ? [earlierList(earlier, first), settling("in your review")] : []),
+		...(earlier.length > 0
+			? [earlierList(earlier, first), settling(format === "schema" ? "in `earlier`" : "in your review")]
+			: []),
 		...responseParts(responses),
 		...pastParts(past),
 		...(contributor === null ? [] : [contributorPrompt(contributor)]),
 		DEPENDENTS,
-		`${SEVERITY} End with a score from 0 to 10 for how ready the head is to land, and one sentence on why.`,
+		format === "schema"
+			? `Report as JSON matching the response schema every finding that holds at ${change.head}. ${REPORT}`
+			: `${SEVERITY} End with a score from 0 to 10 for how ready the head is to land, and one sentence on why.`,
 	].join("\n\n");
 }
 
@@ -3022,27 +3170,34 @@ export function reportPrompt(head: string, earlier: Finding[] = [], first = 1): 
 	].join("\n\n");
 }
 
+/** The turn asking a reviewer whose reply failed `verdict` with `error` to report it again, matching `schema`. */
+export function repairPrompt(error: string, schema: object, earlier: number, first = 1): string {
+	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
+	return [
+		"Your last reply does not match the response schema:\n\n" + `<validation-error>\n${error}\n</validation-error>`,
+		CONFIRM,
+		"Read no files, run no commands, and do not review again. Preserve any refusal or inability to review. Report as JSON " +
+			"matching exactly this schema, with its field names as given:\n\n" +
+			`<schema>\n${JSON.stringify(schema)}\n</schema>`,
+		...(earlier > 0
+			? [
+					`List each of the last review's findings ${numbers} exactly once in \`earlier\`, by its \`finding\` number ` +
+						"with a `disposition` and a `reason`, and for each one left `open`, report a finding above low whose " +
+						"`carries` is that number.",
+				]
+			: []),
+	].join("\n\n");
+}
+
 /** What a later round tells its fresh session, which checks only what changed since `previous` and the open findings. */
-export interface LaterRound extends Change {
-	/** The base's REVIEW.md, if any. */
-	rules: Rules | null;
+export interface LaterRound extends FullRound {
 	previous: string;
-	/** The files holding the whole change's diff, and the diff from `previous`, as the prompt names them. */
-	diff: string;
+	/** The file holding the diff from `previous`. */
 	since: string;
 	/** The 1-based round number in this session (2 for the first later round). */
 	round: number;
-	/** The findings of the review of `previous`. */
-	earlier: Finding[];
-	/** The number of the first of `earlier`; 1 unless another reviewer's findings come before them. */
-	first?: number;
-	responses?: string;
-	/** What the branch's earlier rounds settled without a fix. */
-	past?: Past[];
 	/** Low-severity notes earlier rounds left, so a fresh session does not repeat them. */
 	noted?: Finding[];
-	/** The PR author who cannot push to the base, with the body as it is now. */
-	contributor?: Contributor | null;
 }
 
 /**
@@ -3113,7 +3268,7 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
 	const windows = process.platform === "win32";
 	// On macOS a fast Git can exit inside node:child_process.spawn(), before a close listener can be attached.
 	const child = spawnPiped(["git", "-C", root, ...args], {
-		env: { ...discoveryEnv(), GIT_TERMINAL_PROMPT: "0" },
+		env: { ...withoutHooks(discoveryEnv()), GIT_TERMINAL_PROMPT: "0" },
 		stdin: "ignore",
 		detached: !windows && signal !== undefined,
 	});
@@ -3195,6 +3350,94 @@ export async function fetchBase(
 	}
 }
 
+const NO_HOOKS = { "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "submodule.recurse": "false" };
+
+/** Fetch the two refs together. Publish only the head GitHub named, even across a concurrent force-push. */
+async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected"]>) {
+	const { remote, branch } = parseBase(root, pull.ref);
+	git(root, ["check-ref-format", `refs/heads/${branch}`]);
+	const pin = `refs/quest/fetch/${process.pid}-${randomUUID()}`;
+	const flags = Object.entries(NO_HOOKS).flatMap(([key, value]) => ["-c", key + "=" + value]);
+	const local = (...args: string[]) => git(root, [...flags, ...args]);
+	try {
+		await remoteGit(root, [
+			...flags,
+			"fetch",
+			"--quiet",
+			"--no-tags",
+			"--no-recurse-submodules",
+			"--no-write-fetch-head",
+			"--refmap=",
+			"--",
+			remote,
+			`+refs/heads/${branch}:${pin}/base`,
+			`+refs/pull/${pull.number}/head:${pin}/head`,
+		]);
+		const sha = local("rev-parse", "--verify", `${pin}/base^{commit}`);
+		const head = local("rev-parse", "--verify", `${pin}/head^{commit}`);
+		if (head !== pull.head)
+			throw new Error(`PR ${pull.number} moved: GitHub named ${pull.head}, fetched ${head}; review it again`);
+		// An amended head may be unreachable by the time another round needs its incremental diff.
+		local("update-ref", `refs/quest/reviewed/${head}`, head);
+		local("update-ref", `refs/quest/pr/${pull.number}`, head);
+		return { ref: pull.ref, sha };
+	} finally {
+		local("update-ref", "-d", `${pin}/base`);
+		local("update-ref", "-d", `${pin}/head`);
+	}
+}
+
+/** A linked worktree still reads local config and info/attributes even with an empty attribute source.
+ * Disable those filters for both the export and Git commands a reviewer launches. */
+function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
+	const clean = exportEnvironment(env);
+	const keys = git(
+		root,
+		["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"],
+		undefined,
+		clean,
+	);
+	const settings: Record<string, string> = {
+		...NO_HOOKS,
+		"core.symlinks": "false",
+		"core.attributesFile": "/dev/null",
+		"core.sparseCheckout": "false",
+		"core.autocrlf": "false",
+	};
+	for (const key of keys.split("\0")) if (key) settings[key] = key.endsWith(".required") ? "false" : "";
+	const entries = Object.entries(settings);
+	clean.GIT_CONFIG_COUNT = String(entries.length);
+	for (const [i, [key, value]] of entries.entries()) {
+		clean[`GIT_CONFIG_KEY_${i}`] = key;
+		clean[`GIT_CONFIG_VALUE_${i}`] = value;
+	}
+	return clean;
+}
+
+/** Populate only a detached, private checkout, without applying attributes from the reviewed tree. */
+async function detachedReview(
+	root: string,
+	head: string,
+	env: NodeJS.ProcessEnv,
+	run: (dir: string, env: NodeJS.ProcessEnv) => Promise<Reviewed>,
+) {
+	const isolated = worktreeEnvironment(root, env);
+	const local = (cwd: string, ...args: string[]) => git(cwd, args, undefined, isolated);
+	const dir = workspace({}, env);
+	try {
+		local(root, "worktree", "add", "--detach", "--no-checkout", dir, head);
+		local(dir, `--attr-source=${emptyTree(root)}`, "reset", "--hard", head);
+		return await run(dir, isolated);
+	} finally {
+		try {
+			local(root, "worktree", "remove", "--force", dir);
+		} catch {
+			rmSync(dir, { recursive: true, force: true });
+			local(root, "worktree", "prune");
+		}
+	}
+}
+
 /** The commit of `base`'s remote-tracking ref in `root`. */
 function trackedBase(root: string, base: string): string {
 	const { remote, branch } = parseBase(root, base);
@@ -3214,9 +3457,52 @@ function saveSchema(dir: string, schema: object): string {
 	return path;
 }
 
-/** Where a branch's review session is kept, under the clone's common Git directory `common`. */
-export function sessionFile(common: string, branch: string, own = false): string {
-	return join(common, "quest", "review", `${digest(own ? `own:${branch}` : branch)}.json`);
+const sessionPath = (common: string, key: string, own = false) =>
+	join(common, "quest", "review", `${digest(own ? `own:${key}` : key)}.json`);
+const pullKey = (pull: PostedOn) => `pr:${pull.repository}#${pull.number}`;
+
+/** The most recent checkout review on a branch, even after its PR opened. */
+export function sessionFile(common: string, branch: string, own = false) {
+	const path = sessionPath(common, branch, own);
+	const last = load(path + ".last");
+	return typeof last === "string" ? sessionPath(common, last, own) : path;
+}
+
+/** Direct PR reviews never consult or claim the local branch. A checkout can also continue a
+ * previous PR's work, subject to the ancestry and merge checks in holds and landedFor. */
+function reviewState(
+	common: string,
+	branch: string,
+	pull: PostedOn | undefined,
+	{ own, fresh, isolated }: { own?: boolean; fresh?: boolean; isolated: boolean },
+) {
+	const local = sessionPath(common, branch, own);
+	const path = pull ? sessionPath(common, pullKey(pull), own) : local;
+	const exact = savedState(path, fresh);
+	const last = isolated ? local : sessionFile(common, branch, own);
+	let saved = exact;
+	if (!isolated && last !== path && (!exact || last !== local)) {
+		const candidate = savedState(last, fresh);
+		// Only adopt a branch file from before the PR opened or from this same PR.
+		if (last === local) {
+			if (!candidate?.floor.pull || (pull && samePull(candidate.floor.pull, pull))) saved = candidate;
+		} else if (!exact || candidate?.continuedFrom === digest(JSON.stringify(exact))) saved = candidate;
+	}
+	return {
+		path,
+		saved,
+		store(state: State) {
+			// A checkout may still continue a PR between closing it and opening its replacement.
+			// Write the continued state where the next PR lookup will find it, even during that gap.
+			const owner = state.floor.pull;
+			save(owner ? sessionPath(common, pullKey(owner), own) : local, state);
+			if (isolated) return;
+			if (owner) {
+				save(local + ".last", pullKey(owner));
+				if (last === local && saved && saved !== exact) rmSync(local, { force: true });
+			} else rmSync(local + ".last", { force: true });
+		},
+	};
 }
 
 function load(path: string): unknown {
@@ -3228,64 +3514,6 @@ function load(path: string): unknown {
 			throw new ReviewInputError("the saved review sessions are not JSON; pass --new");
 		throw error;
 	}
-}
-
-/**
- * Where a branch's cross-check and tiebreaker sessions are kept beside its state at `statePath`: appended one JSON line
- * per session as each turn ends, so no run's rewrite of the state, abort, or outage loses one, and only `quest usage`
- * reads them.
- */
-const spentFile = (statePath: string) => join(dirname(statePath), "spent", `${basename(statePath, ".json")}.jsonl`);
-
-/** The cross-check and tiebreaker sessions kept in the clone whose common Git directory is `common`, for `quest usage`. */
-export function savedTiebreaks(common: string): KeptSession[] {
-	const dir = join(common, "quest", "review", "spent");
-	let names: string[];
-	try {
-		names = readdirSync(dir).filter((name) => name.endsWith(".jsonl"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	return names.flatMap((name) => {
-		const path = join(dir, name);
-		return readFileSync(path, "utf8")
-			.split("\n")
-			.filter(Boolean)
-			.map((line, index) => {
-				let kept: unknown;
-				try {
-					kept = JSON.parse(line);
-				} catch {
-					// A line cut short, as by a full disk.
-				}
-				if (!isKept(kept))
-					throw new ReviewInputError(
-						`${path}:${index + 1} is not a kept session; delete the file to drop its spend`,
-					);
-				return kept;
-			});
-	});
-}
-
-/** Whether `value` is a kept session as `spentFile` holds it. */
-function isKept(value: unknown): value is KeptSession {
-	const kept = value as Partial<KeptSession> | null | undefined;
-	return (
-		typeof kept?.harness === "string" &&
-		typeof kept.session === "string" &&
-		typeof kept.model === "string" &&
-		typeof kept.effort === "string" &&
-		typeof kept.branch === "string" &&
-		(kept.role === "reviewing" || kept.role === "advising") &&
-		(kept.pull === null || typeof kept.pull === "string") &&
-		(kept.usage === null ||
-			(["input", "cached", "output"] as const).every((field) => Number.isFinite(kept.usage?.[field]))) &&
-		typeof kept.start === "string" &&
-		!Number.isNaN(Date.parse(kept.start)) &&
-		typeof kept.end === "string" &&
-		!Number.isNaN(Date.parse(kept.end))
-	);
 }
 
 /** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
@@ -3389,6 +3617,7 @@ export function parseState(value: unknown): State {
 		(state.history === undefined ||
 			(Array.isArray(state.history) &&
 				state.history.every((past) => typeof past?.title === "string" && typeof past.reason === "string"))) &&
+		(state.continuedFrom === undefined || typeof state.continuedFrom === "string") &&
 		typeof state.floor === "object" &&
 		state.floor !== null &&
 		SIZES.includes(state.floor.level) &&
@@ -3397,7 +3626,8 @@ export function parseState(value: unknown): State {
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
 				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
-				Number.isInteger(state.checkpoint.unlockedUntilRound)));
+				Number.isInteger(state.checkpoint.unlockedUntilRound) &&
+				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
 }
@@ -3554,6 +3784,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 				),
 				question.cwd,
 				entry.model,
+				question.who,
 			);
 		} catch (error) {
 			// A turn that failed after opening its session still spent tokens there.
@@ -3563,7 +3794,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 			}
 			if (error instanceof ReviewerUnavailableError) {
 				failures.push(error);
-				skipped.push({ ...entry, reason: error.reason });
+				skipped.push(skipFor(entry, error));
 			} else if (!(error instanceof ProviderRefusal) && question.failover && !question.signal?.aborted) {
 				failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
 				skipped.push({ ...entry, reason: "failed" });
@@ -3628,14 +3859,15 @@ function unanswered(
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
-	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself.
-	const asked = deps.env.QUEST_USER_ASKED === "1";
-	if (options.accept !== undefined && !asked)
+	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself, though
+	// an unattended /quest-afk session may unlock a checkpoint once for a round or --new, for the user to relitigate later.
+	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
+	if (options.accept !== undefined && deps.env.QUEST_USER_ASKED !== "1")
 		throw new ReviewInputError(
-			"--accept needs the user's explicit pick to accept these findings; if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1",
+			`--accept needs the user's explicit pick to accept these findings; ${afk ? "QUEST_AFK_UNLOCK=1 never attests it, so leave it for the user" : "if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1"}`,
 		);
 
-	if (git(root, ["status", "--porcelain"]) !== "") {
+	if (!options.selected && git(root, ["status", "--porcelain"]) !== "") {
 		throw new ReviewInputError(
 			"the checkout has uncommitted changes; commit them, since only the committed branch is reviewed",
 		);
@@ -3646,18 +3878,33 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
 	// A fetched base's commit is the one the fetch returned; a caller's own fetch left only the tracking ref.
-	const { ref: baseRef, sha: baseSha } = options.fetched
-		? { ref: options.base, sha: trackedBase(root, options.base) }
-		: await fetchBase(root, options.base);
+	const target = options.selected;
+	const base = target
+		? await fetchPull(root, target)
+		: options.fetched
+			? { ref: options.base, sha: trackedBase(root, options.base) }
+			: await fetchBase(root, options.base);
+	const run = (worktreeRoot: string, env = deps.env) =>
+		reviewHead(options, { ...deps, env }, root, worktreeRoot, base);
+	return target && options.accept === undefined ? detachedReview(root, target.head, deps.env, run) : run(root);
+}
+
+async function reviewHead(
+	options: ReviewOptions,
+	deps: ReviewDependencies,
+	checkoutRoot: string,
+	root: string,
+	{ ref: baseRef, sha: baseSha }: { ref: string; sha: string },
+): Promise<Reviewed> {
+	const asked = deps.env.QUEST_USER_ASKED === "1";
+	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	const { branch: baseBranch } = parseBase(root, baseRef);
-	const branch = sessionBranch(root, options.branch, baseBranch);
+	const branch = options.selected?.branch ?? sessionBranch(root, options.branch, baseBranch);
 	const checked: PostingCheck | undefined =
 		(await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
 	const localOnly = checked?.localOnly;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
-	// As `quest usage` matches a kept session to its PR.
-	const pullUrl = pull === undefined ? null : `https://github.com/${pull.repository}/pull/${pull.number}`;
 	// Read once, before any reviewer spends a round.
 	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
@@ -3689,15 +3936,18 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// Drawn from the PR, so every round and host of it reviews at the same level; a branch with no PR yet draws none.
 	const explored: Shift = pull === undefined ? 0 : reviewShift(`${pull.repository}#${pull.number}`);
 
-	const statePath = sessionFile(
-		git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-		branch,
-		options.own,
-	);
+	const {
+		path: statePath,
+		saved,
+		store: saveState,
+	} = reviewState(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), branch, pull, {
+		own: options.own,
+		fresh: options.fresh,
+		isolated: options.selected !== undefined || branch === baseBranch,
+	});
 	const dir = dirname(statePath);
 	mkdirSync(dir, { recursive: true });
-	const saved = savedState(statePath, options.fresh);
-	const head = git(root, ["rev-parse", "HEAD"]);
+	const head = options.selected?.head ?? git(root, ["rev-parse", "HEAD"]);
 	// The saved state this run continues: the branch's until a run names its PR, then that PR's, or a PR's that replaced
 	// it, whose head descends from the last one reviewed while the base does not yet hold that, as it does once the PR
 	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post, and so does
@@ -3714,14 +3964,16 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
-	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it. A PR's own
-	// build judges itself unattended and records nothing, so no checkpoint holds it.
+	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it or, once
+	// until then, an AFK unlock answers it. A PR's own build judges itself unattended and records nothing, so no
+	// checkpoint holds it.
 	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
 	const gated = prior ?? (unclaimed ? saved : undefined);
 	const held = options.own ? null : (gated?.checkpoint?.lockedAtRound ?? null);
-	if (held !== null && !asked)
+	const afkSpent = gated?.checkpoint?.afkUnlocked === true;
+	if (held !== null && !asked && (!afk || afkSpent))
 		throw new ReviewInputError(
-			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept`,
+			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
 		);
 	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
 	if (unclaimed && options.responses === undefined && !options.fresh)
@@ -3736,11 +3988,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		(prior === undefined
 			? CHECKPOINT
 			: { ...CHECKPOINT, round: Math.max(0, ...prior.sessions.map((session) => session.rounds.length)) });
-	const checkpoint: Checkpoint = options.fresh
+	const { afkUnlocked: _, ...reached }: Checkpoint = options.fresh
 		? CHECKPOINT
 		: held !== null
 			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
 			: earlier;
+	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
+	const checkpoint: Checkpoint = { ...reached, ...((held === null ? afkSpent : !asked) && { afkUnlocked: true }) };
 	const floor = prior?.floor.level ?? SIZES[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
@@ -3776,20 +4030,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	if (options.accept === undefined)
 		plan(fill(seating(levelAt(sized.size), options, avoided).ladder, (entry) => !avoided(entry)));
 
-	// Both sides of a rename, so moving a file out of an instructed directory counts, and every submodule update,
-	// whatever the local config hides.
-	const changed = git(root, [
-		"diff",
-		"--name-only",
-		"--no-renames",
-		"--ignore-submodules=none",
-		"-z",
-		`${mergeBase}..${head}`,
-	])
-		.split("\0")
-		.filter(Boolean);
-	const files = baseInstructions(root, baseSha, changed);
-	const rules = exists(root, baseSha, "REVIEW.md") ? { sha: baseSha, text: show(root, baseSha, "REVIEW.md") } : null;
+	const { files, rules } = baseRules(root, baseSha, mergeBase, head);
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
 		instructions: digest(JSON.stringify(files)),
@@ -3806,7 +4047,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			]),
 		),
 	};
-	const queued = (session: Spent) => deps.queue({ ...session, branch });
+	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkoutRoot });
 
 	const shared = {
 		root,
@@ -3842,6 +4083,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		each.mergeBase === mergeBase &&
 		each.accepted === undefined &&
 		!each.retired;
+	// Capture the predecessor before this round updates its tallies and tiebreaks in place.
+	const continuedFrom =
+		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
+			? digest(JSON.stringify(prior))
+			: prior?.continuedFrom;
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -3850,6 +4096,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		gate: Checkpoint = checkpoint,
 	): State => ({
 		branch,
+		continuedFrom,
 		checkpoint: gate,
 		sessions: kept,
 		tallies,
@@ -3990,7 +4237,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			posted: (at, left) => {
 				stored = at;
 				// Only an attested acceptance answers a locked checkpoint, so until then the lock holds.
-				save(statePath, state(storedSessions(), tallies, past, left, earlier));
+				saveState(state(storedSessions(), tallies, past, left, earlier));
 			},
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
@@ -3999,7 +4246,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			remember: (unposted, left) => {
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
 				for (const each of handBacks) each.accepted = options.accept!;
-				save(statePath, state(storedSessions(), tallies, kept, unposted ? unsent() : left));
+				saveState(state(storedSessions(), tallies, kept, unposted ? unsent() : left));
 			},
 		};
 	}
@@ -4016,7 +4263,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		const seated = fill(lineup.ladder, (entry) => !avoided(entry) && failed(entry) === undefined);
 		const passed = order.flatMap((each) => {
 			const why = failed(each);
-			return why === undefined ? [] : [{ skip: { ...each, reason: why.reason }, message: why.message }];
+			return why === undefined ? [] : [{ skip: skipFor(each, why), message: why.message }];
 		});
 		skipped.splice(0, skipped.length, ...passed.map((each) => each.skip));
 		messages.splice(0, messages.length, ...passed.map((each) => each.message));
@@ -4067,11 +4314,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 					...shared,
 					level,
 					signal: options.signal,
-					keep: (session) => {
-						const path = spentFile(statePath);
-						mkdirSync(dirname(path), { recursive: true });
-						appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
-					},
 				},
 				seats,
 				ran,
@@ -4133,8 +4375,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
-		save(
-			statePath,
+		saveState(
 			state(
 				[...done.map(({ session }) => (at === null ? session : storedOn(session, at))), ...kept],
 				after,
@@ -4287,8 +4528,6 @@ async function crossCheck(
 	> & {
 		level: Size;
 		signal: AbortSignal | undefined;
-		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
-		keep: (session: Omit<KeptSession, "branch" | "pull">) => void;
 	},
 	seats: Seat[],
 	rounds: Round[],
@@ -4330,7 +4569,7 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for a records flush and kept for `quest usage`.
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush.
 	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
 		// A clock stepped back mid-turn would otherwise end the session before it starts.
 		const end = Math.max(start, Date.now());
@@ -4339,7 +4578,6 @@ async function crossCheck(
 			shared.queued({
 				harness: entry.harness,
 				session,
-				cwd: root,
 				start,
 				role,
 				...(entry.harness === "agy" && {
@@ -4352,16 +4590,6 @@ async function crossCheck(
 						end,
 					},
 				}),
-			});
-			shared.keep({
-				harness: entry.harness,
-				model: entry.model,
-				effort: entry.effort,
-				session,
-				usage,
-				role,
-				start: new Date(start).toISOString(),
-				end: new Date(end).toISOString(),
 			});
 		}
 	};
@@ -4761,12 +4989,123 @@ interface Seated {
 	session: Session;
 }
 
+/** A CLI with no shell reads each diff beside its export of the head. Others read the patch directly. */
+function roundDiff(context: Context, empty: string, name: string, range: string): string {
+	if (context.ranges) {
+		context.ranges.push(range);
+		return `the file named above that holds \`git diff ${range}\``;
+	}
+	const file = join(context.readable!, name);
+	modelDiff(context.root, empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
+	return `\`${file}\``;
+}
+
+/** What a round asks its new CLI session: to review the whole change, or a later round's `laterPrompt`. */
+type Opening = { full: FullRound } | { later: string };
+
+interface FreshRound {
+	cli: Cli;
+	harness: ReviewHarness;
+	context: Context;
+	/** Where the reviewer reads the head. */
+	cwd: string;
+	opening: Opening;
+	/** The findings the round settles, numbered from `first`. */
+	earlier: Finding[];
+	first: number;
+	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
+	opened?: (session: string, tokens: Omit<Usage, "turn">[]) => void;
+}
+
+/** A round's reply from its one CLI session. */
+interface Fresh {
+	checked: Verdict;
+	session: string;
+	usage: Usage[];
+}
+
+/**
+ * Run a round's turns in one new CLI session: a whole-change review turn and then a findings turn for a reviewer with a
+ * native review, else one findings turn, and one repair turn for a reply that breaks the schema. Every turn must stay
+ * in the session that read the change.
+ */
+async function freshRound(round: FreshRound): Promise<Fresh> {
+	const { cli, harness, context, cwd, opening, earlier, first } = round;
+	const reviewer = REVIEWERS[harness];
+	const usage: Usage[] = [];
+	let session: string | undefined;
+	let phase: Usage["turn"] | "repair" = "findings";
+	// A repair counts as findings usage.
+	const step = async (call: Turn, name: Usage["turn"] | "repair") => {
+		phase = name;
+		cli.failed = undefined;
+		cli.failedUsage = undefined;
+		const done = await turn(cli, call, cwd, context.model, phase);
+		if (done.session === undefined) throw new Error(`${harness} ${context.model} ${phase} turn: missing session`);
+		if (session !== undefined && done.session !== session) {
+			cli.failed = done.session;
+			throw new Error(`${harness} ${context.model} ${phase} turn: session mismatch`);
+		}
+		session = done.session;
+		if (done.structured === undefined && !done.text?.trim())
+			throw new Error(`${harness} ${context.model} ${phase} turn: no review output`);
+		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
+		return done;
+	};
+	try {
+		let prompt: string;
+		if ("later" in opening) prompt = opening.later;
+		else if (reviewer.review) {
+			await step(reviewer.review(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
+			prompt = reportPrompt(opening.full.head, earlier, first);
+		} else prompt = reviewPrompt(opening.full, "schema");
+		const reply = await step(
+			session === undefined
+				? reviewer.ask(context, randomUUID(), prompt)
+				: reviewer.resume(context, session, prompt),
+			"findings",
+		);
+		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
+		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
+		// review the head fails closed, since a reformat would only invent a verdict.
+		try {
+			return { checked: verdict(reply, earlier.length, first), session: session!, usage };
+		} catch (error) {
+			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
+			const repair = repairPrompt(error.message, context.schema, earlier.length, first);
+			const repairedReply = await step(reviewer.resume(context, session!, repair), "repair");
+			try {
+				return { checked: verdict(repairedReply, earlier.length, first), session: session!, usage };
+			} catch (repaired) {
+				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
+				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
+			}
+		}
+	} catch (error) {
+		if (error instanceof UnreviewedError)
+			throw new Error(`${harness} ${context.model} ${phase} turn: ${error.message}`);
+		throw error;
+	} finally {
+		if (context.isolatedDir?.path !== undefined) rmSync(context.isolatedDir.path, { recursive: true, force: true });
+		// A failed turn may have spent tokens in a different session.
+		for (const id of new Set([session, cli.failed])) {
+			if (id === undefined) continue;
+			const tokens =
+				id === session
+					? [...usage, ...(cli.failed === session && reported(cli.failedUsage) ? [cli.failedUsage] : [])]
+					: reported(cli.failedUsage)
+						? [cli.failedUsage]
+						: [];
+			round.opened?.(id, tokens);
+		}
+	}
+}
+
 /** One reviewer's round, running a fresh scoped check when nothing but the head changed. */
 async function reviewWith(shared: Shared, seat: Seat, responses: string | undefined): Promise<Seated> {
 	const { root, change, given, rules } = shared;
 	const { reviewer: picked, session: stored, first, seat: role } = seat;
 	const harness = picked.harness;
-	const reviewer = REVIEWERS[harness];
 	const previous = stored?.rounds.at(-1);
 	const earlier = previous?.findings ?? [];
 	// Responses answer findings by number; a reviewer with none of its own would read others' as its own.
@@ -4816,12 +5155,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const schemaFile = saveSchema(shared.dir, replySchema);
 	// The same directory across a round's turns, since it is one of Claude's flags, which the prompt cache keys on.
 	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
-	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
-	const write = (name: string, range: string) => {
-		const file = join(readable, name);
-		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
-		return `\`${file}\``;
-	};
 	const context: Context = {
 		mergeBase: change.mergeBase,
 		root,
@@ -4833,39 +5166,35 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		env: cli.env,
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
+		...(cli.reviewer.isolated && {
+			head: change.head,
+			ranges: [],
+			isolatedDir: {},
+		}),
 	};
 
-	const usage: Usage[] = [];
 	// Every round runs in a fresh CLI session, queued for a records flush whatever its turns end in, since each spent
 	// tokens. Recording each round under its own CLI session ID lets Kixel Quest join every round's spend and sub-agents
 	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
 	const started = Date.now();
-	let session: string | undefined;
-	// One turn, its tokens counted in the round's usage under `phase`.
-	const step = async (call: Turn, phase: Usage["turn"]): Promise<Reply> => {
-		cli.failed = undefined;
-		cli.failedUsage = undefined;
-		const done = await turn(cli, call, root, context.model);
-		if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
-		return done;
-	};
-	let reply: Reply;
+	let ran: Fresh;
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
 		const whole = `${change.mergeBase}..${change.head}`;
-		const diff = write("change.patch", whole);
-		if (!same) {
-			const prompts = {
-				review: reviewPrompt(change, diff, rules, earlier, answered, first, shared.past, shared.contributor),
-				report: reportPrompt(change.head, earlier, first),
-			};
-			const opened = await step(reviewer.review(context, randomUUID(), prompts.review), "review");
-			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
-			session = opened.session;
-			if (!opened.text?.trim()) throw new Error(`${cli.harness} produced no review output`);
-			reply = await step(reviewer.resume(context, session, prompts.report), "findings");
-		} else {
+		const diff = roundDiff(context, change.empty, "change.patch", whole);
+		const full = {
+			...change,
+			rules,
+			diff,
+			earlier,
+			first,
+			responses: answered,
+			past: shared.past,
+			contributor: shared.contributor,
+		};
+		let opening: Opening = { full };
+		if (same) {
 			const since = `${previous!.head} ${change.head}`;
 			// Collect earlier low-severity notes from prior rounds (falling back to `last.notes` for older state files).
 			const seen = new Set<string>();
@@ -4875,43 +5204,48 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				seen.add(key);
 				return true;
 			});
-			const prompt = laterPrompt({
-				...change,
-				rules,
-				previous: previous!.head,
-				diff,
-				since: write("since.patch", since),
-				round: stored!.rounds.length + 1,
-				earlier,
-				first,
-				responses: answered,
-				past: shared.past,
-				noted,
-				contributor: shared.contributor,
-			});
-			reply = await step(reviewer.ask(context, randomUUID(), prompt), "findings");
-			if (reply.session === undefined) throw new Error(`${cli.harness} did not report its session`);
-			session = reply.session;
+			opening = {
+				later: laterPrompt({
+					...full,
+					previous: previous!.head,
+					since: roundDiff(context, change.empty, "since.patch", since),
+					round: stored!.rounds.length + 1,
+					noted,
+				}),
+			};
 		}
-	} catch (error) {
-		// A turn that failed or was cancelled after its session opened still spent tokens.
-		session ??= cli.failed;
-		throw error;
+		ran = await freshRound({
+			cli,
+			harness,
+			context,
+			cwd: root,
+			opening,
+			earlier,
+			first,
+			opened: (id, tokens) =>
+				shared.queued({
+					harness,
+					session: id,
+					start: started,
+					role: "reviewing",
+					...(harness === "agy" && {
+						untracked: {
+							model: picked.model,
+							effort: picked.effort,
+							input: tokens.reduce((sum, u) => sum + u.input, 0),
+							cached: tokens.reduce((sum, u) => sum + u.cached, 0),
+							output: tokens.reduce((sum, u) => sum + u.output, 0),
+							end: Math.max(started, Date.now()),
+						},
+					}),
+					...(shared.routing && { routing: shared.routing(picked) }),
+				}),
+		});
 	} finally {
-		if (session !== undefined)
-			shared.queued({
-				harness,
-				session,
-				cwd: root,
-				start: started,
-				role: "reviewing",
-				...(shared.routing && { routing: shared.routing(picked) }),
-			});
 		rmSync(readable, { recursive: true, force: true });
 	}
-	// Either turn that failed threw, so a session is open here.
-	const sessionId = session!;
-	const { score, rationale, recommendation, findings: all, earlier: answers } = verdict(reply, earlier.length, first);
+	const { checked, session: sessionId, usage } = ran;
+	const { score, rationale, recommendation, findings: all, earlier: answers } = checked;
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
 	const notes = all.filter((finding) => finding.severity === "low");
@@ -4994,7 +5328,7 @@ export function nextStep(
 	tiebreak?: Tiebreak,
 ): string {
 	const locked = enforced
-		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds"
+		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds (an unattended /quest-afk coordinator may instead prefix one round or --new with QUEST_AFK_UNLOCK=1, never --accept)"
 		: "";
 	if (tiebreak?.decide === true) {
 		const why = [
@@ -5044,7 +5378,7 @@ export function roundLines({
 		`level ${level}${shifted(sized.size, explored) === level ? "" : " held"}`,
 		// Only a draw that moved the level, past the XS..XL clamp.
 		...(shifted(sized.size, explored) === sized.size ? [] : [`explored ${explored > 0 ? "+" : ""}${explored}`]),
-		...skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
+		...skipped.map((skip) => `skipped ${skipLine(skip)}`),
 	];
 	let number = 0;
 	for (const round of rounds) {
@@ -5106,9 +5440,7 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 							: `crosscheck ${check.harness} ${check.model} ${check.effort} failed ${flat(check.failed)}`,
 					],
 		),
-		...tiebreak.skipped.map(
-			(skip) => `skipped tiebreaker ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`,
-		),
+		...tiebreak.skipped.map((skip) => `skipped tiebreaker ${skipLine(skip)}`),
 		...(tiebreak.advisor === null
 			? []
 			: [`tiebreaker ${tiebreak.advisor.harness} ${tiebreak.advisor.model} ${tiebreak.advisor.effort}`]),
@@ -5122,3 +5454,7 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 		...(tiebreak.redesign.needed ? ["", `redesign ${flat(tiebreak.redesign.reason)}`] : []),
 	];
 }
+
+// What a reviewer host's offline run (`review-host.ts`) shares with a branch's round, so its sandboxing, instructions,
+// diffs, and turns stay written once.
+export { exportHead, freshRound, instructionsPrompt, prepare, roundDiff, saveSchema, workspace };

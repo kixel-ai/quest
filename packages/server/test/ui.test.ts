@@ -16,17 +16,34 @@ import { routes } from "../src/main";
 import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+import {
+	DAY,
+	admit,
+	breakage,
+	finding,
+	iso,
+	pull,
+	repositoryId,
+	reviewRun,
+	round,
+	session,
+	sha,
+	snapshot,
+} from "./seed";
 
-/** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived. */
+/** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived: never-seen
+ * streams by name, then the admitted repositories. */
 const STREAMS = [
 	"breakage_reports",
+	"cache_savings",
 	"ci_runs",
+	"ci_stages",
 	"decisions",
-	"host_metrics",
+	"host_gate_runs",
 	"pulls",
 	"quest_trees",
 	"queue_events",
+	"queue_snapshots",
 	"review_runs",
 	"sessions",
 	"app_repositories",
@@ -107,16 +124,19 @@ test("every panel's query handles an empty store", async () => {
 		expect(result.rows.length, id).toBe(expected);
 	});
 	// Only the admitted repositories have arrived, so every other stream reads as empty rather than missing.
-	const streams = (await data("ingestion")).rows.map(({ stream, events, latest_at }) => [
+	const streams = (await data("ingestion")).rows.map(({ stream, status, events, latest_at }) => [
 		stream,
+		status,
 		events,
 		latest_at !== null,
 	]);
 	expect(streams).toEqual(
-		STREAMS.map((stream) => (stream === "app_repositories" ? [stream, 10, true] : [stream, 0, false])),
+		STREAMS.map((stream) =>
+			stream === "app_repositories" ? [stream, "fresh", 10, true] : [stream, "never-seen", 0, false],
+		),
 	);
 	expect((await data("health")).rows).toEqual([
-		{ active_hosts: 0, quiet_hosts: 0, empty_streams: STREAMS.length - 1 },
+		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1, partial_streams: 0 },
 	]);
 });
 
@@ -449,7 +469,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("models")).rows).toContainEqual(
 		expect.objectContaining({ model: "writer", rounds_per_pull: 0, escape_pct: null }),
 	);
-	expect((await data("reviewers", filter)).rows[0]).toMatchObject({ seat: "shadow", fixed_pct: 100, per_fix_usd: 1 });
+	// The retired shadow seat stays out of reviewer ROI.
+	expect((await data("reviewers", filter)).rows).toEqual([]);
 	for (const id of ["prCost", "questCost"] as const)
 		expect((await data(id, filter)).rows[0]).toMatchObject({ total_usd: 6, fix_usd: 2 });
 	expect(day((await data("escapes", filter)).rows, "escaped_bugs")).toEqual([
@@ -536,6 +557,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 		round({ repository, number: 3, session: "partial", model }),
 		round({ repository, number: 3, session: "missing", model }),
 	]);
+	await insert(db, "review_findings", [finding({ repository, number: 2, session: "partial" })]);
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
 	]);
@@ -572,9 +594,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 		spend_usd: 6,
 		spend_usd_complete: false,
 		per_pr_usd: 3,
-		per_pr_usd_complete: false,
 		per_fix_usd: 6,
-		per_fix_usd_complete: false,
 	});
 	expect(reviews.find((r) => r.size === null)).toMatchObject({
 		spend_usd: 0,
@@ -1176,6 +1196,13 @@ test("host uploads, late events and record retries reach the distilled operation
 				gateRuns: [
 					{
 						...manual,
+						command: "setup",
+						start: iso(hour + 1100),
+						waitReason: null,
+						waited: { load: 0, memory: 0, queue: 0 },
+					},
+					{
+						...manual,
 						command: "bun test",
 						context: "agent",
 						repository: null,
@@ -1206,7 +1233,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_health WHERE host = 'ops-fixture' ORDER BY hour DESC`,
 		),
 	).toEqual([
-		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
+		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 3, gate_queue_ms: 1400, admit_waits: 1 },
 		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
 	]);
 	// A sender's per-reason split lands beside its single reason; an older sender's run, without one, reads null.
@@ -1217,6 +1244,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_waits WHERE host = 'ops-fixture' AND kind = 'gate-queue' ORDER BY start DESC, wait_reason`,
 		),
 	).toEqual([
+		{ wait_reason: null, wait_ms: 400, waited_load_ms: 0, waited_memory_ms: 0, waited_queue_ms: 0 },
 		{ wait_reason: "load", wait_ms: 500, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
 		{ wait_reason: "queue", wait_ms: 500, waited_load_ms: 0, waited_memory_ms: 200, waited_queue_ms: 300 },
 		{ wait_reason: "load", wait_ms: 1000, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
@@ -1267,10 +1295,25 @@ test("host uploads, late events and record retries reach the distilled operation
 			expect.objectContaining({ context: "agent", repository: "example/other", pulls: [] }),
 		]),
 	);
-	expect((await data("hostWaits", filter)).rows).toEqual(
+	const waits = (await data("hostWaits", filter)).rows;
+	expect(waits).toHaveLength(5);
+	expect(waits).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({ context: "manual", kind: "gate-queue", reason: "load", wait_seconds: 0.5 }),
-			expect.objectContaining({ context: "agent", kind: "gate-queue", reason: "queue", wait_seconds: 0.5 }),
+			expect.objectContaining({
+				context: "agent",
+				kind: "gate-queue",
+				reason: "queue",
+				waits: 1,
+				wait_seconds: 0.3,
+			}),
+			expect.objectContaining({
+				context: "agent",
+				kind: "gate-queue",
+				reason: "memory",
+				waits: 1,
+				wait_seconds: 0.2,
+			}),
 			expect.objectContaining({
 				context: "agent",
 				kind: "agent-admit",
@@ -1345,7 +1388,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_health WHERE host = 'ops-fixture' GROUP BY person ORDER BY person`,
 		),
 	).toEqual([
-		{ person: "dev", gate_runs: 3, cache_hits: 3 },
+		{ person: "dev", gate_runs: 4, cache_hits: 3 },
 		{ person: "second", gate_runs: 1, cache_hits: 3 },
 	]);
 });
@@ -1401,7 +1444,19 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		},
 	]);
 	await insert(db, "review_runs", [reviewRun({ repository: "health/attrib", number: 5, host: "cover-active" })]);
-	await insert(db, "host_metrics", [{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cores: 2 }]);
+	await insert(db, "host_gate_runs", [
+		{
+			person: "dev",
+			host: "cover-active",
+			event_id: "cover",
+			start: minutes(6),
+			end: minutes(5),
+			context: "manual",
+		},
+	]);
+	await insert(db, "cache_savings", [
+		{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cache: "tasks", event_id: "cover", hits: 1 },
+	]);
 	await insert(db, "quota_samples", [
 		{
 			host: "cover-active",
@@ -1447,7 +1502,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 0,
 			decisions: 1,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 		{
@@ -1457,7 +1513,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 0,
 			decisions: 0,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 		{
@@ -1467,7 +1524,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 0,
 			reviews: 0,
 			decisions: 0,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 		{
@@ -1477,7 +1535,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 1,
 			decisions: 1,
-			host_metrics: 1,
+			gate_runs: 1,
+			cache_savings: 1,
 			quota_samples: 1,
 		},
 		{
@@ -1487,7 +1546,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			sessions: 1,
 			reviews: 0,
 			decisions: 0,
-			host_metrics: 0,
+			gate_runs: 0,
+			cache_savings: 0,
 			quota_samples: 0,
 		},
 	]);
@@ -1523,7 +1583,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		sessions: 4,
 		review_runs: 1,
 		decisions: 2,
-		host_metrics: 1,
+		host_gate_runs: 1,
+		cache_savings: 1,
 	});
 	expect(after.rows.find(({ stream }) => stream === "decisions")!.latest_at).not.toBeNull();
 	const latest = (result: typeof before) =>
@@ -1534,9 +1595,15 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		({ host_status }) => host_status === "stale" || host_status === "no heartbeat",
 	).length;
 	const active = coverage.filter(({ host_status }) => host_status === "active").length;
-	const empty = after.rows.filter(({ events }) => events === 0).length;
+	const count = (...statuses: string[]) =>
+		after.rows.filter(({ status }) => statuses.includes(String(status))).length;
 	expect((await data("health", "days=1")).rows).toEqual([
-		{ active_hosts: active, quiet_hosts: quiet, empty_streams: empty },
+		{
+			active_hosts: active,
+			quiet_hosts: quiet,
+			missing_streams: count("never-seen"),
+			partial_streams: count("partial"),
+		},
 	]);
 
 	// Sessions start a day back, so the 7-day window holds them.
@@ -1674,6 +1741,9 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 		"post-review",
 		"merge queue",
 		"total",
+		"review active",
+		"review sessions",
+		"review gap",
 		"iterating",
 		"decision wait",
 		"person wait",
@@ -1686,7 +1756,18 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 	]);
 	expect((await data("lifecycle", `repo=${a}&days=7`)).rows).toEqual([]);
 	expect((await data("prLifecycle", `repo=${a}&pr=1`)).rows).toEqual([
-		{ pr: "#1", claim_ms: DAY, implement_ms: null, review_ms: null, post_review_ms: null, queue_ms: null },
+		{
+			pr: "#1",
+			title: "A PR",
+			claim_ms: DAY,
+			implement_ms: null,
+			review_ms: null,
+			review_active_ms: null,
+			review_session_ms: null,
+			review_gap_ms: null,
+			post_review_ms: null,
+			queue_ms: null,
+		},
 	]);
 });
 
@@ -2046,6 +2127,11 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 			findings: 1,
 		}),
 	]);
+	await insert(
+		db,
+		"review_findings",
+		[1, 2].map((n) => finding({ repository: repo, number: 1, session: "sub-astra", finding: n })),
+	);
 	await insert(db, "finding_outcomes", [
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 1, outcome: "fixed" },
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 2, outcome: "fixed" },
@@ -2063,7 +2149,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	const unlistedModel = modelRows.find((r) => r.model === "unlisted-model")!;
 	expect(unlistedModel.sub_spend_usd).toBeNull();
 
-	// ui_reviewers: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
+	// ui_reviewer_pulls: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
 	const revRows = (await data("reviewers", `repo=${encodeURIComponent(repo)}`)).rows;
 	const astraRev = revRows.find((r) => r.model === "gpt-6.3-astra")!;
 	expect(astraRev.spend_usd).toBeCloseTo(45.94, 2);

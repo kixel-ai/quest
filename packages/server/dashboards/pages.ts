@@ -1,6 +1,9 @@
 // Fixed read sets. Only the current tab needs its detail queries, and the
 // browser never supplies SQL. Common projections use r for repository,
 // n for number or count, x for time, t for title and s for state.
+import { STREAMS } from "../src/health";
+import * as routing from "./routing";
+
 export const pages = {
 	overview: {
 		releases: `SELECT upstream_repository, tag, repository, input_name, current, lag_seconds
@@ -20,6 +23,10 @@ export const pages = {
     FROM v_quests WHERE kind='quest' OR path = concat('quest/',milestone,'/README.md') ORDER BY repository, milestone, path`,
 		prs: `SELECT repository r, number n, title t, draft d, waiting w, waits, quest q, review_outcome o, updated_at u, base, head_sha
     FROM v_open_prs ORDER BY updated_at DESC`,
+		gaps: `SELECT stream s,status st,reason why,observed_at o
+    FROM ui_ingestion_health
+    WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
+    ORDER BY stream`,
 		polls: `SELECT if(r.shown='',q.repository,r.shown) r, base,at x,entries.number members, arrayMap(i -> isNotNull(i.testing_since),entries) testing
     FROM ui_queue_backlog q LEFT JOIN v_repositories r USING(repository_id)`,
 		traffic: `SELECT if(v.shown='',q.repository,v.shown) r,base,number n,candidate,state s, at x,duration_ms ms, reason why
@@ -51,6 +58,12 @@ export const pages = {
     FROM ui_host_coverage
     WHERE days=1 AND host!='(unknown)'
     ORDER BY sessions DESC`,
+		plans: `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
+      tupleElement(t, 1) u, tupleElement(t, 2) r, tupleElement(t, 3) m
+    FROM subscription_quota_samples
+    WHERE at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)+INTERVAL 5 MINUTE
+    GROUP BY provider, pool, account, window
+    ORDER BY pool, account, window`,
 		work: `SELECT host h, hour x,round(cpu_pct,1) c, round(peak_ram_pct,1) m,round(disk_free_bytes/1073741824,1) d, round(disk_free_pct,1) f,cores k,round(io_stall_pct,2) i,round(peak_load_per_core,2) l,active_agents a,active_gates g,queued_gates q
     FROM ui_host_saturation
     WHERE days=7
@@ -77,22 +90,10 @@ export const pages = {
     ORDER BY sessions DESC`,
 		dailyModel: `SELECT role r,model m,effort e,size z,toDate(start) x,count() n FROM v_priced_sessions
     WHERE start>=toDate(now(), 'UTC')-14 AND start<toDate(now(), 'UTC') GROUP BY ALL ORDER BY x`,
-		seats: `SELECT model m,effort e,seat s,size z,sum(pr_count) p,sum(fixed) f,sum(refuted) b,sum(settled) n,round(sumOrNull(sub_cost),2) c
-    FROM ui_reviewers
-    GROUP BY ALL
-    ORDER BY p DESC`,
-		assignmentCoverage: `SELECT countIf(missing) AS unknown, count() AS total FROM (
-      SELECT repository_id, number, countIf(notEmpty(cohort) AND notEmpty(arm)) = 0 AS missing
-      FROM v_session_pulls WHERE repository_id>0 AND role IN ('implementing','iterating')
-      AND start>=now64(3)-INTERVAL 14 DAY GROUP BY repository_id,number)`,
-		cohorts: `WITH mature AS (SELECT repository_id,number,landed_at FROM v_landed WHERE repository_id>0 AND landed_at <= now64(3)-INTERVAL 7 DAY),
-    escaped AS (SELECT DISTINCT b.repository_id AS id,b.culprit AS pr FROM v_breakages b INNER JOIN mature l
-    ON b.repository_id=l.repository_id AND b.culprit=l.number WHERE b.at BETWEEN l.landed_at AND l.landed_at+INTERVAL 7 DAY)
-    SELECT cohort k, arm a,count() n,round(sum(amount),2) c,
-    countIf((id,pr) IN (SELECT repository_id,number FROM mature)) d, countIf((id,pr) IN escaped) b
-    FROM (SELECT cohort,arm,repository_id AS id,number AS pr,sum(cost) AS amount FROM v_session_pulls
-    WHERE notEmpty(cohort) AND notEmpty(arm) AND repository_id>0 AND role IN ('implementing','iterating')
-    AND start>=now64(3)-INTERVAL 14 DAY GROUP BY cohort,arm,id,pr) GROUP BY cohort,arm ORDER BY k,a`,
+		writers: routing.writers("true"),
+		reviewers: routing.reviewers("true"),
+		experiments: routing.experiments("true"),
+		coverage: routing.coverage("true", "30"),
 		shifts: `SELECT model m,day x,sum(spend) a,sumOrNull(sub_spend) c
     FROM ui_spend
     WHERE days=30 AND day>=toDate(now(), 'UTC')-14 AND day<toDate(now(), 'UTC')
@@ -100,6 +101,11 @@ export const pages = {
     ORDER BY day`,
 	},
 	cost: {
+		pools: `SELECT day x, provider p, pool o, accounts n, weekly_burn_percent b, capacity_usd c, seat_usd s, api_usd a,
+      api_complete ok, coverage v, gaps g, unknown_intervals u
+    FROM v_subscription_cost
+    WHERE day>=toDate(now(), 'UTC')-30
+    ORDER BY day`,
 		costs: `SELECT p.repository r,p.number n,p.title t,round(cost,2) a,round(fix_cost,2) f,round(total_cost,2) c,total_cost_complete ok
     FROM v_pr_cost p INNER JOIN v_landed l
       ON p.repository_id=l.repository_id AND p.number=l.number
@@ -158,20 +164,18 @@ export const pages = {
     ORDER BY t DESC LIMIT 30`,
 	},
 	data: {
-		events: `SELECT stream s,latest_at t,events n
+		events: `SELECT stream s,status st,reason why,observed_at o,latest_at t,events n,covered c,expected z
     FROM ui_ingestion_health
     WHERE days=7
-    ORDER BY latest_at DESC`,
-		counts: `SELECT 'queue_snapshots' k,count() n,maxOrNull(at) x
-    FROM queue_snapshots
-    UNION ALL SELECT 'transcripts',count(),maxOrNull(ingested_at)
+    ORDER BY observed_at DESC`,
+		counts: `SELECT 'transcripts' k,count() n,maxOrNull(ingested_at) x
     FROM transcripts
     UNION ALL SELECT 'otel_spans',count(),maxOrNull(ingested_at)
     FROM otel_spans
-    UNION ALL SELECT 'ci_stages', count(),maxOrNull(ingested_at)
-    FROM ci_stages
     UNION ALL SELECT 'task_cache_events',sum(requests),maxOrNull(hour)
-    FROM task_cache_events`,
+    FROM task_cache_events
+    UNION ALL SELECT 'subscription_quota_samples',count(),maxOrNull(ingested_at)
+    FROM subscription_quota_samples`,
 		catalog: `SELECT table AS name,groupArray(c.name) AS fields FROM system.columns AS c
     WHERE database=currentDatabase() AND table!='schema_migrations' AND NOT startsWith(table,'.inner') GROUP BY table ORDER BY table`,
 	},

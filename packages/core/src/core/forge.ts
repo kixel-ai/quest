@@ -183,6 +183,11 @@ export interface Status {
 	threads: Thread[];
 	/** What holds the head from landing: unanswered findings on it from online reviewers the base requires, and newer maintainer decisions. */
 	signals: Signal[];
+	/**
+	 * The unsettled `AFK (unsure):` items in the body's `## Decisions`, which `quest merge --land` refuses until
+	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
+	 */
+	afkUnsure?: number;
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
@@ -276,6 +281,8 @@ export interface PullTriage {
 	mergeable: string;
 	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
 	handedBack: boolean;
+	/** The unsettled `AFK (unsure):` items in its body's `## Decisions`, which `quest merge --land` refuses. */
+	afkUnsure: number;
 	/** The hold label on it, such as `quest:active`, if any. */
 	hold: string | null;
 	/**
@@ -745,6 +752,8 @@ const statusFields = shape<Status>({
 		}),
 	),
 	signals: list(shape<Signal>({ kind: oneOf(["finding", "decision"]), url: string, author: string, text: string })),
+	// A server older than this field sends none, which prints no `afk-unsure` line.
+	afkUnsure: maybe(count),
 	holds: list(
 		shape<HoldFact>({
 			label: string,
@@ -937,6 +946,7 @@ const pullFiles = shape<PullFiles>({
 	updatedAt: maybe(time),
 	mergeable: maybe(name),
 	handedBack: maybe(boolean),
+	afkUnsure: maybe(count),
 	hold: maybe(nullable(name)),
 	holdTakenAt: maybe(nullable(time)),
 	autoMerge: maybe(boolean),

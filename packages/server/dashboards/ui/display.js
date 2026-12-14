@@ -185,6 +185,29 @@ function chart(data, color = "green", big = false, labels = [], format = num) {
 	return `<svg aria-hidden="true" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" width="100%" height="100%" class="${color}"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".23"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>${big ? [0.15, 0.5, 0.85].map((k) => `<path d="M0 ${k * h}h${w}" stroke="var(--line)" stroke-dasharray="4 3"/>`).join("") : ""}<path d="${area}" fill="url(#${id})"/><path d="${line}" stroke="currentColor" vector-effect="non-scaling-stroke" fill="none" stroke-width="${big ? 2.5 : 1.8}" stroke-linecap="round" stroke-linejoin="round"/>${points}</svg>`;
 }
 
+/**
+ * An XY chart of `points` ({ label, x, y, faint }), each a dot with its label as a tip. A point missing either value is
+ * left out rather than drawn at zero, so a cell without a measurement never reads as a perfect one.
+ */
+function scatter(points, formatX = num, formatY = num) {
+	const shown = points.filter((p) => [p.x, p.y].every((v) => v != null && Number.isFinite(Number(v))));
+	if (!shown.length) return empty("No cell has both values yet.");
+	const w = 1000,
+		h = 240,
+		pad = 12,
+		xs = shown.map((p) => Number(p.x)),
+		ys = shown.map((p) => Number(p.y)),
+		[x0, x1] = [Math.min(...xs), Math.max(...xs)],
+		[y0, y1] = [Math.min(0, ...ys), Math.max(...ys)],
+		at = (v, lo, hi, size) => pad + (hi === lo ? 0.5 : (v - lo) / (hi - lo)) * (size - 2 * pad);
+	const dots = join(
+		shown,
+		(p) =>
+			`<circle cx="${at(Number(p.x), x0, x1, w)}" cy="${h - at(Number(p.y), y0, y1, h)}" r="5" fill="currentColor" fill-opacity="${p.faint ? 0.35 : 0.85}" stroke="var(--panel)" stroke-width="1.2" data-tip="${e(p.label + " · " + formatX(p.x) + " · " + formatY(p.y))}"/>`,
+	);
+	return `<svg role="img" aria-label="${num(shown.length)} cells" viewBox="0 0 ${w} ${h}" width="100%" class="blue">${[0.25, 0.5, 0.75].map((k) => `<path d="M0 ${k * h}h${w}" stroke="var(--line)" stroke-dasharray="4 3"/>`).join("")}${dots}</svg><div class="axis"><span>${formatX(x0)}</span><span>${formatX(x1)}</span></div><small>${formatY(y0)} – ${formatY(y1)}</small>`;
+}
+
 export {
 	$,
 	e,
@@ -219,4 +242,5 @@ export {
 	action,
 	meter,
 	chart,
+	scatter,
 };

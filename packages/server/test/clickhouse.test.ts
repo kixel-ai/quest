@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
-import { startClickHouse } from "./clickhouse";
+import { sharedFixture } from "./clickhouse";
 
-test("a server that exits before it is ready fails with its log and leaves no directory behind", async () => {
+test("a failed shared startup retains its error and leaves no directory behind", async () => {
 	const root = mkdtempSync(join(tmpdir(), "quest-clickhouse-fake-"));
 	try {
 		const bin = join(root, "bin");
@@ -19,9 +19,10 @@ test("a server that exits before it is ready fails with its log and leaves no di
 		chmodSync(join(bin, "clickhouse"), 0o755);
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 		stubEnv("TMPDIR", temp);
-		await expect(startClickHouse()).rejects.toThrow(
-			"clickhouse exited with 3 before it was ready:\ncannot read config",
-		);
+		const shared = sharedFixture();
+		const failure = shared();
+		await expect(failure).rejects.toThrow("clickhouse exited with 3 before it was ready:\ncannot read config");
+		await expect(shared()).rejects.toBe(await failure.catch((error: unknown) => error));
 		expect(readdirSync(temp)).toEqual([]);
 	} finally {
 		unstubAllEnvs();

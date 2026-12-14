@@ -1,6 +1,7 @@
 import type { Seat } from "./breakage";
 import { parser } from "@kixel-ai/quest-protocol/parse";
 import { ROLES, type Role } from "./record";
+import { sectionItems } from "./review";
 
 // A decision an agent made or surfaced, and how it landed, as `quest` sends it to Kixel Quest's raw log beside the
 // session records: the evidence behind removing a gate, so each carries who proposed it, whether a person saw it, and
@@ -217,6 +218,17 @@ function decisionRecord(value: unknown): DecisionRecord {
 	if ((record.category === "review-dispute") !== (record.disputes ?? []).length > 0)
 		fail("a decision holds disputes exactly when its category is review-dispute");
 	return record;
+}
+
+/**
+ * A `## Decisions` item `/quest-afk` flagged for `/quest-back`, which rewrites it to `Maintainer:` once settled. Case,
+ * spacing, and emphasis are loose, so a near-miss marker still holds its PR.
+ */
+const AFK_UNSURE = /^[*_]*AFK[ \t]*\(unsure\)/i;
+
+/** How many unsettled `AFK (unsure):` items `body`'s `## Decisions` section holds; any keeps its PR from landing. */
+export function afkUnsure(body: string): number {
+	return sectionItems(body, "Decisions").filter(({ text }) => AFK_UNSURE.test(text)).length;
 }
 
 /** The identity a store replaces a decision by: asked and unasked decisions number apart. */

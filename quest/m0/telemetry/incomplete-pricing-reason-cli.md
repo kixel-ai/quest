@@ -12,10 +12,10 @@ Decided 2026-12-12 (maintainer): ✅ emit `incompleteReason` from `packages/cli`
 
 Implementation notes:
 
-- Parse the upstream `incompleteReason` field(s) in `packages/cli/src/usage.ts` (or extracted `sessions.ts`) and carry them onto `SessionRecord` in `packages/cli/src/send.ts`.
+- Parse the upstream `incompleteReason` field(s) in `packages/cli/src/sessions.ts` and carry them onto `SessionRecord` in `packages/cli/src/send.ts`.
 - Remove the field from `Unsent` in `packages/server/test/wire.ts` and verify `server-skew` passes.
 
-Tests: unit and sender round-trip tests in `test/usage.test.ts` (or `sessions.test.ts`) and `test/send.test.ts` verifying every upstream `incompleteReason` variant parses and uploads cleanly.
+Tests: unit and sender round-trip tests in `test/sessions.test.ts` and `test/send.test.ts` verifying every upstream `incompleteReason` variant parses and uploads cleanly.
 
 ## Required
 

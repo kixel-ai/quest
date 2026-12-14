@@ -2,24 +2,27 @@
 import type { History, Repository, TreeEntry } from "../core";
 import { type GitHubReader, array, object, repositoryPath, string } from "./client";
 
+const SHA = /^[a-f0-9]{40}$/i;
 const TYPES = ["blob", "tree", "commit"];
 
 /** `repository` as {@link History} reads it, with `repository.base` as the base branch. */
-export function history(github: GitHubReader, repository: Repository & { base: string }): History {
+export function history(github: GitHubReader, repository: Repository & { base: string; baseSha?: string }): History {
 	const path = repositoryPath(repository);
-	const get = async (route: string) => object(await (await github.request(`${path}${route}`)).json());
+	const get = async (route: string, immutable: boolean) =>
+		object(await (await github.request(`${path}${route}`, immutable ? { ttl: Infinity } : {})).json());
 	// `per_page=1` keeps the commits GitHub lists short; only the comparison's summary is read.
-	const compare = (from: string, to: string) => get(`/compare/${from}...${to}?per_page=1`);
-	return {
+	const compare = (from: string, to: string) =>
+		get(`/compare/${from}...${to}?per_page=1`, SHA.test(from) && SHA.test(to));
+	const remote: History = {
 		async commit(sha) {
-			const commit = await get(`/git/commits/${sha}`);
+			const commit = await get(`/git/commits/${sha}`, SHA.test(sha));
 			return {
 				tree: string(object(commit.tree).sha),
 				parents: array(commit.parents).map((parent) => string(parent.sha)),
 			};
 		},
 		async tree(oid) {
-			const tree = await get(`/git/trees/${oid}`);
+			const tree = await get(`/git/trees/${oid}`, SHA.test(oid));
 			if (tree.truncated !== false) throw new Error(`GitHub lists only part of tree ${oid}`);
 			return new Map(
 				array(tree.tree).map((entry): [string, TreeEntry] => {
@@ -34,7 +37,7 @@ export function history(github: GitHubReader, repository: Repository & { base: s
 		},
 		async blob(oid) {
 			// The reader decodes every body as text, so the bytes come base64-encoded in JSON.
-			const blob = await get(`/git/blobs/${oid}`);
+			const blob = await get(`/git/blobs/${oid}`, SHA.test(oid));
 			if (blob.encoding !== "base64") throw new Error(`GitHub sent blob ${oid} as ${String(blob.encoding)}`);
 			return Uint8Array.from(atob(string(blob.content).replace(/\n/g, "")), (char) => char.charCodeAt(0));
 		},
@@ -56,4 +59,5 @@ export function history(github: GitHubReader, repository: Repository & { base: s
 			return status === "behind" || status === "identical";
 		},
 	};
+	return github.localHistory?.(remote, repository.base, repository.baseSha) ?? remote;
 }

@@ -646,13 +646,6 @@ export function review(body: string, head: string, reason: string, attribution: 
 	return `${body.slice(0, section.start)}\n\n${line}${body.slice(section.start)}`;
 }
 
-/** Who made each mechanical fix that `review` recorded in `body`'s `## Review` section, in its order there. */
-export function fixes(body: string): string[] {
-	const section = reviewSection(body);
-	if (!section) return [];
-	return [...body.slice(section.start, section.end).matchAll(/^mechanical fix by ([^:\n]+): /gm)].map((m) => m[1]!);
-}
-
 /**
  * Check a fixer's `fixed` head before publishing it on `entry`'s PR: a fork must allow maintainer
  * edits, the head's objects are imported from the fixer's `checkout`, and it must descend from the

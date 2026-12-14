@@ -1,4 +1,4 @@
-// A PR body's `## Review` record, which `quest review` once wrote and `quest usage` still reads for older PRs.
+// A PR body's `## Review` record, which `quest review` once wrote and the sender still reads for older PRs.
 
 import { SIZES, type Size, markdown } from "./doc";
 
@@ -29,6 +29,40 @@ export function section(text: string, title: string): { start: number; end: numb
 			start = text[to] === "\r" ? to + 1 : to;
 	}
 	return start === undefined ? null : { start, end: text.length };
+}
+
+/**
+ * The list items of `body`'s first `## <title>` section with their line numbers, from 1, each with its continuation
+ * lines joined. An item inside a code fence is an example, not an item.
+ */
+export function sectionItems(body: string, title: string): { line: number; text: string }[] {
+	const found = section(body, title);
+	if (found === null) return [];
+	const out: { line: number; text: string }[] = [];
+	const first = body.slice(0, found.start).split("\n").length;
+	let fenced = false;
+	let open = false;
+	let after = false;
+	for (const [i, raw] of body.slice(found.start, found.end).split(/\r?\n/).entries()) {
+		// An example in a code fence is text, as the section's own headings are.
+		if (/^\s*(```|~~~)/.test(raw)) {
+			fenced = !fenced;
+			open = false;
+			continue;
+		}
+		if (fenced) continue;
+		if (/^\s*([-*+]|\d+[.)])\s/.test(raw)) {
+			out.push({ line: first + i, text: raw.replace(/^\s*([-*+]|\d+[.)])\s+/, "").trim() });
+			open = true;
+			after = false;
+		} else if (raw.trim() === "") after = open;
+		// A continuation line, as Markdown renders it, belongs to the item above: lazy, or indented after a blank line.
+		else if (open && (!after || /^\s/.test(raw))) {
+			(out[out.length - 1] as { text: string }).text += ` ${raw.trim()}`;
+			after = false;
+		} else open = false;
+	}
+	return out;
 }
 
 /** The bounds of the PR review record. */

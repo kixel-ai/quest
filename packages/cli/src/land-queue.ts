@@ -669,6 +669,11 @@ class Queue {
 		const ref = `refs/heads/${branch}`;
 		// A branch an earlier candidate left behind, as before a crash, is replaced.
 		const lease = (await remoteHead(root, this.remote, ref, read)) ?? "";
+		// Another checkout may have pushed it, so fetch it to diff workflows against. A head that moved or went away before
+		// the fetch fails the pass, and the next pass looks it up again.
+		if (lease !== "" && tryGit(root, ["cat-file", "-e", `${lease}^{commit}`]).status !== 0) {
+			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, lease]);
+		}
 		const workflows = touchesWorkflows(root, candidate.base, candidate.tip);
 		const pushed = await push(this.github, root, {
 			remote: this.remote,
@@ -732,7 +737,7 @@ class Queue {
 		const blocks = jobBlocks(jobs);
 		const missing =
 			jobs.length === 0 && reason !== "merge_conflict"
-				? "\n\nThe watcher found no failing job in the queue build's runs."
+				? `\n\n${detail || "The watcher found no failing job in the queue build's runs."}`
 				: "";
 		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head, this.fixing, runner)}${missing}`;
 		this.data.drop = { entry, removal, comment, blocks };
@@ -782,13 +787,17 @@ class Queue {
 	 * pushed again intact, once, when its runner failed before its code ran, and is otherwise bisected: its members
 	 * become the suspects, whose first half builds next, at no cost to any of them.
 	 */
-	async fail(reason: Exclude<DropReason, "merge_conflict">, jobs: (FailedJob & { log: string })[]): Promise<void> {
+	async fail(
+		reason: Exclude<DropReason, "merge_conflict">,
+		jobs: (FailedJob & { log: string })[],
+		detail = "",
+	): Promise<void> {
 		const active = this.data.active!;
 		if (active.members.length === 1) {
 			await this.clear(candidateBranch(this.base));
 			this.data.active = undefined;
 			const [{ entry, pick }] = active.members;
-			return this.drop(entry, pick, active.base, reason, jobs);
+			return this.drop(entry, pick, active.base, reason, jobs, detail);
 		}
 		if (reason === "failed_checks" && !active.infraRetried && runnerFailure(jobs)) {
 			await this.clear(candidateBranch(this.base));
@@ -1141,7 +1150,7 @@ export async function ownPass(
 					conclusion: "neutral",
 					title: "Left the queue",
 					summary: held.has(entry.number)
-						? "Another session holds this pull request."
+						? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
 						: "The pick ended while it was building.",
 				});
 			}
@@ -1162,7 +1171,11 @@ export async function ownPass(
 			const status = await own.status(required);
 			const url = status.runs.map((run) => string(run.html_url)).at(0);
 			if (status.failing.length > 0) {
-				await own.fail("failed_checks", await failingJobs(github, own.name, status.runs, false));
+				await own.fail(
+					"failed_checks",
+					await failingJobs(github, own.name, status.runs, false),
+					`Failing required checks: ${status.failing.join(", ")}.`,
+				);
 				probeDigest = undefined;
 				again ||= own.data.active === undefined;
 			} else if (status.pending.length > 0) {
@@ -1280,7 +1293,8 @@ export async function ownPass(
 				? {
 						status: "queued",
 						title: "Held",
-						summary: "Another session holds this pull request; it keeps its place until the hold clears.",
+						summary:
+							"A hold keeps this pull request (another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles); it keeps its place until the hold clears.",
 					}
 				: suspected(entry)
 					? {

@@ -90,6 +90,9 @@ export async function startClickHouse(): Promise<TestServer> {
 			"profiles:",
 			"  default:",
 			"    fsync_metadata: 0",
+			// Each migration waits for its own ledger row, so batching only adds a flush wait per file.
+			// Buffered writers still explicitly request async_insert=1.
+			"    async_insert: 0",
 			"    max_threads: 1",
 			"users:",
 			"  default:",
@@ -167,39 +170,40 @@ export interface SharedClickHouse {
 
 const SHARED_READER_PASSWORD = "reader-secret";
 
-let shared: { server: TestServer; connections: SharedClickHouse } | undefined;
-
-/**
- * Return the process-wide migrated ClickHouse server, starting and migrating it once and truncating every table
- * plus the query cache between test files. Stopped when the test process finishes its last file.
- */
-export async function sharedClickHouse(): Promise<SharedClickHouse> {
-	if (!shared) {
-		const server = await startClickHouse();
-		try {
-			const db: Connection = { ...server.admin, database: DATABASE };
-			await server.phase("migrate", () => migrate(server.admin, SHARED_READER_PASSWORD));
-			const connections: SharedClickHouse = {
-				admin: server.admin,
-				db,
-				reader: { ...db, user: READONLY_USER, password: SHARED_READER_PASSWORD },
-			};
-			shared = { server, connections };
-			onProcessEnd(async () => {
-				const current = shared;
-				shared = undefined;
-				await current?.server.stop();
-			});
-			return connections;
-		} catch (error) {
-			await server.stop();
-			throw error;
-		}
+async function startShared(): Promise<SharedClickHouse> {
+	const server = await startClickHouse();
+	try {
+		const db: Connection = { ...server.admin, database: DATABASE };
+		await server.phase("migrate", () => migrate(server.admin, SHARED_READER_PASSWORD));
+		onProcessEnd(server.stop);
+		return {
+			admin: server.admin,
+			db,
+			reader: { ...db, user: READONLY_USER, password: SHARED_READER_PASSWORD },
+		};
+	} catch (error) {
+		await server.stop();
+		throw error;
 	}
-	await exec(shared.connections.db, `TRUNCATE ALL TABLES FROM ${DATABASE}`);
-	await exec(shared.connections.db, "SYSTEM DROP QUERY CACHE");
-	return shared.connections;
 }
+
+/** Keep even a failed or still-pending start so a timed-out hook cannot launch another cold migration. */
+export function sharedFixture() {
+	let shared: Promise<SharedClickHouse> | undefined;
+	return async (): Promise<SharedClickHouse> => {
+		if (!shared) {
+			shared = startShared();
+			return shared;
+		}
+		const connections = await shared;
+		await exec(connections.db, `TRUNCATE ALL TABLES FROM ${DATABASE}`);
+		await exec(connections.db, "SYSTEM DROP QUERY CACHE");
+		return connections;
+	};
+}
+
+/** One migrated server per process, with clean tables and query cache for each subsequent file. */
+export const sharedClickHouse = sharedFixture();
 
 /** Run `work` over `items` with at most `limit` in flight at once, keeping ClickHouse under its 10s query cap on loaded hosts. */
 export async function concurrent<T>(

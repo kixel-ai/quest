@@ -4,8 +4,8 @@ import { afterEach, expect, test } from "bun:test";
 import { parse as parseToml } from "smol-toml";
 
 import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
-import { pipeReceipt, tempDir } from "./fixture";
-import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
+import { onTestEnd, pipeReceipt, tempDir } from "./fixture";
+import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -22,7 +22,7 @@ fakes.each([
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
-	expect(calls.length).toBeGreaterThan(1);
+	expect(calls).toHaveLength(1);
 	for (const call of calls) {
 		expect(call.argv[0]).toBe("exec");
 		expect(call.env[name]).toBe(value);
@@ -52,11 +52,13 @@ fakes.each([
 	write(home, "config.toml", config);
 	stubEnv("CODEX_HOME", home);
 	stubEnv(credential, "gateway-credential");
+	stubEnv("FAKE_REPLY", "Malformed");
+	stubEnv("FAKE_REPAIR", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
-	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
+	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec --json", "exec resume"]);
 	for (const call of calls) {
 		expect(call.argv).toContain("--ignore-user-config");
 		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
@@ -134,6 +136,8 @@ fakes(
 		const s = setup();
 		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("FAKE_UNREACHABLE", "1");
+		stubEnv("FAKE_FAILS", "codex,agy");
+		stubEnv("FAKE_OFFLINE", "1");
 		const queued: { harness: string; session: string }[] = [];
 		// No other Codex model can take the seat, so the level's two seats cannot be filled.
 		await expect(
@@ -168,7 +172,7 @@ fakes(
 		const calls = s.calls();
 		expect(calls.map((call) => call.argv[0])).not.toContain("login");
 		const turns = calls.filter((call) => call.argv[0] === "exec");
-		expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
+		expect(turns).toHaveLength(1);
 		for (const call of turns) {
 			const flags = call.argv.join("\n");
 			expect(flags).toContain(gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"));
@@ -198,6 +202,7 @@ fakes(
 
 fakes("a carried Codex provider whose key variable is unset fails its seat before Codex runs", async () => {
 	const s = setup();
+	without(s, "agy");
 	write(
 		dirname(s.repo),
 		".codex/config.toml",
@@ -314,6 +319,7 @@ test.each([
 
 fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
 	const s = setup();
+	without(s, "agy");
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	stubEnv("FAKE_REJECTED", "turn");
@@ -364,6 +370,11 @@ fakes("an abort stops the reviewer's turn and records no round", async () => {
 	stubEnv("FAKE_HANG_READY", ready);
 	const controller = new AbortController();
 	const round = review({ root: s.repo, signal: controller.signal }, { env: process.env, queue: () => {} });
+	// A test that ends before its abort, as on a timeout, still stops the round, so its Codex turn never outlives it.
+	onTestEnd(async () => {
+		controller.abort();
+		await round.catch(() => {});
+	});
 	const pid = Number(await pipeReceipt(ready, round));
 	controller.abort();
 	await expect(round).rejects.toThrow(/abort/i);
