@@ -47,7 +47,7 @@ test("every tab reads a populated store as the restricted reader", async () => {
 					filters: expect.arrayContaining(["days", "repo"]),
 				}),
 			);
-			expect((await get("/reports/" + report + "?days=30")).rows).toEqual(data[report]!.slice(0, 100));
+			expect((await get<unknown>("/reports/" + report + "?days=30")).rows).toEqual(data[report]!.slice(0, 100));
 		}
 		if (name === "models") {
 			for (const key of ["writers", "reviewers", "coverage"]) expect(data[key]!.length, key).toBeGreaterThan(0);
