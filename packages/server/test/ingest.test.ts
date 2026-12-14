@@ -383,12 +383,24 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	expect(
 		await postTwice(INGEST.reviews.path, {
 			repositoryId: QUEST_ID,
-			runs: [{ ...run, checkpoint, status: "SC_test" }],
+			runs: [
+				{ ...run, outcome: "findings accepted", checkpoint, status: "SC_test" },
+				{
+					repository: run.repository,
+					number: run.number,
+					head: sha(9),
+					base: { ref: "main", sha: sha(2) },
+					outcome: "findings accepted",
+					status: "SC_test",
+					rounds: [],
+					carried: { from: run.head, reason: "trivial change" },
+				},
+			],
 			outcomes: [outcome, superseded],
 		}),
 	).toEqual({
 		rows: {
-			review_runs: 1,
+			review_runs: 2,
 			review_rounds: 1,
 			review_findings: 4,
 			review_round_orders: 0,
@@ -398,19 +410,37 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	});
 	expect(
 		await read(
-			"SELECT repository_id, run, tier, classified, level, risk_file, host, checkpoint, review_status FROM v_review_runs WHERE number = 7",
+			"SELECT repository_id, run, tier, classified, level, risk_file, host FROM v_review_runs WHERE number = 7 AND carried_from IS NULL",
 		),
 	).toEqual([
 		{
 			repository_id: QUEST_ID,
 			run: "codex:r1:2",
-			checkpoint: JSON.stringify(checkpoint),
-			review_status: "SC_test",
 			tier: "medium",
 			classified: "low",
 			level: "M",
 			risk_file: "none",
 			host: "laptop",
+		},
+	]);
+	expect(
+		await read(
+			"SELECT head, base_sha, carried_from, checkpoint, review_status FROM v_review_runs WHERE number = 7 ORDER BY head",
+		),
+	).toEqual([
+		{
+			head: run.head,
+			base_sha: run.base.sha,
+			carried_from: null,
+			checkpoint: JSON.stringify(checkpoint),
+			review_status: "SC_test",
+		},
+		{
+			head: sha(9),
+			base_sha: sha(2),
+			carried_from: run.head,
+			checkpoint: null,
+			review_status: "SC_test",
 		},
 	]);
 	expect(await select("SELECT repository_id, run, findings, notes, score FROM review_rounds FINAL")).toEqual([

@@ -852,7 +852,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 		}),
 	),
 	level: maybe((value, at, strict) => oneOf(SIZES)(storedSize(value), at, strict)),
-	checkpoint: maybe(parseCheckpoint),
+	checkpoint: maybe((value, _at, strict) => parseCheckpoint(value, strict)),
 	disputes: maybe(
 		list(
 			shape<PostedDispute>({

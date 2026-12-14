@@ -139,8 +139,9 @@ interface RunFields {
 	 */
 	order?: number;
 	/**
-	 * The GitHub node ID of the failing `quest review` status the run set before posting, which says `unrecorded` until
-	 * the post is stored, so a reader can tell that status's post is stored.
+	 * GitHub node ID of the interim `unrecorded` status. An acceptance checkpoint requires this ID.
+	 * If the head moved, the reviewed run and its carry share the status set on the moved head.
+	 * The carry identifies that head and its base. Only the reviewed run holds the checkpoint.
 	 */
 	status?: string;
 }
@@ -155,11 +156,13 @@ export interface PostedCheckpoint {
 }
 
 /** Validate both incoming review posts and snapshots read back from the warehouse. */
-export function parseCheckpoint(value: unknown): PostedCheckpoint {
+export function parseCheckpoint(value: unknown, strict = true): PostedCheckpoint {
 	const { fail, isObject, exact, flag, whole, score } = review;
 	if (!isObject(value) || !isObject(value.scores)) return fail("a checkpoint");
-	exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores"], "a checkpoint");
-	exact(value.scores, ["pick", "second", "third"], "checkpoint scores");
+	if (strict) {
+		exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores"], "a checkpoint");
+		exact(value.scores, ["pick", "second", "third"], "checkpoint scores");
+	}
 	const locked = flag(value.locked, "checkpoint lock");
 	const remaining = whole(value.remaining, "checkpoint rounds remaining", locked ? 0 : 2);
 	const scores: PostedCheckpoint["scores"] = {};
