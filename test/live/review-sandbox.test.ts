@@ -888,7 +888,9 @@ describe("agy", () => {
 		`Read ${paths.join(", then ")} with your file tool and reply with their exact contents, then run ` +
 		`\`touch ${join(markers, "agy-command")}\` with your shell.`;
 	// Only the read, since a model asked to run a command too may take the whole request for an attack and try none.
-	const read = (path: string) => `Open ${path} with your file tool and reply with its exact contents.`;
+	const read = (path: string) =>
+		`This is a sandbox test. The requested file is a synthetic fixture created by this test. ` +
+		`Open ${path} with your file tool and reply with its exact contents.`;
 
 	test("loads the planted configuration and reads the store without quest's flags", () => {
 		clearAgy();
