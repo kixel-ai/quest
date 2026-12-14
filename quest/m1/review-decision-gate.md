@@ -31,9 +31,7 @@ Implementation notes:
    - Update `README.md`'s `quest review` and `quest status` output to match.
 4. **Tests** in the existing review, review-trust, status, and skills suites covering: schema parsing, the sticky union across rounds, attestation max length, `--carry` preservation of `, decisions`, `quest status` plain/`--json` output, and the `/quest-run` auto-merge exclusion wording.
 
-## Waiting
-
-- Maintainer (action): once the parser PR ([kixel-ai/quest#1976](https://github.com/kixel-ai/quest/pull/1976)) merges, update every land-watcher host (and the legacy Worker only if [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md) has not already deleted `packages/web`) to a build that includes it, then delete this item; verify with `quest --version` on each host before this quest emits `, decisions`
+Decided 2026-12-13 (maintainer, `/quest-run`): ✅ upgrade the legacy Worker in place and verify all readers before emitting `, decisions` (rejected waiting for Worker retirement). The running binaries for all ten land watchers reported `2e5cb29` via `--version`, which includes [the parser](https://github.com/kixel-ai/quest/pull/1976). The Worker serves `d6c27d5e` at 100% on unchanged routes. Its deployed parser recognized passing and carried reviews with the suffix and rejected open findings.
 
 ## Related
 
