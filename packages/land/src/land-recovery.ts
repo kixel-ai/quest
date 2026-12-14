@@ -125,23 +125,25 @@ export function requeuedHeads(state: string, number: number): History | undefine
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as History) : undefined;
 }
 type QueueMode = { kind: "github" } | { kind: "own"; method: LandMethod };
-async function refuseContributor(
+async function checkRepair(
 	github: GitHub,
 	repository: string,
 	entry: Pick<Entry, "number" | "head">,
 	base: string,
+	kind: Repair["kind"],
 ): Promise<void> {
 	const [owner, repo] = repository.split("/") as [string, string];
 	const clearance = await contributorClearance(github, { owner, repo, number: entry.number, base }, entry.head);
 	if (clearance.trusted) return;
-	if (!(await tookOver(github, { owner, repo }, entry.number)))
+	if (await tookOver(github, { owner, repo }, entry.number)) {
+		if (clearance.uncleared !== null)
+			throw new ReviewRefusal(`a maintainer took it over, but its head ${clearance.uncleared}`);
+		throw new Handback("a maintainer took it over, so make repairs on a writer-owned replacement PR");
+	}
+	if (kind === "generate")
 		throw new Handback(
-			`${clearance.login} cannot push to ${repository}, so the watcher runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
-				"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
+			`${clearance.login} cannot push to ${repository}, so the watcher cannot regenerate their head. Fix it yourself or use a writer-owned replacement PR`,
 		);
-	// A takeover trusts no commit metadata, which a fork forges, so the head itself must have passed.
-	if (clearance.uncleared !== null)
-		throw new ReviewRefusal(`a maintainer took it over, but its head ${clearance.uncleared}`);
 }
 
 /** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
@@ -235,7 +237,7 @@ async function repair(
 			if (pass.emptied.length > 0 && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
 			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
 			if (context.running) return;
-			await refuseContributor(github, repository, entry, base.ref);
+			await checkRepair(github, repository, entry, base.ref, "generate");
 			const job: Running = {
 				number,
 				event: removal.event,
@@ -441,10 +443,9 @@ export async function advanceRemovals(
 			if (kind === "retry") record.retried = true;
 			save(historyPath(state, number), record);
 			if (head !== entry.head) {
+				if (live.headRefOid !== head) await checkRepair(github, repository, entry, current.ref, kind);
 				if (entry.repository !== repository && !entry.maintainerCanModify)
 					throw new Handback("fork does not allow maintainer edits");
-				if (kind === "generate" && live.headRefOid !== head)
-					await refuseContributor(github, repository, entry, current.ref);
 				saveCarry(state, number, pick, { before: entry.head, after: head });
 				await publishHead(github, context.root, plan, entry, string(live.headRefOid), head, context.token, {
 					reason,

@@ -4,7 +4,7 @@
 
 After `packages/web` retires, delete the one-time R2 backfill code (`packages/server/src/backfill.ts`, `archive.ts`, `test/backfill.test.ts` -- 3,034 LOC), move `quest sync-tree` out of the public `quest` CLI into `packages/server` (so `nix/package.nix` stops bundling `packages/server/src/shared` into the CLI), delete the unused `/ingest/transcripts` endpoint, drop dead ClickHouse tables (`otel_spans`, superseded `breakages`, and unused `transcripts`), and consolidate the 29 ClickHouse migrations (4,777 LOC) into clean table DDL plus an idempotent `views.sql` (`CREATE OR REPLACE VIEW`) that starts cleanly on both fresh and already-migrated ClickHouse databases.
 
-Non-goals: removing the legacy Worker's transcript upload (`packages/cli/src/transcripts.ts`, owned by [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md)) or changing `packages/cache`.
+Non-goals: removing the legacy Worker's transcript upload (`packages/cli/src/transcripts.ts`, owned by [cli-cutover-off-forge.md](/quest/m0/visibility/cli-cutover-off-forge.md)) or changing `packages/cache`.
 
 ## Plan
 
