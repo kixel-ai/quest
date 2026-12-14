@@ -12,6 +12,7 @@ import { expect } from "bun:test";
 import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src/core";
 import { git, type RemoteRead } from "../packages/cli/src/land";
 import { type Output, main } from "../packages/cli/src/main";
+import { NIX_CACHE, NIX_CACHE_KEY } from "../packages/cli/src/test";
 import { type Terminal } from "../packages/cli/src/theme";
 import { checkout, load } from "../packages/cli/src/tree";
 import { onTestEnd, tempDir, template } from "./teardown";
@@ -57,6 +58,9 @@ Another quest.
 
 - [One](/quest/m0/epic/one.md) - must finish first
 `;
+
+/** A root flake.nix that substitutes from Kixel Quest's cache, as a repository with quest.toml needs. */
+export const CACHED_FLAKE = `{\n  nixConfig = {\n    extra-substituters = [ "${NIX_CACHE}" ];\n    extra-trusted-public-keys = [ "${NIX_CACHE_KEY}" ];\n  };\n  outputs = _: { };\n}\n`;
 
 export { onTestEnd, tempDir, template };
 

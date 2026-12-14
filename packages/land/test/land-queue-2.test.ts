@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { QUEUE_CHECK } from "../../core/src/github/land";
 import { REPOSITORY, git, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
 import { GitHub } from "../../core/src/github/client";
-import { landedComment, landedHeads } from "../../core/src/github/claims";
+import { landedComment, mergedPulls } from "../../core/src/github/claims";
 import { readRemoval } from "../src/land-recovery";
 
 questOnPath();
@@ -189,7 +189,7 @@ describe("the watcher's own queue", () => {
 		expect(one.comments!.map(({ body }) => body).join("\n")).not.toContain("removed this pull request");
 	});
 
-	test("landedHeads counts a squash-landed PR at the head the queue tested, merged or closed", async () => {
+	test("mergedPulls counts a squash-landed PR at the head the queue tested, merged or closed", async () => {
 		// The watcher runs as its own App, not Kixel Quest's: its receipts count by its queue checks on the tested heads.
 		const { forge, pass } = setup();
 		const own = forge.pull("Own", { "own.txt": "o\n" });
@@ -203,12 +203,10 @@ describe("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["landed 2"]);
 		expect([own.merged, fork.merged, fork.closed]).toEqual([true, undefined, true]);
 		const github = new GitHub(await forge.deps({ checks: "read" }));
-		for (const [index, number] of [1, 2].entries()) {
-			const row = (await (await github.request(`/repos/upstream/project/pulls/${number}`)).json()) as Record<
-				string,
-				unknown
-			>;
-			expect(await landedHeads(github, REPOSITORY, row)).toContain(pins[index]);
+		for (const [index, pull] of [own, fork].entries()) {
+			const source = { ...REPOSITORY, owner: pull.contributor ?? REPOSITORY.owner };
+			const landed = await mergedPulls(github, REPOSITORY, source, pull.branch);
+			expect(landed.map((row) => row.head)).toContain(pins[index]);
 		}
 	});
 

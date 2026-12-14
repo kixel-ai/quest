@@ -173,16 +173,21 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
+section names as `{os, arch, nix}`, the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
 `cohort`, the ranked `models` that run it, and the optional `advise` draw, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
+In `## Hosts`, put one token per bullet with an optional reason, such as
+`- linux - needs namespaces`. Match any listed OS (`linux`, `macos`, `windows`)
+and any listed architecture (`x86_64`, `aarch64`). Empty arrays allow any.
+Add `- nix` to require Nix. Duplicate tokens and Windows-only with Nix are
+invalid. Omit the section for portable work.
 Invalid trees fail with diagnostics and no ranking.
 `quest-run` uses the ranking unless you explicitly select work in another order.
 
@@ -190,9 +195,9 @@ Invalid trees fail with diagnostics and no ranking.
 your checkout, so a stale checkout cannot offer a finished or deleted quest.
 It then drops quests someone already holds: the quest's branch on the
 upstream repository, or an open PR from that branch in any repository, forks
-included. A branch whose tip is the head of a merged PR holds nothing, since
-its work landed, as is one Kixel Quest's queue closed after landing it (see
-`quest start`); any other closed, unmerged PR's branch still holds its quest. It
+included. A branch is free when its tip landed on the default branch through
+GitHub or Kixel Quest's queue (see `quest start`). An open retirement PR
+keeps a backport claimed even after GitHub deletes the original branch. It
 lists each one it skips on stderr, a held waiting quest included (a
 `--cleared` claim leaves its waits on the base until it lands), with its PR and
 how long ago that PR was last active, so you can decide whether a stale claim should be taken over.
@@ -276,7 +281,8 @@ waits, whether the quest is otherwise ready or still blocked, its path or the dr
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
 from your computers, and `--json` prints `{path, pr, dependents, ready, gates, waits,
-problems}` objects, `gates` being `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
+problems}` objects. Quest entries also carry `hosts` as in `unblocked --json`.
+The `gates` field is `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
 `{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,
 and an action adds `pc`. A draft's item that names no party is the
@@ -335,8 +341,8 @@ fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
 blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
 and one someone else holds; a rejected push means
 another claimer got there first, and when two PRs race, the earliest open one
-keeps the claim and the later one is closed. A branch left at a merged PR's
-head is replaced, with a lease on that tip. A branch named after the claim
+keeps the claim and the later one is closed. A branch left at a PR head that landed on
+the default branch is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
 whether it is a merged PR's head, and leaves it in place. A PR counts as merged
@@ -357,8 +363,9 @@ maintainer settles those, by deleting them on the default branch.
 as a release or `stable` branch, and opens the draft PR against it, failing when
 the upstream has no such branch. Readiness, the claim's branch, and the claim
 check still come from the default branch, so a quest is claimed once whichever
-branch it targets. Once that PR merges, delete the quest on the default branch
-in a deletion-only PR linking it.
+branch it targets. Before that PR lands, `quest merge` opens the deletion-only
+PR retiring the quest on the default branch, whose open PR holds the claim once
+GitHub deletes the quest's branch, and lands it only after that PR merges.
 
 ```sh
 quest start --base stable quest/m2/port-fix.md
@@ -386,7 +393,14 @@ A PR from a quest's branch must leave that quest accurate. `quest check --base
 <ref>` runs the usual check, then compares the working tree with its merge base
 with `<ref>`. When the branch is a quest's path without `.md` (an epic's is
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
-delete or edit it; it may also add follow-up quests. Any other branch passes.
+delete or edit it. A branch under `quest/` also may not add a quest document
+(committed, staged, or untracked): file new work as a GitHub issue, and plan
+quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
+each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
+to a new name does, or else with a deleted one of the same file name (a README
+by its directory's name), whatever its content, as `quest mv` or rolling a
+recurring quest over to the next milestone does; a README in a new directory
+holding one and a quest the base already has pass too. Any other branch passes.
 The branch defaults to the current one; `--branch <name>` names the PR's head
 branch instead:
 
@@ -395,7 +409,8 @@ git fetch origin main
 quest check --base origin/main --branch quest/m0/export
 ```
 
-Fetch the base first, since a stale one can predate the quest. `quest merge`
+Fetch the PR base first. A stale ref can predate the claimed quest or make
+quests already merged upstream look like additions. `quest merge`
 runs this on the head it lands. A merge queue's build can run it too; its
 checkout is detached, so pass the PR's head branch, as this repository's
 [`queue-build.yml`](.github/workflows/queue-build.yml) does:
@@ -651,6 +666,7 @@ mergeable conflicting
 merge-state dirty
 review-decision -
 review-record diff-identical 5f1c2e9a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e local-review
+decisions clear
 review-unrecorded -
 auto-merge -
 merge-queue -
@@ -678,6 +694,7 @@ comes last, and a missing value prints as `-`:
 | `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when the forge does not say, as a Kixel Quest older than this line, which `QUEST_FORGE=github` reads from GitHub. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`). |
+| `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds only automatic merge selection under `/quest-run`; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
@@ -937,7 +954,18 @@ online reviewer's that a ruleset requires (GitHub's review decision is
 for the approval, and refuses where nothing would wait, since an admin's token
 would merge or enqueue past the requirement.
 It also refuses while a [signal](#signals-that-hold-a-head) holds the head,
-naming each. A head is protected when its change from its merge base with the
+naming each. Before a PR from a quest's branch lands on another base, such as
+one `quest start --base` opened, it opens that quest's retirement PR from
+`retire/<quest branch>` into the default branch, built on its tip and only
+deleting the quest in whichever quest tree on that tip holds it, or reuses the
+open one, and lands only once that PR is listed open, since it holds the claim
+after GitHub deletes the quest's branch. If deleting the quest would break
+`quest check`, fix the reported links on the default branch before landing
+the backport. Keep the retirement PR open until it merges. Closing it early
+can release the claim. It refuses a retirement PR until the
+PR its body names merges into another base. Kixel Quest's merge tap refuses
+both kinds of PR, and its queue never picks one on its own, leaving them to
+`quest merge`. A head is protected when its change from its merge base with the
 base touches a [protected path](#protected-paths) or reaches GitHub's 300-file
 compare limit. A protected head lands only once the newest `quest review`
 status, by when it was set, that a user with write access set on that head or on
@@ -1097,6 +1125,39 @@ polling the queue and checks the pick again before publishing the result.
 An absent sandbox or a nonzero exit hands the PR back.
 The watcher stages only the declared paths with its own Git index and
 writes the commit on the original head and any merged base.
+
+### Emptied grouping epics
+
+Separate PRs that each finish one of an epic's last quests pass alone, but
+together they leave its unsized README with no child, which `quest check`
+rejects. The `quest land` watcher supports this opt-in for removing such
+READMEs. The hosted queue does not read it.
+
+```toml
+[land]
+prune_empty_epics = true # default false
+```
+
+Only the base's `quest.toml` counts, never a PR's, so each base opts in on
+its own. When a merge removes a quest, the watcher deletes each epic README
+left with no child that names no size and owes no `## Waiting`,
+`## Scheduled`, `## Required` or `## Closes` entry, then each parent that
+empties in turn, and drops or unlinks links to them as `quest rm` does,
+repeating while dropping those links clears another emptied epic's last
+`## Required` entry. A
+sized README is the epic's final work and stays, as do the root, the
+milestones, and a README `quest check` rejects for anything but its emptied
+title, such as a misleveled `### Waiting`, even one `quest check --fix` would
+promote. The queue prunes each pick before committing it. A child added
+before or with the last completion keeps its group. If a later pick adds a
+child under a pruned group without restoring its README, the batch ends
+before that pick. Its author may need to restore the README.
+
+On a drop for an unsized title or dangling link, the watcher tries merging
+the base into the PR. A repair must clear unsized titles and dangling links
+and introduce no new quest or manifest findings compared with the base.
+The watcher checks an epic repair both before and after regeneration when
+settling a conflict in `[land.generated]` files.
 
 ### The watcher's own queue
 
@@ -2742,7 +2803,10 @@ match its branch too. Quest pins the verified head at `refs/quest/pr/<number>`
 and removes the worktree after review. Use Git object reads such as
 `git show <sha>:<path>` for feedback. On takeover, check out only the SHA that
 live `QUEST_FORGE=github quest status <pr>` shows as `security-pass clear` or
-`exempt`. A new head or body needs a fresh check.
+`exempt`. A new head or body needs a fresh check. Open a writer-owned replacement
+PR from that SHA, copy flagged decisions and their reviewer seats into its
+`## Review`, and link it from the original. Leave the contributor's branch
+untouched.
 
 `--pr` excludes `--branch` and `--carry`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.
@@ -2993,8 +3057,8 @@ or keeps more open than it reports, fails like any malformed reply. A first
 round's schema has no such list. Each reviewer settles only its own findings,
 and gets `--responses` only when it has some, so on the same head only a
 reviewer with findings runs. Each reviewer's state is kept per PR in the
-clone's common Git directory, so a checkout after takeover continues its
-`--pr` rounds. Before a PR opens, checkout reviews use the branch name.
+clone's common Git directory, so a checkout of the same PR continues its
+`--pr` rounds. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
 A direct `--pr` review never inherits a same-named local branch's state.
 `--new` starts new review sessions, but continues each reviewer's tally of its findings
 on the branch, less those it drops unsettled, unless the saved state is one this
@@ -3035,7 +3099,16 @@ an `unchanged` line for a repeated round, or an `accepted` line for a round `--a
 the score, a `recommendation` line when the reviewer would build it another way, the
 finding count, then each finding as its number, severity, `path:line`, and title over its
 indented body, then `notes` and each note as `- path:line title` over its body, then `earlier` with the last round's head and its findings, each
-as its number, disposition, severity, `path:line`, and title over its reason. A run
+as its number, disposition, severity, `path:line`, and title over its reason.
+After the rounds, `decisions` lists each consequential choice the branch's
+rounds flagged unasked (a public API, wire format, or schema beyond the quest's
+Plan, a pick between competing designs, or a policy or default shift that no
+base quest Plan or writer comment settles; with push access, quest reads the PR's comments,
+review bodies, and inline review comments by accounts with write access before
+any reviewer runs and gives them to every prompt) as `- <seats> path:line title` over
+its body, the seats that flagged it comma-separated (`pick`, `second`).
+Decisions take no number or answer and never fail the review; they stay listed
+on later runs in this checkout, `--new` included. A run
 that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, or `failed` and why when an unusable reply left its peer's
 findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
@@ -3047,7 +3120,7 @@ come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
 closed, `tallies`, every reviewer's findings across the
 branch's rounds, `skipped`,
-`tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under `--accept` or null, `record`, and
+`tiebreak`, the cross-check and rulings or null, `decisions`, the branch's flagged decisions, `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
 A fork's own PR can record with a GitHub status alone, and a caller who cannot
@@ -3066,7 +3139,17 @@ on the GitHub token (`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so push
 the head first: `failure`, which a run with no finding open sets to `success`
 only once the post below is stored. Its description names the outcome, as in
 `Review: passed`. A pass or acceptance awaiting its post and success status
-ends with `, unrecorded`, as in `Review: passed, unrecorded`. The land gate still
+ends with `, unrecorded`, as in `Review: passed, unrecorded`. A passing outcome on a
+branch with flagged decisions, its own or those any writer's earlier
+`quest review` status on the PR bound to the PR's current base attests (as
+from another clone), ends with `, decisions`, as in
+`Review: passed, decisions`, which `quest status` prints as `decisions pending`
+and the land gate accepts as a pass. Only publication of a pass or carry
+checks history, including commits removed by force pushes. Missing former
+commits and comparisons cannot establish a hold against the current base. An older writer's
+plain pass can mask a hold until a current writer publishes again.
+Open findings keep the unsuffixed failure
+format. Choices first flagged in a failed round remain local until a pass. The land gate still
 reads the `Risk <tier>` descriptions an older `quest` set.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
 someone who can push, and a failing one blocks `quest merge --land` as any
@@ -3279,8 +3362,8 @@ head always gets its own security pass. It refuses a head whose diff touches no
 [protected path](#protected-paths), since the land gate holds none of its heads,
 and one where a protected path changed since the reviewed commit, since such an
 edit is never trivial. It sets the head's `quest review` status with the
-reviewed outcome and `, carried from <12 characters of reviewed-sha>`, failing
-and unrecorded until Kixel Quest stores a run with no rounds naming the carried
+reviewed outcome and `, carried from <12 characters of reviewed-sha>`, keeping
+any `, decisions` so a trivial edit cannot drop the hold, failing and unrecorded until Kixel Quest stores a run with no rounds naming the carried
 head and reason, then success.
 
 ## Ask for advice
@@ -3905,6 +3988,14 @@ hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
 `--arm` and `--cohort`. For starts, pass `--plan-advice advised` for `advise: true` or
 `--plan-advice control` for `false`. Omit it when the draw is absent.
 
+`quest gate admit --probe` prints a read-only JSON snapshot without reserving a
+slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
+`pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
+`need` and `headroom` equal to available minus pending reservations). The
+`cpu` object includes `budget`, command counts `running` and `queued`, their
+charges `runningCpu` and `queuedCpu`, and `backlog`. A busy probe still exits
+zero with `ready: false` and `reason` of `memory` or `queue` (null when ready).
+
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while
 other work continues. Each success admits one dispatch for five minutes. Admission waits for the gate queue backlog to drain. The host needs one command's memory budget, min(4 GiB, RAM/4),
@@ -3943,7 +4034,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions including `AFK (unsure)`, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS constraints, each host's models, host capacity/placement rules, and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS, architecture and Nix constraints, available models, placement rules and `quest gate admit --probe` capacity, and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
 | `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |

@@ -4,7 +4,7 @@
 
 `DecisionRecord` drops what nothing produces: `outcome` with `DECISION_OUTCOMES`, and `disputes`, `DisputeOutcome`, `DISPUTE_RULERS`, and the `review-dispute` category, so `POST /ingest/decisions` refuses them on new posts, while the legacy Worker replay and the one-time R2 backfill still read historical posts carrying them.
 
-Non-goals: reading dispute rulings ([dispute ruling telemetry](/quest/m0/telemetry/dispute-rulings.md)).
+Non-goals: reading dispute rulings (ClickHouse `v_dispute_rulings` reads them from `/reviews` posts).
 
 ## Plan
 

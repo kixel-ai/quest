@@ -35,6 +35,7 @@ import {
 	CI_TEST_LIMIT,
 	type CiTest,
 	branchQuest,
+	claimBranch,
 	parseCi,
 	parseDecisions,
 	parseHeartbeat,
@@ -278,6 +279,8 @@ interface PostContext {
 	sender?: number;
 	host?: string;
 	repositories?: Record<string, number>;
+	pushVerified?: true;
+	writers?: number[];
 }
 
 /** The sender of the breakages the Worker read from merged fixes' `## Caused by` lines itself. */
@@ -372,8 +375,12 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 				sessions: upload.records.map((r) => rows.session(r, sender.host, ids[r.repository] ?? 0, namedAt)),
 			};
 		}
-		case "reviews":
-			return rows.reviews(parseWorkerReviews(body()), sender, namedAt, ids);
+		case "reviews": {
+			// Only trust the Worker's decision at post time, never a name resolved during replay.
+			const writers =
+				context.pushVerified === true && Array.isArray(context.writers) ? new Set(context.writers) : undefined;
+			return rows.reviews(parseWorkerReviews(body()), sender, namedAt, { repositories: ids, writers });
+		}
 		case "decision-records": {
 			const value = body();
 			return rows.decisions(
@@ -440,7 +447,7 @@ interface GitHubPull {
 	body: string | null;
 	user: { login: string } | null;
 	head: { ref: string; sha: string; repo?: { full_name: string } | null };
-	base: { ref: string };
+	base: { ref: string; repo: { default_branch: string } };
 	created_at: string;
 	updated_at: string;
 	closed_at: string | null;
@@ -464,6 +471,7 @@ export function modelsSize(body: string): string | null {
 /** A closed PR's `pulls` row. A closed PR waits on nothing, so it lists no `## Waiting` items. */
 function closedPull(p: GitHubPull): Record<string, unknown> {
 	const body = p.body ?? "";
+	const claimed = claimBranch(p.head.ref);
 	return {
 		number: p.number,
 		title: p.title,
@@ -473,8 +481,10 @@ function closedPull(p: GitHubPull): Record<string, unknown> {
 		head_ref: p.head.ref,
 		head_sha: p.head.sha,
 		base: p.base.ref,
+		// As `pullRow` records it, so `v_claims` frees a claim branch only for a merge into the default branch.
+		default_branch: p.base.repo.default_branch,
 		author: p.user?.login ?? "",
-		quest: p.head.ref.startsWith("quest/") ? branchQuest(p.head.ref) : null,
+		quest: claimed === null ? null : branchQuest(claimed),
 		size: modelsSize(body),
 		waits: [],
 		body,

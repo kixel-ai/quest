@@ -6,8 +6,20 @@
 // mention of a path is plain text, which the caller reports rather than
 // rewriting.
 
-import { type Doc, type Entry, type Heading, type Link, has, holds, parse, rooted, withoutFragment } from "./doc";
-import { HEADINGS, LIST_SECTIONS, finishedMilestone } from "./rules";
+import {
+	type Doc,
+	type Entry,
+	type Heading,
+	type Link,
+	has,
+	holds,
+	owner,
+	parse,
+	permanent,
+	rooted,
+	withoutFragment,
+} from "./doc";
+import { HEADINGS, LIST_SECTIONS, UNSIZED, check, finishedMilestone } from "./rules";
 
 /** One quest document as loaded: its repository-relative path and source text. */
 export interface Source {
@@ -169,6 +181,56 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 		changed.add(path);
 	}
 	return new Map([...changed].map((path) => [path, texts.get(path)!]));
+}
+
+/** Whether `doc` writes a section name the rules read below `## `, which `quest check` reports and `promote` corrects. */
+const misleveled = (doc: Doc) => doc.offLevel.some((heading) => HEADINGS.includes(heading.text));
+
+/** Sections an emptied epic still owes: waits, schedules, prerequisites and issue ownership. */
+const OBLIGATIONS = ["Waiting", "Scheduled", "Required", "Closes"];
+
+/**
+ * The grouping epic READMEs that removing the `removed` quests from `staged` left with no child, then each parent
+ * that removing those empties in turn, judged on `staged` with the caller's `edits` applied. Only an unsized README
+ * owing no obligation counts: a sized one is the epic's own final work, and an obligation, a malformed title, any
+ * `quest check` finding on it but the unsized title its emptying causes, the root and the milestones stay for
+ * `quest check`. `exists` answers for non-quest link targets.
+ */
+export function emptiedEpics(
+	staged: readonly Source[],
+	edits: ReadonlyMap<string, string>,
+	removed: readonly string[],
+	exists: (path: string) => boolean,
+): Set<string> {
+	const docs = new Map(staged.map((source) => [source.path, source.text]));
+	const parsed = new Map(staged.map(({ path, text }) => [path, parse(path, edits.get(path) ?? text)]));
+	// A malformed section, such as a misleveled `### Waiting`, may still hold an obligation `has` cannot see. Promoting
+	// it, as `quest check --fix` does, is the one edit that corrects malformed input, so the staged text is read for it.
+	let malformed: Set<string> | undefined;
+	const flagged = (path: string) => {
+		malformed ??= new Set(
+			check([...parsed.values()], exists)
+				.filter((finding) => finding.message !== UNSIZED)
+				.map((finding) => finding.path),
+		);
+		return malformed.has(path) || misleveled(parse(path, docs.get(path)!));
+	};
+	const emptied = new Set<string>();
+	const pending = [...removed];
+	for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
+		const readme = `${owner(path)}/README.md`;
+		const doc = parsed.get(readme);
+		if (doc === undefined || emptied.has(readme) || permanent(readme)) continue;
+		const grouping =
+			doc.title?.literal === true &&
+			!doc.title.text.startsWith("[") &&
+			!OBLIGATIONS.some((heading) => has(doc, heading)) &&
+			!flagged(readme);
+		if (!grouping || [...docs.keys()].some((other) => !emptied.has(other) && holds(readme, other))) continue;
+		emptied.add(readme);
+		pending.push(readme);
+	}
+	return emptied;
 }
 
 /** `doc` with each link `unlinking` accepts replaced by its text as written, or `null` if it has none. */

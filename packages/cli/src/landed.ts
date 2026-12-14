@@ -1,7 +1,9 @@
 // Whether a PR from a quest's branch leaves that quest accurate: it deletes
 // the finished quest or rewrites it to what remains, so either way the diff
-// from the base touches the quest's file. It may add follow-up quests.
-// Reading the diff needs git, so it lives here rather than in the core.
+// from the base touches the quest's file. Nor may it add quests: new work
+// found along the way goes to GitHub issues, planned on `quest-plan/*` or
+// `quest-import/*`. Reading the diff needs git, so it lives here rather than
+// in the core.
 
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
@@ -27,9 +29,11 @@ import { type CommittedSource, committedSources, hasQuests } from "./tree";
 /**
  * Findings when `branch` (default: the current branch) is a quest's branch and
  * `head` (default: the working tree, untracked files included) neither deletes
- * nor modifies that quest relative to its merge base with `base`.
- * Not a quest branch, or no such quest at the merge base, is no finding. With
- * `head`, `root` is the repository's top level, as in a bare repository.
+ * nor modifies that quest relative to its merge base with `base`, or adds any
+ * quest document beyond moving existing ones.
+ * Not a quest branch is no finding, and no such quest at the merge base skips
+ * only the first check. With `head`, `root` is the repository's top level, as
+ * in a bare repository.
  */
 export function landed(root: string, base: string, options: { branch?: string; head?: string } = {}): Finding[] {
 	const name = options.branch ?? currentBranch(root);
@@ -41,9 +45,16 @@ export function landed(root: string, base: string, options: { branch?: string; h
 	const relative = options.head === undefined ? "./" : "";
 	const heads = options.head === undefined ? [] : [options.head];
 	const path = questAt(root, commit, name, relative);
-	if (path === null) return [];
+	const findings = added(root, base, commit, heads, relative).map((file): Finding => ({
+		path: file,
+		line: null,
+		message:
+			`branch ${name} adds a quest since ${base}; fetch the latest PR base first, ` +
+			"then do the work in this PR or file a GitHub issue for it; add quests only on quest-plan/* or quest-import/* branches",
+	}));
+	if (path === null) return findings;
 	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);
-	if (diff.status === 1) return [];
+	if (diff.status === 1) return findings;
 	if (diff.status !== 0) throw new Error(`git diff ${commit} -- ${path}: ${diff.stderr.trim()}`);
 	return [
 		{
@@ -53,23 +64,69 @@ export function landed(root: string, base: string, options: { branch?: string; h
 				`branch ${name} neither deletes nor edits its quest since ${base}; a PR that finishes a quest deletes ` +
 				"it and every link to it, and one that leaves work rewrites it to what remains (`quest guide`, Execution)",
 		},
+		...findings,
 	];
 }
 
-/** Quest files `head` adds since `commit`, each with the deletion it replaces: paired by Git rename first, then by filename. */
+/**
+ * The quest documents `heads` (none: the working tree) adds since `commit` that `base` lacks, less
+ * what moves an existing quest rather than adding one: each add Git pairs with a deleted quest as a
+ * rename, as `quest mv` to a new name does, or else with a deleted quest of the same name (a README
+ * by its directory's name), whatever its content, as `quest mv` or a recurring quest's rm-and-recreate
+ * in the next milestone does; and a README in a directory new since `commit` holding one of those.
+ */
+function added(root: string, base: string, commit: string, heads: string[], relative: string): string[] {
+	const at = (ref: string, path: string) => git(root, ["cat-file", "-e", `${ref}:${relative}${path}`]).status === 0;
+	// The base already has a quest a head carries without merging it, such as a squash-landed plan it was stacked on.
+	const additions = questAdditions(root, commit, heads, relative, (file) => !at(base, file));
+	const allowed = new Set<string>();
+	for (const [file, from] of additions) {
+		if (from !== null) allowed.add(file);
+	}
+	const anchors = [...allowed];
+	for (const file of additions.keys()) {
+		if (allowed.has(file) || !file.endsWith("/README.md")) continue;
+		const dir = file.slice(0, -"README.md".length);
+		if (!at(commit, dir.slice(0, -1)) && anchors.some((anchor) => anchor !== file && anchor.startsWith(dir)))
+			allowed.add(file);
+	}
+	return [...additions.keys()].filter((file) => !allowed.has(file));
+}
+
+/** Added quest files and the deletion each replaces, paired by Git rename first, then by filename. */
 function questAdditions(
 	root: string,
 	commit: string,
-	head: string,
+	heads: string[],
+	relative: string,
 	include: (file: string) => boolean,
 ): Map<string, string | null> {
-	const diff = (args: string[]) =>
-		lines(root, ["diff", ...args, "--no-ext-diff", "-z", commit, head, "--", "quest/"]);
+	const diff = (args: string[]) => {
+		// `--relative` names paths from the root, as the pathspec is, rather than the top level.
+		const scope = heads.length ? [] : ["--relative"];
+		return lines(root, [
+			"diff",
+			...args,
+			"--no-ext-diff",
+			"-z",
+			...scope,
+			commit,
+			...heads,
+			"--",
+			`${relative}quest/`,
+		]);
+	};
 	const list = (filter: string) =>
 		diff(["--no-renames", `--diff-filter=${filter}`, "--name-only"]).filter(
 			(file) => file.startsWith("quest/") && isQuest(file),
 		);
 	const adds = list("A");
+	if (!heads.length)
+		adds.push(
+			...lines(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", `${relative}quest/`]).filter(
+				(file) => file.startsWith("quest/") && isQuest(file),
+			),
+		);
 	const quests = new Map<string, string | null>(adds.filter(include).map((file) => [file, null]));
 	if (!quests.size) return quests;
 	const name = (file: string) => {
@@ -116,6 +173,8 @@ export interface LandingHead {
 	/** The GitHub repository for unqualified issue references and the issues the PR body closes. */
 	repository: string;
 	closing: ReadonlySet<string>;
+	/** Simulate deleting this repository-relative quest on the default branch before opening its PR. */
+	retire?: string;
 }
 
 /** Checks a head before `quest merge` queues it; resolves to its findings, empty when it may land. */
@@ -166,6 +225,15 @@ export function landingCheck(root: string): LandingCheck {
 				[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
 				[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
 			});
+			if (head.retire !== undefined) {
+				const path = branchQuest(head.branch);
+				const prefix = head.retire.slice(0, -path.length);
+				const tree = prefix ? run(["rev-parse", `${tip}:${prefix.slice(0, -1)}`]) : tip;
+				const known = new Set(treeCheck(dir, tree).map(({ key }) => key));
+				return treeCheck(dir, tree, path)
+					.filter(({ key }) => !known.has(key))
+					.map(({ finding }) => ({ ...finding, path: prefix + finding.path }));
+			}
 			const [based, headed] = [hasQuests(dir, base), hasQuests(dir, tip)];
 			if (!based && !headed) return [];
 			let fork: string;
@@ -273,7 +341,7 @@ function closingFindings(dir: string, base: string, candidate: string, head: Lan
 	}
 	if (!removed.size) return [...findings.values()];
 
-	const additions = questAdditions(dir, base, candidate, (file) => after.has(file) && !before.has(file));
+	const additions = questAdditions(dir, base, [candidate], "", (file) => after.has(file) && !before.has(file));
 	const moved = new Map<string, string>();
 	const references = new Map<string, string>();
 	const identity = new Map<string, string>();
@@ -344,8 +412,10 @@ interface Keyed {
 }
 
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */
-function treeCheck(dir: string, commit: string): Keyed[] {
-	const { sources, exists } = committedSources(dir, commit, null);
+export function treeCheck(dir: string, commit: string, removed?: string, links: "skip" | "follow" = "skip"): Keyed[] {
+	const tree = committedSources(dir, commit, null, links);
+	const sources = tree.sources.filter(({ path }) => path !== removed);
+	const exists = (path: string) => path !== removed && tree.exists(path);
 	const docs = sources.map((source) => parse(source.path, source.text));
 	const files = new Map(
 		sources.map((source, index) => [
@@ -353,18 +423,7 @@ function treeCheck(dir: string, commit: string): Keyed[] {
 			{ lines: source.text.split(/\r\n?|\n/), entries: docs[index].entries },
 		]),
 	);
-	// The repository's quest.toml and flake.nix, as `quest check` reads them from the working tree.
-	const blob = (path: string): RootFile => {
-		const entry = git(dir, ["ls-tree", commit, "--", path]);
-		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);
-		if (entry.stdout === "") return null;
-		// A link, as `quest check` reads it, is the link and not its target.
-		if (entry.stdout.startsWith("120000 ")) return { kind: "link" };
-		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`]);
-		if (read.status !== 0) throw new Error(`git cat-file ${commit}:${path}: ${read.stderr.trim()}`);
-		return { kind: "file", text: read.stdout };
-	};
-	const manifest = manifestProblems(blob).map((problem): Keyed => {
+	const manifest = manifestProblems(committedRoot(dir, commit)).map((problem): Keyed => {
 		const [, line, message] = /^[^:]+(?::(\d+):\d+)?: (.*)$/s.exec(problem)!;
 		const finding = { path: MANIFEST_FILE, line: line === undefined ? null : Number(line), message: message! };
 		return { finding, key: `${MANIFEST_FILE}\0${message}\0` };
@@ -378,6 +437,20 @@ function treeCheck(dir: string, commit: string): Keyed[] {
 		return { finding, key: `${finding.path}\0${finding.message}\0${text}` };
 	});
 	return [...quests, ...manifest];
+}
+
+/** How to read a file at the root of `commit`, a commit or a tree, as `quest check` reads the working tree's. */
+function committedRoot(dir: string, commit: string): (path: string) => RootFile {
+	return (path) => {
+		const entry = git(dir, ["ls-tree", commit, "--", path]);
+		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);
+		if (entry.stdout === "") return null;
+		// A link, as `quest check` reads it, is the link and not its target.
+		if (entry.stdout.startsWith("120000 ")) return { kind: "link" };
+		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`]);
+		if (read.status !== 0) throw new Error(`git cat-file ${commit}:${path}: ${read.stderr.trim()}`);
+		return { kind: "file", text: read.stdout };
+	};
 }
 
 /** `treeCheck` on a commit the head is screened against, where an unreadable tree screens nothing. */

@@ -61,6 +61,7 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 	expect(JSON.parse((await tree.exec("waiting", "--json", "--limit", "1")).stdout)).toEqual([
 		{
 			path: "quest/m0/epic/two.md",
+			hosts: { os: [], arch: [], nix: false },
 			pr: null,
 			dependents: 0,
 			ready: false,
@@ -200,7 +201,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${astraMedium},${opusMedium},${neonMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${astraMedium},${opusMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -208,9 +209,15 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	expect(JSON.parse(tree.run("unblocked", "--json").stdout)).toHaveLength(2);
 });
 
-test("unblocked reports the hosts a quest names", () => {
+test("unblocked and waiting report independent host constraints", async () => {
 	const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Hosts\n\n- windows\n- macos - the camera.\n");
-	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0].hosts).toEqual(["macos", "windows"]);
+	const os = ["macos", "windows"];
+	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0].hosts).toEqual({ os, arch: [], nix: false });
+	tree.append("quest/m0/epic/one.md", "- aarch64 - hardware\n- nix\n- x86_64\n");
+	const hosts = { os, arch: ["x86_64", "aarch64"], nix: true };
+	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0].hosts).toEqual(hosts);
+	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- outside: pending\n");
+	expect(JSON.parse((await tree.exec("waiting", "--json")).stdout)[0].hosts).toEqual(hosts);
 });
 
 test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, and its path names each item", () => {

@@ -53,6 +53,7 @@ beforeAll(async () => {
 				tokens: ingestTokens(`kixelated:1@laptop=${digest(INGEST_SECRET)}`),
 				taskCacheTokens: tokenDigests(digest(CACHE_SECRET)),
 				queueSenders: queueSenders("kixelated@laptop"),
+				canPush: async () => true,
 				oidc: null,
 				now: () => NOW,
 			},

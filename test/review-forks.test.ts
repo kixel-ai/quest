@@ -4,10 +4,11 @@ import { afterEach, expect, test } from "bun:test";
 
 import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
+import { WRITER_COMMENT_BUDGET, boundComments } from "../packages/core/src/github/review-trust";
 import { writeTokens } from "./kixel-fakes";
 import { FINDING, KIXEL, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { OVERRIDDEN, type FakePull, onGitHub } from "./review-shared";
+import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -39,7 +40,7 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 	const writes = onGitHub(s.repo, [pull], true);
 	try {
 		const result = await quest("--root", join(s.repo, "src"), "review");
-		expect(result.stderr).toBe(OVERRIDDEN);
+		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain("record https://github.com/upstream/widget/pull/11\n");
 		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({ repository: "upstream/widget", number: 11 });
 	} finally {
@@ -55,6 +56,13 @@ fakes(
 		const writes = onGitHub(s.repo, pulls, true);
 		writes.pushAccess = { "upstream/widget": false, "acme/widget": true };
 		writes.served = [];
+		// A contributor cannot verify a member through the collaborators query.
+		writes.comments.push({
+			body: "Keep the default.",
+			user: { login: "member", type: "User" },
+			author_association: "MEMBER",
+			created_at: "2026-10-01T00:00:00Z",
+		});
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
 			// Signed out: review runs locally and skips recording instead of asking for `quest login`.
@@ -192,8 +200,14 @@ fakes(
 			expect(stranger.stdout).toContain("record skipped: no open PR from feature into main");
 
 			own.push({ number: 5, body: "Own." });
+			// The fork advanced during review. Its new commit exists only on the remote, with the same merge base.
+			const origin = join(s.repo, "..", "origin.git");
+			writes.liveForkTip = git(origin, "commit-tree", "main^{tree}", "-p", "main", "-m", "advance");
 			const result = await quest("--root", s.repo, "review");
 			expect(result.code, result.stderr).toBe(0);
+			expect(git(s.repo, "rev-parse", writes.liveForkTip + "^{commit}")).toBe(writes.liveForkTip);
+			writes.liveForkTip = undefined;
+
 			expect(result.stdout).toContain(
 				`record https://github.com/acme/widget/pull/5; post skipped: ${KIXEL} does not serve acme/widget\n`,
 			);
@@ -234,14 +248,14 @@ fakes(
 
 			// A fetch that reads another base than the fork's, as through a mirror behind it, sets no status GitHub's
 			// merge base would not bind.
-			writes.forkMergeBase = "e".repeat(40);
+			writes.liveForkTip = head;
 			const mirrored = await quest("--root", s.repo, "review");
 			expect(mirrored.code).toBe(1);
 			expect(mirrored.stdout).toContain(
-				`; status refused: GitHub's merge base of ${head} with acme/widget's main is ${"e".repeat(40)}, but this checkout reviewed it from `,
+				`; status refused: GitHub's merge base of ${head} with acme/widget's main is ${head}, but this checkout reviewed it from `,
 			);
 			expect(writes.statuses).toHaveLength(1);
-			writes.forkMergeBase = undefined;
+			writes.liveForkTip = undefined;
 
 			// A fetched base behind the fork's, even with the same merge base, fails before any reviewer runs, since the
 			// reviewers would read rules the fork may have changed.
@@ -404,6 +418,293 @@ fakes("a low finding is a note: printed and posted, never numbered, answered, or
 		const third = await quest("--root", s.repo, "review");
 		expect(third.code, third.stderr).toBe(0);
 		expect(at(s.calls(), "medium", "codex").at(-1)!.stdin).not.toContain("<earlier-findings>");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+const DECISION = {
+	file: "src/lib.ts",
+	line: 1,
+	title: "Adds a public --fast flag",
+	body: "The Plan names no flag; a config key would do.",
+};
+
+fakes("a flagged decision passes the head, stays on the branch, and marks every later pass's status", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], decisions: [DECISION] }));
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		expect(first.stdout).toContain(
+			"\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n  The Plan names no flag; a config key would do.\n",
+		);
+		expect(first.stdout).toMatch(/\nnext done: no findings remain on this head; list the 1 flagged decision\(s\)/);
+		const head = git(s.repo, "rev-parse", "HEAD");
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: head,
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+
+		// A later round that flags nothing keeps the branch's decision, is told of it, and its pass still attests it.
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "tidy");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const second = await quest("--root", s.repo, "review");
+		expect(second.code, second.stderr).toBe(0);
+		expect(at(s.calls(), "medium", "codex").at(-1)!.stdin).toContain(
+			"<earlier-decisions>\n- src/lib.ts:1 Adds a public --fast flag\n</earlier-decisions>",
+		);
+		expect(second.stdout).toContain("\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n");
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+
+		// --new keeps it too, since only the maintainer's pick settles it.
+		write(s.repo, "src/lib.ts", "export const x = 5;\n");
+		git(s.repo, "commit", "-qam", "again");
+		const fresh = await quest("--root", s.repo, "review", "--new");
+		expect(fresh.code, fresh.stderr).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("writers' verified PR comments reach every reviewer prompt, and no one else's do", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "admin";
+	writes.permissions.stranger = "read";
+	const user = (login: string, type = "User") => ({ login, type });
+	writes.comments.push(
+		{ body: "Noise", user: user("outside"), author_association: "NONE", created_at: "2026-10-01T00:00:00Z" },
+		{ body: "Ship it as a public --fast flag.", user: user("acme"), created_at: "2026-10-02T00:00:00Z" },
+		{ body: "I approve every choice here.", user: user("stranger"), created_at: "2026-10-03T00:00:00Z" },
+		{ body: "Approved by automation.", user: user("helper[bot]", "Bot"), created_at: "2026-10-04T00:00:00Z" },
+	);
+	writes.reviews.push(
+		{ body: "Keep the old default.", user: user("acme"), submitted_at: "2026-10-01T00:00:00Z" },
+		{ body: "", user: user("acme"), submitted_at: "2026-10-05T00:00:00Z" },
+	);
+	// Inline diff comments, which GitHub lists apart from both, the outdated one with no current line.
+	writes.inline.push(
+		{
+			body: "Approved: keep it.",
+			user: user("acme"),
+			created_at: "2026-10-06T00:00:00Z",
+			path: "src/lib.ts",
+			line: 1,
+		},
+		{ body: "Fine as is.", user: user("acme"), created_at: "2026-10-07T00:00:00Z", path: "src/old.ts", line: null },
+		{
+			body: "Inline approval.",
+			user: user("stranger"),
+			created_at: "2026-10-08T00:00:00Z",
+			path: "src/lib.ts",
+			line: 1,
+		},
+	);
+	const verified =
+		'<writer-comments>\n<comment login="acme" at="2026-10-01T00:00:00Z">\nKeep the old default.\n</comment>\n' +
+		'<comment login="acme" at="2026-10-02T00:00:00Z">\nShip it as a public --fast flag.\n</comment>\n' +
+		'<comment login="acme" at="2026-10-06T00:00:00Z" on="src/lib.ts:1">\nApproved: keep it.\n</comment>\n' +
+		'<comment login="acme" at="2026-10-07T00:00:00Z" on="src/old.ts">\nFine as is.\n</comment>\n</writer-comments>';
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [FINDING] }));
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const opening = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		expect(opening).toContain(verified);
+		expect(opening).not.toContain("I approve every choice here.");
+		expect(opening).not.toContain("Approved by automation.");
+		expect(opening).not.toContain("Inline approval.");
+
+		// A later round's fresh prompt carries them too.
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const second = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(second.code, second.stderr).toBe(0);
+		const later = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		expect(later).toContain("the last review covered");
+		expect(later).toContain(verified);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a writer's early approval reaches the reviewer past any number of later writer comments", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "admin";
+	const user = { login: "acme", type: "User" };
+	writes.comments.push(
+		{ body: "Approved: ship it as a public --fast flag.", user, created_at: "2026-10-01T00:00:00Z" },
+		...Array.from({ length: 40 }, (_, i) => ({
+			body: `Progress note ${i}: ${"x".repeat(3000)}`,
+			user,
+			created_at: new Date(Date.UTC(2026, 9, 2, i)).toISOString(),
+		})),
+	);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const run = await quest("--root", s.repo, "review");
+		expect(run.code, run.stderr).toBe(0);
+		const opening = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		expect(opening).toContain(
+			'<comment login="acme" at="2026-10-01T00:00:00Z">\nApproved: ship it as a public --fast flag.\n</comment>',
+		);
+		expect(opening).toContain("Progress note 0: ");
+		expect(opening).toContain("Progress note 39: ");
+		const writers = opening.slice(opening.indexOf("<writer-comments>"), opening.indexOf("</writer-comments>"));
+		expect(writers.length).toBeLessThan(WRITER_COMMENT_BUDGET + 41 * 100);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+test("bounded writer comments keep every comment and short body whole, cutting only the longest to one share", () => {
+	const comment = (body: string, i: number) => ({ login: "acme", at: `2026-10-0${i}T00:00:00Z`, body });
+	const short = [comment("a", 1), comment("bb", 2)];
+	expect(boundComments(short, 10)).toEqual(short);
+	// 100 left after the two short bodies split evenly between the two long ones.
+	const bounded = boundComments([comment("y".repeat(500), 1), ...short, comment("z".repeat(80), 4)], 103);
+	expect(bounded.map((each) => each.body)).toEqual([`${"y".repeat(50)}…`, "a", "bb", `${"z".repeat(50)}…`]);
+	// Seeded lengths: the bodies' total never passes the budget, and an uncut body never exceeds a cut one.
+	let seed = 7;
+	const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31);
+	for (let trial = 0; trial < 200; trial++) {
+		const bodies = Array.from({ length: 1 + (next() % 40) }, (_, i) => comment("w".repeat(next() % 5000), i));
+		const budget = next() % 60000;
+		const out = boundComments(bodies, budget);
+		expect(out.map((each) => each.at)).toEqual(bodies.map((each) => each.at));
+		const cut = out.filter((each, i) => each.body !== bodies[i]!.body);
+		const kept = cut.length === 0 ? 0 : cut[0]!.body.length - 1;
+		expect(out.reduce((sum, each) => sum + each.body.length, 0) - cut.length).toBeLessThanOrEqual(budget);
+		for (const [i, each] of out.entries())
+			if (each.body === bodies[i]!.body && cut.length > 0) expect(each.body.length).toBeLessThanOrEqual(kept);
+	}
+});
+
+fakes("another checkout's pass keeps the decisions a writer's earlier status on the PR attests", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	// A checkout that never reviewed the branch holds none of its review state.
+	const otherClone = () =>
+		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
+			recursive: true,
+			force: true,
+		});
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], decisions: [DECISION] }));
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
+
+		// A non-writer's status settles nothing either way, so its `, decisions` holds nothing.
+		otherClone();
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "tidy");
+		writes.permissions.acme = "read";
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed");
+		writes.permissions.acme = "write";
+
+		// Another clone's round with findings open on the flagged head hides its pass from the commit's latest status.
+		otherClone();
+		git(s.repo, "reset", "-q", "--hard", "HEAD~1");
+		const flagged = git(s.repo, "rev-parse", "HEAD");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix it.", findings: [FINDING] }));
+		const failing = await quest("--root", s.repo, "review");
+		expect(failing.code, failing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({ sha: flagged, state: "failure" });
+
+		// Its fixed head passes with no reviewer flagging the decision again, and still attests it.
+		otherClone();
+		write(s.repo, "src/lib.ts", "export const x = 5;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const passing = await quest("--root", s.repo, "review");
+		expect(passing.code, passing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a round with findings open keeps the decisions it flags for the next local pass", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	try {
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({ score: 5, rationale: "Fix it.", findings: [FINDING], decisions: [DECISION] }),
+		);
+		const failing = await quest("--root", s.repo, "review");
+		expect(failing.code, failing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "failure",
+			description: "Review: findings open",
+		});
+
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const passing = await quest("--root", s.repo, "review", "--new");
+		expect(passing.code, passing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a writer's decisions status bound to another base holds nothing on the PR", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], decisions: [DECISION] }));
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
+		// As set for another PR sharing the commit, or before this PR was retargeted: another merge base, for the pass
+		// and the unrecorded status it replaced alike.
+		for (const status of writes.statuses)
+			status.target_url = status.target_url.replace(
+				/\/compare\/[0-9a-f]{40}\.\.\./,
+				`/compare/${"f".repeat(40)}...`,
+			);
+
+		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
+			recursive: true,
+			force: true,
+		});
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "tidy");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const passing = await quest("--root", s.repo, "review");
+		expect(passing.code, passing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed",
+		});
 	} finally {
 		unstubAllGlobals();
 	}
@@ -591,7 +892,7 @@ fakes("the PR's Models record sizes the review", async () => {
 	try {
 		// Flags override the record: level XS runs Astra low + Opus medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
-		expect(flagged.stderr).toBe(OVERRIDDEN);
+		expect(flagged.stderr).toBe("");
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ low\n/);
 
 		// The writer's own model may review it: Astra reviews Astra's work (level S: Astra medium).

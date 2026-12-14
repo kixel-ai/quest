@@ -18,7 +18,7 @@ Default to making decisions instead of blocking on user input so work keeps adva
   - Review locks AFK cannot resolve (`--accept`, dropping the PR, or a lock on a branch AFK already unlocked): never set `QUEST_USER_ASKED=1`; return the PR to draft with the choice (and `/quest-advice`) in `## Waiting` for `/quest-back`.
   - Untrusted external/non-writer PRs lacking a maintainer takeover pick and live `security-pass clear` (read-only security review per Contributors is still allowed), another person's stale claim/hold takeover, and closing or commenting externally on external/unconfirmed-author `/quest-import` issues (triaging and drafting a held ready `Plan`/`Fix` PR marked `AFK (unsure):` is still allowed).
   - Release PRs (e.g. `release-plz`), irreversible or destructive external actions, and posting outside authorized orgs.
-  - Closing PRs (including untracked PRs' close-vs-keep pick) and closing issues `/quest-import` would ask about; leave them open and queue them.
+  - Closing PRs (including untracked PRs' triage pick) and closing issues `/quest-import` would ask about; leave them open and queue them.
   - Human-only actions (`Maintainer (action):`, `Maintainer (PC):`, logins, secrets, or hardware steps no agent can perform).
 
 For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and handle anything unanswered under the rules above.

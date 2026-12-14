@@ -173,7 +173,7 @@ const merged = (repository: [number, string], number: number, body: string, open
 			sha: sha(number),
 			repo: { id: repository[0], full_name: repository[1] },
 		},
-		base: { ref: "main" },
+		base: { ref: "main", repo: { default_branch: "main" } },
 		user: { login: "actor" },
 		body: `## Caused by\n${body}`,
 		created_at: iso(opened),

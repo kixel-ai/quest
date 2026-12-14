@@ -17,10 +17,16 @@ export {
 	dateOf,
 	markdown,
 	branchQuest,
+	claimBranch,
+	retireBranch,
+	retirement,
+	type Retirement,
 	children,
 	entries,
 	has,
 	holds,
+	ARCH,
+	type Arch,
 	HOST,
 	type Host,
 	hosts,
@@ -73,10 +79,10 @@ export {
 	shellPatterns,
 	unitMatches,
 } from "./manifest";
-export { type Move, type Moved, type Source, move, promote, relocate, relocateAll, remove } from "./edit";
+export { type Move, type Moved, type Source, emptiedEpics, move, promote, relocate, relocateAll, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
-export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
+export { DANGLING, type Finding, ROOT, UNSIZED, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
 	type CheckedWait,
@@ -203,6 +209,7 @@ export {
 export {
 	type CarriedRun,
 	type FindingOutcome,
+	type FindingRef,
 	type PostedCarry,
 	type PostedCheckpoint,
 	parseCheckpoint,

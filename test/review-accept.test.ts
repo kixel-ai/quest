@@ -11,8 +11,12 @@ import {
 	baseInstructions,
 	claudeFlags,
 	codexFlags,
+	flaggedUnion,
 	nextStep,
 	parseState,
+	repairPrompt,
+	reportPrompt,
+	reviewPrompt,
 	savedReview,
 	sessionFile,
 	tallied,
@@ -233,7 +237,9 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	expect(repairs()).toHaveLength(1);
 	for (const { stdin } of repairs()) {
 		expect(stdin).toContain("is not JSON");
-		expect(stdin).toContain("Set `reviewed` to true only if you actually read and reviewed");
+		expect(stdin).toContain(
+			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
+		);
 		expect(stdin).toContain('"required"');
 		expect(stdin).not.toContain("by its `finding` number");
 	}
@@ -306,11 +312,12 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	// Codex resumes its session for the repair too.
 	const other = setup();
 	stubEnv("FAKE_REPLY", "I could not open the diff.");
-	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Private reply." }));
+	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Could not\n  open the diff." }));
 	const unreadRepair = await quest("--root", other.repo, "review", "--harness", "codex");
 	expect(unreadRepair.code).toBe(1);
-	expect(unreadRepair.stderr).toContain("codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false)");
-	expect(unreadRepair.stderr).not.toContain("Private reply.");
+	expect(unreadRepair.stderr).toContain(
+		"codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false): Could not open the diff.",
+	);
 	stubEnv("FAKE_REPLY", "Looks good to me.");
 	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
 	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
@@ -335,6 +342,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		recommendation: null,
 		earlier: [],
 		findings: [{ ...FINDING, line: null }],
+		decisions: [],
 	});
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
 		"does not match",
@@ -346,6 +354,16 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		}
 	}
 	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
+	// An unreviewed reply's rationale is quoted on one line, cut so model output cannot flood the error.
+	expect(() => verdict({ structured: { reviewed: false, rationale: "No\n\tdiff." } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\): No diff\.$/,
+	);
+	expect(() => verdict({ structured: { reviewed: false, rationale: " " } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\)$/,
+	);
+	expect(() => verdict({ structured: { reviewed: false, rationale: "x".repeat(10_000) } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\): x{499}…$/,
+	);
 	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");
 	for (const score of [-1, 11, 7.5, "7", undefined]) {
 		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
@@ -414,6 +432,40 @@ test("the verdict is checked field by field, settling each earlier finding once"
 			"earlier entry 1",
 		);
 	}
+});
+
+test("a reply's decisions parse apart from findings, and a CLI that leaves out an empty list reads as none", () => {
+	const scored = { reviewed: true, score: 9, rationale: "Lands.", recommendation: null, findings: [] };
+	const decision = { file: "src/lib.ts", line: 3, title: "Adds a public flag", body: "A config key would do." };
+	expect(verdict({ structured: { ...scored, decisions: [decision] } }, 0).decisions).toEqual([decision]);
+	expect(verdict({ structured: scored }, 0).decisions).toEqual([]);
+	expect(() => verdict({ structured: { ...scored, decisions: {} } }, 0)).toThrow("no decisions list");
+	for (const bad of [{ title: " " }, { body: "" }, { line: 0 }, { severity: undefined, file: 3 }])
+		expect(() => verdict({ structured: { ...scored, decisions: [{ ...decision, ...bad }] } }, 0)).toThrow(
+			"decision 1 does not match",
+		);
+});
+
+test("the branch's decisions are a union naming every seat that flagged each, which a repeated round adds nothing to", () => {
+	const decision = { file: "src/lib.ts", line: 3, title: "Adds a public flag", body: "A config key would do." };
+	const round = (decisions: object[], seat?: "second", unchanged = false) =>
+		({ decisions, unchanged, ...(seat && { seat }) }) as unknown as Round;
+	const first = flaggedUnion(
+		[],
+		[round([decision]), round([{ ...decision, line: 9, title: "adds a public flag" }], "second")],
+	);
+	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
+	const other = { ...decision, title: "Changes the default" };
+	const later = flaggedUnion(first, [round([other], "second"), round([other], undefined, true)]);
+	expect(later).toEqual([
+		{ ...decision, seats: ["pick", "second"] },
+		{ ...other, seats: ["second"] },
+	]);
+	// The earlier union is left as it was.
+	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
+	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], undefined, true, undefined, 2)).toBe(
+		"next done: no findings remain on this head; list the 2 flagged decision(s) for the maintainer's pick, which holds automatic merge selection, but fix nothing for them",
+	);
 });
 
 test("each changed directory keeps its own instructions, and a directory's symlink is given once", () => {
@@ -810,4 +862,34 @@ test("quest merge refuses from any directory when the running source holds the P
 	expect(own.stderr).toContain("rerun with an installed quest");
 	expect(runsFromHead(head, [join(s.bin, "codex")])).toBe(false);
 	expect(runsFromHead("a".repeat(40), [join(s.repo, "src/lib.ts")])).toBe(false);
+});
+
+test("report and repair prompts confirm the prior review turn instead of contradicting Read no files", () => {
+	const head = "a".repeat(40);
+	const base = "b".repeat(40);
+	const report = reportPrompt(head);
+	const repair = repairPrompt("is not JSON", { type: "object" }, 0);
+	for (const prompt of [report, repair]) {
+		expect(prompt).toContain("Read no files");
+		expect(prompt).toContain(
+			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
+		);
+		expect(prompt).toContain(
+			"If that prior turn could not complete the review, including after an error or refusal, set `reviewed` to false",
+		);
+		expect(prompt).not.toContain("Set `reviewed` to true only if you actually read and reviewed");
+	}
+	const direct = reviewPrompt(
+		{
+			base: "origin/main",
+			mergeBase: base,
+			head,
+			empty: "c".repeat(40),
+			diff: "/tmp/change.patch",
+			rules: null,
+			earlier: [],
+		},
+		"schema",
+	);
+	expect(direct).toContain("Set `reviewed` to true only if you actually read and reviewed");
 });

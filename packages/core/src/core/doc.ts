@@ -179,6 +179,42 @@ export function branchQuest(branch: string): string {
 	return `${branch}.md`;
 }
 
+const RETIRE = "retire/";
+
+/**
+ * The branch of the deletion-only PR into the default branch that retires the quest claimed on `branch` once that
+ * claim's PR merges into another base, such as a release; its open PR holds the claim after the branch is deleted.
+ */
+export function retireBranch(branch: string): string {
+	return RETIRE + branch;
+}
+
+/** The quest branch whose claim a PR from `ref` holds: a `quest/*` branch itself or the one it retires, else `null`. */
+export function claimBranch(ref: string): string | null {
+	const branch = ref.startsWith(RETIRE) ? ref.slice(RETIRE.length) : ref;
+	return branch.startsWith("quest/") ? branch : null;
+}
+
+/** What landing a PR from `branch` into `base` needs first. */
+export type Retirement =
+	/** Nothing: a PR into the default branch, or one from no quest branch. */
+	| { kind: "none" }
+	/** A claim's PR into another base: its quest's retirement PR must be open first. */
+	| { kind: "backport"; branch: string }
+	/** A retirement PR: its claim's PR must have merged first. */
+	| { kind: "retirement"; branch: string };
+
+/**
+ * What landing a PR from `branch` into `base` needs first, on a repository whose default branch is `trunk`; a `null`
+ * (unknown) trunk takes every quest branch's PR for a backport, so nothing lands it unchecked.
+ */
+export function retirement(branch: string, base: string, trunk: string | null): Retirement {
+	const claimed = claimBranch(branch);
+	if (claimed === null) return { kind: "none" };
+	if (claimed !== branch) return { kind: "retirement", branch: claimed };
+	return base === trunk ? { kind: "none" } : { kind: "backport", branch };
+}
+
 /** Whether the document has this exact `## ` heading. */
 export function has(doc: Doc, heading: string): boolean {
 	return doc.headings.some((h) => h.text === heading);
@@ -196,17 +232,23 @@ export const HOSTS = "Hosts";
 export const HOST = ["linux", "macos", "windows"] as const;
 export type Host = (typeof HOST)[number];
 
-/** The host a `## Hosts` item names, as `macos` or `macos - why`, or `null` if it names none. */
-export function hostOf(entry: Entry): Host | null {
-	const match = /^(\S+)(?: - .+)?$/.exec(entry.text);
-	const host = match?.[1];
-	return HOST.find((h) => h === host) ?? null;
+/** Architectures recognized in `## Hosts`. */
+export const ARCH = ["x86_64", "aarch64"] as const;
+export type Arch = (typeof ARCH)[number];
+
+/** All valid tokens in a host constraint. */
+export const HOST_TOKENS = [...HOST, ...ARCH, "nix"] as const;
+
+/** The constraint named by one bullet, optionally followed by a reason. */
+export function hostOf(entry: Entry) {
+	const token = /^(\S+)(?: - .+)?$/.exec(entry.text)?.[1];
+	return HOST_TOKENS.find((h) => h === token) ?? null;
 }
 
-/** The hosts a quest must run on, sorted and deduplicated; empty means any. */
-export function hosts(doc: Doc): Host[] {
+/** Hosts must match every dimension. Empty lists allow any value. */
+export function hosts(doc: Doc): { os: Host[]; arch: Arch[]; nix: boolean } {
 	const named = new Set(entries(doc, HOSTS).map(hostOf));
-	return HOST.filter((h) => named.has(h));
+	return { os: HOST.filter((h) => named.has(h)), arch: ARCH.filter((a) => named.has(a)), nix: named.has("nix") };
 }
 
 /** The section naming the model role a quest uses. */

@@ -113,6 +113,10 @@ fakes("a passing run finds its status past the first page", async () => {
 	let nextReads = 0;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
+		if (String(init?.body).includes("query LatestReview(") && nextReads === 0)
+			return Response.json({
+				data: { repository: { object: { status: { context: { id: "other", targetUrl: "another diff" } } } } },
+			});
 		if (!url.pathname.endsWith("/statuses")) return github(input, init);
 		if (url.searchParams.get("page") === "2") {
 			nextReads++;
@@ -166,7 +170,7 @@ fakes("a genuinely newer status for the same diff stops an acceptance", async ()
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname.endsWith("/statuses") && writes.statuses.length === 2)
+		if (String(init?.body).includes("query LatestReview(") && writes.statuses.length === 2)
 			writes.statuses.push({ ...writes.statuses[0]! });
 		return github(input, init);
 	});

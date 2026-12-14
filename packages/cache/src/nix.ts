@@ -174,7 +174,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 		try {
 			// Only the first read resends R2's brief refusals, which would otherwise answer Nix a 503 that soon disables the cache:
 			// an edge fill has no one waiting, and a broken body has its own resumes.
-			response = await resend("GET", url, () => r2.fetch(url));
+			response = await resend(request.method, url, () => r2.fetch(url, { method: request.method }));
 		} catch (error) {
 			logError(`Nix cache read unavailable: ${source.name}/${key}`, error);
 			failed = true;
@@ -773,13 +773,8 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>, now: numbe
 			const { url } = parseNarInfo(await res.text());
 			// Skip copies while both objects have at least 23 days left.
 			if (narinfoFresh) {
-				// A one-byte GET, not a HEAD, whose refusal carries no body saying why.
-				const nar = await r2.fetch(objectUrl(ci, url), { headers: { Range: "bytes=0-0" } });
-				if (nar.status !== 200 && nar.status !== 206 && nar.status !== 404) {
-					throw new Error(`nix-public-ci answered ${await answer(nar)} to a ranged GET of ${url}`);
-				}
-				await discard(nar);
-				if (nar.status === 404) return [hash, "missing"] as const;
+				const nar = await probe(ci, r2, url);
+				if (!nar) return [hash, "missing"] as const;
 				if (fresh(nar, now)) return [hash, "refreshed"] as const;
 			}
 			// The NAR first, so a narinfo never outlives the NAR it names.
@@ -793,13 +788,8 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>, now: numbe
 		}
 		if (res.status !== 404) throw new Error(`nix-public-ci answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
-		// As in `serves`, keep the error body for diagnostics.
-		const copy = await release.reader.fetch(objectUrl(release, key));
-		if (copy.status !== 200 && copy.status !== 404) {
-			throw new Error(`nix-public-release answered ${await answer(copy)} to GET ${key}`);
-		}
-		await discard(copy);
-		return [hash, copy.status === 200 ? "release" : "missing"] as const;
+		const copy = await probe(release, release.reader, key);
+		return [hash, copy ? "release" : "missing"] as const;
 	});
 	const missing = outcomes.filter(([, outcome]) => outcome === "missing").map(([hash]) => hash);
 	if (missing.length > 0) {
@@ -858,6 +848,18 @@ async function missing(pusher: Pusher, body: Record<string, unknown>): Promise<R
 	return json({ missing: hashes.filter((_, i) => !held[i]) });
 }
 
+/** Metadata for a push probe. Only a confirmed miss lets the caller try another bucket. */
+async function probe(cache: Bucket, r2: AwsClient, key: string): Promise<Response | null> {
+	const res = await r2.fetch(objectUrl(cache, key), { method: "HEAD" });
+	await discard(res);
+	if (res.status === 404) return null;
+	if (res.status !== 200) {
+		const id = res.headers.get("x-amz-request-id") ?? res.headers.get("cf-ray");
+		throw new Error(`${cache.name} answered ${res.status} to HEAD ${key}${id ? ` (request ${id})` : ""}`);
+	}
+	return res;
+}
+
 /**
  * Whether `cache` holds the narinfo of the path `hash` names and, in nix-public-ci, the NAR it names too: every write
  * stores or copies a NAR before its narinfo, so the lifecycle can expire the NAR a day before the narinfo, and a push
@@ -866,20 +868,13 @@ async function missing(pusher: Pusher, body: Record<string, unknown>): Promise<R
 async function serves(cache: Bucket, hash: string): Promise<"whole" | "narinfo" | "absent"> {
 	const r2 = cache.reader;
 	const key = `${hash}.narinfo`;
+	if (cache.kind !== "public-ci") return (await probe(cache, r2, key)) ? "whole" : "absent";
 	const res = await r2.fetch(objectUrl(cache, key));
 	if (res.status !== 200) {
 		if (res.status !== 404) throw new Error(`${cache.name} answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
 		return "absent";
 	}
-	if (cache.kind !== "public-ci") {
-		await discard(res);
-		return "whole";
-	}
 	const { url } = parseNarInfo(await res.text());
-	const nar = await r2.fetch(objectUrl(cache, url));
-	if (nar.status !== 200 && nar.status !== 404)
-		throw new Error(`${cache.name} answered ${await answer(nar)} to GET ${url}`);
-	await discard(nar);
-	return nar.status === 200 ? "whole" : "narinfo";
+	return (await probe(cache, r2, url)) ? "whole" : "narinfo";
 }

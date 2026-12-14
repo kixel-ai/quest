@@ -11,7 +11,7 @@ import {
 } from "../packages/core/src/github/review-trust";
 import { commit, gitRoutes, repository } from "./git-history";
 import { git, quest, setup, write } from "./review-fakes";
-import { OVERRIDDEN, onGitHub } from "./review-shared";
+import { onGitHub } from "./review-shared";
 import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 import { unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -53,7 +53,7 @@ describe("quest review --carry", () => {
 	test("sets the head's status naming the carried commit and posts a run with no rounds", async () => {
 		const { s, writes, reviewed, head, mergeBase } = passed(typo);
 		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "comment  only");
-		expect(run.stderr).toBe(OVERRIDDEN);
+		expect(run.stderr).toBe("");
 		expect(run.code).toBe(0);
 		expect(run.stdout.split("\n")).toEqual([
 			`carried ${reviewed} to ${head}: comment only`,
@@ -79,6 +79,43 @@ describe("quest review --carry", () => {
 			status: "SC_2",
 		});
 		expect(posted).not.toHaveProperty("risk");
+	});
+
+	test("keeps the reviewed pass's decisions marker, so a trivial edit cannot drop the hold", async () => {
+		const { s, writes, reviewed, head } = passed(typo, "Review: passed, decisions");
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "comment only");
+		expect(run.code).toBe(0);
+		const carried = `carried from ${reviewed.slice(0, 12)}`;
+		expect(writes.statuses.slice(1).map(({ sha, state, description }) => [sha, state, description])).toEqual([
+			[head, "failure", `Review: passed, ${carried}, unrecorded, decisions`],
+			[head, "success", `Review: passed, ${carried}, decisions`],
+		]);
+	});
+
+	test("keeps decisions another pass on the PR flagged, though the carried pass flagged none", async () => {
+		// Another checkout's pass of a later commit flagged a decision before the carried head's slower pass landed.
+		let flagged = "";
+		const { s, writes, reviewed, head, mergeBase } = passed((repo) => {
+			write(repo, "src/lib.ts", "export const fast = true;\n");
+			git(repo, "add", ".");
+			git(repo, "commit", "-qm", "a flag");
+			flagged = git(repo, "rev-parse", "HEAD");
+			write(repo, "src/lib.ts", "export const fast = true; // the flag\n");
+		});
+		writes.statuses.unshift({
+			sha: flagged,
+			state: "success",
+			context: "quest review",
+			description: "Review: passed, decisions",
+			target_url: reviewTarget({ owner: "acme", repo: "widget" }, mergeBase, flagged),
+		});
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "comment only");
+		expect(run.code).toBe(0);
+		const carried = `carried from ${reviewed.slice(0, 12)}`;
+		expect(writes.statuses.slice(2).map(({ sha, state, description }) => [sha, state, description])).toEqual([
+			[head, "failure", `Review: passed, ${carried}, unrecorded, decisions`],
+			[head, "success", `Review: passed, ${carried}, decisions`],
+		]);
 	});
 
 	test("refuses a reviewed head no writer's passing status covers", async () => {
@@ -206,7 +243,18 @@ describe("the land gate's trust", () => {
 		expect(attestation("findings open", true, { carried: A })).toBe("Review: findings open");
 	});
 
-	test("reads a trailing decisions marker on a passing status, which no writer sets yet", async () => {
+	test("writes the decisions marker last, only on passing outcomes, as the gate reads it back", () => {
+		const carried = attestation("passed", true, { carried: A }, true);
+		expect(carried).toBe(`Review: passed, carried from ${A.slice(0, 12)}, unrecorded, decisions`);
+		expect(unrecordedOutcome(carried)).toBe("passed");
+		expect(attestation("findings accepted", false, undefined, true)).toBe("Review: findings accepted, decisions");
+		// Deployed readers recognize failures only without suffixes.
+		const failed = attestation("findings open", true, { body: "a".repeat(22), pass: "clear" }, true);
+		expect(failed).toBe(`Review, body ${"a".repeat(22)}, security clear: findings open`);
+		expect(unrecordedOutcome(failed)).toBeNull();
+	});
+
+	test("reads a trailing decisions marker on a passing status", async () => {
 		const flagged = "Review: passed, decisions";
 		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", flagged, A) }), base, A, [B])).toEqual({
 			attested: { outcome: "passed", unrecorded: false, decisions: true },
@@ -218,7 +266,6 @@ describe("the land gate's trust", () => {
 		// The marker keeps an unrecorded status unrecorded, and a status without it reports none.
 		expect(unrecordedOutcome("Review: passed, unrecorded, decisions")).toBe("passed");
 		expect(unrecordedOutcome(flagged)).toBeNull();
-		// Open findings carry no marker, and nothing else may trail it.
 		expect(
 			await carriedReview(gate({ [A]: reviewStatus("FAILURE", `${open}, decisions`, A) }), base, A, [B]),
 		).toEqual({
