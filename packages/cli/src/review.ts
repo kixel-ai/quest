@@ -2708,10 +2708,22 @@ function failure(
 	return new Error(message);
 }
 
-/** A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. */
+/** The most of a reviewer's own rationale an error quotes, since it is model output of any length. */
+const UNREVIEWED_RATIONALE = 500;
+
+/**
+ * A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. It quotes the
+ * reply's rationale, flattened and cut to {@link UNREVIEWED_RATIONALE} characters, since that usually names the cause.
+ */
 export class UnreviewedError extends Error {
-	constructor(reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings") {
-		super(`no completed verdict (${reason})`);
+	constructor(
+		reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings",
+		rationale: unknown,
+	) {
+		const said = typeof rationale === "string" ? flat(rationale) : "";
+		const quoted =
+			said.length > UNREVIEWED_RATIONALE ? `${said.slice(0, UNREVIEWED_RATIONALE - 1).trimEnd()}…` : said;
+		super(`no completed verdict (${reason})${quoted ? `: ${quoted}` : ""}`);
 	}
 }
 
@@ -2727,13 +2739,13 @@ export function verdict(
 ): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	// A parsed verdict must confirm review before any of its other fields can be repaired.
-	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed");
-	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false");
-	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed");
+	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed", fields?.rationale);
+	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false", fields.rationale);
+	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed", fields.rationale);
 	const list = fields.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
 	const score = fields.score;
-	if (score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings");
+	if (score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings", fields.rationale);
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
 	}
