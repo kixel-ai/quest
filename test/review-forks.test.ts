@@ -768,7 +768,7 @@ fakes(
 			expect(url.pathname).toBe("/api/query");
 			if (new Headers(init?.headers).get("authorization") !== "Bearer reader")
 				return new Response("unauthorized\n", { status: 401 });
-			if (String(init?.body).includes("v_review_runs")) return new Response("");
+			if (String(init?.body).includes("verified_review_runs")) return new Response("");
 			asked.push(String(init?.body));
 			return new Response(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
 		});
@@ -1743,29 +1743,31 @@ fakes(
 
 fakes("posted seat scores lock a fresh checkout and preserve its highest level through --new", async () => {
 	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	const github = globalThis.fetch;
 	stubEnv("QUEST_INGEST_URL", "https://query.test");
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (new URL(input).origin !== "https://query.test") return github(input, init);
-		expect(String(init?.body)).toContain("v_review_runs");
+		expect(String(init?.body)).toContain("verified_review_runs");
 		return new Response(
-			["XL", "L"]
-				.map((level, i) =>
-					JSON.stringify({
-						level,
-						run: String(i),
-						turn: "codex:remote:" + i,
-						seat: "pick",
-						score: 7,
-						findings: 1,
-						outcome: "findings open",
-						rulings: [],
-						high: [],
-					}),
-				)
-				.join("\n"),
+			JSON.stringify({ run: "skipped" }) +
+				"\n" +
+				["XL", "L"]
+					.map((level, i) =>
+						JSON.stringify({
+							level,
+							run: String(i),
+							turn: "codex:remote:" + (i + 1),
+							seat: "pick",
+							score: 7,
+							findings: 1,
+							outcome: "findings open",
+							rulings: [],
+							high: [],
+						}),
+					)
+					.join("\n"),
 		);
 	});
 	try {
@@ -1775,6 +1777,10 @@ fakes("posted seat scores lock a fresh checkout and preserve its highest level t
 		expect(s.calls()).toHaveLength(0);
 		const resumed = await asked(...args);
 		expect(resumed.code, resumed.stderr).toBe(0);
+		expect(resumed.stderr.match(/without verified push access/g)).toHaveLength(1);
+		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({
+			checkpoint: { answered: ["codex:remote:2"], remaining: 1 },
+		});
 		expect(resumed.stdout).toContain("level XL held");
 		expect(resumed.stdout).toContain("next respond");
 	} finally {

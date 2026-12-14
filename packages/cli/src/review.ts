@@ -95,7 +95,7 @@ import {
 	tiebreakPrompt,
 } from "./tiebreak";
 import { type WriterComment, securityFinding } from "@kixel-ai/quest-core/github/review-trust";
-import { advance, recover, snapshot, type Attempt, type Checkpoint } from "./review-progress";
+import { advance, recover, snapshot, unlock, type Attempt, type Checkpoint } from "./review-progress";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -953,6 +953,8 @@ interface State {
 const CHECKPOINT: Checkpoint = {
 	round: 0,
 	lockedTurns: [],
+	answered: [],
+	afkTurns: [],
 	unlockedUntilRound: null,
 	scores: {},
 	seen: [],
@@ -3791,6 +3793,10 @@ export function parseState(value: unknown): State {
 		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
+				Array.isArray(state.checkpoint.answered) &&
+				state.checkpoint.answered.every((id) => typeof id === "string") &&
+				Array.isArray(state.checkpoint.afkTurns) &&
+				state.checkpoint.afkTurns.every((id) => typeof id === "string") &&
 				Array.isArray(state.checkpoint.lockedTurns) &&
 				state.checkpoint.lockedTurns.every((id) => typeof id === "string") &&
 				(state.checkpoint.unlockedUntilRound === null ||
@@ -3798,8 +3804,7 @@ export function parseState(value: unknown): State {
 				Array.isArray(state.checkpoint.seen) &&
 				state.checkpoint.seen.every((id) => typeof id === "string") &&
 				state.checkpoint.scores != null &&
-				Object.values(state.checkpoint.scores).every(Number.isInteger) &&
-				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
+				Object.values(state.checkpoint.scores).every(Number.isInteger)));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
 }
@@ -4144,7 +4149,7 @@ async function reviewHead(
 	const posted = checked && !options.own ? await deps.progress?.(checked) : undefined;
 	const { gate: earlier, floor: remoteFloor } = recover(gated?.checkpoint ?? CHECKPOINT, posted ?? []);
 	const held = options.own || !earlier.lockedTurns.length ? null : earlier.round;
-	const afkSpent = earlier.afkUnlocked === true;
+	const afkSpent = earlier.afkTurns.length > 0;
 	if (held !== null && !asked && (!afk || afkSpent))
 		throw new ReviewInputError(
 			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
@@ -4156,13 +4161,7 @@ async function reviewHead(
 		);
 	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
 	// slides the next checkpoint.
-	const { afkUnlocked: _, ...reached } =
-		held !== null ? { ...earlier, lockedTurns: [], unlockedUntilRound: held + 2 } : earlier;
-	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
-	const checkpoint: Checkpoint = {
-		...reached,
-		...((held === null ? afkSpent : !asked) && { afkUnlocked: true }),
-	};
+	const checkpoint = held === null ? earlier : unlock(earlier, !asked);
 	const floor = higher(prior?.floor.level ?? SIZES[0], remoteFloor);
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
@@ -4342,7 +4341,8 @@ async function reviewHead(
 			original = { head: reviewedHead, mergeBase: from };
 		}
 		const last = accepting.map((session) => session.last);
-		if (earlier.lockedTurns.some((id) => !last.some((r) => id === `${r.reviewer}:${r.session}:${r.round}`)))
+		const pending = last.map((r) => `${r.reviewer}:${r.session}:${r.round}`);
+		if (earlier.lockedTurns.some((id) => !pending.includes(id)))
 			throw new ReviewInputError(`the checkpoint holds different reviewer turns from the local rounds; ${retry}`);
 		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
@@ -4452,7 +4452,7 @@ async function reviewHead(
 			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
 			checkpoint: false,
-			progress: snapshot(earlier),
+			progress: snapshot(earlier, pending),
 			...(flagged.length > 0 && { decisions: flagged }),
 			...(original && { moved: original }),
 			...(contributor && { body: contributor.body }),
@@ -4607,21 +4607,21 @@ async function reviewHead(
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	const gate =
-		!reviewed && holding?.decide
-			? { ...checkpoint, lockedTurns: earlier.lockedTurns, unlockedUntilRound: null }
-			: advance(checkpoint, {
-					level,
-					seats: rounds
-						.filter((r) => !r.unchanged)
-						.map((r) => ({
-							id: `${r.reviewer}:${r.session}:${r.round}`,
-							seat: r.seat ?? "pick",
-							score: r.score,
-							open: openFindings(r).length > 0,
-						})),
-					handBack: holding?.decide === true,
-				});
+	// An unchanged replay spends no round. Repeating the same hand-back answers none of its turns.
+	const gate = !reviewed
+		? holding?.decide
+			? { ...earlier, afkTurns: checkpoint.afkTurns }
+			: checkpoint
+		: advance(checkpoint, {
+				level,
+				seats: rounds.map((r) => ({
+					id: `${r.reviewer}:${r.session}:${r.round}`,
+					seat: r.seat ?? "pick",
+					score: r.score,
+					open: openFindings(r).length > 0,
+				})),
+				handBack: holding?.decide === true,
+			});
 	flagged = flaggedUnion(flagged, rounds);
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>

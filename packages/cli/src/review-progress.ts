@@ -28,21 +28,36 @@ export interface Attempt {
 export interface Checkpoint {
 	round: number;
 	lockedTurns: string[];
+	answered: string[];
+	/** Which turns still witness a spent AFK restart, until a user's unlock covers them. */
+	afkTurns: string[];
 	unlockedUntilRound: number | null;
-	afkUnlocked?: true;
 	scores: Partial<Record<Seat, number>>;
 	seen: string[];
 }
 
-/** A bounded snapshot, independent of the checkout's deduplication history. */
-export function snapshot(gate: Checkpoint): PostedCheckpoint {
+/** Keep answers across retries, excluding the turns an acceptance still has to attest. */
+export function snapshot(gate: Checkpoint, pending: string[] = []): PostedCheckpoint {
+	const answered = gate.answered.filter((id) => !pending.includes(id));
 	return {
 		round: gate.round,
 		locked: gate.lockedTurns.length > 0,
 		remaining:
 			gate.lockedTurns.length > 0 || gate.unlockedUntilRound === null ? 0 : gate.unlockedUntilRound - gate.round,
-		afkUnlocked: gate.afkUnlocked === true,
+		afkUnlocked: gate.afkTurns.length > 0,
+		...(answered.length > 0 && { answered }),
 		scores: gate.scores,
+	};
+}
+
+/** Only a pick at a held checkpoint starts a new two-round window. */
+export function unlock(gate: Checkpoint, afk: boolean): Checkpoint {
+	return {
+		...gate,
+		answered: [...gate.answered, ...gate.lockedTurns].sort(),
+		afkTurns: afk ? gate.lockedTurns : [],
+		lockedTurns: [],
+		unlockedUntilRound: gate.round + 2,
 	};
 }
 
@@ -55,11 +70,11 @@ export function advance(before: Checkpoint, attempt: Attempt): Checkpoint {
 export function recover(local: Checkpoint, posted: Attempt[]) {
 	const seen = new Set(local.seen);
 	let scores = { ...local.scores };
-	let afk = local.afkUnlocked;
 	let { round, unlockedUntilRound } = local;
 	const locked = new Set(local.lockedTurns);
+	const answered = new Set(local.answered);
+	const afk = new Set(local.afkTurns);
 	let floor: Size = SIZES[0];
-	// A delayed post from before the last local turn cannot grant an unlock.
 	const latest = local.seen.at(-1);
 	const overlap = posted.findIndex((run) => run.seats.some((s) => s.id === latest));
 	for (const [index, run] of posted.entries()) {
@@ -67,48 +82,41 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 		if (run.snapshot) {
 			const state = run.snapshot;
 			const turns = run.seats.map((s) => s.id);
-			const fresh = turns.filter((id) => !seen.has(id));
-			for (const id of turns) seen.add(id);
-			const answered = run.accepted && state.locked;
-			const locking = state.locked && !answered;
-			const matches = turns.some((id) => locked.has(id));
-			// A lock can arrive after a concurrent host has already advanced. An
-			// acceptance or unchanged retry only answers the turns it reposts.
-			if (answered || state.remaining === 2) {
-				for (const id of turns) locked.delete(id);
+			const accepted = run.accepted && state.locked;
+			// Locks and answers can arrive in either order. A user's answer covers prior AFK
+			// use on that history, never a concurrent restart on an unrelated turn.
+			const answers = accepted ? [...(state.answered ?? []), ...turns] : (state.answered ?? []);
+			for (const id of answers) {
+				locked.delete(id);
+				if (accepted || !state.afkUnlocked) afk.delete(id);
+				else if (!answered.has(id)) afk.add(id);
+				answered.add(id);
 			}
-			if (state.round <= round) {
-				if (state.afkUnlocked && !answered && (matches || fresh.length)) afk = true;
-				if (locking) {
-					for (const id of fresh) locked.add(id);
-					if (!fresh.length) continue;
-					unlockedUntilRound = null;
-				} else if (!(answered || state.remaining === 2) || !matches || locked.size) continue;
-				if (state.round < round) continue;
-			} else {
-				// The first authorized round has one attempt left or immediately
-				// hands back. Ordinary improvement cannot answer a concurrent lock.
-				if (state.remaining === 1 || locking) locked.clear();
-				if (!locked.size) afk = undefined;
-				if (locking) for (const id of turns) locked.add(id);
+			for (const id of turns) {
+				seen.add(id);
+				if (state.locked && !answered.has(id)) {
+					locked.add(id);
+					if (state.afkUnlocked) afk.add(id);
+				}
 			}
-			round = state.round;
-			const remaining = answered ? 2 : state.remaining;
-			unlockedUntilRound = !locked.size && remaining ? round + remaining : null;
-			afk = (locked.size && afk) || (!answered && state.afkUnlocked) || undefined;
-			scores = { ...state.scores };
+			// A later arrival can fill in an approval, but cannot move its deadline.
+			const remaining = accepted ? 2 : state.remaining;
+			if (remaining) unlockedUntilRound = Math.max(unlockedUntilRound ?? 0, state.round + remaining);
+			if (state.round > round) {
+				round = state.round;
+				scores = { ...state.scores };
+			}
 			continue;
 		}
+		// Older ordered runs carry scores but no evidence of authorization.
 		if (index < overlap || (local.lockedTurns.length > 0 && overlap < 0)) continue;
 		const seats = run.seats.filter((s) => !seen.has(s.id));
 		if (!seats.length) continue;
-		// A subsequent recorded review has already passed the prior checkpoint.
-		if (locked.size) unlockedUntilRound = round + 2;
-		locked.clear();
 		round++;
-		if (unlockedUntilRound !== null && round >= unlockedUntilRound) unlockedUntilRound = null;
 		const stalled = seats.some((s) => s.open && s.score !== null && s.score <= (scores[s.seat] ?? -1));
-		if (run.handBack || (unlockedUntilRound === null && stalled)) for (const seat of seats) locked.add(seat.id);
+		if (run.handBack || (round >= (unlockedUntilRound ?? 0) && stalled))
+			// A retry posts the whole panel, even when only its new seat advanced.
+			for (const seat of run.seats) if (!answered.has(seat.id)) locked.add(seat.id);
 		for (const seat of seats) {
 			seen.add(seat.id);
 			if (!seat.open) delete scores[seat.seat];
@@ -117,10 +125,11 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 	}
 	return {
 		gate: {
-			...(afk && { afkUnlocked: afk }),
 			round,
-			lockedTurns: [...locked],
-			unlockedUntilRound,
+			lockedTurns: [...locked].sort(),
+			answered: [...answered].sort(),
+			afkTurns: [...afk].sort(),
+			unlockedUntilRound: unlockedUntilRound !== null && unlockedUntilRound > round ? unlockedUntilRound : null,
 			scores,
 			seen: [...seen],
 		},
@@ -128,50 +137,36 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 	};
 }
 
-/** One row per gating seat, ordered by run, with cumulative disputes scoped to their raising round. */
+/** Only verified attempts supply gating facts. Reporting history contributes a single diagnostic. */
 export function progressSql(pull: WrittenPull) {
-	// When only the second seat runs again, the first seat still keys both posts. The first GitHub
-	// status on each turn separates those attempts and keeps retries from moving them.
-	// A read-only CLI posts telemetry without a status. Older posts only stored its numeric order.
-	// Order snapshots by their newest seat's first appearance so a reused pick cannot move a retry back.
-	const where = repositoryFilter(pull);
-	return `WITH runs AS (
- SELECT id, unresolved, number, head, run, level, rules_version, outcome, disputes, ingested_at, checkpoint, review_status, base_sha, repository
- FROM v_review_runs WHERE ${where} AND number = ${pull.number} AND run != ''
+	const reporting = repositoryFilter(pull);
+	// An acceptance has no order of its own. Keep every interim status distinct, even when
+	// a retry reuses the pick, and only pair a carry from the same repository and attempt.
+	return `WITH verified AS (
+ SELECT * FROM verified_review_runs FINAL
+ WHERE repository_id = ${pull.repositoryId} AND number = ${pull.number}
 ), carries AS (
- SELECT id, unresolved, repository, number, carried_from, review_status, groupArray(2)([head, base_sha]) AS targets
- FROM v_review_runs WHERE ${where} AND number = ${pull.number} AND carried_from IS NOT NULL
-  AND review_status IS NOT NULL AND outcome = 'findings accepted'
- GROUP BY id, unresolved, repository, number, carried_from, review_status
-), seats AS (
- SELECT id, unresolved, repository, number, head, run, seat, score, findings,
-  concat(harness, ':', session, ':', toString(round)) AS turn
- FROM v_review_rounds WHERE ${where} AND number = ${pull.number} AND seat != 'shadow'
-), highs AS (
- SELECT id, unresolved, number, concat(harness, ':', session, ':', toString(round)) AS turn,
-  groupArray(finding) AS high
- FROM v_finding_outcomes WHERE ${where} AND number = ${pull.number} AND severity = 'high'
- GROUP BY id, unresolved, number, turn
-), orders AS (
- SELECT repository, number, concat(harness, ':', session, ':', toString(round)) AS turn,
-  min(review_order) AS first_order
- FROM review_round_orders FINAL WHERE number = ${pull.number}
- GROUP BY repository, number, turn
+ SELECT carried_from, review_status, groupArray(2)([head, base_sha]) AS targets
+ FROM verified WHERE carried_from IS NOT NULL AND review_status != '' AND outcome = 'findings accepted'
+ GROUP BY carried_from, review_status
+), turns AS (
+ SELECT *, arrayJoin(seats) AS s, concat(s.harness, ':', s.session, ':', toString(s.round)) AS turn
+ FROM verified WHERE carried_from IS NULL AND run != ''
+ AND if(checkpoint IS NULL, review_order > 0, review_status != '')
 )
-SELECT if(r.checkpoint IS NULL, toString(o.first_order), concat('snapshot:',r.head,':',r.run)) AS run,
- c.targets AS carries, r.checkpoint AS checkpoint, r.review_status AS status, r.head AS head, r.base_sha AS base, r.repository AS repository, r.level AS level,
- r.rules_version AS rulesVersion, r.outcome AS outcome, s.turn AS turn, s.seat AS seat,
- s.score AS score, s.findings AS findings, h.high AS high,
- arrayFilter(d -> JSONExtractString(d, 'roundId') = s.turn AND JSONHas(d, 'ruling')
-  AND JSONExtractRaw(d, 'ruling') != 'null', JSONExtractArrayRaw(r.disputes)) AS rulings
-FROM runs r INNER JOIN seats s USING (id, unresolved, number, head, run)
-LEFT JOIN carries c ON (c.id, c.unresolved, c.repository, c.number, c.carried_from, c.review_status)
- = (r.id, r.unresolved, r.repository, r.number, r.head, r.review_status)
-LEFT JOIN highs h ON (h.id, h.unresolved, h.number, h.turn) = (s.id, s.unresolved, s.number, s.turn)
-LEFT JOIN orders o ON (o.repository, o.number, o.turn) = (s.repository, s.number, s.turn)
-WHERE if(r.checkpoint IS NULL, o.first_order > 0, r.review_status IS NOT NULL)
-ORDER BY if(r.checkpoint IS NULL, o.first_order,
- max(o.first_order) OVER (PARTITION BY r.head, r.run)), r.ingested_at, r.run, s.seat`;
+SELECT toJSONString((r.head, r.run, r.outcome, r.base_sha, r.review_status)) AS run,
+ c.targets AS carries, r.checkpoint AS checkpoint, r.review_status AS status, r.head AS head,
+ r.base_sha AS base, r.repository AS repository, r.level AS level, r.outcome AS outcome,
+ r.turn AS turn, r.s.seat AS seat, r.s.score AS score,
+ toUInt32(length(r.s.open_findings)) AS findings, r.s.open_high_findings AS high,
+ arrayFilter(d -> JSONExtractString(d, 'roundId') = r.turn
+  AND has(r.s.open_findings, JSONExtractUInt(d, 'finding'))
+  AND JSONExtractRaw(d, 'ruling') NOT IN ('', 'null'), JSONExtractArrayRaw(r.disputes)) AS rulings
+FROM turns r LEFT JOIN carries c ON c.carried_from = r.head AND c.review_status = r.review_status
+ORDER BY r.review_order, r.ingested_at, run, seat
+UNION ALL
+SELECT 'skipped', [], NULL, NULL, '', '', '', NULL, '', '', '', NULL, 0, [], []
+FROM v_review_runs WHERE ${reporting} AND number = ${pull.number} AND push_verified IS NULL LIMIT 1`;
 }
 
 // An acceptance reposts the original turns before GitHub attests it. Only the very next
@@ -225,6 +220,12 @@ export async function postedProgress(
 	for (const line of rows.trim().split("\n")) {
 		if (!line) continue;
 		const row = JSON.parse(line);
+		if (row.run === "skipped") {
+			(deps.warn ?? console.warn)(
+				"Skipped review history without verified push access. Older checkpoints may be missing.",
+			);
+			continue;
+		}
 		const level = storedSize(row.level ?? null);
 		if (
 			!RUN_OUTCOMES.includes(row.outcome) ||
@@ -252,12 +253,7 @@ export async function postedProgress(
 		const closed = new Set<number>();
 		for (const raw of row.rulings) {
 			const { finding, ruling } = JSON.parse(raw);
-			if (
-				!Number.isInteger(finding) ||
-				finding < 1 ||
-				finding > row.findings ||
-				typeof ruling?.irreversible !== "boolean"
-			)
+			if (!Number.isInteger(finding) || finding < 1 || typeof ruling?.irreversible !== "boolean")
 				throw new Error("invalid posted review ruling");
 			if (ruling.closed === true) closed.add(finding);
 			else if (row.outcome === "findings open") {

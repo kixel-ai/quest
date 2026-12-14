@@ -2988,8 +2988,13 @@ with open findings. A clean round clears its baseline. An upheld
 reversible medium finding follows the same score rule. A dispute referred to
 the maintainer locks immediately. With query access, Quest reads posted PR
 rounds alongside local progress and keeps the highest review level across
-hosts. Each reviewed run saves the checkpoint round, lock, remaining authorized
-rounds, AFK use and seat scores for open findings. An acceptance saves the state before
+hosts. Only runs and carries with verified push access for the repository ID
+count. Quest warns once when it skips history without proof. A fresh host
+may miss an older lock if the original records are gone.
+Each reviewed run saves the checkpoint round, lock, remaining authorized
+rounds, AFK use and seat scores for open findings. Unlocks name the reviewer
+turns they answer so concurrent locks survive retries and delayed posts.
+An acceptance saves the state before
 the pick. Recovery unlocks it only when the next GitHub review status after
 that post's interim failure confirms acceptance on the same diff.
 If a writer or progress lookup times out, loses its connection or returns HTTP

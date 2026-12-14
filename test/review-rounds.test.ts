@@ -1234,8 +1234,10 @@ for (const moved of [false, true])
 			}
 			const resumed = await quest("--root", repo, "review", "--new");
 			expect(resumed.code, resumed.stderr).toBe(0);
+			const ids = (run: typeof accepted) => run.rounds.map((r) => `${r.harness}:${r.session}:${r.round}`);
+			const answered = ids(accepted).sort();
 			expect(github.posts.at(-1)!.runs[0]).toMatchObject({
-				checkpoint: { round: 3, locked: false, remaining: 1, afkUnlocked: false },
+				checkpoint: { round: 3, locked: false, remaining: 1, afkUnlocked: false, answered },
 			});
 			// Move to an empty checkout between every turn, including both halves of the AFK window.
 			for (const [run, round, locked, afkUnlocked] of [
@@ -1247,7 +1249,10 @@ for (const moved of [false, true])
 				rmSync(sessionFile(join(repo, ".git"), "feature"));
 				const result = await run("--root", repo, "review", "--new");
 				expect(result.code, result.stderr).toBe(0);
-				expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round, locked, afkUnlocked } });
+				if (run === afk) answered.push(...ids(posted).filter((id) => !answered.includes(id)));
+				expect(github.posts.at(-1)!.runs[0]).toMatchObject({
+					checkpoint: { round, locked, afkUnlocked, answered: answered.sort() },
+				});
 			}
 			posted = github.posts.at(-1)!.runs[0]!;
 			rmSync(sessionFile(join(repo, ".git"), "feature"));

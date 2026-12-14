@@ -1,3 +1,4 @@
+import { progressSql } from "../../cli/src/review-progress";
 import { deflateRawSync } from "node:zlib";
 
 import { beforeAll, expect, test } from "bun:test";
@@ -672,7 +673,15 @@ test("Worker replay trusts only push-verified writer IDs recorded for each repos
 	};
 	append([review(7), { ...review(8), repository: "kixel-ai/rind" }], { pushVerified: true });
 	// The same uploader loses push access and reposts a turn. Only telemetry may change.
-	append([review(11)], { pushVerified: true });
+	const checkpoint = {
+		round: 3,
+		locked: false,
+		remaining: 1,
+		afkUnlocked: true,
+		answered: ["codex:old:2"],
+		scores: {},
+	};
+	append([{ ...review(11), status: "SC_11", order: 11, checkpoint }], { pushVerified: true });
 	append([{ ...review(11), level: "XL" }], { pushVerified: true, writers: [] });
 	append([review(9)], {});
 	append([review(10)], { pushVerified: true, repositories: {} });
@@ -684,6 +693,12 @@ test("Worker replay trusts only push-verified writer IDs recorded for each repos
 			{ number: 7, level: null },
 			{ number: 11, level: null },
 		]);
+		const progress = await rows<{ checkpoint: string }>(
+			db,
+			progressSql({ repository: "kixel-ai/quest", repositoryId: QUEST, number: 11 }),
+		);
+		expect(progress).toMatchObject([{ turn: "codex:r11:1", level: null, status: "SC_11" }]);
+		expect(JSON.parse(progress[0]!.checkpoint)).toEqual(checkpoint);
 		expect(await rows(db, "SELECT number, push_verified FROM v_review_runs ORDER BY number")).toEqual([
 			{ number: 7, push_verified: true },
 			{ number: 8, push_verified: false },
