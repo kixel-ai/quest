@@ -15,10 +15,6 @@ Decided 2026-12-13 (maintainer, /quest-run): ✅ copy all five active buckets be
 3. With publishing still paused, deploy the reviewed Worker version at 100% without route changes. Verify its version header, a real miss, an authorized private hit, cross-account denial and fresh-store substitution. Test a protected publish and a second push with zero uploads. Resume publishers. On regression pause writes, reconcile new data back to the old store before reverting traffic and verify again.
 4. Repeat the same parallel control, demo, monitor and relay prebuild in a new empty Linux store with the original substituters and fallback. Do not deploy the downstream project. Compare errors, disabled substituters, time, builds, substitutions and version-filtered Worker logs against the baseline. Confirm no Nix lookup reaches B2. Once verification passes, inventory remaining consumers and report the obsolete Nix B2 keys and buckets for separate retirement approval.
 
-## Required
-
-- [Serve and publish from R2](/quest/m0/nix-r2.md) - land the Worker first
-
 ## Closes
 
 - [#1902](https://github.com/kixel-ai/quest/issues/1902)

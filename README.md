@@ -173,14 +173,14 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
-`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
+`cohort`, the ranked `models` that run it, and the optional `advise` draw, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -750,7 +750,8 @@ the user, with the answer about transcripts. `quest login --transcripts` and
 `quest login --no-transcripts` explicitly set that answer. Without a flag, the
 first login reuses a saved `quest setup` choice for the same origin, if any.
 Signing in again asks for consent again, and only a `y` or `yes` agrees.
-After agreeing, `quest records flush` uploads each session's transcript,
+Breaker, advisor and protected caller sessions from `quest break` send metrics without transcripts or decisions.
+After agreeing, `quest records flush` uploads each other session's transcript,
 sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
@@ -2305,8 +2306,9 @@ Kixel Quest picks the cache from the token, and refuses every other run:
   create or move it;
 - a private repository's run writes only the private cache.
 
-A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
-`503`, is sent again at most twice; any other failure fails the push at once.
+Quest retries requests to Kixel Quest on `500` or `503` and uploads to R2 on
+`429`, `500` or `503`. It retries twice at most, after one and five seconds.
+Other failures stop the push immediately.
 
 ### Post CI results
 
@@ -2660,7 +2662,7 @@ No writer A/B is running. New quests have `null` for `arm` and `cohort`.
 PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
 Iterates on either arm now use the current size's ladder.
 
-Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for `XS`/`S` and `advice` quests).
+Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for the remaining 25%). The field is absent for `XS`/`S` and `advice` quests.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -3159,9 +3161,19 @@ runner.** `quest review` itself still executes no project code.
 Regressions must pass on the merge base. The tiebreaker checks failures
 against the goal and documented guarantees. An upheld violation exits 1
 and blocks readiness. A dismissal needs no acceptance. Clean and skipped
-checks exit 0, incomplete checks exit 3. The clone keeps evidence and rulings
+checks exit 0, invalid input exits 2 and incomplete checks exit 3. The clone keeps evidence and rulings
 for the head and merge base. Only actual breaker sessions report a verdict.
-Their transcripts and the advisor's evidence stay local.
+The breaker and advisor send no transcripts or decisions. Output defaults to
+a summary, including on cache hits and replay. `quest break 42 --evidence`
+shows an upheld test only after excluding a lone, hook-recorded Codex caller
+from transcript and decision uploads. Ambiguous or unknown callers still get
+the verdict. Session metrics continue. Never copy raw evidence into a handoff.
+
+After one correction, passing tests, matching regression failures on both
+revisions and demonstrably malformed tests can be discarded. Ambiguous
+failures stay incomplete. Outstanding defects are replayed even outside the
+pilot. A stale test on a new head needs a targeted replacement that the
+advisor verifies against the original defect.
 
 ### Review a commit range offline
 
@@ -3282,7 +3294,7 @@ them or a meaningfully simpler alternative exists. The maintainer requests
 branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
 pre-start `quest advise --quest <path>` on ready `code` quests marked
 `advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
-`M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests).
+`M`/`L`/`XL`, with `XS`/`S` and `advice` quests outside the experiment).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3410,7 +3422,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   stored, with only these three fields priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
-  Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
+  Codex marks it a review, breaking for a `quest break` probe, advising for its advisor or `quest advise`, else the one the first role-bearing quest skill it ran gives: planning
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
@@ -3570,7 +3582,7 @@ next stop.
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record,
-`quest review`, and `quest advise` start `quest records flush`
+`quest review`, `quest break`, and `quest advise` start `quest records flush`
 in the background at low priority. Scheduled passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
 until when. Queued sending scans transcripts at most once per destination,
@@ -3890,7 +3902,8 @@ routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity
 (`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
 hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
-`--arm` and `--cohort`.
+`--arm` and `--cohort`. For starts, pass `--plan-advice advised` for `advise: true` or
+`--plan-advice control` for `false`. Omit it when the draw is absent.
 
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while

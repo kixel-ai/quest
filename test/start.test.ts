@@ -269,10 +269,16 @@ class FakeGitHub {
 			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
 			return pull ? json(200, pull) : json(404, { message: "Not Found" });
 		}
-		if (match && method === "PATCH") {
-			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]))!;
-			Object.assign(pull, body);
-			return json(200, pull);
+		if (url.pathname === "/graphql") {
+			const { owner, repo, number, id } = body.variables as ObjectValue;
+			if (String(body.query).includes("WriteTarget")) {
+				const index = this.pulls.findIndex((p) => p.base === `${owner}/${repo}` && p.number === number);
+				return json(200, { data: { repository: { pullRequest: index < 0 ? null : { id: String(index) } } } });
+			}
+			if (String(body.query).includes("closePullRequest")) {
+				this.pulls[Number(id)]!.state = "closed";
+				return json(200, { data: {} });
+			}
 		}
 		return json(404, { message: `no route for ${method} ${url.pathname}` });
 	}
@@ -1185,7 +1191,7 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		// The person's own token makes only the upstream lookups and the writes.
 		expect(asked.filter((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toEqual([]);
 		expect(asked).toContain("POST /repos/example/project/pulls");
-		expect(asked).toContain("PATCH /repos/example/project/pulls/1");
+		expect(asked).toContain("POST /graphql");
 	});
 
 	test("an earlier PR only the list after the open sees keeps the claim, closing this one", async () => {
@@ -1221,7 +1227,7 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		kixel.fail = { status: 429, error: "read budget spent", call: "pulls", retryAfter: "90" };
 		const served_ = globalThis.fetch;
 		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
-			init?.method === "PATCH"
+			String(init?.body).includes("closePullRequest")
 				? Response.json({ message: "Validation Failed" }, { status: 422 })
 				: served_(input, init),
 		);
@@ -1528,7 +1534,6 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 				dependents: 1,
 				ready: true,
 				gates: { alone: 1, jointly: 0 },
-				advise: false,
 				waits: [
 					{
 						line: expect.any(Number),

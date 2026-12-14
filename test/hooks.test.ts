@@ -626,12 +626,14 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		`${command} --claude-session parent`,
 		`${command} --harness claude`,
 		`${command} --arm B`,
+		`${command} --plan-advice null`,
 		`${command} --help`,
 	])
 		expect(JSON.parse(run(invalid)).hookSpecificOutput.permissionDecision).toBe("deny");
 	expect(run(`echo ${command}`)).toBe("");
 	expect(readRouting(env, "codex", "child")).toBeNull();
-	const args = "--arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
+	const args =
+		"--plan-advice control --arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
 	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
 		permissionDecision: "allow",
@@ -642,6 +644,7 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 		arm: "B",
 		cohort: "m-writer-effort",
+		planAdvice: false,
 		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
 	});
 	expect(readRouting(env, "codex", "parent")).toBeNull();

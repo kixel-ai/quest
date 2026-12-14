@@ -1,6 +1,6 @@
 # Cache Worker
 
-The Worker serves the Nix binary cache at `nix.kixel.quest`, mbx credentials at `kixel.quest/mbx/credentials`, and task results at `kixel.quest/tasks/{lookup,upload}`. It uses Backblaze B2 in `us-east-005`. Nix downloads honor single byte `Range` requests, which Nix sends to resume a broken download. Public Nix reads can fill Cloudflare's edge cache with whole objects. Private Nix reads bypass it, and task and mbx responses use `Cache-Control: no-store`.
+The Worker serves the Nix binary cache at `nix.kixel.quest`, mbx credentials at `kixel.quest/mbx/credentials`, and task results at `kixel.quest/tasks/{lookup,upload}`. Nix uses private Cloudflare R2 buckets. mbx and task results use Backblaze B2 in `us-east-005`. Nix downloads honor single byte `Range` requests, which Nix sends to resume a broken download. Public Nix reads can fill Cloudflare's edge cache with whole objects. Private Nix reads bypass it, and task and mbx responses use `Cache-Control: no-store`.
 
 The route at `nix.kixel.quest/*` takes precedence over the legacy Worker's custom domain during cutover. Keep the hostname proxied in Cloudflare DNS when retiring that custom domain. Nix responses carry `X-Cache-Worker-Version` for rollout checks.
 
@@ -13,7 +13,7 @@ The site's `deploy` workflow releases `packages/web`. The cache rollout has its 
 - `TASKS_RUNNER_TOKEN_SHA256` is the SHA-256 hex digest of a separate token held by the merge queue's outer runner. The runner supplies the visibility it verified on every task request.
 - `TASK_CACHE_EVENTS_TOKEN` authenticates the Worker to `POST https://kixel.quest/ingest/task-cache`. Until `/ingest/*` routes to the visibility server, the Worker logs and drops each event. When deploying the server, configure the token's SHA-256 hex digest as `QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256` and route `/ingest/*` to it with a Cloudflare Access bypass. Then confirm that an unauthenticated `POST` to the endpoint returns `401` and that an authenticated lookup appears on the dashboard under Performance → Caches.
 - `GITHUB_INSTALLATION_IDS` names each allowed owner's installation of `GITHUB_APP_ID`. Set `GITHUB_APP_PRIVATE_KEY` to the App's RSA PEM. For non-`v*` release tags, the Worker mints an installation token scoped to the signed repository, with the Administration permission GitHub requires to read a ruleset's bypass actors.
-- `wrangler.jsonc` lists the required bucket-scoped B2 keys and Nix signing keys. Each `nix-private-<owner>` bucket has its own `NIX_B2_PRIVATE_<OWNER>_{READ,WRITE}_KEY{,_ID}` and `NIX_SIGNING_KEY_PRIVATE_<OWNER>` bindings. The existing `MBX_B2_KEY_ID` and `MBX_B2_KEY` authorize minting six-hour B2 credentials scoped to `mbx-public`.
+- `wrangler.jsonc` lists the required bucket-scoped keys and Nix signing keys. Set `NIX_R2_ENDPOINT` to `https://<account-id>.r2.cloudflarestorage.com` (region `auto`). Give each of `nix-public-release`, `nix-public-ci` and the three private buckets separate R2 object read and object read/write credentials. Each `nix-private-<owner>` bucket has its own `NIX_R2_PRIVATE_<OWNER>_{READ,WRITE}_KEY{,_ID}` and `NIX_SIGNING_KEY_PRIVATE_<OWNER>` bindings. The existing `MBX_B2_KEY_ID` and `MBX_B2_KEY` authorize minting six-hour B2 credentials scoped to `mbx-public`.
 
 ## Nix and mbx
 
@@ -37,4 +37,4 @@ Use the wire types in `@kixel-ai/quest-protocol/task-cache`. Each pass lives at 
 
 Every completed lookup reports its repository, authentication flag, task names and hit durations in the background. The server uses the receipt hour in UTC and retains 31 days of hourly counts. A dropped event during an ingest outage is logged by the Worker. The producing runs' recorded wall seconds estimate time saved on hits on the remote task cache report, which defaults to authenticated lookups.
 
-Run `just check` and `just test` from the repository root. The cache contract tests run the Worker with its Wrangler config against faked GitHub and B2.
+Run `just check` and `just test` from the repository root. The cache contract tests run the Worker with its Wrangler config against faked GitHub, R2 and B2.

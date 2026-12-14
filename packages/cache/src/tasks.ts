@@ -15,7 +15,8 @@ import {
 } from "@kixel-ai/quest-protocol/task-cache";
 import type { AwsClient } from "aws4fetch";
 import { allowedOwner, identify, visibilityOf, type Caller, type Owners, type Tokens } from "./auth";
-import { amzDate, client, discard, each } from "./b2";
+import { client } from "./b2";
+import { amzDate, discard, each } from "./s3";
 import { json, logError, parseJson } from "./response";
 
 type Env = Record<`TASKS_B2_${"PUBLIC" | "PRIVATE"}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;

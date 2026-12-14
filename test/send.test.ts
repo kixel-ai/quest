@@ -44,7 +44,7 @@ import {
 	writeFailure,
 } from "../packages/cli/src/send";
 import { repriceIncomplete } from "../packages/cli/src/reprice";
-import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
+import { ROUTING_AGE, protectCaller, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/sessions";
 import { run, tempDir } from "./fixture";
@@ -452,7 +452,7 @@ test("breaker outcomes survive a Worker flush without sharing evidence, even wit
 		harness: "claude",
 		cwd: root,
 		start: Date.parse("2026-11-06T10:00:00Z"),
-		pull: "https://github.com/acme/proj/pull/7",
+		pull: "https://github.com/acme/proj/pull/3",
 		branch: "quest/m0/a",
 		privateEvidence: true as const,
 	};
@@ -468,7 +468,7 @@ test("breaker outcomes survive a Worker flush without sharing evidence, even wit
 	expect(records.find((r) => r.session === "breaker")).toMatchObject({
 		role: "breaking",
 		breakerVerdict: "reproduced",
-		pulls: [7],
+		pulls: [3],
 	});
 	expect(records.find((r) => r.session === "ruling")).not.toHaveProperty("breakerVerdict");
 	expect(transcripts).toEqual([]);
@@ -2729,7 +2729,9 @@ test.each([
 		],
 	},
 	{ flags: ["--arm", "B", "--cohort", "m-writer-effort"], arm: "B", cohort: "m-writer-effort", passed: [] },
-] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed">)[])(
+	{ flags: ["--plan-advice", "advised"], arm: null, cohort: null, passed: [], planAdvice: true },
+	{ flags: ["--plan-advice", "control"], arm: null, cohort: null, passed: [], planAdvice: false },
+] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed" | "planAdvice">)[])(
 	"a delegated child records its brief's routing and the sender attaches it to that child's record",
 	async ({ flags, ...assignment }) => {
 		const env = home();
@@ -2776,7 +2778,13 @@ test.each([
 		]);
 		await sendPass(deps);
 		const records = parseWorkerUpload(uploads[0]!.body).records;
-		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: routing });
+		const { planAdvice: _draw, ...legacy } = routing;
+		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: legacy });
+		const ingest = { ...ingestHome(), XDG_STATE_HOME: env.XDG_STATE_HOME };
+		queue(stopped(cwd), ingest);
+		const pass = store(ingest, [session("s1", "quest/m0/a"), session("sub", "quest/m0/a", { parent: "s1" })], []);
+		await sendPass(pass.deps);
+		expect(pass.bodies[0]!.records.find((r) => r.session === "sub")?.routing).toEqual(routing);
 	},
 );
 
@@ -3866,4 +3874,28 @@ test("--reprice-incomplete fails before reading anything without an ingest serve
 	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
 		"the query server https://other.example is not the ingest server",
 	);
+});
+
+test("a protected breaker caller still sends metrics after opting in", async () => {
+	const env = home();
+	env.CODEX_THREAD_ID = "caller";
+	const root = checkout();
+	const file = transcriptFile('{"timestamp":"2026-11-06T10:00:00Z"}\n');
+	expect(protectCaller(env)).toBe(false);
+	saveStarted(env, "codex", "caller", {
+		origin: "acme/proj",
+		repositories: ["acme/proj"],
+		branch: "quest/m0/a",
+		transcript: file,
+	});
+	expect(protectCaller({ ...env, CLAUDE_CODE_SESSION_ID: "parent" })).toBe(false);
+	expect(protectCaller(env)).toBe(true);
+	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));
+	queue({ cwd: root, harness: "codex", session: "caller", transcript: file }, env);
+	const { deps, transcripts, uploads } = sender(env, 200, [
+		session("caller", "quest/m0/a", { harness: "codex", files: [file] }),
+	]);
+	await sendPass(deps);
+	expect(parseWorkerUpload(uploads[0]!.body).records[0]?.session).toBe("caller");
+	expect(transcripts).toEqual([]);
 });

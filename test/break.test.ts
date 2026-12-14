@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach } from "bun:test";
 import { checkBreaker, reproduce } from "../packages/cli/src/break";
+import { privateTranscript, saveStarted } from "../packages/cli/src/routing";
 import type { Stopped } from "../packages/cli/src/send";
 import { fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
@@ -75,7 +76,7 @@ function fixture() {
 		"codex",
 		fake.replace(
 			'process.env.FAKE_ASK ?? "{}"',
-			'(stdin.includes("Independently adjudicate") ? process.env.FAKE_RULING : process.env.FAKE_ASK) ?? "{}"',
+			'(stdin.includes("Independently adjudicate") ? process.env.FAKE_RULING : stdin.includes("Correct or withdraw") && process.env.FAKE_CORRECTION ? process.env.FAKE_CORRECTION : process.env.FAKE_ASK) ?? "{}"',
 		),
 	);
 	stubEnv("FAKE_ASK", JSON.stringify(probe));
@@ -96,8 +97,14 @@ fakes("live write permission gates even forced runs, before fetching the PR", as
 	]);
 	permissions.guest = "read";
 	const args = ["--root", repo, "break", "7"];
-	expect(await quest(...args, "--auto")).toMatchObject({ code: 0, stdout: expect.stringContaining("skipped") });
-	expect(await quest(...args, "--force")).toMatchObject({ code: 1, stderr: expect.stringContaining("write access") });
+	expect(await quest(...args, "--auto")).toMatchObject({
+		code: 0,
+		stdout: expect.stringContaining("skipped"),
+	});
+	expect(await quest(...args, "--force")).toMatchObject({
+		code: 1,
+		stderr: expect.stringContaining("write access"),
+	});
 	permissions.guest = "write";
 	git(repo, "push", "-q", "origin", "HEAD:refs/pull/7/head");
 	expect(await quest(...args, "--auto")).toMatchObject({
@@ -149,7 +156,8 @@ for (const verdict of ["upheld", "dismissed"]) {
 		const result = await checkBreaker(target, runtime);
 		const upheld = verdict === "upheld";
 		expect(result.verdict).toBe(upheld ? "reproduced" : "clean");
-		expect(result.summary).toContain("documented contract");
+		expect(JSON.stringify(result)).not.toContain("documented contract");
+		expect(JSON.stringify(result)).not.toContain("probe.sh");
 		expect(queued).toMatchObject([{ role: "breaking", breakerVerdict: result.verdict }, { role: "advising" }]);
 		expect(calls().find((c) => c.stdin.includes("Independently adjudicate"))?.stdin).toContain(
 			'"base":{"stage":"test","args":["sh","probe.sh"],"code":0',
@@ -174,7 +182,10 @@ fakes("an unsupported ruling stays incomplete, and only started sessions report 
 	expect(queued).toEqual([]);
 	stubEnv("FAKE_FAILS", "agy");
 	await expect(checkBreaker(target, runtime)).rejects.toThrow("incomplete breaker ruling");
-	expect(queued[0]).toMatchObject({ role: "breaking", breakerVerdict: "outage" });
+	expect(queued[0]).toMatchObject({
+		role: "breaking",
+		breakerVerdict: "outage",
+	});
 	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "checked" }));
 	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
 });
@@ -182,7 +193,7 @@ fakes("an unsupported ruling stays incomplete, and only started sessions report 
 fakes("a failure on both revisions never reaches the advisor", async () => {
 	const { target, runtime, calls } = fixture();
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["sh", "-c", "echo 'wrong x'; exit 1"] }));
-	await expect(checkBreaker(target, runtime)).rejects.toThrow("unverified breaker claim");
+	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
 	expect(calls().some((c) => c.stdin.includes("Independently adjudicate"))).toBe(false);
 	expect(calls().some((c) => c.stdin.includes("Correct or withdraw"))).toBe(true);
 });
@@ -192,7 +203,7 @@ fakes("a new API claim needs the advisor's explicit contract ruling without a ba
 	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "dismissed", reason: "Unpromised order" }));
 	expect(await checkBreaker(target, runtime)).toMatchObject({
 		verdict: "clean",
-		summary: expect.stringContaining("Unpromised order"),
+		summary: expect.stringContaining("dismissed"),
 	});
 	expect(calls().find((c) => c.stdin.includes("Independently adjudicate"))?.stdin).toContain('"base":null');
 	stubEnv("FAKE_ASK", "{}");
@@ -208,4 +219,106 @@ fakes("forced rerun preserves an unfixed upheld defect on resume", async () => {
 	await checkBreaker(target, runtime, true);
 	const resumed = await checkBreaker(target, runtime);
 	if (resumed.verdict !== "reproduced") throw new Error(`Unfixed breaker claim resumed as ${resumed.verdict}`);
+});
+
+fakes("an upstream contributor needs no upstream fetch remote to skip", async () => {
+	const { repo } = setup();
+	onGitHub(
+		repo,
+		[
+			{
+				number: 11,
+				body: "",
+				author: { login: "acme", association: "NONE" },
+			},
+		],
+		true,
+	);
+	expect(
+		await quest(
+			"--root",
+			repo,
+			"break",
+			"--auto",
+			"--base",
+			"origin/main",
+			"https://github.com/upstream/widget/pull/11",
+		),
+	).toMatchObject({ code: 0, stdout: expect.stringContaining("skipped") });
+	expect((await quest("--root", repo, "break")).code).toBe(2);
+});
+fakes("correction alone gets credit, with a match before the diagnostic tail", async () => {
+	const { target, runtime, queued } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["true"] }));
+	stubEnv(
+		"FAKE_CORRECTION",
+		JSON.stringify({
+			...probe,
+			test: ["sh", "-c", "sh probe.sh || { printf '%10000s' x; exit 1; }"],
+		}),
+	);
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "private" }));
+	const fork = { repository: "acme/widget", id: 10 };
+	expect((await checkBreaker({ ...target, fork }, runtime)).verdict).toBe("reproduced");
+	expect(queued).toMatchObject([
+		{ base: fork, breakerVerdict: "clean" },
+		{ base: fork, breakerVerdict: "reproduced" },
+		{ base: fork, role: "advising" },
+	]);
+});
+fakes("ambiguous failures cannot be withdrawn or exposed", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["sh", "-c", "echo private; exit 1"] }));
+	stubEnv("FAKE_CORRECTION", JSON.stringify({ kind: "clean", contract: "private" }));
+	await expect(checkBreaker(target, runtime)).rejects.toThrow("incomplete breaker check");
+});
+fakes("a stale probe outside the pilot needs a targeted replacement and a ruling", async () => {
+	const { target, runtime, calls } = fixture();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "original invariant" }));
+	await checkBreaker(target, runtime);
+	write(target.root, "probe.sh", "changed");
+	git(target.root, "add", "probe.sh");
+	git(target.root, "commit", "-qm", "refactor");
+	const next = {
+		...target,
+		size: "M" as const,
+		head: git(target.root, "rev-parse", "HEAD"),
+	};
+	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "nothing else" }));
+	await expect(checkBreaker(next, runtime)).rejects.toThrow();
+	expect(calls().at(-1)?.stdin).toContain("original invariant");
+	stubEnv(
+		"FAKE_ASK",
+		JSON.stringify({
+			...probe,
+			patch: probe.patch.replaceAll("probe.sh", "replacement.sh"),
+			build: ["sh", "-n", "replacement.sh"],
+			test: ["sh", "replacement.sh"],
+		}),
+	);
+	expect((await checkBreaker(next, runtime)).verdict).toBe("reproduced");
+});
+
+fakes("cached and replayed evidence requires a verified private caller", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "private reason" }));
+	stubEnv("XDG_STATE_HOME", join(target.root, "state"));
+	stubEnv("CODEX_THREAD_ID", "caller");
+	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", undefined);
+	const reveal = { ...runtime, evidence: true };
+	expect((await checkBreaker(target, reveal)).summary).toContain("withheld");
+	saveStarted(process.env, "codex", "caller", {
+		origin: "acme/widget",
+		repositories: ["acme/widget"],
+		branch: "feature",
+		transcript: join(target.root, "AGENTS.md"),
+	});
+	expect((await checkBreaker(target, reveal)).summary).toContain("probe.sh");
+	expect(privateTranscript(process.env, "codex", "caller")).toBe(true);
+	stubEnv("CODEX_THREAD_ID", "other");
+	const blocked = await checkBreaker(target, reveal, true);
+	expect(blocked.verdict).toBe("reproduced");
+	expect(blocked.summary).toContain("withheld");
+	expect(JSON.stringify(blocked)).not.toContain("probe.sh");
 });

@@ -27,7 +27,6 @@ import {
 	renderBlocker,
 	FINDERS,
 	type Finder,
-	questRole,
 	size,
 	gating,
 	unblocked,
@@ -94,7 +93,7 @@ import {
 	type ModelRole,
 	REVIEWS,
 	WRITERS,
-	preStartAdvice,
+	questAdvice,
 	questWriters,
 	ADVICE,
 } from "./models";
@@ -677,11 +676,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"refuses any other run, and quest reports its reason.\n\n" +
 				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
 				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
-				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
+				"to the R2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
 				"after the paths it references. A public CI cache push then names every path it reused, and Kixel Quest " +
 				"copies each one the CI cache holds onto itself when its NAR or narinfo is over 7 days old, keeping it at " +
 				"least another 23 days; a path the cache no longer holds fails the push. " +
-				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
+				"A request Kixel Quest answers 500 or 503, or an upload R2 answers 429, 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
 		)
 		.action((paths: string[]) => {
@@ -885,10 +884,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), recorded by quest records route, and advise is true when " +
-				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
+				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
-				"records the arm and cohort with quest records route.\n\n" +
+				"records the arm and cohort with quest records route. Independently, pass --plan-advice advised or control when advise is present.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
 				"branch whose tip is a merged PR's head holds nothing, as quest start --help counts merged; any other closed, " +
@@ -1004,7 +1003,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects (with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -1069,14 +1068,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								found.map((entry) => {
 									if (entry.pr !== null || entry.path === null) return entry;
 									const doc = byPath.get(entry.path);
-									const sized = doc === undefined ? null : size(doc);
-									return {
-										...entry,
-										advise:
-											doc !== undefined &&
-											sized !== null &&
-											preStartAdvice(doc.path, sized, questRole(doc)),
-									};
+									return { ...entry, advise: doc && questAdvice(doc) };
 								}),
 							),
 						);
@@ -2010,7 +2002,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
 		)
 		.description(
-			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, and quest advise start " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest break, and quest advise start " +
 				"in the background after queuing a record. Scheduled passes start at least " +
 				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
@@ -2033,7 +2025,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, one decision per answer to a blocking or asynchronous question in a local transcript. Questions asked together share the harness call ID in dialogId. Each decision includes its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
-				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
+				"transcript follows its record. Breaker sessions (breaking), their advisors (advising), and protected callers send metrics without transcripts or decisions. An eligible transcript uploads again when it, the sign-in, or its repository changes. " +
 				"A record carries routing saved by quest records route or quest review. At least 45 " +
 				'minutes after its last, it posts to /heartbeats, {"ended": [...]}, naming ' +
 				"each session a flush found served since its last heartbeat, even if the record upload failed, so Kixel " +
@@ -2191,29 +2183,47 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("break")
 		.summary("Check a writer PR with a gated reproducer after read-only review")
 		.description(
-			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 3 for an incomplete check.",
+			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 2 for invalid input, 3 for an incomplete check.",
 		)
 		.argument("[pr]", PR_ARGUMENT)
 		.option("--base <remote/branch>", "Check the PR against this base")
 		.addOption(new Option("--auto", "Check the current head, skipping non-writers").conflicts("force"))
 		.option("--force", "Bypass pilot selection and the local cache")
-		.action((pr: string | undefined, options: { auto?: boolean; force?: boolean; base?: string }) => {
-			const cancel = interrupts();
-			pending = breakPull({ ...options, pr, root: root() }, claimDependencies(cancel.signal), {
-				signal: cancel.signal,
-				entry: out.entry ?? [process.argv[1], process.execPath],
-				queue: enqueue,
-			})
-				.then((result) => {
-					print(result.verdict + " " + result.summary);
-					return result.verdict === "reproduced" ? 1 : 0;
+		.option(
+			"--evidence",
+			"Show an upheld reproducer only after excluding the calling Codex session from transcript uploads",
+		)
+		.action(
+			(
+				pr: string | undefined,
+				options: { auto?: boolean; force?: boolean; base?: string; evidence?: boolean },
+			) => {
+				const cancel = interrupts();
+				pending = breakPull({ ...options, pr, root: root() }, claimDependencies(cancel.signal), {
+					signal: cancel.signal,
+					entry: out.entry ?? [process.argv[1], process.execPath],
+					queue: enqueue,
 				})
-				.catch((error) => {
-					warn(error.message);
-					return error instanceof BreakRefusal ? 1 : 3;
-				})
-				.finally(() => cancel.close());
-		});
+					.then((result) => {
+						print(result.verdict + " " + result.summary);
+						return result.verdict === "reproduced" ? 1 : 0;
+					})
+					.catch((error) => {
+						if (cancel.signal.aborted) return cancelled(cancel.signal);
+						if (error instanceof BreakRefusal) {
+							warn(error.message);
+							return 1;
+						}
+						if (error instanceof ReviewInputError || error instanceof InputError) {
+							warn("invalid breaker input");
+							return 2;
+						}
+						warn("incomplete breaker check");
+						return 3;
+					})
+					.finally(() => cancel.close());
+			},
+		);
 	program
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")

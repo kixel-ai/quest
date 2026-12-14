@@ -27,11 +27,13 @@ import {
 	reviewSize,
 	sessionBranch,
 	workspace,
-	worktreeEnvironment,
+	ReviewInputError,
 } from "./review";
 import { pullBody, selectPull } from "./review-record";
+import { protectCaller } from "./routing";
+import type { Fork } from "./sessions";
 import type { Stopped } from "./send";
-import { acquire, save, unlock } from "./state-io";
+import { acquire, save, unlock, waiting } from "./state-io";
 
 /** Manual check refused by the writer gate. */
 export class BreakRefusal extends Error {}
@@ -45,9 +47,23 @@ type Probe = {
 };
 type Proposal = Probe | { kind: "clean"; contract: string };
 type Ruling = { verdict: "upheld" | "dismissed"; reason: string };
-type Result = { summary: string } & ({ verdict: "clean" } | { verdict: "reproduced"; probe: Probe });
-type Options = { root: string; auto?: boolean; force?: boolean; base?: string; pr?: string };
-type Runtime = { signal: AbortSignal; entry: string[]; queue: (session: Stopped) => void };
+type Result = { evidence: string; decision?: Ruling } & (
+	{ verdict: "clean" } | { verdict: "reproduced"; probe: Probe }
+);
+type Options = {
+	root: string;
+	auto?: boolean;
+	evidence?: boolean;
+	force?: boolean;
+	base?: string;
+	pr?: string;
+};
+type Runtime = {
+	signal: AbortSignal;
+	entry: string[];
+	evidence?: boolean;
+	queue: (session: Stopped) => void;
+};
 type Target = {
 	root: string;
 	head: string;
@@ -58,6 +74,7 @@ type Target = {
 	url: string;
 	size: Size;
 	key: string;
+	fork?: Fork;
 	verify: (body: string) => Promise<void>;
 };
 const text = { type: "string" };
@@ -76,7 +93,10 @@ const proposal = schema({
 	test: argv,
 	failure: text,
 });
-const ruling = schema({ verdict: { type: "string", enum: ["upheld", "dismissed", "incomplete"] }, reason: text });
+const ruling = schema({
+	verdict: { type: "string", enum: ["upheld", "dismissed", "incomplete"] },
+	reason: text,
+});
 const present = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 function parseProposal(value: unknown): Proposal {
 	const p = value as Partial<Proposal>;
@@ -96,21 +116,35 @@ function parseProposal(value: unknown): Proposal {
 }
 function parseRuling(value: unknown): Ruling | null {
 	const r = value as Partial<Ruling>;
-	if (!present(r?.reason) || (r.verdict !== "upheld" && r.verdict !== "dismissed")) return null;
+	if ((value as { verdict?: unknown })?.verdict === "incomplete") return null;
+	if (!present(r?.reason) || (r.verdict !== "upheld" && r.verdict !== "dismissed"))
+		throw new Error("incomplete breaker ruling");
 	return { verdict: r.verdict, reason: r.reason };
 }
 
 // Drain both pipes even after the diagnostic window fills, so noisy builds cannot block or exhaust the parent.
-async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, args: string[]) {
+async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, args: string[], failure?: string) {
 	runtime.signal.throwIfAborted();
 	const [exe, ...prefix] = questExecutable(runtime.entry);
-	const child = spawn(exe, [...prefix, "gate", "--", ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(exe, [...prefix, "gate", "--", ...args], {
+		cwd,
+		env,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
 	let tail = "";
-	const append = (chunk: Buffer) => {
-		tail = (tail + chunk.toString()).slice(-8192);
-	};
-	child.stdout.on("data", append);
-	child.stderr.on("data", append);
+	let matched = false;
+	for (const pipe of [child.stdout, child.stderr]) {
+		let overlap = "";
+		pipe.setEncoding("utf8");
+		pipe.on("data", (chunk: string) => {
+			tail = (tail + chunk).slice(-8192);
+			if (failure && !matched) {
+				const window = overlap + chunk;
+				matched = window.includes(failure);
+				overlap = window.slice(Math.max(0, window.length - failure.length + 1));
+			}
+		});
+	}
 	const stop = () => {
 		child.kill("SIGTERM");
 	};
@@ -122,7 +156,7 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 		});
 		runtime.signal.throwIfAborted();
 		if (code === null) throw new Error("gate terminated");
-		return { args, code, tail };
+		return { args, code, tail, matched };
 	} finally {
 		runtime.signal.removeEventListener("abort", stop);
 	}
@@ -138,7 +172,7 @@ export async function reproduce(root: string, sha: string, probe: Probe, runtime
 	const home = join(dir, "home");
 	try {
 		mkdirSync(home);
-		const env = worktreeEnvironment(root, {
+		const env = {
 			PATH: process.env.PATH,
 			SystemRoot: process.env.SystemRoot,
 			HOME: home,
@@ -150,39 +184,39 @@ export async function reproduce(root: string, sha: string, probe: Probe, runtime
 			XDG_STATE_HOME: home,
 			XDG_CACHE_HOME: home,
 			QUEST_GATE_STAGE: "finish",
-		});
-		git(root, ["worktree", "add", "--detach", "--no-checkout", cwd, sha], undefined, env);
-		try {
-			git(cwd, [`--attr-source=${emptyTree(root)}`, "reset", "--hard", sha], undefined, env);
-			if (probe.patch)
+		};
+		// Borrow objects only. Tests can edit refs, config and worktree metadata without touching the source.
+		git(root, ["clone", "--shared", "--no-checkout", "--", root, cwd], undefined, env);
+		git(cwd, ["checkout", "--detach", sha], undefined, env);
+		if (probe.patch)
+			try {
+				git(cwd, ["apply", "--whitespace=nowarn", "-"], probe.patch, env);
+			} catch (e) {
+				if (!(e instanceof GitError)) throw e;
+				// A fix may have committed the regression test verbatim.
 				try {
-					git(cwd, ["apply", "--whitespace=nowarn", "-"], probe.patch, env);
-				} catch (e) {
-					if (!(e instanceof GitError)) throw e;
-					// A fix may have committed the regression test verbatim.
-					try {
-						git(cwd, ["apply", "--check", "--reverse", "-"], probe.patch, env);
-					} catch (reverse) {
-						if (!(reverse instanceof GitError)) throw reverse;
-						return { stage: "patch" as const, tail: e.stderr.slice(-8192) };
-					}
+					git(cwd, ["apply", "--check", "--reverse", "-"], probe.patch, env);
+				} catch (reverse) {
+					if (!(reverse instanceof GitError)) throw reverse;
+					return { stage: "patch" as const, tail: e.stderr.slice(-8192) };
 				}
-			const build = await command(runtime, cwd, env, probe.build);
-			if (build.code !== 0) return { stage: "build" as const, ...build };
-			return { stage: "test" as const, ...(await command(runtime, cwd, env, probe.test)) };
-		} finally {
-			git(root, ["worktree", "remove", "--force", cwd], undefined, env);
-		}
+			}
+		const build = await command(runtime, cwd, env, probe.build);
+		if (build.code !== 0) return { stage: "build" as const, ...build };
+		return {
+			stage: "test" as const,
+			...(await command(runtime, cwd, env, probe.test, probe.failure)),
+		};
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
-function failed(result: Awaited<ReturnType<typeof reproduce>>, probe: Probe) {
-	return result.stage === "test" && result.code > 0 && result.code < 124 && result.tail.includes(probe.failure);
+function failed(result: Awaited<ReturnType<typeof reproduce>>) {
+	return result.stage === "test" && result.code > 0 && result.code < 124 && result.matched;
 }
 
-async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result> {
+async function examine(t: Target, runtime: Runtime, dir: string, original?: Result): Promise<Result> {
 	const { root, head, mergeBase, base, branch, size, body } = t;
 	const cwd = join(dir, "source");
 	exportHead(root, head, cwd, "keep");
@@ -202,8 +236,13 @@ async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result
  Quest: ${questText(root, branch, [mergeBase, base, head])?.text ?? ""}
  Review rules: ${rules?.text ?? ""}`;
 	const codex = REVIEWS[size].models.find((m) => m.harness === "codex")!;
-	const sessions: { start: number; turn: Answer<unknown, Model>["spent"][number]; advisor: boolean }[] = [];
-	let verdict: BreakerVerdict = "outage";
+	const sessions: {
+		start: number;
+		turn: Answer<unknown, Model>["spent"][number];
+		advisor: boolean;
+		verdict: BreakerVerdict;
+	}[] = [];
+
 	async function question<T>(advisor: boolean, schema: object, prompt: string, parse: (value: unknown) => T) {
 		const spent: Answer<unknown, Model>["spent"] = [];
 		const start = Date.now();
@@ -211,6 +250,7 @@ async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result
 			return (
 				await ask(advisor ? ADVICE[size].models : [codex], {
 					...common,
+					failover: advisor,
 					spent,
 					schema,
 					prompt: context + "\n" + prompt,
@@ -220,52 +260,78 @@ async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result
 				})
 			).value;
 		} finally {
-			for (const turn of spent) if (turn.session) sessions.push({ start, turn, advisor });
+			for (const turn of spent) if (turn.session) sessions.push({ start, turn, advisor, verdict: "outage" });
 		}
 	}
 	try {
 		let correction = "";
+		let unresolved = false;
+		const target = original
+			? "Recheck ONLY this previously upheld defect. Adapt the test to the new head. Preserve the original assertion and contract. A clean answer cannot resolve it. Original evidence: " +
+				JSON.stringify(original)
+			: "";
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const probe = await question(
 				false,
 				proposal,
-				`Seek a concrete contract violation: stale dependents, races/wakes, bounds/accounting or panic/error paths. Propose the strongest minimal test only. Cite the contract in contract. Use regression for existing behavior (same test must pass on base), invariant for an explicit new API guarantee. Supply a git apply patch adding only a test (empty for existing tests), separate nonempty build/setup and test argv for quest gate, and a distinctive literal failure substring. No credentials. If no claim remains, return clean with rationale and empty other fields. ${correction}`,
+				`Seek a concrete contract violation: stale dependents, races/wakes, bounds/accounting or panic/error paths. Propose the strongest minimal test only. Cite the contract in contract. Use regression for existing behavior (same test must pass on base), invariant for an explicit new API guarantee. Supply a git apply patch adding only a test (empty for existing tests), separate nonempty build/setup and test argv for quest gate, and a distinctive literal failure substring. No credentials. If no claim remains, return clean with rationale and empty other fields. ${target} ${correction}`,
 				parseProposal,
 			);
+			const session = sessions.at(-1)!;
 			if (probe.kind === "clean") {
-				verdict = "clean";
-				return { verdict, summary: probe.contract };
+				if (original || unresolved) throw new Error("incomplete breaker check");
+				session.verdict = "clean";
+				return { verdict: "clean", evidence: probe.contract };
 			}
 			const observed = await reproduce(root, head, probe, runtime);
-			const fails = failed(observed, probe);
+			const fails = failed(observed);
 			const control =
 				fails && probe.kind === "regression" ? await reproduce(root, mergeBase, probe, runtime) : null;
 			const evidence = JSON.stringify({ probe, head: observed, base: control });
-			if (!fails || (control && (control.stage !== "test" || control.code !== 0))) {
+			const passed = observed.stage === "test" && observed.code === 0;
+			const malformed = observed.stage === "patch" && !/^(@@ |GIT binary patch)/m.test(probe.patch);
+			const sameFailure =
+				control &&
+				failed(control) &&
+				observed.stage === "test" &&
+				control.stage === "test" &&
+				control.code === observed.code;
+			if (!(original && passed) && (!fails || (control && (control.stage !== "test" || control.code !== 0)))) {
+				const invalid = passed || malformed || sameFailure;
+				if (invalid && !original) session.verdict = "clean";
+				unresolved ||= !invalid;
+				if (attempt === 1 && !original && !unresolved) return { verdict: "clean", evidence };
 				correction = "Correct or withdraw this unverified claim based on the observations: " + evidence;
 				continue;
 			}
 			const decision = await question(
 				true,
 				ruling,
-				`Independently adjudicate this failing test. Explain with contract evidence. Uphold only a genuine violation, with successful compilation and a real test failure. Existing behavior must pass on base and remain promised. New APIs need explicit documented guarantees. Dismiss intended changes and unsupported assumptions. Return incomplete for setup errors, invalid evidence or uncertainty. Observations: ${evidence}`,
+				`Independently adjudicate this failing test. Explain with contract evidence. Uphold only a genuine violation, with successful compilation and a real test failure. Existing behavior must pass on base and remain promised. New APIs need explicit documented guarantees. Dismiss intended changes and unsupported assumptions. Return incomplete for setup errors, invalid evidence or uncertainty. ${target} ${original ? (passed ? "Dismiss only if this passing replacement really exercises and resolves the original defect. Otherwise return incomplete." : "Uphold only the original defect. Return incomplete for an unrelated test.") : ""} Observations: ${evidence}`,
 				parseRuling,
-			);
+			).catch(() => {
+				throw new Error("incomplete breaker ruling");
+			});
 			if (!decision) throw new Error("incomplete breaker ruling");
-			const summary = `${decision.verdict}: ${decision.reason}\n${evidence}`;
+			if (
+				(original && passed !== (decision.verdict === "dismissed")) ||
+				(unresolved && decision.verdict === "dismissed")
+			)
+				throw new Error("incomplete breaker ruling");
 			if (decision.verdict === "upheld") {
-				verdict = "reproduced";
-				return { verdict, probe, summary };
+				session.verdict = "reproduced";
+				return { verdict: "reproduced", probe, evidence, decision };
 			}
-			verdict = "clean";
-			return { verdict, summary };
+			session.verdict = "clean";
+			return { verdict: "clean", evidence, decision };
 		}
-		throw new Error("unverified breaker claim: " + correction);
+		throw new Error("incomplete breaker check");
 	} finally {
 		for (const {
 			start,
 			turn: { entry, session, usage },
 			advisor,
+			verdict,
 		} of sessions) {
 			runtime.queue({
 				harness: entry.harness,
@@ -274,6 +340,7 @@ async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result
 				cwd: root,
 				branch,
 				pull: t.url,
+				...(t.fork && { base: t.fork }),
 				privateEvidence: true,
 				...(advisor ? { role: "advising" } : { role: "breaking", breakerVerdict: verdict }),
 				...(entry.harness === "agy" && {
@@ -284,6 +351,30 @@ async function examine(t: Target, runtime: Runtime, dir: string): Promise<Result
 	}
 }
 
+// Model prose, even a dismissal reason, can quote the entire probe.
+function report(result: Result, cached: boolean, reveal = false) {
+	if (result.verdict === "reproduced")
+		return {
+			verdict: "reproduced" as const,
+			summary:
+				"advisor upheld a contract violation" +
+				(reveal
+					? protectCaller(process.env)
+						? "\n" +
+							JSON.stringify({
+								probe: result.probe,
+								decision: result.decision,
+								evidence: result.evidence,
+							})
+						: " (evidence withheld)"
+					: ""),
+		};
+	return {
+		verdict: cached ? ("skipped" as const) : ("clean" as const),
+		summary: result.decision ? "advisor dismissed the claim" : "no verified defect",
+	};
+}
+
 /** Resume only a settled ruling on this exact comparison, replaying a prior defect before a new pass. */
 export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 	const { root, head, mergeBase } = t;
@@ -292,10 +383,16 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 	mkdirSync(dir, { recursive: true });
 	const path = join(dir, createHash("sha256").update(t.key).digest("hex") + ".json");
 	const lock = path + ".lock";
-	const token = acquire(lock, "breaker");
+	const token = await waiting(() => {
+		runtime.signal.throwIfAborted();
+		return acquire(lock, "breaker");
+	});
 	try {
 		const prior = existsSync(path)
-			? (JSON.parse(readFileSync(path, "utf8")) as Result & { head: string; mergeBase: string })
+			? (JSON.parse(readFileSync(path, "utf8")) as Result & {
+					head: string;
+					mergeBase: string;
+				})
 			: null;
 		const same = prior?.head === head && prior.mergeBase === mergeBase;
 		const selected = force || breakerPilot(t.key, t.size);
@@ -305,35 +402,38 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 			if (prior.verdict !== "clean" && prior.verdict !== "reproduced")
 				throw new Error("invalid cached breaker verdict");
 			await t.verify(t.body);
-			return { ...prior, verdict: prior.verdict === "clean" ? "skipped" : "reproduced" };
+			return report(prior, true, runtime.evidence);
 		}
 		// A failed forced rerun must not revive a stale clean pass.
 		if (prior?.verdict === "clean" && same) rmSync(path);
 		// Force can rerun the probe, but a new model answer cannot erase a verified defect.
+		let stale;
 		if (prior?.verdict === "reproduced") {
 			const replay = await reproduce(root, head, prior.probe, runtime);
-			if (failed(replay, prior.probe)) {
+			if (failed(replay)) {
 				await t.verify(t.body);
-				return {
-					verdict: "reproduced" as const,
-					summary: prior.summary + "\nReplay: " + JSON.stringify(replay),
-				};
+				return report({ ...prior, evidence: JSON.stringify(replay) }, false, runtime.evidence);
 			}
-			if (replay.stage !== "test" || replay.code !== 0)
-				throw new Error("prior reproducer must pass first: " + JSON.stringify(replay));
+			if (replay.stage !== "test" || replay.code !== 0) {
+				if (prior.head === head) throw new Error("incomplete breaker check");
+				stale = prior;
+			}
 		}
-		if (!selected) {
+		if (!selected && !stale) {
 			await t.verify(t.body);
 			rmSync(path);
-			return { verdict: "skipped", summary: "prior reproducer passed outside breaker pilot" };
+			return {
+				verdict: "skipped",
+				summary: "prior reproducer passed outside breaker pilot",
+			};
 		}
 		runtime.signal.throwIfAborted();
 		const scratch = workspace({}, process.env);
 		try {
-			const result = await examine(t, runtime, scratch);
+			const result = await examine(t, runtime, scratch, stale);
 			await t.verify(t.body);
 			save(path, { head, mergeBase, ...result });
-			return result;
+			return report(result, false, runtime.evidence);
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}
@@ -347,19 +447,20 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
 	let pr = options.pr;
 	if (!pr) {
-		if (!options.auto) throw new Error("pass a PR or --auto");
+		if (!options.auto) throw new ReviewInputError("pass a PR or --auto");
 		const base = await fetchBase(root, options.base, runtime.signal);
 		const branch = sessionBranch(root, undefined, parseBase(root, base.ref).branch);
 		pr = (await pullBody(root, base.ref, branch, deps))?.url;
 		if (!pr) throw new Error("no open PR for " + branch);
 	}
-	const pull = await selectPull(root, pr, options.base, deps);
-	const { writer, body } = await pull.author();
-	if (!writer) {
-		const summary = "PR author lacks live write access";
-		if (options.auto) return { verdict: "skipped", summary };
-		throw new BreakRefusal(summary);
-	}
+	const pull = await selectPull(root, pr, options.base, deps, (writer) => {
+		if (!writer) throw new BreakRefusal("PR author lacks live write access");
+	}).catch((error: unknown) => {
+		if (options.auto && error instanceof BreakRefusal) return null;
+		throw error;
+	});
+	if (!pull) return { verdict: "skipped", summary: "PR author lacks live write access" };
+	const { body } = await pull.author();
 	const { head, branch, url } = pull;
 	if (options.auto && git(root, ["rev-parse", "HEAD"]) !== head) throw new Error("local HEAD differs from the PR");
 	requireAttrSource();
@@ -377,8 +478,24 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 	const key = `${pull.repository}#${pull.number}`;
 
 	return checkBreaker(
-		{ root, base, mergeBase, head, branch, body, size, key, url, verify: pull.verify },
-		runtime,
+		{
+			root,
+			base,
+			mergeBase,
+			head,
+			branch,
+			body,
+			size,
+			key,
+			url,
+			verify: pull.verify,
+			...(pull.location !== "upstream" && {
+				fork: { repository: pull.repository, id: pull.repositoryId },
+			}),
+		},
+		{ ...runtime, evidence: options.evidence },
 		options.force,
-	);
+	).catch(() => {
+		throw new Error("incomplete breaker check");
+	});
 }

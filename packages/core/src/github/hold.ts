@@ -1,6 +1,14 @@
 // Reading who holds a PR: its `quest:*` labels, the events that added them, and a draft its starter still holds.
 // Taking and releasing holds stays in the CLI.
-import { type HoldFact, type PullRequest, type StarterHold, handedBack, isHoldLabel, latestHold } from "../core";
+import {
+	ACTIVE_LABEL,
+	type HoldFact,
+	type PullRequest,
+	type StarterHold,
+	handedBack,
+	isHoldLabel,
+	latestHold,
+} from "../core";
 import {
 	GitHubReader,
 	type GitHubReadDependencies,
@@ -24,7 +32,7 @@ const FIELDS = `{
 }`;
 
 const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!) {
-	repository(owner: $owner, name: $repo) { pullRequest(number: $number) ${FIELDS} }
+	repository(owner: $owner, name: $repo) { id label(name: "${ACTIVE_LABEL}") { id } pullRequest(number: $number) ${FIELDS} }
 }`;
 
 /** A timeline event on a PR, as the hold reader reads it: when, and the label it added. */
@@ -74,7 +82,10 @@ export interface HoldReport {
 }
 
 /** Read `pr` and its hold labels. */
-export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promise<Snapshot> {
+export async function readSnapshot(
+	github: GitHubReader,
+	pr: PullRequest,
+): Promise<Snapshot & { repositoryId: string; labelId: string | null }> {
 	const data = await github.graphql(READ, {
 		owner: pr.owner,
 		repo: pr.repo,
@@ -86,7 +97,12 @@ export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promi
 	}
 	const pull = object(repository).pullRequest;
 	if (pull === null) throw new Error(`${pr.owner}/${pr.repo}#${pr.number} is not a pull request`);
-	return snapshotOf(object(pull));
+	const { id, label } = object(repository);
+	return {
+		...snapshotOf(object(pull)),
+		repositoryId: string(id),
+		labelId: label === null ? null : string(object(label).id),
+	};
 }
 
 /** Each of `pulls` and its hold labels, in order, batched as {@link eachPull} reads them. */
