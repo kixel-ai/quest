@@ -612,7 +612,7 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 	return ledgerHost(directory, now, uid, isAdmission);
 }
 
-/** A ledger of plain entries in `directory`, as `quest agent` keeps beside the gate's (see `fileHost`). */
+/** A ledger of plain entries in `directory`, as `quest gate admit` keeps beside the gate's (see `fileHost`). */
 export function entryHost(directory: string, now = Date.now): Host<Entry> {
 	return ledgerHost(directory, now, undefined, isEntry);
 }

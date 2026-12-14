@@ -65,6 +65,6 @@ exit 137
 
 test("each CI measurement has one slice below background shared by its gate scopes", () => {
 	expect(ciSlice("quest-ci-abcd-1234.scope")).toBe("background-questciabcd1234.slice");
-	expect(ciSlice("quest-worktree-abcd-1234.scope")).toBeUndefined();
+	expect(ciSlice("quest-gate-abcd-1234.scope")).toBeUndefined();
 	expect(ciSlice(null)).toBeUndefined();
 });

@@ -711,6 +711,8 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	);
 	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 10, at: iso(now - 18 * DAY) }),
+		// Another escape on the same PR counts once in both the numerator and denominator.
+		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 14, at: iso(now - 17 * DAY) }),
 		// Found after its 7-day window: not an escape the rate counts.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),
 		// Found before it merged, by a fix opened while it was still open: no escape either.

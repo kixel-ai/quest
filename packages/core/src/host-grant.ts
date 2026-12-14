@@ -3,10 +3,10 @@ import { parser } from "@kixel-ai/quest-protocol/parse";
 
 const p = parser("host grant");
 
-/** Read a private relay credential. The relay verifies its signature, each caller checks its own scopes. */
-export function hostGrant(path: string, project: string) {
+/** Read an owner-only relay credential. */
+export function hostCredential(path: string) {
 	const fd = openSync(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK));
-	let token: string;
+
 	try {
 		const stat = fstatSync(fd);
 		if (
@@ -16,10 +16,15 @@ export function hostGrant(path: string, project: string) {
 				(stat.uid !== process.getuid?.() || ![0o400, 0o600].includes(stat.mode & 0o7777)))
 		)
 			throw new Error("expected an owner-only 0400 or 0600 grant file");
-		token = readFileSync(fd, "utf8").trim();
+		return readFileSync(fd, "utf8").trim();
 	} finally {
 		closeSync(fd);
 	}
+}
+
+/** Read a private relay credential. The relay verifies its signature, each caller checks its own scopes. */
+export function hostGrant(path: string, project: string) {
+	const token = hostCredential(path);
 	try {
 		if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw new Error();
 		const claims: unknown = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
