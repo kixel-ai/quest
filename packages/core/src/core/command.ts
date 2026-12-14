@@ -21,7 +21,7 @@ const PROGRAM = /^(?:[A-Za-z0-9._+][A-Za-z0-9._+-]{0,31}|\?)$/;
  */
 const VERBS = new Set(
 	`add all api apply audit auth bench blame branch build check checkout cherry-pick ci clean clippy clone commit
-	compose config coverage create daemon delete deploy describe dev develop diff disable doc enable eval exec fetch
+	compose config coverage create daemon delete deploy describe dev develop diff disable doc enable env eval exec fetch
 	flake fmt format gate gc generate get grep init install issue lint lock log logs merge metadata mod mv nextest
 	outdated pr ps publish pull push rebase release remove repo reset restart restore rev-parse review rm run search serve
 	shell show start stash status stop switch sync tag test tidy tree typecheck uninstall update upgrade usage vet
@@ -46,6 +46,7 @@ const SUBCOMMANDS = new Set([
 	"go",
 	"just",
 	"kubectl",
+	"lake",
 	"make",
 	"nix",
 	"npm",
@@ -98,12 +99,7 @@ export type Runs = (program: string, cd: string[], worktree?: string) => boolean
 /** Words that open a construct naming no program, whose simple command is left out. */
 const SKIPPED = new Set(["for", "case", "select", "function", "done", "fi", "esac", "in", "[", "[["]);
 
-/**
- * Names the validator accepts before `commandName` and `argvName` emit them, so a server that deploys first takes the
- * labels a later CLI release sends: the Nix wrappers whose inner program the host could not resolve, `lake`
- * subcommands, and `env`. Once that release ships, fold `lake` and `env` into `SUBCOMMANDS` and `VERBS`; the wrapper
- * labels have three words, so they stay here as a permanent set.
- */
+/** Verified wrappers whose inner command could not be verified. */
 const UNVERIFIED = new Set(["nix develop ?", "nix shell ?", "nix-shell ?"]);
 
 /** Whether `name` has the form `commandName` and `argvName` give, so a record can carry it. */
@@ -117,8 +113,7 @@ export function isCommandName(name: string): boolean {
 			return (
 				rest.length === 0 &&
 				PROGRAM.test(program!) &&
-				(sub === undefined ||
-					((SUBCOMMANDS.has(program!) || program === "lake") && (VERBS.has(sub) || sub === "env")))
+				(sub === undefined || (SUBCOMMANDS.has(program!) && VERBS.has(sub)))
 			);
 		})
 	);
@@ -129,9 +124,9 @@ export function commandName(script: string, runs: Runs): string {
 	return join(scriptNames(script, runs, [], undefined));
 }
 
-/** The programs an argument vector runs, as a record keeps them. */
-export function argvName(argv: string[], runs: Runs): string {
-	return join(argvNames(argv, runs, [], undefined));
+/** The programs an argument vector runs. A gate passes the inner Nix resolver, or null if the shell never reported. */
+export function argvName(argv: string[], runs: Runs, shell?: Runs | null): string {
+	return join(argvNames(argv, runs, [], undefined, shell));
 }
 
 function scriptNames(script: string, runs: Runs, parent: string[], worktree: string | undefined): (string | null)[] {
@@ -143,21 +138,32 @@ function scriptNames(script: string, runs: Runs, parent: string[], worktree: str
 	});
 }
 
-function argvNames(argv: string[], runs: Runs, cd: string[], inherited: string | undefined): (string | null)[] {
+function argvNames(
+	argv: string[],
+	runs: Runs,
+	cd: string[],
+	inherited: string | undefined,
+	shell?: Runs | null,
+): (string | null)[] {
 	if (SKIPPED.has(argv[0] ?? "")) return [];
 	const { argv: command, worktree, nix } = unwrap(argv);
-	const directories = worktree === undefined ? cd : [];
-	const target = worktree ?? inherited;
+	// A gate observes the cwd after entering the outer wrapper. Only changes inside it still apply.
+	const inner = nix && shell !== undefined;
+	const lookup = (inner && shell) || runs;
+	const directories = inner || worktree !== undefined ? [] : cd;
+	const target = inner && worktree === nix.worktree ? undefined : (worktree ?? inherited);
 	const script = shellScript(command);
 	const names =
-		script === undefined
-			? [simple(command, (program) => runs(program, directories, target))]
-			: scriptNames(script, runs, directories, target);
+		inner && shell === null
+			? ["?"]
+			: script === undefined
+				? [simple(command, (program) => lookup(program, directories, target))]
+				: scriptNames(script, lookup, directories, target);
 	if (nix && names.includes("?")) {
 		const fallback = simple(nix.argv, (program) =>
 			runs(program, nix.worktree === undefined ? cd : [], nix.worktree ?? inherited),
 		);
-		if (fallback && fallback !== "?") return names.map((name) => (name === "?" ? fallback : name));
+		if (fallback && fallback !== "?") return names.map((name) => (name === "?" ? `${fallback} ?` : name));
 	}
 	return names;
 }

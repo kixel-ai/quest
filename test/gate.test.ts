@@ -93,6 +93,7 @@ import {
 	scopeGroup,
 	START_LIMIT,
 } from "../packages/cli/src/supervise";
+import { SHIM_FIRST } from "../packages/core/src/core";
 import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -2481,6 +2482,107 @@ test.each([true, false])(
 		});
 	},
 );
+
+test.skipIf(process.platform === "win32")("Nix gate logs use the shell's executables and directory", async () => {
+	const { home, logs } = hostMetricsConfig(true);
+	stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+	const shell = join(home, "shell");
+	mkdirSync(shell);
+	const executable = (path: string, code: string) => writeFileSync(path, `#!/bin/sh\n${code}\n`, { mode: 0o755 });
+	executable(join(shell, "lake"), `[ "$2" = 'secret *' ] || exit 9`);
+	executable(join(shell, "true"), "exit 0");
+	symlinkSync("/bin/sh", join(shell, "sh"));
+	symlinkSync("/usr/bin/env", join(shell, "env"));
+	symlinkSync("/bin/bash", join(shell, "bash"));
+	executable(join(home, "host-only"), "exit 0");
+	executable(
+		join(home, "nix"),
+		`[ "$2" != fail ] || exit 8
+shift 2
+cd "$DEV" || exit 1
+exec /usr/bin/env -i PATH="$DEV" MBX_CARGO_SHIM_DIR="$DEV" "$@"`,
+	);
+	executable(join(home, "nix-shell"), `exec /usr/bin/env -i PATH="$DEV" /bin/sh -c "$3"`);
+	stubEnv("DEV", shell);
+	stubEnv("PATH", home + ":" + process.env.PATH);
+	const host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	const cases: [string[], string, number][] = [
+		[["nix", "develop", "--command", "lake", "env", "secret *"], "lake env", 0],
+		[["nix", "develop", "-c", "./lake", "build", "secret *"], "lake build", 0],
+		[["nix", "develop", "-c", "true"], "true", 0],
+		[
+			[
+				"nix",
+				"develop",
+				"-c",
+				"sh",
+				"-c",
+				SHIM_FIRST,
+				"sh",
+				"env",
+				"TOKEN=secret",
+				"bash",
+				"-eo",
+				"pipefail",
+				"-c",
+				"lake env 'secret *'",
+			],
+			"lake env",
+			0,
+		],
+		[["nix", "develop", "-c", "host-only"], "nix develop ?", 127],
+		[["nix", "shell", "-c", "missing"], "nix shell ?", 127],
+		[["nix-shell", "--pure", "--run", "lake build 'secret *'; missing"], "lake build; nix-shell ?", 127],
+		[["nix", "develop", "fail", "-c", "host-only"], "nix develop ?", 8],
+	];
+	let cpu = 0;
+	for (const [argv, , exit] of cases) {
+		const metricsOut = join(home, randomUUID());
+		expect(await gate(argv, { host, metricsOut })).toBe(exit);
+		cpu += JSON.parse(readFileSync(metricsOut, "utf8")).cpuMs;
+	}
+	const waits = readWaits(0);
+	const rows = readdirSync(logs)
+		.sort()
+		.flatMap((file) =>
+			readFileSync(join(logs, file), "utf8")
+				.trim()
+				.split(/\n+/)
+				.map((line) => JSON.parse(line)),
+		);
+	const names = cases.map(([, command]) => command);
+	expect(waits).toMatchObject(names.map((command) => ({ command })));
+	expect(rows.map((row) => row.command)).toEqual(names);
+	expect(cpu).toBe(rows.reduce((sum, row) => sum + row.cpuMs, 0));
+});
+
+test.skipIf(process.platform === "win32")("cancelled Nix evaluation has no verified inner command", async () => {
+	const { home } = hostMetricsConfig(false);
+	stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+	const nix = join(home, "nix");
+	const ready = join(home, "ready");
+	const started = pipeReceipt(ready);
+	writeFileSync(
+		nix,
+		`#!/bin/sh
+: > "$READY"
+exec /bin/sleep 60
+`,
+		{ mode: 0o755 },
+	);
+	stubEnv("READY", ready);
+	const host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	vi.useFakeTimers();
+	try {
+		const result = gate([nix, "develop", "-c", "true"], { host, timeout: 2000 });
+		await started;
+		vi.advanceTimersByTime(4000);
+		expect(await result).toBe(124);
+		expect(readWaits(0)).toMatchObject([{ command: "nix develop ?" }]);
+	} finally {
+		vi.useRealTimers();
+	}
+});
 
 test.each([true, false])("outer gates record manual command resources only with hostMetrics=%s", async (enabled) => {
 	const { home, logs } = hostMetricsConfig(enabled);

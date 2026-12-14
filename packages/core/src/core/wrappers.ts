@@ -23,6 +23,8 @@ const OPTION_VALUES: Record<string, string[]> = {
 };
 
 interface NixWrapper {
+	/** Where to observe the shell, after any PATH-restoring shim, in the original vector. */
+	start: number;
 	argv: string[];
 	worktree?: string;
 }
@@ -84,14 +86,14 @@ export function unwrap(
 		)
 			rest = dropOptions(args.slice(1), OPTION_VALUES.bun);
 		else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
-			const at = args.findIndex((arg) => arg === "--command" || arg === "-c");
+			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= { argv: [path, args[0]], worktree };
+			nix ??= { start: argv.length - args.length + at + 1, argv: [path, args[0]], worktree };
 			rest = args.slice(at + 1);
 		} else if (name === "nix-shell") {
-			const at = args.indexOf("--run");
+			const at = nixCommand(args, true);
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= { argv: [path], worktree };
+			nix ??= { start: argv.length - args.length + at + 1, argv: [path], worktree };
 			rest = ["sh", "-c", args[at + 1]!];
 		} else if (name === "quest") {
 			const command = questCommand(args);
@@ -106,12 +108,40 @@ export function unwrap(
 				worktree = command[2];
 				rest = command.slice(first);
 			} else break;
-		} else if (name === "sh" && args[0] === "-c" && args[1] === SHIM_FIRST && args[3] !== undefined)
+		} else if (name === "sh" && args[0] === "-c" && args[1] === SHIM_FIRST && args[3] !== undefined) {
+			if (nix && nix.start === argv.length - rest.length) nix.start += 4;
 			rest = args.slice(3);
-		else break;
+		} else break;
 		options.wrappers?.add(name);
 	}
 	return { argv: rest, worktree, nix };
+}
+
+/** A flag used as option data must never become an execution boundary. */
+function nixCommand(args: string[], legacy: boolean): number {
+	for (let i = 0; i < args.length; i++) {
+		const flag = args[i]!;
+		if (flag === "--command" || flag === "-c" || (legacy && flag === "--run")) return i;
+		if (flag === "--") break;
+		if (["--arg", "--argstr", "--option", "--override-input", "--redirect"].includes(flag)) i += 2;
+		else if (
+			[
+				"--expr",
+				"-E",
+				"--file",
+				"-f",
+				"--keep",
+				"-k",
+				"--unset",
+				"-u",
+				"--log-format",
+				"--profile",
+				"-I",
+			].includes(flag)
+		)
+			i++;
+	}
+	return -1;
 }
 
 /** The options of `quest gate` (and the global `--root`) that take a value. */
