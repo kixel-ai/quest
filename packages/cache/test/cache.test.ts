@@ -436,6 +436,54 @@ test("Nix answers single byte ranges of a cold R2 read with 206 or 416, and the 
 	expect(head.headers.get("Accept-Ranges")).toBe("bytes");
 });
 
+test("Nix HEAD probes distinguish missing, denied and unavailable objects without opening bodies", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const probe = () => route(`${NIX}/${NAR}`, { method: "HEAD" });
+	const release = `HEAD /nix-public-release/${NAR}`;
+	expect((await probe()).status).toBe(404);
+	expect(outbound).toEqual([`HEAD ${R2}/nix-public-release/${NAR}`, `HEAD ${R2}/nix-public-ci/${NAR}`]);
+	faults.set(release, [new Response(null, { status: 502 })]);
+	expect((await probe()).status).toBe(503);
+	expect(errors.mock.calls.flat().join(" ")).toContain(`nix-public-release/${NAR} answered 502`);
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	faults.set(release, [new Response(null, { status: 403 })]);
+	expect((await probe()).status).toBe(500);
+	faults.set(release, [new Response(null, { status: 502 })]);
+	const hit = await probe();
+	expect(hit.status).toBe(200);
+	expect(hit.body).toBeNull();
+	expect(hit.headers.get("Content-Length")).toBe(String(NAR_BODY.length));
+	expect(outbound.every((call) => call.startsWith("HEAD "))).toBe(true);
+});
+
+test("Nix repeat pushes parse CI narinfos and probe only headers elsewhere", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const token = await nixToken();
+	const ci = `${R2}/nix-public-ci`;
+	const release = `${R2}/nix-public-release`;
+	const check = async (action: string) => {
+		outbound.length = 0;
+		return post(`${NIX}/push/${action}`, { cache: "public-ci", hashes: [HASH] }, token);
+	};
+	objects.set(`/nix-public-release/${NARINFO}`, { body: "release" });
+	for (const action of ["missing", "refresh"]) {
+		expect((await check(action)).status).toBe(200);
+		expect(outbound.filter((call) => call.includes(R2))).toEqual([
+			`GET ${ci}/${NARINFO}`,
+			`HEAD ${release}/${NARINFO}`,
+		]);
+	}
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	for (const action of ["missing", "refresh"]) {
+		expect((await check(action)).status).toBe(200);
+		expect(outbound).toEqual([`GET ${ci}/${NARINFO}`, `HEAD ${ci}/${NAR}`]);
+		faults.set(`HEAD /nix-public-ci/${NAR}`, [new Response(null, { status: 403, headers: { "cf-ray": "ray-1" } })]);
+		expect((await check(action)).status).toBe(500);
+		expect(errors.mock.calls.at(-1)?.[0]).toContain(`nix-public-ci answered 403 to HEAD ${NAR} (request ray-1)`);
+	}
+});
+
 test("Nix resumes a broken ranged read from where it broke, up to the range's end", async () => {
 	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
 	vi.spyOn(console, "error").mockImplementation(() => {});
@@ -703,7 +751,7 @@ test("Nix pushes resend R2 calls answered 429, 500, or 503 a few times, and fail
 
 	// Recovering within the tries: the narinfo read on the second, the NAR read on the third.
 	fail(`GET /nix-public-ci/${NARINFO}`, 503);
-	fail(`GET /nix-public-ci/${NAR}`, 429, 500);
+	fail(`HEAD /nix-public-ci/${NAR}`, 429, 500);
 	const recovered = await missing([HASH]);
 	expect(recovered.status).toBe(200);
 	expect(await recovered.json()).toEqual({ missing: [] });
