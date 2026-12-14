@@ -73,9 +73,9 @@ export function unwrap(
 		)
 			return { argv: [], worktree, nix };
 		else if (PREFIXES.has(name) && args.length) {
-			const observe = name === "env" && nix && nix.start === argv.length - rest.length;
+			const start = argv.length - rest.length;
 			rest = dropOptions(args, OPTION_VALUES[name]);
-			if (observe) {
+			if (name === "env" && nix?.start === start) {
 				// env applies PATH and cwd before the task starts. With no program it just prints the environment.
 				const program = rest.findIndex((word) => !ASSIGNMENT.test(word));
 				if (program >= 0) nix.start = argv.length - rest.length + program;
