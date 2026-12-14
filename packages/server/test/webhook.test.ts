@@ -5,6 +5,7 @@ import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfi
 import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
+import { identity, observation } from "../src/shared/repositories";
 import { seedIssues } from "../src/shared/issues";
 import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { pins } from "../src/shared/releases";
@@ -12,7 +13,7 @@ import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, repositoryId, session, sha } from "./seed";
+import { admit, pull as seedPull, repositoryId, session, sha } from "./seed";
 
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
@@ -166,7 +167,7 @@ const fix = {
 	state: "open",
 	draft: true,
 	head: { ref: "quest/m0/a", sha: sha(1), repo: { id: repositoryId(repo), full_name: repo } },
-	base: { ref: "main" },
+	base: { ref: "main", repo: { default_branch: "main" } },
 	user: { login: "actor" },
 	body: "## Models\n- Size: M\n\n## Waiting\n- Maintainer (action): check\n\n## Caused by\n- other/project#3 - wrong (found by check; severity high; replaces https://github.com/other/project/pull/4)",
 	created_at: old,
@@ -794,6 +795,125 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 		{ quest: "quest/m0/q3.md", claim_url: url(3) },
 		{ quest: "quest/m0/q4.md", claim_url: url(4) },
 	]);
+});
+
+test("a quest merged into another base stays claimed, by its branch and then its retirement PR, until that PR merges", async () => {
+	const repository = "org/retire";
+	const id = repositoryId(repository);
+	const at = "2026-01-02T00:00:00Z";
+	const pr = (number: number, ref: string, base: string) => ({
+		...fix,
+		number,
+		draft: false,
+		body: "",
+		head: { ref, sha: sha(number), repo: { id, full_name: repository } },
+		base: { ref: base, repo: { default_branch: "main" } },
+		created_at: at,
+		updated_at: at,
+	});
+	const merged = (p: ReturnType<typeof pr>) => ({ ...p, state: "closed", closed_at: at, merged_at: at });
+	let deliveries = 0;
+	const post = (p: object, action: string) =>
+		deliver(
+			"pull_request",
+			Buffer.from(
+				JSON.stringify({
+					action,
+					pull_request: p,
+					repository: { id, full_name: repository },
+					sender: { login: "actor" },
+				}),
+			),
+			`retire-${++deliveries}`,
+		);
+	const branch = (head_ref: string, head_sha: string, deleted: boolean, version: number) =>
+		insert(db, "claim_branches", [
+			{ repository, repository_id: id, head_ref, head_sha, deleted, version, delivery: "push" },
+		]);
+	const claims = () => rows(db, `SELECT quest, claim_url FROM v_claims WHERE repository_id = ${id} ORDER BY quest`);
+	const release = pr(1, "quest/m0/backport", "release");
+	const main = pr(2, "quest/m0/fix", "main");
+	await branch("quest/m0/backport", sha(1), false, 1);
+	await branch("quest/m0/fix", sha(2), false, 1);
+	await post(release, "opened");
+	await post(main, "opened");
+	await post(merged(release), "closed");
+	await post(merged(main), "closed");
+	// A merge into main frees its branch; one into the release branch does not, as `held()` decides.
+	expect(await claims()).toEqual([{ quest: "quest/m0/backport.md", claim_url: "quest/m0/backport" }]);
+	// GitHub deletes the merged branch, and the open retirement PR into main holds the quest instead.
+	const retirement = pr(3, "retire/quest/m0/backport", "main");
+	await post(retirement, "opened");
+	await branch("quest/m0/backport", sha(1), true, 2);
+	const url = `https://github.com/${repository}/pull/3`;
+	expect(await claims()).toEqual([{ quest: "quest/m0/backport.md", claim_url: url }]);
+	await post(merged(retirement), "closed");
+	expect(await claims()).toEqual([]);
+});
+
+test("a landing recorded without its default branch is judged by the one its repository's rows record", async () => {
+	const repository = "org/legacy";
+	const id = repositoryId(repository);
+	const branches = ["quest/m0/main", "quest/m0/release", "quest/m0/current"];
+	await insert(
+		db,
+		"claim_branches",
+		branches.map((head_ref, i) => ({
+			repository,
+			repository_id: id,
+			head_ref,
+			head_sha: sha(i + 1),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		})),
+	);
+	const at = new Date().toISOString().slice(0, 19).replace("T", " ");
+	const landed = (number: number, base: string) => {
+		// Written before 0052, the row has no default branch and reads as NULL.
+		const { default_branch: _, ...row } = seedPull({
+			repository,
+			number,
+			head_ref: branches[number - 1],
+			head_sha: sha(number),
+			head_repository_id: id,
+			state: "merged",
+			merged_at: at,
+			closed_at: at,
+			base,
+		});
+		return row;
+	};
+	const claims = () => rows(db, `SELECT quest FROM v_claims WHERE repository_id = ${id} ORDER BY quest`);
+	await insert(db, "pulls", [landed(1, "main"), landed(2, "release")]);
+	// No row of the repository records its default branch yet, so no landing frees a branch.
+	expect(await claims()).toEqual([
+		{ quest: "quest/m0/current.md" },
+		{ quest: "quest/m0/main.md" },
+		{ quest: "quest/m0/release.md" },
+	]);
+	// The startup listing supplies the default even if the repository never gets another PR.
+	const repo = identity({ id, full_name: repository, default_branch: "main" });
+	await insert(db, "repository_names", [observation(repo, new Date().toISOString(), "seed")]);
+	expect(await claims()).toEqual([{ quest: "quest/m0/current.md" }, { quest: "quest/m0/release.md" }]);
+	await insert(db, "pulls", [
+		seedPull({
+			repository,
+			number: 3,
+			head_ref: "quest/m0/current",
+			head_sha: sha(3),
+			head_repository_id: id,
+			quest: "quest/m0/current.md",
+		}),
+	]);
+	expect(
+		await rows(db, `SELECT number, default_branch FROM pulls FINAL WHERE repository_id = ${id} ORDER BY number`),
+	).toEqual([
+		{ number: 1, default_branch: null },
+		{ number: 2, default_branch: null },
+		{ number: 3, default_branch: "main" },
+	]);
+	expect(await claims()).toEqual([{ quest: "quest/m0/current.md" }, { quest: "quest/m0/release.md" }]);
 });
 
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {
