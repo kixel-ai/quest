@@ -655,17 +655,15 @@ test("review progress excludes read-only posts and orders a repeated seat with i
 	await insert(
 		db,
 		"review_round_orders",
-		turns
-			.slice(0, 3)
-			.map((session, i) => ({
-				...pull,
-				harness: "codex",
-				session,
-				round: 1,
-				seat: i === 2 ? "second" : "pick",
-				github_id: 1,
-				review_order: i + 1,
-			})),
+		turns.slice(0, 3).map((session, i) => ({
+			...pull,
+			harness: "codex",
+			session,
+			round: 1,
+			seat: i === 2 ? "second" : "pick",
+			github_id: 1,
+			review_order: i + 1,
+		})),
 	);
 	const progress = await rows<{ turn: string }>(
 		reader,
