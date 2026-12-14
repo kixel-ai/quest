@@ -1530,6 +1530,7 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 			},
 			{
 				path: ONE,
+				hosts: { os: [], arch: [], nix: false },
 				pr: null,
 				dependents: 1,
 				ready: true,
