@@ -8,7 +8,7 @@ import { type Round, review, savedReview, sessionFile } from "../packages/cli/sr
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, afk, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { codexReset, OVERRIDDEN, onGitHub, reviewersOf, moveBase } from "./review-shared";
+import { codexReset, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -280,7 +280,7 @@ fakes(
 		const writes = onGitHub(s.repo, [pull]);
 		try {
 			const first = await quest("--root", s.repo, "review");
-			expect(first.stderr).toBe(OVERRIDDEN);
+			expect(first.stderr).toBe("");
 			expect(first.code).toBe(0);
 			expect(first.stdout).toContain("record https://github.com/acme/widget/pull/7\n");
 			const head = git(s.repo, "rev-parse", "HEAD");

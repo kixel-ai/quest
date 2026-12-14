@@ -7,7 +7,7 @@ import { implementer, recorded, sameModel } from "../packages/cli/src/models-rec
 import { writeTokens } from "./kixel-fakes";
 import { FINDING, KIXEL, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { OVERRIDDEN, type FakePull, onGitHub } from "./review-shared";
+import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -39,7 +39,7 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 	const writes = onGitHub(s.repo, [pull], true);
 	try {
 		const result = await quest("--root", join(s.repo, "src"), "review");
-		expect(result.stderr).toBe(OVERRIDDEN);
+		expect(result.stderr).toBe("");
 		expect(result.stdout).toContain("record https://github.com/upstream/widget/pull/11\n");
 		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({ repository: "upstream/widget", number: 11 });
 	} finally {
@@ -234,14 +234,14 @@ fakes(
 
 			// A fetch that reads another base than the fork's, as through a mirror behind it, sets no status GitHub's
 			// merge base would not bind.
-			writes.forkMergeBase = "e".repeat(40);
+			writes.liveForkTip = head;
 			const mirrored = await quest("--root", s.repo, "review");
 			expect(mirrored.code).toBe(1);
 			expect(mirrored.stdout).toContain(
-				`; status refused: GitHub's merge base of ${head} with acme/widget's main is ${"e".repeat(40)}, but this checkout reviewed it from `,
+				`; status refused: GitHub's merge base of ${head} with acme/widget's main is ${head}, but this checkout reviewed it from `,
 			);
 			expect(writes.statuses).toHaveLength(1);
-			writes.forkMergeBase = undefined;
+			writes.liveForkTip = undefined;
 
 			// A fetched base behind the fork's, even with the same merge base, fails before any reviewer runs, since the
 			// reviewers would read rules the fork may have changed.
@@ -591,7 +591,7 @@ fakes("the PR's Models record sizes the review", async () => {
 	try {
 		// Flags override the record: level XS runs Astra low + Opus medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
-		expect(flagged.stderr).toBe(OVERRIDDEN);
+		expect(flagged.stderr).toBe("");
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ low\n/);
 
 		// The writer's own model may review it: Astra reviews Astra's work (level S: Astra medium).

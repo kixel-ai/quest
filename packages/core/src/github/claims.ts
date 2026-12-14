@@ -10,7 +10,8 @@ import {
 	handedBack,
 	landed,
 } from "../core";
-import { METADATA_TTL, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import { METADATA_TTL, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import { login } from "./online-review";
 import { permission } from "./permission";
 import { QUEUE_CHECK } from "./land";
 
@@ -24,29 +25,52 @@ async function authored(
 	github: GitHubReader,
 	repository: Repository,
 ): Promise<{ pull: OpenPull; author: string | null }[]> {
-	const rows = await github.all(`${repositoryPath(repository)}/pulls?state=open&per_page=100`);
-	return rows.map((row) => {
-		const user = row.user === null || row.user === undefined ? null : object(row.user);
-		return { pull: openPull(row), author: user === null ? null : string(user.login) };
-	});
+	const rows = [];
+	for await (const row of pages(async (after) => {
+		const data = await github.graphql(
+			`query OpenPulls($owner:String!, $repo:String!, $after:String) {
+			repository(owner:$owner, name:$repo) {
+				pullRequests(states:OPEN, first:100, after:$after) {
+					pageInfo { hasNextPage endCursor }
+					nodes {
+						number url headRefName baseRefName headRefOid headRepository { nameWithOwner }
+						isDraft createdAt updatedAt body author { __typename login }
+					}
+				}
+			}
+		}`,
+			{ ...repository, after },
+		);
+		return object(data.repository).pullRequests;
+	})) {
+		const body = row.body === "" ? "" : string(row.body);
+		const pull = {
+			number: Number(row.number),
+			url: string(row.url),
+			branch: string(row.headRefName),
+			base: string(row.baseRefName),
+			head: row.headRepository === null ? null : string(object(row.headRepository).nameWithOwner),
+			sha: string(row.headRefOid),
+			draft: row.isDraft === true,
+			created: Date.parse(string(row.createdAt)),
+			updated: Date.parse(string(row.updatedAt)),
+			handedBack: handedBack(body),
+			body,
+		};
+		rows.push({ pull, author: login(row.author) });
+	}
+	return rows;
 }
 
-function openPull(row: ObjectValue): OpenPull {
-	const head = object(row.head);
-	const repo = head.repo === null || head.repo === undefined ? null : object(head.repo);
-	return {
-		number: Number(row.number),
-		url: string(row.html_url),
-		branch: string(head.ref),
-		base: string(object(row.base).ref),
-		head: repo === null ? null : string(repo.full_name),
-		...(typeof head.sha === "string" ? { sha: head.sha } : {}),
-		draft: row.draft === true,
-		created: Date.parse(string(row.created_at)),
-		updated: Date.parse(string(row.updated_at)),
-		handedBack: typeof row.body === "string" && handedBack(row.body),
-		body: typeof row.body === "string" ? row.body : "",
-	};
+async function* pages(read: (after: string | null) => Promise<unknown>) {
+	let after: string | null = null;
+	for (;;) {
+		const page = object(await read(after));
+		yield* array(page.nodes);
+		const info = object(page.pageInfo);
+		if (info.hasNextPage === false) return;
+		after = string(info.endCursor);
+	}
 }
 
 /** The open PRs from `branch`, earliest first: the first one holds the claim. */
@@ -136,12 +160,29 @@ export async function mergedPulls(
 	head: Repository,
 	branch: string,
 ): Promise<{ head: string; url: string; base: string }[]> {
-	const query = new URLSearchParams({ state: "closed", head: `${head.owner}:${branch}`, per_page: "100" });
-	const rows = await github.all(`${repositoryPath(repository)}/pulls?${query}`);
-	const heads = await Promise.all(rows.map((row) => landedHeads(github, repository, row)));
-	return rows.flatMap((row, i) =>
-		heads[i]!.map((sha) => ({ head: sha, url: string(row.html_url), base: string(object(row.base).ref) })),
-	);
+	const pulls = [];
+	const name = `${head.owner}/${head.repo}`.toLowerCase();
+	for await (const row of pages(async (after) => {
+		const data = await github.graphql(
+			`query ClosedPulls($owner:String!, $repo:String!, $branch:String!, $after:String) {
+			repository(owner:$owner, name:$repo) {
+				pullRequests(states:[CLOSED,MERGED], headRefName:$branch, first:100, after:$after) {
+					pageInfo { hasNextPage endCursor }
+					nodes { number url state headRefOid baseRefName headRepository { nameWithOwner } mergeCommit { oid } }
+				}
+			}
+		}`,
+			{ ...repository, branch, after },
+		);
+		return object(data.repository).pullRequests;
+	})) {
+		// headRefName matches across forks, including unrelated branches of the same name.
+		if (row.headRepository === null || string(object(row.headRepository).nameWithOwner).toLowerCase() !== name)
+			continue;
+		for (const sha of await landedHeads(github, repository, row))
+			pulls.push({ head: sha, url: string(row.url), base: string(row.baseRefName) });
+	}
+	return pulls;
 }
 
 /** The login Kixel Quest's queue comments as: a `[bot]` login names one GitHub App, so no one else can post as it. */
@@ -172,27 +213,63 @@ async function receipts(
 	repository: Repository,
 	number: number,
 ): Promise<{ commit: string; tested: string }[]> {
-	const path = repositoryPath(repository);
-	const comments = await github.all(`${path}/issues/${number}/comments?per_page=100`);
 	const found: { commit: string; tested: string }[] = [];
-	for (const comment of comments) {
-		if (comment.user == null || comment.updated_at !== comment.created_at) continue;
+	for await (const comment of pages(async (after) => {
+		const data = await github.graphql(
+			`query LandingComments($owner:String!, $repo:String!, $number:Int!, $after:String) {
+			repository(owner:$owner, name:$repo) {
+				pullRequest(number:$number) {
+					comments(first:100, after:$after) {
+						pageInfo { hasNextPage endCursor }
+						nodes { body lastEditedAt author { __typename login } }
+					}
+				}
+			}
+		}`,
+			{ ...repository, number, after },
+		);
+		return object(object(data.repository).pullRequest).comments;
+	})) {
+		if (comment.lastEditedAt !== null || comment.author == null || object(comment.author).__typename !== "Bot")
+			continue;
 		const marker = LANDED.exec(String(comment.body ?? ""));
 		if (marker === null) continue;
 		const receipt = { commit: marker[1]!, tested: marker[2]! };
-		const app = comment.performed_via_github_app == null ? null : object(comment.performed_via_github_app).id;
-		if (object(comment.user).login === QUEUE_APP) found.push(receipt);
-		else if (typeof app === "number" && string(object(comment.user).login).endsWith("[bot]")) {
-			const query = new URLSearchParams({ check_name: QUEUE_CHECK, app_id: String(app), per_page: "1" });
-			const response = await github.request(`${path}/commits/${receipt.tested}/check-runs?${query}`);
-			if (Number(object(await response.json()).total_count) > 0) found.push(receipt);
-		}
+		const bot = login(comment.author);
+		if (bot === QUEUE_APP || (await checked(github, repository, receipt.tested, bot))) found.push(receipt);
 	}
 	return found;
 }
 
+// GraphQL names a bot by its App slug, not the App's numeric database ID.
+async function checked(github: GitHubReader, repository: Repository, oid: string, bot: string | null) {
+	for await (const context of pages(async (after) => {
+		const data = await github.graphql(
+			`query QueueChecks($owner:String!, $repo:String!, $oid:GitObjectID!, $after:String) {
+			repository(owner:$owner, name:$repo) {
+				object(oid:$oid) { ... on Commit {
+					statusCheckRollup { contexts(first:100, after:$after) {
+						pageInfo { hasNextPage endCursor }
+						nodes { ... on CheckRun { name checkSuite { app { slug } } } }
+					} }
+				} }
+			}
+		}`,
+			{ ...repository, oid, after },
+		);
+		const commit = object(data.repository).object;
+		const rollup = commit == null ? null : object(commit).statusCheckRollup;
+		return rollup == null ? { nodes: [], pageInfo: { hasNextPage: false } } : object(rollup).contexts;
+	})) {
+		if (context.name !== QUEUE_CHECK || context.checkSuite == null) continue;
+		const app = object(context.checkSuite).app;
+		if (app != null && `${string(object(app).slug)}[bot]` === bot) return true;
+	}
+	return false;
+}
+
 /**
- * The heads at which the PR `row`, as REST returns it, landed in `repository`, none when it did not: its head when
+ * The heads at which the PR `row`, as GraphQL returns it, landed in `repository`, none when it did not: its head when
  * GitHub marked it merged, with the head Kixel Quest's queue tested when the queue moved its branch to the squash
  * commit that landed; or, when it is closed and the queue, which closes a PR whose head it cannot move, commented that
  * it landed it, both the head the queue tested and the commit that landed, provided the PR's head is still one of them
@@ -200,17 +277,30 @@ async function receipts(
  * someone edited since is not the queue's word.
  */
 export async function landedHeads(github: GitHubReader, repository: Repository, row: ObjectValue): Promise<string[]> {
-	const head = () => string(object(row.head).sha);
-	if (typeof row.merged_at === "string") {
+	const head = () => string(row.headRefOid);
+	if (row.state === "MERGED") {
 		// GitHub's merge made a commit of its own, so no queue moved the branch to the commit that landed.
-		if (typeof row.merge_commit_sha === "string" && row.merge_commit_sha !== head()) return [head()];
+		if (row.mergeCommit != null && string(object(row.mergeCommit).oid) !== head()) return [head()];
 		const moved = (await receipts(github, repository, Number(row.number))).find(({ commit }) => commit === head());
 		return moved && moved.tested !== head() ? [moved.tested, head()] : [head()];
 	}
-	if (row.state !== "closed") return [];
+	if (row.state !== "CLOSED") return [];
 	for (const { commit, tested } of await receipts(github, repository, Number(row.number))) {
 		if (head() !== commit && head() !== tested) continue;
-		if (await reaches(github, repository, commit, string(object(row.base).ref))) return [tested, commit];
+		const data = await github.graphql(
+			`query LandingBase($owner:String!, $repo:String!, $base:String!, $commit:String!) {
+			repository(owner:$owner, name:$repo) {
+				ref(qualifiedName:$base) { compare(headRef:$commit) { status headTarget { oid } } }
+			}
+		}`,
+			{ ...repository, base: `refs/heads/${string(row.baseRefName)}`, commit },
+		);
+		const ref = object(data.repository).ref;
+		const comparison = ref == null ? null : object(ref).compare;
+		if (comparison == null) continue;
+		const { status, headTarget } = object(comparison);
+		if ((status === "BEHIND" || status === "IDENTICAL") && object(headTarget).oid === commit)
+			return [tested, commit];
 	}
 	return [];
 }

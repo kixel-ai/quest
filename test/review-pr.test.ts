@@ -85,10 +85,20 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 	await expect(selected.verify("PR body for security review")).rejects.toThrow("body changed");
 	await selected.latest(head);
 	await selected.newest(head, git(repo, "rev-parse", "main"));
-	expect(requests.slice(1)).toEqual([
-		"/repos/upstream/widget/pulls/7",
-		...Array(2).fill(`/repos/upstream/widget/commits/${head}/statuses`),
-	]);
+	expect(requests.slice(1)).toEqual(["/graphql", "/graphql", "/graphql"]);
+	pull.sha = "e".repeat(40);
+	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
+	pull.sha = head;
+	pull.base = "release";
+	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
+	pull.base = "main";
+
+	// An intervening review of another diff must not hide this PR's latest status.
+	const from = git(repo, "rev-parse", "main");
+	await selected.attest({ head, from, state: "failure", description: "first" });
+	await selected.attest({ head, from: "f".repeat(40), state: "failure", description: "second" });
+	expect(await selected.newest(head, from)).toBe(1);
+	expect((await selected.latest(head))?.id).toBe(2);
 
 	// A private push target cannot change the repository an explicit --pr fetches from.
 	git(repo, "remote", "set-url", "--push", "upstream", "https://github.com/acme/widget.git");
