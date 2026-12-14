@@ -183,10 +183,20 @@ async function merged(
 	if (file === null) throw new Refusal(`${url} retires ${quest}, but ${trunk} has no such quest left to delete`);
 	if (!(await deletesOnly(github, path, trunk, sha, file)))
 		throw new Refusal(`${url} retires ${quest} only by deleting it, but head ${sha} changes more than that`);
-	const row = object(await (await github.request(`${path}/pulls/${target.number}`)).json());
-	const into = string(object(row.base).ref);
-	const from = string(object(row.head).ref);
-	const named = string(row.html_url);
+	const data = await github.graphql(
+		`query Backport($owner:String!, $repo:String!, $number:Int!) {
+			repository(owner:$owner, name:$repo) {
+				pullRequest(number:$number) {
+					number url state headRefName headRefOid baseRefName mergeCommit { oid }
+				}
+			}
+		}`,
+		{ owner: pull.owner, repo: pull.repo, number: target.number },
+	);
+	const row = object(object(data.repository).pullRequest);
+	const into = string(row.baseRefName);
+	const from = string(row.headRefName);
+	const named = string(row.url);
 	if (from !== branch || into !== target.base)
 		throw new Refusal(
 			`${url} retires ${quest}, but ${named} is from ${from} into ${into}, not ${branch} into ${target.base}`,
