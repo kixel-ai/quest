@@ -198,6 +198,7 @@ export function memoryResponseCache(maxEntries = 256, maxBytes = 8 * 1024 * 1024
 	const entries = new Map<string, { value: CachedResponse; bytes: number }>();
 	let total = 0;
 	return {
+		memoryOnly: true,
 		async get(key) {
 			const hit = entries.get(key);
 			if (!hit) return undefined;

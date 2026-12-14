@@ -97,6 +97,8 @@ export interface CachedResponse {
 
 /** Stored GET answers by an opaque key, a hex SHA-256 that covers the token, so no token is stored. */
 export interface ResponseCache {
+	/** Process-local polling caches can revalidate without ever persisting an answer. */
+	readonly memoryOnly?: true;
 	get(key: string): Promise<CachedResponse | undefined>;
 	set(key: string, entry: CachedResponse): Promise<void>;
 }
@@ -344,7 +346,8 @@ export class GitHubReader {
 		const accept = options.accept ?? json;
 		const get = options.body === undefined && options.method === undefined;
 		const digest = options.read === "digest";
-		const named = pathRepository(url.pathname);
+		const memoryOnly = this.cache?.memoryOnly;
+		const named = memoryOnly ? null : pathRepository(url.pathname);
 		const advisory = url.pathname.split("/").includes("security-advisories");
 		// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
 		if (get && this.cache && !advisory && named && !named.metadata && !this.isolation.has(named.key)) {
@@ -374,7 +377,7 @@ export class GitHubReader {
 		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
 		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
 		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
-		const cached = stored && sensitive(url, this.isolation, stored.body) ? undefined : stored;
+		const cached = stored && !memoryOnly && sensitive(url, this.isolation, stored.body) ? undefined : stored;
 		if (cached && options.ttl !== undefined) {
 			const age = this.deps.now() - cached.cachedAt;
 			// A clock set back leaves an age below zero, which proves nothing about freshness.
@@ -433,7 +436,10 @@ export class GitHubReader {
 					const etag = headers.get("etag");
 					// Classifies the repository a metadata answer describes, whether or not it is kept.
 					const hidden =
-						"text" in read && response.ok && sensitive(url, this.isolation, digest ? undefined : read.text);
+						!memoryOnly &&
+						"text" in read &&
+						response.ok &&
+						sensitive(url, this.isolation, digest ? undefined : read.text);
 					if (
 						"text" in read &&
 						key !== undefined &&
