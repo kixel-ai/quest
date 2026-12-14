@@ -4010,11 +4010,13 @@ at one minute and doubles up to six hours. A flush checks for a missing token-ma
 
 After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), a flush posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
-first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
-this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
-role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
-whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
-or was typed instead; and the minutes the person took. It names the one PR its question or header links by URL, if
+first and split into posts under its 1 MB limit. Each answer to a blocking or asynchronous question in a local
+transcript is one decision. Its session and position identify it on resend. Questions asked together share the
+harness call ID in `dialogId` so their wait counts once. The decision sends the elapsed milliseconds when known.
+The call's start time stays local to the calculation. The decision also includes the asking session's role,
+harness, main model and effort, the question category, and how the answer compared with the recommendation.
+A typed "whatever you recommend" counts as agreement. Other answers distinguish another option from a typed reply.
+It names the one PR its question or header links by URL, if
 that PR is among those read; otherwise a coordinating, merging, advising, or auditing session's names none, and
 another role's names the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
 branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch
