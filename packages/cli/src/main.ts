@@ -151,10 +151,8 @@ import {
 	type HookEntry,
 	agyHook,
 	WORKTREE_HOOKS,
-	checkPin,
 	hook as handleHook,
 	hookState,
-	PIN_COMMANDS,
 	setup,
 	targets,
 } from "./hooks";
@@ -707,8 +705,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
 				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also compares its skill stubs with what " +
-				"this binary ships, reporting missing, outdated, or retired stubs. " +
+				"A repository's own check also reports missing or invalid skill stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
 				"checks a PR whose stubs follow the PR's own skills, and also skips the quest.toml " +
@@ -736,7 +733,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
-		.option("--no-stubs", "Skip the comparison of skill stubs with this binary's, and skip the quest.toml check")
+		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
 		.option(
 			"--fix",
 			"First drop list links to quests the history deleted and epics' links to their own quests, and promote misleveled section headings",
@@ -2772,9 +2769,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, " +
-				"this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings with their file, line, and severity. " +
+				"this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
 				"The interim status's node ID lets quest status identify the stored post. Its numeric ID orders one person's reviewer sessions in a seat. The post goes " +
-				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
+				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
 				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets the status to failure " +
@@ -3503,7 +3500,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Print a skill's instructions, or list the skills with no name")
 		.description(
 			"Print a skill's instructions, or list the skills with no name.\n\n" +
-				"A repository installs only a stub per skill, so the pinned binary decides what every agent follows. " +
+				"A repository installs only a stub per skill, so the installed binary determines which instructions an agent follows. " +
 				"Claude Code's stub runs this when the skill is invoked and reads its output in place; the stub other " +
 				"agents read asks them to run it. It prints the skill's own instructions, then each skill it builds " +
 				"on, then the quest guide's sections any of them use, so one call holds everything the skill needs.",
@@ -3686,12 +3683,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"checkout, which a Codex rollout never records. With --codex, the event is Codex's. PreToolUse denies a " +
 				"shell call or question dialog that breaks a checked rule, naming the rule: a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, `pkill` or `killall`, " +
-				"`stress` or `stress-ng`, or a question dialog " +
+				"`stress` or `stress-ng`, `gh run view --job` with `--log` or `--log-failed`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
-				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
+				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push, rebase, or single job log the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
-				"For a bare quest call it first runs `quest hook --pin` inside Bash, which fails when the Nix pin Bash resolves lacks --claude-session for that command, naming the pin and how to update it. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Stop and SubagentStop refuse to end the " +
 				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
@@ -3711,18 +3707,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
 		.option("--packs", "Print only the primary language packs for Claude Code's start event")
-		.addOption(
-			new Option("--pin <command>", "Fail when the quest on PATH lacks --claude-session for the command")
-				.choices(PIN_COMMANDS)
-				.hideHelp(),
-		)
-		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean; pin?: (typeof PIN_COMMANDS)[number] }) => {
-			if ([options.codex, options.agy, options.packs, options.pin].filter(Boolean).length > 1)
-				throw new UsageError("--codex, --agy, --packs, and --pin name different hooks");
-			if (options.pin) {
-				checkPin(options.pin, { env: process.env, entry: out.entry });
-				return;
-			}
+		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
+			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
+				throw new UsageError("--codex, --agy, and --packs name different hooks");
 			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
@@ -3730,7 +3717,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			out.stdout(
 				handleHook(JSON.parse(readFileSync(0, "utf8")), {
 					env: process.env,
-					entry: out.entry,
 					codex: options.codex === true,
 					packs: options.packs === true,
 					flush: flushRecords,

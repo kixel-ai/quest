@@ -779,6 +779,21 @@ describe("start on GitHub", () => {
 		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
 	});
 
+	for (const conflict of ["quest/m0/epic", `${BRANCH}/child`]) {
+		test(`local branch ${conflict} blocks the claim before publication`, async () => {
+			const bare = upstream();
+			const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+			const github = new FakeGitHub();
+			git(work, "branch", conflict);
+			const before = git(work, "rev-parse", conflict);
+
+			await expect(start(work, github)).rejects.toThrow(`local branch ${conflict} conflicts with ${BRANCH}`);
+			expect(git(work, "rev-parse", conflict)).toBe(before);
+			expect(tip(bare)).toBe("");
+			expect(github.pulls).toEqual([]);
+		});
+	}
+
 	test("a local branch with commits past its merged PR is refused before any claim is pushed", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });

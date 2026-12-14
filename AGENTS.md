@@ -13,7 +13,7 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 
 ## Development
 
-- In this checkout, `quest` means `bun run --silent quest` (the dev shell's `quest` is pinned for the merge driver). Run `quest review` and `quest merge` with an installed `quest` outside the checkout (such as `~/.nix-profile/bin/quest`, passing `--root` as needed).
+- In this checkout, `quest` means `bun run --silent quest`. Run `quest review` and `quest merge` with an installed `quest` outside the checkout (such as `~/.nix-profile/bin/quest`, passing `--root` as needed).
 - Keep `README.md` examples consistent with `--help` output.
 - Worktrees live under `.worktrees/`.
 - Run `just check` and `just test` before handing off; a missing tool is a failure, not a check to skip.

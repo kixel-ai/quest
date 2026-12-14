@@ -358,7 +358,7 @@ fakes("a later round checks only what changed since the reviewed head, and the o
 
 const NOTE = { file: "src/lib.ts", line: 1, severity: "low", title: "Name the constant", body: "x says nothing." };
 
-fakes("a low finding is a note: printed, never posted, numbered, answered, or held against the head", async () => {
+fakes("a low finding is a note: printed and posted, never numbered, answered, or held against the head", async () => {
 	const s = setup();
 	const pull = {
 		number: 7,
