@@ -10,7 +10,17 @@ import {
 	protectedReason,
 } from "../core";
 import { eachPull } from "./batch";
-import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import {
+	GitHubDeadline,
+	GitHubGraphQLError,
+	link,
+	type GitHubReader,
+	type ObjectValue,
+	array,
+	object,
+	repositoryPath,
+	string,
+} from "./client";
 import { permission } from "./permission";
 import { history } from "./history";
 import { canPush, pullAuthor } from "./signals";
@@ -104,15 +114,21 @@ const FORMER = `query FormerReviews($owner: String!, $repo: String!, $number: In
 	} }
 }`;
 
-async function* reviewedCommits(github: GitHubReader, pr: PullRequest, statuses?: ReviewStatus[]) {
-	for (const { oid } of statuses ?? (await reviewStatuses(github, pr))) yield oid;
+// GraphQL connections can contain null nodes when an old commit is gone.
+function availableNodes(nodes: unknown) {
+	return array(Array.isArray(nodes) ? nodes.filter((node) => node !== null) : nodes);
+}
+
+async function* reviewedCommits(github: GitHubReader, pr: PullRequest) {
+	for (const { oid } of await reviewStatuses(github, pr)) yield { sha: oid, former: false };
 	const { owner, repo, number } = pr;
 	const heads = new Set<string>();
 	let before: string | null = null;
 	for (;;) {
 		const data = await github.graphql(REWRITES, { owner, repo, number, before });
 		const events = object(object(object(data.repository).pullRequest).timelineItems);
-		for (const event of array(events.nodes)) heads.add(string(object(event.beforeCommit).oid));
+		for (const event of availableNodes(events.nodes))
+			if (event.beforeCommit != null) heads.add(string(object(event.beforeCommit).oid));
 		const page = object(events.pageInfo);
 		if (!page.hasPreviousPage) break;
 		before = string(page.startCursor);
@@ -120,12 +136,24 @@ async function* reviewedCommits(github: GitHubReader, pr: PullRequest, statuses?
 	for (const head of heads) {
 		before = null;
 		for (;;) {
-			const data = await github.graphql(FORMER, { owner, repo, number, head, before });
-			const base = object(object(object(data.repository).pullRequest).baseRef);
-			const commits = object(object(base.compare).commits);
-			for (const commit of array(commits.nodes))
+			let data;
+			try {
+				data = await github.graphql(FORMER, { owner, repo, number, head, before });
+			} catch (error) {
+				if (
+					error instanceof GitHubGraphQLError &&
+					error.types.every((type) => type === "NOT_FOUND" || type === "UNPROCESSABLE")
+				)
+					break;
+				throw error;
+			}
+			const base = object(object(data.repository).pullRequest).baseRef;
+			const compare = base == null ? null : object(base).compare;
+			if (compare == null) break;
+			const commits = object(object(compare).commits);
+			for (const commit of availableNodes(commits.nodes))
 				if (commit.status != null && object(commit.status).context != null)
-					yield string(commit.oid).toLowerCase();
+					yield { sha: string(commit.oid).toLowerCase(), former: true };
 			const page = object(commits.pageInfo);
 			if (!page.hasPreviousPage) break;
 			before = string(page.startCursor);
@@ -141,32 +169,34 @@ async function* reviewedCommits(github: GitHubReader, pr: PullRequest, statuses?
  * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
  * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(
-	github: GitHubReader,
-	pr: PullRequest & { base: string },
-	statuses?: ReviewStatus[],
-): Promise<boolean> {
+export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
 	const reviewed = new Set<string>();
 	const writers = new Map<string, boolean>();
-	for await (const sha of reviewedCommits(github, pr, statuses)) {
+	for await (const { sha, former } of reviewedCommits(github, pr)) {
 		if (reviewed.has(sha)) continue;
 		reviewed.add(sha);
-		const rows = await github.all(`${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`);
-		for (const row of rows) {
-			if (row.context !== REVIEW_CONTEXT) continue;
-			const description = typeof row.description === "string" ? row.description : "";
-			if (ATTESTED.exec(description)?.[5] === undefined) continue;
-			const user = row.creator == null ? null : object(row.creator);
-			const key = user === null ? "" : `${String(user.type)}:${String(user.login).toLowerCase()}`;
-			if (!writers.has(key)) {
-				// REST names the creator's kind `type`, where the gate's GraphQL read names it `__typename`.
-				const creator = user === null ? null : { __typename: user.type, login: user.login };
-				const fault = await writerFault(github, pr, sha, { creator });
-				// A permission GitHub will not show says nothing either way, and dropping the hold on it is unsafe.
-				if (fault?.unreadable) throw new Error(fault.why);
-				writers.set(key, fault === null);
+		let path: string | undefined = `${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`;
+		while (path) {
+			const page = await github.request(path, { allow: former ? [404, 422] : [] });
+			if (!page.ok) break;
+			path = link(page, "next");
+			for (const row of array(await page.json())) {
+				if (row.context !== REVIEW_CONTEXT) continue;
+				const description = typeof row.description === "string" ? row.description : "";
+				if (ATTESTED.exec(description)?.[5] === undefined) continue;
+				if (await bindingFault(github, pr, sha, row.target_url)) continue;
+				const user = row.creator == null ? null : object(row.creator);
+				const key = user === null ? "" : `${String(user.type)}:${String(user.login).toLowerCase()}`;
+				if (!writers.has(key)) {
+					// REST names the creator's kind `type`, where the gate's GraphQL read names it `__typename`.
+					const creator = user === null ? null : { __typename: user.type, login: user.login };
+					const fault = await writerFault(github, pr, sha, { creator });
+					// A permission GitHub will not show says nothing either way, and dropping the hold on it is unsafe.
+					if (fault?.unreadable) throw new Error(fault.why);
+					writers.set(key, fault === null);
+				}
+				if (writers.get(key)) return true;
 			}
-			if (writers.get(key) && (await bindingFault(github, pr, sha, row.target_url)) === null) return true;
 		}
 	}
 	return false;

@@ -180,7 +180,7 @@ export interface Status {
 	 */
 	securityPassExempt: boolean;
 	/**
-	 * Whether trusted review history attests unsettled decisions
+	 * Whether the counted pass attests unsettled decisions
 	 * (`pending`) or none (`clear`); absent when no passing review counts, or from a Kixel Quest predating it. Only
 	 * `clear` permits automatic merge selection; `pending` never blocks a maintainer's pick.
 	 */

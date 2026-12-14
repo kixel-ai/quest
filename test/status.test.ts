@@ -7,7 +7,13 @@ import { statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
 import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
-import { attestation, bodyDigest, reviewTarget, unrecordedOutcome } from "../packages/core/src/github/review-trust";
+import {
+	attestation,
+	bodyDigest,
+	flaggedDecisions,
+	reviewTarget,
+	unrecordedOutcome,
+} from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,
@@ -1166,11 +1172,20 @@ describe("the review record", () => {
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
-	test("an older writer's plain pass cannot clear a held pass on the same commit", async () => {
-		const history = { [A]: [held(A)] };
-		const found = await read({ statuses: { [A]: passed(A) }, history });
-		expect(found.status.decisions).toBe("pending");
+	test("status uses the counted pass alone, but the next publication recovers a masked hold", async () => {
+		const options = {
+			statuses: { [A]: passed(A) },
+			history: { [A]: [held(A)] },
+		};
+		const found = await read(options);
+		expect(found.status.decisions).toBe("clear");
+		expect(found.fixture.permissionRequests).toEqual(["maintainer"]);
+		expect(await recover(options)).toBe(true);
 	});
+
+	function recover(options: Parameters<typeof setup>[1]) {
+		return flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), { ...pr, base: "main" });
+	}
 
 	function held(sha: string) {
 		return {
@@ -1182,18 +1197,29 @@ describe("the review record", () => {
 	}
 
 	test("a force push preserves a writer hold even on an ancestor of the removed head, only for its base", async () => {
-		const options = { statuses: { [A]: passed(A) }, formerHeads: { [C]: [B] } };
-		const readWith = async (row: Node) => (await read({ ...options, history: { [B]: [row] } })).status;
-		expect((await readWith(held(B))).decisions).toBe("pending");
-		expect((await readWith({ ...held(B), target_url: passed(A).targetUrl })).decisions).toBe("clear");
-		expect(
-			(
-				await readWith({
-					...held(B),
-					creator: { type: "User", login: "alice" },
-				})
-			).decisions,
-		).toBe("clear");
+		const readWith = (row: Node) => recover({ formerHeads: { [C]: [B] }, history: { [B]: [row] } });
+		expect(await readWith(held(B))).toBe(true);
+		expect(await readWith({ ...held(B), target_url: passed(A).targetUrl })).toBe(false);
+		expect(await readWith({ ...held(B), creator: { type: "User", login: "alice" } })).toBe(false);
+	});
+
+	test("unavailable comparisons cannot establish a hold on this base", async () => {
+		for (const mergeBase of [404, 422])
+			expect(
+				await recover({
+					formerHeads: { [C]: [B] },
+					history: { [B]: [held(B)] },
+					mergeBase,
+				}),
+			).toBe(false);
+	});
+
+	test("unavailable force-push events do not prevent recovery", async () => {
+		const formerHeads = { missing: null, [A]: null, [C]: [C, B] };
+		const git = async (url: URL) =>
+			url.pathname.endsWith(`/${C}/statuses`) ? new Response(null, { status: 404 }) : undefined;
+		expect(await recover({ formerHeads, git })).toBe(false);
+		expect(await recover({ formerHeads, git, history: { [B]: [held(B)] } })).toBe(true);
 	});
 
 	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {

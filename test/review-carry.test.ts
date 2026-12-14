@@ -266,6 +266,11 @@ describe("the land gate's trust", () => {
 		// The marker keeps an unrecorded status unrecorded, and a status without it reports none.
 		expect(unrecordedOutcome("Review: passed, unrecorded, decisions")).toBe("passed");
 		expect(unrecordedOutcome(flagged)).toBeNull();
+		expect(
+			await carriedReview(gate({ [A]: reviewStatus("FAILURE", `${open}, decisions`, A) }), base, A, [B]),
+		).toEqual({
+			refused: expect.stringContaining("attests no review quest reads"),
+		});
 		expect(unrecordedOutcome("Review: passed, decisions, unrecorded")).toBeNull();
 		expect(unrecordedOutcome("Review: passed, decisions, decisions")).toBeNull();
 	});

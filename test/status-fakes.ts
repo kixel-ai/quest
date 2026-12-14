@@ -144,7 +144,7 @@ export function setup(
 		 */
 		statuses?: Record<string, Node>;
 		history?: Record<string, Node[]>;
-		formerHeads?: Record<string, string[]>;
+		formerHeads?: Record<string, string[] | null>;
 		/** The status GitHub refuses every merge-base compare with, instead of naming `MERGE_BASE`. */
 		mergeBase?: number;
 		/** Each login's permission on the repository, or the status GitHub refuses it with; by default `maintainer` is an admin. */
@@ -269,7 +269,7 @@ export function setup(
 			}
 			if (request.query.includes("query ReviewRewrites(")) {
 				const nodes = Object.keys(options.formerHeads ?? {}).map((oid) => ({
-					beforeCommit: { oid },
+					beforeCommit: oid === "missing" ? null : { oid },
 				}));
 				const timelineItems = { nodes, pageInfo: { hasPreviousPage: false } };
 				return Response.json({
@@ -277,14 +277,16 @@ export function setup(
 				});
 			}
 			if (request.query.includes("query FormerReviews(")) {
-				const nodes = options.formerHeads![request.variables.head]!.map((oid) => ({
+				const nodes = options.formerHeads![request.variables.head]?.map((oid) => ({
 					oid,
 					status: { context: { id: oid } },
 				}));
 				const commits = { nodes, pageInfo: { hasPreviousPage: false } };
 				return Response.json({
 					data: {
-						repository: { pullRequest: { baseRef: { compare: { commits } } } },
+						repository: {
+							pullRequest: { baseRef: { compare: nodes ? { commits } : null } },
+						},
 					},
 				});
 			}

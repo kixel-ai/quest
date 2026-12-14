@@ -31,7 +31,6 @@ import { type Author, authorAccess, readSignals, requiredPosters } from "./signa
 import { login } from "./online-review";
 import {
 	countedReview,
-	flaggedDecisions,
 	type ReviewStatus,
 	reviewStatuses,
 	reviewStatusesOf,
@@ -238,11 +237,7 @@ export async function pullRequestStatus(
 			head: counted.oid,
 			localReview: counted.attested.outcome !== "passed with no local reviewer",
 		};
-		// Older writers can post a plain pass over a hold. Closed PRs have no automatic pick and may lack a base.
-		status.decisions =
-			counted.attested.decisions || (first!.state === "OPEN" && (await flaggedDecisions(github, pull, reviews)))
-				? "pending"
-				: "clear";
+		status.decisions = counted.attested.decisions ? "pending" : "clear";
 	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
 	// GitHub sends an empty body as "".
