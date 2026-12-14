@@ -154,7 +154,7 @@ test("only blocked draft writers may retry a failed check hook", () => {
 	const docs = readFileSync(join(import.meta.dirname, "../docs/context.md"), "utf8");
 	expect(docs.startsWith(CONTEXT.trim())).toBe(true);
 	const workspace = CONTEXT.split("## Workspace")[1]?.split("\n## ")[0] ?? "";
-	expect(workspace).toContain("draft first");
+	expect(workspace).toMatch(/with unpushed or unfinished work.*commit WIP.*draft first/);
 	expect(workspace).toMatch(
 		/normal `git push` first.*Only .*pre-push checks, tests or lints.*QUEST_DRAFT_CHECKPOINT=1 git push/,
 	);
