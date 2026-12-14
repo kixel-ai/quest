@@ -37,10 +37,10 @@ export function dashboardHosts(setting: string) {
 }
 
 // Keep complete samples, including errors and removed sources. Bound history to one sample per minute.
-export const historySQL = `SELECT host, started_at, incarnation, sample, captured_at, cadence_ms,
+export const historySQL = `SELECT host, started_at, incarnation, sample, captured_at, greatest(cadence_ms,60000) AS cadence_ms,
  groupArray(tuple(kind,id,status,observed_at,epoch,state,mapFromArrays(metrics.name,metrics.value))) AS sources
  FROM host_snapshots FINAL
  WHERE host IN {hosts:Array(String)} AND received_at >= toUnixTimestamp64Milli(now64(3)) - 7200000
- GROUP BY host,started_at,incarnation,sample,captured_at,cadence_ms
+ GROUP BY host,started_at,incarnation,sample,captured_at,host_snapshots.cadence_ms
  ORDER BY host,started_at DESC,incarnation DESC,sample DESC
  LIMIT 1 BY host,intDiv(min(received_at),60000)`;

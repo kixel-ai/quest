@@ -94,7 +94,7 @@ export function measurements(history: Frame[], live: Frame[], interval: number, 
 		const m = ram?.totalBytes ? 100 * (1 - ram.availableBytes / ram.totalBytes) : undefined;
 		const d = disk && disk[6].freeBytes / gib;
 		const f = disk?.[6].totalBytes ? (100 * disk[6].freeBytes) / disk[6].totalBytes : undefined;
-		const times = sources.flatMap((s) => (s[3] === null ? [] : [s[3]]));
+		const times = sources.flatMap((s) => (s[2] !== "ok" || s[3] === null ? [] : [s[3]]));
 		const at = times.length ? Math.min(...times) : null;
 		const alerts = sources.flatMap(([kind, id, status, , , state]) =>
 			status === "error" || state === "failed" || state === "low" || state === "missing"
@@ -126,7 +126,11 @@ export function measurements(history: Frame[], live: Frame[], interval: number, 
 	});
 }
 
-type Update = (host: string, status: "Connected" | "Disconnected" | "Unsupported" | "Missing", frame?: Frame) => void;
+type Update = (
+	host: string,
+	status: "Connected" | "Renewing" | "Disconnected" | "Unsupported" | "Missing",
+	frame?: Frame,
+) => void;
 
 async function read(origin: Origin.Producer, host: string, interval: number, update: Update, signal: AbortSignal) {
 	while (!signal.aborted) {
@@ -182,6 +186,7 @@ export async function subscribe(hosts: string[], interval: number, update: Updat
 		const cancel = new AbortController();
 		const signal = AbortSignal.any([stop, cancel.signal]);
 		const origin = new Origin.Producer();
+		let renewing = false;
 		let session: Connection.Session | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let readers: Promise<void>[] = [];
@@ -203,7 +208,11 @@ export async function subscribe(hosts: string[], interval: number, update: Updat
 			};
 			const remaining = expires - Date.now();
 			if (remaining <= 0) throw new Error();
-			timer = setTimeout(() => cancel.abort(), remaining * 0.95);
+			timer = setTimeout(() => {
+				renewing = true;
+				for (const host of hosts) update(host, "Renewing");
+				cancel.abort();
+			}, remaining * 0.95);
 			session = await Connection.connect({
 				url: new URL(relay),
 				tokens: [token],
@@ -225,7 +234,7 @@ export async function subscribe(hosts: string[], interval: number, update: Updat
 			cancel.abort();
 			await Promise.all(readers);
 		}
-		if (!stop.aborted) {
+		if (!stop.aborted && !renewing) {
 			for (const host of hosts) update(host, "Disconnected");
 			await pause(stop);
 		}

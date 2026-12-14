@@ -65,8 +65,11 @@ const hardware = (h) => (h.points ? h.latest : D.work.findLast((x) => x.h === h.
 const freshHardware = (h) => h.state === "Live";
 const fleet = new Map();
 let watching, tick;
-function sampleAge(at) {
-	return at == null ? "" : " · " + duration((Date.now() - at) / 1000) + " ago";
+function observationAge(at) {
+	return at == null ? "—" : `<span data-observed="${at}">${duration((Date.now() - at) / 1000)}</span>`;
+}
+function hostLabel(h) {
+	return e(h.label) + (h.latest?.at != null ? " · " + observationAge(h.latest.at) + " ago" : "");
 }
 function updateFleet() {
 	for (const h of hosts) {
@@ -78,6 +81,7 @@ function updateFleet() {
 		}
 		const points = measurements(entry.history, entry.live, D.interval, Date.now());
 		const last = points.at(-1);
+		if (entry.status === "Renewing" && Date.now() - entry.renewed > 3 * D.interval) entry.status = "Disconnected";
 		h.points = points;
 		h.series = gaps(points, "c");
 		h.latest = last;
@@ -87,22 +91,38 @@ function updateFleet() {
 				: entry.status === "Connected"
 					? "Stale"
 					: entry.status;
-		h.label = h.state + sampleAge(last?.at) + (entry.historyFailed ? " · History unavailable" : "");
+		h.label = h.state + (entry.historyFailed ? " · History unavailable" : "");
 		h.alerts = [...(last?.alerts ?? [])];
 		if (last) {
 			const prior = points.at(-2);
-			if (prior && last.at - prior.at <= 3 * prior.frame.cadence_ms && last.at > prior.at) {
+			if (prior)
 				for (const k of ["c", "m"]) {
+					const elapsed = last.observed[k] - prior.observed[k];
+					if (!(elapsed > 0 && elapsed <= 3 * prior.frame.cadence_ms)) continue;
 					const jump = last[k] - prior[k];
 					if (Math.abs(jump) >= 30)
 						h.alerts.push((k === "c" ? "CPU" : "RAM") + " " + (jump > 0 ? "+" : "") + num(jump) + " pp");
 				}
-			}
 		}
 		if (["Missing", "Disconnected", "Unsupported", "Stale"].includes(h.state)) h.alerts.push(h.state);
 	}
 }
+let dirty = false;
 function repaint() {
+	for (const el of document.querySelectorAll("[data-observed]"))
+		el.textContent = duration((Date.now() - Number(el.dataset.observed)) / 1000);
+	for (const h of hosts) {
+		if (
+			(h.state === "Renewing" && Date.now() - fleet.get(h.h).renewed > 3 * D.interval) ||
+			(h.latest?.at != null &&
+				h.state !== "Stale" &&
+				fleet.get(h.h).status === "Connected" &&
+				Date.now() - h.latest.at > 3 * D.interval)
+		)
+			dirty = true;
+	}
+	if (!dirty) return;
+	dirty = false;
 	const focus = document.activeElement?.dataset.do;
 	updateFleet();
 	if ($("fleet")) $("fleet").innerHTML = fleetMini();
@@ -116,7 +136,7 @@ function stopFleet() {
 	watching?.abort();
 	watching = null;
 	clearInterval(tick);
-	for (const entry of fleet.values()) entry.status = "Disconnected";
+	for (const entry of fleet.values()) entry.status = "Paused";
 }
 function watchFleet() {
 	if (document.hidden || !D || !D.live.length || !(page === "home" || (page === "perf" && perf === "Fleet")))
@@ -129,6 +149,12 @@ function watchFleet() {
 		D.interval,
 		(name, status, frame) => {
 			const entry = fleet.get(name);
+			if (status === "Missing" && entry.status === "Renewing") return;
+			if (status === "Renewing") {
+				if (entry.status !== "Connected") return;
+				entry.renewed = Date.now();
+			}
+			dirty = true;
 			entry.status = status === "Missing" && entry.live.length ? "Disconnected" : status;
 			if (frame) entry.live = mergeFrames(entry.live, [frame]).slice(-3);
 		},
@@ -139,10 +165,10 @@ window.addEventListener("pagehide", stopFleet);
 window.addEventListener("pageshow", watchFleet);
 function details(h) {
 	const last = h.latest;
-	if (!last) return note(e(h.label));
+	if (!last) return note(hostLabel(h));
 
 	return (
-		note(e(h.label) + " · " + e(last.frame.incarnation) + " · sample " + num(last.frame.sample)) +
+		note(hostLabel(h) + " · " + e(last.frame.incarnation) + " · sample " + num(last.frame.sample)) +
 		join(
 			[
 				["c", "CPU", "blue"],
@@ -172,7 +198,7 @@ function details(h) {
 				last.sources.map(([kind, id, status, at, epoch, state, metrics]) => [
 					e(kind + " / " + id),
 					e([status, state].filter(Boolean).join(" · ")),
-					at ? duration((Date.now() - at) / 1000) : "—",
+					observationAge(at),
 					Object.entries(metrics)
 						.map(([k, v]) => e(k.replace(/([A-Z])/g, " $1")) + " " + num(v))
 						.join("<br>") + (epoch ? "<br>Epoch " + e(epoch) : ""),
@@ -705,7 +731,7 @@ function fleetMini() {
 				const a = hardware(b);
 				return button(
 					"host:" + i,
-					`<span class="clip">${e(b.h)}</span>${join(["c", "m", "d"], (k) => `<span class="right mono ${freshHardware(b) ? "" : "muted"}">${k === "d" ? num(a?.d) : pct(a?.[k])}</span>`)}<small style="grid-column:1/-1">${e(b.label)}</small>`,
+					`<span class="clip">${e(b.h)}</span>${join(["c", "m", "d"], (k) => `<span class="right mono ${freshHardware(b) ? "" : "muted"}">${k === "d" ? num(a?.d) : pct(a?.[k])}</span>`)}<small style="grid-column:1/-1">${hostLabel(b)}</small>`,
 					"hostline",
 				);
 			},
@@ -1452,7 +1478,7 @@ function activity() {
 function hostPanel(h, i) {
 	let history = D.work.filter((x) => x.h === h.h),
 		last = hardware(h);
-	return `<div class="surface host"><div class="split"><h3 class="title">${icon("host", 16)}${e(h.h)}</h3>${pill(e(h.label), freshHardware(h) ? "blue" : "gold")}</div>
+	return `<div class="surface host"><div class="split"><h3 class="title">${icon("host", 16)}${e(h.h)}</h3>${pill(hostLabel(h), freshHardware(h) ? "blue" : "gold")}</div>
  ${join(
 		[
 			["c", "CPU", "blue"],
@@ -1900,7 +1926,9 @@ async function refresh(force = false, jump) {
 		const [base, extra, recorded] = await Promise.all([
 			fetchPage("overview", force),
 			detail ? fetchPage(detail, force) : null,
-			page === "home" || page === "perf" ? fetchData("/dashboard/hosts").catch(() => null) : null,
+			page === "home" || page === "perf" || page === "watch"
+				? fetchData("/dashboard/hosts").catch(() => null)
+				: undefined,
 		]);
 		if (id !== requestId) return;
 		if ($("drawer").classList.contains("open")) {
@@ -1914,7 +1942,7 @@ async function refresh(force = false, jump) {
 		D = { ...base.data, ...extra?.data, live: base.hosts, interval: base.interval };
 		for (const name of D.live) {
 			const entry = fleet.get(name) ?? { history: [], live: [], status: "Missing" };
-			entry.historyFailed = !recorded;
+			if (recorded !== undefined) entry.historyFailed = !recorded;
 			if (recorded) entry.history = recorded.filter((r) => r.host === name);
 			fleet.set(name, entry);
 		}
@@ -1964,7 +1992,6 @@ document.addEventListener("visibilitychange", () => {
 });
 function handleNav(target, jump) {
 	page = target;
-	watchFleet();
 	window.scrollTo(0, 0);
 	void refresh(false, jump);
 }
