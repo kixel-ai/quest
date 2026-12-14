@@ -102,6 +102,8 @@ export interface ModelSpend {
 	cost: number;
 	/** False when the cost is a lower bound: a request went unpriced or a transcript line was unreadable. */
 	complete: boolean;
+	/** Distinct token-max pricing gaps in first-seen order. New catalogs may introduce new codes. */
+	unpricedCodes?: string[];
 }
 
 /** One harness running one model at one effort, as `quest`'s ranked lists name an entry. */
@@ -166,6 +168,8 @@ export interface SessionRecord {
 	pulls: number[];
 	role: Role;
 	models: ModelSpend[];
+	/** Digest of the token-max catalog and pricing rules used for this session. */
+	catalogRevision?: string;
 	cost: number;
 	complete: boolean;
 	/** Its first and last request, ISO 8601 UTC. */
@@ -224,9 +228,8 @@ const {
 } = parser("session record");
 
 /**
- * `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part; only
- * `turns`, `rulesVersion`, and `breakerVerdict` may be absent, which senders older than them leave out. Only a
- * `breaking` session carries a verdict.
+ * `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part; older
+ * senders omit optional fields and rulesVersion. Only a `breaking` session carries a verdict.
  */
 export function parseRecord(value: unknown): SessionRecord {
 	if (!isObject(value)) return fail("not an object");
@@ -240,6 +243,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		"pulls",
 		"role",
 		"models",
+		"catalogRevision",
 		"cost",
 		"complete",
 		"start",
@@ -262,7 +266,11 @@ export function parseRecord(value: unknown): SessionRecord {
 	const repository = ownerRepo(value.repository, "repository");
 	const quest = maybe(value.quest, "quest");
 	if (quest !== null && !/^quest\/.+\.md$/.test(quest)) fail("quest is not a quest path");
+	const revision = value.catalogRevision;
+	if (revision !== undefined && (typeof revision !== "string" || !/^[0-9a-f]{16}$/.test(revision)))
+		return fail("catalogRevision");
 	const record: SessionRecord = {
+		...(revision === undefined ? {} : { catalogRevision: revision }),
 		harness: text(value.harness, "harness"),
 		session: maybe(value.session, "session"),
 		parent: maybe(value.parent, "parent"),
@@ -273,8 +281,23 @@ export function parseRecord(value: unknown): SessionRecord {
 		role: oneOf(value.role, ROLES, "role"),
 		models: models.map((m: unknown) => {
 			if (!isObject(m)) return fail("a model");
-			exact(m, ["model", "effort", "input", "cacheWrite", "cacheRead", "output", "cost", "complete"], "a model");
+			exact(
+				m,
+				["model", "effort", "input", "cacheWrite", "cacheRead", "output", "cost", "complete", "unpricedCodes"],
+				"a model",
+			);
+			const codes = m.unpricedCodes;
+			if (
+				codes !== undefined &&
+				(!Array.isArray(codes) ||
+					!codes.every(
+						(code: unknown) => typeof code === "string" && /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(code),
+					) ||
+					new Set(codes).size !== codes.length)
+			)
+				return fail("unpricedCodes");
 			return {
+				...(codes === undefined ? {} : { unpricedCodes: codes }),
 				model: maybe(m.model, "a model name"),
 				effort: maybe(m.effort, "an effort"),
 				input: count(m.input, "input tokens"),

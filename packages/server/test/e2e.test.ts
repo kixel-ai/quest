@@ -19,7 +19,7 @@ import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { type Endpoint, PATHS } from "../src/wire";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { admit, repositoryId } from "./seed";
+import { admit, repositoryId, pricingCodes } from "./seed";
 import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
@@ -150,9 +150,13 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	expect((await post("transcripts", transcript, INGEST_SECRET)).status).toBe(200);
 
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
-	expect(await read("SELECT session, host, rules_version FROM v_sessions ORDER BY session")).toEqual([
-		{ session: "s1", host: "laptop", rules_version: "v0.37.0" },
-		{ session: "s2", host: "laptop", rules_version: "unknown" },
+	expect(
+		await read(
+			"SELECT session, host, rules_version, unpriced_codes, catalog_revision FROM v_sessions ORDER BY session",
+		),
+	).toEqual([
+		{ session: "s1", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "v0.37.0" },
+		{ session: "s2", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "unknown" },
 	]);
 	expect(await read("SELECT number, session, seat FROM v_review_rounds ORDER BY number")).toEqual([
 		{ number: 7, session: "r1", seat: "pick" },
@@ -357,4 +361,29 @@ test("admitting a new holder of a name does not authorize outcomes on a revoked 
 		outcomes: late.outcomes,
 	});
 	expect(await read(`SELECT 1 FROM finding_outcomes WHERE repository = '${repository}'`)).toEqual([]);
+});
+
+test("pricing gaps survive ingest once per session per reason", async () => {
+	const catalogRevision = "0123456789abcdef";
+	const base = CANONICAL.records[0].records[0];
+	const model = { ...base.models[0], complete: false };
+	const record = {
+		...base,
+		session: "gaps",
+		complete: false,
+		catalogRevision,
+		models: [
+			{ ...model, unpricedCodes: pricingCodes },
+			{ ...model, model: "other", unpricedCodes: ["missing_usage"] },
+		],
+	};
+	const upload = (r: unknown) =>
+		post("records", { repositoryId: REPOSITORY_ID, records: [r], breakages: [] }, INGEST_SECRET);
+	expect((await upload(record)).status).toBe(200);
+	expect(await read("SELECT unpriced_codes, catalog_revision FROM v_sessions WHERE session = 'gaps'")).toEqual([
+		{ unpriced_codes: pricingCodes, catalog_revision: catalogRevision },
+	]);
+	for (const unpricedCodes of ["missing_usage", [false], ["bad code"], ["missing_usage", "missing_usage"]])
+		expect((await upload({ ...record, models: [{ ...model, unpricedCodes }] })).status).toBe(400);
+	expect((await upload({ ...record, catalogRevision: "unknown" })).status).toBe(400);
 });
