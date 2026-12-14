@@ -173,10 +173,12 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 			await response?.body?.cancel();
 			if (refused) result.unread.push(`${endpoint} refused ${refused.records.size} records: ${refused.reason}`);
-			if (oversized > 0)
-				result.unread.push(`${endpoint} takes no record over ${INGEST.records.limit} bytes; left ${oversized}`);
-			const sent = group.records.filter((r) => !refused?.records.has(r));
-			result.sent += sent.length - oversized;
+			if (oversized.size > 0)
+				result.unread.push(
+					`${endpoint} takes no record over ${INGEST.records.limit} bytes; left ${oversized.size}`,
+				);
+			const sent = group.records.filter((r) => !oversized.has(r) && !refused?.records.has(r));
+			result.sent += sent.length;
 			result.exact += sent.filter(priced).length;
 		}
 	}

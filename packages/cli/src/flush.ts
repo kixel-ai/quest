@@ -122,6 +122,7 @@ async function lockedPass(deps: FlushDependencies, log: (line: string) => void, 
 	for (let delay = 250; ; delay = Math.min(delay * 2, 5000)) {
 		const release = await deps.lock(path);
 		if (!release) {
+			if (delay === 250) log("waiting for another flush to release the pass lock");
 			await deps.sleep(delay);
 			continue;
 		}

@@ -44,7 +44,7 @@ import {
 	writeFailure,
 } from "../packages/cli/src/send";
 import { repriceIncomplete } from "../packages/cli/src/reprice";
-import { saveRouting, saveStarted } from "../packages/cli/src/routing";
+import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/sessions";
 import { run, tempDir } from "./fixture";
@@ -3009,14 +3009,14 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	const exact = (body: RecordUpload) => Buffer.byteLength(JSON.stringify(body));
 	const post = (body: RecordUpload, limit: number) =>
 		postIngest(fetch, URL_ + "/ingest/records", "static", body, limit);
-	expect((await post(one, exact(one))).oversized).toBe(0);
-	expect((await post(two, exact(two))).oversized).toBe(0);
+	expect((await post(one, exact(one))).oversized.size).toBe(0);
+	expect((await post(two, exact(two))).oversized.size).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(two)]);
 	sizes.length = 0;
 	// One byte less splits the pair, and leaves out a record that alone is over it.
-	expect((await post(two, exact(two) - 1)).oversized).toBe(0);
+	expect((await post(two, exact(two) - 1)).oversized.size).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(one)]);
-	expect((await post(one, exact(one) - 1)).oversized).toBe(1);
+	expect((await post(one, exact(one) - 1)).oversized.size).toBe(1);
 
 	// A post refused for good drops only its own records: the ones after it still post. A failure a retry may fix stops
 	// them, and is the answer, so the whole group is retried.
@@ -3301,6 +3301,57 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	again.deps.tokenMaxVersion = () => "0.2.0";
 	await sendPass(again.deps);
 	expect(again.uploads).toEqual([]);
+});
+
+test("automatic repricing keeps archived rollouts until attribution expires and preserves independent PR waits", async () => {
+	const env = home();
+	const root = checkout();
+	const dir = tempDir();
+	mkdirSync(join(dir, "sessions"));
+	mkdirSync(join(dir, "archived_sessions"));
+	const path = join(dir, "sessions", "rollout-old.jsonl");
+	const archive = join(dir, "archived_sessions", "rollout-old.jsonl");
+	writeFileSync(path, readFileSync(transcript()));
+	const sessions = (file: string) => [
+		unpriced(session("s1", "quest/m0/a", { files: [file] })),
+		unpriced(session("waiting", "fix/x", { files: [file] })),
+	];
+	queue(stopped(root), env);
+	queue({ ...stopped(root), session: "waiting" }, env);
+	await sendPass(sender(env, 200, sessions(path)).deps);
+	renameSync(path, archive);
+	const next = sender(env, 200, sessions(archive));
+	next.deps.tokenMaxVersion = () => "new";
+	await sendPass(next.deps);
+	expect(next.uploads).toHaveLength(1);
+	next.clock.now += ROUTING_AGE;
+	next.deps.tokenMaxVersion = () => "newer";
+	await sendPass(next.deps);
+	expect(next.uploads).toHaveLength(1);
+	expect(remembered(env)).toEqual(["waiting"]);
+	expect(rememberedFiles(env).get("waiting")!.incomplete).toBeUndefined();
+});
+
+test("a broken pricing index or version probe reports failure without blocking queued uploads", async () => {
+	const env = home();
+	const root = checkout();
+	const sent = sender(env, 200, [unpriced(session("s1", "quest/m0/a", { files: [transcript()] }))]);
+	queue(stopped(root), env);
+	await sendPass(sent.deps);
+	const stray = join(env.XDG_STATE_HOME!, "quest", "records", "remembered", "bad");
+	mkdirSync(stray);
+	writeFileSync(join(stray, "bad.json"), "{}");
+	queue(stopped(root), env);
+	await expect(sendPass(sent.deps)).rejects.toThrow("holds no remembered session");
+	expect(sent.uploads).toHaveLength(2);
+	rmSync(stray, { recursive: true });
+	sent.deps.tokenMaxVersion = () => {
+		throw new Error("version failed");
+	};
+	queue(stopped(root), env);
+	await expect(sendPass(sent.deps)).rejects.toThrow("version failed");
+	expect(sent.uploads).toHaveLength(3);
+	expect(pending(env)).toEqual([]);
 });
 
 test("an incomplete session whose transcript is gone is forgotten, not queued, on a token-max upgrade", async () => {

@@ -43,7 +43,7 @@ import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
 import { priced } from "./records";
-import { readRouting, readStarted, saveRouting } from "./routing";
+import { ROUTING_AGE, readRouting, readStarted, saveRouting, transcriptStays } from "./routing";
 import { questRoot } from "./rules";
 import {
 	type Pins,
@@ -517,7 +517,20 @@ const routeFor = (queuedFor: string, current: string) =>
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
-	requeueRepriced(deps);
+	// A failed version probe must not prevent an otherwise working sessions export.
+	let installed: string | null | undefined;
+	const tokenMaxVersion = () => {
+		if (installed === undefined) {
+			try {
+				installed = deps.tokenMaxVersion();
+			} catch (error) {
+				out.failures.push(String(error));
+				installed = null;
+			}
+		}
+		return installed;
+	};
+	requeueRepriced({ ...deps, tokenMaxVersion }, out);
 	const queued = queuedByUrl(dir);
 	// One read of the ingest settings routes and authorizes the whole pass, so an `ingest.json` edit mid-pass cannot
 	// pair one version's destination with another's token; the next pass follows the edit.
@@ -564,7 +577,7 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	for (const ready of uploads.values()) {
 		due = true;
 		try {
-			await sendTo({ ...deps, sessions }, dir, ready, out);
+			await sendTo({ ...deps, sessions, tokenMaxVersion }, dir, ready, out);
 		} catch (error) {
 			out.failures.push(`${ready.url}: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -758,7 +771,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		for (const [id, { group }] of groups) failed(id, group[0]!.pending.origin, error);
 		return;
 	}
-	if (sessions === null || version === null)
+	if (sessions === null)
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
@@ -911,12 +924,12 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				? await postIngest(deps.fetch, endpoint, token, upload, INGEST.records.limit)
 				: {
 						response: await post(deps.fetch, endpoint, token, upload),
-						oversized: 0,
+						oversized: new Set<SessionRecord>(),
 						refused: undefined,
 					};
-			if (oversized > 0)
+			if (oversized.size > 0)
 				notes.push(
-					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized}`,
+					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized.size}`,
 				);
 			if (response !== null && (response.status === 401 || response.status === 403)) {
 				refuseAll(response.status, url, key(repository), upload.records.length);
@@ -1154,9 +1167,9 @@ export async function postIngest(
 	token: string,
 	upload: RecordUpload,
 	limit: number = INGEST.records.limit,
-): Promise<{ response: Response | null; oversized: number; refused?: IngestRefusal }> {
+): Promise<{ response: Response | null; oversized: Set<SessionRecord>; refused?: IngestRefusal }> {
 	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
-	let oversized = 0;
+	const oversized = new Set<SessionRecord>();
 	// A post refused for good drops its own records alone, so the rest still post; any other failure stops them all for
 	// a retry of the whole group.
 	let refused: IngestRefusal | undefined;
@@ -1170,7 +1183,7 @@ export async function postIngest(
 			const record = upload.records[cursor]!;
 			const bytes = Buffer.byteLength(JSON.stringify(record));
 			if (empty + bytes > limit) {
-				oversized++;
+				oversized.add(record);
 				cursor++;
 				continue;
 			}
@@ -1446,8 +1459,8 @@ interface Remembered {
 	files: string[];
 	/** Each latest branch in its tree that headed no PR when it was last sent. */
 	waiting: Reached[];
-	/** The token-max version that last priced a record in its tree incompletely; absent once every one was exact. */
-	incomplete?: string;
+	/** The token-max version that last priced a record in its tree incompletely, null if unknown. Absent once exact. */
+	incomplete?: string | null;
 }
 
 /** Group `id`'s remembered sessions, a file each, so a pass reads only its own group's. */
@@ -1530,7 +1543,7 @@ function remember(
 		waiting: Map<Session, Reached[]>;
 		records: Map<Session, SessionRecord>;
 		/** The token-max version that priced `records`. */
-		version: string;
+		version: string | null;
 	},
 ): void {
 	const children = new Map<string, Session[]>();
@@ -1601,7 +1614,7 @@ async function resendsDue(
 		if (!name.endsWith(".json") || fresh.has(path)) continue;
 		const kept = readRemembered(path);
 		// A session with no transcript, as an agy advisor's, carries its own tokens, so it waits for its PR.
-		if (kept.pending.untracked === undefined && !kept.files.some((f) => existsSync(f))) due.forget.push(path);
+		if (kept.pending.untracked === undefined && !kept.files.some(transcriptStays)) due.forget.push(path);
 		else {
 			// A branch remembered before its repository moved names the old one, which GitHub's PRs no longer do.
 			const waiting = await Promise.all(
@@ -1622,32 +1635,57 @@ async function resendsDue(
  * pass under it leaves the session be. One whose transcript is gone, so token-max cannot price it again, is forgotten
  * instead. Asks token-max nothing when none is remembered so.
  */
-function requeueRepriced(deps: SendDependencies): void {
+function requeueRepriced(deps: SendDependencies, out: Pass): void {
 	const dir = join(stateDirectory(deps.env), "remembered");
 	if (!existsSync(dir)) return;
-	const incomplete = readdirSync(dir)
-		.flatMap((group) =>
-			readdirSync(join(dir, group))
-				.filter((name) => name.endsWith(".json"))
-				.map((name) => join(dir, group, name)),
-		)
-		.map((path) => ({ path, kept: readRemembered(path) }))
-		.filter(({ kept }) => kept.incomplete !== undefined);
-	if (incomplete.length === 0) return;
-	const version = deps.tokenMaxVersion();
-	if (version === null) return;
-	for (const { path, kept } of incomplete) {
-		if (kept.incomplete === version) continue;
-		if (kept.pending.untracked === undefined && !kept.files.some((f) => existsSync(f))) {
-			rmSync(path, { force: true });
-			continue;
+	const cutoff = deps.now() - ROUTING_AGE;
+	// A broken index entry must not stop unrelated groups from uploading.
+	const entries = (path: string) => {
+		try {
+			return readdirSync(path, { withFileTypes: true });
+		} catch (error) {
+			out.failures.push(String(error));
+			return [];
 		}
-		writeObject(path, { ...kept, incomplete: version } satisfies Remembered);
+	};
+	for (const group of entries(dir)) {
+		if (!group.isDirectory()) continue;
+		const folder = join(dir, group.name);
+		for (const file of entries(folder)) {
+			if (!file.name.endsWith(".json")) continue;
+			const path = join(folder, file.name);
+			try {
+				requeue(path);
+			} catch (error) {
+				out.failures.push(`${path}: ${String(error)}`);
+			}
+		}
+	}
+
+	function requeue(path: string) {
+		const kept = readRemembered(path);
+		if (kept.incomplete === undefined) return;
+		if (kept.pending.untracked === undefined && !kept.files.some(transcriptStays)) {
+			rmSync(path, { force: true });
+			return;
+		}
+		// Rebuilding beyond routing and wait retention can erase attribution. Older records need the raw backfill.
+		if (kept.pending.start <= cutoff) {
+			if (kept.waiting.length === 0) rmSync(path, { force: true });
+			else {
+				delete kept.incomplete;
+				writeObject(path, kept);
+			}
+			return;
+		}
+		const version = deps.tokenMaxVersion();
+		if (version === null || kept.incomplete === version) return;
 		const queued = randomUUID();
 		writeObject(join(stateDirectory(deps.env), "pending", `${queued}.json`), {
 			...kept.pending,
 			queued,
 		} satisfies Pending);
+		writeObject(path, { ...kept, incomplete: version } satisfies Remembered);
 	}
 }
 
@@ -1666,7 +1704,7 @@ function readRemembered(path: string): Remembered {
 				Array.isArray(each.repositories) &&
 				each.repositories.every((r) => typeof r === "string"),
 		) &&
-		(value.incomplete === undefined || typeof value.incomplete === "string")
+		(value.incomplete === undefined || value.incomplete === null || typeof value.incomplete === "string")
 	)
 		return value as Remembered;
 	throw new Error(`${path} holds no remembered session`);

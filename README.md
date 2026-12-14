@@ -3728,7 +3728,9 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   `complete` is false when a request went unpriced, as when token-max lacked a
   model's rates. A flush also remembers a session whose record, or a
   sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
-  the first pass after a different token-max version is installed.
+  the first pass after a different token-max package version is installed.
+  Automatic repricing stops 90 days after session start, when routing and
+  waits may expire. Builds with unchanged version strings need a manual backfill.
   `quest records flush --reprice-incomplete [--since YYYY-MM-DD]` backfills
   older records as the first step of a flush pass: it asks the ingest server's
   `/api/query` (with the query token `quest query` reads) for the incomplete
@@ -3899,8 +3901,8 @@ children. In Codex it queues the child. Each hook that queues a record, and
 `quest review`, `quest advise`, and agent turns, then starts `quest records flush`
 in the background at low priority. Scheduled passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
-until when. Each pass scans transcripts at most once per queued destination,
-from its earliest eligible session start. One scheduler per user takes requests
+until when. Queued sending scans transcripts at most once per destination,
+from its earliest eligible session start. A manual backfill scans separately. One scheduler per user takes requests
 from other flushes. A separate OS lock keeps passes from overlapping.
 A manual backfill waits only for an active pass, runs with the caller's settings,
 then flushes queued records even if repricing failed. The scheduler exits once no stop queued since its
