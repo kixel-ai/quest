@@ -93,7 +93,7 @@ test("contributor takeover moves work to a writer PR only from the live cleared 
 		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
 		expect(instructions).toContain("leave the original open with a comment linking the replacement");
 		expect(instructions).toContain("Never push to the contributor's branch");
-		expect(instructions).not.toContain("pushing atop their commits");
+		expect(instructions).toContain("normal writer review");
 	}
 });
 
