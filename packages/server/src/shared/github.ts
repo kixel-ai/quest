@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { isQuest } from "@kixel-ai/quest-core/core";
-import { array, link, object, string } from "@kixel-ai/quest-core/github/client";
+import { array, link, object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { id as githubId, identity } from "./repositories";
@@ -77,6 +77,34 @@ export async function github(id: number, pem: string) {
 			next = link(response, "next");
 		}
 		return read;
+	}
+	// The REST listing omits native membership. Seed the exact candidates by immutable node ID.
+	async function queued(pulls: ObjectValue[], installation: number) {
+		const members = new Set<number>();
+		const eligible = pulls.filter((p) => p.state === "open" && !p.draft);
+		for (let i = 0; i < eligible.length; i += 100) {
+			const batch = eligible.slice(i, i + 100);
+			const response = await request("/graphql", "POST", await token(installation), {
+				query: "query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{number headRefOid baseRefName mergeQueueEntry{id}}}}",
+				variables: { ids: batch.map((p) => string(p.node_id)) },
+			});
+			if (!response.ok) throw new Error(`GitHub queue lookup: HTTP ${response.status}`);
+			const body = object(await response.json());
+			if (body.errors) throw new Error("GitHub queue lookup failed");
+			const nodes = array(object(body.data).nodes);
+			for (const [index, pull] of batch.entries()) {
+				const node = nodes[index];
+				if (!node || node.number !== pull.number || node.mergeQueueEntry === undefined)
+					throw new Error("incomplete GitHub queue lookup");
+				if (
+					node.mergeQueueEntry !== null &&
+					node.headRefOid === object(pull.head).sha &&
+					node.baseRefName === object(pull.base).ref
+				)
+					members.add(githubId(node.number));
+			}
+		}
+		return members;
 	}
 	/** Every row of a list. */
 	async function list(path: string, credential: string) {
@@ -154,7 +182,21 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`latest release: HTTP ${response.status}`);
 		return object(await response.json());
 	}
-	return { canPush, tagCommit, latestRelease, app, token, get, list, tip, pull, resolve, listing, openIssues };
+	return {
+		queued,
+		canPush,
+		tagCommit,
+		latestRelease,
+		app,
+		token,
+		get,
+		list,
+		tip,
+		pull,
+		resolve,
+		listing,
+		openIssues,
+	};
 }
 
 /** Read the root lockfile and regular quest documents in a shallow sparse checkout of the pushed SHA. */
