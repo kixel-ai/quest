@@ -8,6 +8,7 @@ import type {
 	CiUpload,
 	DecisionUpload,
 	Heartbeat,
+	FindingOutcome,
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
@@ -211,6 +212,21 @@ export function reviews(
 		finding_outcomes: [],
 		finding_supersessions: [],
 	};
+	// A moved acceptance puts the status on the carry. Only pair it with the unique reviewed
+	// run in that two-run upload. A sibling reviewed run never lends its status.
+	const carry =
+		upload.runs.length === 2
+			? upload.runs.find((r) => "carried" in r && r.outcome === "findings accepted" && r.status)
+			: undefined;
+	const accepted = new Map<string, number>();
+	const roundKey = ({
+		repository,
+		number,
+		harness,
+		session,
+		round,
+	}: Pick<FindingOutcome, "repository" | "number" | "harness" | "session" | "round">) =>
+		JSON.stringify([repository, number, harness, session, round]);
 	for (const r of upload.runs) {
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
@@ -254,6 +270,16 @@ export function reviews(
 				round: u16(round.round, "a round's number"),
 			};
 			const notes = round.notes ?? [];
+			if (
+				r.outcome === "findings accepted" &&
+				(r.status ||
+					(carry &&
+						"carried" in carry &&
+						carry.repository === r.repository &&
+						carry.number === number &&
+						carry.carried.from === r.head))
+			)
+				accepted.set(roundKey(key), round.findings.length);
 			rows.review_rounds!.push({
 				...key,
 				...named,
@@ -304,6 +330,12 @@ export function reviews(
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
 		};
+		if (o.outcome === "deferred" && o.finding <= (accepted.get(roundKey(key)) ?? 0))
+			(rows.finding_acceptances ??= []).push({
+				...key,
+				repository_id: ids[o.repository] ?? 0,
+				named_at: namedAt,
+			});
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
 		if (o.outcome === "superseded") {
 			const to = o.carriedTo;

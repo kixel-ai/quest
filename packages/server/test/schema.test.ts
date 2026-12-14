@@ -12,6 +12,7 @@ import { ingestTokens, tokenDigests } from "../src/auth";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
+import { reviews } from "../src/rows";
 import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import {
@@ -1345,7 +1346,18 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 	const at = (minutes: number) => iso(now - DAY + minutes * 60_000);
 	await insert(db, "review_rounds", [
 		round({ repository, number: 1, harness: "codex", session: "rl-a", model: "rule-a", seat: "pick" }),
-		round({ repository, number: 2, harness: "claude", session: "rl-b", model: "rule-b", seat: "second" }),
+		round({
+			repository,
+			number: 2,
+			harness: "claude",
+			session: "rl-b",
+			model: "rule-b",
+			seat: "second",
+			head: sha(2),
+			run: "claude:rl-b:1",
+			findings: 3,
+			named_at: at(4),
+		}),
 		round({ repository, number: 3, harness: "codex", session: "rl-c", model: "rule-a", seat: "pick" }),
 	]);
 	const pr1 = [
@@ -1369,7 +1381,8 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			run: "codex:rl-a:1",
 			outcome: "findings open",
 			disputes: JSON.stringify([pr1[0]]),
-			ingested_at: at(0),
+			named_at: at(0),
+			ingested_at: "1926-01-01T00:00:00Z",
 		}),
 		reviewRun({
 			repository,
@@ -1438,6 +1451,8 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		reason: "",
 	});
 	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
+	// Simulate deploying the migration over existing reviews.
+	for (const sql of statements(migrations().find((m) => m.name === "dispute_rulings")!.sql)) await exec(db, sql);
 	const spent = (model: string, cost: number) => ({
 		model,
 		effort: "high",
@@ -1677,36 +1692,6 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 			disputes: JSON.stringify(pr1),
 			ingested_at: at(0),
 		}),
-		// An earlier acceptance reposted the dispute but did not defer its carrier.
-		reviewRun({
-			repository,
-			number: 1,
-			head: sha(1),
-			run: "codex:rc-a:2",
-			outcome: "findings accepted",
-			review_status: "SC_earlier",
-			disputes: JSON.stringify(pr1),
-			ingested_at: at(1),
-		}),
-		// An unchanged diff on a new head puts the status on a separate row in the same upload.
-		reviewRun({
-			repository,
-			number: 1,
-			head: sha(4),
-			carried_from: sha(1),
-			outcome: "findings accepted",
-			review_status: "SC_rc1",
-			ingested_at: at(2),
-		}),
-		reviewRun({
-			repository,
-			number: 1,
-			head: sha(1),
-			run: "codex:rc-a:3",
-			outcome: "findings accepted",
-			disputes: JSON.stringify(pr1),
-			ingested_at: at(2),
-		}),
 		reviewRun({
 			repository,
 			number: 2,
@@ -1715,11 +1700,11 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 			disputes: JSON.stringify(pr2),
 			ingested_at: at(3),
 		}),
-		// Stored with no interim status, so nothing attests it, even though it defers the disputed finding itself.
+		// A replacement PR reposts the same dispute.
 		reviewRun({
 			repository,
-			number: 2,
-			head: sha(2),
+			number: 3,
+			head: sha(3),
 			run: "codex:rc-b:1",
 			outcome: "findings accepted",
 			disputes: JSON.stringify(pr2),
@@ -1734,23 +1719,84 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 		round,
 		finding,
 	});
-	await insert(db, "review_findings", [finding(key(1, "rc-a", 3, 1)), finding(key(2, "rc-b", 1, 1))]);
+	// The moved acceptance stores only the latest round, with the status on its carry.
+	const accepted = (number: number, session: string, round: number) => ({
+		repository,
+		number,
+		head: sha(number),
+		base: { ref: "main", sha: sha(0) },
+		outcome: "findings accepted" as const,
+		rounds: [
+			{
+				harness: "codex" as const,
+				session,
+				round,
+				model: "rule-c",
+				effort: "high" as const,
+				seat: "pick" as const,
+				score: 6,
+				rationale: "open",
+				findings: [
+					{
+						path: "a",
+						start: null,
+						end: null,
+						title: "a",
+						severity: "high" as const,
+						body: "b",
+					},
+				],
+			},
+		],
+	});
+	const moved = accepted(1, "rc-a", 3);
+	const uploads = [
+		reviews(
+			{
+				runs: [
+					moved,
+					{
+						...moved,
+						head: sha(4),
+						rounds: [],
+						carried: { from: moved.head, reason: "same diff" },
+						status: "SC_moved",
+					},
+				],
+				outcomes: [{ ...key(1, "rc-a", 3, 1), outcome: "deferred", reason: "ok" }],
+			},
+			{ person: "dev", host: "test", githubId: 1 },
+			at(5),
+			{ [repository]: id },
+		),
+		reviews(
+			{
+				runs: [{ ...accepted(2, "another", 1), status: "SC_other" }, accepted(2, "rc-b", 1)],
+				outcomes: [{ ...key(2, "rc-b", 1, 1), outcome: "deferred", reason: "ok" }],
+			},
+			{ person: "dev", host: "test", githubId: 1 },
+			at(5),
+			{ [repository]: id },
+		),
+	];
+	for (const upload of uploads)
+		for (const [table, values] of Object.entries(upload))
+			if (values.length)
+				await insert(
+					db,
+					table,
+					values.map((row) => ({ ...row, ingested_at: "1926-01-02T00:00:00Z" })),
+				);
 	await insert(db, "finding_outcomes", [
 		{
 			...key(1, "rc-a", 3, 1),
 			repository_id: id,
-			named_at: at(2),
-			outcome: "deferred",
-			reason: "",
-		},
-		{
-			...key(2, "rc-b", 1, 1),
-			repository_id: id,
-			named_at: at(4),
-			outcome: "deferred",
-			reason: "",
+			named_at: at(6),
+			outcome: "fixed",
+			reason: "fixed later",
 		},
 	]);
+	await exec(db, "OPTIMIZE TABLE finding_outcomes FINAL");
 	await insert(db, "finding_supersessions", [
 		{
 			...key(1, "rc-a", 1, 1),
@@ -1783,7 +1829,7 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 			path: "src/carried.ts",
 			ruled_by: "maintainer",
 			sided_with: "refuter",
-			ruled_at: time(2),
+			ruled_at: time(5),
 			round_number: 1,
 			seat: "pick",
 		},
