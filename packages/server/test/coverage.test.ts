@@ -107,6 +107,7 @@ test("a landed PR reads once however many times the queue landed it", async () =
 		),
 	).toEqual([1, 2, 3, 4, 5].map((number) => ({ number, n: 1 })));
 });
+
 test("merge outcomes prefer tested picks, retain prior holds and count each mature PR once", async () => {
 	const repository_id = repositoryId(repository);
 	const landed = Date.now() - 10 * DAY;
@@ -226,7 +227,7 @@ test("merge outcomes prefer tested picks, retain prior holds and count each matu
 	});
 	expect(result[6]).toMatchObject({ escaped_7d: false });
 	expect(result[7]).toMatchObject({ escaped_7d: true });
-	const report = await rows<{ mode: string; reason: string }>(reader, merges("30", `repository='${repository}'`), {
+	const report = await rows(reader, merges("30", `repository='${repository}'`), {
 		output_format_json_quote_64bit_integers: "0",
 	});
 	expect(report.filter((x) => x.mode === "manual")).toContainEqual({
