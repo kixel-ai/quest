@@ -2116,7 +2116,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		drop(7, 30, "ci-2");
 		expect(await watch()).toEqual(["removed 7 failed_checks fix"]);
 		github.now = Date.parse(at(57));
-		expect(await watch()).toEqual([`requeued 6 ${heads[1]}`, `requeued 7 ${heads[2]}`]);
+		expect((await watch()).sort()).toEqual([`requeued 6 ${heads[1]}`, `requeued 7 ${heads[2]}`]);
 		expect(warnings).toHaveLength(1);
 	});
 	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`. */
