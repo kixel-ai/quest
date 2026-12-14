@@ -60,6 +60,7 @@ import {
 	startOf,
 	type StartedOf,
 	ownRepositories,
+	folderDestinations,
 	owners,
 	sessionRecords,
 	unheaded,
@@ -377,15 +378,42 @@ function readServed(env: NodeJS.ProcessEnv, id: string): string | null {
 	}
 }
 
-/** Name `group`'s stops, in `repository`, for `url`'s next heartbeat; a resend's session was named before. */
-function noteGroup(env: NodeJS.ProcessEnv, url: string, group: { pending: Pending }[], repository: string): void {
+/** Check the original checkout before naming a stop. Its folder may now resolve to an enclosing checkout. */
+async function noteGroup(
+	env: NodeJS.ProcessEnv,
+	url: string,
+	group: QueuedStop[],
+	repository: string,
+	client?: GitHub,
+): Promise<QueuedStop[]> {
+	const safe: QueuedStop[] = [];
+	for (const q of group) {
+		const { origin, pushed, harness, session } = q.pending;
+		const start = readStarted(env, harness, session);
+		const other =
+			start?.repositories.filter((name) => name !== origin && name !== pushed && name !== repository) ?? [];
+		// During backoff defer ambiguous stops until the next attempt, without contacting GitHub.
+		if (other.length && !client) continue;
+		if (client && (await separate(client, other))) {
+			settle(q);
+			forget(env, groupId(q.pending), q.pending);
+			continue;
+		}
+		safe.push(q);
+	}
 	noteEnded(
 		env,
 		url,
-		[...bySession(group).values()]
+		[...bySession(safe).values()]
 			.filter((pending) => pending.read === undefined)
 			.map((pending) => ({ repository, harness: pending.harness, session: pending.session })),
 	);
+	return safe;
+}
+
+async function separate(client: GitHub, names: string[]): Promise<boolean> {
+	for (const name of names) if (await isolated(client, ownerRepo(name))) return true;
+	return false;
 }
 
 const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
@@ -636,7 +664,7 @@ async function prepare(
 		const backoff = readBackoff(deps.env, id);
 		if (backoff === null || backoff.next <= deps.now()) continue;
 		const served = readServed(deps.env, id);
-		if (served !== null) noteGroup(deps.env, url, group, served);
+		if (served !== null) await noteGroup(deps.env, url, group, served);
 		groups.delete(id);
 	}
 	const client = new GitHub(deps.github());
@@ -723,8 +751,9 @@ async function prepare(
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
 				// record, so a host whose records stop reaching the store still names what it saw end.
-				noteGroup(deps.env, url, group, key(repository));
-				resolved.set(id, { repository, id: repositoryId, group });
+				const safe = await noteGroup(deps.env, url, group, key(repository), client);
+				if (safe.length) resolved.set(id, { repository, id: repositoryId, group: safe });
+				else clearBackoff(deps.env, id);
 				continue;
 			}
 			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub
@@ -836,15 +865,16 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			// A sub-agent's checkout pushing to a private fork of a public repository, other than where this group's
 			// pushes, never joins it, since its work belongs to that fork alone.
 			const pushes = new Set([...repositories, ...(pushed === undefined ? [] : [pushed])]);
-			const elsewhere = async (named: string[]) => {
-				for (const name of named)
-					if (!pushes.has(name) && (await isolated(client, ownerRepo(name)))) return true;
-				return false;
-			};
+			const elsewhere = (named: string[]) =>
+				separate(
+					client,
+					named.filter((name) => !pushes.has(name)),
+				);
 			const started = await currentStarts(current, exported, (harness, session) =>
 				readStarted(deps.env, harness, session),
 			);
 			const known = owners(exported, started);
+			const destinations = folderDestinations(exported, started);
 			// Each queued session brings its sub-agents, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
 			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
@@ -856,7 +886,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				if (own !== null && !own.some((r) => repositories.has(r))) return false;
 				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
 				// A deleted nested checkout can now resolve to its enclosing public checkout.
-				if (start !== null && (await elsewhere(start.repositories))) return false;
+				if (await elsewhere(destinations(s))) return false;
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;

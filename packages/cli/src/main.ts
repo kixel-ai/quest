@@ -230,6 +230,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		}
 	};
 	// A run may choose its forge several times, such as for each claim `quest start` reads.
+	let shared: GitHubDependencies | undefined;
+	const github = (quota: GitHubDependencies["quota"] = "fail") => ({
+		...(shared ??= gitHubDependencies(warn)),
+		quota,
+	});
 	const forgeWarned = new Set<string>();
 	const forgeDependencies = (quota?: GitHubDependencies["quota"]): ForgeDependencies => ({
 		env: process.env,
@@ -237,7 +242,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		now: Date.now,
 		sleep,
 		github: () => ({
-			...gitHubDependencies(warn, quota),
+			...github(quota),
 			localHistory: localHistory(root()),
 		}),
 		warn: (line) => {
@@ -263,17 +268,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					sleep: (milliseconds: number) => sleep(milliseconds, undefined, { signal }),
 				};
 	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
-		github: () => cancellable(gitHubDependencies(warn), signal),
+		github: () => cancellable(github(), signal),
 		forge: (repository) => forgeFor(repository, cancellable(forgeDependencies(), signal)),
 		warn,
 	});
 	/** The PR `value` names, with the GitHub forge taking its writes. */
 	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
 		pull: pullRequest(value, root()),
-		writes: new GitHubWrites(
-			{ ...gitHubDependencies(warn), localHistory: localHistory(root()) },
-			landingCheck(root()),
-		),
+		writes: new GitHubWrites({ ...github(), localHistory: localHistory(root()) }, landingCheck(root())),
 	});
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
@@ -2373,7 +2375,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				flush(
 					{
 						env: process.env,
-						github: () => gitHubDependencies(warn),
+						github,
 						sessions: runTokenMax,
 						waits: (since) => readWaits(since),
 						fetch: globalThis.fetch,
@@ -2450,7 +2452,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(
 				reportIncident(
 					{ cwd: root(), id, found: options.found, pull: options.pr ?? null, at },
-					{ env: process.env, github: () => gitHubDependencies(warn), fetch: globalThis.fetch },
+					{ env: process.env, github, fetch: globalThis.fetch },
 				),
 				(breakage) =>
 					print(

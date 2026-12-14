@@ -381,6 +381,29 @@ export async function readPull(client: GitHub, repository: Repository, number: n
 	return response.ok ? pull(object(await response.json())) : null;
 }
 
+const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
+
+/** Saved targets constrain borrowing even though only fetch origins can attribute a borrower to a PR. */
+export function folderDestinations(sessions: Session[], started: StartedOf): (session: Session) => string[] {
+	const targets = (s: Session) => [
+		...(startOf(s, started)?.repositories ?? []),
+		...(s.recorded ? (s.repositories ?? []) : []),
+	];
+	const folders = new Map<string, Set<string>>();
+	for (const s of sessions) {
+		if (s.cwd === null || startOf(s, started)?.copied) continue;
+		const names = folders.get(where(s)) ?? new Set<string>();
+		for (const name of targets(s)) names.add(name);
+		folders.set(where(s), names);
+	}
+	return (s) => {
+		const own = targets(s);
+		return own.length || s.cwd === null || ownRepositories(s, started) !== null
+			? own
+			: [...(folders.get(where(s)) ?? [])];
+	};
+}
+
 /**
  * Which repositories the directory `cwd` on `host` belongs to: the session's own ({@link ownRepositories}), else those
  * another session in that exact directory on the same host fetched from ({@link fetchedFrom}), as after the checkout
@@ -389,7 +412,6 @@ export async function readPull(client: GitHub, repository: Repository, number: n
  */
 export function owners(sessions: Session[], started?: StartedOf): (session: Session) => string[] | null {
 	const own = (session: Session) => ownRepositories(session, started);
-	const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
 	const known = new Map<string, Set<string>>();
 	for (const session of sessions) {
 		const names = fetchedFrom(session, started);

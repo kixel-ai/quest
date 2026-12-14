@@ -813,6 +813,28 @@ test("a private fork of a public repository sends nothing under its parent, whil
 	}
 });
 
+test("a saved destination excludes queued stops before reporting, including during backoff", async () => {
+	for (const backoff of [false, true]) {
+		const env = home();
+		const root = checkout();
+		const pass = sender(env, backoff ? 500 : 200, [session("s1", "fix/x"), session("secret", "fix/x")]);
+		forkOfAcme(pass.deps, { fork: true, parent: false });
+		queue(stopped(root), env);
+		if (backoff) await expect(sendPass(pass.deps)).rejects.toThrow("answered 500");
+		saveStarted(env, "claude", "secret", {
+			origin: "acme/proj",
+			repositories: ["acme/proj", "me/proj"],
+			branch: "fix/x",
+			transcript: transcript(),
+		});
+		queue({ ...stopped(root), session: "secret" }, env);
+		await sendPass(pass.deps);
+		await heartbeat(pass.deps);
+		expect(pass.beats.flatMap((b) => b.body.ended.map((e) => e.session))).toEqual(["s1"]);
+		expect(pass.uploads.flatMap((u) => parseWorkerUpload(u.body).records.map((r) => r.session))).toEqual(["s1"]);
+	}
+});
+
 test("a fork's stops are named once its next attempt finds where they go, not while it backs off", async () => {
 	const env = home();
 	const root = checkout();
@@ -1105,8 +1127,20 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 		});
 	const sessions = [
 		session("s1", "quest/m0/a"),
-		session("me", "fix/x", { parent: "s1", cwd: join(root, "deleted", "nested") }),
-		session("unreadable", "fix/x", { parent: "s1", cwd: join(root, "deleted", "unreadable") }),
+		session("me", "fix/x", {
+			parent: "s1",
+			cwd: join(root, "deleted", "nested"),
+		}),
+		session("unreadable", "fix/x", {
+			parent: "s1",
+			cwd: join(root, "deleted", "unreadable"),
+		}),
+		session("recorded", "fix/x", {
+			parent: "s1",
+			cwd: root,
+			recorded: true,
+			repositories: ["acme/proj", "me/proj"],
+		}),
 		session("advisory", "quest/m0/a", { parent: "s1", cwd: advisory }),
 		// Live checkouts: this one, another of the same origin, and another origin's.
 		session("here", "quest/m0/a", { parent: "s1", cwd: root }),
@@ -1633,7 +1667,7 @@ test("a session whose checkout is deleted names the repository and PR it started
 			["sub", [9], "fix/x"],
 			// A private fork of this public repository keeps its sub-agent's session to itself.
 			...(fork ? [] : [["pushedToFork", [9], "fix/x"]]),
-			["borrower", [9], "fix/x"],
+			...(fork ? [] : [["borrower", [9], "fix/x"]]),
 		]);
 	}
 });

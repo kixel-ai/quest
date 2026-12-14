@@ -190,7 +190,6 @@ export function setup(
 		readToken: "test-token",
 		quota: "wait",
 		cache: {
-			memoryOnly: true,
 			get: async (key) => stored.get(key),
 			set: async (key, entry) => void stored.set(key, entry),
 		},

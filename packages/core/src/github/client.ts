@@ -103,6 +103,39 @@ export interface ResponseCache {
 	set(key: string, entry: CachedResponse): Promise<void>;
 }
 
+/** In-memory LRU {@link ResponseCache} bounded by entry count and bytes so long-lived daemons revalidate GETs by ETag. */
+export function memoryResponseCache(maxEntries = 256, maxBytes = 8 * 1024 * 1024): ResponseCache {
+	const entries = new Map<string, { value: CachedResponse; bytes: number }>();
+	let total = 0;
+	return {
+		memoryOnly: true,
+		async get(key) {
+			const hit = entries.get(key);
+			if (!hit) return undefined;
+			entries.delete(key);
+			entries.set(key, hit);
+			return hit.value;
+		},
+		async set(key, value) {
+			const bytes = value.body.length;
+			if (bytes > 1024 * 1024 || bytes > maxBytes) return;
+			const existing = entries.get(key);
+			if (existing) {
+				total -= existing.bytes;
+				entries.delete(key);
+			}
+			entries.set(key, { value, bytes });
+			total += bytes;
+			while (entries.size > maxEntries || total > maxBytes) {
+				const oldestKey = entries.keys().next().value;
+				if (oldestKey === undefined) break;
+				total -= entries.get(oldestKey)!.bytes;
+				entries.delete(oldestKey);
+			}
+		},
+	};
+}
+
 /** A request or pause reached the client's deadline; the caller decides what that means. */
 export class GitHubDeadline extends Error {
 	constructor() {
@@ -265,6 +298,8 @@ export class GitHubReader {
 	readonly localHistory: GitHubReadDependencies["localHistory"];
 	/** The response cache, dropped after its first failure. */
 	private cache: ResponseCache | undefined;
+	/** A wait can revalidate even when the repository cannot be persisted. */
+	private readonly polling: ResponseCache | undefined;
 	/** Which repositories may be named and cached with this token. */
 	private readonly isolation: Isolation;
 
@@ -273,6 +308,7 @@ export class GitHubReader {
 		protected readonly deadline = Infinity,
 	) {
 		this.cache = deps.cache;
+		this.polling = deps.quota === "wait" && !deps.cache?.memoryOnly ? memoryResponseCache() : undefined;
 		this.isolation = deps.isolation ?? new Map();
 		this.localHistory = deps.localHistory;
 	}
@@ -299,7 +335,6 @@ export class GitHubReader {
 	 * or unwritable disk warns once and leaves the client reading GitHub uncached.
 	 */
 	private async cached<T>(operation: () => Promise<T>): Promise<T | undefined> {
-		if (!this.cache) return undefined;
 		try {
 			return await operation();
 		} catch (error) {
@@ -346,11 +381,10 @@ export class GitHubReader {
 		const accept = options.accept ?? json;
 		const get = options.body === undefined && options.method === undefined;
 		const digest = options.read === "digest";
-		const memoryOnly = this.cache?.memoryOnly;
-		const named = memoryOnly ? null : pathRepository(url.pathname);
+		const named = this.cache?.memoryOnly ? null : pathRepository(url.pathname);
 		const advisory = url.pathname.split("/").includes("security-advisories");
 		// Consult only fresh metadata already on disk. A cache miss never adds a GitHub request.
-		if (get && this.cache && !advisory && named && !named.metadata && !this.isolation.has(named.key)) {
+		if (this.cache && !advisory && named && (!get || !named.metadata) && !this.isolation.has(named.key)) {
 			const metadata = new URL(
 				url.pathname
 					.split("/")
@@ -365,24 +399,30 @@ export class GitHubReader {
 				if (age >= 0 && age < METADATA_TTL) sensitive(metadata, this.isolation, stored.body);
 			}
 		}
-		const cache =
-			get &&
-			!advisory &&
-			(!named ||
-				(named.metadata
-					? !digest && this.isolation.get(named.key) !== true
-					: this.isolation.get(named.key) === false))
-				? this.cache
-				: undefined;
+		const persistent =
+			!named ||
+			(named.metadata
+				? !digest && this.isolation.get(named.key) !== true
+				: this.isolation.get(named.key) === false);
+		const cache = !get || advisory ? undefined : persistent && this.cache ? this.cache : this.polling;
+		const memoryOnly = cache?.memoryOnly;
 		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
 		const stored = key === undefined ? undefined : await this.cached(() => cache!.get(key));
 		// Metadata kept before its repository was known private with a public parent marks it, and is reread.
-		const cached = stored && !memoryOnly && sensitive(url, this.isolation, stored.body) ? undefined : stored;
-		if (cached && options.ttl !== undefined) {
-			const age = this.deps.now() - cached.cachedAt;
+		// A day-old rename hint must not grant permission to log or persist other routes.
+		const age = stored && this.deps.now() - stored.cachedAt;
+		const visibility =
+			named?.metadata && age !== undefined && (age < 0 || age >= METADATA_TTL)
+				? new Map<string, boolean>()
+				: this.isolation;
+		const cached = stored && !memoryOnly && sensitive(url, visibility, stored.body) ? undefined : stored;
+		if (cached && age !== undefined && options.ttl !== undefined) {
 			// A clock set back leaves an age below zero, which proves nothing about freshness.
 			if (age >= 0 && age < options.ttl)
-				return new Response(cached.body, { status: 200, headers: cached.headers });
+				return new Response(cached.body, {
+					status: 200,
+					headers: cached.headers,
+				});
 		}
 		let limits = 0;
 		let failures = 0;
@@ -419,6 +459,7 @@ export class GitHubReader {
 				);
 				if (response.status === 304) {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
+					if (named?.metadata) sensitive(url, this.isolation, cached.body);
 					const headers = new Headers(cached.headers);
 					response.headers.forEach((value, name) => headers.set(name, value));
 					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves

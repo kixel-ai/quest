@@ -5,7 +5,8 @@ import { expect, test } from "bun:test";
 
 import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src/core";
 import { attributeGitHubRequests, countGitHubRequests, gitHubRequests } from "../packages/cli/src/github-requests";
-import { GitHub } from "../packages/core/src/github/client";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
+import { GitHub, METADATA_TTL } from "../packages/core/src/github/client";
 import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
 import { stateDirectory } from "../packages/cli/src/send";
 import { createHash } from "node:crypto";
@@ -477,4 +478,40 @@ test("a security advisory or a private fork of a public repository is counted wi
 	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
 		"advisories\tGET :private\t200 core\n".repeat(6) + "advisories\tGET /repos/me/private\t200 core\n",
 	);
+});
+
+test("write routes use only fresh cached visibility without a metadata request", async () => {
+	const h = host();
+	const cache = diskResponseCache(tempDir());
+	const headers = { "x-ratelimit-resource": "core", etag: '"m"' };
+	const methods: string[] = [];
+	const client = () => {
+		const isolation = new Map<string, boolean>();
+		const transport = (async (_input, init) => {
+			methods.push(init?.method ?? "GET");
+			return Response.json({ private: false }, { headers });
+		}) as typeof fetch;
+		return new GitHub({
+			...h.deps.github(),
+			cache,
+			isolation,
+			fetch: countGitHubRequests(transport, h.env, h.deps.now, () => {}, isolation),
+		});
+	};
+	await client().request("/repos/me/project");
+	for (const advance of [METADATA_TTL - 1, 1]) {
+		h.clock.now += advance;
+		await client().request("/repos/me/project/issues/1", {
+			method: "PATCH",
+			body: {},
+		});
+	}
+	expect(methods).toEqual(["GET", "PATCH", "PATCH"]);
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(
+		readFileSync(hour + ".routes", "utf8")
+			.split("\n")
+			.slice(1, 3)
+			.map((line) => line.split("\t")[1]),
+	).toEqual(["PATCH /repos/me/project/issues/:n", "PATCH :private"]);
 });
