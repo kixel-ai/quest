@@ -17,7 +17,3 @@ Decided 2026-12-13 (maintainer, [kixel-ai/quest#1879](https://github.com/kixel-a
 - Remove `planAdvice` from `Unsent` in `packages/server/test/wire.ts`, fill it in the canonical records payload, and verify `server-skew` passes.
 
 Tests: a routed start's saved routing carries the draw for an advised, a control, and an ineligible quest, and `quest records flush` posts it.
-
-## Required
-
-- [Verify server accepts the routing's plan-advice draw before the CLI sends it](/quest/m1/insight/plan-advice-draw-rollout.md) - the deployed server must accept `planAdvice` before any sender posts it
