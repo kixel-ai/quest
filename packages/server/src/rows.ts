@@ -239,6 +239,8 @@ export function reviews(
 			outcome: r.outcome,
 			rules_version: r.rulesVersion ?? null,
 			disputes: JSON.stringify(reviewed?.disputes ?? []),
+			checkpoint: reviewed?.checkpoint ? JSON.stringify(reviewed.checkpoint) : null,
+			review_status: r.status ?? null,
 			carried_from: carried?.from ?? null,
 			carry_reason: carried?.reason ?? null,
 			host: sender.host,
