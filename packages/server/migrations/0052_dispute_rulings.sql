@@ -1,15 +1,22 @@
+ALTER TABLE finding_supersessions
+	ADD COLUMN IF NOT EXISTS carried_round Nullable(String) COMMENT 'The round, as `harness:session:round`, of the finding on the same PR a later round carried this one into; null where none carried it, or its post predates carriers.' AFTER reason,
+	ADD COLUMN IF NOT EXISTS carried_finding Nullable(UInt16) COMMENT 'The carrying finding''s place in carried_round, from 1; null exactly when carried_round is.' AFTER carried_round;
+
 -- Each disputed finding a tiebreaker ruled on, once, by the ruling that settled it. An upheld finding or a closed
 -- dismissal is the tiebreaker's ruling. A dismissal it could not close (a high finding or a redesign flag) is handed
--- back, and the maintainer rules on it only through an attested `quest review --accept` that defers that very finding.
--- The user's own pick attests it, and the stored run proves it, since `quest review` posts an acceptance only after its
--- interim status names it; the later GitHub success gates landing, not the ruling, so a missed or superseded success
--- still counts. The acceptance reposts every dispute its first seat carried, even ones fixed since, so only the finding-level deferral
--- says which it accepted. The tiebreaker's ruling stays as context. Until then it is `handed-back`. An acceptance
--- reposting a run under its key replaces it, so a ruling no other copy still holds has an unknown (null) `ruled_at`.
+-- back, and the maintainer rules on it only through an attested `quest review --accept` that defers that very finding,
+-- or the finding a later round carried it into, as each supersession names its carrier. The user's own pick attests it,
+-- and the stored run proves it: `quest review` posts an acceptance only after its interim status names it, and the run
+-- stores that status, so an acceptance stored without one attests nothing. The later GitHub success gates landing, not
+-- the ruling, so a missed or superseded success still counts. The acceptance reposts every dispute its first seat
+-- carried, even ones fixed since, so only the finding-level deferral says which it accepted. The tiebreaker's ruling
+-- stays as context. Until then it is `handed-back`. An acceptance reposting a run under its key replaces it, so a ruling
+-- no other copy still holds has an unknown (null) `ruled_at`.
 CREATE OR REPLACE VIEW v_dispute_rulings AS
-WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
+WITH RECURSIVE (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 copies AS (
-	SELECT id, unresolved, repository AS posted, number, outcome, ingested_at,
+	SELECT id, unresolved, repository AS posted, number, outcome = 'findings accepted' AND review_status IS NOT NULL AS attested,
+		outcome, ingested_at,
 		JSONExtractString(d, 'roundId') AS round_id, toUInt16(JSONExtractUInt(d, 'finding')) AS finding,
 		JSONExtractString(d, 'path') AS path, JSONExtractString(d, 'title') AS title,
 		nullIf(JSONExtractString(d, 'peer', 'harness'), '') AS peer_harness,
@@ -39,14 +46,36 @@ disputes AS (
 				irreversible, reason), ingested_at) AS first,
 			if(countIf(outcome != 'findings accepted') > 0, minIf(ingested_at, outcome != 'findings accepted'), NULL)
 				AS tiebroken_at,
-			minIf(ingested_at, outcome = 'findings accepted') AS accepted_at,
-			countIf(outcome = 'findings accepted') > 0 AS accepted
+			minIf(ingested_at, attested) AS accepted_at,
+			countIf(attested) > 0 AS accepted
 		FROM copies GROUP BY id, unresolved, number, round_id, finding
 	)
 ),
+-- Supersessions are posted under the name their rounds were, as the dispute's run was, so they key by that name.
+carries AS (
+	SELECT repository, number, concat(harness, ':', session, ':', toString(round)) AS round_id, finding,
+		assumeNotNull(carried_round) AS to_round, assumeNotNull(carried_finding) AS to_finding
+	FROM finding_supersessions FINAL WHERE carried_round IS NOT NULL
+),
+-- Each disputed finding, and each finding later rounds carried it into, stopping at a cycle.
+carriers AS (
+	SELECT id, unresolved, posted, number, round_id AS origin, finding AS origin_finding, round_id, finding,
+		[(round_id, finding)] AS trail
+	FROM disputes
+	UNION ALL
+	SELECT c.id, c.unresolved, c.posted, c.number, c.origin, c.origin_finding, e.to_round, e.to_finding,
+		arrayPushBack(c.trail, (e.to_round, e.to_finding))
+	FROM carriers AS c
+	INNER JOIN carries AS e ON e.repository = c.posted AND e.number = c.number AND e.round_id = c.round_id
+		AND e.finding = c.finding
+	WHERE NOT has(c.trail, (e.to_round, e.to_finding))
+),
 deferred AS (
-	SELECT id, unresolved, number, concat(harness, ':', session, ':', toString(round)) AS round_id, finding
-	FROM v_finding_outcomes WHERE outcome = 'deferred'
+	SELECT DISTINCT c.id, c.unresolved, c.number, c.origin, c.origin_finding
+	FROM carriers AS c
+	INNER JOIN v_finding_outcomes AS o ON o.id = c.id AND o.unresolved = c.unresolved AND o.number = c.number
+		AND concat(o.harness, ':', o.session, ':', toString(o.round)) = c.round_id AND o.finding = c.finding
+	WHERE o.outcome = 'deferred'
 ),
 -- The writer ui_writer_pulls names from per-model spend, so the routing and dispute views agree on a PR's writer.
 writers AS (

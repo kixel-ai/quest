@@ -305,8 +305,16 @@ export function reviews(
 			finding: u16(o.finding, "an outcome's finding"),
 		};
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
-		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
-		else
+		if (o.outcome === "superseded") {
+			const to = o.carriedTo;
+			rows.finding_supersessions!.push({
+				...key,
+				reason: o.reason,
+				// Named as a dispute's `roundId` names its round, which v_dispute_rulings follows it by.
+				carried_round: to ? `${to.harness}:${to.session}:${u16(to.round, "a carrier's round")}` : null,
+				carried_finding: to ? u16(to.finding, "a carrier's finding") : null,
+			});
+		} else
 			rows.finding_outcomes!.push({
 				...key,
 				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),

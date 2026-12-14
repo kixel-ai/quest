@@ -1387,6 +1387,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			head: sha(1),
 			run: "codex:rl-a:1",
 			outcome: "findings accepted",
+			review_status: "SC_rl1",
 			disputes: JSON.stringify(pr1),
 			ingested_at: at(2),
 		}),
@@ -1405,6 +1406,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			head: sha(2),
 			run: "claude:rl-b:1",
 			outcome: "findings accepted",
+			review_status: "SC_rl2",
 			disputes: JSON.stringify(pr2),
 			ingested_at: at(4),
 		}),
@@ -1633,6 +1635,124 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 	}
 	expect(rates[0]!.reviewer_win_low_pct as number).toBeCloseTo(9.45, 2);
 	expect(rates[1]!.reviewer_win_high_pct as number).toBeCloseTo(79.35, 2);
+});
+
+test("v_dispute_rulings follows a handed-back finding into the rounds that carried it, and counts only acceptances that stored their status", async () => {
+	const repository = "rule/c";
+	await admit(db, repository);
+	const id = repositoryId(repository);
+	const now = Date.now();
+	const at = (minutes: number) => iso(now - DAY + minutes * 60_000);
+	const seat = { repository, harness: "codex", model: "rule-c", seat: "pick" };
+	await insert(db, "review_rounds", [
+		round({ ...seat, number: 1, session: "rc-a", round: 1 }),
+		round({ ...seat, number: 1, session: "rc-a", round: 2 }),
+		round({ ...seat, number: 1, session: "rc-a", round: 3 }),
+		round({ ...seat, number: 2, session: "rc-b", round: 1 }),
+	]);
+	const pr1 = [
+		// Carried into round 2 as its finding 2, then into round 3 as its finding 1, which the acceptance defers.
+		dispute("codex:rc-a:1", "src/carried.ts", { closed: false }),
+		// Dropped by a later round, so nothing carried it to the acceptance.
+		dispute("codex:rc-a:1", "src/dropped.ts", { closed: false }, 2),
+	];
+	const pr2 = [dispute("codex:rc-b:1", "src/unattested.ts", { closed: false })];
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(1),
+			run: "codex:rc-a:1",
+			outcome: "findings open",
+			disputes: JSON.stringify(pr1),
+			ingested_at: at(0),
+		}),
+		// The acceptance reposts round 3, so its run keys by it.
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(1),
+			run: "codex:rc-a:3",
+			outcome: "findings accepted",
+			review_status: "SC_rc1",
+			disputes: JSON.stringify(pr1),
+			ingested_at: at(2),
+		}),
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(2),
+			outcome: "findings open",
+			disputes: JSON.stringify(pr2),
+			ingested_at: at(3),
+		}),
+		// Stored with no interim status, so nothing attests it, even though it defers the disputed finding itself.
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(2),
+			run: "codex:rc-b:1",
+			outcome: "findings accepted",
+			disputes: JSON.stringify(pr2),
+			ingested_at: at(4),
+		}),
+	]);
+	const key = (number: number, session: string, round: number, finding: number) => ({
+		repository,
+		number,
+		harness: "codex",
+		session,
+		round,
+		finding,
+	});
+	await insert(db, "review_findings", [finding(key(1, "rc-a", 3, 1)), finding(key(2, "rc-b", 1, 1))]);
+	await insert(db, "finding_outcomes", [
+		{ ...key(1, "rc-a", 3, 1), repository_id: id, outcome: "deferred", reason: "" },
+		{ ...key(2, "rc-b", 1, 1), repository_id: id, outcome: "deferred", reason: "" },
+	]);
+	await insert(db, "finding_supersessions", [
+		{ ...key(1, "rc-a", 1, 1), reason: "", carried_round: "codex:rc-a:2", carried_finding: 2 },
+		{ ...key(1, "rc-a", 2, 2), reason: "", carried_round: "codex:rc-a:3", carried_finding: 1 },
+		{
+			...key(1, "rc-a", 1, 2),
+			reason: "A new review session dropped this finding.",
+			carried_round: null,
+			carried_finding: null,
+		},
+	]);
+	const time = (minutes: number) => at(minutes).replace("T", " ").replace("Z", "");
+	expect(
+		await read(`SELECT number, path, ruled_by, sided_with, ruled_at, round_number, seat
+			FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY number, finding`),
+	).toEqual([
+		{
+			number: 1,
+			path: "src/carried.ts",
+			ruled_by: "maintainer",
+			sided_with: "refuter",
+			ruled_at: time(2),
+			round_number: 1,
+			seat: "pick",
+		},
+		{
+			number: 1,
+			path: "src/dropped.ts",
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: time(0),
+			round_number: 1,
+			seat: "pick",
+		},
+		{
+			number: 2,
+			path: "src/unattested.ts",
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: time(3),
+			round_number: 1,
+			seat: "pick",
+		},
+	]);
 });
 
 test("ui_rules_deltas counts each repository's merges, escapes, reviews, and spend by Quest build, blank and missing ones as unknown", async () => {

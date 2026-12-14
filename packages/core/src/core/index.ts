@@ -203,6 +203,7 @@ export {
 export {
 	type CarriedRun,
 	type FindingOutcome,
+	type FindingRef,
 	type PostedCarry,
 	type PostedCheckpoint,
 	parseCheckpoint,
