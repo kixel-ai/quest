@@ -1,3 +1,4 @@
+import { rejects } from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
@@ -377,7 +378,9 @@ fakes("an abort stops the reviewer's turn and records no round", async () => {
 	});
 	const pid = Number(await pipeReceipt(ready, round));
 	controller.abort();
-	await expect(round).rejects.toThrow(/abort/i);
+	// The FIFO reader and the other reviewer can exit in the same macOS event batch. Bun 1.4.4's
+	// expect(...).rejects pumps a nested loop here and can lose the second exit, leaving the round pending.
+	await rejects(round, { message: /abort/i });
 	// The round fails only once the CLI exited, so nothing outlives it in the checkout.
 	expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
 	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
