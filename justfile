@@ -82,8 +82,9 @@ test *args:
 # and spends its usage; run it after upgrading any of them. Arguments go to
 # `bun test`, such as `-t codex`. Installs first, since it runs `bun test`
 # directly, without the setup steps `just test` runs.
+[positional-arguments]
 review-sandbox *args: install
-    QUEST_LIVE=1 bun run test {{args}}
+    QUEST_LIVE=1 bun run test "$@"
 
 # Apply formatters without changing program behavior.
 fix:

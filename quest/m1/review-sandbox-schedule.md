@@ -23,6 +23,11 @@ Implementation notes:
 
 Tests: unit tests (using fake CLIs) for version extraction and non-interactive failure reporting; live verification via `just review-sandbox` on Linux and macOS (SSHing to a macOS host for the macOS leg if started on Linux) confirming version summary output and clean exit code.
 
+## Waiting
+
+- Host configuration: the subscription proxy launcher starts but cannot find its client configuration under the live suite’s fresh `HOME` on macOS and Linux. Verify `claude auth status` with a fresh home and disposable profile, then run `QUEST_SANDBOX_CLIS=claude just review-sandbox` on both platforms without exposing host credentials to the fixture.
+- Host configuration: verify `QUEST_SANDBOX_CLIS=codex just review-sandbox` on Linux after resolving the rejected login on the current test host.
+
 ## Related
 
 - [Model check](/quest/m1/model-check.md) - previously the only place running `just review-sandbox`
