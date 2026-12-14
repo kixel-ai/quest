@@ -284,22 +284,20 @@ function environment(home: Home): NodeJS.ProcessEnv {
 	return { ...process.env, ...home.env };
 }
 
-/** What a credential variable names when there is no login to copy. */
-const CREDENTIALS: Record<ShellReviewHarness, string> = {
-	codex: "CODEX_API_KEY",
-	claude: "CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY",
-};
+/** A failed status probe can mean the launcher itself needs configuration under HOME. */
+function liveError(error: unknown) {
+	if (!(error instanceof ReviewerUnavailableError) || error.reason !== "logged out") return error;
+	return new Error(
+		`${error.harness} authentication failed under a fresh HOME and disposable CLI profile. ` +
+			"Check that the launcher can reach its provider configuration there and the CLI has a usable login.",
+	);
+}
 
-/** The environment `quest review` runs the reviewer in, with the copied login or else the user's credentials. */
 async function reviewerIn(home: Home): Promise<NodeJS.ProcessEnv> {
 	try {
 		return await reviewerEnvironment(home.harness, fixture.clone, environment(home));
 	} catch (error) {
-		if (!(error instanceof ReviewerUnavailableError)) throw error;
-		throw new Error(
-			`${error.message}. The test copies the login file from the user's config home, or else passes ` +
-				`${CREDENTIALS[home.harness]}; a login in the macOS keychain has no file, so export one of those`,
-		);
+		throw liveError(error);
 	}
 }
 
@@ -539,7 +537,7 @@ async function reviewIn(dir: Home, verify: () => void, advised = false) {
 	verify();
 	if (timedOut)
 		throw new Error(`the review ran past ${REVIEW_BOUND / 60_000} minutes, so its reviewer was terminated`);
-	if (outcome instanceof Error) throw outcome;
+	if (outcome instanceof Error) throw liveError(outcome);
 }
 
 function git(cwd: string, ...args: string[]) {

@@ -3383,9 +3383,10 @@ servers and hooks for both CLIs on a head, and for Claude Code local settings,
 an allow rule, an `env` shell prefix, an API key helper, and a status line. It
 runs `quest review` with the installed CLIs and copies of your logins, and
 fails if any of it runs, the review trusts a new directory, or the reviewer's
-flags let the planted rule allow a command. A login with no file to copy, such
-as one in the macOS keychain, needs the CLI's credential exported instead:
-`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or `CODEX_API_KEY`. It spends real usage, so CI never
+flags let the planted rule allow a command. Claude Code and Codex run with a fresh
+`HOME` and disposable CLI profiles. A provider launcher must work in that environment,
+including its login status command. A successful `--version` alone only confirms the CLI
+can start. It spends real usage, so CI never
 runs it; run it after upgrading any of the CLIs, or from a timer on a signed-in host. It tests
 Claude Code, Codex, and Antigravity, or only those `QUEST_SANDBOX_CLIS` names (comma-separated), fails
 if any of them is missing or fails, and ends with each one's exact `--version` and status. The base is fetched first, since
