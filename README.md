@@ -2770,10 +2770,10 @@ A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
 the `Size:` line of the `## Models` record in its open PR's body, and a PR with
 neither gets M's reviewers. A change that plans work is raised to the largest
-size among the leaf quests it adds or whose title, `## Goal`, or `## Plan` it
+size among the quests (including sized epic final tasks) it adds or whose title, `## Goal`, or `## Plan` it
 edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
-says `planned`; edits to other sections, deleted quests, and epics count for
+says `planned`; edits to other sections, deleted quests, and permanent READMEs count for
 nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
 them. Then, `--size` included, an XS or S change of more than 300 changed
 lines, or an M one of more than 800, is raised one size, since such changes
