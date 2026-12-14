@@ -93,6 +93,7 @@ import {
 	scopeGroup,
 	START_LIMIT,
 } from "../packages/cli/src/supervise";
+import { requireProgram } from "../packages/cli/src/program";
 import { SHIM_FIRST } from "../packages/core/src/core";
 import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
@@ -2493,7 +2494,7 @@ test.skipIf(process.platform === "win32")("Nix gate logs use the shell's executa
 	executable(join(shell, "true"), "exit 0");
 	symlinkSync("/bin/sh", join(shell, "sh"));
 	symlinkSync("/usr/bin/env", join(shell, "env"));
-	symlinkSync("/bin/bash", join(shell, "bash"));
+	symlinkSync(requireProgram("bash", process.env), join(shell, "bash"));
 	executable(join(home, "host-only"), "exit 0");
 	executable(
 		join(home, "nix"),
@@ -2510,6 +2511,7 @@ exec /usr/bin/env -i PATH="$DEV" MBX_CARGO_SHIM_DIR="$DEV" "$@"`,
 		[["nix", "develop", "--command", "lake", "env", "secret *"], "lake env", 0],
 		[["nix", "develop", "-c", "./lake", "build", "secret *"], "lake build", 0],
 		[["nix", "develop", "-c", "true"], "true", 0],
+		[["nix", "develop", "-c", "env", "PATH=" + home, "host-only"], "host-only", 0],
 		[
 			[
 				"nix",
@@ -2566,7 +2568,7 @@ test.skipIf(process.platform === "win32")("cancelled Nix evaluation has no verif
 		nix,
 		`#!/bin/sh
 : > "$READY"
-exec /bin/sleep 60
+exec sleep 60
 `,
 		{ mode: 0o755 },
 	);

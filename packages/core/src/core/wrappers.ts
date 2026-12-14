@@ -9,6 +9,7 @@ export function programName(path: string): string {
 		.replace(/\.(?:exe|cmd|bat|com)$/i, "");
 }
 
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice", "sudo"]);
@@ -59,7 +60,7 @@ export function unwrap(
 		const [path, ...args] = rest;
 		if (path === undefined) break;
 		const name = programName(path);
-		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(path)) {
+		if (ASSIGNMENT.test(path)) {
 			options.env?.add(path);
 			rest = args;
 			continue;
@@ -71,8 +72,15 @@ export function unwrap(
 			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
 		)
 			return { argv: [], worktree, nix };
-		else if (PREFIXES.has(name) && args.length) rest = dropOptions(args, OPTION_VALUES[name]);
-		else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
+		else if (PREFIXES.has(name) && args.length) {
+			const observe = name === "env" && nix && nix.start === argv.length - rest.length;
+			rest = dropOptions(args, OPTION_VALUES[name]);
+			if (observe) {
+				// env applies PATH and cwd before the task starts. With no program it just prints the environment.
+				const program = rest.findIndex((word) => !ASSIGNMENT.test(word));
+				if (program >= 0) nix.start = argv.length - rest.length + program;
+			}
+		} else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
 		else if (name === "taskset" && args.length) {
 			const next = tasksetCommand(args);
 			if (!next.length) break;
@@ -124,22 +132,8 @@ function nixCommand(args: string[], legacy: boolean): number {
 		if (flag === "--command" || flag === "-c" || (legacy && flag === "--run")) return i;
 		if (flag === "--") break;
 		if (["--arg", "--argstr", "--option", "--override-input", "--redirect"].includes(flag)) i += 2;
-		else if (
-			[
-				"--expr",
-				"-E",
-				"--file",
-				"-f",
-				"--keep",
-				"-k",
-				"--unset",
-				"-u",
-				"--log-format",
-				"--profile",
-				"-I",
-			].includes(flag)
-		)
-			i++;
+		else if (["--keep", "--log-format", "-I", "--include"].includes(flag)) i++;
+		else if (!legacy && ["--expr", "-E", "--file", "-f", "-k", "--unset", "-u", "--profile"].includes(flag)) i++;
 	}
 	return -1;
 }
