@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship `quest break`, a standalone CLI command invoked by `/quest-review` in a deterministic 25% pilot on write-access (or taken-over and live-cleared) `L`-`XL` PRs that runs the nominal Codex reviewer for that size in an isolated disposable worktree through `quest gate` to compile and execute a minimal failing reproducer against the PR head after prose review settles. Any verified reproducer demonstrating a contract, Goal, or invariant violation blocks `/quest-review` until fixed (or refuted with evidence via maintainer acceptance), while `quest review` preserves its strict zero-execution sandbox invariant (`just review-sandbox`).
+Ship `quest break`, a standalone CLI command invoked by `/quest-review` in a deterministic 25% pilot on write-access (or taken-over and live-cleared) `L`-`XL` PRs that runs the nominal Codex reviewer for that size in an isolated disposable worktree through `quest gate` to compile and execute a minimal failing reproducer against the PR head after prose review settles. Any verified reproducer demonstrating a contract, Goal, or invariant violation blocks `/quest-review` until fixed. The tiebreaker advisor automatically rules out false positives, and `quest review` preserves its strict zero-execution sandbox invariant (`just review-sandbox`).
 
 This epic's pilot readout lives in [readout.md](/quest/m1/adversarial-breaker/readout.md) (blocked on [cli.md](/quest/m1/adversarial-breaker/cli.md) plus a mature cross-repo sample window), so epic children stay unblocked while the pilot collects data.
 
@@ -14,9 +14,11 @@ Decided 2026-12-09 (maintainer, `/quest-plan`):
 
 - ✅ **Integration & trust boundary:** separate `quest break` command called by `/quest-review` on write-access or taken-over + live-cleared heads as an additive pass after prose review settles, preserving `quest review`'s zero-execution sandbox invariant (rejected: executing code inside `quest review` on trusted heads; replacing Seat 2 Opus during the pilot).
 - ✅ **Eligibility, A/B split, & model:** 25% deterministic pilot (75% control) on `L`-`XL` PRs (amended 2026-12-10 when [kixel-ai/quest#1823](https://github.com/kixel-ai/quest/pull/1823) deleted `RISK.md` and `low`/`medium`/`high` risk tiers, replacing the original High-risk `M`-`XL` filter with size-only `L`-`XL` to keep a comparable volume without `tier`), running the nominal Codex reviewer in an isolated disposable worktree through `quest gate` (rejected: 75% on `L`/`XL`; 25% on all `M`-`XL` PRs).
-- ✅ **Gating behavior:** blocking in `/quest-review` on a verified failing reproducer that violates a documented contract, stated quest Goal, or explicit invariant, evaluated skeptically like a review finding (normally fixed, keeping the reproducer as a regression test when existing suites lack that coverage, or refuted/accepted via `QUEST_USER_ASKED=1` if it challenges an intended change) (rejected: shadow / report-only first).
+- ✅ **Gating behavior:** block on verified violations of the documented contract, stated quest Goal, or explicit invariants. A report-only pilot would let known defects through.
 
 Decided 2026-12-13 (maintainer, `/quest-run`): ✅ After [Sol retired](https://github.com/kixel-ai/quest/pull/1928), take both model and effort from the Codex seat in `REVIEWS[size]` before `reviewShift`. Today that gives Astra high for L and xhigh for XL. Fixed xhigh would raise L costs, and following experimental shifts would confound the pilot.
+
+Decided 2026-12-13 (maintainer, `/quest-run`): ✅ Have the tiebreaker advisor automatically adjudicate failing reproducers. Its evidence-backed dismissal is sufficient to refute a breaker claim. No maintainer acceptance or manual unlock is required. Ordinary prose review rules stay unchanged.
 
 Shared design, settled here for every child:
 
