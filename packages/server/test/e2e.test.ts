@@ -182,9 +182,12 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		{ number: 7, state: "landed" },
 		{ number: 9, state: "landed" },
 	]);
-	expect(await read("SELECT context, exit FROM v_host_gate_runs ORDER BY context")).toEqual([
-		{ context: "agent", exit: 0 },
-		{ context: "manual", exit: 1 },
+	expect(await read("SELECT context, exit, command FROM v_host_gate_runs ORDER BY context, command")).toEqual([
+		...CANONICAL["host-metrics"][0].gateRuns
+			.map(({ command }) => command)
+			.sort()
+			.map((command) => ({ context: "agent", exit: 0, command })),
+		{ context: "manual", exit: 1, command: "bun" },
 	]);
 	expect(await read("SELECT session, byte_offset, line, host FROM transcripts ORDER BY byte_offset")).toEqual([
 		{ session: "s1", byte_offset: 0, line: '{"type":"user"}', host: "laptop" },
