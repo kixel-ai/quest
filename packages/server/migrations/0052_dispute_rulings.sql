@@ -31,7 +31,7 @@ WHERE o.outcome = 'deferred' AND o.finding <= r.findings AND (a.review_status IS
 		SELECT repository, number, harness, session, round, finding, named_at FROM finding_acceptances
 	);
 
--- An uphold or a closed dismissal settles the dispute directly. For an open dismissal,
+-- High or irreversible findings require a decision even on uphold. For a hand-back,
 -- only the deferral of this finding or its carrier settles it, even if the acceptance
 -- omits the dispute. The interim status attests the pick; later success gates landing.
 CREATE OR REPLACE VIEW v_dispute_rulings AS
@@ -68,6 +68,13 @@ posted_rounds AS (
 		if(id = 0, repository, '') AS unresolved
 	FROM review_rounds FINAL
 ),
+high_findings AS (
+	SELECT r.id, r.unresolved, concat(f.harness, ':', f.session, ':', toString(f.round)), f.finding
+	FROM review_findings AS f FINAL
+	INNER JOIN posted_rounds AS r ON (r.repository, r.number, r.harness, r.session, r.round)
+		= (f.repository, f.number, f.harness, f.session, f.round)
+	WHERE NOT f.note AND f.severity = 'high'
+),
 carries AS (
 	SELECT DISTINCT r.id AS id, r.unresolved AS unresolved,
 		concat(s.harness, ':', s.session, ':', toString(s.round)) AS round_id, s.finding AS finding,
@@ -75,7 +82,10 @@ carries AS (
 	FROM finding_supersessions AS s FINAL
 	INNER JOIN posted_rounds AS r ON (r.repository, r.number, r.harness, r.session, r.round)
 		= (s.repository, s.number, s.harness, s.session, s.round)
-	WHERE s.carried_round IS NOT NULL
+	-- Stop at the nearest dispute. A fresh ruling on the carrier supersedes its predecessor.
+	WHERE s.carried_round IS NOT NULL AND (r.id, r.unresolved, to_round, to_finding) NOT IN (
+		SELECT id, unresolved, round_id, finding FROM disputes
+	)
 ),
 -- Walk backwards only from findings actually deferred. A session's round identity
 -- survives a replacement PR, and a later acceptance need not repost the dispute.
@@ -103,11 +113,12 @@ writers AS (
 SELECT multiIf(x.id = 0, x.posted, mapContains(names, x.id), names[x.id],
 		holders[x.posted] IN (0, x.id), x.posted, concat(x.posted, ' (id ', toString(x.id), ')')) AS repository,
 	x.id AS repository_id, x.number AS number, x.round_id AS round_id, x.finding AS finding, x.path AS path, x.title AS title,
-	multiIf(x.verdict = 'uphold' OR x.closed, 'tiebreaker',
+	multiIf(x.closed OR (x.verdict = 'uphold' AND NOT x.irreversible
+			AND (x.id, x.unresolved, x.round_id, x.finding) NOT IN (SELECT * FROM high_findings)), 'tiebreaker',
 		a.accepted_at IS NOT NULL, 'maintainer',
 		'handed-back') AS ruled_by,
-	multiIf(ruled_by = 'handed-back', NULL, x.verdict = 'uphold', 'reviewer', 'refuter') AS sided_with,
-	if(ruled_by = 'maintainer', a.accepted_at, x.tiebroken_at) AS ruled_at,
+	multiIf(ruled_by = 'handed-back', NULL, ruled_by = 'tiebreaker' AND x.verdict = 'uphold', 'reviewer', 'refuter') AS sided_with,
+	if(ruled_by = 'tiebreaker', x.tiebroken_at, a.accepted_at) AS ruled_at,
 	x.round_harness AS round_harness, x.round_session AS round_session, x.round_number AS round_number,
 	nullIf(rr.seat, '') AS seat, nullIf(rr.model, '') AS raising_model, nullIf(rr.effort, '') AS raising_effort,
 	x.peer_harness AS peer_harness, x.peer_model AS peer_model,

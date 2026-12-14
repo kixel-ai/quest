@@ -1588,7 +1588,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			path: "src/wait.ts",
 			ruled_by: "handed-back",
 			sided_with: null,
-			ruled_at: at(5).replace("T", " ").replace("Z", ""),
+			ruled_at: null,
 			round_harness: "codex",
 			round_session: "rl-c",
 			round_number: 1,
@@ -1683,7 +1683,7 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 		// Carried into round 2 as its finding 2, then into round 3 as its finding 1, which the acceptance defers.
 		dispute("codex:rc-a:1", "src/carried.ts", { closed: false }),
 		// Dropped by a later round, so nothing carried it to the acceptance.
-		dispute("codex:rc-a:1", "src/dropped.ts", { closed: false }, 2),
+		dispute("codex:rc-a:1", "src/dropped.ts", { verdict: "uphold", irreversible: true, closed: false }, 2),
 	];
 	const pr2 = [dispute("codex:rc-b:1", "src/unattested.ts", { closed: false })];
 	await insert(db, "review_runs", [
@@ -1843,7 +1843,7 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 			path: "src/dropped.ts",
 			ruled_by: "handed-back",
 			sided_with: null,
-			ruled_at: time(0),
+			ruled_at: null,
 			round_number: 1,
 			seat: "pick",
 		},
@@ -1852,10 +1852,31 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 			path: "src/unattested.ts",
 			ruled_by: "handed-back",
 			sided_with: null,
-			ruled_at: time(3),
+			ruled_at: null,
 			round_number: 1,
 			seat: "pick",
 		},
+	]);
+	// A fresh hand-back in the middle of the same chain takes the single acceptance.
+	await insert(db, "review_findings", [finding({ ...key(1, "rc-a", 2, 2), severity: "high" })]);
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository,
+			number: 1,
+			run: "codex:rc-a:2",
+			outcome: "findings open",
+			disputes: JSON.stringify([
+				dispute("codex:rc-a:2", "src/carried.ts", { verdict: "uphold", closed: false }, 2),
+			]),
+			ingested_at: at(2),
+		}),
+	]);
+	expect(
+		await read(`SELECT round_number, ruled_by, sided_with FROM v_dispute_rulings
+		WHERE repository = '${repository}' AND path = 'src/carried.ts' ORDER BY round_number`),
+	).toEqual([
+		{ round_number: 1, ruled_by: "handed-back", sided_with: null },
+		{ round_number: 2, ruled_by: "maintainer", sided_with: "refuter" },
 	]);
 });
 

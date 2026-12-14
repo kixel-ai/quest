@@ -333,7 +333,7 @@ export function reviews(
 		if (o.outcome === "deferred" && o.finding <= (accepted.get(roundKey(key)) ?? 0))
 			(rows.finding_acceptances ??= []).push({
 				...key,
-				repository_id: ids[o.repository] ?? 0,
+				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
 				named_at: namedAt,
 			});
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
