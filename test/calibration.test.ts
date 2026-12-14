@@ -10,6 +10,7 @@ import {
 	type ReviewUpload,
 	decisionKey,
 	parseDecisions,
+	parseForgeAnswer,
 	parseReviews,
 	parseWorkerReviews,
 } from "../packages/core/src/core";
@@ -101,6 +102,7 @@ describe("parseReviews calibration fields", () => {
 		const parsed = parseReviews(post);
 		expect(parsed).toEqual(post);
 		expect(Object.keys(parsed.runs[0]!)).not.toContain("level");
+		expect(parsed.runs[0]).not.toHaveProperty("checkpoint");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!)).not.toContain("notes");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!.findings[0]!)).not.toContain("body");
 	});
@@ -383,9 +385,14 @@ describe("parseDecisions", () => {
 	});
 });
 
-test("review checkpoint snapshots are strict and older posts remain readable", () => {
+test("both receivers and forge reads preserve review checkpoints", () => {
 	const checkpoint = { round: 3, locked: false, remaining: 1, afkUnlocked: true, scores: { pick: 6 } };
 	const post = upload([run({ checkpoint })]);
+	const { runs, outcomes } = post;
+	const worker = { runs, outcomes };
+	expect(parseWorkerReviews(worker)).toEqual(worker);
+	const answer = { asOf: null, value: { pulls: [{ number: 1, ...worker }], next: null } };
+	expect(parseForgeAnswer("reviews", answer)).toEqual(answer);
 	expect(parseReviews(post)).toEqual(post);
 	for (const extra of [
 		{ round: 0 },
@@ -395,9 +402,10 @@ test("review checkpoint snapshots are strict and older posts remain readable", (
 		{ scores: { shadow: 5 } },
 		{ scores: { pick: 11 } },
 		{ unknown: 1 },
-	])
-		expect(() => parseReviews(upload([run({ checkpoint: { ...checkpoint, ...extra } as never })]))).toThrow(
-			"checkpoint",
-		);
+	]) {
+		const invalid = [{ ...run(), checkpoint: { ...checkpoint, ...extra } }];
+		expect(() => parseReviews({ ...post, runs: invalid })).toThrow("checkpoint");
+		expect(() => parseWorkerReviews({ runs: invalid, outcomes })).toThrow("checkpoint");
+	}
 	expect(() => parseReviews(upload([run({ checkpoint, outcome: "findings accepted" })]))).toThrow("status");
 });

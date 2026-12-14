@@ -347,8 +347,6 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	});
 	const checkpoint = { round: 2, locked: true, remaining: 0, afkUnlocked: true, scores: { pick: 6 } };
 	const run = {
-		checkpoint,
-		status: "SC_test",
 		repository: "kixel-ai/quest",
 		number: 7,
 		head: sha(7),
@@ -383,7 +381,11 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	};
 	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
 	expect(
-		await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [outcome, superseded] }),
+		await postTwice(INGEST.reviews.path, {
+			repositoryId: QUEST_ID,
+			runs: [{ ...run, checkpoint, status: "SC_test" }],
+			outcomes: [outcome, superseded],
+		}),
 	).toEqual({
 		rows: {
 			review_runs: 1,
@@ -395,8 +397,8 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		},
 	});
 	expect(
-		await select(
-			"SELECT repository_id, run, tier, classified, level, risk_file, host, checkpoint, review_status FROM review_runs FINAL",
+		await read(
+			"SELECT repository_id, run, tier, classified, level, risk_file, host, checkpoint, review_status FROM v_review_runs WHERE number = 7",
 		),
 	).toEqual([
 		{
@@ -476,6 +478,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
+	expect(await read("SELECT DISTINCT checkpoint, review_status FROM v_review_runs WHERE number = 8")).toEqual([
+		{ checkpoint: null, review_status: null },
+	]);
 	expect(await effective(8)).toEqual([
 		{ session: "newer", round: 1, finding: 1, outcome: "" },
 		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
@@ -490,6 +495,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	// The same round replayed through a Worker backfill names the same GitHub user, at the backfill's century-old
 	// version, so it reads once and the older round it replaced stays superseded.
 	await insert(db, "review_round_orders", [{ ...newer, ingested_at: "1930-01-01 00:00:00.000" }]);
+	expect(await read("SELECT DISTINCT checkpoint, review_status FROM v_review_runs WHERE number = 8")).toEqual([
+		{ checkpoint: null, review_status: null },
+	]);
 	expect(await effective(8)).toEqual([
 		{ session: "newer", round: 1, finding: 1, outcome: "" },
 		{ session: "older", round: 1, finding: 1, outcome: "superseded" },

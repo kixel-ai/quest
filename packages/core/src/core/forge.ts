@@ -907,7 +907,7 @@ const reviewRun: Parse<ReviewRun> = (value, at, strict) => {
 		checkpoint !== undefined ||
 		outcome === "findings open"
 	)
-		return fail(at, "a carried run with no rounds, level, disputes, or open findings");
+		return fail(at, "a carried run with no rounds, level, disputes, checkpoint, or open findings");
 	return { ...fields, outcome, rounds: [], carried } satisfies CarriedRun;
 };
 
