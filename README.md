@@ -204,7 +204,10 @@ On GitHub, the upstream is found by walking up the remote's fork chain while
 each parent's default branch has `quest/README.md`. In a contributor's fork,
 the upstream is the project it forked, and the fork's own branches and PRs
 count too; a remote that fetches from upstream and pushes to a fork works the
-same way. A fork whose parent keeps no quests is its own upstream. A failed
+same way. A fork whose parent keeps no quests is its own upstream, and so is a
+private fork of a public repository, such as a security advisory's temporary
+fork, whether the remote fetches from it or only pushes to it, so its sessions,
+PRs, and reviews are never attributed to that parent. A failed
 lookup, such as an expired token or a network error, fails the command rather
 than picking a different upstream. `--remote` picks a remote other than `origin`.
 Off GitHub, only branches are checked.
@@ -533,12 +536,16 @@ quest wait 101 --since abcdef0123456789abcdef0123456789abcdef01
 A number uses the repository's `origin`, so it needs a checkout or `--root`
 naming one; a URL works from any directory.
 Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
-Every REST read quest makes revalidates its last answer by ETag, kept per token
+Quest revalidates cached REST answers by ETag. It keeps them per token
 under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own
 metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
 its upstream, serves from that cache without asking GitHub for 15 minutes after
-such a read last fetched or confirmed it. Reads acting on permissions or merge settings,
+such a read last fetched or confirmed it. Security advisory reads, and every read
+of a private fork of a public repository, by name or by ID, stay off disk.
+Other repository reads are cached only when metadata already read or fresh on
+disk confirms they are safe to keep. A miss adds no metadata request. During a wait,
+quest can revalidate unclassified repository reads in memory. Reads acting on permissions or merge settings,
 such as recording a review, landing, or deciding whose review or decision
 counts, always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing
@@ -3602,7 +3609,9 @@ status and the rate limit GitHub charged it to, then a GraphQL query's points
 by GitHub's published formula, such as `200 graphql 3`, or ` refused` when GitHub
 refused it for that spent limit, or `error` when no answer came. A 304 and a
 refusal cost no quota. A named GraphQL operation's route is its name, and an
-unnamed one's its first three nested fields.
+unnamed one's its first three nested fields. Requests to security advisories, private forks of public repositories and
+unclassified repositories log only the method and `:private`. Reads and writes
+use visibility learned in this command or from metadata less than 15 minutes old.
 `cut -f1 ~/.local/state/quest/github-requests/<hour>.routes | sort | uniq -c`
 counts an hour's GitHub request attempts by command, and
 `awk -F'\t' '$3 !~ /^304 |refused$|^error$/ { split($3, c, " "); spent[c[2] "\t" $1 "\t" $2] += c[3] == "" ? 1 : c[3] } END { for (k in spent) print spent[k] "\t" k }' <hour>.routes | sort -rn`
@@ -3617,7 +3626,9 @@ flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Cache savings include each unit’s cache lookup
+which only an older `quest` sent. Each entry's `repository` is kept only when the
+ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
+and nulled otherwise, or for every entry when that list cannot be read. Cache savings include each unit’s cache lookup
 time and SHA-256 key (which hashes keyed variables by value) and, for units
 that ran, the batch finish time and whether they passed. Skipped units, units
 without a lookup, and passes with malformed reports or changed inputs carry

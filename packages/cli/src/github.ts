@@ -141,8 +141,10 @@ export function gitHubDependencies(
 	warn: (message: string) => void,
 	quota: GitHubDependencies["quota"] = "fail",
 ): GitHubDependencies {
+	const isolation = new Map<string, boolean>();
 	return {
-		fetch: countGitHubRequests(fetch, process.env, Date.now, warn),
+		isolation,
+		fetch: countGitHubRequests(fetch, process.env, Date.now, warn, isolation),
 		now: Date.now,
 		sleep,
 		token: gitHubToken(),

@@ -3,14 +3,7 @@ import { createPrivateKey, createSign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-	type CachedResponse,
-	GitHub,
-	type GitHubDependencies,
-	object,
-	type ResponseCache,
-	string,
-} from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { git } from "../../cli/src/land";
 import { BOT } from "./land";
@@ -171,38 +164,6 @@ export function activePollDelay(limits: Iterable<RateLimit>, now: number): numbe
 		return ACTIVE_MIN_DELAY + Math.round(((0.5 - ratio) / 0.3) * (ACTIVE_MAX_DELAY - ACTIVE_MIN_DELAY));
 	if (ratio <= 0.05) return IDLE_DELAY;
 	return ACTIVE_MAX_DELAY + Math.round(((0.2 - ratio) / 0.15) * (IDLE_DELAY - ACTIVE_MAX_DELAY));
-}
-
-/** In-memory LRU {@link ResponseCache} bounded by entry count and bytes so long-lived daemons revalidate GETs by ETag. */
-export function memoryResponseCache(maxEntries = 256, maxBytes = 8 * 1024 * 1024): ResponseCache {
-	const entries = new Map<string, { value: CachedResponse; bytes: number }>();
-	let total = 0;
-	return {
-		async get(key) {
-			const hit = entries.get(key);
-			if (!hit) return undefined;
-			entries.delete(key);
-			entries.set(key, hit);
-			return hit.value;
-		},
-		async set(key, value) {
-			const bytes = value.body.length;
-			if (bytes > 1024 * 1024 || bytes > maxBytes) return;
-			const existing = entries.get(key);
-			if (existing) {
-				total -= existing.bytes;
-				entries.delete(key);
-			}
-			entries.set(key, { value, bytes });
-			total += bytes;
-			while (entries.size > maxEntries || total > maxBytes) {
-				const oldestKey = entries.keys().next().value;
-				if (oldestKey === undefined) break;
-				total -= entries.get(oldestKey)!.bytes;
-				entries.delete(oldestKey);
-			}
-		},
-	};
 }
 
 /** Refresh before expiry and retry a revoked token once; callers never retain an expired token. */
