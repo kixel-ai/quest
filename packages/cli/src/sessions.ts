@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { type Repository, type Routing, type SessionRecord } from "@kixel-ai/quest-core/core";
+import type { TranscriptSession } from "./implementer";
 import { type Started } from "./routing";
 import { githubRepository } from "./github";
 import {
@@ -147,14 +148,21 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	return start.origin === null ? null : [start.origin];
 };
 
-/** Run `token-max sessions` from PATH, or return null when it is not installed. It always reads this host. */
-export function runTokenMax(since: Date): Session[] | null {
+/** Minimum token-max release for targeted session reads and how to install it. */
+export const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install --locked token-max`";
+
+/** Read a local session or the full window, returning null when token-max is absent. */
+export function runTokenMax(since: Date, only?: TranscriptSession): Session[] | null {
 	const args = ["sessions", "--since", since.toISOString()];
+	if (only) args.push("--harness", only.harness, "--session", only.session);
 	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
 	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
 	if (result.error) throw result.error;
 	// token-max prints its error as one JSON object, naming the host that failed.
-	if (result.status !== 0) throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}`);
+	if (result.status !== 0) {
+		const upgrade = only ? `; if it rejects --session, install ${TOKEN_MAX_SESSION_INSTALL}` : "";
+		throw new Error(`token-max sessions exited ${result.status}: ${result.stderr.trim()}${upgrade}`);
+	}
 	return parseSessions(result.stdout);
 }
 

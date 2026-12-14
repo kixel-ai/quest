@@ -1,4 +1,5 @@
-import { rmSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { readFileSync, writeFileSync, rmSync } from "node:fs";
 
 import { describe, expect, test } from "bun:test";
 
@@ -6,7 +7,8 @@ import { implementer } from "../packages/cli/src/models-record";
 import type { Round, Tally } from "../packages/cli/src/review";
 import { parseReview, reviewSessions } from "../packages/cli/src/review-record";
 import { reviewRecord } from "./review-body";
-import { type Pull, fold, parseSessions, unheaded } from "../packages/cli/src/sessions";
+import { type Pull, runTokenMax, fold, parseSessions, unheaded } from "../packages/cli/src/sessions";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 import { tempDir } from "./fixture";
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
@@ -56,6 +58,49 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 });
 
 const parse = (...rows: object[]) => parseSessions(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+
+describe.skipIf(process.platform === "win32")("runTokenMax", () => {
+	// A fake token-max that records its arguments, or fails as v0.1.2 does on --session.
+	const fake = (script: string) => {
+		const bin = tempDir();
+		writeFileSync(join(bin, "token-max"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+		return () => readFileSync(join(bin, "args"), "utf8").trim().split("\n");
+	};
+	const since = new Date("2026-12-01T00:00:00.000Z");
+
+	test("reads one session under its harness, and a window with no harness filter", () => {
+		const args = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
+		try {
+			expect(runTokenMax(since, { harness: "codex", session: "s1" })).toEqual([]);
+			expect(args()).toEqual([
+				"sessions",
+				"--since",
+				since.toISOString(),
+				"--harness",
+				"codex",
+				"--session",
+				"s1",
+			]);
+			// v0.1.2 keeps only the last of repeated --harness flags, so a window names none.
+			expect(runTokenMax(since)).toEqual([]);
+			expect(args()).toEqual(["sessions", "--since", since.toISOString()]);
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+
+	test("fails loudly with an upgrade hint when token-max rejects --session", () => {
+		fake(`echo '{"error":"unknown option --session"}' >&2; exit 2`);
+		try {
+			expect(() => runTokenMax(since, { harness: "claude", session: "s1" })).toThrow(
+				`token-max sessions exited 2: {"error":"unknown option --session"}; if it rejects --session, install token-max 0.2.0 or newer with \`cargo install --locked token-max\``,
+			);
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+});
 
 describe("parseSessions", () => {
 	test("reads each session's host, ID, repositories, branches, and spend per model and effort", () => {
