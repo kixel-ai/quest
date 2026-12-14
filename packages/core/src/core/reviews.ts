@@ -206,16 +206,25 @@ export interface PostedCarry {
 	reason: string;
 }
 
-/** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
-export interface FindingOutcome {
-	repository: string;
-	number: number;
+/** A posted finding on a PR, by its round's harness, session and number and its place in the round, from 1. */
+export interface FindingRef {
 	harness: string;
 	session: string;
 	round: number;
 	finding: number;
+}
+
+/** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
+export interface FindingOutcome extends FindingRef {
+	repository: string;
+	number: number;
 	outcome: Settled;
 	reason: string;
+	/**
+	 * The finding on the same PR that a later round carried this superseded one into, so a ruling on this one follows
+	 * it; absent on any other outcome, and on a supersession that dropped the finding.
+	 */
+	carriedTo?: FindingRef;
 }
 
 /**
@@ -470,8 +479,12 @@ function carriedRun(fields: RunFields, value: Record<string, unknown>): CarriedR
 function findingOutcome(value: unknown): FindingOutcome {
 	const { fail, isObject, text, oneOf, exact, pull, repository } = review;
 	if (!isObject(value)) return fail("an outcome");
-	exact(value, ["repository", "number", "harness", "session", "round", "finding", "outcome", "reason"], "an outcome");
-	return {
+	exact(
+		value,
+		["repository", "number", "harness", "session", "round", "finding", "outcome", "reason", "carriedTo"],
+		"an outcome",
+	);
+	const outcome: FindingOutcome = {
 		repository: repository(value.repository, "an outcome's repository"),
 		number: pull(value.number, "an outcome's number"),
 		harness: harness(value.harness, "an outcome's harness"),
@@ -480,6 +493,20 @@ function findingOutcome(value: unknown): FindingOutcome {
 		finding: ordinal(value.finding, "an outcome's finding"),
 		outcome: oneOf(value.outcome, SETTLED, "an outcome"),
 		reason: text(value.reason, "an outcome's reason"),
+	};
+	if (value.carriedTo === undefined) return outcome;
+	if (outcome.outcome !== "superseded") return fail("only a superseded outcome names what carried it");
+	const to = value.carriedTo;
+	if (!isObject(to)) return fail("an outcome's carrier");
+	exact(to, ["harness", "session", "round", "finding"], "an outcome's carrier");
+	return {
+		...outcome,
+		carriedTo: {
+			harness: harness(to.harness, "a carrier's harness"),
+			session: text(to.session, "a carrier's session"),
+			round: ordinal(to.round, "a carrier's round"),
+			finding: ordinal(to.finding, "a carrier's finding"),
+		},
 	};
 }
 
