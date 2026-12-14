@@ -8,7 +8,7 @@ ClickHouse visibility and metrics server (quests, milestones, cost, model/review
 quality, escaped bugs, CI health, and host/quota telemetry) and a tiny stateless
 Cloudflare Worker for shared Backblaze B2 build caches (`nix.kixel.quest`, `mbx`,
 `tasks`). GitHub remains the forge, T3Code + skills run agents, and the merge
-queue runs on the self-hosted CI/land host via `quest land`.
+queue runs on the self-hosted CI/land host via `quest-land`.
 
 ## Plan
 

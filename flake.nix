@@ -108,6 +108,10 @@
           inherit quest;
           packages = {
             inherit quest server;
+            quest-land = pkgs.callPackage ./nix/land.nix {
+              inherit quest;
+              questLock = pkgs.questBunLock;
+            };
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };

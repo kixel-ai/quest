@@ -33,7 +33,7 @@ declare const Bun: {
 };
 
 /** Accept a real MoQ publisher over Bun WebSockets, with a new routing table per dial. */
-export function endpoint(metrics: () => Response) {
+export function endpoint(metrics: () => Response, publish?: Origin.Consumer) {
 	const accepted = new TransformStream<{ session: Connection.Session; origin: Origin.Producer }>();
 	const writer = accepted.writable.getWriter();
 	const reader = accepted.readable.getReader();
@@ -77,6 +77,7 @@ export function endpoint(metrics: () => Response) {
 					url: server.url,
 					transport: transport as unknown as Connection.AcceptProps["transport"],
 					consume: origin,
+					publish,
 				})
 					.then(async (session) => {
 						void session.closed.then(() => origin.close());

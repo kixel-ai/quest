@@ -79,13 +79,8 @@ import { attributeGitHubRequests } from "./github-requests";
 import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
-import { watch, type WatchOptions } from "./land-watch";
-import { requestRegate } from "./land-bump";
-import { tryGit } from "./land";
-import { defaultState } from "./land-daemon";
 import { currentBranch, landed, landingCheck } from "./landed";
-import { type Report, fixHeadings, fixLinks, moveQuests, removeQuest } from "./move";
+import { type Report, fixQuests, moveQuests, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARM_NAMES,
@@ -150,7 +145,6 @@ import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
 import { heal, init, stubFindings, uninstall } from "./setup";
-import { pinProblems, remoteTag } from "./quest-pins";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
@@ -729,10 +723,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"It also reads the repository's quest.toml, if any, as quest test does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
 				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
-				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys. " +
-				"It also reads each QUEST_TAG and QUEST_SHA256 pair in .github/workflows, and reports one whose tag, " +
-				"read with git ls-remote from github:kixel-ai/quest, names a commit other than the one flake.lock " +
-				"locks quest at, and a key there that is not a literal pin the quest bump can rewrite.\n\n" +
+				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys.\n\n" +
 				"With --fix, first drop every Required, Related, or Closes entry that links to a quest deleted in " +
 				"the history of HEAD, and of MERGE_HEAD during a merge, that the working tree lacks, as quest rm " +
 				"does, such as the quests a merged base finished, and every epic's Required entry naming a quest in " +
@@ -759,10 +750,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new UsageError("--branch requires --base");
 			}
 			if (options.fix) {
-				// fixLinks checks the repair preconditions before anything is written; it runs again
-				// after promotion, since a promoted `Required` can hold links it then drops.
-				const edited = new Set([...fixLinks(root()), ...fixHeadings(root()), ...fixLinks(root())]);
-				for (const line of [...edited].sort()) print(line);
+				for (const line of fixQuests(root())) print(line);
 			}
 			const tree = checkout(root(), warn);
 			const findings = check(tree.docs, tree.exists);
@@ -775,7 +763,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const repository = [
 				...(options.stubs && own ? stubFindings(root()) : []),
 				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
-				...(own ? pinProblems(root(), remoteTag) : []),
 			];
 			if (findings.length === 0 && repository.length === 0) {
 				const count = collect(root()).length;
@@ -860,7 +847,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(result) => done(result) ?? 0,
 			(error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
-				if (error instanceof FixerAgentError) return error.exitCode;
 				return error instanceof Refusal ? 3 : error instanceof InputError ? 2 : 1;
 			},
 		);
@@ -1292,7 +1278,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
 				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
 				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
-				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear or exempt); auto-merge gives its method, who enabled it and when, and the head it was " +
+				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land and quest-land reread it live and refuse all but clear or exempt); auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
 				"activity, which GitHub lists up to minutes late); landing-stopped is the latest exit from the merge queue, auto-merge, or " +
@@ -1403,9 +1389,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
 				"auto-merge bound to it while required checks may be pending; a head behind the base is enqueued as " +
 				"is, and a head GitHub refuses to enqueue fails, to be fixed and landed again. On a base " +
-				`that requires the \`${LAND_CHECK}\` check, it queues the PR for \`quest land\` instead: auto-merge ` +
+				`that requires the \`${LAND_CHECK}\` check, it queues the PR for \`quest-land\` instead: auto-merge ` +
 				"whose commit body pins the head, with the method named, else squash, else any method the " +
-				"repository and the base's rulesets allow, as only a queue signal, since quest land applies its own " +
+				"repository and the base's rulesets allow, as only a queue signal, since quest-land applies its own " +
 				"method. On an ungated base with auto-merge disabled, it refuses " +
 				"unless --direct is passed, which merges at once without waiting for pending checks. Follow the repository landing instructions in CONTRIBUTING.md or " +
 				"AGENTS.md; never retry with --direct unless the user asks. GitHub keeps auto-merge across a " +
@@ -1430,171 +1416,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }),
 				({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
 			);
-		});
-
-	const landCommand = program.command("land").summary("Land queued PRs through a host daemon");
-	landCommand
-		.command("fix")
-		.description(
-			"Run a mechanical agent fix inside the credential-free fixer container; write quest-land-result.json, whose optional comments the daemon posts. Runs Claude Code with no user or project configuration; model endpoint and client key: ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY. When the daemon left .git/quest-land-generate.json, runs no agent: it runs the base's [land.generated] command on the generate branch and commits the declared paths there.",
-		)
-		.argument("<log>", "Full failure log exposed by the wrapper")
-		.argument("<prs...>", "PR numbers with pr-<n> branches")
-		.option("--agent <executable>", "Agent executable", "claude")
-		.option(
-			"--model <id>",
-			"Agent model, passed to default Claude Code; the result records the model its output names, else this",
-		)
-		.option(
-			"--agent-arg <argument>",
-			"Replace default claude -p arguments (repeatable)",
-			(value: string, previous: string[]) => [...previous, value],
-			[] as string[],
-		)
-		.addOption(
-			new Option(
-				"--effort <level>",
-				`Default Claude Code's effort (default: $${EFFORT_VARIABLE}, or medium)`,
-			).choices(EFFORTS),
-		)
-		.action(
-			(
-				log: string,
-				prs: string[],
-				options: { agent: string; agentArg: string[]; model?: string; effort?: string },
-			) => {
-				settle(
-					fix(
-						root(),
-						log,
-						prs.map(Number),
-						options.agent,
-						options.agentArg.length ? options.agentArg : undefined,
-						options.model,
-						options.effort ?? (process.env[EFFORT_VARIABLE] || "medium"),
-					),
-					() => print("fixer result written"),
-				);
-			},
-		);
-	landCommand
-		.command("watch")
-		.description(
-			"Watch the base's queue as a daemon, one per base branch of a repository, resolved once at startup from --base or the default branch: GitHub's merge queue where the base's rules have a merge_queue rule, otherwise the watcher's own batch-and-bisect queue, decided again each full pass from GET /rules/branches/<base>, so enabling GitHub's queue switches the watcher with no host change; a pass that cannot read the rules does nothing. It polls every 60s when idle and adapts to 5-10s (backing off on low API quota) while a queue build or fixer is active, using lightweight ETag-revalidated check reads between 60s full passes on the own queue. On GitHub's queue, read the base's open PRs and the merge queue's removals since the last pass, and comment once on each PR the queue dropped unmerged, naming GitHub's reason and, for a failed `merge_group` build, the failing jobs and their logs' tails. A failed build or a conflict is recorded for the land fixer; a push since the removal, a person's removal, or an unknown reason ends the pick. A PR whose auto-merge was armed, by a writer or by the watcher, that is ready (its required checks passed and it does not conflict) but that GitHub never added to the queue is enqueued at the head auto-merge was armed on, never at a head pushed since. A pick is the latest enqueue by anyone, the App included (as for Dependabot's PRs), except the App's enqueues of heads the watcher itself put back in the queue for the pick. A queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer whose check the base requires or a newer maintainer decision, is taken out of the queue and its auto-merge disarmed, with a comment; the own queue ejects it, and the fixer hands it back rather than re-enqueue it, counting those on the head its fix replaced. " +
-				`The own queue, for a base that requires the unreported \`${LAND_CHECK}\` check so GitHub never merges a pick itself, reads its picks from GitHub: PRs whose auto-merge \`quest merge --land\` armed pinned to their head, in arming order, ejecting with a comment each one that cannot land, such as a moved head, requested changes, or unresolved conversations. It refuses, each pass, a base with classic branch protection or with a ruleset refusing a direct push that the App cannot bypass. It batches up to --batch-size picks into one candidate: it merges each pick's head onto the one before it with the quest merge driver and commits it as one squash commit, titled \`<title> (#<number>)\` and authored by the PR's author (under --method merge, the one pick's merge commit on the base), and pushes the chain to quest-queue/<base>/candidate, which the repository's queue workflow builds on push, diffing against its merge base with the base. It waits for the base's required checks other than \`${LAND_CHECK}\` on the candidate's tip, at most --timeout minutes once a workflow run starts or a required check reports. A push with neither within 5 minutes is pushed again with fresh commit dates, up to 2 times, then held with a stalled check rather than dropped. Once the checks pass, and the base is still the one it tested and each pick still stands as tested, it fast-forwards the base to the tip in one leased push, so every pick lands as exactly the tested tree or none does, then comments on each PR with the commit that landed and, for a squash of a same-repository topic branch, moves the branch to that commit so GitHub marks it merged, closing a PR GitHub does not mark, as a fork's or one from the default branch or a branch whose protection or rules guard its history, unless it was pushed to since. A moved base or a pick that left rebuilds without cost to the rest. A failed or timed-out candidate of several picks is pushed again intact once when its runner failed before its code ran, and is otherwise bisected: its picks become suspects, whose first half builds next, later picks waiting, until one pick fails alone. A failed or timed-out candidate of one pick, or a pick that conflicts with the base itself, disarms the PR's auto-merge and comments with the failing jobs, as GitHub's queue removes a PR, and is recorded for the land fixer; a re-enqueue arms auto-merge again, at the back. A pick that conflicts only with picks ahead of it builds in a later candidate. A writer's push, a person disarming auto-merge, or a hold ends the candidate. Each pick carries an informational \`quest queue\` check run with its position, the batch or bisection in progress and its run, and the outcome. The candidate branch goes once its candidate lands or is given up, and other queue branches an earlier process left are pruned on its first pass. ` +
-				"With --fixer, a conflict, or a failed build whose log names a dangling quest link, is first merged with the base by the quest merge driver, needing no fixer when the merge is clean (for the failed build, only when it drops a link to a quest the base finished and leaves none dangling); a failed build whose every failing job failed before any workflow step ran, with its runner reporting a full or read-only disk or its job-started hook a warning, is re-enqueued unchanged without the fixer, and two different PRs failed so by one runner within 30 minutes pause taking dropped PRs for 30 minutes; otherwise the fixer runs in the background on the failure, at most --fixer-jobs at once, oldest removal first. A fixed or merged head is lease-pushed and recorded in Review, and each fixed, merged, or flaky head is re-enqueued at the back of the queue (or armed with auto-merge while its checks run). The pick keeps going while each round makes progress: a round with no new commit for a failure that isn't flaky, the failure a fix addressed recurring right after it, three flaky or base rounds in a row, or a second runner-environment round hand it back, as does the fixer, with a comment. State keeps each removal handled, so a restart neither misses nor repeats one, each removal's full log, the fixer's jobs, each pick's rounds, and the own queue's build. It holds a lock on its checkout's repository and base and one on its state directory, so two watchers never run beside each other on one base, while daemons on different bases run side by side, each with its own clone. On GitHub's queue the App needs `actions: read` for the logs, `merge_queues: write` to enqueue, `checks: read` and `statuses: read` to tell a required reviewer's findings from an optional one's, and with a fixer `contents: write` to arm auto-merge and push, and `workflows: write` to push fixes that touch workflows. The own queue's App needs `contents: write`, `pull_requests: write`, `actions: write` to read logs and cancel builds, `checks: write`, `workflows: write` for candidates that touch workflows, and a bypass of each base ruleset that refuses a direct push.",
-		)
-		.option("--base <branch>", "Base branch (default: repository default)")
-		.addOption(
-			new Option("--method <method>", "On the own queue, land each PR as a squash commit or a merge commit")
-				.choices(["squash", "merge"])
-				.default("squash"),
-		)
-		.option(
-			"--batch-size <count>",
-			"On the own queue, the most picks one candidate builds and lands together; above 1 only with --method squash (default: 8 with --method squash, 1 with --method merge)",
-			positiveInteger("batch-size"),
-		)
-		.option(
-			"--timeout <minutes>",
-			"On the own queue, fail a candidate still building after this long",
-			positiveInteger("timeout"),
-			60,
-		)
-		.option(
-			"--state <path>",
-			"Private daemon state directory (default: <owner>-<repo>@<base> under $STATE_DIRECTORY or the XDG state home)",
-		)
-		.requiredOption("--app-id <id>", "GitHub App id")
-		.option(
-			"--fixer <command>",
-			"Credential-free fixer wrapper executable, called with the failure log and the PR number (60 minutes from its admission line, 120 in total), reporting its own failure on descriptor 3",
-		)
-		.option("--fixer-jobs <count>", "Most fixer jobs to run at once", positiveInteger("fixer-jobs"), 2)
-		.addOption(
-			new Option("--fixer-effort <level>", `The fixer's effort, passed to the wrapper in $${EFFORT_VARIABLE}`)
-				.choices(EFFORTS)
-				.default("medium"),
-		)
-		.option(
-			"--fixer-tag <pattern>",
-			"Fetch the tags matching this pattern (repeatable), such as `deploy-*`, from GitHub into each fixer checkout, so checks that read them, such as which commit is deployed, run there as in the queue's build",
-			refPattern("tag", "deploy-*", 1),
-			[] as string[],
-		)
-		.option(
-			"--fixer-branch <pattern>",
-			"Fetch the branches matching this pattern (repeatable), such as `release`, from GitHub into each fixer checkout as `origin/<branch>`, so checks that diff against them run there as in the queue's build; the base is always there as `origin/<base>`",
-			refPattern("branch", "release"),
-			[] as string[],
-		)
-		.option(
-			"--gate <command>",
-			"With --bump, the credential-free launcher that runs a target's landed .githooks/pre-push on its bump when the target's base requires no check: run in a checkout of the bump with `base` and `origin/<default branch>` at the default branch, with Git's pre-push arguments (origin and the target's URL) and the branch-update record on stdin; exit 0 passes, any other status fails, 124 for its runtime limit; a failure whose log says the disk is full, or with the state directory's filesystem under 4 GiB free, is the host's, retried on the same head with a backoff doubling from one pass, and the sixth in a row fails the bump",
-		)
-		.option(
-			"--refuse-forks",
-			"On the own queue, eject each pick whose head is in a fork, or in a deleted repository, before pushing its build, so a fork's code never reaches a private queue runner",
-		)
-		.option(
-			"--bump",
-			"Keep this repository's flake input, in every other repository the App is installed on whose flake.lock locks this repository through exactly one root input, at this repository's base: each pass opens or updates that repository's quest-bump PR as the App and lands it, or leaves one touching a high path for a quest review and a maintainer's pick",
-		)
-		.action((given: Omit<WatchOptions, "batchSize"> & { batchSize?: number }) => {
-			// A merge commit's candidate has a second parent the queue workflow's squash chain check refuses.
-			if (given.batchSize !== undefined && given.batchSize > 1 && given.method === "merge")
-				throw new UsageError("--batch-size above 1 needs --method squash");
-			const options: WatchOptions = {
-				...given,
-				batchSize: given.batchSize ?? (given.method === "squash" ? 8 : 1),
-			};
-			const origin = readRemote(root(), "origin");
-			const repository = origin && remoteRepository(origin).repository;
-			if (!repository) throw new Error("origin must name a github.com repository");
-			pending = watch(root(), repository, options, warn).then(
-				() => 0,
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				},
-			);
-		});
-	landCommand
-		.command("regate")
-		.description(
-			"Ask the `quest land watch --bump` daemon of this checkout's repository to run its gate again on a target's failed bump at its exact head, with no new push, such as once a gate host that ran out of disk has room. It leaves a request file in the watcher's state directory, which the watcher's next pass applies only when the target's bump is failed for the current release on <pr> and both its recorded head and the PR's live head are <sha>; it then retries the bump as `checking` with no host-fault attempts counted. The watcher deletes each request it applies or refuses and prints which, with why for a refusal.",
-		)
-		.argument("<repository>", "Target repository, as owner/repo", (value: string) => {
-			const [owner, repo, ...rest] = value.split("/");
-			if (!owner || !repo || rest.length > 0) throw new InvalidArgumentError("expected owner/repo");
-			return { owner, repo };
-		})
-		.argument("<pr>", "The target's bump PR number", positiveInteger("pr"))
-		.argument("<sha>", "The bump's full head commit SHA", (value: string) => {
-			if (!/^[0-9a-f]{40}$/.test(value))
-				throw new InvalidArgumentError("expected a full 40-character commit SHA");
-			return value;
-		})
-		.option("--base <branch>", "The watcher's base branch (default: origin/HEAD as last fetched)")
-		.option(
-			"--state <path>",
-			"The watcher's state directory (default: as quest land watch resolves it in this shell; a watcher under systemd's StateDirectory needs its path here)",
-		)
-		.action((target: Repository, pr: number, sha: string, options: { base?: string; state?: string }) => {
-			let state = options.state;
-			if (!state) {
-				const origin = readRemote(root(), "origin");
-				const repository = origin && remoteRepository(origin).repository;
-				if (!repository) throw new Error("origin must name a github.com repository");
-				const base =
-					options.base ||
-					tryGit(root(), ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
-						.stdout.trim()
-						.replace(/^origin\//, "");
-				if (!base) throw new Error("origin/HEAD is unset: pass --base or --state");
-				state = defaultState(repository, base);
-			}
-			print(requestRegate(resolve(root(), state), { target, pr, head: sha }));
 		});
 
 	program
@@ -3499,23 +3320,6 @@ function gateTimeout(value: string): number {
 	if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2 ** 31 - 1)
 		throw new InvalidArgumentError("expected a duration from 1ms to 2147483647ms, such as 90m or 2h");
 	return ms;
-}
-
-/**
- * Collect a repeatable ref name pattern, such as `deploy-*`, refusing one that could read as an option or escape its
- * namespace, or that holds more `*` than `stars`: a pattern that becomes a fetch refspec may hold only one.
- */
-function refPattern(kind: string, example: string, stars = Infinity) {
-	return (value: string, previous: string[]) => {
-		if (
-			!/^[\w.*/-]+$/.test(value) ||
-			value.startsWith("-") ||
-			value.includes("..") ||
-			value.split("*").length > stars + 1
-		)
-			throw new InvalidArgumentError(`expected a ${kind} name pattern, such as ${example}`);
-		return [...previous, value];
-	};
 }
 
 /** Parses a positive, safe integer option named `name`. */

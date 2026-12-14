@@ -124,9 +124,7 @@ const SIGNALS = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
 
 /**
  * The runner's setup (scripts/test.ts): makes the run's parent for its workers, and removes it when the run ends or
- * is signalled, then ends the process as the signal would have. On Linux and macOS, test/fixers.ts's signal
- * listener, registered first, kills the workers before this one removes the directory; elsewhere, or in a live run,
- * a worker may still be writing, so removal can fail loudly.
+ * is signalled, then ends the process as the signal would have.
  */
 export default function setup(): () => void {
 	const release = own();

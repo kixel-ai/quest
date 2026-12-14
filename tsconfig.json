@@ -15,6 +15,7 @@
 	},
 	"include": [
 		"packages/cli/src",
+		"packages/land",
 		"packages/core/src",
 		"packages/protocol/test",
 		"test",
