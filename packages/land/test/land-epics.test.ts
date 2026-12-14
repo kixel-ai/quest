@@ -133,6 +133,20 @@ describe("emptied grouping epics", () => {
 		expect(show(final.root, ready.tip, "quest/m0/group/README.md")).toBe(sized.trim());
 	});
 
+	test("a README malformed as staged stays for `quest check` in a batch and a recovery merge alike", () => {
+		// Recovery's `quest check --fix` would promote the heading; the batch leaves it as written.
+		const misleveled = "# Group\n\n## Goal\n\nGroup.\n\n### Plan\n\nShared decisions.\n";
+		const { root, base, heads } = history({ "quest.toml": OPT_IN, "quest/m0/group/README.md": misleveled }, FINISH);
+		const batch = candidate(root, base, [heads.x!, heads.y!]);
+		expect(batch.merges.map((merge) => merge.emptied)).toEqual([[], []]);
+		expect(show(root, batch.tip, "quest/m0/group/README.md")).toBe(misleveled.trim());
+		const landed = candidate(root, base, [heads.x!]).tip;
+		const merged = mergeBase(root, heads.y!, landed);
+		if ("reason" in merged) throw new Error(merged.detail);
+		expect(merged.emptied).toEqual([]);
+		expect(quests(root, merged.head)).toContain("quest/m0/group/README.md");
+	});
+
 	test("merging the base into a dropped PR removes the epic the base's finish emptied", () => {
 		const { root, base, heads } = history({ "quest.toml": OPT_IN }, FINISH);
 		const landed = candidate(root, base, [heads.x!]).tip;

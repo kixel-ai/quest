@@ -14,6 +14,8 @@ import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-core/github/review-trust";
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import { UNREFUSED } from "../../cli/src/hold";
+import { committedRoot } from "../../cli/src/landed";
+import { manifestProblems } from "../../cli/src/test";
 import { committedSources } from "../../cli/src/tree";
 import { push, remoteHead } from "./land-head";
 import { readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
@@ -165,16 +167,19 @@ export function readRemoval(state: string, number: number): Removal | undefined 
 export function endPick(state: string, number: number, pick: string): void {
 	if (requeuedHeads(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
 }
-/** Whether `quest check` finds nothing in `tree`: a repair that fixed one finding but left another would only drop again. */
+/**
+ * Whether `quest check` finds nothing in `tree`, its quests or its quest.toml: a repair that fixed one finding but left
+ * another would only drop again. Skill stubs are left out, since they follow the repository's pinned Quest, not the
+ * watcher's.
+ */
 function repaired(root: string, tree: string): boolean {
-	let read: ReturnType<typeof committedSources>;
 	try {
-		read = committedSources(root, tree, null);
+		const read = committedSources(root, tree, null);
+		const docs = read.sources.map((source) => parse(source.path, source.text));
+		return check(docs, read.exists).length === 0 && manifestProblems(committedRoot(root, tree)).length === 0;
 	} catch {
 		return false;
 	}
-	const docs = read.sources.map((source) => parse(source.path, source.text));
-	return check(docs, read.exists).length === 0;
 }
 
 const MERGER = "quest land watch";
@@ -215,10 +220,11 @@ async function repair(
 	const relink = log.includes(`: ${DANGLING}: /`) || log.includes(`: ${UNSIZED}`);
 	if ((conflict || relink) && !contains(root, base.sha, head)) {
 		const merged = mergeBase(root, head, base.sha);
-		if (
-			"head" in merged &&
-			(conflict || (merged.pruned.length + merged.emptied.length > 0 && repaired(root, merged.tree)))
-		)
+		const edited = "head" in merged && merged.pruned.length + merged.emptied.length > 0;
+		// A generate pass would merge and prune the same tree again, so it must not publish a repair that failed here.
+		if (edited && !repaired(root, merged.tree))
+			throw new Handback(`merging ${base.ref} at ${base.sha} still leaves quest check findings`);
+		if ("head" in merged && (conflict || edited))
 			return {
 				kind: "merge",
 				head: merged.head,

@@ -532,10 +532,11 @@ function prune(dir: string, head: string, recovery: boolean, epics: boolean): Pr
 	const texts = finished
 		? remove(tree.sources, (path) => finished.has(path) && !tree.exists(path))
 		: fixEdits(dir, tree.sources, tree.exists);
-	// Dropping finished links may have dropped an epic's last `Required` entry, so judge the edited texts.
-	const current = tree.sources.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
-	const emptied = epics ? emptiedEpics(current, removedQuests(dir), tree.exists) : new Set<string>();
+	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
+	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
+	const emptied = epics ? emptiedEpics(tree.sources, texts, removedQuests(dir), tree.exists) : new Set<string>();
 	if (emptied.size > 0) {
+		const current = tree.sources.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
 		for (const path of emptied) texts.delete(path);
 		for (const [path, text] of remove(current, (path) => emptied.has(path))) texts.set(path, text);
 		for (const path of emptied) git(dir, ["update-index", "--force-remove", "--", path]);

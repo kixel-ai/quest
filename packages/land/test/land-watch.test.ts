@@ -31,7 +31,7 @@ import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./la
 const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
 import { runnerFailure, clip } from "../src/land-watch-flaky";
 import { readRemoval, type Recovery } from "../src/land-recovery";
-import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
+import { CACHED_FLAKE, configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
 import { stubEnv } from "../../../test/stubs";
 import { collaborator } from "../../../test/collaborator";
 
@@ -1752,23 +1752,49 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			}
 		});
 	}
-	for (const kind of ["opted in", "default off", "with another failure", "with an unrelated finding"] as const) {
+	for (const kind of [
+		"opted in",
+		"default off",
+		"with another failure",
+		"with an unrelated finding",
+		"with an unrelated finding and [land.generated]",
+		"with a quest.toml problem",
+	] as const) {
 		test(`a failed build's emptied grouping epic ${kind === "opted in" ? "is removed by merging its base, without a model" : `is handed back ${kind}`}`, async () => {
 			const { repo, state, context } = setup();
 			const group = "# Group\n\n## Goal\n\nGroup.\n\n## Plan\n\nShared decisions.\n";
+			const optIn = "[land]\nprune_empty_epics = true\n";
+			const generates = kind === "with an unrelated finding and [land.generated]";
 			repo.advance({
-				...(kind === "default off" ? {} : { "quest.toml": "[land]\nprune_empty_epics = true\n" }),
+				"flake.nix": CACHED_FLAKE,
+				...(kind === "default off"
+					? {}
+					: generates
+						? {
+								"quest.toml": `${optIn}\n[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n`,
+								lock: "1\n",
+								"nix/hash": "1\n",
+							}
+						: { "quest.toml": optIn }),
 				"quest/m0/group/README.md": group,
 				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
 				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
 			});
+			if (generates) {
+				context.generator = join(state, "generator");
+				writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+			}
 			// The PR finishes y, and opts in itself, which counts for nothing.
 			const head = repo.pull(5, {
 				"quest/m0/group/y.md": null,
-				...(kind === "default off" ? { "quest.toml": "[land]\nprune_empty_epics = true\n" } : {}),
+				...(kind === "default off" ? { "quest.toml": optIn } : {}),
 				...(kind === "with another failure" ? { "quest/m0/b.md": "# B\n\n## Goal\n\nUnsized.\n" } : {}),
 				// Neither dangling nor unsized, so only validating the whole repaired tree sees it.
-				...(kind === "with an unrelated finding" ? { "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
+				...(kind.startsWith("with an unrelated finding") ? { "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
+				// The generator would rewrite `nix/hash`, publishing the still-invalid merge.
+				...(generates ? { lock: "2\n" } : {}),
+				// `quest check` rejects the merged quest.toml, though every quest passes.
+				...(kind === "with a quest.toml problem" ? { "quest.toml": `${optIn}unknown = 1\n` } : {}),
 			});
 			// The base finished x meanwhile, so the merge leaves the group README with no child.
 			const built = repo.advance({ "quest/m0/group/x.md": null });
@@ -1811,6 +1837,8 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			} else {
 				expect(out).toContain("handback 5");
 				expect(merged).toBe(head);
+				// No generate pass starts on a merge that failed validation.
+				expect(context.running).toBeUndefined();
 			}
 			// A handed-back or requeued pick is never pushed again.
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);

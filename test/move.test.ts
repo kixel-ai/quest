@@ -124,8 +124,8 @@ describe("emptiedEpics", () => {
 	const quest = (title: string) => `# [S] ${title}\n\n## Goal\n\nG.\n`;
 	const group = (title: string, extra = "") => `# ${title}\n\n## Goal\n\nG.\n${extra}`;
 	const tree = (files: Record<string, string>) => Object.entries(files).map(([path, text]) => ({ path, text }));
-	const empties = (sources: ReturnType<typeof tree>, removed: string[]) =>
-		emptiedEpics(sources, removed, (path) => sources.some((source) => source.path === path));
+	const empties = (sources: ReturnType<typeof tree>, removed: string[], edits = new Map<string, string>()) =>
+		emptiedEpics(sources, edits, removed, (path) => sources.some((source) => source.path === path));
 
 	test("cascades up unsized grouping READMEs, one carrying a Plan, and stops at the milestone", () => {
 		const sources = tree({
@@ -183,6 +183,27 @@ describe("emptiedEpics", () => {
 			expect([...empties(tree({ ...base, "quest/m0/odd/README.md": odd }), removed)]).toEqual([
 				"quest/m0/plain/README.md",
 			]);
+	});
+
+	test("judges obligations on the edited text, but malformation on the staged text an edit corrected too", () => {
+		const base = {
+			"quest/README.md": "# Quests\n\n## Goal\n\nG.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nG.\n",
+		};
+		const removed = ["quest/m0/odd/a.md"];
+		// `quest check --fix` promotes the misleveled `### Plan`, yet the staged README stays for `quest check`.
+		const misleveled = tree({ ...base, "quest/m0/odd/README.md": group("Odd", "\n### Plan\n\nShared.\n") });
+		const promoted = new Map([["quest/m0/odd/README.md", group("Odd", "\n## Plan\n\nShared.\n")]]);
+		expect(empties(misleveled, removed, promoted).size).toBe(0);
+		// An edit dropping the last link to a removed quest frees it, as the link itself was the only finding.
+		const linked = tree({
+			...base,
+			"quest/m0/odd/README.md": group("Odd", "\n## Required\n\n- [A](/quest/m0/odd/a.md)\n"),
+		});
+		expect(empties(linked, removed).size).toBe(0);
+		expect([...empties(linked, removed, new Map([["quest/m0/odd/README.md", group("Odd")]]))]).toEqual([
+			"quest/m0/odd/README.md",
+		]);
 	});
 });
 
