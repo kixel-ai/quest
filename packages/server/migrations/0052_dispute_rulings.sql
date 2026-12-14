@@ -1,7 +1,9 @@
 -- Each disputed finding a tiebreaker ruled on, once, by the ruling that settled it. An upheld finding or a closed
 -- dismissal is the tiebreaker's ruling. A dismissal it could not close (a high finding or a redesign flag) is handed
--- back, and the maintainer rules on it only through an attested `quest review --accept` that defers that very finding:
--- the acceptance reposts every dispute its first seat carried, even ones fixed since, so only the finding-level deferral
+-- back, and the maintainer rules on it only through an attested `quest review --accept` that defers that very finding.
+-- The user's own pick attests it, and the stored run proves it, since `quest review` posts an acceptance only after its
+-- interim status names it; the later GitHub success gates landing, not the ruling, so a missed or superseded success
+-- still counts. The acceptance reposts every dispute its first seat carried, even ones fixed since, so only the finding-level deferral
 -- says which it accepted. The tiebreaker's ruling stays as context. Until then it is `handed-back`. An acceptance
 -- reposting a run under its key replaces it, so a ruling no other copy still holds has an unknown (null) `ruled_at`.
 CREATE OR REPLACE VIEW v_dispute_rulings AS
