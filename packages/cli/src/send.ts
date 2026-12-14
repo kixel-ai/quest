@@ -434,7 +434,7 @@ async function separate(client: GitHub, names: string[]): Promise<boolean> {
 	return false;
 }
 
-const endedKey = (e: Pick<EndedSession, "harness" | "session">) => `${e.harness}\0${e.session}`;
+const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
 
 /** Add `ended`, whose records go to `url`, to its next heartbeat, each session once. */
 function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): void {
@@ -856,7 +856,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const group: QueuedStop[] = [];
 			const verified: QueuedStop[] = [];
 			for (const q of queued) {
-				const session = deferred.has(q) && byId.get(endedKey(q.pending));
+				const session = deferred.has(q) && byId.get(`${q.pending.harness}\0${q.pending.session}`);
 				if (session) {
 					if (await elsewhere(destinations(session))) {
 						settle(q);
