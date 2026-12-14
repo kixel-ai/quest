@@ -3232,7 +3232,7 @@ them or a meaningfully simpler alternative exists. The maintainer requests
 branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
 pre-start `quest advise --quest <path>` on ready `code` quests marked
 `advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
-`M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests).
+`M`/`L`/`XL`, with `XS`/`S` and `advice` quests outside the experiment).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3862,7 +3862,8 @@ create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there
 at the quest root's place below the repository root. Every path must be a quest
 at `origin/HEAD` with no checkout yet, checked first; the first failure stops
 the batch, and turns already queued keep running. A batch shares one harness,
-model, effort, and routing. Wait on each checkout with `quest agent wait`.
+model, effort, size, and writer assignment. Each quest has its own plan-advice draw.
+Wait on each checkout with `quest agent wait`.
 
 `--effort` takes any level the CLI does except `max`, which costs about as much
 as a stronger model at a lower effort without matching it; `quest review`
@@ -3870,7 +3871,7 @@ refuses it too.
 
 `start --size <size>` records what the session was routed for, which its record
 carries to Kixel Quest: the size whose list ranked the entry (`quest unblocked
---json`'s `size`), the entry, `--arm` and `--cohort` when it runs a writer A/B
+--json`'s `size`), the entry, the plan-advice draw with `--quest`, `--arm` and `--cohort` when it runs a writer A/B
 arm, and each entry an earlier routed start of that size in the same worktree,
 on the branch it has checked out now, fell past because its CLI was missing or its session was logged out or at its usage limit,
 those that fell ahead of the entry when it fell itself before. A turn in the

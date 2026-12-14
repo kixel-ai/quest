@@ -50,7 +50,7 @@ import { codexRouted } from "./codex-route";
 import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
-import { questWriters } from "./models";
+import { questAdvice } from "./models";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
 import {
@@ -1437,7 +1437,7 @@ export async function startQuests(
 		const worktree = join(created.path, prefix);
 		const routing = launch.routing && {
 			...launch.routing,
-			planAdvice: questWriters(parse(path, readFileSync(join(worktree, path), "utf8"))).advise,
+			planAdvice: questAdvice(parse(path, readFileSync(join(worktree, path), "utf8"))),
 		};
 		await startAgent(
 			{ ...launch, worktree, routing },

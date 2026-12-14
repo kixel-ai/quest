@@ -181,7 +181,7 @@ const drawArm = (path: string, shareB: number): Arm => {
 
 /**
  * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
- * 75% on `M`/`L`/`XL` (keeping a 25% control arm); 0% on `XS`/`S` and `advice` quests.
+ * 75% on `M`/`L`/`XL` (keeping a 25% control arm); `XS`/`S` and `advice` quests are not enrolled.
  */
 const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
 	M: 192,
@@ -199,6 +199,12 @@ export function preStartAdvice(path: string, sized: Size, role: QuestRole): bool
 	if (share === undefined) return undefined;
 	const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
 	return byte < share;
+}
+
+/** The draw from the quest itself, absent for unsized epics and unenrolled quests. */
+export function questAdvice(doc: Doc): boolean | undefined {
+	const sized = size(doc);
+	return sized === null ? undefined : preStartAdvice(doc.path, sized, questRole(doc));
 }
 
 /**

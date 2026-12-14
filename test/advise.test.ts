@@ -639,7 +639,7 @@ test("parsePlanAdvice validates every required field and enum", () => {
 	);
 });
 
-test("preStartAdvice draws 75% on M/L/XL and 0% on XS/S and advice quests", () => {
+test("preStartAdvice draws 75% on M/L/XL and excludes XS/S and advice quests", () => {
 	const paths = Array.from({ length: 400 }, (_, i) => `quest/m1/item-${i}.md`);
 	for (const size of ["XS", "S"] as const) expect(preStartAdvice(paths[0]!, size, "code")).toBeUndefined();
 	for (const size of ["M", "L", "XL"] as const) {

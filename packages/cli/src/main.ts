@@ -27,7 +27,6 @@ import {
 	renderBlocker,
 	FINDERS,
 	type Finder,
-	questRole,
 	size,
 	gating,
 	unblocked,
@@ -108,7 +107,7 @@ import {
 	type ModelRole,
 	REVIEWS,
 	WRITERS,
-	preStartAdvice,
+	questAdvice,
 	questWriters,
 	ADVICE,
 } from "./models";
@@ -869,7 +868,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
-				"records the arm and cohort with quest records route.\n\n" +
+				"records the arm and cohort with quest records route. Independently, pass --plan-advice advised or control when advise is present.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
 				"branch whose tip is a merged PR's head holds nothing, as quest start --help counts merged; any other closed, " +
@@ -1050,12 +1049,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								found.map((entry) => {
 									if (entry.pr !== null || entry.path === null) return entry;
 									const doc = byPath.get(entry.path);
-									const sized = doc === undefined ? null : size(doc);
-									return {
-										...entry,
-										advise:
-											doc && sized ? preStartAdvice(doc.path, sized, questRole(doc)) : undefined,
-									};
+									return { ...entry, advise: doc && questAdvice(doc) };
 								}),
 							),
 						);
