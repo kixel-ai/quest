@@ -23,3 +23,9 @@ Implementation design:
 - **Score drift (`quest query`):** emit per-seat score distributions alongside 7-day escapes.
 
 Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding while allowing a 0-open-finding round at `8/10` to pass; converging PRs (`5 -> 7 -> 8 -> clean`) run past 3 rounds without stalling; flat/regressing scores on open-finding rounds (`7 -> 7` or `7 -> 6`) stall across session/host resets and lock behind `QUEST_USER_ASKED=1`; an authorized 2-round window honors both rounds; unresolved `redesign` still locks even with zero open findings; effective level compares posted levels by index (`XL` above `L`); `quest query` reports per-seat score calibration.
+
+## Waiting
+
+- Maintainer: Review posts omit whether an AFK unlock was spent and whether a redesign accompanied open findings. Two histories with identical posts can require different locks. How should a fresh host recover these decisions?
+  - Record checkpoint state with each posted review (Recommended) - extend the strict review upload and warehouse schema so the user and AFK windows, hand-backs and lock state survive a host change. Deploy the receiver before the sender.
+  - Keep the current upload format - require a fresh user decision when history is ambiguous, which can shorten a previously authorized window.

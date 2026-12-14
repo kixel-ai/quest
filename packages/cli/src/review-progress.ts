@@ -1,0 +1,150 @@
+import { RUN_OUTCOMES, SIZES, type Size, storedSize } from "@kixel-ai/quest-core/core";
+import { higher } from "./models";
+import { type QueryDependencies, query, queryConfigured } from "./query";
+import { repositoryFilter, type WrittenPull } from "./writers";
+
+type Seat = "pick" | "second" | "third";
+
+/** The gating seats that actually ran, after binding dismissals. */
+export interface Attempt {
+	level: Size | null;
+	seats: { id: string; seat: Seat; score: number | null; open: boolean }[];
+	disputed: boolean;
+	handBack: boolean;
+}
+
+/** PR-wide progress survives changes of model, session, base and head. */
+export interface Checkpoint {
+	round: number;
+	lockedAtRound: number | null;
+	unlockedUntilRound: number | null;
+	afkUnlocked?: true;
+	scores: Partial<Record<Seat, number>>;
+	seen: string[];
+}
+
+/** Apply each reviewer turn once, even when a retry repeats one of the seats. */
+export function advance(before: Checkpoint, attempt: Attempt): Checkpoint {
+	return recover(before, [attempt]).gate;
+}
+
+/** Recover remote turns absent from the checkout, including turns posted by another host. */
+export function recover(local: Checkpoint, posted: Attempt[]) {
+	const seen = new Set(local.seen);
+	const scores = { ...local.scores };
+	let { round, lockedAtRound, unlockedUntilRound } = local;
+	let floor: Size = SIZES[0];
+	// A delayed post from before the last local turn cannot grant an unlock.
+	const latest = local.seen.at(-1);
+	const overlap = posted.findIndex((run) => run.seats.some((s) => s.id === latest));
+	for (const [index, run] of posted.entries()) {
+		if (run.level) floor = higher(floor, run.level);
+		if (index < overlap || (local.lockedAtRound !== null && overlap < 0)) continue;
+		const seats = run.seats.filter((s) => !seen.has(s.id));
+		if (!seats.length) continue;
+		// A subsequent recorded review has already passed the prior checkpoint.
+		if (lockedAtRound !== null) unlockedUntilRound = round + 2;
+		round++;
+		if (unlockedUntilRound !== null && round >= unlockedUntilRound) unlockedUntilRound = null;
+		const stalled = seats.some((s) => s.open && s.score !== null && s.score <= (scores[s.seat] ?? -1));
+		lockedAtRound = run.handBack || (unlockedUntilRound === null && (stalled || run.disputed)) ? round : null;
+		for (const seat of seats) {
+			seen.add(seat.id);
+			if (seat.score !== null) scores[seat.seat] = seat.score;
+		}
+	}
+	return { gate: { ...local, round, lockedAtRound, unlockedUntilRound, scores, seen: [...seen] }, floor };
+}
+
+/** One row per gating seat, ordered by run, with cumulative disputes scoped to their raising round. */
+export function progressSql(pull: WrittenPull) {
+	// When only the second seat runs again, the first seat still keys both posts. The first GitHub
+	// status on each turn separates those attempts and keeps retries from moving them.
+	const where = repositoryFilter(pull);
+	return `WITH runs AS (
+ SELECT id, unresolved, number, head, run, level, rules_version, outcome, disputes, ingested_at
+ FROM v_review_runs WHERE ${where} AND number = ${pull.number} AND run != ''
+), seats AS (
+ SELECT id, unresolved, repository, number, head, run, seat, score, findings,
+  concat(harness, ':', session, ':', toString(round)) AS turn
+ FROM v_review_rounds WHERE ${where} AND number = ${pull.number} AND seat != 'shadow'
+), highs AS (
+ SELECT id, unresolved, number, concat(harness, ':', session, ':', toString(round)) AS turn,
+  groupArray(finding) AS high
+ FROM v_finding_outcomes WHERE ${where} AND number = ${pull.number} AND severity = 'high'
+ GROUP BY id, unresolved, number, turn
+), orders AS (
+ SELECT repository, number, concat(harness, ':', session, ':', toString(round)) AS turn,
+  min(review_order) AS first_order
+ FROM review_round_orders FINAL WHERE number = ${pull.number}
+ GROUP BY repository, number, turn
+)
+SELECT if(o.first_order = 0, r.run, toString(o.first_order)) AS run, r.level AS level,
+ r.rules_version AS rulesVersion, r.outcome AS outcome, s.turn AS turn, s.seat AS seat,
+ s.score AS score, s.findings AS findings, h.high AS high,
+ arrayFilter(d -> JSONExtractString(d, 'roundId') = s.turn AND JSONHas(d, 'ruling')
+  AND JSONExtractRaw(d, 'ruling') != 'null', JSONExtractArrayRaw(r.disputes)) AS rulings
+FROM runs r INNER JOIN seats s USING (id, unresolved, number, head, run)
+LEFT JOIN highs h ON (h.id, h.unresolved, h.number, h.turn) = (s.id, s.unresolved, s.number, s.turn)
+LEFT JOIN orders o ON (o.repository, o.number, o.turn) = (s.repository, s.number, s.turn)
+ORDER BY o.first_order, r.ingested_at, r.run, s.seat`;
+}
+
+/** Read the PR's posted progress when this host has warehouse access. */
+export async function postedProgress(pull: WrittenPull, deps: QueryDependencies): Promise<Attempt[]> {
+	if (!queryConfigured(deps.env)) return [];
+	const rows = await query(progressSql(pull), "json", deps);
+	const runs = new Map<string, Attempt>();
+	const held = new Set<Attempt>();
+	for (const line of rows.trim().split("\n")) {
+		if (!line) continue;
+		const row = JSON.parse(line);
+		const level = storedSize(row.level ?? null);
+		if (
+			!RUN_OUTCOMES.includes(row.outcome) ||
+			!Array.isArray(row.high) ||
+			typeof row.run !== "string" ||
+			typeof row.turn !== "string" ||
+			!["pick", "second", "third"].includes(row.seat) ||
+			(level !== null && !SIZES.includes(level as Size)) ||
+			(row.score !== null && (!Number.isInteger(row.score) || row.score < 0 || row.score > 10)) ||
+			!Number.isInteger(row.findings) ||
+			row.findings < 0 ||
+			!Array.isArray(row.rulings)
+		)
+			throw new Error("invalid posted review progress");
+		const run: Attempt = runs.get(row.run) ?? {
+			level: level as Size | null,
+			seats: [],
+			disputed: false,
+			handBack: false,
+		};
+		const closed = new Set<number>();
+		for (const raw of row.rulings) {
+			const { finding, ruling } = JSON.parse(raw);
+			if (
+				!Number.isInteger(finding) ||
+				finding < 1 ||
+				finding > row.findings ||
+				typeof ruling?.irreversible !== "boolean"
+			)
+				throw new Error("invalid posted review ruling");
+			if (ruling.closed === true) closed.add(finding);
+			else if (row.outcome === "findings open") {
+				run.disputed = true;
+				if (ruling.irreversible || row.high.includes(finding)) run.handBack = true;
+			}
+		}
+		run.seats.push({
+			id: row.turn,
+			seat: row.seat,
+			score: row.score,
+			open: row.outcome === "findings open" && row.findings > closed.size,
+		});
+		if (row.outcome === "findings open") held.add(run);
+		runs.set(row.run, run);
+	}
+	// A redesign can hold the run even after every finding was dismissed.
+	for (const run of held) if (!run.seats.some((seat) => seat.open)) run.handBack = true;
+	return [...runs.values()];
+}

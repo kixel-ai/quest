@@ -3203,7 +3203,7 @@ the head it just pushed has not sent its record yet; quest's Claude Code hook
 names that session on a standalone call, as for `quest implementer`, and
 `CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
 Claude Code session the hook did not name, the review fails. If `/api/query`
-returns HTTP 5xx or is unreachable, the review warns and uses the PR's
+returns HTTP 5xx or is unreachable during writer lookup, the review warns and uses the PR's
 `## Models` Implementer entries plus the local transcript. `--exclude-model`
 names each model to avoid instead, with every model weaker than it. With no
 writer known, none is avoided. `--harness` names the only reviewer instead of
@@ -3280,7 +3280,7 @@ model, turn and failed check without printing the reply. Nonempty prose and
 other schema errors get one repair turn in the same session. That turn must
 confirm review under the same rule and preserve any refusal.
 Each review includes a score from 0 to 10 for how ready the
-head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
+head is to land and one sentence on why: 10 lands as is, 9 leaves only low mechanical nits, 7 to 8 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.
 Notes never lower the score. A reply without a valid score fails like any
 malformed reply. Each finding is high, medium, or low severity, and its body
@@ -3290,21 +3290,22 @@ note, printed and recorded for the author to take or leave, never numbered,
 answered, or carried to a later round, so a round with only notes passes the
 head. A reviewer that would
 build the change another way reports that approach as its recommendation, which
-informs the author's choice but holds nothing. The score informs; the findings
-and their refutations still decide when the loop ends. Later rounds take
-`--responses`, the author's free-text fixes and refutations, which a round that
-reported findings requires. A run that still reports findings at the branch's
-checkpoint, its third review round at first, prints `next decide`: the author
-stops, and the user picks fixing them as recommended, accepting them, dropping
-the PR, or asking the [advisor](#ask-for-advice) with
-`/quest-advice`, which no author runs on its own. The checkpoint locks the
-branch in its saved review state: every later `quest review` on it, `--new`
-and `--accept` included, is a usage error that runs nothing unless prefixed with
-`QUEST_USER_ASKED=1` for the user's pick. That attestation unlocks two more
-rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
-lock it again. The branch counts its rounds across sessions and seats, each run
-that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
-the prefix on an unlocked branch moves nothing. An unattended `/quest-afk`
+informs the author's choice but holds nothing. A score of 9 or 10 with a medium or high finding is invalid.
+A clean review passes at any valid score. Later rounds take `--responses`,
+the author's fixes and refutations, required after a round with open findings.
+
+A seat with open findings stalls if its score stays flat or falls, or if
+arbitration leaves a dispute open. With query access, Quest reads posted PR
+rounds alongside local progress and keeps the highest review level across
+hosts. A failed progress query stops the review. Without query credentials,
+only local history is available. Changing sessions or using `--new` preserves
+progress. A stall prints `next decide` and locks the branch, including
+`--new` and `--accept`. The user picks fixing the findings, accepting them,
+dropping the PR, or asking for `/quest-advice`. Prefix the chosen command
+with `QUEST_USER_ASKED=1` to unlock two rounds. Only a new high, irreversible,
+or redesign hand-back can lock the first of those rounds. The second checks
+progress again. Attesting an unlocked branch leaves the window unchanged.
+An unattended `/quest-afk`
 session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
 which unlocks the same way but only once until the user's next unlock, even
 across `--new`, and never for `--accept`. A PR's own build is never locked.
@@ -4086,6 +4087,8 @@ first.
 ```sh
 $ quest query "SELECT number, title, total_cost FROM v_pr_cost WHERE repository = 'kixel-ai/quest' ORDER BY total_cost DESC LIMIT 5"
 $ quest query --schema --format markdown
+# Weekly score histograms by seat, model and effort with mature PRs and 7-day escapes
+$ quest query - < packages/server/scripts/review-scores.sql
 ```
 
 The curated views join and deduplicate the raw tables: `v_quests` (each

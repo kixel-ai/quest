@@ -96,6 +96,7 @@ import {
 	tiebreakPrompt,
 } from "./tiebreak";
 import { securityFinding } from "@kixel-ai/quest-core/github/review-trust";
+import { advance, recover, type Attempt, type Checkpoint } from "./review-progress";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -632,6 +633,8 @@ export interface ReviewDependencies {
 	 * it, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
+	/** Posted turns for the open PR, read before spending a review round. */
+	progress?: (pull: IdentifiedPull) => Promise<Attempt[]>;
 	/**
 	 * The models of the PR's writers to review no weaker than, given its open PR (undefined for a branch with none)
 	 * and a lazy read of its Models record for use during an outage. Without this lookup, no writer is known.
@@ -729,8 +732,8 @@ export interface Reviewed {
 	localOnly?: true;
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
-	/** The branch's review round after this run and the last one open findings could reach without locking it. */
-	checkpoint: { round: number; until: number };
+	/** Whether the current review reached a design checkpoint. */
+	checkpoint: boolean;
 	/** What the cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
 	tiebreak?: Tiebreak;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
@@ -906,34 +909,19 @@ interface State {
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
 	 */
 	pending?: FindingOutcome[];
-	/** The design checkpoint; absent until a run saves one, which reads as unlocked through Round 3. */
+	/** The design checkpoint; absent until a run saves one. */
 	checkpoint?: Checkpoint;
 	/** Each cross-check and tiebreaker the branch's runs held, oldest first, which `--new` keeps. */
 	tiebreaks?: SavedTiebreak[];
 }
 
-/**
- * The branch's `next decide` checkpoint. `round` counts the branch's runs that ran a reviewer since it started or its
- * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. The branch
- * locks at the round its open findings reach `unlockedUntilRound`, and a locked branch runs no round, `--new`, or
- * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds. An unattended
- * `/quest-afk` session may instead unlock it once for a round or `--new`, never `--accept`, with `QUEST_AFK_UNLOCK=1`.
- */
-export interface Checkpoint {
-	round: number;
-	lockedAtRound: number | null;
-	unlockedUntilRound: number;
-	/** An AFK unlock spent since the user's last unlock, kept across `--new`, which refuses another. */
-	afkUnlocked?: true;
-}
-
-/** The checkpoint a branch starts with, and `--new` starts over at. */
-const CHECKPOINT: Checkpoint = { round: 0, lockedAtRound: null, unlockedUntilRound: 3 };
-
-/** Whether `rounds`, run as the branch's review round `round`, reach the checkpoint `until` with findings open. */
-export function locks(rounds: Round[], round: number, until: number): boolean {
-	return round >= until && rounds.some((each) => !each.unchanged && openFindings(each).length > 0);
-}
+const CHECKPOINT: Checkpoint = {
+	round: 0,
+	lockedAtRound: null,
+	unlockedUntilRound: null,
+	scores: {},
+	seen: [],
+};
 
 /** One reviewer's session on a branch. */
 interface Session {
@@ -951,6 +939,7 @@ interface Session {
 		head: string;
 		mergeBase: string;
 		level: Size;
+		score: number;
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
@@ -2784,6 +2773,8 @@ export function verdict(
 			...(typeof carries === "number" && finding.severity !== "low" && { carries }),
 		};
 	});
+	if ((score as number) >= 9 && found.some((f) => f.severity !== "low"))
+		throw new Error("a score of 9 or 10 cannot have a finding above low");
 	const answers = earlier === 0 && fields.earlier === undefined ? [] : fields.earlier;
 	if (!Array.isArray(answers)) throw new Error("the reviewer's reply has no earlier list");
 	const settled = answers.map((item, index) => {
@@ -2966,7 +2957,7 @@ function instructionsPrompt(sha: string, files: { path: string; text: string }[]
 
 /** The score's scale, given every round so each reviewer reads it the same way. */
 const SCALE =
-	"Score from 0 to 10 how ready the head is to land, with a one-sentence rationale: 10 lands as is, 7 to 9 lands " +
+	"Score from 0 to 10 how ready the head is to land, with a one-sentence rationale: 10 lands as is, 9 leaves only low mechanical nits, 7 to 8 lands " +
 	"after the findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach. Notes never lower the score.";
 
 /** What each severity means: high and medium hold the head, and low is a note that never does. */
@@ -3646,7 +3637,12 @@ export function parseState(value: unknown): State {
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
 				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
-				Number.isInteger(state.checkpoint.unlockedUntilRound) &&
+				(state.checkpoint.unlockedUntilRound === null ||
+					Number.isInteger(state.checkpoint.unlockedUntilRound)) &&
+				Array.isArray(state.checkpoint.seen) &&
+				state.checkpoint.seen.every((id) => typeof id === "string") &&
+				state.checkpoint.scores != null &&
+				Object.values(state.checkpoint.scores).every(Number.isInteger) &&
 				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
@@ -3989,8 +3985,10 @@ async function reviewHead(
 	// checkpoint holds it.
 	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
 	const gated = prior ?? (unclaimed ? saved : undefined);
-	const held = options.own ? null : (gated?.checkpoint?.lockedAtRound ?? null);
-	const afkSpent = gated?.checkpoint?.afkUnlocked === true;
+	const posted = checked && !options.own ? await deps.progress?.(checked) : undefined;
+	const { gate: earlier, floor: remoteFloor } = recover(gated?.checkpoint ?? CHECKPOINT, posted ?? []);
+	const held = options.own ? null : earlier.lockedAtRound;
+	const afkSpent = earlier.afkUnlocked === true;
 	if (held !== null && !asked && (!afk || afkSpent))
 		throw new ReviewInputError(
 			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
@@ -4002,20 +4000,14 @@ async function reviewHead(
 		);
 	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
 	// slides the next checkpoint.
-	// A branch saved before checkpoints existed is as far along as its furthest session.
-	const earlier: Checkpoint =
-		gated?.checkpoint ??
-		(prior === undefined
-			? CHECKPOINT
-			: { ...CHECKPOINT, round: Math.max(0, ...prior.sessions.map((session) => session.rounds.length)) });
-	const { afkUnlocked: _, ...reached }: Checkpoint = options.fresh
-		? CHECKPOINT
-		: held !== null
-			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
-			: earlier;
+	const { afkUnlocked: _, ...reached } =
+		held !== null ? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 } : earlier;
 	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
-	const checkpoint: Checkpoint = { ...reached, ...((held === null ? afkSpent : !asked) && { afkUnlocked: true }) };
-	const floor = prior?.floor.level ?? SIZES[0];
+	const checkpoint: Checkpoint = {
+		...reached,
+		...((held === null ? afkSpent : !asked) && { afkUnlocked: true }),
+	};
+	const floor = higher(prior?.floor.level ?? SIZES[0], remoteFloor);
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -4250,7 +4242,7 @@ async function reviewHead(
 			...(pull && { pull }),
 			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
-			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
+			checkpoint: false,
 			...(contributor && { body: contributor.body }),
 			outcomes,
 			// The post stores the accepted rounds whether or not GitHub then attests them, so their findings stand for
@@ -4325,7 +4317,7 @@ async function reviewHead(
 	const { seats, kept } = planned;
 	const ran = done.map((each) => each.round);
 	const reviewed = ran.some((each) => !each.unchanged);
-	const round = checkpoint.round + (reviewed ? 1 : 0);
+
 	// From Round 1, each seat judges the findings its peer holds, and the tiebreaker rules on those it refutes. A lone
 	// --harness run has no peer.
 	const paired = auto && done.length === 2 && reviewed;
@@ -4403,14 +4395,19 @@ async function reviewHead(
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	// A tiebreaker's hand-back locks at once, whatever round the branch is on.
-	const gate: Checkpoint = {
-		...checkpoint,
-		round,
-		...((locks(rounds, round, checkpoint.unlockedUntilRound) || holding?.decide === true) && {
-			lockedAtRound: round,
-		}),
-	};
+	const gate = advance(checkpoint, {
+		level,
+		seats: rounds
+			.filter((r) => !r.unchanged)
+			.map((r) => ({
+				id: `${r.reviewer}:${r.session}:${r.round}`,
+				seat: r.seat ?? "pick",
+				score: r.score,
+				open: openFindings(r).length > 0,
+			})),
+		disputed: tiebreak?.rulings.some((r) => !r.closed) ?? false,
+		handBack: tiebreak?.decide === true,
+	});
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
 		saveState(
@@ -4435,7 +4432,7 @@ async function reviewHead(
 		head,
 		base,
 		sized,
-		checkpoint: { round, until: checkpoint.unlockedUntilRound },
+		checkpoint: gate.lockedAtRound !== null,
 		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
 		...(localOnly !== undefined && { localOnly }),
@@ -5320,6 +5317,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			head: change.head,
 			mergeBase: change.mergeBase,
 			level: shared.level,
+			score,
 			...(shared.alone && { alone: true }),
 			findings: found,
 			...(notes.length > 0 && { notes }),
@@ -5390,17 +5388,11 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 
 /**
  * The author's next step after a run's `rounds`, printed last so each step of the procedure arrives when it
- * applies: nothing left to do, answering a round's findings, or, once findings remain at the branch's checkpoint
- * (`at.round` reaching `at.until`, by default each reviewer's own round reaching Round 3), handing the user the
+ * applies: nothing left to do, answering a round's findings, or, at a checkpoint, handing the user the
  * disagreement rather than starting another round. `enforced` says the checkpoint locks the branch, as it does
  * everywhere but a PR's own build.
  */
-export function nextStep(
-	rounds: Round[],
-	at = { round: Math.max(0, ...rounds.map((each) => each.round)), until: CHECKPOINT.unlockedUntilRound },
-	enforced = true,
-	tiebreak?: Tiebreak,
-): string {
+export function nextStep(rounds: Round[], checkpoint = false, enforced = true, tiebreak?: Tiebreak): string {
 	const locked = enforced
 		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds (an unattended /quest-afk coordinator may instead prefix one round or --new with QUEST_AFK_UNLOCK=1, never --accept)"
 		: "";
@@ -5420,7 +5412,7 @@ export function nextStep(
 		return rounds.some((round) => round.notes.length > 0)
 			? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"
 			: "next done: no findings remain on this head";
-	if (locks(rounds, at.round, at.until))
+	if (checkpoint)
 		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
 	return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 }

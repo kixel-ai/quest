@@ -420,6 +420,7 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:1 sets it.\n");
 	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs work.", findings: [FINDING] }));
 		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 		// The author refutes the first finding, and the round reports another.
 		stubEnv("FAKE_DISPOSITION", "refuted");
@@ -453,6 +454,7 @@ fakes(
 	"a review stays no weaker than the writer Kixel Quest records and the session reviewing its own push",
 	async () => {
 		const s = setup();
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 		const pull: FakePull = { number: 7, body: "Body.\n\n## Models\n\n- Size: S\n" };
 		onGitHub(s.repo, [pull]);
 		const github = globalThis.fetch;
@@ -465,6 +467,7 @@ fakes(
 			expect(url.pathname).toBe("/api/query");
 			if (new Headers(init?.headers).get("authorization") !== "Bearer reader")
 				return new Response("unauthorized\n", { status: 401 });
+			if (String(init?.body).includes("v_review_runs")) return new Response("");
 			asked.push(String(init?.body));
 			return new Response(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
 		});
@@ -561,6 +564,7 @@ fakes("a review uses the PR's Implementer models when the writer query is unavai
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (new URL(input).origin !== query) return github(input, init);
+		if (String(init?.body).includes("v_review_runs")) return new Response("");
 		return new Response("temporarily unavailable", { status: 530 });
 	});
 	const args = ["--root", s.repo, "review", "--new"];
@@ -584,6 +588,7 @@ fakes("a review uses the PR's Implementer models when the writer query is unavai
 
 fakes("the PR's Models record sizes the review", async () => {
 	const s = setup();
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 	const body = (...lines: string[]) => ["Body.", "", "## Models", "", ...lines].join("\n");
 	const fable = "- Implementer: Claude Code, claude-fable-5-2, high effort";
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
@@ -1075,6 +1080,7 @@ for (const settle of ["fix", "accept"] as const)
 		const responses = join(s.repo, ".tmp", "responses.md");
 		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
 		try {
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs work.", findings: [FINDING] }));
 			const first = await quest("--root", s.repo, "review");
 			expect(first.code, first.stderr).toBe(0);
 			expect(writes.posts).toHaveLength(1);
@@ -1083,6 +1089,7 @@ for (const settle of ["fix", "accept"] as const)
 			own.push({ number: 5, body: "" });
 			write(s.repo, "src/lib.ts", "export const x = 3;\n");
 			git(s.repo, "commit", "-qam", "try");
+			stubEnv("FAKE_REPLY", undefined);
 			stubEnv("FAKE_DISPOSITION", "open");
 			const carried = await quest("--root", s.repo, "review", "--responses", responses);
 			expect(carried.code, carried.stderr).toBe(0);
@@ -1432,3 +1439,44 @@ fakes(
 		}
 	},
 );
+
+fakes("posted seat scores lock a fresh checkout and preserve its highest level through --new", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const github = globalThis.fetch;
+	stubEnv("QUEST_INGEST_URL", "https://query.test");
+	stubEnv("QUEST_QUERY_TOKEN", "reader");
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).origin !== "https://query.test") return github(input, init);
+		expect(String(init?.body)).toContain("v_review_runs");
+		return new Response(
+			["XL", "L"]
+				.map((level, i) =>
+					JSON.stringify({
+						level,
+						run: String(i),
+						turn: "codex:remote:" + i,
+						seat: "pick",
+						score: 7,
+						findings: 1,
+						outcome: "findings open",
+						rulings: [],
+						high: [],
+					}),
+				)
+				.join("\n"),
+		);
+	});
+	try {
+		const args = ["--root", s.repo, "review", "--size", "S", "--new"];
+		const held = await quest(...args);
+		expect(held.stderr).toContain("locked at its Round 2");
+		expect(s.calls()).toHaveLength(0);
+		const resumed = await asked(...args);
+		expect(resumed.code, resumed.stderr).toBe(0);
+		expect(resumed.stdout).toContain("level XL held");
+		expect(resumed.stdout).toContain("next respond");
+	} finally {
+		unstubAllGlobals();
+	}
+});

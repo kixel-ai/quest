@@ -12,7 +12,8 @@ import { EXPERIMENTS, experimentQueries, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { syntheticWriter } from "./fixture";
-import { DAY, admit, breakage, finding, iso, pull, round, session, sha } from "./seed";
+import { DAY, admit, breakage, finding, iso, pull, repositoryId, reviewRun, round, session, sha } from "./seed";
+import { progressSql } from "../../cli/src/review-progress";
 
 const REPOSITORY = "routing/view";
 const NOW = Date.now();
@@ -174,9 +175,31 @@ beforeAll(async () => {
 	const pick = { repository: REPOSITORY, ...SOL, seat: "pick" };
 	const second = { repository: REPOSITORY, ...OPUS, seat: "second" };
 	await insert(db, "review_rounds", [
-		round({ ...pick, number: 1, head: sha(1), session: "rv1", findings: 4, score: 2 }),
-		round({ ...second, number: 1, head: sha(1), session: "rv2", findings: 2, score: 8 }),
-		round({ ...pick, number: 1, head: sha(1), session: "shadow", seat: "shadow", findings: 9 }),
+		round({
+			...pick,
+			number: 1,
+			head: sha(1),
+			run: "codex:rv1:1",
+			session: "rv1",
+			findings: 4,
+			score: 2,
+		}),
+		round({
+			...second,
+			number: 1,
+			head: sha(1),
+			session: "rv2",
+			findings: 2,
+			score: 8,
+		}),
+		round({
+			...pick,
+			number: 1,
+			head: sha(1),
+			session: "shadow",
+			seat: "shadow",
+			findings: 9,
+		}),
 		round({ ...pick, number: 3, head: sha(3), session: "rv3", findings: 1 }),
 		round({ ...pick, number: 3, head: sha(3), session: "rv3b", findings: 3 }),
 	]);
@@ -492,4 +515,52 @@ test("the Models tab reads the same cells across every repository", async () => 
 	expect(writers).toEqual(await data("writers"));
 	expect(reviewers).toEqual(await data("reviewers"));
 	expect(experiments.map((row) => row.cell)).toEqual((await data("experiments")).map((row) => row.cell));
+});
+
+test("review progress and weekly scores read gating seats and count mature PRs once", async () => {
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository: REPOSITORY,
+			number: 1,
+			run: "codex:rv1:1",
+			level: "XL",
+			outcome: "findings open",
+		}),
+	]);
+	await insert(
+		db,
+		"review_round_orders",
+		[17, 23].map((review_order) => ({
+			repository: REPOSITORY,
+			number: 1,
+			harness: "codex",
+			session: "rv1",
+			round: 1,
+			seat: "pick",
+			github_id: 1,
+			review_order,
+		})),
+	);
+	const progress = await rows(
+		reader,
+		progressSql({
+			repository: REPOSITORY,
+			repositoryId: repositoryId(REPOSITORY),
+			number: 1,
+		}),
+	);
+	expect(progress).toMatchObject([
+		{ run: "17", level: "XL", seat: "pick", turn: "codex:rv1:1", score: 2, findings: 4 },
+	]);
+	const sql = await Bun.file(new URL("../scripts/review-scores.sql", import.meta.url)).text();
+	const scores = await rows(
+		reader,
+		sql.replace("WHERE r.seat", `WHERE r.id=${repositoryId(REPOSITORY)} AND r.seat`),
+		{ output_format_json_quote_64bit_integers: "0" },
+	);
+	expect(scores).toMatchObject([
+		{ seat: "pick", score: 2, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
+		{ seat: "pick", score: 8, rounds: 2, mature_prs: 1, escaped_prs_7d: 1 },
+		{ seat: "second", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
+	]);
 });

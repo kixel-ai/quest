@@ -42,16 +42,21 @@ export interface WrittenPull {
  * session resolves to, so sessions under a former name count, or by the current name where none resolved.
  */
 export function writerSql(pull: WrittenPull): string {
+	return `SELECT harness, session, toString(start) AS start, arm, cohort, model, effort, cost / length(pulls) AS cost
+FROM v_writer_spend
+WHERE ${repositoryFilter(pull)} AND has(pulls, ${pull.number})
+ORDER BY start, session`;
+}
+
+/** Match a resolved GitHub repository or its unresolved name. */
+export function repositoryFilter(pull: WrittenPull) {
 	const repository = pull.repository.toLowerCase();
 	// The name is a GitHub owner and repository, which never hold a quote or backslash; refuse rather than escape.
 	if (!/^[a-z0-9._-]+\/[a-z0-9._-]+$/.test(repository)) throw new Error(`${repository} is not a repository name`);
 	if (!Number.isSafeInteger(pull.repositoryId) || pull.repositoryId < 1)
 		throw new Error(`${pull.repositoryId} is not a repository ID`);
 	if (!Number.isSafeInteger(pull.number) || pull.number < 1) throw new Error(`${pull.number} is not a PR number`);
-	return `SELECT harness, session, toString(start) AS start, arm, cohort, model, effort, cost / length(pulls) AS cost
-FROM v_writer_spend
-WHERE (id = ${pull.repositoryId} OR unresolved = '${repository}') AND has(pulls, ${pull.number})
-ORDER BY start, session`;
+	return `(id = ${pull.repositoryId} OR unresolved = '${repository}')`;
 }
 
 const nullable = (value: unknown, what: string): string | null => {

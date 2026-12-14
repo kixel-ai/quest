@@ -123,8 +123,12 @@ agyFakes(
 		}
 		expect(tiebreaks(s.calls())).toHaveLength(0);
 		const out = JSON.parse(second.stdout);
-		expect(out.tiebreak).toMatchObject({ advisor: null, rulings: [], decide: false });
-		expect(out.next).toStartWith("next respond");
+		expect(out.tiebreak).toMatchObject({
+			advisor: null,
+			rulings: [],
+			decide: false,
+		});
+		expect(out.next).toStartWith("next decide");
 	},
 );
 

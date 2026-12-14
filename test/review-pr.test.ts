@@ -4,7 +4,7 @@ import { afterEach, expect } from "bun:test";
 import { bodyDigest } from "../packages/core/src/github/review-trust";
 import { selectPull } from "../packages/cli/src/review-record";
 import { type Started, review, savedReview } from "../packages/cli/src/review";
-import { asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -181,7 +181,16 @@ fakes("--pr rejects conflicting flags, closed PRs, wrong bases and raced pull re
 fakes("--pr rounds and refutations follow the PR through takeover without locking local main", async () => {
 	const { repo, args, head, writes } = fixture();
 	const run = [...args, "--pr", "7", "--harness", "codex"];
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			score: 6,
+			rationale: "Needs work.",
+			findings: [FINDING],
+		}),
+	);
 	const first = await quest(...run);
+	stubEnv("FAKE_REPLY", undefined);
 	expect(first.code, first.stderr).toBe(0);
 	write(repo, ".tmp/response", "1. Refuted with tests.\n");
 	const responses = ["--responses", join(repo, ".tmp/response")];
@@ -257,7 +266,16 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 	const pulls = [{ number: 7, body: "" }];
 	onGitHub(repo, pulls);
 	const args = ["--root", repo, "review", "--harness", "codex"];
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			score: 6,
+			rationale: "Needs work.",
+			findings: [FINDING],
+		}),
+	);
 	const first = await quest(...args);
+	stubEnv("FAKE_REPLY", undefined);
 	expect(first.code, first.stderr).toBe(0);
 	write(repo, ".tmp/response", "1. Checked against the head.\n");
 	const responses = ["--responses", join(repo, ".tmp/response")];
