@@ -403,7 +403,8 @@ git fetch origin main
 quest check --base origin/main --branch quest/m0/export
 ```
 
-Fetch the base first, since a stale one can predate the quest. `quest merge`
+Fetch the PR base first. A stale ref can predate the claimed quest or make
+quests already merged upstream look like additions. `quest merge`
 runs this on the head it lands. A merge queue's build can run it too; its
 checkout is detached, so pass the PR's head branch, as this repository's
 [`queue-build.yml`](.github/workflows/queue-build.yml) does:

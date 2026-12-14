@@ -49,8 +49,8 @@ export function landed(root: string, base: string, options: { branch?: string; h
 		path: file,
 		line: null,
 		message:
-			`branch ${name} adds a quest since ${base}; do the work in this PR or file a GitHub issue for it; ` +
-			"add quests only on quest-plan/* or quest-import/* branches",
+			`branch ${name} adds a quest since ${base}; fetch the latest PR base first, ` +
+			"then do the work in this PR or file a GitHub issue for it; add quests only on quest-plan/* or quest-import/* branches",
 	}));
 	if (path === null) return findings;
 	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);

@@ -715,8 +715,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"is a quest's path without .md (an epic's is quest/<path>/README) and that quest exists at the merge " +
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
 				"one that leaves work rewrites it to what remains. A branch under quest/ also may not add a quest " +
-				"document except moves and recurring rollovers; any other branch adds no finding. Fetch <ref> first: a stale base can " +
-				"predate the quest and skip it.\n\n" +
+				"document except moves and recurring rollovers. Any other branch adds no finding. Fetch <ref> first: " +
+				"a stale base can skip the claimed quest or flag quests already on the base as new.\n\n" +
 				"A repository's own check also reports missing or invalid skill stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
