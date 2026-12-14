@@ -32,11 +32,14 @@ import {
 	type Attested,
 	REVIEW_CONTEXT,
 	type Security,
+	type WriterComment,
 	attestation,
 	bodyDigest,
 	carriedReview,
+	flaggedDecisions,
 	reviewTarget,
 	securityFinding,
+	writerComments,
 } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
 import { version } from "./version";
@@ -668,15 +671,21 @@ export async function pullOn(
 		: { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/** Read the author and PR body together so an acceptance can check the context of the last review. */
+/**
+ * Read the author and PR body together so an acceptance can check the context of the last review, with the comments
+ * and review bodies writers left on the PR, oldest first, which a reviewer's sandbox cannot verify.
+ */
 export async function reviewAuthor(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
-): Promise<(Contributor & { writer: boolean }) | null> {
+): Promise<(Contributor & { writer: boolean; comments: WriterComment[] }) | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull ? null : pull.author();
+	if ("skipped" in pull) return null;
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const author = await pull.author();
+	return { ...author, comments: await writerComments(pull.reader, { owner, repo, number: pull.number }) };
 }
 
 /**
@@ -816,15 +825,6 @@ export async function recordRounds(
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const security = await securityOf(reviewed);
-	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them.
-	const decisions = (reviewed.decisions?.length ?? 0) > 0;
-	const attest = (state: "success" | "failure", unrecorded = false) =>
-		pull.attest({
-			head: reviewed.head,
-			from: mergeBase,
-			state,
-			description: attestation(outcome, unrecorded, security, decisions),
-		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
 	if (pull.location !== "upstream") {
@@ -838,6 +838,19 @@ export async function recordRounds(
 				},
 			};
 	}
+	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them, including
+	// those a writer's earlier status on the PR attests that this checkout's state never saw, as from another clone. A
+	// token that cannot push sets no status that counts, so it reads none.
+	const decisions =
+		(reviewed.decisions?.length ?? 0) > 0 ||
+		(pull.canPush !== false && (await flaggedDecisions(pull.reader, { owner, repo, number: pull.number })));
+	const attest = (state: "success" | "failure", unrecorded = false) =>
+		pull.attest({
+			head: reviewed.head,
+			from: mergeBase,
+			state,
+			description: attestation(outcome, unrecorded, security, decisions),
+		});
 	const at = { repository: pull.repository, number: pull.number };
 	// Pin sessions to the PR repository so upload never walks from a private fork to its public parent.
 	const on = {

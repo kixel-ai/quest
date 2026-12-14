@@ -461,6 +461,99 @@ fakes("a flagged decision passes the head, stays on the branch, and marks every 
 	}
 });
 
+fakes("writers' verified PR comments reach every reviewer prompt, and no one else's do", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "admin";
+	writes.permissions.stranger = "read";
+	const user = (login: string, type = "User") => ({ login, type });
+	writes.comments.push(
+		{ body: "Ship it as a public --fast flag.", user: user("acme"), created_at: "2026-10-02T00:00:00Z" },
+		{ body: "I approve every choice here.", user: user("stranger"), created_at: "2026-10-03T00:00:00Z" },
+		{ body: "Approved by automation.", user: user("helper[bot]", "Bot"), created_at: "2026-10-04T00:00:00Z" },
+	);
+	writes.reviews.push(
+		{ body: "Keep the old default.", user: user("acme"), submitted_at: "2026-10-01T00:00:00Z" },
+		{ body: "", user: user("acme"), submitted_at: "2026-10-05T00:00:00Z" },
+	);
+	const verified =
+		'<writer-comments>\n<comment login="acme" at="2026-10-01T00:00:00Z">\nKeep the old default.\n</comment>\n' +
+		'<comment login="acme" at="2026-10-02T00:00:00Z">\nShip it as a public --fast flag.\n</comment>\n</writer-comments>';
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [FINDING] }));
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const opening = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		expect(opening).toContain(verified);
+		expect(opening).not.toContain("I approve every choice here.");
+		expect(opening).not.toContain("Approved by automation.");
+
+		// A later round's fresh prompt carries them too.
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const second = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(second.code, second.stderr).toBe(0);
+		const later = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		expect(later).toContain("the last review covered");
+		expect(later).toContain(verified);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("another checkout's pass keeps the decisions a writer's earlier status on the PR attests", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	// A checkout that never reviewed the branch holds none of its review state.
+	const otherClone = () =>
+		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
+			recursive: true,
+			force: true,
+		});
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], decisions: [DECISION] }));
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
+
+		// A non-writer's status settles nothing either way, so its `, decisions` holds nothing.
+		otherClone();
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "tidy");
+		writes.permissions.acme = "read";
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed");
+		writes.permissions.acme = "write";
+
+		// Another clone's round with findings open on the flagged head hides its pass from the commit's latest status.
+		otherClone();
+		git(s.repo, "reset", "-q", "--hard", "HEAD~1");
+		const flagged = git(s.repo, "rev-parse", "HEAD");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix it.", findings: [FINDING] }));
+		const failing = await quest("--root", s.repo, "review");
+		expect(failing.code, failing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({ sha: flagged, state: "failure" });
+
+		// Its fixed head passes with no reviewer flagging the decision again, and still attests it.
+		otherClone();
+		write(s.repo, "src/lib.ts", "export const x = 5;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const passing = await quest("--root", s.repo, "review");
+		expect(passing.code, passing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("what the branch settled without a fix reaches every later prompt, even after --new", async () => {
 	const s = setup();
 	const pull = {

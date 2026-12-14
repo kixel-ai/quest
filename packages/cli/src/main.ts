@@ -2248,7 +2248,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"check the head the last round reviewed, when that round found nothing, runs no reviewer and " +
 				"repeats that round, marked unchanged, so on the same head only a reviewer with findings to settle runs. " +
 				"Every prompt lists the findings the branch's rounds refuted or the maintainer accepted, with their reasons, so " +
-				"no reviewer reports them again. " +
+				"no reviewer reports them again, and the open PR's comments and review bodies by accounts GitHub shows with write access, read before any reviewer runs, so a choice a writer settled is not flagged as a decision. " +
 				"--new starts new review sessions, keeping that list and continuing each reviewer's tally of its findings on the branch, less those it drops unsettled, unless the saved state is one this quest cannot read. Each reviewer's state is kept per PR (per branch before one opens) in the clone's common Git directory, so any worktree of the clone continues it. " +
 				"A checked-out branch with an upstream other than the base continues its upstream branch's session, so a " +
 				"temporary branch tracking the PR's head shares the head's rounds. " +
@@ -2290,7 +2290,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Without --pr it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
 				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
 				"its description `Review`, a contributor PR's security pass, and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
-				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description, and a pass on a branch with flagged decisions ends in `, decisions`. " +
+				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description, and a pass on a branch with flagged decisions, its own or those any writer's earlier quest review status on the PR attests, as from another clone, ends in `, decisions`. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR was replaced after the round was sized, as by one opening upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +

@@ -3039,7 +3039,9 @@ as its number, disposition, severity, `path:line`, and title over its reason.
 After the rounds, `decisions` lists each consequential choice the branch's
 rounds flagged unasked (a public API, wire format, or schema beyond the quest's
 Plan, a pick between competing designs, or a policy or default shift that no
-base quest Plan or writer comment settles) as `- <seats> path:line title` over
+base quest Plan or writer comment settles; quest reads the PR's comments and
+review bodies by accounts with write access before any reviewer runs and gives
+them to every prompt) as `- <seats> path:line title` over
 its body, the seats that flagged it comma-separated (`pick`, `second`).
 Decisions take no number or answer and never fail the review; they stay listed
 on later runs, `--new` included, until the maintainer picks the PR. A run
@@ -3074,7 +3076,9 @@ the head first: `failure`, which a run with no finding open sets to `success`
 only once the post below is stored. Its description names the outcome, as in
 `Review: passed`. A pass or acceptance awaiting its post and success status
 ends with `, unrecorded`, as in `Review: passed, unrecorded`. A pass on a
-branch with flagged decisions ends with `, decisions`, as in
+branch with flagged decisions, its own or those any writer's earlier
+`quest review` status on the PR attests (as from another clone), ends with
+`, decisions`, as in
 `Review: passed, decisions`, which `quest status` prints as `decisions pending`
 and the land gate accepts as a pass. The land gate still
 reads the `Risk <tier>` descriptions an older `quest` set.

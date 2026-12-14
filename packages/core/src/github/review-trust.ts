@@ -85,6 +85,85 @@ export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findi
 	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
 }
 
+/**
+ * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history, attests decisions
+ * flagged on the branch: they stay pending until the maintainer's pick, so a later review from a checkout that never
+ * saw them must keep them. A newer status on the same commit, such as a round with findings open, hides an older one
+ * from the commits' latest, so each reviewed commit's full list is read.
+ */
+export async function flaggedDecisions(github: GitHubReader, pr: PullRequest): Promise<boolean> {
+	const reviewed = new Set((await reviewStatuses(github, pr)).map((each) => each.oid));
+	const writers = new Map<string, boolean>();
+	for (const sha of reviewed) {
+		const rows = await github.all(`${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`);
+		for (const row of rows) {
+			if (row.context !== REVIEW_CONTEXT) continue;
+			const description = typeof row.description === "string" ? row.description : "";
+			if (ATTESTED.exec(description)?.[5] === undefined) continue;
+			const user = row.creator == null ? null : object(row.creator);
+			const key = user === null ? "" : `${String(user.type)}:${String(user.login).toLowerCase()}`;
+			if (!writers.has(key)) {
+				// REST names the creator's kind `type`, where the gate's GraphQL read names it `__typename`.
+				const creator = user === null ? null : { __typename: user.type, login: user.login };
+				const fault = await writerFault(github, pr, sha, { creator });
+				// A permission GitHub will not show says nothing either way, and dropping the hold on it is unsafe.
+				if (fault?.unreadable) throw new Error(fault.why);
+				writers.set(key, fault === null);
+			}
+			if (writers.get(key)) return true;
+		}
+	}
+	return false;
+}
+
+/** A PR comment or review body by an account GitHub shows with write access to the PR's repository. */
+export interface WriterComment {
+	login: string;
+	/** When GitHub says it was written or submitted. */
+	at: string;
+	body: string;
+}
+
+/** The most writer comments a review reads, the newest, and the most characters of each, so prompts stay bounded. */
+const WRITER_COMMENTS = 30;
+const WRITER_COMMENT_CHARS = 4000;
+
+/**
+ * The comments and review bodies on `pr` by users GitHub shows with write access now, oldest first: what the shared
+ * review rules count as settling a decision, read here since a reviewer's sandbox has no network to verify them.
+ */
+export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
+	const path = repositoryPath(pr);
+	const rows = [
+		...(await github.all(`${path}/issues/${pr.number}/comments?per_page=100`)).map((row) => ({
+			row,
+			at: row.created_at,
+		})),
+		...(await github.all(`${path}/pulls/${pr.number}/reviews?per_page=100`)).map((row) => ({
+			row,
+			at: row.submitted_at,
+		})),
+	];
+	const writers = new Map<string, boolean>();
+	const found: WriterComment[] = [];
+	for (const { row, at } of rows) {
+		const body = typeof row.body === "string" ? row.body.trim() : "";
+		const user = row.user == null ? null : object(row.user);
+		if (body === "" || typeof at !== "string" || user === null || user.type !== "User") continue;
+		const login = string(user.login);
+		const key = login.toLowerCase();
+		if (!writers.has(key)) {
+			const access = await permission(github, pr, login);
+			if ("unreadable" in access) throw new Error(`cannot read the permission of ${login}: ${access.unreadable}`);
+			writers.set(key, access.kind === "write");
+		}
+		if (!writers.get(key)) continue;
+		const clipped = body.length > WRITER_COMMENT_CHARS ? `${body.slice(0, WRITER_COMMENT_CHARS)}…` : body;
+		found.push({ login, at, body: clipped });
+	}
+	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-WRITER_COMMENTS);
+}
+
 /** The most files GitHub's compare API lists. */
 const FILE_LIMIT = 300;
 

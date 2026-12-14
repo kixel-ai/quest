@@ -35,6 +35,14 @@ export type FakePull = {
 	base?: string;
 };
 
+/** A PR comment or review as GitHub's REST API lists it, `created_at` for a comment and `submitted_at` for a review. */
+export type GitHubComment = {
+	body: string;
+	user: { login: string; type: string };
+	created_at?: string;
+	submitted_at?: string;
+};
+
 export function onGitHub(
 	repo: string,
 	pulls: FakePull[],
@@ -66,6 +74,10 @@ export function onGitHub(
 	permissions: Record<string, string>;
 	/** Who GitHub's GraphQL names as having set every status. */
 	setter: string;
+	/** The PR's issue comments, as GitHub's REST API lists them. */
+	comments: GitHubComment[];
+	/** The PR's reviews, as GitHub's REST API lists them. */
+	reviews: GitHubComment[];
 } {
 	const upstreamPulls = pulls;
 	const local = git(repo, "remote", "get-url", "origin");
@@ -87,6 +99,8 @@ export function onGitHub(
 		served: [`${fork ? "upstream" : "acme"}/widget`],
 		permissions: {} as Record<string, string>,
 		setter: "acme",
+		comments: [] as GitHubComment[],
+		reviews: [] as GitHubComment[],
 	});
 	// When GitHub set each of `writes.statuses`; one a test adds itself was set as it is listed.
 	const created: string[] = [];
@@ -189,6 +203,7 @@ export function onGitHub(
 						id: i + 1,
 						node_id: `SC_${i + 1}`,
 						created_at: created[i] ?? new Date().toISOString(),
+						creator: { type: "User", login: writes.setter },
 					}))
 					.filter((status) => status.sha === statusList[2])
 					.reverse(),
@@ -288,12 +303,17 @@ export function onGitHub(
 		// The gate's walk of the head's merges of the base reads its commits from the checkout.
 		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname))
 			return (await objects(url, init))!;
-		// No closed PR here carries the queue's landing comment.
+		// No closed PR here carries the queue's landing comment; `comments` and `reviews` are every open PR's.
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&
 			(init?.method ?? "GET") === "GET"
 		)
-			return json([]);
+			return json(writes.comments);
+		if (
+			/^\/repos\/(acme|upstream)\/widget\/pulls\/\d+\/reviews$/.test(url.pathname) &&
+			(init?.method ?? "GET") === "GET"
+		)
+			return json(writes.reviews);
 		throw new Error(`unexpected ${init?.method ?? "GET"} ${url.pathname}`);
 	});
 	return writes;
