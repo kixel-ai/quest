@@ -17,7 +17,3 @@ Implementation notes:
 - Remove `dialogId` from `Unsent` in `packages/server/test/wire.ts` and verify `server-skew` passes.
 
 Tests: unit and sender round-trip tests in `test/transcript-parse.test.ts` and `test/decisions.test.ts` verifying multi-question Claude and Codex batches emit distinct `ordinal`s sharing the exact same `dialogId`, while separate sequential dialogs emit distinct `dialogId`s.
-
-## Required
-
-- [Verify server accepts decision dialogId before CLI emits it](/quest/m0/telemetry/decision-dialog-id-rollout.md) - ensures the deployed server accepts `dialogId` before CLI emission (`server-skew`)

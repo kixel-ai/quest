@@ -578,6 +578,9 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 			.split("\n")
 			.map((line) => JSON.parse(line) as Record<string, unknown>);
 	};
+	expect(
+		await query("SELECT round_id, raising_model, tiebreaker_model FROM ui_tiebreaker_escapes WHERE number = 9"),
+	).toEqual([{ round_id: dispute.roundId, raising_model: "gpt-5", tiebreaker_model: dispute.ruling.model }]);
 	const [stored] = await query(
 		"SELECT level, rules_version, outcome, disputes FROM review_runs FINAL WHERE number = 9",
 	);
