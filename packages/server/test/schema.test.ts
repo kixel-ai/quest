@@ -1431,6 +1431,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		number: 2,
 		harness: "claude",
 		session: "rl-b",
+		named_at: at(4),
 		round: 1,
 		finding: n,
 		outcome: value,
@@ -1643,9 +1644,17 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 	const id = repositoryId(repository);
 	const now = Date.now();
 	const at = (minutes: number) => iso(now - DAY + minutes * 60_000);
+	const former = "rule/former";
 	const seat = { repository, harness: "codex", model: "rule-c", seat: "pick" };
 	await insert(db, "review_rounds", [
-		round({ ...seat, number: 1, session: "rc-a", round: 1 }),
+		round({
+			...seat,
+			repository: former,
+			repository_id: id,
+			number: 1,
+			session: "rc-a",
+			round: 1,
+		}),
 		round({ ...seat, number: 1, session: "rc-a", round: 2 }),
 		round({ ...seat, number: 1, session: "rc-a", round: 3 }),
 		round({ ...seat, number: 2, session: "rc-b", round: 1 }),
@@ -1659,7 +1668,8 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 	const pr2 = [dispute("codex:rc-b:1", "src/unattested.ts", { closed: false })];
 	await insert(db, "review_runs", [
 		reviewRun({
-			repository,
+			repository: former,
+			repository_id: id,
 			number: 1,
 			head: sha(1),
 			run: "codex:rc-a:1",
@@ -1667,14 +1677,33 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 			disputes: JSON.stringify(pr1),
 			ingested_at: at(0),
 		}),
-		// The acceptance reposts round 3, so its run keys by it.
+		// An earlier acceptance reposted the dispute but did not defer its carrier.
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(1),
+			run: "codex:rc-a:2",
+			outcome: "findings accepted",
+			review_status: "SC_earlier",
+			disputes: JSON.stringify(pr1),
+			ingested_at: at(1),
+		}),
+		// An unchanged diff on a new head puts the status on a separate row in the same upload.
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(4),
+			carried_from: sha(1),
+			outcome: "findings accepted",
+			review_status: "SC_rc1",
+			ingested_at: at(2),
+		}),
 		reviewRun({
 			repository,
 			number: 1,
 			head: sha(1),
 			run: "codex:rc-a:3",
 			outcome: "findings accepted",
-			review_status: "SC_rc1",
 			disputes: JSON.stringify(pr1),
 			ingested_at: at(2),
 		}),
@@ -1707,14 +1736,38 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 	});
 	await insert(db, "review_findings", [finding(key(1, "rc-a", 3, 1)), finding(key(2, "rc-b", 1, 1))]);
 	await insert(db, "finding_outcomes", [
-		{ ...key(1, "rc-a", 3, 1), repository_id: id, outcome: "deferred", reason: "" },
-		{ ...key(2, "rc-b", 1, 1), repository_id: id, outcome: "deferred", reason: "" },
+		{
+			...key(1, "rc-a", 3, 1),
+			repository_id: id,
+			named_at: at(2),
+			outcome: "deferred",
+			reason: "",
+		},
+		{
+			...key(2, "rc-b", 1, 1),
+			repository_id: id,
+			named_at: at(4),
+			outcome: "deferred",
+			reason: "",
+		},
 	]);
 	await insert(db, "finding_supersessions", [
-		{ ...key(1, "rc-a", 1, 1), reason: "", carried_round: "codex:rc-a:2", carried_finding: 2 },
-		{ ...key(1, "rc-a", 2, 2), reason: "", carried_round: "codex:rc-a:3", carried_finding: 1 },
+		{
+			...key(1, "rc-a", 1, 1),
+			repository: former,
+			reason: "",
+			carried_round: "codex:rc-a:2",
+			carried_finding: 2,
+		},
+		{
+			...key(1, "rc-a", 2, 2),
+			reason: "",
+			carried_round: "codex:rc-a:3",
+			carried_finding: 1,
+		},
 		{
 			...key(1, "rc-a", 1, 2),
+			repository: former,
 			reason: "A new review session dropped this finding.",
 			carried_round: null,
 			carried_finding: null,
