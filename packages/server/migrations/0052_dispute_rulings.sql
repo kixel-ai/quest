@@ -31,8 +31,8 @@ WHERE o.outcome = 'deferred' AND o.finding <= r.findings AND (a.review_status IS
 		SELECT repository, number, harness, session, round, finding, named_at FROM finding_acceptances
 	);
 
--- High or irreversible findings require a decision even on uphold. For a hand-back,
--- only the deferral of this finding or its carrier settles it, even if the acceptance
+-- A closed dismissal binds. An uphold credits the reviewer unless the maintainer
+-- overrides it by deferring this finding or its carrier, even if the acceptance
 -- omits the dispute. The interim status attests the pick; later success gates landing.
 CREATE OR REPLACE VIEW v_dispute_rulings AS
 WITH RECURSIVE (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
@@ -67,13 +67,6 @@ posted_rounds AS (
 		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> x.1 <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved
 	FROM review_rounds FINAL
-),
-high_findings AS (
-	SELECT r.id, r.unresolved, concat(f.harness, ':', f.session, ':', toString(f.round)), f.finding
-	FROM review_findings AS f FINAL
-	INNER JOIN posted_rounds AS r ON (r.repository, r.number, r.harness, r.session, r.round)
-		= (f.repository, f.number, f.harness, f.session, f.round)
-	WHERE NOT f.note AND f.severity = 'high'
 ),
 carries AS (
 	SELECT DISTINCT r.id AS id, r.unresolved AS unresolved,
@@ -113,9 +106,9 @@ writers AS (
 SELECT multiIf(x.id = 0, x.posted, mapContains(names, x.id), names[x.id],
 		holders[x.posted] IN (0, x.id), x.posted, concat(x.posted, ' (id ', toString(x.id), ')')) AS repository,
 	x.id AS repository_id, x.number AS number, x.round_id AS round_id, x.finding AS finding, x.path AS path, x.title AS title,
-	multiIf(x.closed OR (x.verdict = 'uphold' AND NOT x.irreversible
-			AND (x.id, x.unresolved, x.round_id, x.finding) NOT IN (SELECT * FROM high_findings)), 'tiebreaker',
+	multiIf(x.closed, 'tiebreaker',
 		a.accepted_at IS NOT NULL, 'maintainer',
+		x.verdict = 'uphold', 'tiebreaker',
 		'handed-back') AS ruled_by,
 	multiIf(ruled_by = 'handed-back', NULL, ruled_by = 'tiebreaker' AND x.verdict = 'uphold', 'reviewer', 'refuter') AS sided_with,
 	if(ruled_by = 'tiebreaker', x.tiebroken_at, a.accepted_at) AS ruled_at,

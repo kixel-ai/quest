@@ -1841,9 +1841,9 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 		{
 			number: 1,
 			path: "src/dropped.ts",
-			ruled_by: "handed-back",
-			sided_with: null,
-			ruled_at: null,
+			ruled_by: "tiebreaker",
+			sided_with: "reviewer",
+			ruled_at: time(0),
 			round_number: 1,
 			seat: "pick",
 		},
