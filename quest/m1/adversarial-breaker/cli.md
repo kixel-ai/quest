@@ -36,10 +36,6 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
   - Emit `"breaking"` session records with `breakerVerdict` only (removing it from `Unsent` and `records.role=breaking`, `records.breakerVerdict=*`, and `decisions.actor.role=breaking` from `Unemitted` in `packages/server/test/wire.ts`; no `arm` wire field). The reproducer summary stays in the local cache and the PR, never on the session record, which holds no prompt, reply, or transcript text.
   - Add tests covering `breakerPilot` hash distribution/independence, contributor refusal in v1 (both `--auto` skip and manual non-zero refusal), credential env/HOME scrubbing, worktree cleanup on error, base-vs-head + contract-check verification, cached `reproduced` blocking on resumed `/quest-review`, and `server-skew`.
 
-## Required
-
-- [Verify the server accepts breaking telemetry before the CLI sends it](/quest/m1/adversarial-breaker/rollout.md) - production server must accept `"breaking"` records before the CLI emits them
-
 ## Related
 
 - [Confine quest break subprocesses with Linux and macOS OS sandboxing](/quest/m1/adversarial-breaker/sandbox.md) - adds kernel-enforced filesystem confinement on top of v1's disposable worktree and env/HOME scrubbing
