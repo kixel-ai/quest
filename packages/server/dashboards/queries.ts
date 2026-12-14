@@ -1,4 +1,5 @@
 import { UNATTRIBUTED } from "../src/task-cache";
+import * as outcomes from "./outcomes";
 import * as routing from "./routing";
 
 /** The window is bound separately from the query text, as are all report filters. */
@@ -154,6 +155,18 @@ export const queries = {
 			GROUP BY day, series ORDER BY series, day WITH FILL`,
 			"day, series",
 		),
+	},
+	decisions: {
+		title: "Weekly decision convergence",
+		description:
+			"UTC calendar days. Agreement, alternate and override divide by answered prompts. All categories includes unasked choices in the share of all decisions.",
+		sql: outcomes.decisions(DAYS, REPO),
+	},
+	wasted: {
+		title: "Closed-unmerged wasted spend",
+		description:
+			"UTC calendar days by close or landing. Lifetime session costs split across PRs. All models counts distinct PRs including those without sessions. Missing prices make totals lower bounds.",
+		sql: outcomes.wasted(DAYS, REPO),
 	},
 	models: {
 		title: "Model quality and cost",

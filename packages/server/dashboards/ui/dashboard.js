@@ -51,6 +51,7 @@ let page = "home",
 	milestone = null,
 	perf = "Fleet",
 	analysis = "Writers",
+	outcomeGroup = "repo",
 	role = "",
 	size = "",
 	writerAxis = "escape_7d_pct",
@@ -952,6 +953,7 @@ function models() {
 			[
 				["Writers", "By model"],
 				["Seats", "Reviewer ROI"],
+				["Decisions", "Decisions"],
 				["Tests", "Experiments"],
 				["Coverage", "Coverage"],
 				["Trend", "Spend trend"],
@@ -1049,6 +1051,42 @@ function models() {
 							"Lifetime · Each PR counts under the writer with most of its implementing and iterating spend. Cost is API list price with later fixes, with a 95% interval; rates carry 95% Wilson intervals. Escapes count only PRs 7 or 28 days past landing. Hand-backs are PRs whose writer recorded a decision while their body held waits, or whose body holds waits now; fall-throughs are PRs a writing session passed over a routed entry on. The chart leaves out cells missing either value or with no priced spend, and marks lower-bound costs. Thin cells have under 10 PRs. * Partial API pricing.",
 						),
 				),
+		);
+	} else if (analysis === "Decisions") {
+		body = panel(
+			"Decision convergence · 30 days",
+			table(
+				[
+					"Week of",
+					"Asker",
+					"Model",
+					"Rules",
+					"Category",
+					"Surfaced",
+					"Answered",
+					"Agreed",
+					"Alternate",
+					"Override",
+					"Unasked",
+				],
+				D.decisions.map((x) => [
+					e(x.week),
+					e(x.role + " · " + x.harness),
+					e(x.model + " " + x.effort),
+					e(x.rules_version),
+					x.all_categories ? "<b>All</b>" : e(x.category),
+					num(x.surfaced),
+					num(x.answered),
+					pct(x.agreement_pct),
+					pct(x.alternate_pct),
+					pct(x.override_pct),
+					pct(x.unasked_pct),
+				]),
+			) +
+				note(
+					"Weeks start Monday UTC. Outcomes cover answered prompts only. Unasked is the share of all decisions the agent made locally across categories.",
+				),
+			button("report:decisions", "Filter report", "chip"),
 		);
 	} else if (analysis === "Seats") {
 		const rows = sized(D.reviewers);
@@ -1194,6 +1232,45 @@ function models() {
 		`<div class="split flow">${menu}${button("page:cost", "Spend " + icon("right", 15), "chip")}</div>` + body,
 	);
 }
+function wastedSpend() {
+	const prefix = price === "c" ? "sub_" : "";
+	const amount = (x, field, flag) => {
+		const value = x[prefix + field];
+		return money(value) + (value != null && !x[prefix + flag] ? "*" : "");
+	};
+	return panel(
+		"Closed-unmerged wasted spend · 30 days",
+		table(
+			["Week of", "Repository", "Model", "Closed", "Wasted", "Merged", "Cost / merge"],
+			D.wasted
+				.filter((x) => x.all_models === (outcomeGroup === "repo"))
+				.map((x) => [
+					e(x.week),
+					e(x.repository),
+					x.all_models ? "All" : e(x.model ?? "Unattributed"),
+					num(x.closed_prs),
+					amount(x, "wasted_usd", "wasted_complete"),
+					num(x.merged_prs),
+					amount(x, "merged_per_pr_usd", "merged_complete"),
+				]),
+		) +
+			note(
+				"Lifetime session spend by week of close or landing (Monday UTC). Repository totals count each PR once. * Partial pricing or missing sessions.",
+			),
+		'<div class="line flow">' +
+			tabs(
+				"outcomeGroup",
+				[
+					["repo", "Repository"],
+					["model", "By model"],
+				],
+				outcomeGroup,
+			) +
+			button("report:wasted", "Filter report", "chip") +
+			"</div>",
+	);
+}
+
 function budget() {
 	const rows = projects.filter((x) => bucket(inRepo(D.prices, x.r)).length).sort((a, b) => b.spend - a.spend),
 		tot = bucket(D.prices),
@@ -1228,6 +1305,7 @@ function budget() {
 						"¹ Period spend divided by merges for the selected basis. Includes work in progress. Estimates use model multipliers and are not invoices.",
 					),
 			) +
+			wastedSpend() +
 			(D.costs.length
 				? panel(
 						"Most expensive merges · trailing 7 days",
@@ -2139,6 +2217,9 @@ function dispatch(command) {
 			break;
 		case "price":
 			price = a;
+			break;
+		case "outcomeGroup":
+			outcomeGroup = a;
 			break;
 		case "analysis":
 			analysis = a;
