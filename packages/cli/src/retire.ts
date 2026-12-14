@@ -9,11 +9,23 @@ import { type GitHub, type ObjectValue, object, repositoryPath, string } from "@
 export const retirementBody = (link: string, path: string, url: string, base: string) =>
 	`Retires [${path}](${link}) once ${url} merges into \`${base}\`; until then this PR holds the quest's claim.`;
 
-/** The PR number a retirement PR's body names in `repository`, as {@link retirementBody} writes it, or `null`. */
-function retires(body: string, { owner, repo }: { owner: string; repo: string }): number | null {
-	const match = / once https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+) merges into `/.exec(body);
+/** The PR in `repository` and the base it must merge into that a retirement PR's body names, or `null`. */
+function retires(
+	body: string,
+	{ owner, repo }: { owner: string; repo: string },
+): { number: number; base: string } | null {
+	const match = / once https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+) merges into `([^`]+)`/.exec(body);
 	if (match === null || `${match[1]}/${match[2]}`.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) return null;
-	return Number(match[3]);
+	return { number: Number(match[3]), base: match[4]! };
+}
+
+/** Whether `head` changes nothing on `trunk` but deleting `quest`, as its diff from their merge base shows. */
+async function deletesOnly(github: GitHub, path: string, trunk: string, head: string, quest: string): Promise<boolean> {
+	const compared = object(
+		await (await github.request(`${path}/compare/${encodeURIComponent(trunk)}...${head}`)).json(),
+	);
+	const files = (compared.files as ObjectValue[] | undefined) ?? [];
+	return files.length === 1 && files[0]!.filename === quest && files[0]!.status === "removed";
 }
 
 /** What landing a PR from `branch` into `base` needs first. */
@@ -35,20 +47,22 @@ export function retirement(branch: string, base: string, trunk: string): Retirem
 
 /**
  * Refuse to land `pull` until what its {@link retirement} needs holds. A claim's PR into another base gets its quest's
- * retirement PR into `trunk` first: the open one from {@link retireBranch} when there is one, since a retry reuses it,
- * else one built on `trunk`'s tip that only deletes the quest. It lands only once that PR is open, so the quest stays
- * held after GitHub deletes the claim branch. A retirement PR lands only into `trunk`, once the claim's PR its body
- * names merged into another base, by GitHub or Kixel Quest's queue.
+ * retirement PR into `trunk` first: the open one from {@link retireBranch} when there is one and it only deletes the
+ * quest, since a retry reuses it, else one built on `trunk`'s tip that only deletes the quest. It lands only once that
+ * PR is open, so the quest stays held after GitHub deletes the claim branch. A retirement PR lands only into `trunk`,
+ * with head `sha` only deleting the quest, once the claim's PR its body names merged into the base it names, by GitHub
+ * or Kixel Quest's queue.
  */
 export async function retire(
 	github: GitHub,
 	pull: PullRequest,
 	{ url, branch, base, body }: { url: string; branch: string; base: string; body: string },
+	sha: string,
 	trunk: string,
 ): Promise<void> {
 	const needs = retirement(branch, base, trunk);
 	if (needs.kind === "backport") await prepare(github, pull, url, needs.branch, base, trunk);
-	if (needs.kind === "retirement") await merged(github, pull, url, body, needs.branch, base, trunk);
+	if (needs.kind === "retirement") await merged(github, pull, url, body, sha, needs.branch, base, trunk);
 }
 
 async function prepare(
@@ -79,19 +93,24 @@ async function prepare(
 	};
 	const found = await open();
 	if (found !== null) {
-		// A retry after its PR was closed and another opened from the same branch names the new one.
-		if (retires(String(found.body ?? ""), pull) !== pull.number)
-			await github.request(`${path}/pulls/${Number(found.number)}`, { method: "PATCH", body: { body } });
+		const number = Number(found.number);
+		// The open PR holds the claim only while it still just deletes the quest, whoever pushed to it since.
+		if (!(await deletesOnly(github, path, trunk, string(object(found.head).sha), quest)))
+			throw new Refusal(
+				`${url} lands only once ${head} retires ${quest} on ${trunk}, but its open PR #${number} changes more ` +
+					`than deleting it; fix or close that PR, then land it again`,
+			);
+		// A retry after its PR was closed and another opened from the same branch, or after it was retargeted, names
+		// the PR and base landing now.
+		const named = retires(String(found.body ?? ""), pull);
+		if (named?.number !== pull.number || named.base !== base)
+			await github.request(`${path}/pulls/${number}`, { method: "PATCH", body: { body } });
 		return;
 	}
 	const ref = await github.request(`${path}/git/ref/heads/${head}`, { allow: [404] });
 	if (ref.ok) {
 		// A branch left by an earlier attempt is reused only while it still just deletes the quest.
-		const compared = object(
-			await (await github.request(`${path}/compare/${encodeURIComponent(trunk)}...${head}`)).json(),
-		);
-		const files = (compared.files as ObjectValue[] | undefined) ?? [];
-		if (files.length !== 1 || files[0]!.filename !== quest || files[0]!.status !== "removed")
+		if (!(await deletesOnly(github, path, trunk, head, quest)))
 			throw new Refusal(
 				`${url} lands only once ${head} retires ${quest} on ${trunk}, but that branch changes more than deleting it; ` +
 					`delete or fix the branch, then land it again`,
@@ -134,24 +153,28 @@ async function merged(
 	pull: PullRequest,
 	url: string,
 	body: string,
+	sha: string,
 	branch: string,
 	base: string,
 	trunk: string,
 ): Promise<void> {
 	const quest = branchQuest(branch);
 	if (base !== trunk) throw new Refusal(`${url} retires ${quest} only on ${trunk}, not ${base}`);
-	const number = retires(body, pull);
-	if (number === null)
+	const target = retires(body, pull);
+	if (target === null || target.base === trunk)
 		throw new Refusal(
 			`${url} retires ${quest} but names no PR of ${branch} that must merge into another base first`,
 		);
-	const row = object(await (await github.request(`${repositoryPath(pull)}/pulls/${number}`)).json());
+	const path = repositoryPath(pull);
+	if (!(await deletesOnly(github, path, trunk, sha, quest)))
+		throw new Refusal(`${url} retires ${quest} only by deleting it, but head ${sha} changes more than that`);
+	const row = object(await (await github.request(`${path}/pulls/${target.number}`)).json());
 	const into = string(object(row.base).ref);
 	const from = string(object(row.head).ref);
 	const named = string(row.html_url);
-	if (from !== branch || into === trunk)
+	if (from !== branch || into !== target.base)
 		throw new Refusal(
-			`${url} retires ${quest}, but ${named} is from ${from} into ${into}, not ${branch} into another base`,
+			`${url} retires ${quest}, but ${named} is from ${from} into ${into}, not ${branch} into ${target.base}`,
 		);
 	if ((await landedHeads(github, pull, row)).length === 0)
 		throw new Refusal(`${url} retires ${quest} only once ${named} merges into ${into}; it has not`);

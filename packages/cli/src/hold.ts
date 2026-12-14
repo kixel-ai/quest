@@ -259,7 +259,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		);
 	// A `--base` claim keeps its quest held through its retirement PR, which lands only after the claim's PR.
 	const trunk = string(object(await (await labels.github.request(repositoryPath(pr))).json()).default_branch);
-	await retire(labels.github, pr, snapshot, trunk);
+	await retire(labels.github, pr, snapshot, sha, trunk);
 	const needs = await requirements(labels.github, pr, snapshot.base);
 	if (needs.checks.some((check) => check.name === LAND_CHECK)) {
 		if (named !== undefined)

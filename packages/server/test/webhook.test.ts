@@ -12,7 +12,7 @@ import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, repositoryId, session, sha } from "./seed";
+import { admit, pull as seedPull, repositoryId, session, sha } from "./seed";
 
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
@@ -848,6 +848,46 @@ test("a quest merged into another base stays claimed, by its branch and then its
 	expect(await claims()).toEqual([{ quest: "quest/m0/backport.md", claim_url: url }]);
 	await post(merged(retirement), "closed");
 	expect(await claims()).toEqual([]);
+});
+
+test("a landing recorded before pulls had default_branch still frees its branch, whatever its base", async () => {
+	const repository = "org/legacy";
+	const id = repositoryId(repository);
+	await insert(db, "claim_branches", [
+		{
+			repository,
+			repository_id: id,
+			head_ref: "quest/m0/old",
+			head_sha: sha(1),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		},
+		{
+			repository,
+			repository_id: id,
+			head_ref: "quest/m0/new",
+			head_sha: sha(2),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		},
+	]);
+	const at = new Date().toISOString().slice(0, 19).replace("T", " ");
+	const landed = { state: "merged", merged_at: at, closed_at: at, base: "release", head_repository_id: id };
+	// Written before 0051, the row has no default branch and reads as NULL, so it keeps freeing as it did.
+	const { default_branch: _, ...legacy } = seedPull({ ...landed, repository, number: 1, head_ref: "quest/m0/old" });
+	const current = seedPull({ ...landed, repository, number: 2, head_ref: "quest/m0/new", head_sha: sha(2) });
+	await insert(db, "pulls", [legacy, current]);
+	expect(
+		await rows(db, `SELECT number, default_branch FROM pulls FINAL WHERE repository_id = ${id} ORDER BY number`),
+	).toEqual([
+		{ number: 1, default_branch: null },
+		{ number: 2, default_branch: "main" },
+	]);
+	expect(await rows(db, `SELECT quest, claim_url FROM v_claims WHERE repository_id = ${id}`)).toEqual([
+		{ quest: "quest/m0/new.md", claim_url: "quest/m0/new" },
+	]);
 });
 
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {

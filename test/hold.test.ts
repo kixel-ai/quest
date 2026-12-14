@@ -94,6 +94,8 @@ class FakePull {
 	reads = 0;
 	/** The paths the PR changes, as GitHub's compare lists them. */
 	files: string[] = [];
+	/** Which of {@link files} the PR deletes. */
+	removed = new Set<string>();
 	/** Each commit's diff from the base, by SHA; its SHA by default, so no two commits share one. */
 	diffs: Record<string, string> = {};
 	/** The commits whose diff GitHub refuses to render, as one too large. */
@@ -185,7 +187,9 @@ class FakePull {
 				? json(406, { message: "diff too large" })
 				: new Response(this.diffs[compared[1]!] ?? compared[1]);
 		if (compared) {
-			const files = this.files.map((filename) => ({ filename }));
+			const files = this.files.map((filename) =>
+				this.removed.has(filename) ? { filename, status: "removed" } : { filename },
+			);
 			// Only `quest merge`'s own check of the head against the base, which asks for one commit.
 			if (compared[1] === this.head && url.search === "?per_page=1") {
 				this.comparisons.push(`${url.pathname}${url.search}`);
@@ -1371,7 +1375,7 @@ class Retirements {
 	refs = new Map<string, string>();
 	/** Whether the default branch still has the quest. */
 	present = true;
-	/** The files `main...retire/quest/m0/example` changes. */
+	/** The files `main...retire/quest/m0/example`, and so its open PR, changes. */
 	files: ObjectValue[] = [{ filename: Retirements.QUEST, status: "removed" }];
 	/** Other PRs by number, as REST returns them. */
 	pulls: Record<number, ObjectValue> = {};
@@ -1412,7 +1416,12 @@ class Retirements {
 			const sha = this.refs.get(Retirements.BRANCH);
 			return sha === undefined ? Response.json({}, { status: 404 }) : Response.json({ object: { sha } });
 		}
-		if (path === `/compare/main...${Retirements.BRANCH}`) return Response.json({ files: this.files });
+		const tip = this.refs.get(Retirements.BRANCH);
+		if (
+			path === `/compare/main...${Retirements.BRANCH}` ||
+			(tip !== undefined && path === `/compare/main...${tip}`)
+		)
+			return Response.json({ files: this.files });
 		if (path === "/commits/main")
 			return Response.json({ sha: Retirements.TRUNK, commit: { tree: { sha: "2".repeat(40) } } });
 		if (path === `/contents/${Retirements.QUEST}`)
@@ -1435,7 +1444,7 @@ class Retirements {
 			const opened = {
 				number: 8,
 				html_url: "https://github.com/example/project/pull/8",
-				head: { ref: body.head },
+				head: { ref: body.head, sha: this.refs.get(String(body.head)) },
 				base: { ref: body.base },
 				body: body.body,
 				created_at: "2026-10-21T12:00:00Z",
@@ -1489,6 +1498,32 @@ describe("merge --land of a --base claim", () => {
 		await merge(pull);
 		expect(pull.writes).toEqual(["edit #8", ARM]);
 		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "release"));
+		// Retargeted to another release branch, this PR's retry names that base instead.
+		pull.baseRef = "stable";
+		pull.autoMerge = null;
+		pull.writes.length = 0;
+		await merge(pull);
+		expect(pull.writes).toEqual(["edit #8", ARM]);
+		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "stable"));
+	});
+
+	test("a release PR reuses an open retirement PR only while it just deletes the quest", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		const github = new Retirements(pull);
+		await merge(pull);
+		// Someone pushed more to the retirement branch since it opened.
+		github.files = [...github.files, { filename: "src/release.ts", status: "modified" }];
+		pull.autoMerge = null;
+		pull.writes.length = 0;
+		expect(await refused(merge(pull))).toContain("its open PR #8 changes more than deleting it");
+		expect(pull.writes).toEqual([]);
+		// Or replaced the deletion with an edit.
+		github.files = [{ filename: Retirements.QUEST, status: "modified" }];
+		expect(await refused(merge(pull))).toContain("its open PR #8 changes more than deleting it");
+		github.files = [{ filename: Retirements.QUEST, status: "removed" }];
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
 	});
 
 	test("a release PR reuses a leftover retirement branch only while it just deletes the quest", async () => {
@@ -1537,6 +1572,8 @@ describe("merge --land of a --base claim", () => {
 	test("a retirement PR lands only once the release PR it names merged there", async () => {
 		const pull = new FakePull();
 		pull.branch = Retirements.BRANCH;
+		pull.files = [Retirements.QUEST];
+		pull.removed.add(Retirements.QUEST);
 		const github = new Retirements(pull);
 		const backport = "https://github.com/example/project/pull/4";
 		const named = retirementBody(link, Retirements.QUEST, backport, "release");
@@ -1558,14 +1595,47 @@ describe("merge --land of a --base claim", () => {
 		expect(await refused(merge(pull))).toContain("it has not");
 		// Only a merged PR from the quest's own branch into another base counts.
 		github.pulls[4] = release({ ...merged, head: { ref: "quest/m0/other", sha: "6".repeat(40) } });
-		expect(await refused(merge(pull))).toContain("not quest/m0/example into another base");
+		expect(await refused(merge(pull))).toContain("not quest/m0/example into release");
 		github.pulls[4] = release({ ...merged, base: { ref: "main" } });
-		expect(await refused(merge(pull))).toContain("not quest/m0/example into another base");
+		expect(await refused(merge(pull))).toContain("not quest/m0/example into release");
+		// Retargeted and merged into another release branch, it never reached the one the body names.
+		github.pulls[4] = release({ ...merged, base: { ref: "stable" } });
+		expect(await refused(merge(pull))).toContain("into stable, not quest/m0/example into release");
 		pull.body = "Summary.";
+		expect(await refused(merge(pull))).toContain("names no PR");
+		pull.body = retirementBody(link, Retirements.QUEST, backport, "main");
 		expect(await refused(merge(pull))).toContain("names no PR");
 		expect(pull.writes).toEqual([]);
 		pull.body = named;
 		github.pulls[4] = release(merged);
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
+	});
+
+	test("a retirement PR lands only while its head just deletes the quest", async () => {
+		const pull = new FakePull();
+		pull.branch = Retirements.BRANCH;
+		pull.body = retirementBody(link, Retirements.QUEST, "https://github.com/example/project/pull/4", "release");
+		const github = new Retirements(pull);
+		github.pulls[4] = {
+			number: 4,
+			html_url: "https://github.com/example/project/pull/4",
+			state: "closed",
+			merged_at: "2026-10-21T00:00:00Z",
+			merge_commit_sha: "7".repeat(40),
+			head: { ref: "quest/m0/example", sha: "6".repeat(40) },
+			base: { ref: "release" },
+		};
+		const refusal = `retires ${Retirements.QUEST} only by deleting it, but head ${HEAD} changes more than that`;
+		pull.files = [Retirements.QUEST, "src/a.ts"];
+		pull.removed.add(Retirements.QUEST);
+		expect(await refused(merge(pull))).toContain(refusal);
+		// Editing the quest instead of deleting it keeps it claimable on main.
+		pull.files = [Retirements.QUEST];
+		pull.removed.clear();
+		expect(await refused(merge(pull))).toContain(refusal);
+		expect(pull.writes).toEqual([]);
+		pull.removed.add(Retirements.QUEST);
 		await merge(pull);
 		expect(pull.writes).toEqual([ARM]);
 	});

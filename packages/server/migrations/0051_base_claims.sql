@@ -1,8 +1,10 @@
 -- A claim built on another base, such as a release, stays held after its PR merges there: only a landing on the
 -- repository's default branch frees its branch, as `held()` decides, and an open deletion-only PR from
 -- `retire/<quest branch>` keeps holding the quest once GitHub deletes that branch.
-ALTER TABLE pulls ADD COLUMN IF NOT EXISTS default_branch LowCardinality(String) DEFAULT ''
-	COMMENT 'The repository''s default branch when the row was written; a merge into another base frees no claim.' AFTER base;
+-- Rows written before this migration have no default branch recorded (NULL); their landings free a branch on any base,
+-- as before, since terminal rows are never rewritten to learn it.
+ALTER TABLE pulls ADD COLUMN IF NOT EXISTS default_branch LowCardinality(Nullable(String)) DEFAULT NULL
+	COMMENT 'The repository''s default branch when the row was written, NULL before 0051; a merge into another base frees no claim.' AFTER base;
 
 -- 0017's claims, with a branch freed only by a landing on the default branch. A PR's quest names the claim its head
 -- branch holds, a retirement branch's included.
@@ -30,7 +32,7 @@ FROM (
 	WHERE NOT deleted AND (repository_id, if(repository_id = 0, repository, ''), head_ref, head_sha) NOT IN (
 		SELECT repository_id, if(repository_id = 0, repository, ''), head_ref, head_sha FROM pulls FINAL
 		WHERE if(head_repository_id != 0, head_repository_id = repository_id, head_repository = repository)
-			AND base = default_branch
+			AND (default_branch IS NULL OR base = default_branch)
 			AND (state = 'merged' OR (repository_id, if(repository_id = 0, repository, ''), base, number, head_sha) IN landed)
 	)
 )
