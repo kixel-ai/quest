@@ -1,5 +1,5 @@
 // Who holds a quest on GitHub: its claim branch upstream or in the head fork, unless that branch is a
-// merged PR's head, or the earliest open PR from a branch of that name in either.
+// merged PR's head, or the earliest open PR from a branch of that name, else from its retirement branch, in either.
 import {
 	type Claim,
 	type ClaimSource,
@@ -9,6 +9,7 @@ import {
 	type Repository,
 	handedBack,
 	landed,
+	retireBranch,
 } from "../core";
 import { METADATA_TTL, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
 import { QUEUE_CHECK } from "./land";
@@ -74,7 +75,8 @@ export async function claimBranches(github: GitHubReader, repository: Repository
  * Which of `branches` someone holds: the earliest open PR from it in either source, else its branch in
  * either. A branch whose tip is the head of a PR merged into the default branch holds nothing: its work landed. One
  * merged only into another branch, such as a release, still holds its quest, which the default branch keeps until a
- * deletion-only PR retires it. A closed PR the queue
+ * deletion-only PR retires it; that PR, open from {@link retireBranch}, holds the quest too, so it stays held once
+ * GitHub deletes the merged branch. A closed PR the queue
  * landed counts as merged ({@link landedHeads}); any other closed, unmerged PR's branch still holds its quest,
  * since that work may be wanted back. A fork's own branches and PRs
  * count, so a claim pushed there is seen before its PR opens. Tips a source leaves out are read here.
@@ -105,7 +107,7 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 	let trunk: Promise<string> | undefined;
 	const defaultBranch = () => (trunk ??= defaultBranchOf(github, upstream.repository));
 	const holds = async (branch: string): Promise<Claim | null> => {
-		const pull = pullsFrom(pulls, branch)[0] ?? null;
+		const pull = pullsFrom(pulls, branch)[0] ?? pullsFrom(pulls, retireBranch(branch))[0] ?? null;
 		if (pull !== null) return { branch, url: pull.url, pull, contributor: await contributor(pull) };
 		let holding = false;
 		for (const source of all) {
@@ -247,8 +249,8 @@ export async function reaches(
 }
 
 /**
- * The URL of the PR from `head`'s `branch` that merged into `repository`'s `into` branch (any branch when `null`) with
- * `tip` as its head, or `null`.
+ * The URL of the PR from `head`'s `branch` that merged into `repository`'s `into` branch with `tip` as its head, or
+ * `null`.
  */
 export async function mergedPull(
 	github: GitHubReader,
@@ -256,11 +258,9 @@ export async function mergedPull(
 	head: Repository,
 	branch: string,
 	tip: string,
-	into: string | null,
+	into: string,
 ): Promise<string | null> {
-	const pulls = (await mergedPulls(github, repository, head, branch)).filter(
-		({ base }) => into === null || base === into,
-	);
+	const pulls = (await mergedPulls(github, repository, head, branch)).filter(({ base }) => base === into);
 	const pull = landed(
 		tip,
 		pulls.map(({ head, url }) => ({ head, merged: true, url })),

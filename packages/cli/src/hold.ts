@@ -38,6 +38,7 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
 import { rerunUnrecorded } from "./status";
+import { retire } from "./retire";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
 import type { LandingCheck } from "./landed";
@@ -173,6 +174,8 @@ export interface LandRequest {
  * That request only signals the queue: `quest land` lands with its own method. It takes no label.
  * It first refuses a head whose quest check finds anything, so the refusal comes before a queue
  * build is spent, even on a base whose gate checks it again, and a high head no `quest review` status covers.
+ * A quest branch's PR into another base first opens its quest's retirement PR, and a retirement PR waits for that
+ * PR to merge ({@link retire}).
  */
 export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<LandingReceipt> {
 	const { sha, method: named, direct = false } = request;
@@ -254,6 +257,9 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		throw new Refusal(
 			`${snapshot.url} head ${sha} fails quest check against ${snapshot.base}:\n${findings.map(formatFinding).join("\n")}\nfix the PR, then land it again`,
 		);
+	// A `--base` claim keeps its quest held through its retirement PR, which lands only after the claim's PR.
+	const trunk = string(object(await (await labels.github.request(repositoryPath(pr))).json()).default_branch);
+	await retire(labels.github, pr, snapshot, trunk);
 	const needs = await requirements(labels.github, pr, snapshot.base);
 	if (needs.checks.some((check) => check.name === LAND_CHECK)) {
 		if (named !== undefined)

@@ -17,6 +17,8 @@ export {
 	dateOf,
 	markdown,
 	branchQuest,
+	claimBranch,
+	retireBranch,
 	children,
 	entries,
 	has,

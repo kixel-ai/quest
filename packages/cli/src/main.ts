@@ -1137,7 +1137,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--base <branch> builds the claim commit on that upstream branch instead, such as a release or stable branch, and " +
 				"opens the draft PR against it, failing when the upstream has no such branch. Readiness, the claim's branch, and " +
 				"the claim check still come from the default branch, so a quest is claimed once whichever branch it targets. " +
-				"Once that PR merges, delete the quest on the default branch in a deletion-only PR linking it.\n\n" +
+				"Before that PR lands, quest merge opens the deletion-only PR retiring the quest on the default branch, whose " +
+				"open PR holds the claim once GitHub deletes the quest's branch, and lands it only after that PR merges.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit on the branch its open PR targets (the --base branch when given, else " +
 				"the default branch).\n\n" +
@@ -1404,7 +1405,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for it, and refuses where nothing would wait, since an admin's token merges or enqueues past the requirement. It refuses a head on which quest check " +
 				"--no-stubs --base <base> --branch <head branch> finds anything, read from git objects fetched from the base repository, " +
 				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests, or whose ## Caused by section names a culprit without an allowed finder. It also refuses while an unanswered finding on the head from an online reviewer " +
-				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. It uses the method --squash or --rebase names, refusing one " +
+				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. " +
+				"Before a PR from a quest's branch lands on another base, such as one quest start --base opened, it opens that " +
+				"quest's retirement PR from retire/<quest branch> into the default branch, built on its tip and only deleting " +
+				"the quest, or reuses the open one, and lands only once that PR is listed open, since it holds the claim after " +
+				"GitHub deletes the quest's branch. It refuses a retirement PR until the PR its body names merges into another base. " +
+				"It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
 				"auto-merge bound to it while required checks may be pending; a head behind the base is enqueued as " +

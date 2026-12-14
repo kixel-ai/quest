@@ -357,8 +357,9 @@ maintainer settles those, by deleting them on the default branch.
 as a release or `stable` branch, and opens the draft PR against it, failing when
 the upstream has no such branch. Readiness, the claim's branch, and the claim
 check still come from the default branch, so a quest is claimed once whichever
-branch it targets. Once that PR merges, delete the quest on the default branch
-in a deletion-only PR linking it.
+branch it targets. Before that PR lands, `quest merge` opens the deletion-only
+PR retiring the quest on the default branch, whose open PR holds the claim once
+GitHub deletes the quest's branch, and lands it only after that PR merges.
 
 ```sh
 quest start --base stable quest/m2/port-fix.md
@@ -936,7 +937,13 @@ online reviewer's that a ruleset requires (GitHub's review decision is
 for the approval, and refuses where nothing would wait, since an admin's token
 would merge or enqueue past the requirement.
 It also refuses while a [signal](#signals-that-hold-a-head) holds the head,
-naming each. A head is protected when its change from its merge base with the
+naming each. Before a PR from a quest's branch lands on another base, such as
+one `quest start --base` opened, it opens that quest's retirement PR from
+`retire/<quest branch>` into the default branch, built on its tip and only
+deleting the quest, or reuses the open one, and lands only once that PR is
+listed open, since it holds the claim after GitHub deletes the quest's branch.
+It refuses a retirement PR until the PR its body names merges into another
+base. A head is protected when its change from its merge base with the
 base touches a [protected path](#protected-paths) or reaches GitHub's 300-file
 compare limit. A protected head lands only once the newest `quest review`
 status, by when it was set, that a user with write access set on that head or on

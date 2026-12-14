@@ -402,3 +402,23 @@ test("held keeps a branch whose PR merged only into another branch, such as a re
 	expect(found.claims.map((claim) => claim.branch)).toEqual(["quest/m0/released"]);
 	expect(found.landed).toEqual(new Map([["quest/m0/landed", "b".repeat(40)]]));
 });
+
+test("held keeps a quest whose merged release branch GitHub deleted while its retirement PR is open", async () => {
+	const retirement = { ...pull(5, "retire/quest/m0/released", "2026-10-21T12:00:00Z"), draft: false };
+	const backport = pull(4, "quest/m0/released", "2026-10-20T12:00:00Z");
+	const read = (open: object[]) =>
+		held(
+			github({ refs: {}, open: { "example/project": open }, closed: {} }).client,
+			{ upstream: { repository: upstream, tips: new Map() } },
+			["quest/m0/released", "quest/m0/other"],
+		);
+	// While the backport is open it holds the claim; once it merged and its branch is gone, the retirement PR does.
+	expect((await read([retirement, backport])).claims.map((claim) => [claim.branch, claim.url])).toEqual([
+		["quest/m0/released", backport.html_url],
+	]);
+	expect((await read([retirement])).claims.map((claim) => [claim.branch, claim.url])).toEqual([
+		["quest/m0/released", retirement.html_url],
+	]);
+	// Once the retirement PR merges, nothing holds the quest, which the default branch no longer has.
+	expect((await read([])).claims).toEqual([]);
+});

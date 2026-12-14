@@ -4,6 +4,8 @@ import { describe, expect, mock, test } from "bun:test";
 
 import type { GitHubDependencies, ObjectValue } from "../packages/core/src/github/client";
 import { finish, land, release, take } from "../packages/cli/src/hold";
+import { retirementBody } from "../packages/cli/src/retire";
+import { object } from "../packages/core/src/github/client";
 import { withoutHandBack } from "../packages/core/src/core";
 import { attestation, bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
@@ -56,6 +58,8 @@ class FakePull {
 	/** The repository's merge method settings, hidden from the token when null. */
 	methods: Record<string, boolean> | null = null;
 	baseRef = "main";
+	/** The head branch's name. */
+	branch = "quest/m0/example";
 	/** Runs after each pull request read, to change it between reads. */
 	afterRead?: () => void;
 	comparison = "ahead";
@@ -132,6 +136,7 @@ class FakePull {
 		const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
 		if (url.pathname === "/repos/example/project")
 			return json(200, {
+				default_branch: "main",
 				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
 			});
@@ -165,11 +170,11 @@ class FakePull {
 			this.labels = this.labels.filter((label) => label !== name);
 			return json(200, []);
 		}
-		if (url.pathname === "/repos/example/project/branches/main") return json(200, { protection: {} });
+		if (/^\/repos\/example\/project\/branches\/[\w-]+$/.test(url.pathname)) return json(200, { protection: {} });
 		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
 			return json(200, { total_count: this.runs.length, workflow_runs: this.runs });
-		const compared = /^\/repos\/example\/project\/compare\/main\.\.\.(\w+)$/.exec(url.pathname);
+		const compared = /^\/repos\/example\/project\/compare\/[\w-]+\.\.\.(\w+)$/.exec(url.pathname);
 		const routed = compared?.[1] === this.head ? undefined : await this.git?.(url, init);
 		if (routed) return routed;
 		// Without a repository, every commit is an ordinary one, merging nothing.
@@ -197,7 +202,7 @@ class FakePull {
 		if (asked && this.forbidden.has(asked)) return json(403, { message: "Must have push access" });
 		if (url.pathname === "/repos/example/project/collaborators/maintainer/permission")
 			return json(200, { permission: "write" });
-		if (url.pathname === "/repos/example/project/rules/branches/main") {
+		if (/^\/repos\/example\/project\/rules\/branches\/[\w-]+$/.test(url.pathname)) {
 			const checks = this.required.map((context) => ({ context }));
 			return json(200, [
 				...(checks.length
@@ -328,7 +333,7 @@ class FakePull {
 						updatedAt: new Date(this.clock).toISOString(),
 						baseRefName: this.baseRef,
 						baseRefOid: this.base,
-						headRefName: "quest/m0/example",
+						headRefName: this.branch,
 						headRefOid: this.head,
 						mergeStateStatus: this.mergeState,
 						reviewDecision: this.reviewDecision,
@@ -347,7 +352,7 @@ class FakePull {
 	private landing(): ObjectValue {
 		return {
 			headRefOid: this.head,
-			headRefName: "quest/m0/example",
+			headRefName: this.branch,
 			headRepository: { nameWithOwner: "example/project" },
 			merged: this.state === "MERGED",
 			autoMergeRequest: this.autoMerge,
@@ -1353,6 +1358,225 @@ test("iterate and release exit 0 when stdout returns a value", async () => {
 		unstubAllEnvs();
 		unstubAllGlobals();
 	}
+});
+
+/** The quest a `--base` claim's PR from `quest/m0/example` retires on `main`, and what GitHub holds around it. */
+class Retirements {
+	static readonly QUEST = "quest/m0/example.md";
+	static readonly BRANCH = "retire/quest/m0/example";
+	static readonly TRUNK = "1".repeat(40);
+	/** Open PRs, as REST lists them. */
+	open: ObjectValue[] = [];
+	/** Branch tips by name. */
+	refs = new Map<string, string>();
+	/** Whether the default branch still has the quest. */
+	present = true;
+	/** The files `main...retire/quest/m0/example` changes. */
+	files: ObjectValue[] = [{ filename: Retirements.QUEST, status: "removed" }];
+	/** Other PRs by number, as REST returns them. */
+	pulls: Record<number, ObjectValue> = {};
+	/** Whether GitHub lists open PRs yet; it may not right after one opens. */
+	listed = true;
+
+	constructor(private readonly pull: FakePull) {
+		pull.git = (url, init) => this.route(url, init ?? {});
+	}
+
+	async route(url: URL, init: RequestInit): Promise<Response | undefined> {
+		const method = init.method ?? (init.body ? "POST" : "GET");
+		const body = init.body ? (JSON.parse(String(init.body)) as ObjectValue) : {};
+		const path = url.pathname.replace("/repos/example/project", "");
+		const writes = this.pull.writes;
+		if (path === "/pulls" && method === "GET") {
+			const [owner, branch] = url.searchParams.get("head")!.split(":");
+			const base = url.searchParams.get("base");
+			const listed = this.listed ? this.open : [];
+			return Response.json(
+				listed.filter(
+					(pull) => owner === "example" && object(pull.head).ref === branch && object(pull.base).ref === base,
+				),
+			);
+		}
+		const numbered = /^\/pulls\/(\d+)$/.exec(path);
+		if (numbered && Number(numbered[1]) !== 7) {
+			const number = Number(numbered[1]);
+			const found = this.open.find((pull) => pull.number === number) ?? this.pulls[number];
+			if (method === "PATCH") {
+				found!.body = body.body;
+				writes.push(`edit #${number}`);
+			}
+			return Response.json(found);
+		}
+		if (/^\/issues\/\d+\/comments$/.test(path)) return Response.json([]);
+		if (path === `/git/ref/heads/${Retirements.BRANCH}`) {
+			const sha = this.refs.get(Retirements.BRANCH);
+			return sha === undefined ? Response.json({}, { status: 404 }) : Response.json({ object: { sha } });
+		}
+		if (path === `/compare/main...${Retirements.BRANCH}`) return Response.json({ files: this.files });
+		if (path === "/commits/main")
+			return Response.json({ sha: Retirements.TRUNK, commit: { tree: { sha: "2".repeat(40) } } });
+		if (path === `/contents/${Retirements.QUEST}`)
+			return this.present ? Response.json({ path: Retirements.QUEST }) : Response.json({}, { status: 404 });
+		if (path === "/git/trees") {
+			writes.push(`tree ${JSON.stringify(body)}`);
+			return Response.json({ sha: "3".repeat(40) }, { status: 201 });
+		}
+		if (path === "/git/commits") {
+			writes.push(`commit ${JSON.stringify(body)}`);
+			return Response.json({ sha: "4".repeat(40) }, { status: 201 });
+		}
+		if (path === "/git/refs") {
+			writes.push(`ref ${String(body.ref)} ${String(body.sha)}`);
+			this.refs.set(String(body.ref).replace("refs/heads/", ""), String(body.sha));
+			return Response.json({}, { status: 201 });
+		}
+		if (path === "/pulls" && method === "POST") {
+			writes.push(`open ${String(body.head)} into ${String(body.base)}`);
+			const opened = {
+				number: 8,
+				html_url: "https://github.com/example/project/pull/8",
+				head: { ref: body.head },
+				base: { ref: body.base },
+				body: body.body,
+				created_at: "2026-10-21T12:00:00Z",
+			};
+			this.open.push(opened);
+			return Response.json(opened, { status: 201 });
+		}
+		return undefined;
+	}
+}
+
+describe("merge --land of a --base claim", () => {
+	const merge = (pull: FakePull) => land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
+	const ARM = `enablePullRequestAutoMerge ${HEAD} MERGE`;
+	const link = `https://github.com/example/project/blob/main/${Retirements.QUEST}`;
+
+	test("a release PR opens its quest's deletion-only retirement PR on main first, and reuses it on a retry", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		const github = new Retirements(pull);
+		await merge(pull);
+		const tree = { path: Retirements.QUEST, mode: "100644", type: "blob", sha: null };
+		const commit = {
+			message: `chore(quest): retire ${Retirements.QUEST}`,
+			tree: "3".repeat(40),
+			parents: [Retirements.TRUNK],
+		};
+		expect(pull.writes).toEqual([
+			`tree ${JSON.stringify({ base_tree: "2".repeat(40), tree: [tree] })}`,
+			`commit ${JSON.stringify(commit)}`,
+			`ref refs/heads/${Retirements.BRANCH} ${"4".repeat(40)}`,
+			`open ${Retirements.BRANCH} into main`,
+			// The claim is visible as an open PR before the release PR is armed to land.
+			ARM,
+		]);
+		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "release"));
+		// A retry, as after auto-merge was disarmed, finds the open retirement PR naming this PR, and writes no more to it.
+		pull.autoMerge = null;
+		pull.writes.length = 0;
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
+		// One naming an earlier, abandoned PR from the branch is pointed at this one.
+		github.open[0]!.body = retirementBody(
+			link,
+			Retirements.QUEST,
+			"https://github.com/example/project/pull/3",
+			"release",
+		);
+		pull.autoMerge = null;
+		pull.writes.length = 0;
+		await merge(pull);
+		expect(pull.writes).toEqual(["edit #8", ARM]);
+		expect(github.open[0]!.body).toBe(retirementBody(link, Retirements.QUEST, URL_, "release"));
+	});
+
+	test("a release PR reuses a leftover retirement branch only while it just deletes the quest", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		const github = new Retirements(pull);
+		github.refs.set(Retirements.BRANCH, "5".repeat(40));
+		github.files = [...github.files, { filename: "src/release.ts", status: "modified" }];
+		expect(await refused(merge(pull))).toContain("changes more than deleting it");
+		expect(pull.writes).toEqual([]);
+		github.files = github.files.slice(0, 1);
+		await merge(pull);
+		expect(pull.writes).toEqual([`open ${Retirements.BRANCH} into main`, ARM]);
+	});
+
+	test("a release PR waits until its retirement PR is listed open", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		const github = new Retirements(pull);
+		github.listed = false;
+		expect(await refused(merge(pull))).toContain("is not listed open yet");
+		expect(pull.writes).not.toContain(ARM);
+		// The retry reuses the PR GitHub now lists.
+		github.listed = true;
+		pull.writes.length = 0;
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
+	});
+
+	test("a release PR whose quest main already dropped lands without a retirement PR", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		new Retirements(pull).present = false;
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
+	});
+
+	test("a PR into main opens no retirement PR", async () => {
+		const pull = new FakePull();
+		const github = new Retirements(pull);
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
+		expect(github.open).toEqual([]);
+	});
+
+	test("a retirement PR lands only once the release PR it names merged there", async () => {
+		const pull = new FakePull();
+		pull.branch = Retirements.BRANCH;
+		const github = new Retirements(pull);
+		const backport = "https://github.com/example/project/pull/4";
+		const named = retirementBody(link, Retirements.QUEST, backport, "release");
+		pull.body = named;
+		const release = (state: ObjectValue) => ({
+			number: 4,
+			html_url: backport,
+			state: "closed",
+			merged_at: null,
+			head: { ref: "quest/m0/example", sha: "6".repeat(40) },
+			base: { ref: "release" },
+			...state,
+		});
+		const merged = { merged_at: "2026-10-21T00:00:00Z", merge_commit_sha: "7".repeat(40) };
+		github.pulls[4] = release({ state: "open" });
+		expect(await refused(merge(pull))).toContain(`only once ${backport} merges into release; it has not`);
+		// Closed without merging, as a failed backport is, it still cannot retire the quest.
+		github.pulls[4] = release({});
+		expect(await refused(merge(pull))).toContain("it has not");
+		// Only a merged PR from the quest's own branch into another base counts.
+		github.pulls[4] = release({ ...merged, head: { ref: "quest/m0/other", sha: "6".repeat(40) } });
+		expect(await refused(merge(pull))).toContain("not quest/m0/example into another base");
+		github.pulls[4] = release({ ...merged, base: { ref: "main" } });
+		expect(await refused(merge(pull))).toContain("not quest/m0/example into another base");
+		pull.body = "Summary.";
+		expect(await refused(merge(pull))).toContain("names no PR");
+		expect(pull.writes).toEqual([]);
+		pull.body = named;
+		github.pulls[4] = release(merged);
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
+	});
+
+	test("a retirement PR lands only on main", async () => {
+		const pull = new FakePull();
+		pull.branch = Retirements.BRANCH;
+		pull.baseRef = "release";
+		new Retirements(pull);
+		expect(await refused(merge(pull))).toContain("only on main, not release");
+	});
 });
 
 describe("merge --land of a head changing a protected path", () => {
