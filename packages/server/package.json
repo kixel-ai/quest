@@ -10,6 +10,6 @@
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*",
-		"jose": "6.2.19"
+		"jose": "6.3.0"
 	}
 }
