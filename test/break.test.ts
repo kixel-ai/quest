@@ -150,7 +150,7 @@ fakes("gated worktrees discard credentials, private home and failed setups", asy
 	expect(git(root, "worktree", "list", "--porcelain")).toBe(before);
 	expect(readdirSync(join(root, ".worktrees"))).toEqual([]);
 });
-for (const verdict of ["upheld", "dismissed"]) {
+for (const verdict of ["upheld", "intended change"]) {
 	fakes("A regression " + verdict + " by the advisor reuses its ruling and evidence", async () => {
 		const { target, runtime, queued, calls } = fixture();
 		stubEnv("FAKE_RULING", JSON.stringify({ verdict, reason: "documented contract" }));
@@ -170,6 +170,11 @@ for (const verdict of ["upheld", "dismissed"]) {
 			await expect(
 				checkBreaker({ ...target, head: git(target.root, "rev-parse", "HEAD") }, runtime),
 			).resolves.toMatchObject({ verdict: "reproduced" });
+			const cached = await checkBreaker(
+				{ ...target, head: git(target.root, "rev-parse", "HEAD") },
+				{ ...runtime, entry: ["missing-gate", process.execPath], evidence: true },
+			);
+			expect(cached.verdict).toBe("reproduced");
 		} else {
 			stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "checked" }));
 			expect((await checkBreaker({ ...target, mergeBase: target.head }, runtime)).verdict).toBe("clean");
@@ -201,7 +206,7 @@ fakes("a failure on both revisions never reaches the advisor", async () => {
 fakes("a new API claim needs the advisor's explicit contract ruling without a base test", async () => {
 	const { target, runtime, calls } = fixture();
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, kind: "invariant" }));
-	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "dismissed", reason: "Unpromised order" }));
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "unsupported assumption", reason: "Unpromised order" }));
 	expect(await checkBreaker(target, runtime)).toMatchObject({
 		verdict: "clean",
 		summary: expect.stringContaining("dismissed"),
@@ -322,4 +327,22 @@ fakes("cached and replayed evidence requires a verified private caller", async (
 	expect(blocked.verdict).toBe("reproduced");
 	expect(blocked.summary).toContain("withheld");
 	expect(JSON.stringify(blocked)).not.toContain("probe.sh");
+});
+
+fakes("a corrected marker can settle the same claim without exposing the ruling", async () => {
+	const { target, runtime, calls } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, failure: "old message" }));
+	stubEnv("FAKE_CORRECTION", JSON.stringify(probe));
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "unsupported assumption", reason: "private" }));
+	expect(await checkBreaker(target, runtime)).toEqual({
+		verdict: "clean",
+		summary: "advisor dismissed the claim (unsupported assumption)",
+	});
+	expect(calls().find((c) => c.stdin.includes("Independently adjudicate"))?.stdin).toContain("old message");
+});
+
+fakes("corrupt hunk counts are invalid proposals", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, patch: probe.patch.replace("+1 @@", "+1,2 @@") }));
+	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
 });

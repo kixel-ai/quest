@@ -3250,7 +3250,7 @@ The breaker and advisor send no transcripts or decisions. Output defaults to
 a summary, including on cache hits and replay. `quest break 42 --evidence`
 shows an upheld test only after excluding a lone, hook-recorded Codex caller
 from transcript and decision uploads. Ambiguous or unknown callers still get
-the verdict. Session metrics continue. Never copy raw evidence into a handoff.
+the verdict. If evidence is withheld, open a hook-recorded Codex session in the same clone and run the evidence command there. Session metrics continue. Never copy raw evidence into a handoff.
 
 After one correction, passing tests, matching regression failures on both
 revisions and demonstrably malformed tests can be discarded. Ambiguous

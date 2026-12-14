@@ -28,6 +28,7 @@ import {
 	sessionBranch,
 	workspace,
 	ReviewInputError,
+	ReviewerUnavailableError,
 } from "./review";
 import { pullBody, selectPull } from "./review-record";
 import { protectCaller } from "./routing";
@@ -46,7 +47,8 @@ type Probe = {
 	failure: string;
 };
 type Proposal = Probe | { kind: "clean"; contract: string };
-type Ruling = { verdict: "upheld" | "dismissed"; reason: string };
+const verdicts = ["upheld", "intended change", "unsupported assumption", "confirmed fix"] as const;
+type Ruling = { verdict: (typeof verdicts)[number]; reason: string };
 type Result = { evidence: string; decision?: Ruling } & (
 	{ verdict: "clean" } | { verdict: "reproduced"; probe: Probe }
 );
@@ -94,7 +96,7 @@ const proposal = schema({
 	failure: text,
 });
 const ruling = schema({
-	verdict: { type: "string", enum: ["upheld", "dismissed", "incomplete"] },
+	verdict: { type: "string", enum: [...verdicts, "incomplete"] },
 	reason: text,
 });
 const present = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
@@ -117,7 +119,7 @@ function parseProposal(value: unknown): Proposal {
 function parseRuling(value: unknown): Ruling | null {
 	const r = value as Partial<Ruling>;
 	if ((value as { verdict?: unknown })?.verdict === "incomplete") return null;
-	if (!present(r?.reason) || (r.verdict !== "upheld" && r.verdict !== "dismissed"))
+	if (!present(r?.reason) || !r.verdict || !verdicts.includes(r.verdict))
 		throw new Error("incomplete breaker ruling");
 	return { verdict: r.verdict, reason: r.reason };
 }
@@ -268,7 +270,7 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 	}
 	try {
 		let correction = "";
-		let unresolved = false;
+		let unresolved: string | undefined;
 		const target = original
 			? "Recheck ONLY this previously upheld defect. Adapt the test to the new head. Preserve the original assertion and contract. A clean answer cannot resolve it. Original evidence: " +
 				JSON.stringify(original)
@@ -292,7 +294,16 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 				fails && probe.kind === "regression" ? await reproduce(root, mergeBase, probe, runtime) : null;
 			const evidence = JSON.stringify({ probe, head: observed, base: control });
 			const passed = observed.stage === "test" && observed.code === 0;
-			const malformed = observed.stage === "patch" && !/^(@@ |GIT binary patch)/m.test(probe.patch);
+			let malformed = false;
+			if (observed.stage === "patch") {
+				// Parse without applying. A valid diff can fail for reasons unrelated to its syntax.
+				try {
+					git(root, ["apply", "--numstat", "-"], probe.patch);
+				} catch (error) {
+					if (!(error instanceof GitError) || error.status !== 128) throw error;
+					malformed = true;
+				}
+			}
 			const sameFailure =
 				control &&
 				failed(control) &&
@@ -302,7 +313,7 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 			if (!(original && passed) && (!fails || (control && (control.stage !== "test" || control.code !== 0)))) {
 				const invalid = passed || malformed || sameFailure;
 				if (invalid && !original) session.verdict = "clean";
-				unresolved ||= !invalid;
+				if (!invalid) unresolved = evidence;
 				if (attempt === 1 && !original && !unresolved) return { verdict: "clean", evidence };
 				correction = "Correct or withdraw this unverified claim based on the observations: " + evidence;
 				continue;
@@ -310,15 +321,17 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 			const decision = await question(
 				true,
 				ruling,
-				`Independently adjudicate this failing test. Explain with contract evidence. Uphold only a genuine violation, with successful compilation and a real test failure. Existing behavior must pass on base and remain promised. New APIs need explicit documented guarantees. Dismiss intended changes and unsupported assumptions. Return incomplete for setup errors, invalid evidence or uncertainty. ${target} ${original ? (passed ? "Dismiss only if this passing replacement really exercises and resolves the original defect. Otherwise return incomplete." : "Uphold only the original defect. Return incomplete for an unrelated test.") : ""} Observations: ${evidence}`,
+				`Independently adjudicate this failing test. Explain with contract evidence. Uphold only a genuine violation, with successful compilation and a real test failure. Existing behavior must pass on base and remain promised. New APIs need explicit documented guarantees. Classify a dismissal as intended change or unsupported assumption. Return incomplete for setup errors, invalid evidence or uncertainty. ${target} ${original ? (passed ? "Return confirmed fix only if this passing replacement really exercises and resolves the original defect. Otherwise return incomplete." : "Uphold only the original defect. Return incomplete for an unrelated test.") : ""} ${unresolved ? "Earlier ambiguous claim: " + unresolved + ". Rule only if the correction tests the same claim and resolves the ambiguity. Otherwise return incomplete." : ""} Observations: ${evidence}`,
 				parseRuling,
-			).catch(() => {
+			).catch((error) => {
+				if (error instanceof ReviewerUnavailableError) throw error;
 				throw new Error("incomplete breaker ruling");
 			});
 			if (!decision) throw new Error("incomplete breaker ruling");
 			if (
-				(original && passed !== (decision.verdict === "dismissed")) ||
-				(unresolved && decision.verdict === "dismissed")
+				original
+					? decision.verdict !== (passed ? "confirmed fix" : "upheld")
+					: decision.verdict === "confirmed fix"
 			)
 				throw new Error("incomplete breaker ruling");
 			if (decision.verdict === "upheld") {
@@ -374,7 +387,11 @@ function report(result: Result, cached: boolean, reveal = false) {
 		};
 	return {
 		verdict: cached ? ("skipped" as const) : ("clean" as const),
-		summary: result.decision ? "advisor dismissed the claim" : "no verified defect",
+		summary: !result.decision
+			? "no verified defect"
+			: result.decision.verdict === "confirmed fix"
+				? "advisor confirmed the fix"
+				: `advisor dismissed the claim (${result.decision.verdict})`,
 	};
 }
 
@@ -415,10 +432,13 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 			const replay = await reproduce(root, head, prior.probe, runtime);
 			if (failed(replay)) {
 				await t.verify(t.body);
-				return report({ ...prior, evidence: JSON.stringify(replay) }, false, runtime.evidence);
+				const next = { ...prior, head, mergeBase, evidence: JSON.stringify(replay) };
+				save(path, next);
+				return report(next, false, runtime.evidence);
 			}
+			// A passing reroll of a race on the identical commit cannot establish a fix.
+			if (prior.head === head) throw new Error("incomplete breaker check");
 			if (replay.stage !== "test" || replay.code !== 0) {
-				if (prior.head === head) throw new Error("incomplete breaker check");
 				stale = prior;
 			}
 		}
@@ -465,7 +485,8 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 	if (!pull) return { verdict: "skipped", summary: "PR author lacks live write access" };
 	const { body } = await pull.author();
 	const { head, branch, url } = pull;
-	if (options.auto && git(root, ["rev-parse", "HEAD"]) !== head) throw new Error("local HEAD differs from the PR");
+	if (options.auto && git(root, ["rev-parse", "HEAD"]) !== head)
+		throw new ReviewInputError("local HEAD differs from the PR");
 	requireAttrSource();
 	const { sha: base } = await fetchPull(root, pull, runtime.signal);
 	const mergeBase = git(root, ["merge-base", base, head]);
@@ -498,7 +519,8 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 		},
 		{ ...runtime, evidence: options.evidence },
 		options.force,
-	).catch(() => {
+	).catch((error) => {
+		if (error instanceof ReviewerUnavailableError) throw error;
 		throw new Error("incomplete breaker check");
 	});
 }
