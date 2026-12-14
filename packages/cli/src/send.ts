@@ -42,7 +42,7 @@ import { readRemote, remoteRepository } from "./github";
 import { type Answer, eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
 import { priced } from "./records";
-import { ROUTING_AGE, readRouting, readStarted, saveRouting, transcriptStays } from "./routing";
+import { ROUTING_AGE, privateTranscript, readRouting, readStarted, saveRouting, transcriptStays } from "./routing";
 import { questRoot } from "./rules";
 import {
 	type Pins,
@@ -235,6 +235,8 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 			pull: stopped.pull,
 			branch: stopped.branch,
 			...(stopped.role && { role: stopped.role }),
+			...(stopped.breakerVerdict && { breakerVerdict: stopped.breakerVerdict }),
+			...(stopped.privateEvidence && { privateEvidence: true }),
 			...(stopped.base && { base: stopped.base }),
 		};
 	} else {
@@ -952,6 +954,18 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 					pending.reviewed ? [[name, pinned(pending.reviewed)] as const] : [],
 				),
 			);
+			// A standalone check can postdate the last PR update, even on the first flush.
+			const prefixUrl = `https://github.com/${key(repository)}/pull/`;
+			const knownPulls = new Set(pulls.map((p) => p.number));
+			for (const pin of pins.values()) {
+				const url = pin.pull?.toLowerCase();
+				if (!url?.startsWith(prefixUrl)) continue;
+				const number = Number(url.slice(prefixUrl.length));
+				if (!Number.isSafeInteger(number) || number <= 0 || knownPulls.has(number)) continue;
+				knownPulls.add(number);
+				const found = await readPull(client, repository, number);
+				if (found) pulls.push(found);
+			}
 			// Each queued session brings its sub-agents, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
 			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
@@ -1017,13 +1031,21 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const ingest = url.endsWith("/ingest");
 			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
 			const consent = () => (ingest ? decisionsEnabled(deps.env) : transcriptsAllowed(url, token, deps.env));
+			const shareable = new Map(
+				[...records].filter(
+					([s, record]) =>
+						record.role !== "breaking" &&
+						!pins.get(`${s.harness}\0${s.id}`)?.privateEvidence &&
+						(s.id === null || !privateTranscript(deps.env, s.harness, s.id)),
+				),
+			);
 			const decisions = await groupDecisions({
 				consented: consent(),
 				env: deps.env,
 				now: deps.now(),
 				repository,
 				client,
-				records,
+				records: shareable,
 				pulls,
 				notes,
 				started,
@@ -1071,7 +1093,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 						token,
 						repository: key(repository),
 						state: dir,
-						sessions: records.keys(),
+						sessions: shareable.keys(),
 						acknowledged: response,
 					})),
 				);
@@ -1141,13 +1163,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 }
 
 /** Keep legacy /records payloads compatible with older Workers. */
-const legacy = ({
-	turns: _turns,
-	rulesVersion: _rulesVersion,
-	breakerVerdict: _breakerVerdict,
-	routing,
-	...record
-}: SessionRecord) => {
+const legacy = ({ turns: _turns, rulesVersion: _rulesVersion, routing, ...record }: SessionRecord) => {
 	if (!routing) return { ...record, routing };
 	const { planAdvice: _draw, ...legacyRouting } = routing;
 	return { ...record, routing: legacyRouting };

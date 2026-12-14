@@ -3520,26 +3520,30 @@ export async function fetchBase(
 const NO_HOOKS = { "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "submodule.recurse": "false" };
 
 /** Fetch the two refs together. Publish only the head GitHub named, even across a concurrent force-push. */
-async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected"]>) {
+export async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected"]>, signal?: AbortSignal) {
 	const { remote, branch } = parseBase(root, pull.ref);
 	git(root, ["check-ref-format", `refs/heads/${branch}`]);
 	const pin = `refs/quest/fetch/${process.pid}-${randomUUID()}`;
 	const flags = Object.entries(NO_HOOKS).flatMap(([key, value]) => ["-c", key + "=" + value]);
 	const local = (...args: string[]) => git(root, [...flags, ...args]);
 	try {
-		await remoteGit(root, [
-			...flags,
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			"--no-recurse-submodules",
-			"--no-write-fetch-head",
-			"--refmap=",
-			"--",
-			remote,
-			`+refs/heads/${branch}:${pin}/base`,
-			`+refs/pull/${pull.number}/head:${pin}/head`,
-		]);
+		await remoteGit(
+			root,
+			[
+				...flags,
+				"fetch",
+				"--quiet",
+				"--no-tags",
+				"--no-recurse-submodules",
+				"--no-write-fetch-head",
+				"--refmap=",
+				"--",
+				remote,
+				`+refs/heads/${branch}:${pin}/base`,
+				`+refs/pull/${pull.number}/head:${pin}/head`,
+			],
+			signal,
+		);
 		const sha = local("rev-parse", "--verify", `${pin}/base^{commit}`);
 		const head = local("rev-parse", "--verify", `${pin}/head^{commit}`);
 		if (head !== pull.head)
@@ -3556,7 +3560,7 @@ async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected
 
 /** A linked worktree still reads local config and info/attributes even with an empty attribute source.
  * Disable those filters for both the export and Git commands a reviewer launches. */
-function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
+export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
 	const clean = exportEnvironment(env);
 	const keys = git(
 		root,

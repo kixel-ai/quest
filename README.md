@@ -767,7 +767,8 @@ the user, with the answer about transcripts. `quest login --transcripts` and
 `quest login --no-transcripts` explicitly set that answer. Without a flag, the
 first login reuses a saved `quest setup` choice for the same origin, if any.
 Signing in again asks for consent again, and only a `y` or `yes` agrees.
-After agreeing, `quest records flush` uploads each session's transcript,
+Breaker, advisor and protected caller sessions from `quest break` send metrics without transcripts or decisions.
+After agreeing, `quest records flush` uploads each other session's transcript,
 sub-agents' included, gzipped as the harness wrote it, to
 `PUT /transcripts/<harness>/<session>` once its record is stored, and again
 only once its files, the sign-in, or the record's repository change; one over 100 MiB gzipped, or that Kixel Quest
@@ -3221,6 +3222,42 @@ and Codex counts the first 429 it gives up on as the limit for a gateway set by
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
+### Run a breaker after review
+
+```sh
+quest break --auto --base origin/main 42
+quest break 42 --force
+```
+
+After prose review settles, `/quest-review` runs `quest break --auto` even on
+resume. It checks the pushed head of the current branch when no PR is given.
+An independent quarter of L and XL PRs draw the nominal Codex reviewer before
+effort shifts. `--force` bypasses selection and cache. Only authors with live
+GitHub write access qualify. Other authors are skipped automatically and
+refused manually, even after takeover.
+
+The model reads a clean export. A separate runner applies its proposed test
+and runs generated commands through `quest gate` in disposable worktrees with
+an isolated home and a minimal environment. **There is no OS sandbox for the
+runner.** `quest review` itself still executes no project code.
+
+Regressions must pass on the merge base. The tiebreaker checks failures
+against the goal and documented guarantees. An upheld violation exits 1
+and blocks readiness. A dismissal needs no acceptance. Clean and skipped
+checks exit 0, invalid input exits 2 and incomplete checks exit 3. The clone keeps evidence and rulings
+for the head and merge base. Only actual breaker sessions report a verdict.
+The breaker and advisor send no transcripts or decisions. Output defaults to
+a summary, including on cache hits and replay. `quest break 42 --evidence`
+shows an upheld test only after excluding a lone, hook-recorded Codex caller
+from transcript and decision uploads. Ambiguous or unknown callers still get
+the verdict. If evidence is withheld, open a hook-recorded Codex session in the same clone and run the evidence command there. Session metrics continue. Never copy raw evidence into a handoff.
+
+After one correction, passing tests, matching regression failures on both
+revisions and demonstrably malformed tests can be discarded. Ambiguous
+failures stay incomplete. Outstanding defects are replayed even outside the
+pilot. A stale test on a new head needs a targeted replacement that the
+advisor verifies against the original defect.
+
 ### Review a commit range offline
 
 A reviewer host, such as a mesh node that claims reviews by harness, model, and
@@ -3468,7 +3505,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   stored, with only these three fields priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
-  Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
+  Codex marks it a review, breaking for a `quest break` probe, advising for its advisor or `quest advise`, else the one the first role-bearing quest skill it ran gives: planning
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
@@ -3628,7 +3665,7 @@ next stop.
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record,
-`quest review`, and `quest advise` start `quest records flush`
+`quest review`, `quest break`, and `quest advise` start `quest records flush`
 in the background at low priority. Scheduled passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
 until when. Queued sending scans transcripts at most once per destination,
