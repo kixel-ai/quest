@@ -6,7 +6,19 @@
 // mention of a path is plain text, which the caller reports rather than
 // rewriting.
 
-import { type Doc, type Entry, type Heading, type Link, has, holds, parse, rooted, withoutFragment } from "./doc";
+import {
+	type Doc,
+	type Entry,
+	type Heading,
+	type Link,
+	has,
+	holds,
+	owner,
+	parse,
+	permanent,
+	rooted,
+	withoutFragment,
+} from "./doc";
 import { HEADINGS, LIST_SECTIONS, finishedMilestone } from "./rules";
 
 /** One quest document as loaded: its repository-relative path and source text. */
@@ -169,6 +181,34 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 		changed.add(path);
 	}
 	return new Map([...changed].map((path) => [path, texts.get(path)!]));
+}
+
+/** Sections an emptied epic still owes: waits, schedules, prerequisites and issue ownership. */
+const OBLIGATIONS = ["Waiting", "Scheduled", "Required", "Closes"];
+
+/**
+ * The grouping epic READMEs that removing the `removed` quests from `sources` left with no child, then each parent
+ * that removing those empties in turn. Only an unsized README owing no obligation counts: a sized one is the epic's
+ * own final work, and an obligation, a malformed title, the root and the milestones stay for `quest check`.
+ */
+export function emptiedEpics(sources: readonly Source[], removed: readonly string[]): Set<string> {
+	const docs = new Map(sources.map((source) => [source.path, source.text]));
+	const emptied = new Set<string>();
+	const pending = [...removed];
+	for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
+		const readme = `${owner(path)}/README.md`;
+		const text = docs.get(readme);
+		if (text === undefined || emptied.has(readme) || permanent(readme)) continue;
+		const doc = parse(readme, text);
+		const grouping =
+			doc.title?.literal === true &&
+			!doc.title.text.startsWith("[") &&
+			!OBLIGATIONS.some((heading) => has(doc, heading));
+		if (!grouping || [...docs.keys()].some((other) => !emptied.has(other) && holds(readme, other))) continue;
+		emptied.add(readme);
+		pending.push(readme);
+	}
+	return emptied;
 }
 
 /** `doc` with each link `unlinking` accepts replaced by its text as written, or `null` if it has none. */

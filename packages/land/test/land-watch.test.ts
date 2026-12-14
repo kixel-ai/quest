@@ -1752,6 +1752,69 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			}
 		});
 	}
+	for (const kind of ["opted in", "default off", "with another failure"] as const) {
+		test(`a failed build's emptied grouping epic ${kind === "opted in" ? "is removed by merging its base, without a model" : `is handed back ${kind}`}`, async () => {
+			const { repo, state, context } = setup();
+			const group = "# Group\n\n## Goal\n\nGroup.\n\n## Plan\n\nShared decisions.\n";
+			repo.advance({
+				...(kind === "default off" ? {} : { "quest.toml": "[land]\nprune_empty_epics = true\n" }),
+				"quest/m0/group/README.md": group,
+				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
+				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
+			});
+			// The PR finishes y, and opts in itself, which counts for nothing.
+			const head = repo.pull(5, {
+				"quest/m0/group/y.md": null,
+				...(kind === "default off" ? { "quest.toml": "[land]\nprune_empty_epics = true\n" } : {}),
+				...(kind === "with another failure" ? { "quest/m0/b.md": "# B\n\n## Goal\n\nUnsized.\n" } : {}),
+			});
+			// The base finished x meanwhile, so the merge leaves the group README with no child.
+			const built = repo.advance({ "quest/m0/group/x.md": null });
+			const run = failedRun(5, at(3), built);
+			run.jobs[3].log = `2026-11-01T12:03:00.1234567Z quest check\n2026-11-01T12:04:00.1234567Z quest/m0/group/README.md: quest title must be '# [XS|S|M|L|XL] Title'\n`;
+			const github = {
+				...world(
+					[
+						{
+							number: 5,
+							head,
+							enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+							removals: [
+								{
+									id: "R5",
+									createdAt: at(5),
+									reason: "failed_checks",
+									actor: "github-merge-queue",
+									before: head,
+								},
+							],
+						},
+					],
+					[run],
+				),
+				origin: repo.origin,
+			};
+			github.now = Date.parse(at(6));
+
+			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+			const merged = git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (kind === "opted in") {
+				expect(out).toContain("requeued 5 " + merged);
+				expect(git(repo.origin, "rev-parse", merged + "^1", merged + "^2").split("\n")).toEqual([head, built]);
+				expect(git(repo.origin, "ls-tree", "-r", "--name-only", merged, "--", "quest/m0").split("\n")).toEqual([
+					"quest/m0/README.md",
+					"quest/m0/a.md",
+					"quest/m0/launch.md",
+				]);
+			} else {
+				expect(out).toContain("handback 5");
+				expect(merged).toBe(head);
+			}
+			// A handed-back or requeued pick is never pushed again.
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(merged);
+		});
+	}
 	function dropped(number: number, head: string, reason = "checks_timed_out"): Pull {
 		return {
 			number,

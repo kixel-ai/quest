@@ -43,6 +43,9 @@ import { issueOwners } from "./issues";
 /** How `check` opens the finding for a link to nothing, which the land watcher reads in a failed build's log. */
 export const DANGLING = "link does not resolve";
 
+/** The finding for a quest, or an unsized epic README left with no child, whose title names no size. */
+export const UNSIZED = "quest title must be '# [XS|S|M|L|XL] Title'";
+
 /**
  * The `## ` headings a quest document may use. Readiness greps `## Required`
  * literally, so a typo turns a blocked quest ready and fails nowhere else: the
@@ -155,8 +158,7 @@ function collisions(found: Finding[], known: Set<string>, docs: Doc[]) {
 
 function headings(found: Finding[], docs: Doc[], doc: Doc) {
 	if (!isEpic(docs, doc)) {
-		if (size(doc) === null)
-			found.push({ path: doc.path, line: null, message: "quest title must be '# [XS|S|M|L|XL] Title'" });
+		if (size(doc) === null) found.push({ path: doc.path, line: null, message: UNSIZED });
 	}
 
 	if (!has(doc, "Goal")) found.push({ path: doc.path, line: null, message: "missing '## Goal'" });

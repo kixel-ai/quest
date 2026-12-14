@@ -1,7 +1,7 @@
 // Recover a dropped pick only from deterministic evidence. Persist the chosen head before a leased push.
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { check, DANGLING, type LandingReceipt, parse, Refusal } from "@kixel-ai/quest-core/core";
+import { check, DANGLING, type LandingReceipt, parse, Refusal, UNSIZED } from "@kixel-ai/quest-core/core";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -165,8 +165,8 @@ export function readRemoval(state: string, number: number): Removal | undefined 
 export function endPick(state: string, number: number, pick: string): void {
 	if (requeuedHeads(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
 }
-/** Whether every quest link in `tree` resolves, as `quest check` reads it. */
-function resolves(root: string, tree: string): boolean {
+/** Whether every quest link in `tree` resolves and every quest names a size, as `quest check` reads it. */
+function repaired(root: string, tree: string): boolean {
 	let read: ReturnType<typeof committedSources>;
 	try {
 		read = committedSources(root, tree, null);
@@ -174,7 +174,9 @@ function resolves(root: string, tree: string): boolean {
 		return false;
 	}
 	const docs = read.sources.map((source) => parse(source.path, source.text));
-	return !check(docs, read.exists).some((finding) => finding.message.startsWith(`${DANGLING}:`));
+	return !check(docs, read.exists).some(
+		(finding) => finding.message.startsWith(`${DANGLING}:`) || finding.message === UNSIZED,
+	);
 }
 
 const MERGER = "quest land watch";
@@ -210,10 +212,15 @@ async function repair(
 		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };
 	}
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
-	const relink = !conflict && readFileSync(removal.log, "utf8").includes(`: ${DANGLING}: /`);
+	const log = conflict ? "" : readFileSync(removal.log, "utf8");
+	// A base that opts in removes an epic the merge empties, which `quest check` reports as unsized, link or not.
+	const relink = log.includes(`: ${DANGLING}: /`) || log.includes(`: ${UNSIZED}`);
 	if ((conflict || relink) && !contains(root, base.sha, head)) {
 		const merged = mergeBase(root, head, base.sha);
-		if ("head" in merged && (conflict || (merged.pruned.length > 0 && resolves(root, merged.tree))))
+		if (
+			"head" in merged &&
+			(conflict || (merged.pruned.length + merged.emptied.length > 0 && repaired(root, merged.tree)))
+		)
 			return {
 				kind: "merge",
 				head: merged.head,

@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { move, remove } from "../packages/core/src/core";
+import { emptiedEpics, move, remove } from "../packages/core/src/core";
 import { openPullRequests } from "../packages/core/src/github/claims";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
@@ -117,6 +117,53 @@ describe("move", () => {
 		expect(moved.texts.get("quest/m0/stay.md")).toContain("- [A](/quest/m1/a.md)\n");
 		// A missed link names its document where the move puts it.
 		expect(moved.missed).toEqual([{ path: "quest/m1/b.md", line: 7, target: "/quest/m0/a.md" }]);
+	});
+});
+
+describe("emptiedEpics", () => {
+	const quest = (title: string) => `# [S] ${title}\n\n## Goal\n\nG.\n`;
+	const group = (title: string, extra = "") => `# ${title}\n\n## Goal\n\nG.\n${extra}`;
+	const tree = (files: Record<string, string>) => Object.entries(files).map(([path, text]) => ({ path, text }));
+
+	test("cascades up unsized grouping READMEs, one carrying a Plan, and stops at the milestone", () => {
+		const sources = tree({
+			"quest/README.md": "# Quests\n\n## Goal\n\nG.\n",
+			"quest/m0/README.md": "# M0\n\n## Goal\n\nG.\n",
+			"quest/m0/outer/README.md": group("Outer", "\n## Plan\n\nShared decisions.\n"),
+			"quest/m0/outer/inner/README.md": group("Inner"),
+		});
+		expect([...emptiedEpics(sources, ["quest/m0/outer/inner/last.md"])].sort()).toEqual([
+			"quest/m0/outer/README.md",
+			"quest/m0/outer/inner/README.md",
+		]);
+		// A milestone or the root left empty stays.
+		expect(emptiedEpics(sources, ["quest/m0/x.md", "quest/y.md"]).size).toBe(0);
+	});
+
+	test("keeps an epic with a surviving or added child, a sized one, an obligation, or a malformed title", () => {
+		const sources = tree({
+			"quest/m0/kept/README.md": group("Kept"),
+			"quest/m0/kept/new.md": quest("New"),
+			"quest/m0/sized/README.md": "# [M] Sized\n\n## Goal\n\nThe epic's own final work.\n",
+			"quest/m0/waits/README.md": group("Waits", "\n## Waiting\n\n- A person\n"),
+			"quest/m0/needs/README.md": group("Needs", "\n## Required\n\n- [X](/quest/m0/x.md)\n"),
+			"quest/m0/owns/README.md": group("Owns", "\n## Closes\n\n- [#1](https://github.com/o/r/issues/1)\n"),
+			"quest/m0/bad/README.md": "# [Q] Bad\n\n## Goal\n\nG.\n",
+			"quest/m0/untitled/README.md": "## Goal\n\nG.\n",
+			"quest/m0/x.md": quest("X"),
+		});
+		const removed = ["kept", "sized", "waits", "needs", "owns", "bad", "untitled"].map(
+			(dir) => `quest/m0/${dir}/a.md`,
+		);
+		expect(emptiedEpics(sources, removed).size).toBe(0);
+		// A parent keeps a sibling epic's subtree.
+		const parent = tree({
+			"quest/m0/p/README.md": group("P"),
+			"quest/m0/p/one/README.md": group("One"),
+			"quest/m0/p/two/README.md": group("Two"),
+			"quest/m0/p/two/left.md": quest("Left"),
+		});
+		expect([...emptiedEpics(parent, ["quest/m0/p/one/a.md"])]).toEqual(["quest/m0/p/one/README.md"]);
 	});
 });
 

@@ -561,9 +561,11 @@ class Queue {
 					continue;
 				}
 				const { pick, author } = await this.pickOf(entry);
-				const notes = merged.pruned.length
-					? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
-					: "";
+				const notes =
+					(merged.pruned.length
+						? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
+						: "") +
+					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "");
 				const message = unskipped(
 					`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
 				);

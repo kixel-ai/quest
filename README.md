@@ -1109,6 +1109,27 @@ An absent sandbox or a nonzero exit hands the PR back.
 The watcher stages only the declared paths with its own Git index and
 writes the commit on the original head and any merged base.
 
+### Emptied grouping epics
+
+Separate PRs that each finish one of an epic's last quests pass alone, but
+together they leave its unsized README with no child, which `quest check`
+rejects. A repository opts into removing such READMEs as the watcher merges:
+
+```toml
+[land]
+prune_empty_epics = true # default false
+```
+
+Only the base's `quest.toml` counts, never a PR's, so each base opts in on
+its own. When a merge removes a quest, the watcher deletes each epic README
+left with no child that names no size and owes no `## Waiting`,
+`## Scheduled`, `## Required` or `## Closes` entry, then each parent that
+empties in turn, and drops or unlinks links to them as `quest rm` does. A
+sized README is the epic's final work and stays, as do the root and the
+milestones. The own queue does this for each pick; on a drop for an unsized
+title, the watcher merges the base into the PR, as for a dangling link, and
+requeues only when the result passes those checks.
+
 ### The watcher's own queue
 
 On a base without GitHub's merge queue, the watcher runs a batch-and-bisect
