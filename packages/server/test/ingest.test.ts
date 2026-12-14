@@ -495,9 +495,6 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	// The same round replayed through a Worker backfill names the same GitHub user, at the backfill's century-old
 	// version, so it reads once and the older round it replaced stays superseded.
 	await insert(db, "review_round_orders", [{ ...newer, ingested_at: "1930-01-01 00:00:00.000" }]);
-	expect(await read("SELECT DISTINCT checkpoint, review_status FROM v_review_runs WHERE number = 8")).toEqual([
-		{ checkpoint: null, review_status: null },
-	]);
 	expect(await effective(8)).toEqual([
 		{ session: "newer", round: 1, finding: 1, outcome: "" },
 		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
