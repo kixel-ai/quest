@@ -1,7 +1,7 @@
 // The `quest` command line: argument parsing and output around the core.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -42,33 +42,18 @@ import {
 	TASK_TIERS,
 	type TaskTier,
 	gateBoundary,
+	questCommand,
 	QUERY_FORMATS,
 	type QueryFormat,
 	CI_STATUSES,
 	type CiStatus,
 } from "@kixel-ai/quest-core/core";
-import {
-	AgentInputError,
-	HARNESSES,
-	type HarnessName,
-	REVIEW_HARNESSES,
-	type ReviewHarness,
-	type Launch,
-	admitAgent,
-	processDependencies,
-	runTurn,
-	startAgent,
-	startQuests,
-	agentHeld,
-	stopAgent,
-	stopAll,
-	waitAgent,
-} from "./agent";
+import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { cancelled, interrupts } from "./interrupt";
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
 import {
 	type ClaimDependencies,
-	forgeMerged,
 	held,
 	currentRepository,
 	openDrafts,
@@ -79,7 +64,7 @@ import {
 } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
-import { PENDING_MS } from "./admission";
+import { PENDING_MS, admission, processAdmission } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
@@ -144,7 +129,6 @@ import {
 	CODEX_HOOKS,
 	type HookEntry,
 	agyHook,
-	WORKTREE_HOOKS,
 	hook as handleHook,
 	hookState,
 	setup,
@@ -153,7 +137,7 @@ import {
 import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { logWait, pullWaitKind, readWaits } from "./waits";
-import { BACKOFF_START, background, flushRequest, parseInstant, queue, reportIncident } from "./send";
+import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
 import { type FlushDependencies, RECORDS_INTERVAL, flush, startFlush } from "./flush";
 import { lockFile } from "./lock";
 import { removeSender } from "./service";
@@ -174,9 +158,7 @@ import { type Fork, runTokenMax, tokenMaxVersion } from "./sessions";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
-import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
-import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
 import { ciPost } from "./ci-post";
 import { ciRun } from "./ci-run";
@@ -305,9 +287,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("gate")
-		.summary("Run a CPU-heavy command once the host has room for it")
+		.summary("Run a CPU-heavy command or admit an agent")
 		.description(
-			"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
+			`Run \`quest gate admit\` before dispatching a subagent. It waits for min(4 GiB, RAM/4) of available memory ` +
+				"after reserving that much for each agent admitted in the last " +
+				`${PENDING_MS / 60_000} minutes. On macOS the first agent skips the memory check. ` +
+				`Admission also waits while queued CPU charges exceed ${BACKLOG} CPU budgets and the queue head cannot fit. ` +
+				"Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
+				"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
 				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
 				"without any; the first queued command starts once nothing runs but light commands, however large. It " +
@@ -358,10 +345,39 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			gateTimeout,
 		)
 		.option("--tmpfs <size>", "Linux only: run on a private tmpfs of this cap, such as 512M or 8G", gateTmpfs)
-		.argument("<command>", "Executable to run")
+		.option("--try", "With admit, exit 3 when busy instead of waiting")
+		.argument("<command>", "Executable to run, or admit to wait for room for a subagent")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action(
-			(command: string, args: string[], options: { metricsOut?: string; timeout?: number; tmpfs?: number }) => {
+			(
+				command: string,
+				args: string[],
+				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean },
+			) => {
+				if (gateBoundary(questCommand(argv), 1) === null) {
+					if (
+						args.length ||
+						options.tmpfs !== undefined ||
+						options.metricsOut !== undefined ||
+						options.timeout !== undefined
+					)
+						throw new UsageError("gate admit accepts only --try");
+					const deps = processAdmission(process.env, warn);
+					const cancel = interrupts();
+					pending = admission
+						.admit(deps, cancel.signal, { tryOnly: options.try })
+						.then(
+							(admitted) => (admitted ? 0 : 3),
+							(error: unknown) => {
+								if (cancel.signal.aborted) return cancelled(cancel.signal);
+								warn(error instanceof Error ? error.message : String(error));
+								return 1;
+							},
+						)
+						.finally(cancel.close);
+					return;
+				}
+				if (options.try) throw new UsageError("--try requires gate admit");
 				pending = gate([command, ...args], options).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
 					return 1;
@@ -864,7 +880,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
-				"entries that run the quest (quest models --role lists them), which quest agent start --size records, and advise is true when " +
+				"entries that run the quest (quest models --role lists them), recorded by quest records route, and advise is true when " +
 				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
@@ -1077,8 +1093,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"branch (its path without .md), then open a draft PR from it right away, and print its URL, or the " +
 				"branch off GitHub. A checkout on the default branch, such as the main clone, stays there: a second " +
 				"line prints the directory to work in, the one matching where it ran, in a worktree on the claim's " +
-				"branch: the one that already has the branch checked out, else a new one under .worktrees/ that " +
-				"`quest worktree` owns. Whether a checkout is on the default branch is read from the repository the " +
+				"branch: the one that already has the branch checked out, else a new one under .worktrees/. " +
+				"Whether a checkout is on the default branch is read from the repository the " +
 				"claim was pushed to, a fork's own when it differs from its upstream's. Any other " +
 				"checkout switches to the claim on a new local branch, or fast-forwards that branch when it is " +
 				"checked out; when another worktree has the branch checked out, the checkout stays as it is and the " +
@@ -1631,361 +1647,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			);
 		});
 
-	const worktree = program
-		.command("worktree")
-		.description(
-			"Reserve disk for Git checkouts, release it by pruning their scratch in place, and remove finished ones",
-		);
-	const merged = forgeMerged(claimDependencies());
-	const state = () => new Worktrees(undefined, undefined, { merged, inUse: (path) => agentHeld(path) });
-	const record = (value: unknown) => print(JSON.stringify(value));
-	const settled = (result: Promise<unknown>) => {
-		pending = result.then(
-			(value) => {
-				record(value);
-				return 0;
-			},
-			(error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			},
-		);
-	};
-	worktree
-		.command("status")
-		.description("Print the checkouts as JSON")
-		.action(() => record(state().status()));
-	worktree
-		.command("create <name>")
-		.description("Create an exclusively owned detached Git worktree under .worktrees/")
-		.requiredOption("--reserve <bytes>", "Checkout and expected build growth in bytes", positiveInteger("bytes"))
-		.option("--ref <ref>", "Initial Git revision", "HEAD")
-		.option(
-			"--scratch <path...>",
-			"Ignored paths release deletes, such as dependencies and build output; they must hold no tracked files",
-			[],
-		)
-		.action((name: string, options: { reserve: number; ref: string; scratch: string[] }) =>
-			settled(state().create(root(), name, options.reserve, options.ref, options.scratch)),
-		);
-	worktree
-		.command("run")
-		.summary("Run a command in a checkout, then release it once every process stops")
-		.description(
-			"Run a command in the checkout, restoring it first when released, without the repository-location " +
-				"variables, such as GIT_DIR, that a Git hook exports. On Linux the command and its descendants " +
-				"run in a new systemd user scope; on macOS Quest tracks its process tree instead. Once the command " +
-				"exits, descendants still in the scope are killed. On Linux, a `quest gate` inside it runs its command in a scope of its own, bound to this one. " +
-				"When no other supervised run remains, the scratch declared at creation is pruned. Put the whole job, " +
-				"such as an agent session or a script that installs, builds, and tests, in one run.\n\n" +
-				"A supervisor that crashes leaves its run recorded; the next worktree command drops it once its scope " +
-				"is empty, and releases the checkout; `quest worktree stop` ends what it left. Needs macOS, or Linux 5.14+ with a systemd 254+ user manager and " +
-				"unified cgroup v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
-				"the checkout reserved, and turns success into exit 1.",
-		)
-		.argument("<id>", "Checkout ID, name, or path")
-		.argument("<command>", "Executable to run; put -- before it when any argument starts with -")
-		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((id: string, command: string, args: string[]) => {
-			pending = state()
-				.run(id, [command, ...args])
-				.then(
-					({ code, failure }) => {
-						if (!failure) return code;
-						warn(failure);
-						return code || 1;
-					},
-					(error: unknown) => {
-						warn(error instanceof Error ? error.message : String(error));
-						return 1;
-					},
-				);
-		});
-	worktree
-		.command("release")
-		.argument("<id>", "Checkout ID, name, or path")
-		.description(
-			"Delete the scratch declared at creation and keep the checkout, which a prune an hour on may remove " +
-				"(see prune); refuses while supervised runs are live, and drops the record of a removed checkout",
-		)
-		.action((id: string) => record(state().release(id)));
-
-	worktree
-		.command("prune")
-		.summary("Remove idle released checkouts, and with --all other finished Git worktrees")
-		.description(
-			"Remove every checkout released at least an hour ago with no supervised run, no live Claude Code session, " +
-				"no process of this user working in it (Linux and macOS; other hosts prune none this way), and no quest agent turn queued or running there, " +
-				"as `remove` does, keeping each that `remove` refuses; `create`, `quest start`, and the WorktreeCreate hook run this first only when free space could not otherwise admit the new checkout. " +
-				"With --all, also remove the repository's other linked Git worktrees, such as another tool's, that no tool " +
-				"has locked, no process of this user works in (Linux and macOS only), with clean files and no initialized submodules, " +
-				"and whose HEAD origin's default branch holds or a PR the GitHub upstream merged holds. Prints {removed, kept} " +
-				"as JSON, each kept checkout with its reason.",
-		)
-		.option("--all", "Also remove finished linked worktrees quest does not own")
-		.action((options: { all?: boolean }) =>
-			settled(state().prune(options.all ? { repository: root() } : undefined)),
-		);
-	worktree
-		.command("remove")
-		.argument("<id>", "Checkout ID, name, or path")
-		.description(
-			"Delete a finished checkout and drop its record after recursive safety checks. Refuses while supervised runs are live, " +
-				"and refuses modified or untracked files, an ignored path holding a nested repository or worktree, and commits no branch " +
-				"or remote-tracking ref reaches, unless the GitHub upstream that holds origin's claims merged a PR whose head is " +
-				"that commit or descends from it. Every other ignored path, declared as scratch or not, is deleted with the checkout. Submodules must have no changed files and no commits their remote refs do not reach, including in deinitialized module stores, and module stores must have no linked worktrees of their own.",
-		)
-		.action((id: string) => settled(state().remove(id, merged)));
-	worktree
-		.command("stop")
-		.argument("<id>", "Checkout ID, name, or path")
-		.description(
-			"Kill the processes crashed supervisors left in the checkout's scopes and wait until they are gone, then " +
-				"release the checkout once no run remains. Runs whose supervisor is alive are left to it and reported " +
-				"as a failure.",
-		)
-		.action((id: string) => settled(state().stop(id)));
-	worktree
-		.command("restore")
-		.argument("<id>", "Checkout ID, name, or path")
-		.description("Mark a released checkout active again before rebuilding its scratch")
-		.action((id: string) => record(state().restore(id)));
-	worktree
-		.command("hook")
-		.summary("Handle a Claude Code worktree, subagent, or session hook event read on stdin")
-		.description(
-			"Handle the Claude Code hook event whose JSON input arrives on stdin, for " +
-				HOOK_EVENTS.join(", ") +
-				". `quest setup --worktrees` installs it for those events.\n\n" +
-				"WorktreeCreate checks out the remote's default branch as last fetched (origin/HEAD), as Claude does by " +
-				"default, or the session's commit without one, as a quest worktree under the main checkout's .worktrees/, " +
-				"initializes its submodules recursively, and prints its path. A name pr-<number>, which Claude gives the worktree for --worktree '#<number>' or a " +
-				"pull request's URL, checks out that request's head from origin instead, when origin has one. Its scratch is the main checkout's top-level ignored entries, except " +
-				".worktrees/, .claude/, and entries holding a nested repository; its reserve is the main checkout's disk " +
-				"usage without .git and those checkouts, plus its submodule stores. An existing checkout of that name in the repository is " +
-				"restored instead. WorktreeRemove removes the checkout as `remove` does, so Claude keeps one holding " +
-				"unpreserved work. SubagentStop releases the subagent's own checkout, named agent-<agent_id> by Claude, " +
-				"or a workflow agent's, named for its run and bound to the first subagent that starts in it, " +
-				"when it finishes or stops to wait, keeping its .tmp/ workspace for the parent to read until removal, and SubagentStart restores it. " +
-				"Every other checkout WorktreeCreate makes is a session's: SessionEnd releases it the same way once no session that " +
-				"created it or started in it is left, except when /clear starts another in its place, and SessionStart restores it. " +
-				"Other checkouts are left alone. " +
-				"Exits 1 on failure, never 2, which would keep a subagent running.",
-		)
-		.action(() => {
-			pending = (async () =>
-				claudeHook(
-					JSON.parse(readFileSync(0, "utf8")),
-					state(),
-					merged,
-					program.getOptionValueSource("root") === "cli" ? root() : process.env.CLAUDE_PROJECT_DIR,
-				))().then(
-				(output) => {
-					if (output) out.stdout(output);
-					return 0;
-				},
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				},
-			);
-		});
-
-	const agent = program
-		.command("agent")
-		// Options come before <worktree>, so a prompt or answer starting with "-" is never read as one.
-		.enablePositionalOptions()
-		.summary("Start, resume, wait for, and stop headless agents on the logged-in account")
-		.description(
-			"Run one headless agent turn per start or resume, on the agent CLI's own login, so a spawn " +
-				"starts any harness's agent with one legible command.\n\n" +
-				"The turn runs in a detached quest process, so it outlives the command that started it, as when a " +
-				"harness ends a long background command. Start and resume check the launch, queue the turn, and " +
-				"return at once, printing the agent wait that reports its session and outcome; a launch that cannot " +
-				"run is refused first. A new start or resume refuses while the worktree's last turn still runs, " +
-				"and inside a quest gate or worktree run, which would end the detached process with its command.\n\n" +
-				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
-				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. " +
-				"Claude and Antigravity (agy) run in any checkout, using the same supervised lifecycle (keeping .tmp/) when the checkout is registered with quest worktree, supervision is available, and (for Claude) no Claude Code session hooks own it.\n\n" +
-				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
-				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
-				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
-				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, QUEST_GATE_STAGE, " +
-				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's.\n\n" +
-				"A queued turn first waits until the host can carry the agent, as agent admit describes, " +
-				"before claiming the worktree; stop ends it while it waits.\n\n" +
-				"Wait prints the turn's stderr (its last 64 KiB), then `session <id>`, " +
-				"`outcome finished|failed|limited|logged-out|stopped`, a blank line, and the agent's final reply. " +
-				"Start and resume exit 0 once the turn is queued; wait exits 0 when the agent finished, 3 when its account hit a " +
-				"usage limit or ran out of credit, 4 when the CLI is logged out (after printing its login command), 2 for " +
-				"invalid arguments, 128 plus the signal number when interrupted, and 1 otherwise. A Codex turn whose config routes it " +
-				"through a gateway or custom provider is stopped and reported limited at the first 429 Codex gives up retrying, " +
-				"rather than left to sleep through the pool's Retry-After.",
-		);
-	const launchOptions = (command: Command) =>
-		command
-			.addOption(new Option("--harness <name>", "Agent CLI to run").choices(HARNESSES).makeOptionMandatory())
-			.requiredOption("--model <model>", "Model the agent runs")
-			.requiredOption("--effort <level>", "Reasoning effort the agent runs at, never max", effortLevel)
-			.requiredOption(
-				"--permission-mode <mode>",
-				"Claude Code's --permission-mode, Codex's sandbox mode, or Antigravity's --mode (accept-edits, auto, plan) or dangerously-skip-permissions; the agent cannot prompt",
-			);
-	type LaunchOptions = Omit<Launch, "worktree" | "routing">;
-	const launch = (
-		worktree: string,
-		prompt: string,
-		session: string | undefined,
-		options: Omit<Launch, "worktree">,
-	) => {
-		pending = startAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
-	};
-	const agentDependencies = () =>
-		processDependencies(
-			{ stdout: out.stdout, stderr: out.stderr },
-			out.entry,
-			(stopped) => {
-				try {
-					queue(stopped, process.env, { quiet: true });
-				} catch {
-					// Record queuing must never fail a finished agent turn.
-				}
-			},
-			() => {
-				if (existsSync(flushRequest(process.env))) flushRecords();
-			},
-		);
-	const agentFailure = (error: unknown) => {
-		if (error instanceof AgentInputError) {
-			out.stderr(`error: ${error.message}\n`);
-			return 2;
-		}
-		warn(error instanceof Error ? error.message : String(error));
-		return 1;
-	};
-	launchOptions(
-		agent
-			.command("start")
-			.description(
-				"Start a new agent session in a worktree with a prompt. --size names the size whose ranked list the " +
-					"entry came from, as quest unblocked --json's size, so the session's record carries its routing: " +
-					"that size, the entry, the plan-advice draw with --quest, --arm and --cohort when it runs a writer A/B arm, and each entry an earlier " +
-					"start in the worktree fell past, because its CLI was missing or its session was logged out or at " +
-					"its usage limit, cleared once a turn in the worktree finishes.",
-			)
-			.argument("[worktree]", "Checkout the agent works in; omit with --quest")
-			.argument("[prompt]", "The agent's instructions; omit with --quest")
-			.option(
-				"--quest <path>",
-				"Instead of <worktree> and <prompt>, start /quest-start <path> (Codex: $quest-start) in a new quest worktree " +
-					"at origin's default branch, named as quest start names the claim's; repeat to queue several in that order. " +
-					"Creating each refuses below the free-disk floor, pruning first when short, as quest worktree create does; " +
-					"the first failure stops the batch, and turns already queued keep running",
-				(value: string, previous: string[] = []) => [...previous, value],
-			)
-			.addOption(new Option("--size <size>", "Size whose ranked list chose this entry").choices(SIZES))
-			.addOption(new Option("--arm <arm>", "Writer A/B arm this entry runs, with --cohort").choices(ARM_NAMES))
-			.option("--cohort <cohort>", "Writer A/B cohort of --arm")
-			.passThroughOptions(),
-	).action(
-		(
-			worktree: string | undefined,
-			prompt: string | undefined,
-			{
-				size,
-				arm,
-				cohort,
-				quest: quests,
-				...options
-			}: LaunchOptions & { size?: Size; arm?: Arm; cohort?: string; quest?: string[] },
-		) => {
-			if ((arm === undefined) !== (cohort === undefined))
-				throw new UsageError("give --arm and --cohort together");
-			if (arm !== undefined && size === undefined) throw new UsageError("--arm needs --size");
-			const routing = size === undefined ? undefined : { size, arm: arm ?? null, cohort: cohort ?? null };
-			const routed = { ...options, ...(routing && { routing }) };
-			if (quests !== undefined) {
-				if (worktree !== undefined) throw new UsageError("give --quest or <worktree> and <prompt>, not both");
-				pending = startQuests(routed, quests, root(), state(), agentDependencies()).catch(agentFailure);
-				return;
-			}
-			if (worktree === undefined || prompt === undefined)
-				throw new UsageError("give <worktree> and <prompt>, or --quest");
-			launch(worktree, prompt, undefined, routed);
-		},
-	);
-	launchOptions(
-		agent
-			.command("resume")
-			.description("Resume an agent's session in its worktree with a message")
-			.argument("<worktree>", "Checkout the session ran in")
-			.argument("<session>", "Session id printed by start")
-			.argument("<message>", "The next message, such as an answer to its decisions")
-			.passThroughOptions(),
-	).action((worktree: string, session: string, message: string, options: LaunchOptions) =>
-		launch(worktree, message, session, options),
-	);
-	agent
-		.command("wait")
-		.summary("Wait for the agent turn last started in a worktree and report its outcome")
-		.description(
-			"Wait until the agent turn last started or resumed in a worktree ends, then print its output and exit " +
-				"as the turn did, as agent --help describes. Ending the wait, as a harness ends a long background " +
-				"command, leaves the agent running; wait again to collect it. Waiting again after it ended reports " +
-				"the same turn, until the next start or resume in the worktree replaces it.",
-		)
-		.argument("<worktree>", "Checkout the agent works in")
-		.action((worktree: string) => {
-			pending = waitAgent(worktree, agentDependencies()).catch(agentFailure);
-		});
-	// Started by start and resume in a process of their own, never by hand.
-	agent
-		.command("run", { hidden: true })
-		.argument("<run>", "Run directory start or resume wrote")
-		.action((run: string) => {
-			pending = runTurn(run, agentDependencies());
-		});
-	agent
-		.command("admit")
-		.summary("Claim capacity for one more agent")
-		.description(
-			"Wait until this host can carry one more agent, for a coordinator to run before it starts or resumes " +
-				"an agent of its own, such as a sub-agent; start and resume do the same themselves. The host has room " +
-				"while its available memory, including on Linux the cap of the user's background.slice where gated " +
-				"commands run in it, leaves min(4 GiB, RAM/4) after taking that much " +
-				`for every agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work ` +
-				"until its first build; an agent start or resume runs counts only until its turn ends. On macOS, with no " +
-				"such agent, the next starts whatever memory vm_stat reports. With memory to spare, it also waits while " +
-				`quest gate's queued CPU charges exceed ${BACKLOG} CPU budgets and the head of its queue has no room ` +
-				"beside the commands running. Agents already running are never paused.\n\n" +
-				"Exits 0 once admitted, 3 with --try if busy (memory or queue on stderr), " +
-				"128 plus the signal number when interrupted, 2 for invalid arguments, and 1 otherwise.",
-		)
-		.option("--try", "Claim a slot if available, otherwise exit immediately")
-		.action((options: { try?: boolean }) => {
-			pending = admitAgent(agentDependencies(), { tryOnly: options.try }).then(
-				(status) => status ?? 0,
-				agentFailure,
-			);
-		});
-	agent
-		.command("stop")
-		.summary("Stop the agent in a worktree, or end the spawn with --all")
-		.description(
-			"Stop the agent running or queued in a worktree and wait until its turn has reported, which agent wait then prints. With --all, " +
-				"end the spawn: stop every agent in this repository's worktrees and delete their records.",
-		)
-		.argument("[worktree]", "Checkout whose agent to stop")
-		.option("--all", "Stop every agent in this repository's worktrees")
-		.action((worktree: string | undefined, options: { all?: boolean }) => {
-			if ((worktree === undefined) === !options.all) throw new UsageError("give a worktree or --all");
-			const deps = agentDependencies();
-			pending = (worktree === undefined ? stopAll(root(), deps) : stopAgent(worktree, deps)).then(
-				() => 0,
-				agentFailure,
-			);
-		});
-
 	const entryText = (e: Model) => `${e.harness} ${e.model} ${e.effort}`;
 	const shareText = (shareB: number) =>
 		`${Math.round(((256 - shareB) * 100) / 256)}/${Math.round((shareB * 100) / 256)}`;
@@ -2337,7 +1998,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
 		)
 		.description(
-			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, and quest advise start " +
 				"in the background after queuing a record. Scheduled passes start at least " +
 				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
@@ -2361,7 +2022,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, one decision per answer to a blocking or asynchronous question in a local transcript. Questions asked together share the harness call ID in dialogId. Each decision includes its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
-				"A record carries routing saved by quest records route, quest agent start --size, or quest review. At least 45 " +
+				"A record carries routing saved by quest records route or quest review. At least 45 " +
 				'minutes after its last, it posts to /heartbeats, {"ended": [...]}, naming ' +
 				"each session a flush found served since its last heartbeat, even if the record upload failed, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
@@ -3373,7 +3034,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		[...new Set(hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)))].join(", ");
 	type SetupOptions = Parameters<typeof setupTelemetry>[0] & {
 		remove?: boolean;
-		worktrees?: boolean;
 		status?: boolean;
 		probe?: boolean;
 	};
@@ -3437,16 +3097,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"calls there that break a rule a program can check: a push without an " +
 				"explicit refspec, a force-push or rebase, killing processes by name, loading the CPU with `stress`, " +
 				"and a question dialog that recommends none of its options. Stop and " +
-				"SubagentStop refuse to end an agent's turn while a `quest gate`, `quest agent start`, `resume`, or `wait`, " +
-				"or `quest wait` it started runs in the background, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
+				"SubagentStop refuse to end an agent's turn while a gated command or `quest wait` it started runs in the " +
+				"background, except in an attended session's Stop. Antigravity's PreToolUse only blocks. Each runs `quest hook` " +
 				"(`quest hook --packs` for Claude Code's language packs), or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
-				"With --worktrees, also installs Claude Code's " +
-				WORKTREE_HOOKS.map((h) => h.event).join(", ") +
-				" hooks running `quest worktree hook`, which hand Claude Code's worktrees to `quest worktree`; " +
-				"--no-worktrees takes them out, and without either a rerun keeps them as they are. Only one hook " +
-				"can manage Claude's worktrees, so remove any other WorktreeCreate or WorktreeRemove hook first.\n\n" +
 				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
 				"keeps preferences as they are unless given flags. Host metrics, the gated command runs, agent admission " +
@@ -3466,8 +3121,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"short, ephemeral, read-only Codex turn in an empty directory and reports whether Quest's SessionStart " +
 				"and PreToolUse hooks ran in it. Exits 1 unless every hook is current, trusted, and, with --probe, ran.",
 		)
-		.option("--worktrees", "Also install the worktree hooks")
-		.option("--no-worktrees", "Remove the worktree hooks")
 		.option("--decisions", "Enable decision record uploads to the ingest server on this host")
 		.option("--no-decisions", "Disable decision record uploads to the ingest server on this host")
 		.option("--host-metrics", "Enable host metrics on this host")
@@ -3543,8 +3196,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Stop and SubagentStop refuse to end the " +
-				"turn, naming each command, while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` " +
-				"command the ending agent started runs in Claude Code's background: one whose background ID its " +
+				"turn, naming each command, while a gated command or `quest wait` " +
+				"that the ending agent started runs in Claude Code's background: one whose background ID its " +
 				"transcript holds, or without a transcript, any gate. A Stop in a session someone attends " +
 				"(CLAUDE_CODE_ENTRYPOINT cli, claude-desktop, claude-vscode, or t3-code), which wakes when each " +
 				"command ends, waits on none. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
@@ -3680,7 +3333,7 @@ export function argumentBoundary(argv: string[]): string[] {
 		return argv[index + 1] === "--" ? argv : [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
 	if (argv[index] !== "gate") return argv;
 	const command = gateBoundary(argv, index + 1);
-	if (!argv[command] || argv[command].startsWith("-")) return argv;
+	if (command === null || !argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
 }
 

@@ -10,7 +10,7 @@ import {
 	handedBack,
 	landed,
 } from "../core";
-import { METADATA_TTL, array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import { METADATA_TTL, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
 import { QUEUE_CHECK } from "./land";
 
 /** The permissions that can push. */
@@ -229,39 +229,6 @@ export async function landedHeads(github: GitHubReader, repository: Repository, 
 		if (await reaches(github, repository, commit, string(object(row.base).ref))) return [tested, commit];
 	}
 	return [];
-}
-
-/**
- * Whether a merged PR in `repository` had `commit` as its head or below it, as when `quest land` merged the base into
- * the head before squashing, or landed at `commit` as {@link landedHeads} reads it, as when Kixel Quest's queue
- * squashed a head and moved the branch past it or closed its PR; false for a commit GitHub does not have.
- */
-export async function mergedHolds(github: GitHubReader, repository: Repository, commit: string): Promise<boolean> {
-	const data = await github.graphql(
-		"query($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { " +
-			"object(oid: $oid) { ... on Commit { associatedPullRequests(first: 100) { nodes { number state merged headRefOid mergeCommit { oid } } } } } } }",
-		{ owner: repository.owner, name: repository.repo, oid: commit },
-	);
-	const found = object(data.repository).object;
-	const pulls = found === null || found === undefined ? undefined : object(found).associatedPullRequests;
-	if (pulls === null || pulls === undefined) return false; // Unknown, or not a commit.
-	const path = repositoryPath(repository);
-	for (const pull of array(object(pulls).nodes)) {
-		if (pull.merged !== true && pull.state !== "CLOSED") continue;
-		const head = string(pull.headRefOid);
-		if (pull.merged === true) {
-			if (head === commit) return true;
-			// Association alone is no proof the merged head still reaches the commit, such as after a force push.
-			// Comparing from the head leaves no commits or files to send when it does.
-			const response = await github.request(`${path}/compare/${head}...${commit}`, { allow: [404] });
-			if (response.ok && Number(object(await response.json()).ahead_by) === 0) return true;
-			// GitHub's merge made a commit of its own, so no queue moved the branch, and no receipt names another head.
-			if (pull.mergeCommit != null && object(pull.mergeCommit).oid !== head) continue;
-		}
-		const row = object(await (await github.request(`${path}/pulls/${Number(pull.number)}`)).json());
-		if ((await landedHeads(github, repository, row)).includes(commit)) return true;
-	}
-	return false;
 }
 
 /** Whether commit `head` is `tip` or descends from it, as `repository` compares them; false when it does not hold `tip`. */

@@ -20,8 +20,7 @@ import {
 	HOOK_COMMAND,
 	PACKS_HOOK_COMMAND,
 	type Target,
-	WORKTREE_COMMAND,
-	WORKTREE_HOOKS,
+	hookState,
 	agyHook,
 	hook,
 	settingsPath,
@@ -179,7 +178,7 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 		Stop: [handler],
 	};
 	writeFileSync(path, JSON.stringify(theirs));
-	expect(setup(agy, { worktrees: true })).toEqual([`${path}: installed Quest's hooks`]);
+	expect(setup(agy)).toEqual([`${path}: installed Quest's hooks`]);
 	expect(read(path)).toEqual({ ...theirs, [AGY_HOOK_NAME]: installed });
 	expect(setup(agy)).toEqual([]);
 	// An earlier version's entry is replaced where it stands, and a flat event lists its handlers directly.
@@ -250,44 +249,24 @@ test("removing Quest's only settings drops the hooks and env keys", () => {
 	expect(setup(claude(path), { remove: true })).toEqual([]);
 });
 
-test("setup installs the worktree hooks on request, keeps them on rerun, and replaces pasted ones", () => {
+test.each([false, true])("setup strips obsolete worktree hooks and keeps other handlers (remove=%s)", (remove) => {
 	const path = join(tempDir(), "settings.json");
-	const pasted = { type: "command", command: `command -v quest >/dev/null || exit 1; ${WORKTREE_COMMAND}` };
-	const worktree = { type: "command", command: WORKTREE_COMMAND };
-	writeFileSync(
-		path,
-		JSON.stringify({
-			hooks: { WorktreeCreate: [{ hooks: [pasted] }], SessionEnd: [{ hooks: [{ ...pasted, timeout: 60 }] }] },
-		}),
-	);
-	setup(claude(path));
+	const target = claude(path);
+	setup(target);
 	const settings = read(path);
-	expect(settings.hooks.WorktreeCreate).toEqual([{ hooks: [worktree] }]);
-	expect(settings.hooks.SessionEnd).toEqual([
-		{ hooks: [{ ...ours, timeout: 60 }] },
-		{ hooks: [{ ...worktree, timeout: 60 }] },
-	]);
-	expect(settings.hooks.SessionStart).toEqual([
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
-		{ hooks: [worktree] },
-	]);
-	expect(Object.keys(settings.hooks).sort()).toEqual(
-		[...new Set([...CLAUDE_HOOKS, ...WORKTREE_HOOKS].map((h) => h.event))].sort(),
-	);
-	expect(setup(claude(path))).toEqual([]);
-	expect(setup(claude(path), { worktrees: true })).toEqual([]);
-
-	expect(setup(claude(path), { worktrees: false })).toEqual([`${path}: installed Quest's hooks`]);
-	expect(Object.keys(read(path).hooks)).toEqual([...new Set(CLAUDE_HOOKS.map((h) => h.event))]);
-	expect(setup(claude(path))).toEqual([]);
-	expect(setup(claude(path), { worktrees: true })).toEqual([`${path}: installed Quest's hooks`]);
-	setup(claude(path), { remove: true });
-	expect(read(path)).toEqual({});
-
-	const codex = join(tempDir(), "hooks.json");
-	setup({ kind: "codex", name: "Codex", path: codex, hooks: CODEX_HOOKS }, { worktrees: true });
-	expect(Object.keys(read(codex).hooks)).toEqual(CODEX_HOOKS.map((h) => h.event));
+	const other = { type: "command", command: "my-hook" };
+	const stale = { type: "command", command: "/bin/quest worktree hook" };
+	settings.hooks.WorktreeCreate = [{ hooks: [other, stale] }];
+	settings.hooks.WorktreeRemove = [{ hooks: [stale] }];
+	settings.hooks.SessionEnd.push({ hooks: [{ ...stale, timeout: 60 }] });
+	writeFileSync(path, JSON.stringify(settings));
+	expect(hookState(target)).toBe("drifted");
+	setup(target, { remove });
+	expect(read(path).hooks.WorktreeCreate).toEqual([{ hooks: [other] }]);
+	expect(read(path).hooks.WorktreeRemove).toBeUndefined();
+	expect(readFileSync(path, "utf8")).not.toContain("quest worktree hook");
+	expect(hookState(target)).toBe(remove ? "missing" : "current");
+	expect(setup(target, { remove })).toEqual([]);
 });
 
 test.each([
@@ -800,7 +779,7 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 		"stress-ng --cpu 8",
 		"echo x > /tmp/notes.txt",
 		`git commit -m "a ${EM_DASH} b"`,
-		"quest agent start . &",
+		"quest gate admit &",
 		"cargo test",
 	];
 	let denied = 0;
@@ -934,24 +913,24 @@ const shell = (id: string, command: string) => ({ id, type: "shell", status: "ru
 test.each([
 	["Stop", "transcript_path"],
 	["SubagentStop", "agent_transcript_path"],
-])("%s refuses while a gate, agent turn, or wait the agent started runs in the background", (event, key) => {
+])("%s refuses while a gated command or wait the agent started runs in the background", (event, key) => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const transcript = join(tempDir(), "agent.jsonl");
 	writeFileSync(
 		transcript,
-		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5", "c6"]
+		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c6"]
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
 	const gate = shell("b1", "cd repo && quest gate just test > .tmp/test.log 2>&1");
-	const agent = shell("b4", "quest agent start .worktrees/a --prompt 'go' > .tmp/a.log");
+	const admit = shell("b4", "quest gate --root . admit");
 	const wait = shell("b5", "bun run --silent quest wait 806 --since 2026-11-21T00:00:00Z");
 	// The global --root, in each spelling, still names the command.
 	const rooted = shell("b9", "quest --root .worktrees/a --root='a b' --root a\\ b wait 807");
 	const nested = shell("c2", "cd x && bash -c '/nix/store/q/bin/quest gate quest wait 808'");
 	const loop = shell("c3", 'for target in check test; do quest gate just "$target"; done');
-	const login = shell("c4", "/bin/bash -lc 'quest agent resume .worktrees/a'");
-	const collect = shell("c5", "quest agent wait .worktrees/a");
+	const escaped = shell("c4", "/bin/bash -lc 'quest gate -- admit'");
+
 	const pinned = shell("c6", "taskset -c 0 quest gate just test");
 	const stop = {
 		hook_event_name: event,
@@ -962,62 +941,59 @@ test.each([
 		stop_hook_active: true,
 		background_tasks: [
 			gate,
-			// Another agent's gate and agent turn.
+			// Another agent's gate.
 			shell("b2", 'quest --root "a b" gate just check'),
-			shell("b6", "quest agent resume .worktrees/b --prompt 'more'"),
+
 			// This agent's commands that it need not block on.
 			shell("b3", "npm run dev"),
-			agent,
+			admit,
 			wait,
-			shell("b7", "quest agent stop .worktrees/a"),
+			shell("b7", "quest gate admit"),
 			shell("b8", "quest waiting"),
 			rooted,
 			// A quoted argument runs nothing.
 			shell("c1", "tail -F .tmp/a.log | grep 'quest wait 806'"),
 			nested,
 			loop,
-			login,
-			collect,
+			escaped,
 			pinned,
 			{ id: "a1", type: "subagent", status: "running", description: "review" },
 		],
 	};
 	// A user's own state, so a flush's failure on this host is never said here; this checkout has no origin.
-	// No CLAUDE_CODE_ENTRYPOINT, as an Agent SDK session, so agent turns and waits hold its Stop too.
+	// No CLAUDE_CODE_ENTRYPOINT, as an Agent SDK session, so waits hold its Stop too.
 	const deps = sampled();
 	const output = JSON.parse(hook(stop, deps));
 	expect(output.decision).toBe("block");
 	expect(output.reason.split("\n").filter((line: string) => line.startsWith("- "))).toEqual([
 		`- ${gate.command}`,
-		`- ${agent.command}`,
 		`- ${wait.command}`,
 		`- ${rooted.command}`,
 		`- ${nested.command}`,
 		`- ${loop.command}`,
-		`- ${login.command}`,
-		`- ${collect.command}`,
+		`- ${escaped.command}`,
 		`- ${pinned.command}`,
 	]);
-	// Without a transcript, every running gate counts as the agent's, but no agent turn or wait does.
+	// Without a transcript, every running gate counts as the agent's, but no wait does.
 	const unowned = JSON.parse(hook({ ...stop, [key]: "" }, deps)).reason;
 	expect(unowned).toContain("just check");
 	expect(unowned).toContain(nested.command);
 	expect(unowned).toContain(loop.command);
 	expect(unowned).toContain(pinned.command);
-	for (const task of [agent, wait, rooted, login, collect]) expect(unowned).not.toContain(task.command);
-	const gates = new Set(["b1", "b2", "c2", "c3", "c6"]);
+	for (const task of [admit, wait, rooted]) expect(unowned).not.toContain(task.command);
+	const gates = new Set(["b1", "b2", "c2", "c3", "c4", "c6"]);
 	const ungated = { ...stop, background_tasks: stop.background_tasks.filter((task) => !gates.has(task.id)) };
 	expect(hook({ ...ungated, [key]: "" }, deps)).toBe("");
-	// A running agent turn or wait alone still holds the agent that started it.
+	// A running wait alone still holds the agent that started it.
 	expect(JSON.parse(hook(ungated, deps)).reason).toContain(wait.command);
 	// It lets the turn end once they end, and outside a repository that uses Quest.
-	const owned = new Set(["b1", "b4", "b5", "b9", "c2", "c3", "c4", "c5", "c6"]);
+	const owned = new Set(["b1", "b5", "b9", "c2", "c3", "c4", "c6"]);
 	expect(hook({ ...stop, background_tasks: stop.background_tasks.filter((task) => !owned.has(task.id)) }, deps)).toBe(
 		"",
 	);
 	expect(hook({ ...stop, cwd: checkout(null) }, deps)).toBe("");
 	expect(() => hook({ hook_event_name: event, cwd }, deps)).toThrow("background_tasks");
-	// Print mode (`quest agent`'s workers) holds like any unattended session.
+	// Print mode holds like any unattended session.
 	const entry = (CLAUDE_CODE_ENTRYPOINT: string) => ({ ...deps, env: { ...deps.env, CLAUDE_CODE_ENTRYPOINT } });
 	expect(JSON.parse(hook(ungated, entry("sdk-cli"))).reason).toContain(wait.command);
 	expect(JSON.parse(hook(stop, entry("sdk-cli"))).reason).toContain(gate.command);
@@ -1029,7 +1005,7 @@ test.each([
 			expect(held).toContain(wait.command);
 			continue;
 		}
-		// An attended session's Stop ends on long gates, agent turns, and waits, since the harness wakes it when each ends.
+		// An attended session's Stop ends on long gates and waits, since the harness wakes it when each ends.
 		expect(hook(stop, attended)).toBe("");
 		expect(hook({ ...stop, [key]: "" }, attended)).toBe("");
 	}

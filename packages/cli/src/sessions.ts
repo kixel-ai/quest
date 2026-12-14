@@ -466,7 +466,7 @@ export interface Fork {
 }
 
 /**
- * The PR `quest review`, `quest advise`, or `quest agent` recorded a session it started on, by URL so a same-numbered
+ * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered
  * PR in another repository never claims it, or null when it recorded on none; its branch; and, when fixed by the
  * command, its role.
  */

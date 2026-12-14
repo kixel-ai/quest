@@ -84,6 +84,7 @@ import {
 	signalGroup,
 	statProcess,
 } from "../packages/cli/src/interrupt";
+import { admission } from "../packages/cli/src/admission";
 import { argumentBoundary, main } from "../packages/cli/src/main";
 import {
 	cgroupUsage,
@@ -1314,13 +1315,13 @@ test("a nested gate can own its descendants without admitting them again", () =>
 		writeFileSync(file, `0::${slice}/${path}\n`);
 		return file;
 	};
-	const unit = "quest-worktree-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope";
+	const unit = "quest-ci-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope";
 	const terminal = cgroup("app-terminal-42.scope");
-	const worktree = cgroup(unit);
+	const ci = cgroup(unit);
 	const gated = cgroup("quest-gate-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope");
 	// A gate's child cgroup, and one a gate inside it made, stay in the scope.
 	const child = cgroup(`${unit}/quest-gate-1a2b/quest-gate-3c4d`);
-	expect(questScope(worktree)).toEqual({ unit, group: `/sys/fs/cgroup${slice}/${unit}` });
+	expect(questScope(ci)).toEqual({ unit, group: `/sys/fs/cgroup${slice}/${unit}` });
 	expect(questScope(gated)?.unit).toBe("quest-gate-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope");
 	expect(questScope(child)).toEqual({
 		unit,
@@ -1336,7 +1337,7 @@ test("a nested gate can own its descendants without admitting them again", () =>
 	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, gated).run);
 	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, child).run);
 	// An unadmitted call runs beside the enclosing scope, not inside it, in a scope the gate names.
-	const beside = owner({}, worktree);
+	const beside = owner({}, gated);
 	expect([direct, inside]).not.toContain(beside.run);
 	expect(beside.unit).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
 	expect(beside.group).toBe(beside.unit);
@@ -2648,4 +2649,23 @@ test.skipIf(process.platform === "win32")("an empty passwd home reads as no home
 	expect(passwdDir(entry, 48)).toBeNull();
 	at(48, 1);
 	expect(passwdDir(entry, 48)).toBe("/home/a");
+});
+
+test("gate admit waits for coordinator admission without launching a process", async () => {
+	const admit = vi.spyOn(admission, "admit").mockResolvedValue(true);
+	try {
+		const output: string[] = [];
+		const write = (text: string) => {
+			output.push(text);
+		};
+		expect(await main(["--root", tempDir(), "gate", "admit"], { stdout: write, stderr: write })).toBe(0);
+		expect(output).toEqual([]);
+		expect(admit).toHaveBeenCalledTimes(1);
+		expect(admit.mock.calls[0][2]?.tryOnly).toBeFalsy();
+		admit.mockResolvedValueOnce(false);
+		expect(await main(["gate", "admit", "--try"], { stdout: write, stderr: write })).toBe(3);
+		expect(admit.mock.calls[1][2]?.tryOnly).toBe(true);
+	} finally {
+		admit.mockRestore();
+	}
 });

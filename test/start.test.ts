@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import { claims, openDrafts, target } from "../packages/cli/src/claims";
 import { QUEUE_APP, landedComment } from "../packages/core/src/github/claims";
@@ -28,7 +28,6 @@ import { Refusal, type Repository } from "../packages/core/src/core";
 import { forgeFor } from "../packages/cli/src/forge";
 import { pullModels } from "../packages/cli/src/review-record";
 import { notUpstream, releaseQuest, startQuest } from "../packages/cli/src/start";
-import { Worktrees } from "../packages/cli/src/worktree";
 import { ago } from "../packages/core/src/github/hold";
 import { EPIC_README, GIT_SETTINGS, TWO, Tree, configure, initRepository, template, tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, kixelEnv } from "./kixel-fakes";
@@ -38,11 +37,6 @@ const ONE = "quest/m0/epic/one.md";
 const BRANCH = "quest/m0/epic/one";
 const UPSTREAM = "https://github.com/example/project.git";
 const FORK = "https://github.com/me/project.git";
-
-// Claims from a default-branch checkout add a worktree, so keep their registry out of the user's.
-beforeEach(() => {
-	stubEnv("QUEST_WORKTREE_HOME", tempDir());
-});
 
 /** Where a claim from `work`, on the default branch, puts the worktree for `BRANCH`. */
 function worktreeOf(work: string, branch = BRANCH): string {
@@ -347,6 +341,8 @@ describe("start on GitHub", () => {
 		expect(git(bare, "log", "-1", "--format=%B", started.sha)).toMatch(
 			/^chore\(quest\): claim quest\/m0\/epic\/one\.md\n\nQuest-Claim: [0-9a-f]{16}$/,
 		);
+		expect(git(work, "status", "--porcelain")).toBe("");
+		expect(git(work, "worktree", "list", "--porcelain")).not.toContain("locked");
 		// The main clone stays on its default branch; the claim's worktree holds the branch.
 		expect(git(work, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
 		expect(git(worktreeOf(work), "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
@@ -451,18 +447,53 @@ describe("start on GitHub", () => {
 		expect(git(path, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 	});
 
-	test("a reused worktree that an earlier release dropped the reservation of is restored", async () => {
+	test("does not strand work committed on a detached HEAD at the expected path", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const path = worktreeOf(work);
+		git(work, "worktree", "add", "--detach", path, "main");
+		appendFileSync(join(path, ONE), "work");
+		git(path, "commit", "-qam", "local work");
+		const tip = git(path, "rev-parse", "HEAD");
+		await expect(start(work, new FakeGitHub())).rejects.toThrow(/refusing to adopt/);
+		expect(git(path, "rev-parse", "HEAD")).toBe(tip);
+	});
+
+	test("leaves a different branch at the expected path untouched", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const path = worktreeOf(work);
+		git(work, "worktree", "add", "-q", "-b", "other", path);
+		await expect(start(work, new FakeGitHub())).rejects.toThrow(/refusing to adopt/);
+		expect(git(path, "symbolic-ref", "HEAD")).toBe("refs/heads/other");
+	});
+
+	test("retries recursive submodule initialization before attaching the claim branch", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const sub = Tree.committed().path;
+		const inner = Tree.committed().path;
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		for (const [repo, child] of [
+			[sub, inner],
+			[work, sub],
+		] as const) {
+			git(repo, process.platform === "win32" ? "submodule--helper" : "submodule", "add", "-q", child, "lib");
+			git(repo, "commit", "-qm", "pin lib");
+		}
+		git(work, "push", "-q", "origin", "main");
 		const github = new FakeGitHub();
-		const path = (await start(work, github)).worktree!;
-		const worktrees = new Worktrees();
-		const phase = () => worktrees.registered(path)!.phase;
-		worktrees.release(worktrees.registered(path)!.id);
-		expect(phase()).toBe("released");
+		git(work, "config", "submodule.lib.url", join(work, "missing"));
+		await expect(start(work, github)).rejects.toThrow(/no checkout is on/);
+		const path = worktreeOf(work);
+		expect(git(path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
 		await releaseQuest(work, ONE, "origin", deps(github));
-		await start(work, github);
-		expect(phase()).toBe("active");
+		git(work, "config", "submodule.lib.url", sub);
+		const started = await start(work, github);
+		expect(started.worktree).toBe(path);
+		expect(git(path, "rev-parse", "HEAD")).toBe(started.sha);
+		expect(git(path, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+		expect(readFileSync(join(path, "lib", "lib", ONE), "utf8")).toBe(readFileSync(join(inner, ONE), "utf8"));
 	});
 
 	test("protects the checkout's own default branch, which may differ from the upstream's", async () => {

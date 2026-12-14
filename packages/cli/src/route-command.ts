@@ -1,6 +1,6 @@
 import { Command, InvalidArgumentError, Option } from "commander";
 import { InputError, SIZES, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
-import { HARNESSES } from "./agent";
+import { HARNESSES } from "./harness";
 import { ARM_NAMES } from "./models";
 
 /** Options shared by the shell command and the trusted Codex hook. */

@@ -8,10 +8,10 @@ Non-goals: running offline replay evals or evaluating replacing Seat 2 (Opus).
 
 ## Plan
 
-Split 2026-12-10 from [adversarial-breaker/README.md](/quest/m1/adversarial-breaker/README.md) so the readout's pilot-sample `## Waiting` gate lives on this child quest rather than blocking `rollout.md`/`cli.md`/`sandbox.md` (and so the readout does not become prematurely `ready` the instant `cli.md` merges).
+The sample wait applies only to this readout. It leaves the CLI and sandbox work unblocked and keeps the readout from becoming ready as soon as the CLI merges.
 
 - Recompute `breakerPilot(key, size)` deterministically across all breaker-eligible `L`-`XL` PRs during the pilot window (including closed-unmerged PRs so catches that led to abandoning a PR and their breaker cost are never dropped; restrict 7-day `## Caused by` escape rates to the mature merged subset).
-- Report incremental reproduced catch rate, added cost/PR, false-positive/refuted rate, and 7-day `## Caused by` escape rates with Wilson 95% confidence bounds.
+- Count upheld violations as catches. Use the PR review summaries to distinguish advisor dismissals from runs that found nothing, since both can end `clean`. Report how many runs have usable summaries and the refutation rate for that subset. Missing or edited evidence can bias the rate, so count unknowns separately. Report incremental reproduced catch rate, added cost/PR, false-positive/refuted rate, and 7-day `## Caused by` escape rates with Wilson 95% confidence bounds.
 - Put the retain / widen / drop decision to the maintainer with the evidence.
 
 ## Role
