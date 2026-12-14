@@ -38,6 +38,7 @@ import {
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
+import { hostCpuFeatures } from "./cpu-features";
 import { GROUP_TREE } from "./gate";
 import { CANCEL_GRACE } from "./gate-lifetime";
 import { GitError, git } from "./git";
@@ -131,6 +132,8 @@ export interface TestIO {
 	entry?: string[];
 	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
 	fetch?: typeof globalThis.fetch;
+	/** This host's CPU instruction-set features, defaulting to what the host reports. */
+	cpuFeatures?: () => string[];
 }
 
 /** The operating system `platform` names, as a manifest's `os` writes it. */
@@ -417,6 +420,9 @@ const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "CARG
  */
 const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...SHELL_LIVE_VARIABLES];
 
+/** Whether `name` is `CI`, which a task with `ci = false` never gets; Windows ignores case. */
+const isCi = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name) === "CI";
+
 /**
  * The variables of `env` named in `names`, or carrying a prefix in `prefixes` and not named in `except`, sorted by
  * name; Windows ignores case.
@@ -551,9 +557,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let devShellCaptureMs: number | null = null;
 	let nixStats: NixLog | null = null;
 	const logSavings = async (units: Unit[], outcomes?: ReadonlyMap<Unit, Outcome>) => {
-		// A server older than the weekly tier refuses the whole upload holding one; see Unemitted in the wire test and
-		// https://github.com/kixel-ai/quest/issues/1772 to lift this once that server is live.
-		if (consent === undefined || options.tier === "weekly") return;
+		if (consent === undefined) return;
 		// The tier's tasks the diff left out, whose savings a server rollup estimates from their history, and the units
 		// it left out of the tasks that run, --only's included.
 		const skipped =
@@ -567,7 +571,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						os: options.os,
 					})
 						.filter((each) => !tasks.some((task) => task.name === each.name))
-						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"))
+						.map((each) =>
+							blankSaving({ unit: each.name, task: each.name, crate: null }, { outcome: "skipped-diff" }),
+						)
 						.concat(deselected);
 		const measured = units.flatMap((unit) => savings.get(unit) ?? []);
 		// A baseline stands for the whole task, which a diff-narrowed run is not.
@@ -795,7 +801,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					deselected.push(
 						blankSaving(
 							{ unit: `${task.name}:${member.name}`, task: task.name, crate: member.name },
-							"skipped-diff",
+							{ outcome: "skipped-diff" },
 						),
 					);
 		}
@@ -817,6 +823,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			);
 
 	const cache = caching && local ? taskCache(io.env) : null;
+	const lookups = new Map<Unit, { digest: string; lookedUpAt: string }>();
+	const noteLookup = (groups: Unit[][]) => {
+		if (!capture) return;
+		const lookedUpAt = isoTime(io.now());
+		for (const group of groups) for (const unit of group) lookups.set(unit, { digest: cacheKey(unit), lookedUpAt });
+	};
 	const hits = new Map<Unit, { result: TaskResult; latencyMs: number | null }>();
 	// Cache groups the disk cache missed, with each unit's remote key.
 	const remoteMisses: { group: Unit[]; keys: TaskUnit[] }[] = [];
@@ -844,6 +856,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (caching) {
 		const cargoInputs = new WeakMap<TreeFile[], Map<string, string>>();
 		const cargoHomes = new Map<string, CargoConfigs>();
+		// Read once, and only when a task keys on them, since a host may have no way to.
+		let cpuFeatures: string[] | undefined;
 		digestOf = (group, files, prior) => {
 			const { task, member } = group[0]!;
 			const isCargo = task.workspace === "cargo";
@@ -894,10 +908,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				// The Cargo batch key supersedes the per-crate key without invalidating other task caches.
 				version: isCargo ? 8 : 7,
 				system: `${process.arch}-${process.platform}`,
+				// Undefined, which JSON leaves out, keeps the keys of tasks that do not opt in.
+				cpu: task.cpuFeatures ? (cpuFeatures ??= (io.cpuFeatures ?? hostCpuFeatures)()) : undefined,
 				shell: shell.drv,
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
-				variables: shell.variables,
+				variables: task.ci ? shell.variables : shell.variables.filter(([name]) => !isCi(name)),
 				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds.
 				cargoConfig,
 				junit: task.junit,
@@ -929,6 +945,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			cached.push(group);
 		}
 		// Every disk lookup at once, each group's units included.
+		if (cache !== null) noteLookup(cached);
 		const found =
 			cache === null
 				? null
@@ -952,6 +969,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const remoteCache =
 		remoteMisses.length === 0 ? null : await remoteTaskCache(top, manifest.repo.taskCache!, io, !local);
 	if (remoteCache !== null) {
+		noteLookup(remoteMisses.map(({ group }) => group));
 		const found: (RemoteHit | null)[] = await remoteCache.lookup(remoteMisses.flatMap(({ keys }) => keys));
 		let next = 0;
 		// Like the disk cache, a group replays only when every unit in it hits.
@@ -1053,7 +1071,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const { task } = batch[0]!;
 		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
 		return {
-			...runtime.env,
+			...(task.ci
+				? runtime.env
+				: Object.fromEntries(Object.entries(runtime.env).filter(([name]) => !isCi(name)))),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
 			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
@@ -1076,9 +1096,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const script = ["-eo", "pipefail", "-c", task.run];
 		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
-		return "develop" in runtime
-			? inShell(runtime.develop, [...launch, "bash", ...script])
-			: [...launch, runtime.bash, ...script];
+		if (!("develop" in runtime)) return [...launch, runtime.bash, ...script];
+		// `envOf` stripped the caller's CI, but the dev shell may set it again.
+		const unset = task.ci ? [] : ["env", "-u", "CI"];
+		return inShell(runtime.develop, [...unset, ...launch, "bash", ...script]);
 	};
 
 	const outcomes = new Map<Unit, Outcome>();
@@ -1100,8 +1121,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				ioWriteBytes: measured?.ioWriteBytes ?? null,
 			},
 		};
-		// Upload before writing locally so a failed publication leaves the pass uncached on disk for a retry. Resources
-		// go only while the consent lock is held, so withdrawing consent mid-upload cannot send them.
+		// Upload before writing locally so a refused publication leaves the pass uncached on disk for a retry (an
+		// unavailable server only warns, so the pass still lands on disk). Resources go only while the consent lock is
+		// held, so withdrawing consent mid-upload cannot send them.
 		const upload = remoteCache?.upload;
 		if (upload !== undefined) {
 			let uploading = false;
@@ -1265,10 +1287,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				outcomes.set(unit, "passed");
 				results.set(unit, "hit");
 				if (capture)
-					savings.set(
-						unit,
-						hitSaving(savingName(unit), remoteHit ? "hit-remote" : "hit-local", hit.result, hit.latencyMs),
-					);
+					savings.set(unit, hitSaving(savingName(unit), lookups.get(unit)!, hit.result, hit.latencyMs));
 				io.stderr(`quest: ${unit.name} passed, cached (hit)\n`);
 			};
 			/**
@@ -1397,7 +1416,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				child.on("close", (code, signal) => {
 					for (const flush of lines) flush();
 					for (const unit of batch) running.delete(unit);
-					const seconds = (io.now() - started) / 1000;
+					const closed = io.now();
+					const seconds = (closed - started) / 1000;
 					for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
 					const status = failure ?? (code === 0 ? null : `exit ${code ?? signal}`);
 					let problems: string[];
@@ -1452,24 +1472,34 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 									ioWriteBytes: share(measured.ioWriteBytes),
 								};
 					const unitSeconds = seconds / batch.length;
-					if (capture)
-						for (const unit of batch)
-							savings.set(unit, {
-								...blankSaving(savingName(unit), "ran"),
-								seconds: unitSeconds,
-								cpuMs: unitMeasured?.cpuMs ?? null,
-								peakMemBytes: unitMeasured?.peakMemBytes ?? null,
-								reportBytes: reportBytes(reports.get(unit) ?? []),
-							});
+					const passed = status === null && problems.length === 0;
+					const save = (unit: Unit, digest: string | null) => {
+						if (!capture) return;
+
+						savings.set(unit, {
+							...blankSaving(savingName(unit), {
+								outcome: "ran",
+								passed,
+								finishedAt: isoTime(closed),
+								lookedUpAt: lookups.get(unit)?.lookedUpAt ?? null,
+								digest,
+							}),
+							seconds: unitSeconds,
+							cpuMs: unitMeasured?.cpuMs ?? null,
+							peakMemBytes: unitMeasured?.peakMemBytes ?? null,
+							reportBytes: reportBytes(reports.get(unit) ?? []),
+						});
+					};
 					// A malformed report fails the run, not the task, so the tasks after it still run.
 					for (const each of malformed) {
 						refused.push(`${label}: ${each}`);
 						io.stderr(`quest: ${label} left out ${each}\n`);
 					}
-					if (status === null && problems.length === 0) {
-						// Record only passes with valid reports.
+					if (passed) {
+						// Even a read-only remote miss needs its inputs verified before logging a reusable pass.
+						const writable = cache !== null || remoteCache?.upload !== undefined;
 						const record = (unit: Unit) =>
-							(cache !== null || remoteCache?.upload !== undefined) &&
+							(writable || lookups.has(unit)) &&
 							task.cache &&
 							unit.digest !== null &&
 							malformed.length === 0;
@@ -1493,8 +1523,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						if (task.workspace === "cargo" && Array.isArray(files)) files = recheck(first, files);
 						for (const unit of batch) {
 							finish(unit, "passed", ` in ${seconds.toFixed(1)}s`);
-							if (!record(unit)) continue;
+							if (!record(unit)) {
+								save(unit, null);
+								continue;
+							}
 							const changed = Array.isArray(files) ? recheck(unit, files) : files;
+							save(unit, changed === null ? (lookups.get(unit)?.digest ?? null) : null);
+							if (!writable) continue;
 							if (changed !== null) {
 								io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
 								continue;
@@ -1520,7 +1555,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
 						// Decided once, since the batch's own first failure starts --fail-fast's stop.
 						const outcome = stopping && status !== null ? "cancelled" : "failed";
-						for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+						for (const unit of batch) {
+							save(unit, lookups.get(unit)?.digest ?? null);
+							finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+						}
 					}
 					schedule();
 				});

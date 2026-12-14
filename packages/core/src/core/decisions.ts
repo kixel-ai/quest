@@ -1,6 +1,7 @@
 import type { Seat } from "./breakage";
 import { parser } from "@kixel-ai/quest-protocol/parse";
 import { ROLES, type Role } from "./record";
+import { sectionItems } from "./review";
 
 // A decision an agent made or surfaced, and how it landed, as `quest` sends it to Kixel Quest's raw log beside the
 // session records: the evidence behind removing a gate, so each carries who proposed it, whether a person saw it, and
@@ -85,6 +86,11 @@ export interface DecisionRecord {
 	picked: string | null;
 	/** Null for a decision nobody was asked or has not answered yet. */
 	answer: DecisionAnswer | null;
+	/**
+	 * The prompt that asked it, shared by every question batched into that prompt so their one wait counts once; null or
+	 * absent where its sender names none.
+	 */
+	dialogId?: string | null;
 	/** Legacy input only: older posts carry null; the CLI no longer sends it. */
 	outcome?: DecisionOutcome | null;
 	load: MaintainerLoad;
@@ -168,6 +174,7 @@ function decisionRecord(value: unknown): DecisionRecord {
 			"recommended",
 			"picked",
 			"answer",
+			"dialogId",
 			"outcome",
 			"load",
 			"disputes",
@@ -191,6 +198,7 @@ function decisionRecord(value: unknown): DecisionRecord {
 		load: load(value.load),
 		rulesVersion: text(value.rulesVersion, "a decision's rules version"),
 	};
+	if (value.dialogId !== undefined) record.dialogId = maybe(value.dialogId, "a decision's dialog");
 	if (value.outcome !== undefined)
 		record.outcome =
 			value.outcome === null ? null : oneOf(value.outcome, DECISION_OUTCOMES, "a decision's outcome");
@@ -203,12 +211,24 @@ function decisionRecord(value: unknown): DecisionRecord {
 		(record.recommended !== null ||
 			record.picked !== null ||
 			record.answer !== null ||
+			(record.dialogId ?? null) !== null ||
 			record.load.answerMs !== null)
 	)
 		fail("an unasked decision has an answer");
 	if ((record.category === "review-dispute") !== (record.disputes ?? []).length > 0)
 		fail("a decision holds disputes exactly when its category is review-dispute");
 	return record;
+}
+
+/**
+ * A `## Decisions` item `/quest-afk` flagged for `/quest-back`, which rewrites it to `Maintainer:` once settled. Case,
+ * spacing, and emphasis are loose, so a near-miss marker still holds its PR.
+ */
+const AFK_UNSURE = /^[*_]*AFK[ \t]*\(unsure\)/i;
+
+/** How many unsettled `AFK (unsure):` items `body`'s `## Decisions` section holds; any keeps its PR from landing. */
+export function afkUnsure(body: string): number {
+	return sectionItems(body, "Decisions").filter(({ text }) => AFK_UNSURE.test(text)).length;
 }
 
 /** The identity a store replaces a decision by: asked and unasked decisions number apart. */

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Evaluate the `m-backup-writer` 75/25 A/B cohort (`COHORTS` in `packages/cli/src/models.ts`, started 2026-12-12: arm A 75% runs `WRITERS.M` in order, `claude-opus-5-5 high` first; arm B 25% starts on the list's second entry, `gpt-6.3-astra medium`, then the rest in order) using ClickHouse (`quest query`) across all repositories, measuring first-round findings, review rounds, hand-backs, closed-unmerged rate, mean API and `$200/mo` subscription-effective cost (`v_subscription_multipliers`) including later fixes, Codex quota pressure against review seats and `L`/`XL` writing, and mature 7-day `## Caused by` escapes—and recommend to the maintainer whether `gpt-6.3-astra medium` should lead `M` quests or remain secondary to `claude-opus-5-5 high`.
+Evaluate the ended `m-backup-writer` pilot across all repositories. On 2026-12-12 the split between Opus high (A) and Astra medium (B) changed from 75/25 to 25/75. On 2026-12-13 the maintainer settled Astra-first routing for every code size and ended enrollment. Use the recorded arms for a retrospective.
 
 ## Plan
 
@@ -10,7 +10,7 @@ Retargeted 2026-12-12 (maintainer) from `m-writer-effort` (Opus `high` vs `mediu
 
 - Query ClickHouse (`quest query` over `sessions`, `review_runs`, `v_review_rounds`, `v_pr_cost`, and `v_escaped_bugs` since `2026-12-12`) pooling all enrolled `m-backup-writer` PRs (including closed-unmerged PRs for cost/abandonment, restricting escape rates to mature merged PRs with a 7-day window) across repositories.
 - Compare arm A (Opus `high`-first) against arm B (Astra `medium`-first) both intent-to-treat and by actual writer model/effort (`#1014`), reporting sample size N, API and `$200/mo` subscription-effective cost, Codex quota contention with review seats and `L`/`XL` writers, and Wilson 95% intervals on escape rates.
-- If the interim sample on `2026-12-26` is still too thin to decide, record current counts and reschedule; otherwise present the Opus-first vs Astra-first recommendation to the maintainer and remove the cohort once settled.
+- Report uncertainty from the short enrollment window. Separate later iterates that used the new default from the original writer assignment.
 
 ## Role
 
@@ -18,7 +18,7 @@ Retargeted 2026-12-12 (maintainer) from `m-writer-effort` (Opus `high` vs `mediu
 
 ## Scheduled
 
-- 2026-12-26 - interim readout (two weeks after `m-backup-writer` started; mature 7-day escape window from 2026-12-12)
+- 2026-12-26 - retrospective (two weeks after `m-backup-writer` started; mature 7-day escape window from 2026-12-12)
 
 ## Related
 

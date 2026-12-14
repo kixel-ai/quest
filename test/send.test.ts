@@ -26,6 +26,7 @@ import {
 	parseUpload,
 	parseWorkerUpload,
 } from "../packages/core/src/core";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { agyHook, hook } from "../packages/cli/src/hooks";
 import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";
 import {
@@ -42,7 +43,7 @@ import {
 } from "../packages/cli/src/send";
 import { saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
-import type { Session } from "../packages/cli/src/usage";
+import type { Session } from "../packages/cli/src/sessions";
 import { run, tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { setupTelemetry } from "../packages/cli/src/telemetry-config";
@@ -128,6 +129,7 @@ const session = (id: string, branch: string, extra: Partial<Session> = {}): Sess
 	cost: 2,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files: [],
 	...extra,
 });
@@ -287,9 +289,11 @@ const CULPRIT = {
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
 
 test.each([
-	{ skippedLines: 1, tail: "{broken\n", problem: "a skipped line" },
-	{ skippedLines: 0, tail: '{"type":"assistant"', problem: "an unfinished last line" },
-])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, tail }) => {
+	{ skippedLines: 1, deferredBytes: 0, tail: "{broken\n", problem: "a skipped line" },
+	{ skippedLines: 0, deferredBytes: 19, tail: '{"type":"assistant"', problem: "an unfinished last line" },
+	// The writer finished the line between token-max's snapshot and quest's look, so the file ends whole.
+	{ skippedLines: 0, deferredBytes: 19, tail: '{"type":"assistant"}\n', problem: "a line finished after the scan" },
+])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, deferredBytes, tail }) => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -303,6 +307,7 @@ test.each([
 		files: [file],
 		complete: false,
 		skippedLines,
+		deferredBytes,
 	});
 	const first = sender(env, 200, [parent, child]);
 	const before = pending(env);
@@ -313,7 +318,13 @@ test.each([
 	expect(pending(env)).toEqual(before);
 
 	writeFileSync(file, `${prefix}{"type":"assistant"}\n`);
-	const full = { ...child, complete: true, skippedLines: 0, models: [{ ...child.models[0]!, input: 8 }] };
+	const full = {
+		...child,
+		complete: true,
+		skippedLines: 0,
+		deferredBytes: 0,
+		models: [{ ...child.models[0]!, input: 8 }],
+	};
 	const next = sender(env, 200, [parent, full]);
 	await sendPass(next.deps);
 	expect(
@@ -585,16 +596,16 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	const env = home();
 	const root = checkout();
 	const start = Date.parse("2026-11-06T10:00:00Z");
-	const reviewed = (session: string, pull: string | null, branch: string, role: "classifying" | "reviewing") =>
+	const reviewed = (session: string, pull: string | null, branch: string, role: "advising" | "reviewing") =>
 		queue({ harness: "claude", session, cwd: root, start, pull, branch, role }, env);
 	// A round that recorded on no PR, as one whose PR had not opened, pins its branch alone.
 	reviewed("rev", null, "quest/m0/a", "reviewing");
 	queue({ ...stopped(root), session: "impl" }, env);
 	// A fork's PR heads a repository other than the checkout's origin.
 	// Resumed after its PR opened, so only its later queue names the PR, whichever pending file is read last.
-	reviewed("cls", null, "fix/y", "classifying");
-	reviewed("cls", "https://github.com/acme/proj/pull/8", "fix/y", "classifying");
-	reviewed("cls", null, "fix/y", "classifying");
+	reviewed("cls", null, "fix/y", "advising");
+	reviewed("cls", "https://github.com/acme/proj/pull/8", "fix/y", "advising");
+	reviewed("cls", null, "fix/y", "advising");
 	// Reviewed before its PR opens.
 	reviewed("early", null, "feature/z", "reviewing");
 	// Its round skipped the only PR on its branch, a stranger fork's whose head the checkout lacks.
@@ -620,11 +631,9 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 		session("impl", "fix/y", { repositories: ["ann/proj"], cwd: "/fork" }),
 		session("away", "x", { branches: [], parent: "impl", cwd: "/up" }),
 	];
-	// An editable PR body naming a reviewer as its classifier does not relabel it.
 	const fork = {
 		...opened(8, "fix/y", "2026-11-06T11:30:00Z"),
 		head: { ref: "fix/y", repo: { full_name: "ann/proj" } },
-		body: "## Review\n\n- Classified: medium by Claude Code, session `rev`\n",
 	};
 	const stranger = {
 		...opened(9, "patch-1", "2026-11-06T11:30:00Z"),
@@ -632,15 +641,14 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	};
 	const { deps, uploads } = sender(env, 200, sessions, () => {}, [fork, stranger]);
 	await sendPass(deps);
-	// No PR body names the classifier, as for one whose reply was unusable.
 	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role, r.branch])).toEqual([
 		["rev", [7], "reviewing", "quest/m0/a"],
-		["cls", [8], "classifying", "fix/y"],
-		["sub", [8], "classifying", "fix/y"],
-		["deep", [8], "classifying", "fix/y"],
-		["deeper", [8], "classifying", "fix/y"],
-		["aside", [8], "classifying", "fix/y"],
-		["later", [], "classifying", "wip/q"],
+		["cls", [8], "advising", "fix/y"],
+		["sub", [8], "advising", "fix/y"],
+		["deep", [8], "advising", "fix/y"],
+		["deeper", [8], "advising", "fix/y"],
+		["aside", [8], "advising", "fix/y"],
+		["later", [], "advising", "wip/q"],
 		["early", [], "reviewing", "feature/z"],
 		["skipped", [], "reviewing", "patch-1"],
 		["elsewhere", [], "reviewing", "quest/m0/a"],
@@ -649,7 +657,7 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	]);
 	// Each waits for a PR on the branch it reviewed, not its checkout's.
 	expect(remembered(env)).toEqual(["cls", "early", "skipped"]);
-	// The classifier is remembered with the copy naming its PR, so a resend still credits it.
+	// The advisor is remembered with the copy naming its PR, so a resend still credits it.
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "remembered");
 	const pins = readdirSync(dir).flatMap((group) =>
 		readdirSync(join(dir, group)).map(
@@ -657,6 +665,40 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 		),
 	);
 	expect(pins.find((p) => p.session === "cls")?.reviewed?.pull).toBe("https://github.com/acme/proj/pull/8");
+});
+
+test.each([true, false])("flush reuses resolved destinations with disk cache %p", async (disk) => {
+	const env = home();
+	const root = checkout();
+	const served = ["acme/proj"];
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], undefined, [], served);
+	const github = deps.github();
+	const cache = diskResponseCache(tempDir());
+	let clock = 0;
+	let reads = 0;
+	deps.github = () => ({
+		...github,
+		...(disk ? { cache } : {}),
+		now: () => clock,
+		fetch: (async (input, init) => {
+			const response = await github.fetch(input, init);
+			if (new URL(String(input)).pathname === "/repos/acme/proj") response.headers.set("etag", `"${++reads}"`);
+			return response;
+		}) as typeof fetch,
+	});
+	for (clock of [0, 23 * 60 * 60_000]) {
+		queue(stopped(root), env);
+		await sendPass(deps);
+	}
+	expect(uploads).toHaveLength(2);
+	// Without disk caching the destination is resolved once per pass, never again for session naming.
+	expect(reads).toBe(disk ? 1 : 2);
+	// Check fresh before dropping a stop, even inside the rename window.
+	served.length = 0;
+	queue(stopped(root), env);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(reads).toBe(disk ? 2 : 3);
+	expect(pending(env)).toEqual([]);
 });
 
 test("a session that recorded a transferred repository's former name is sent on the PR its branch heads now", async () => {
@@ -1827,7 +1869,9 @@ test("a resumed session's uploaded cost is independent of another destination's 
 	const recent = session("resumed", "quest/m0/a");
 	const { deps, uploads, clock } = sender(env, 200, []);
 	viaHosts(deps);
+	const cutoffs: number[] = [];
 	deps.sessions = (since) => {
+		cutoffs.push(since.getTime());
 		if (since.getTime() >= cutoff) return [recent];
 		// token-max aggregates both requests at the wider cutoff, with the same session end.
 		return [old, { ...recent, cost: 5, models: [{ ...recent.models[0]!, input: 2, cost: 5 }] }];
@@ -1842,6 +1886,27 @@ test("a resumed session's uploaded cost is independent of another destination's 
 		.filter((upload) => upload.token === "Bearer two")
 		.flatMap((upload) => parseWorkerUpload(upload.body).records.map((record) => record.models[0]?.cost));
 	expect(costs).toEqual([2, 2]);
+	// Distinct destinations with different cutoffs each run token-max, from their own cutoff.
+	expect(cutoffs.slice(0, 2).sort()).toEqual([Date.parse("2026-11-06T10:00:00Z"), cutoff]);
+});
+
+test("distinct destinations with the same cutoff share one token-max export in a pass", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue({ ...stopped(root), session: "s1" }, env);
+	queue({ ...stopped(root), session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
+	viaHosts(deps);
+	const exported: string[] = [];
+	const sessions = deps.sessions;
+	deps.sessions = (since) => (exported.push(since.toISOString()), sessions(since));
+	expect(await sendPass(deps)).toHaveLength(2);
+	expect(exported).toEqual(["2026-11-06T10:00:00.000Z"]);
+	expect(uploads.map((u) => parseWorkerUpload(u.body).records.map((r) => r.session)).sort()).toEqual([
+		["s1"],
+		["s2"],
+	]);
 });
 
 test("a Kixel Quest that refuses its token drops only its own records", async () => {
@@ -2773,7 +2838,7 @@ test("a migrated stop retried for its unfinished transcript waits, as the cutove
 	env.QUEST_INGEST_TOKEN = "static";
 	const file = transcript();
 	appendFileSync(file, '{"type":"assistant"');
-	const s1 = session("s1", "quest/m0/a", { cwd: root, files: [file], complete: false });
+	const s1 = session("s1", "quest/m0/a", { cwd: root, files: [file], complete: false, deferredBytes: 19 });
 	const { deps } = sender(env, 200, [s1]);
 	const tokens: (string | null)[] = [];
 	deps.fetch = (async (input, init) => {
@@ -2819,7 +2884,9 @@ test.each([
 		);
 		const [unpinned] = pending(env);
 		const hooks = { ...env, QUEST_INGEST_URL: ingest, QUEST_INGEST_TOKEN: "static" };
-		expect(queue({ ...reviewed, pull: "https://github.com/acme/proj/pull/8", branch: "fix/y" }, hooks).queued).toBe(
+		// Resumed later, so the ingest queue's own cutoff is later than the backlog's.
+		const resumed = { ...reviewed, start: start + 30 * 60_000 };
+		expect(queue({ ...resumed, pull: "https://github.com/acme/proj/pull/8", branch: "fix/y" }, hooks).queued).toBe(
 			true,
 		);
 		const [pinned] = pending(env).filter((name) => name !== unpinned);
@@ -2831,6 +2898,10 @@ test.each([
 		env.QUEST_INGEST_TOKEN = "static";
 		const pr = opened(8, "fix/y", "2026-11-06T11:30:00Z");
 		const { deps } = sender(env, 200, [session("rev", "kix-review/1")], () => {}, [pr]);
+		// Both queues post to the one ingest, so they upload once from its earliest cutoff after one token-max export.
+		const exported: string[] = [];
+		const sessions = deps.sessions;
+		deps.sessions = (since) => (exported.push(since.toISOString()), sessions(since));
 		const uploads: RecordUpload[] = [];
 		deps.fetch = (async (input, init) => {
 			const url = String(input);
@@ -2841,10 +2912,8 @@ test.each([
 			return Response.json({ rows: {} });
 		}) as typeof fetch;
 		await sendPass(deps);
-		expect(uploads.map((u) => u.records.map((r) => [r.session, r.pulls]))).toEqual([
-			[["rev", [8]]],
-			[["rev", [8]]],
-		]);
+		expect(exported).toEqual(["2026-11-06T10:00:00.000Z"]);
+		expect(uploads.map((u) => u.records.map((r) => [r.session, r.pulls]))).toEqual([[["rev", [8]]]]);
 		expect(pending(env)).toEqual([]);
 	},
 );

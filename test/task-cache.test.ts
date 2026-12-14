@@ -1,6 +1,17 @@
 // The task cache's inputs: the files Git would store, and each Cargo crate's closure.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -571,6 +582,34 @@ test("a run reads each Cargo home's configuration once, and a check without its 
 	});
 });
 
+test("the Cargo home config keys alike for checkouts at any depth under it or outside it", () => {
+	const home = realpathSync(tempDir());
+	mkdirSync(join(home, ".cargo"));
+	writeFileSync(join(home, ".cargo", "config.toml"), "[net]\nretry = 2\n");
+	const shallow = join(home, "repo");
+	const deep = join(home, "worktrees", "repo", "t3-x");
+	const outside = join(tempDir(), "repo");
+	for (const top of [shallow, deep, outside]) mkdirSync(top, { recursive: true });
+	const keys = [shallow, deep, outside].map((top) => cargoConfigs(top, { HOME: home }));
+	expect(keys[0]).toEqual([["home:config.toml", "[net]\nretry = 2\n", null]]);
+	expect(keys[1]).toEqual(keys[0]);
+	expect(keys[2]).toEqual(keys[0]);
+	// A home reached through a symlink still labels the ancestor it resolves to.
+	const alias = join(tempDir(), "cargo");
+	symlinkSync(join(home, ".cargo"), alias);
+	expect(cargoConfigs(deep, { CARGO_HOME: alias })).toEqual([
+		["home:config.toml", "[net]\nretry = 2\n", null],
+		["home:ancestor-link:config.toml", "[net]\nretry = 2\n", null],
+	]);
+	// An ancestor config between the checkout and the home keeps its own place ahead of the home.
+	mkdirSync(join(home, "worktrees", ".cargo"));
+	writeFileSync(join(home, "worktrees", ".cargo", "config.toml"), "[net]\nretry = 3\n");
+	expect(cargoConfigs(deep, { HOME: home })).toEqual([
+		["parent:2:config.toml", "[net]\nretry = 3\n", null],
+		["home:config.toml", "[net]\nretry = 2\n", null],
+	]);
+});
+
 test("the Nix system names the host's CPU and OS as flakes do", () => {
 	expect(nixSystem("linux", "x64")).toBe("x86_64-linux");
 	expect(nixSystem("darwin", "arm64")).toBe("aarch64-darwin");
@@ -618,6 +657,235 @@ test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and 
 	rmSync(previous);
 	await lookup(true, "collected");
 	await lookup(false, "refreshed");
+});
+
+/** A checkout whose flake locks `sub`, a submodule holding a flake, a data file, and an in-tree link, as `path:./sub`. */
+function submoduleCheckout(inputs: Record<string, unknown> = { sub: { type: "path", path: "./sub" } }) {
+	const child = initRepository(tempDir());
+	const git = (dir: string, ...args: string[]) =>
+		execFileSync(
+			"git",
+			[
+				"-C",
+				dir,
+				"-c",
+				"protocol.file.allow=always",
+				"-c",
+				"user.name=Test",
+				"-c",
+				"user.email=test@example.com",
+				...args,
+			],
+			{ stdio: "ignore" },
+		);
+	writeFileSync(join(child, "flake.nix"), "{}");
+	writeFileSync(join(child, "data"), "1");
+	symlinkSync("data", join(child, "link"));
+	git(child, "add", "-A");
+	git(child, "commit", "-q", "-m", "child");
+	const top = initRepository(tempDir());
+	git(top, "submodule", "add", "-q", child, "sub");
+	const nodes: Record<string, unknown> = {
+		root: { inputs: Object.fromEntries(Object.keys(inputs).map((name) => [name, name])) },
+	};
+	for (const [name, locked] of Object.entries(inputs)) nodes[name] = { locked, original: locked, parent: [] };
+	writeFileSync(join(top, "flake.nix"), "{}");
+	writeFileSync(join(top, "flake.lock"), JSON.stringify({ nodes, root: "root", version: 7 }));
+	writeFileSync(join(top, "README"), "0");
+	git(top, "add", "-A");
+	git(top, "commit", "-q", "-m", "parent");
+	return { top, child, git };
+}
+
+/**
+ * A stand-in for Nix that answers each lookup with `$DRV`, logs each call, and lists the tree a filtered lookup copied,
+ * so a test sees whether a lookup hit, evaluated live alone, or also checked a snapshot.
+ */
+function fakeNix() {
+	const bin = tempDir();
+	const nix = join(bin, "nix");
+	const [calls, copied] = [join(bin, "calls"), join(bin, "copied")];
+	writeFileSync(
+		nix,
+		`#!/bin/sh
+echo x >> ${calls}
+for arg; do case "$arg" in path:*) dir=\${arg#path:}; (cd "\${dir%%#*}" && find . ! -name . | LC_ALL=C sort) > ${copied};; esac; done
+[ -n "$EDIT" ] && [ ! -e ${copied} ] && printf raced > "$EDIT"
+echo "$DRV"
+`,
+		{ mode: 0o755 },
+	);
+	let generation = 0;
+	return async (top: string, extra: NodeJS.ProcessEnv = {}) => {
+		for (const path of [calls, copied]) rmSync(path, { force: true });
+		const drv = join(bin, ++generation + ".drv");
+		writeFileSync(drv, "");
+		const env = { PATH: process.env.PATH, XDG_CACHE_HOME: bin, DRV: drv, ...extra };
+		const result = await cachedDevShell({
+			top,
+			nix,
+			name: "default",
+			env,
+			patterns: ["flake.nix", "flake.lock"],
+			useCache: true,
+		});
+		const count = existsSync(calls) ? readFileSync(calls, "utf8").length / 2 : 0;
+		const copy = existsSync(copied) ? readFileSync(copied, "utf8").split("\n").filter(Boolean) : null;
+		const outcome =
+			result !== drv ? "hit" : count === 1 ? "live" : count === 2 && copy ? "checked" : `${count} calls`;
+		return { outcome, copy };
+	};
+}
+
+test.if(posix)("dev-shell lookup reuses an in-tree submodule path input while the checkout is dirty", async () => {
+	const { top, git } = submoduleCheckout();
+	const sub = join(top, "sub");
+	const lookup = fakeNix();
+	const expectOutcome = async (outcome: string, why: string) =>
+		expect((await lookup(top)).outcome, why).toBe(outcome);
+	// A clean checkout makes Nix fetch the gitlink's commit, and its own evaluation cache serves the lookup.
+	await expectOutcome("live", "clean");
+	writeFileSync(join(sub, "data"), "dirty");
+	await expectOutcome("live", "clean with a dirty submodule");
+	writeFileSync(join(top, "README"), "1");
+	const first = await lookup(top);
+	expect(first.outcome).toBe("checked");
+	// The copy holds the submodule's whole tracked tree with its link, and of the checkout only the declared files.
+	expect(first.copy).toEqual(["./flake.lock", "./flake.nix", "./sub", "./sub/data", "./sub/flake.nix", "./sub/link"]);
+	writeFileSync(join(top, "README"), "2");
+	await expectOutcome("hit", "an undeclared edit in the checkout");
+	writeFileSync(join(sub, "extra"), "");
+	await expectOutcome("hit", "an untracked submodule file");
+	git(sub, "add", "extra");
+	await expectOutcome("checked", "a tracked submodule file, which an existence check may see");
+	git(sub, "commit", "-q", "-m", "extra");
+	await expectOutcome("hit", "a submodule commit of the same bytes");
+	git(top, "add", "sub");
+	await expectOutcome("hit", "a staged gitlink");
+	writeFileSync(join(sub, "data"), "edited");
+	await expectOutcome("checked", "an unstaged submodule edit");
+	chmodSync(join(sub, "data"), 0o755);
+	await expectOutcome("checked", "a mode change");
+	rmSync(join(sub, "link"));
+	symlinkSync("flake.nix", join(sub, "link"));
+	await expectOutcome("checked", "a retargeted link");
+	symlinkSync("../../outside", join(sub, "escape"));
+	git(sub, "add", "escape");
+	await expectOutcome("live", "a link out of the submodule");
+	git(sub, "rm", "-q", "--cached", "escape");
+	await expectOutcome("hit", "the link untracked again");
+	symlinkSync("/go.mod", join(sub, "absolute"));
+	git(sub, "add", "absolute");
+	await expectOutcome("live", "an absolute link");
+	git(sub, "rm", "-q", "--cached", "absolute");
+	await expectOutcome("hit", "the absolute link untracked again");
+	// An edit between reading the key and copying the snapshot leaves nothing checked or cached.
+	writeFileSync(join(sub, "data"), "before");
+	expect((await lookup(top, { EDIT: join(sub, "data") })).outcome).toBe("live");
+	await expectOutcome("checked", "the edited bytes");
+});
+
+test.if(posix)("dev-shell lookup reuses a path input whose probes stay inside it", async () => {
+	const { top, git } = submoduleCheckout();
+	const sub = join(top, "sub");
+	const lookup = fakeNix();
+	writeFileSync(join(top, "README"), "1");
+	const probe = async (source: string) => {
+		writeFileSync(join(sub, "nix.nix"), source);
+		git(sub, "add", "nix.nix");
+		return [(await lookup(top)).outcome, (await lookup(top)).outcome];
+	};
+	// The whole tracked tree keys these, so an absent file appearing is a key change.
+	expect(await probe("if builtins.pathExists ./crate-config.nix then 1 else 0")).toEqual(["checked", "hit"]);
+	expect(await probe("builtins.readDir ../sub/nix")).toEqual(["checked", "hit"]);
+	for (const source of [
+		'builtins.pathExists (self + "/go.mod")',
+		"builtins.pathExists ../toolchain.nix",
+		"builtins.pathExists ./${name}.nix",
+		"builtins.tryEval 1",
+	])
+		expect(await probe(source), source).toEqual(["live", "live"]);
+});
+
+test.if(posix)("dev-shell lookup stays live for path inputs no copy of the checkout reproduces", async () => {
+	const lookup = fakeNix();
+	const twice = async (top: string, why: string) => {
+		writeFileSync(join(top, "README"), "edited");
+		for (const _ of [0, 1]) expect((await lookup(top)).outcome, why).toBe("live");
+	};
+	for (const [why, locked] of [
+		["absolute", { type: "path", path: tempDir() }],
+		["outside", { type: "path", path: "../outside" }],
+		["the flake itself", { type: "path", path: "./" }],
+		["a missing directory", { type: "path", path: "./nix" }],
+	] as const)
+		await twice(submoduleCheckout({ sub: { type: "path", path: "./sub" }, other: locked }).top, why);
+	const chained = submoduleCheckout();
+	const lock = JSON.parse(readFileSync(join(chained.top, "flake.lock"), "utf8"));
+	lock.nodes.sub.parent = ["other"];
+	writeFileSync(join(chained.top, "flake.lock"), JSON.stringify(lock));
+	await twice(chained.top, "relative to another input");
+	const nested = submoduleCheckout();
+	chained.git(join(nested.top, "sub"), "submodule", "add", "-q", nested.child, "inner");
+	await twice(nested.top, "a submodule inside the submodule");
+	const clone = tempDir();
+	execFileSync("git", ["clone", "-q", nested.top, clone], { stdio: "ignore" });
+	await twice(clone, "an uninitialized submodule");
+	const unborn = initRepository(tempDir());
+	chained.git(unborn, "submodule", "add", "-q", nested.child, "sub");
+	writeFileSync(join(unborn, "flake.nix"), "{}");
+	writeFileSync(join(unborn, "flake.lock"), readFileSync(join(nested.top, "flake.lock")));
+	chained.git(unborn, "add", "-A");
+	await twice(unborn, "a checkout with no commit");
+});
+
+test.if(posix)("worktrees of one clone share a verified dev shell, and other clones do not", async () => {
+	const top = initRepository(tempDir());
+	const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	const bin = tempDir();
+	const nix = join(bin, "nix");
+	const log = join(bin, "log");
+	// CHECKOUT stands in for a shell that captures its checkout, which the filtered copy cannot reproduce.
+	writeFileSync(
+		nix,
+		'#!/bin/sh\necho >> "$LOG"\nif [ -n "$CHECKOUT" ]; then echo "$PWD.drv"; else echo "$DRV"; fi\n',
+		{
+			mode: 0o755,
+		},
+	);
+	const drv = join(bin, "shell.drv");
+	writeFileSync(drv, "");
+	const patterns = ["flake.nix", "flake.lock"];
+	const evaluations = async (dir: string, extra: Record<string, string> = {}) => {
+		writeFileSync(log, "");
+		const env = { XDG_CACHE_HOME: join(bin, "cache"), DRV: drv, LOG: log, ...extra };
+		expect(await cachedDevShell({ top: dir, nix, name: "default", env, patterns, useCache: true })).toBe(drv);
+		return readFileSync(log, "utf8").length;
+	};
+	for (const path of ["flake.nix", "flake.lock"]) writeFileSync(join(top, path), "{}");
+	git(top, "add", "-A");
+	git(top, "commit", "-q", "-m", "flake");
+	const worktree = join(tempDir(), "worktree");
+	git(top, "worktree", "add", "-q", "--detach", worktree);
+	const clone = join(tempDir(), "clone");
+	execFileSync("git", ["clone", "-q", top, clone], { stdio: "ignore" });
+
+	expect(await evaluations(top)).toBe(2);
+	expect(await evaluations(worktree)).toBe(0);
+	expect(await evaluations(top)).toBe(0);
+	// NixOS sets NIX_PATH everywhere, so it keys the entry rather than turning the cache off.
+	expect(await evaluations(top, { NIX_PATH: "nixpkgs=/a" })).toBe(2);
+	expect(await evaluations(worktree, { NIX_PATH: "nixpkgs=/a" })).toBe(0);
+	// Another clone with the same bytes still verifies its own.
+	expect(await evaluations(clone)).toBe(2);
+	// A declared input edited in one worktree misses there alone.
+	writeFileSync(join(worktree, "flake.nix"), "{ }");
+	expect(await evaluations(worktree)).toBe(2);
+	expect(await evaluations(top)).toBe(0);
+
+	// A shell bound to its checkout is never cached, so none is shared.
+	writeFileSync(join(worktree, "flake.lock"), "{ }");
+	await expect(evaluations(worktree, { CHECKOUT: "1" })).rejects.toThrow("captures self directly");
 });
 
 test.if(posix)("a clean file a checkout filter or encoding converts counts as its own bytes", () => {

@@ -7,7 +7,7 @@
 import { basename } from "node:path";
 
 import { type SimpleCommand, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
-import { eachLine, parseLine } from "./messages";
+import { eachLine, parseLine } from "./transcript-parse";
 
 /** One post of a PR body by the session, and the `Agent:` entries it introduced, in the order it wrote them. */
 export interface Posted {
@@ -384,7 +384,8 @@ function editTarget(first: string | undefined): { number: number; repository: st
 	return url ? { number: Number(url[2]), repository: url[1]! } : null;
 }
 
-const PULL_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
+/** A GitHub PR URL: its `owner/repo` and number. */
+export const PULL_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
 
 /** The PR an output names: the first PR URL in it, as `gh` prints, or a forge tool's answer naming its repository and number. */
 function target(output: string): { repository: string; number: number } | null {

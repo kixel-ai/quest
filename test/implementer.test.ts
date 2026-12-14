@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { implementerLine, invokingSession, latestModel, sessionWriter } from "../packages/cli/src/implementer";
 import { saveRouting } from "../packages/cli/src/routing";
-import type { Session, Spent } from "../packages/cli/src/usage";
+import type { Session, Spent } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";
 
 const line = (value: object) => `${JSON.stringify(value)}\n`;
@@ -36,6 +36,7 @@ const session = (harness: string, id: string, files: string[], extra: Partial<Se
 	cost: 1,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files,
 	...extra,
 });

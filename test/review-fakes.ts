@@ -16,7 +16,6 @@ import { delimiter, join } from "node:path";
 import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
-import { sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { stubEnv } from "./stubs";
@@ -61,12 +60,13 @@ const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
 	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
 	reason: "Checked against the head.",
 }));
-let reply = process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
+let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
 try {
 	const parsed = JSON.parse(reply);
 	if (parsed && typeof parsed === "object" && !("earlier" in parsed)) reply = JSON.stringify({ ...parsed, earlier });
 	// Each finding above low carries the next earlier one kept open, in order; the rest are new.
-	const final = JSON.parse(reply);
+	const final = { reviewed: true, ...JSON.parse(reply) };
+	reply = JSON.stringify(final);
 	const kept = (Array.isArray(final.earlier) ? final.earlier : []).filter((each) => each.disposition === "open").map((each) => each.finding);
 	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
 	if (earlier.length > 0 && Array.isArray(final.findings)) reply = JSON.stringify({ ...final, findings: final.findings.map(carry) });
@@ -74,10 +74,6 @@ try {
 } catch {}
 `;
 
-/**
- * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
- * advisor's, else the classifier's, FAKE_RISK, or low.
- */
 /** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
 const IDS = (tag: string) =>
 	`[...stdin.split("<${tag}>")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1])`;
@@ -93,7 +89,11 @@ const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) 
  */
 const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), recommendation: t.recommendation ?? null, redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
 
-const RISK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
+/**
+ * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
+ * advisor's.
+ */
+const ASK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? "{}")`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -122,14 +122,13 @@ const logged = (call) => {
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
  * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_UNREACHABLE has Codex's provider refuse
- * connections, failing the turn once its retries are bounded. FAKE_CLASSIFY fails
- * the classifier's turn of each `<harness>-rejected` or `<harness>-limited` it
- * lists, the same way. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
+ * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
- * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
+ * findings reply, and FAKE_REPAIR the reply to a schema repair turn. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * peer reports a limit. FAKE_HANG_STATUS hangs Codex's status check. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
+ * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
 export const FAKES: Record<string, string> = {
@@ -143,7 +142,9 @@ const extra = argv.includes("--add-dir") ? argv[argv.indexOf("--add-dir") + 1] :
 const readable = extra && Object.fromEntries(fs.readdirSync(extra).map((name) => [name, fs.readFileSync(require("node:path").join(extra, name), "utf8")]));
 const promptFile = argv[argv.indexOf("--append-system-prompt-file") + 1];
 const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileSync(promptFile, "utf8") : undefined;
-logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions });
+// The checkout's src/lib.ts, so a test sees which head the turn read.
+const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
+logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
 // FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
 const only = process.env.FAKE_FAILS?.split(",");
@@ -174,6 +175,18 @@ if (rejected) {
 const schemaText = argv.includes("--json-schema") ? at("--json-schema") : "";
 const findingsTurn = argv.includes("--resume") || (schemaText !== "" && JSON.parse(schemaText).required?.includes("findings"));
 const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
+// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
+const endsWithoutResult = () => {
+	const how = fake("FAKE_NO_RESULT");
+	if (how === undefined) return;
+	if (/^SIG/.test(how)) process.kill(process.pid, how);
+	else process.exit(Number(how));
+};
+// FAKE_NO_RESULT_TURN limits it to the findings turn.
+if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN)) {
+	console.log(JSON.stringify({ type: "system", session_id: sessionId }));
+	endsWithoutResult();
+}
 // A turn that fails without the CLI's error, its reply only quoting a limit's message.
 if (process.env.FAKE_QUOTED && findingsTurn) {
 	result({ session_id: sessionId, result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
@@ -198,18 +211,8 @@ if (process.env.FAKE_CROSS_CRASH && stdin.includes("<peer-findings>")) {
 	process.exit(1);
 }
 const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
-const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
 if (argv.includes("--session-id") && argv.includes("--json-schema") && !findingsTurn) {
-	if (failing.includes("claude-rejected")) {
-		result({ session_id: at("--session-id"), is_error: true, api_error_status: 401, result: "Failed to authenticate. API Error: 401 Invalid bearer token" });
-		process.exit(1);
-	}
-	if (failing.includes("claude-limited")) {
-		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
-		result({ session_id: at("--session-id"), is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
-		process.exit(1);
-	}
-	const reply = failing.includes("claude-unusable") ? JSON.stringify({ tier: "huge", reason: "x" }) : ${RISK_REPLY};
+	const reply = ${ASK_REPLY};
 	result({
 		session_id: at("--session-id"),
 		result: reply,
@@ -220,6 +223,7 @@ if (argv.includes("--session-id") && argv.includes("--json-schema") && !findings
 	result({
 		session_id: at("--session-id"),
 		result: "Found an off-by-one.",
+		...JSON.parse(process.env.FAKE_REVIEW_RESULT ?? "{}"),
 		usage,
 		modelUsage: {
 			"claude-small": { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
@@ -248,6 +252,15 @@ const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : arg
 const effort = argv.find((arg) => arg.startsWith("model_reasoning_effort="))?.split("=")[1]?.replace(/^"|"$/g, "");
 const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
+// FAKE_HANG_STATUS names a FIFO that a descendant holds open, sharing the status check's pipes, while the check hangs.
+if (argv[0] === "login" && fake("FAKE_HANG_STATUS")) {
+	// FAKE_ESCAPE has it leave the check's process group, saving its PID beside the FIFO before opening it, so the PID
+	// is there once the FIFO's reader sees it open.
+	const hold = 'const [fifo, escape] = process.argv.slice(1); const fs = require("node:fs"); if (escape) fs.writeFileSync(fifo + ".pid", String(process.pid)); fs.openSync(fifo, "w"); setInterval(() => {}, 1000);';
+	require("node:child_process").spawn(process.execPath, ["-e", hold, fake("FAKE_HANG_STATUS"), process.env.FAKE_ESCAPE ?? ""], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
+	setInterval(() => {}, 1000);
+	return;
+}
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
 // Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
 // runs it unconfined; otherwise it starts and denies every write.
@@ -266,9 +279,18 @@ if (pid ? !fs.existsSync(pid) : ready) {
 	// with FIFOs, once they are done, since a JavaScript handler cannot run while a FIFO's open blocks.
 	const slowExit = () => process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
 	if (pid) {
+		const published = process.env.FAKE_HANG_READY;
 		if (ready) fs.readFileSync(ready + ".waiting");
-		else slowExit();
+		else if (!published) slowExit();
 		fs.writeFileSync(pid, String(process.pid));
+		if (published) {
+			// Its open blocks until the test reads, so the handler comes after it: a SIGTERM then, as from a test that
+			// timed out, still ends it.
+			const fd = fs.openSync(published, "w");
+			if (!ready) slowExit();
+			fs.writeSync(fd, String(process.pid));
+			fs.closeSync(fd);
+		}
 	}
 	if (ready) {
 		event({ type: "thread.started", thread_id: "thread-1" });
@@ -338,30 +360,23 @@ const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
 const schemaPath = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : undefined;
 const findingsTurn = argv[1] === "resume" || (schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings"));
 if (argv[1] === "review") {
-	event({ type: "thread.started", thread_id: model === "gpt-6.2-astra" ? "thread-astra" : "thread-1" });
-	message("Found an off-by-one.");
+	// Native review reports only the parent ID. Its child reads the diff and returns a summary.
+	event({ type: "thread.started", thread_id: "parent" });
+	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
-	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-classify";
+	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-ask";
 	event({ type: "thread.started", thread_id: threadId });
-	const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
-	if (failing.includes("codex-rejected")) {
-		event({ type: "turn.failed", error: { message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header" } });
-		process.exit(1);
-	}
-	if (failing.includes("codex-limited")) {
-		const message = "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
-		event({ type: "turn.failed", error: { message } });
-		process.exit(1);
-	}
-	message(failing.includes("codex-unusable") ? "not JSON" : ${RISK_REPLY});
+	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
-	const threadId = argv[1] === "resume" ? argv[argv.length - 2] : "thread-" + require("node:crypto").randomUUID().slice(0, 8);
+	const threadId = argv[1] === "resume" ? process.env.FAKE_REPAIR_SESSION ?? argv.at(-2)
+		: stdin.startsWith("The branch is now at ") ? "thread-" + require("node:crypto").randomUUID().slice(0, 8) : "thread-1";
 	event({ type: "thread.started", thread_id: threadId });
 	message("Checking the findings.");
 	${REPLY}
-	message(reply);
+	message(threadId === "parent" ? JSON.stringify({ reviewed: false, score: 9, rationale: "No reads.", findings: [] })
+		: process.env.FAKE_CODEX_REPLY ?? reply);
 	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
 }
 `,
@@ -398,7 +413,14 @@ if (argv[0] === "models") {
 	console.log("gemini-4-neon-high\tGemini 4 Neon (High)");
 	process.exit(0);
 }
-const conversation = "conversation-ask";
+const schemaPath = argv.includes("--json-schema") ? argv[argv.indexOf("--json-schema") + 1] : undefined;
+const findingsTurn = schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings");
+const resumeAt = argv.indexOf("--resume");
+const conversation = resumeAt >= 0
+	? process.env.FAKE_REPAIR_SESSION ?? argv[resumeAt + 1]
+	: findingsTurn
+		? "conversation-1"
+		: "conversation-ask";
 const event = (value) => console.log(JSON.stringify(value));
 const result = (fields, ...steps) => {
 	for (const [index, step] of steps.entries())
@@ -413,13 +435,27 @@ const fail = (error) => {
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
+// A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
+const endsWithoutResult = () => {
+	const how = fake("FAKE_NO_RESULT");
+	if (how === undefined) return;
+	if (/^SIG/.test(how)) process.kill(process.pid, how);
+	else process.exit(Number(how));
+};
+if (fake("FAKE_NO_RESULT")) endsWithoutResult();
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
 	process.exit(1);
 }
-const reply = ${RISK_REPLY};
-result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
+if (findingsTurn) {
+	${REPLY}
+	const out = stdin.includes("<validation-error>") ? reply : (process.env.FAKE_AGY_REPLY ?? reply);
+	result({ response: out + "\\n", structured_output: JSON.parse(out) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
+} else {
+	const reply = ${ASK_REPLY};
+	result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
+}
 `,
 };
 
@@ -449,6 +485,8 @@ export interface Call {
 	instructions?: string;
 	/** The files of the directory a Claude Code turn was let read beside the checkout, as they stood. */
 	readable?: Record<string, string> | undefined;
+	/** The checkout's `src/lib.ts` as a Claude Code turn read it, if any. */
+	lib?: string;
 	/** The files of an Antigravity turn's directory, beside and in its working directory, as it ran. */
 	workspace?: Record<string, string> | null;
 }
@@ -541,9 +579,8 @@ export function setup(
 		"FAKE_HANG",
 		"FAKE_HANG_CLAUDE",
 		"FAKE_HANG_CODEX",
+		"FAKE_HANG_READY",
 		"FAKE_DISPOSITION",
-		"FAKE_RISK",
-		"FAKE_CLASSIFY",
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
@@ -585,20 +622,6 @@ export function without(s: Setup, name: string): void {
 	only(s, ...readdirSync(s.bin));
 }
 
-/**
- * Classify `s`'s head with the fakes as they stand and keep only that classification, which a later round on the same
- * head reuses, so a test of how the reviewers' CLIs run sees no classifier turn and no earlier round.
- */
-export async function classified(s: Setup): Promise<void> {
-	const first = await quest("--root", s.repo, "review");
-	if (first.code !== 0) throw new Error(first.stderr);
-	const path = sessionFile(join(s.repo, ".git"), "feature");
-	const { branch, classified, floor } = JSON.parse(readFileSync(path, "utf8"));
-	writeFileSync(path, JSON.stringify({ branch, sessions: [], tallies: [], classified, floor }));
-	const log = join(s.bin, "..", "calls");
-	for (const name of readdirSync(log)) rmSync(join(log, name));
-}
-
 /** The effort a Codex or Claude Code turn runs at, or null for a status check. */
 export function effortOf(call: Call): string | null {
 	const flag = call.argv.indexOf("--effort");
@@ -638,14 +661,20 @@ export async function questFrom(
 	return { code, stdout, stderr };
 }
 
-/** Run the CLI as `quest` does, prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
-export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-	const before = process.env.QUEST_USER_ASKED;
-	process.env.QUEST_USER_ASKED = "1";
+/** Run the CLI as `quest` does, prefixed with `<name>=1`. */
+async function prefixed(name: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const before = process.env[name];
+	process.env[name] = "1";
 	try {
 		return await quest(...args);
 	} finally {
-		if (before === undefined) delete process.env.QUEST_USER_ASKED;
-		else process.env.QUEST_USER_ASKED = before;
+		if (before === undefined) delete process.env[name];
+		else process.env[name] = before;
 	}
 }
+
+/** Run the CLI prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
+export const asked = (...args: string[]) => prefixed("QUEST_USER_ASKED", args);
+
+/** Run the CLI prefixed with `QUEST_AFK_UNLOCK=1`, as an unattended `/quest-afk` session unlocks a checkpoint. */
+export const afk = (...args: string[]) => prefixed("QUEST_AFK_UNLOCK", args);

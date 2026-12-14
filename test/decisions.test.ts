@@ -3,16 +3,15 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../packages/core/src/core";
 import {
-	decisionRows,
-	firstSent,
-	sessionAnswers,
-	sessionDecisions,
-	sessionPosts,
-	wilson,
-} from "../packages/cli/src/decisions";
-import type { Pull, Session } from "../packages/cli/src/usage";
+	type DecisionRecord,
+	type Role,
+	type SessionRecord,
+	afkUnsure,
+	parseDecisions,
+} from "../packages/core/src/core";
+import { firstSent, sessionAnswers, sessionDecisions, sessionPosts } from "../packages/cli/src/decisions";
+import type { Pull, Session } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";
 
 const lines = (...records: object[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
@@ -91,6 +90,7 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 		cost: 1,
 		complete: true,
 		skippedLines: 0,
+		deferredBytes: 0,
 		files,
 		...extra,
 	};
@@ -109,11 +109,9 @@ const record = (role: Role, pulls: number[], arm: "A" | "B" | null = null, rules
 const pull = (number: number, body: string): Pull => ({
 	number,
 	url: `https://github.com/acme/proj/pull/${number}`,
-	title: "A",
 	branch: "quest/m0/a",
 	repository: "acme/proj",
 	state: "open",
-	draft: true,
 	created: 0,
 	closed: null,
 	body,
@@ -405,6 +403,36 @@ describe("sessionDecisions", () => {
 		// Another fork's PR from a branch of the same name replaces nothing.
 		expect(on([merged, replacement("2026-11-06T09:45:00Z", "stranger/proj")])).toEqual([7]);
 	});
+
+	test("names the one repository PR a question links, else a coordinator's names none while a writer's reads its branch", () => {
+		const at = (time: string) => Date.parse(time);
+		const ask = (id: string, minute: number, text: string, header = "H") =>
+			asked(id, `2026-11-06T10:0${minute}:00Z`, 1_000, [question(text, header, ["x (Recommended)"])], {
+				[text]: "x",
+			});
+		const path = transcript(
+			...ask("q1", 1, "Merge https://github.com/acme/proj/pull/8 now?"),
+			...ask("q2", 2, "Which store?"),
+			// Two of the repository's PRs, one only in the header.
+			...ask("q3", 3, "Land https://github.com/acme/proj/pull/8 first?", "https://github.com/acme/proj/pull/7"),
+			// Another repository's PR, and a link to the same PR twice in another case.
+			...ask("q4", 4, "Pick https://github.com/other/proj/pull/8?"),
+			...ask("q5", 5, "Pick https://github.com/Acme/Proj/pull/8, i.e. https://github.com/acme/proj/pull/8?"),
+			// A number the repository has no such PR for.
+			...ask("q6", 6, "Pick https://github.com/acme/proj/pull/99?"),
+			// Two links, one to a PR not read, which still makes it ambiguous.
+			...ask("q7", 7, "Land https://github.com/acme/proj/pull/8 or https://github.com/acme/proj/pull/99?"),
+		);
+		// The session sits on #7's branch throughout, as a coordinator may while asking about another PR.
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const pulls = [pull(7, BODY), { ...pull(8, ""), branch: "quest/m0/b" }];
+		const on = (role: Role) =>
+			build([path], role, { branches }, { record: record(role, [7]), pulls }).map((d) => d.number);
+		for (const role of ["coordinating", "merging", "advising", "auditing"] as const)
+			expect(on(role)).toEqual([8, null, null, null, 8, null, null]);
+		for (const role of ["implementing", "planning", "breaking", "iterating", "reviewing"] as const)
+			expect(on(role)).toEqual([8, 7, 7, 7, 8, 7, 7]);
+	});
 });
 
 test("each entry a post introduced is one unasked decision, indexed apart, on the PR its post or branch names", () => {
@@ -606,67 +634,65 @@ test("no question words or option labels leave the host, only the category and h
 	expect(parseDecisions({ decisions: [plain!] }).decisions).toHaveLength(1);
 });
 
-test("wilson gives the 95% score interval, none without trials", () => {
-	expect(wilson(0, 0)).toBeNull();
-	const { low, high } = wilson(8, 10)!;
-	expect(low).toBeCloseTo(0.4902, 4);
-	expect(high).toBeCloseTo(0.9433, 4);
-	expect(wilson(5, 5)!.high).toBe(1);
-	expect(wilson(0, 5)!.low).toBeCloseTo(0, 10);
-});
+describe("afkUnsure", () => {
+	const unsure = "- AFK (unsure): kept the cache — cheaper (alternatives: drop it)";
 
-test("decisionRows groups by rules, category, and asker, counting answers, PRs, escapes, and the median wait", () => {
-	const decision = (index: number, extra: Partial<DecisionRecord>): DecisionRecord => ({
-		repository: "acme/proj",
-		number: 7,
-		session: "s1",
-		index,
-		at: "2026-11-06T09:00:00.000Z",
-		title: "Q",
-		actor: { role: "implementing", harness: "claude", model: "m", effort: "high", arm: null, cohort: null },
-		category: "scope",
-		surfaced: true,
-		recommended: "a",
-		picked: "a",
-		answer: "agreed",
-		load: { prompts: index, waiting: 0, answerMs: 1_000 * index },
-		rulesVersion: "v1",
-		...extra,
+	test("counts each unsettled AFK (unsure) item in ## Decisions, loose about case and emphasis", () => {
+		const body = [
+			"Summary.",
+			"",
+			"## Decisions",
+			"",
+			unsure,
+			"- AFK: renamed the flag — clearer (alternatives: keep it)",
+			"* **AFK (unsure):** split the module",
+			"  1. afk (Unsure): nested under another item",
+			"- Agent: kept the old test",
+			"",
+			"## Follow-ups",
+		].join("\n");
+		expect(afkUnsure(body)).toBe(3);
 	});
-	// #7 escaped its first week, and counts once for its two decisions; #8 merged too recently to judge; #10's one
-	// decision was answered after it merged, so it judges nothing.
-	const merged = Date.parse("2026-11-07T00:00:00Z");
-	const rows = decisionRows(
-		[
-			decision(1, {}),
-			decision(2, { answer: "other-option", number: 8 }),
-			decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
-			decision(4, { answer: "override", number: null }),
-			decision(5, { category: "merge-pick", number: 9 }),
-			decision(6, { rulesVersion: "v2" }),
-			decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
-		],
-		new Map([
-			[7, { merged, escaped: true }],
-			[8, { merged, escaped: null }],
-			[9, { merged, escaped: false }],
-			[10, { merged, escaped: true }],
-		]),
-	);
-	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.pulls, r.answered, r.agreed])).toEqual([
-		["v1", "merge-pick", 1, 1, 1, 1],
-		["v1", "scope", 4, 2, 3, 1],
-		["v2", "scope", 1, 1, 1, 1],
-		["v3", "scope", 1, 1, 1, 1],
-	]);
-	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
-	expect(rows[1]!.agreement).toEqual(wilson(1, 3));
-	expect(rows.map((r) => [r.judged, r.escaped])).toEqual([
-		[1, 0],
-		[1, 1],
-		[1, 1],
-		[0, 0],
-	]);
-	expect(rows[1]!.escape).toEqual(wilson(1, 1));
-	expect(rows[3]!.escape).toBeNull();
+
+	test("skips items /quest-back rewrote to Maintainer:", () => {
+		const settled = "## Decisions\n\n- Maintainer: kept the cache — cheaper (alternatives: drop it)\n";
+		expect(afkUnsure(settled)).toBe(0);
+		expect(afkUnsure(`${settled}${unsure}\n`)).toBe(1);
+	});
+
+	test("skips examples in code fences, lines outside ## Decisions, and continuation lines", () => {
+		const body = [
+			unsure,
+			"",
+			"## Waiting",
+			"",
+			unsure,
+			"",
+			"## Decisions",
+			"",
+			"```md",
+			unsure,
+			"```",
+			"~~~",
+			unsure,
+			"~~~",
+			"- Agent: wrapped onto a lazy line",
+			"AFK (unsure): not an item of its own",
+			"",
+			"### Notes",
+			"",
+			"Prose mentioning AFK (unsure): is no item.",
+			"",
+			"## Plan",
+			"",
+			unsure,
+		].join("\n");
+		expect(afkUnsure(body)).toBe(0);
+		expect(afkUnsure(body.replace("## Plan", "### Plan"))).toBe(1);
+	});
+
+	test("reads no ## Decisions heading inside a fence as the section", () => {
+		expect(afkUnsure(`\`\`\`\n## Decisions\n\n${unsure}\n\`\`\`\n`)).toBe(0);
+		expect(afkUnsure("No sections.")).toBe(0);
+	});
 });

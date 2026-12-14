@@ -31,6 +31,7 @@ import {
 	type LandMethod,
 	MergeWorktree,
 	type Plan,
+	type Waiting,
 	readPull,
 	type RemoteRead,
 	requiredChecks,
@@ -97,6 +98,8 @@ export interface OwnQueue {
 	refuseForks?: boolean;
 	/** Whether this process has pruned the queue branches an earlier one left behind. */
 	pruned?: boolean;
+	/** Each waiting pick's `head base` this process last checked against the base, so it checks and logs once per pair. */
+	triaged?: Map<number, string>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -422,18 +425,28 @@ class Queue {
 		}
 	}
 
-	/** Cancel every unfinished run on a queue branch, and delete the branch. */
+	/** Latest attempt only, so a failed prior attempt never changes a rerun's result. */
+	jobs(run: ObjectValue) {
+		const path = `/repos/${this.name}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
+		return listed(this.github, path, "jobs");
+	}
+
+	/** Cancel unfinished builds, leaving a trailing telemetry job alone, and delete the branch. */
 	async clear(branch: string): Promise<void> {
 		const runs = await listed(
 			this.github,
 			`/repos/${this.name}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100`,
 			"workflow_runs",
 		);
-		for (const run of runs.filter((item) => item.status !== "completed"))
+		for (const run of runs.filter((item) => item.status !== "completed")) {
+			const jobs = await this.jobs(run);
+			// A run without visible jobs may still be waiting to start.
+			if (jobs.length && jobs.every((job) => job.status === "completed" || job.name === "post")) continue;
 			await this.github.request(`/repos/${this.name}/actions/runs/${Number(run.id)}/cancel`, {
 				method: "POST",
 				allow: [409],
 			});
+		}
 		await this.delete(`refs/heads/${branch}`);
 	}
 
@@ -576,6 +589,67 @@ class Queue {
 		return { base: plan.base.sha, members, tip, started: "" };
 	}
 
+	/**
+	 * Check each pick waiting on required checks against the base, once per head and base. GitHub runs no PR workflow
+	 * on a head that conflicts with its base, so its checks never report and it would wait unseen: a conflict drops it
+	 * for the land fixer, as {@link assemble} does, and a clean merge logs what it waits on and leaves it unbuilt.
+	 */
+	async triage(plan: Plan, waits: Waiting[]): Promise<void> {
+		const { root, read } = this.queue;
+		const triaged = (this.queue.triaged ??= new Map());
+		const key = (entry: Entry) => `${entry.head} ${plan.base.sha}`;
+		const live = new Set(waits.map(({ entry }) => entry.number));
+		for (const number of triaged.keys()) if (!live.has(number)) triaged.delete(number);
+		const fresh: Waiting[] = [];
+		for (const wait of waits) {
+			if (wait.pending.length === 0 || triaged.get(wait.entry.number) === key(wait.entry)) continue;
+			if (await this.stands(wait.entry)) fresh.push(wait);
+		}
+		if (fresh.length === 0) return;
+		await read(root, [
+			"fetch",
+			"--quiet",
+			"--no-tags",
+			this.remote,
+			plan.base.sha,
+			...new Set(fresh.map(({ entry }) => entry.head)),
+		]);
+		const worktree = new MergeWorktree(root, plan.base.sha);
+		try {
+			for (const { entry, pending } of fresh) {
+				const merged = worktree.merge(entry.head, plan.base.sha);
+				if ("reason" in merged) {
+					const { pick } = await this.pickOf(entry);
+					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
+				} else {
+					this.lines.push(`waiting ${entry.number} ${entry.head} on ${pending.join(", ")}`);
+				}
+				triaged.set(entry.number, key(entry));
+			}
+		} finally {
+			worktree.close();
+		}
+	}
+
+	/**
+	 * Whether `entry` is still the live pick, so {@link triage} may drop it: open, at its pinned head, armed by the same
+	 * request, and unheld (another session holding it may be fixing it). A fork or uncleared contributor's head is left
+	 * alone, since the land fixer would refuse it.
+	 */
+	private async stands(entry: Entry): Promise<boolean> {
+		const pull = await readPull(this.github, entry.id);
+		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
+		return (
+			pull.state === "OPEN" &&
+			string(pull.headRefOid) === entry.approved &&
+			request !== null &&
+			string(request.enabledAt) === entry.enabledAt &&
+			!isHeld(pull) &&
+			!isFork(pull, this.name) &&
+			(await this.uncleared(entry)) === null
+		);
+	}
+
 	/** `candidate` committed again with a fresh date, the same trees on the same base, so its push fires a new run. */
 	recommit(candidate: Candidate): Candidate {
 		const date = this.date(candidate.started);
@@ -595,6 +669,11 @@ class Queue {
 		const ref = `refs/heads/${branch}`;
 		// A branch an earlier candidate left behind, as before a crash, is replaced.
 		const lease = (await remoteHead(root, this.remote, ref, read)) ?? "";
+		// Another checkout may have pushed it, so fetch it to diff workflows against. A head that moved or went away before
+		// the fetch fails the pass, and the next pass looks it up again.
+		if (lease !== "" && tryGit(root, ["cat-file", "-e", `${lease}^{commit}`]).status !== 0) {
+			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, lease]);
+		}
 		const workflows = touchesWorkflows(root, candidate.base, candidate.tip);
 		const pushed = await push(this.github, root, {
 			remote: this.remote,
@@ -658,7 +737,7 @@ class Queue {
 		const blocks = jobBlocks(jobs);
 		const missing =
 			jobs.length === 0 && reason !== "merge_conflict"
-				? "\n\nThe watcher found no failing job in the queue build's runs."
+				? `\n\n${detail || "The watcher found no failing job in the queue build's runs."}`
 				: "";
 		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head, this.fixing, runner)}${missing}`;
 		this.data.drop = { entry, removal, comment, blocks };
@@ -708,13 +787,17 @@ class Queue {
 	 * pushed again intact, once, when its runner failed before its code ran, and is otherwise bisected: its members
 	 * become the suspects, whose first half builds next, at no cost to any of them.
 	 */
-	async fail(reason: Exclude<DropReason, "merge_conflict">, jobs: (FailedJob & { log: string })[]): Promise<void> {
+	async fail(
+		reason: Exclude<DropReason, "merge_conflict">,
+		jobs: (FailedJob & { log: string })[],
+		detail = "",
+	): Promise<void> {
 		const active = this.data.active!;
 		if (active.members.length === 1) {
 			await this.clear(candidateBranch(this.base));
 			this.data.active = undefined;
 			const [{ entry, pick }] = active.members;
-			return this.drop(entry, pick, active.base, reason, jobs);
+			return this.drop(entry, pick, active.base, reason, jobs, detail);
 		}
 		if (reason === "failed_checks" && !active.infraRetried && runnerFailure(jobs)) {
 			await this.clear(candidateBranch(this.base));
@@ -733,6 +816,19 @@ class Queue {
 	 */
 	async land(runs: ObjectValue[]): Promise<void> {
 		const active = this.data.active!;
+		// Actions may wait for quota. Revalidate the picks after that wait, just before pushing.
+		const workflows: number[] = [];
+		for (const run of runs) {
+			if (typeof run.workflow_id !== "number") continue;
+			if (run.conclusion === "success") workflows.push(run.workflow_id);
+			else if (run.status !== "completed") {
+				// The required check can pass long before the telemetry runner starts.
+				const jobs = await this.jobs(run);
+				const build = jobs.filter((job) => job.name !== "post");
+				if (build.length && build.length < jobs.length && build.every((job) => job.conclusion === "success"))
+					workflows.push(run.workflow_id);
+			}
+		}
 		for (const { entry } of active.members) {
 			const pull = await readPull(this.github, entry.id);
 			const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
@@ -750,9 +846,6 @@ class Queue {
 			this.settled = true;
 			return this.abandon();
 		}
-		const workflows = runs.flatMap((run) =>
-			run.conclusion === "success" && typeof run.workflow_id === "number" ? [run.workflow_id] : [],
-		);
 		active.landing = { settled: [], workflows };
 		this.save();
 		const { root, read, token } = this.queue;
@@ -1057,7 +1150,7 @@ export async function ownPass(
 					conclusion: "neutral",
 					title: "Left the queue",
 					summary: held.has(entry.number)
-						? "Another session holds this pull request."
+						? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
 						: "The pick ended while it was building.",
 				});
 			}
@@ -1078,7 +1171,11 @@ export async function ownPass(
 			const status = await own.status(required);
 			const url = status.runs.map((run) => string(run.html_url)).at(0);
 			if (status.failing.length > 0) {
-				await own.fail("failed_checks", await failingJobs(github, own.name, status.runs, false));
+				await own.fail(
+					"failed_checks",
+					await failingJobs(github, own.name, status.runs, false),
+					`Failing required checks: ${status.failing.join(", ")}.`,
+				);
 				probeDigest = undefined;
 				again ||= own.data.active === undefined;
 			} else if (status.pending.length > 0) {
@@ -1153,9 +1250,21 @@ export async function ownPass(
 		}
 	}
 
+	await own.triage(plan, plan.waiting ?? []);
+
 	const open = new Set<number>();
 	const current = own.data.active;
 	const members = new Set(current?.members.map(({ entry }) => entry.number));
+	queue.report?.snapshot(
+		plan.queue
+			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number))
+			.map(({ number, enabledAt }) => ({
+				number,
+				pick: enabledAt,
+				testing: members.has(number),
+				started: members.has(number) ? current?.started : undefined,
+			})),
+	);
 	const waiting = plan.queue.filter(
 		(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !members.has(entry.number),
 	);
@@ -1184,7 +1293,8 @@ export async function ownPass(
 				? {
 						status: "queued",
 						title: "Held",
-						summary: "Another session holds this pull request; it keeps its place until the hold clears.",
+						summary:
+							"A hold keeps this pull request (another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles); it keeps its place until the hold clears.",
 					}
 				: suspected(entry)
 					? {
@@ -1200,13 +1310,14 @@ export async function ownPass(
 		);
 	}
 	// A pick waiting on its own required checks or an approval shows what, so the wait is never silent.
-	for (const pending of plan.waiting ?? []) {
-		open.add(pending.number);
+	for (const { entry, pending, approval } of plan.waiting ?? []) {
+		if (own.ended.has(entry.number)) continue;
+		open.add(entry.number);
 		const waits = [
-			...pending.pending.map((name) => `the required check or workflow \`${name}\` to pass`),
-			...(pending.approval ? [`an approving review, which ${base} requires`] : []),
+			...pending.map((name) => `the required check or workflow \`${name}\` to pass`),
+			...(approval ? [`an approving review, which ${base} requires`] : []),
 		];
-		await own.show(pending.number, pending.head, {
+		await own.show(entry.number, entry.head, {
 			status: "queued",
 			title: "Waiting",
 			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,

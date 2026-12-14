@@ -1,9 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-	addsPlans,
+	afkUnsure,
 	branchQuest,
-	type ChangedFile,
-	changedPaths,
 	forgeJson,
 	handBackWaits,
 	handedBack,
@@ -13,7 +11,6 @@ import {
 	onMaintainer,
 	parse,
 	questBranch,
-	RISK_FILE,
 	refused,
 	type Status,
 	waits,
@@ -51,6 +48,7 @@ import { DERIVATION } from "./rederive.gen";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
 import { localReviews } from "./review";
+import { addsPlans, type ChangedFile, changedPaths, RISK_FILE } from "./risk-file";
 import {
 	covering,
 	type Rules,
@@ -1551,21 +1549,20 @@ export class Repository extends DurableObject<Env> {
 			// The row's review can be stale: a new run may have changed its tier or taken it away since, so a tap picks only
 			// a review that counts now, as the card showed it.
 			const client = await this.#client(info, now);
-			const fresh = (
-				await rounds.counted(
-					this.#db,
-					rounds.onGitHub(new GitHubReader(deps(client)), info),
-					info,
-					{ number, base: card.base },
-					await pullRequestStatus({ owner: info.owner, repo: info.name, number }, deps(client)),
-				)
-			).status;
+			const review = await rounds.counted(
+				this.#db,
+				rounds.onGitHub(new GitHubReader(deps(client)), info),
+				info,
+				{ number, base: card.base },
+				await pullRequestStatus({ owner: info.owner, repo: info.name, number }, deps(client)),
+			);
+			const fresh = review.status;
 			if (fresh.head !== head) {
 				await this.#reread(info, number, now);
 				return { refused: `its head moved to ${fresh.head} since the card was shown; look again` };
 			}
 			const counted = fresh.reviewRecord;
-			const tier = fresh.risk !== null && "tier" in fresh.risk ? fresh.risk.tier : null;
+			const tier = review.risk?.tier ?? null;
 			if (
 				counted?.head !== card.reviewed?.head ||
 				counted?.state !== card.reviewed?.state ||
@@ -2993,8 +2990,9 @@ export class Repository extends DurableObject<Env> {
 		// attests, as `quest status` reads it there.
 		const counted = head.status;
 		// The tier of the review that counts.
-		const risk = counted.risk !== null && "tier" in counted.risk ? counted.risk : null;
-		const held = pull.labels.some((label) => isHoldLabel(label.name));
+		const { risk } = head;
+		// An unsettled `AFK (unsure)` decision holds it for /quest-back as a session's label does, so no card or tap lands it.
+		const held = pull.labels.some((label) => isHoldLabel(label.name)) || afkUnsure(body) > 0;
 		const fork = pull.head.repo?.id !== info.id;
 		const merges =
 			!pull.draft && !held && !fork && unmergeable(head) === null ? await this.#merges(info, client, pull, head) : null;

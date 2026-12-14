@@ -11,7 +11,7 @@ import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, migrations, setPassword, statements } from "../src/migrate";
+import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
@@ -20,6 +20,8 @@ const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
 /** `row` without the repository ID `0017` added, as a writer from before it sent. */
 const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
+/** When a queue poll and a gate run from before arrival times were recorded took place. */
+const LEGACY_AT = "2026-01-02T03:04:05.678Z";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -32,24 +34,36 @@ beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	reader = { url: server.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE };
-	const list = migrations();
-	const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
-	const base = list.slice(0, hostMetrics);
-	expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
-	const start = iso(Date.now() - DAY);
-	const end = iso(Date.parse(start) + 1000);
-	await insert(db, "sessions", [
-		beforeIds(
-			session({
-				session: "legacy-host-metrics",
-				raw: JSON.stringify({
-					shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+	await server.phase("migrate", async () => {
+		const list = migrations();
+		const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
+		const base = list.slice(0, hostMetrics);
+		expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
+		const start = iso(Date.now() - DAY);
+		const end = iso(Date.parse(start) + 1000);
+		await insert(db, "sessions", [
+			beforeIds(
+				session({
+					session: "legacy-host-metrics",
+					raw: JSON.stringify({
+						shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+					}),
 				}),
-			}),
-		),
-	]);
-	expect(await migrate(server.admin, PASSWORD)).toEqual({
-		applied: list.slice(hostMetrics).map((m) => m.version),
+			),
+		]);
+		const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
+		expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
+			applied: list.slice(hostMetrics, freshness).map((m) => m.version),
+		});
+		await insert(db, "queue_snapshots", [
+			{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
+		]);
+		await insert(db, "host_gate_runs", [
+			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+		]);
+		expect(await migrate(server.admin, PASSWORD)).toEqual({
+			applied: list.slice(freshness).map((m) => m.version),
+		});
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -80,9 +94,97 @@ afterAll(async () => {
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
 const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
 
+test("rows from before arrival times were recorded arrive at their observation, and new rows on receipt", async () => {
+	const arrivals = () =>
+		read<{ stream: string; legacy: number }>(`SELECT * FROM (SELECT 'queue' AS stream, ingested_at = at AS legacy
+			FROM queue_snapshots FINAL WHERE repository = 'legacy/queue'
+			UNION ALL SELECT 'gates', ingested_at = end FROM host_gate_runs FINAL WHERE host = 'legacy-gates') ORDER BY stream`);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 1 },
+		{ stream: "queue", legacy: 1 },
+	]);
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 1, repository: "legacy/queue", base: "main", at: iso(Date.parse(LEGACY_AT) + 1), entries: [] },
+	]);
+	await insert(db, "host_gate_runs", [
+		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+	]);
+	expect(await arrivals()).toEqual([
+		{ stream: "gates", legacy: 0 },
+		{ stream: "queue", legacy: 0 },
+	]);
+});
+
 test("a second run applies nothing and keeps the read-only password", async () => {
 	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
 	expect(await read("SELECT 1 AS one")).toEqual([{ one: 1 }]);
+});
+
+/** The schema migrations recorded, to show a run re-applied none. */
+const recorded = () =>
+	rows<{ version: number; checksum: string }>(
+		db,
+		"SELECT version, checksum FROM schema_migrations FINAL ORDER BY version",
+	);
+
+/** Every grant to the read-only role and user. */
+const readerGrants = () =>
+	rows(
+		db,
+		`SELECT user_name, role_name, access_type, database, table, column, is_partial_revoke, grant_option
+			FROM system.grants WHERE role_name = 'quest_reader' OR user_name = '${READONLY_USER}'
+			ORDER BY ALL`,
+	);
+
+/** The read-only role granted to its user, and whether it is a default role. */
+const readerRoles = () =>
+	rows(
+		db,
+		`SELECT granted_role_name, granted_role_is_default FROM system.role_grants WHERE user_name = '${READONLY_USER}'`,
+	);
+
+/** `sql` as the read-only user fails with a ClickHouse access or read-only refusal. */
+const refusedToReader = async (sql: string) => {
+	const error = await exec(reader, sql).catch((e: unknown) => e);
+	expect(error).toBeInstanceOf(ClickHouseError);
+	expect((error as ClickHouseError).body).toMatch(/READONLY|ACCESS_DENIED/);
+};
+
+test("restarts after a database-only restore recreate the read-only role and user without re-applying migrations", async () => {
+	const before = await recorded();
+	const grants = await readerGrants();
+	const roles = await readerRoles();
+	expect(roles).toEqual([{ granted_role_name: "quest_reader", granted_role_is_default: 1 }]);
+	// A `BACKUP DATABASE quest` restore onto a fresh server brings back the tables and `schema_migrations` only.
+	await exec(db, `DROP USER ${READONLY_USER}`);
+	await exec(db, "DROP ROLE quest_reader");
+	await exec(db, "DROP SETTINGS PROFILE quest_reader");
+	for (let restart = 0; restart < 2; restart++)
+		expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
+	expect(await recorded()).toEqual(before);
+	expect(await readerGrants()).toEqual(grants);
+	expect(await readerRoles()).toEqual(roles);
+	expect(await read("SELECT count() > 0 AS any FROM sessions")).toEqual([{ any: 1 }]);
+	await refusedToReader("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
+	await refusedToReader("CREATE TABLE t (a UInt8) ENGINE = Memory");
+});
+
+test("a restart resets drifted read-only grants and settings", async () => {
+	const grants = await readerGrants();
+	await exec(db, "GRANT INSERT ON quest.* TO quest_reader");
+	await exec(db, `GRANT CREATE TABLE ON quest.* TO ${READONLY_USER}`);
+	await exec(db, "ALTER SETTINGS PROFILE quest_reader SETTINGS readonly = 0, max_execution_time = 100");
+	expect(await readerGrants()).not.toEqual(grants);
+	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
+	expect(await readerGrants()).toEqual(grants);
+	expect(grants).toEqual([
+		expect.objectContaining({ role_name: "quest_reader", access_type: "SELECT", database: DATABASE, table: null }),
+	]);
+	await refusedToReader("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
+	await refusedToReader("CREATE TABLE t (a UInt8) ENGINE = Memory");
+	expect(await read("SELECT value FROM system.settings WHERE name = 'max_execution_time'")).toEqual([
+		{ value: "10" },
+	]);
 });
 
 test("a run refuses an applied migration that changed, or one the server lacks", async () => {
@@ -91,13 +193,20 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("the host metrics migration materializes legacy shell groups and can run twice", async () => {
+test("the shell views are dropped, but legacy shell groups stay materialized", async () => {
+	expect(
+		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
+			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups')`),
+	).toEqual([]);
+	expect(
+		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
+			FROM sessions FINAL ARRAY JOIN shell_groups AS g WHERE session = 'legacy-host-metrics'`),
+	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
+});
+
+test("the host metrics migration can run twice", async () => {
 	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
 	for (const statement of statements(sql)) await exec(db, statement);
-	expect(
-		await read(`SELECT group_id, cpu_ms, shared, calls[1].command AS command, calls[1].exit AS exit
-			FROM v_shell_groups WHERE session = 'legacy-host-metrics'`),
-	).toEqual([{ group_id: null, cpu_ms: 150, shared: true, command: "git log", exit: null }]);
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
@@ -154,56 +263,9 @@ test("the read-only user can neither write, change its limits, nor reach outside
 	]);
 });
 
-test("Grafana's user reads within its bounds, can set only what they allow, and repeats a read from the query cache", async () => {
-	await setPassword(db, GRAFANA_USER, "grafana");
-	const grafana: Connection = { ...reader, user: GRAFANA_USER, password: "grafana" };
-	const refused = async (sql: string, params: Record<string, string> = {}) => {
-		const error = await exec(grafana, sql, params).catch((e: unknown) => e);
-		expect(error).toBeInstanceOf(ClickHouseError);
-		return (error as ClickHouseError).body;
-	};
-	expect(await refused("INSERT INTO sessions (harness, session) VALUES ('x', 'y')")).toMatch(
-		/READONLY|ACCESS_DENIED/,
-	);
-	expect(await refused("CREATE TABLE t (a UInt8) ENGINE = Memory")).toMatch(/READONLY|ACCESS_DENIED/);
-	// The data source sends its own 10 s timeout, which the bounds admit, and nothing past them.
-	expect(await rows(grafana, "SELECT 1 AS one", { max_execution_time: "10" })).toEqual([{ one: 1 }]);
-	for (const [name, value] of [
-		["max_execution_time", "11"],
-		["max_execution_time", "0"],
-		["max_memory_usage", "0"],
-		["max_result_rows", "0"],
-		["max_result_bytes", "0"],
-		["readonly", "0"],
-		["final", "0"],
-		["result_overflow_mode", "break"],
-	])
-		expect(await refused("SELECT 1", { [name]: value }), name).toMatch(/SETTING_CONSTRAINT_VIOLATION|READONLY/);
-	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
-	const settings = await rows<{ name: string; value: string }>(
-		grafana,
-		`SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'final', 'join_algorithm',
-			'use_query_cache', 'query_cache_ttl') ORDER BY name`,
-	);
-	expect(settings).toEqual([
-		{ name: "final", value: "1" },
-		{ name: "join_algorithm", value: "hash" },
-		{ name: "max_execution_time", value: "10" },
-		{ name: "query_cache_ttl", value: "60" },
-		{ name: "readonly", value: "2" },
-		{ name: "use_query_cache", value: "1" },
-	]);
-	// A view read calling now64() is cached, so the repeat returns the first read's instant.
-	const sql = "SELECT now64(6) AS at, count() AS sessions FROM v_sessions";
-	const first = await rows(grafana, sql);
-	await Bun.sleep(5);
-	expect(await rows(grafana, sql)).toEqual(first);
-	expect(await rows(grafana, sql, { use_query_cache: "0" })).not.toEqual(first);
-	// `quest query`'s user keeps its own limits and no cache.
-	expect(await read("SELECT value FROM system.settings WHERE name = 'use_query_cache'")).toEqual([{ value: "0" }]);
-	// Starting without the secret revokes the password it set before.
-	await setPassword(db, GRAFANA_USER, null);
-	expect(await refused("SELECT 1")).toMatch(/AUTHENTICATION_FAILED|REQUIRED_PASSWORD/);
+test("the obsolete dashboard user and its settings are gone after upgrading", async () => {
+	for (const table of ["users", "settings_profiles"])
+		expect(await rows(db, `SELECT name FROM system.${table} WHERE name = 'quest_grafana'`)).toEqual([]);
 });
 
 test("sessions read deduplicated, as views and as raw tables, the latest resend winning", async () => {
@@ -935,7 +997,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
 		round({ repository, number: 1, harness: "codex", session: "life-rev2", seat: "second" }),
 	]);
-	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY) => ({
+	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY, dialog_id: string | null = null) => ({
 		repository,
 		number: 1,
 		harness: "claude",
@@ -951,11 +1013,16 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		prompts: 1,
 		waiting: 0,
 		answer_ms,
+		dialog_id,
 		rules_version: "quest 1.0.0",
 	});
 	await insert(db, "decisions", [
 		decision(1, 10 * 60_000),
 		decision(2, 5 * 60_000),
+		// Three questions batched into one prompt wait one minute together, not three.
+		decision(4, 60_000, 5 * DAY, "batch"),
+		decision(5, 60_000, 5 * DAY, "batch"),
+		decision(6, 60_000, 5 * DAY, "batch"),
 		// Answered after PR 1 merged: no part of its lifecycle.
 		decision(3, 20 * 60_000, DAY),
 	]);
@@ -1021,7 +1088,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: DAY,
 			total_ms: 9 * DAY,
 			iterate_ms: HOUR,
-			decision_wait_ms: 15 * 60_000,
+			decision_wait_ms: 16 * 60_000,
 			person_wait_ms: 30 * 60_000,
 			queue_wait_ms: 10 * 60_000,
 			unreviewed: false,

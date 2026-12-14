@@ -19,8 +19,9 @@ import {
 	SEATS,
 	SETTLED,
 	SEVERITIES,
+	TIERS,
+	type Tier,
 } from "./reviews";
-import { TIERS, type Tier } from "./risk";
 
 /** A repository on its forge, by owner and name. */
 export interface Repository {
@@ -156,26 +157,10 @@ export interface Status {
 	checkpoints: { reviewer: string; round: number; url: string }[];
 	/**
 	 * Null when no writer's passing `quest review` status on a commit of the PR counts for the head.
-	 * `localReview` is whether that status attests a local reviewer's round, false for a low head none ran on.
-	 * `state` is `stale` for an open PR whose base's risk file at its tip is not the one the status names, since the
-	 * tier that file set decided how much review the head got.
+	 * `localReview` is whether that status attests a local reviewer's round, false only for a low head an older
+	 * `quest` passed with none.
 	 */
 	reviewRecord: (ReviewRecord & { localReview: boolean }) | null;
-	/**
-	 * The risk tier of the review that counts, as its status attests it, as for `reviewRecord`: the final tier, after
-	 * any reviewer raised it. `reason` and `classified`, the classifier's own tier, are null where the forge does
-	 * not carry them, as GitHub's commit statuses do not. `state` is the review record's. A risk the forge cannot parse
-	 * is `malformed`, with why, which `quest merge` refuses.
-	 */
-	risk:
-		| {
-				tier: Tier;
-				reason: string | null;
-				classified: Tier | null;
-				state: ReviewRecord["state"];
-		  }
-		| { state: "malformed"; error: string }
-		| null;
 	/**
 	 * The `quest review` status counting for the head that says its run passed but its post is not yet stored: the
 	 * commit it is on, its outcome, and its GitHub node ID. `stored` is whether Kixel Quest holds a post naming that
@@ -198,6 +183,11 @@ export interface Status {
 	threads: Thread[];
 	/** What holds the head from landing: unanswered findings on it from online reviewers the base requires, and newer maintainer decisions. */
 	signals: Signal[];
+	/**
+	 * The unsettled `AFK (unsure):` items in the body's `## Decisions`, which `quest merge --land` refuses until
+	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
+	 */
+	afkUnsure?: number;
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
@@ -291,6 +281,8 @@ export interface PullTriage {
 	mergeable: string;
 	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
 	handedBack: boolean;
+	/** The unsettled `AFK (unsure):` items in its body's `## Decisions`, which `quest merge --land` refuses. */
+	afkUnsure: number;
 	/** The hold label on it, such as `quest:active`, if any. */
 	hold: string | null;
 	/**
@@ -589,9 +581,6 @@ export function parseForgeAnswer<C extends ForgeCall>(call: C, value: unknown): 
 	return answer(VALUES[call])(value, "answer", false) as Answer<ForgeCalls[C]["value"]>;
 }
 
-type RiskStatus = NonNullable<Status["risk"]>;
-type MalformedStatus = Extract<RiskStatus, { state: "malformed" }>;
-
 /**
  * Parses untrusted JSON at a path named for its error, such as `answer.value.checks`; `strict` refuses unknown fields
  * rather than dropping them.
@@ -735,16 +724,6 @@ const statusFields = shape<Status>({
 	reviewRecord: nullable(
 		shape<NonNullable<Status["reviewRecord"]>>({ state: oneOf(reviewStates), head: string, localReview: boolean }),
 	),
-	risk: nullable((value, at, strict) =>
-		isRecord(value) && value.state === "malformed"
-			? shape<MalformedStatus>({ state: oneOf(["malformed"] as const), error: string })(value, at, strict)
-			: shape<Exclude<RiskStatus, MalformedStatus>>({
-					tier,
-					reason: nullable(string),
-					classified: nullable(tier),
-					state: oneOf(reviewStates),
-				})(value, at, strict),
-	),
 	// A server older than this field sends none.
 	unrecorded: maybe(
 		nullable(
@@ -773,6 +752,8 @@ const statusFields = shape<Status>({
 		}),
 	),
 	signals: list(shape<Signal>({ kind: oneOf(["finding", "decision"]), url: string, author: string, text: string })),
+	// A server older than this field sends none, which prints no `afk-unsure` line.
+	afkUnsure: maybe(count),
 	holds: list(
 		shape<HoldFact>({
 			label: string,
@@ -788,17 +769,12 @@ const statusFields = shape<Status>({
 
 /**
  * A server older than #868, which sends a review record without `localReview`, counted records no maintainer's
- * `quest review` status attests: that record, and the risk tier it names, count for no head. A malformed risk stays,
- * since `quest merge` refuses it.
+ * `quest review` status attests: that record counts for no head.
  */
 const status: Parse<Status> = (value, at, strict) =>
 	statusFields(
 		isRecord(value) && isRecord(value.reviewRecord) && !Object.hasOwn(value.reviewRecord, "localReview")
-			? {
-					...value,
-					reviewRecord: null,
-					risk: isRecord(value.risk) && value.risk.state === "malformed" ? value.risk : null,
-				}
+			? { ...value, reviewRecord: null }
 			: value,
 		at,
 		strict,
@@ -970,6 +946,7 @@ const pullFiles = shape<PullFiles>({
 	updatedAt: maybe(time),
 	mergeable: maybe(name),
 	handedBack: maybe(boolean),
+	afkUnsure: maybe(count),
 	hold: maybe(nullable(name)),
 	holdTakenAt: maybe(nullable(time)),
 	autoMerge: maybe(boolean),

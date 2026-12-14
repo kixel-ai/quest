@@ -15,10 +15,11 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
@@ -33,7 +34,7 @@ import {
 	workspaceRoot,
 } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
 import { pathExecutable } from "./program";
 
@@ -53,14 +54,44 @@ const CARGO_PATH_KEYS = new Set([
 	"target-dir",
 ]);
 
+// Linker switches that take no operand, so they cannot name a file; anything else, such as `--version-script=x` or
+// `-Map=x`, may name one relative to the directory the linker runs in.
+const OPERAND_FREE_LINKER_SWITCHES = new Set([
+	"as-needed",
+	"build-id",
+	"export-dynamic",
+	"gc-sections",
+	"no-as-needed",
+	"no-gc-sections",
+	"no-undefined",
+	"strip-all",
+	"strip-debug",
+]);
+
+/** Whether `-C` option `option` is a link argument that names a library or switch but no file. */
+function portableCodegenOption(option: string): boolean {
+	const linkArg = /^link-arg=(.*)$/.exec(option)?.[1];
+	if (linkArg === undefined) return false;
+	// `-l:name` names a file, so only a bare library name passes.
+	if (/^-l[\w+.-]+$/.test(linkArg)) return true;
+	const linker = /^-Wl,--([\w-]+)$/.exec(linkArg)?.[1];
+	return linker !== undefined && OPERAND_FREE_LINKER_SWITCHES.has(linker);
+}
+
 function portableCompilerFlags(value: unknown): boolean {
 	const args = typeof value === "string" ? value.trim().split(/\s+/).filter(Boolean) : value;
 	if (!Array.isArray(args)) return false;
-	// Only lint and cfg options have operands we know cannot name files. Other flags can pass bare paths to
+	// Only an explicit allowlist of flags has operands we know cannot name files. Other flags can pass bare paths to
 	// rustc, rustdoc, or the linker, even when neither the flag nor its operand contains a path separator.
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
 		if (typeof arg !== "string") return false;
+		const codegen = /^-C(.*)$/.exec(arg)?.[1];
+		if (codegen !== undefined) {
+			const option = codegen === "" ? args[++index] : codegen;
+			if (typeof option !== "string" || !portableCodegenOption(option)) return false;
+			continue;
+		}
 		const flag = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints)(?=$|=))(.*)$/.exec(arg);
 		if (flag === null) return false;
 		if (flag[1] === "") {
@@ -135,9 +166,15 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	}
 	if (home !== null) dirs.push(["home", home]);
 
+	let canonicalHome: string | null = null;
+	try {
+		if (home !== null) canonicalHome = realpathSync(home);
+	} catch {}
 	const found: CargoConfig[] = [];
 	const ancestorDirs = new Map<string, string>();
 	for (const [origin, dir] of dirs) {
+		// Cargo reads a home that is also an ancestor once, at the ancestor's place.
+		if (origin === "home" && ancestorDirs.has(dir)) continue;
 		for (const name of ["config", "config.toml"]) {
 			const path = join(dir, name);
 			let text: string;
@@ -158,10 +195,14 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 			if (config.include !== undefined)
 				return { uncached: `the Cargo configuration ${path} includes other files` };
 			if ((config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined) return OVERRIDDEN_LOCK;
-			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			let provenance = origin;
-			if (origin !== "home") ancestorDirs.set(dir, canonical);
-			else if (ancestorDirs.has(dir)) provenance = "home:ancestor";
+			if (origin !== "home") {
+				ancestorDirs.set(dir, canonical);
+				// The Cargo home as an ancestor is labeled as the home, not by its depth, so checkouts at any depth under
+				// it, or outside it, share keys; its place in the list still keeps Cargo's precedence.
+				if (dir === home || canonical === canonicalHome) provenance = "home";
+			}
+			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
 			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
 			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
@@ -216,17 +257,24 @@ export function stamp(top: string, path: string): string | null {
  * Every file of the working tree at `top` that Git tracks or would add, sorted by path, with the ids Git gives
  * them: the index's where the file matches it byte for byte, so a clean checkout reads no file, and hashed from the
  * working tree's own bytes, without Git's filters, where it is modified, untracked, or one whose bytes checkout may
- * convert. Ignored and deleted files and untracked nested repositories are left out. Each listed path is stamped
- * before Git compares or hashes it, so an edit after its id was read changes its stamp.
+ * convert. Ignored and deleted files and untracked nested repositories are left out, and with `tracked` every
+ * untracked file. Each listed path is stamped before Git compares or hashes it, so an edit after its id was read
+ * changes its stamp.
  */
-export function treeFiles(top: string): Tree {
+export function treeFiles(top: string, { tracked = false }: { tracked?: boolean } = {}): Tree {
 	const list = (args: string[]) => git(top, args).split("\0").filter(Boolean);
 	const files = new Map<string, TreeFile>();
 	const dirty = new Set<string>();
 	const untracked: string[] = [];
 	const stamps = new Map<string, string | null>();
 	// One index snapshot. With -t only untracked entries start with "? " and lack stage data.
-	for (const line of list(["ls-files", "-t", "-z", "--stage", "--others", "--exclude-standard"])) {
+	for (const line of list([
+		"ls-files",
+		"-t",
+		"-z",
+		"--stage",
+		...(tracked ? [] : ["--others", "--exclude-standard"]),
+	])) {
 		if (line.startsWith("? ")) {
 			const path = line.slice(2);
 			stamps.set(path, stamp(top, path));
@@ -399,36 +447,154 @@ const SHELL_PROBES = new Set([
 	"taplo.toml",
 ]);
 
+/** A tracked file of the directory `input` a relative path input names, keyed by the id Git gives its working bytes. */
+interface PathFile extends TreeFile {
+	input: string;
+}
+
+/**
+ * Every tracked file of the directories relative path inputs in `lock` name, or null when no copy of the checkout
+ * reproduces one: absolute, outside the checkout, chained from another input, an uninitialized or nested submodule, a
+ * link out of its input, or an empty directory. Also null while the checkout's own tracked files match its commit.
+ * A relative input inherits the parent flake's Git filtering, so untracked files are left out.
+ */
+function shellPaths(top: string, lock: string, gitlinks: Map<string, boolean>) {
+	const paths = new Map<string, PathFile>();
+	if (!lock.includes('"path"') && !lock.includes("\\u")) return paths;
+	let nodes: Record<string, { locked?: { type?: string; path?: string }; parent?: string[] }> | undefined;
+	try {
+		({ nodes } = JSON.parse(lock));
+	} catch {
+		// Leave a broken lock for the live evaluation to report.
+		return null;
+	}
+	if (!nodes) return null;
+	const inputs = new Set<string>();
+	for (const node of Object.values(nodes)) {
+		if (node.locked?.type !== "path") continue;
+		const path = node.locked.path;
+		if (typeof path !== "string" || !path || isAbsolute(path) || node.parent?.length) return null;
+		const full = resolve(top, path);
+		const dir = relative(top, full);
+		if (!dir || dir === ".." || dir.startsWith(`..${sep}`) || !existsSync(full) || realpathSync(full) !== full)
+			return null;
+		// Git would list the parent's files from an uninitialized submodule's empty directory.
+		if (gitlinks.has(dir) && !existsSync(join(full, ".git"))) return null;
+		inputs.add(dir.split(sep).join("/"));
+	}
+	if (!inputs.size) return paths;
+	// While the checkout's own tracked files match its commit, Nix fetches that commit's submodules rather than their
+	// working trees, and its evaluation cache already serves a repeated lookup. An unborn HEAD has no commit to match.
+	try {
+		git(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+	} catch (error) {
+		if (error instanceof GitError && error.status === 1) return null;
+		throw error;
+	}
+	if (!git(top, ["diff", "--name-only", "HEAD", "--ignore-submodules=all"])) return null;
+	let format: string | undefined;
+	for (const input of inputs) {
+		const full = join(top, input);
+		let entries: TreeFile[];
+		if (gitlinks.has(input)) {
+			gitlinks.set(input, false);
+			// Clean files keep the index's ids, so a hit reads none of the submodule's files.
+			entries = treeFiles(full, { tracked: true }).files;
+		} else {
+			format ??= git(top, ["rev-parse", "--show-object-format"]);
+			entries = [];
+			for (const path of git(full, ["ls-files", "-z"]).split("\0")) {
+				if (!path) continue;
+				const info = lstatSync(join(full, path), { throwIfNoEntry: false });
+				if (!info) continue;
+				// A nested gitlink checks out as a directory.
+				if (!info.isFile() && !info.isSymbolicLink()) return null;
+				const bytes = info.isSymbolicLink()
+					? Buffer.from(readlinkSync(join(full, path)))
+					: readFileSync(join(full, path));
+				const mode = info.isSymbolicLink() ? "120000" : info.mode & 0o100 ? "100755" : "100644";
+				entries.push({ path, mode, oid: blobId(bytes, format) });
+			}
+		}
+		if (!entries.length) return null;
+		for (const entry of entries) {
+			if (entry.mode === "160000") return null;
+			if (entry.mode === "120000") {
+				// A link out of the input reads bytes no key covers.
+				const target = readlinkSync(join(full, entry.path), "utf8");
+				if (posix.isAbsolute(target) || !inside(posix.join(posix.dirname(entry.path), target))) return null;
+			}
+			const path = `${input}/${entry.path}`;
+			paths.set(path, { ...entry, path, input });
+		}
+	}
+	return paths;
+}
+
+/** Whether `path`, relative to a directory, stays inside it. */
+function inside(path: string): boolean {
+	return !posix.isAbsolute(path) && path !== ".." && !path.startsWith("../");
+}
+
+/** The id Git gives a blob of `bytes` under the object `format`. */
+function blobId(bytes: Buffer, format: string): string {
+	return createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+/** The working bytes (or link target) of `file` under `top` if they still have the id its key recorded. */
+function readPathFile(top: string, { path, mode, oid }: PathFile): Buffer | undefined {
+	const full = join(top, path);
+	let bytes: Buffer;
+	try {
+		bytes = mode === "120000" ? Buffer.from(readlinkSync(full)) : readFileSync(full);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== undefined) return undefined;
+		throw error;
+	}
+	return blobId(bytes, oid.length === 64 ? "sha256" : "sha1") === oid ? bytes : undefined;
+}
+
 /** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
 function shellInputs(top: string, patterns: string[]) {
 	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
 	const present = new Map<string, "file" | "directory">();
-	for (const path of git(top, ["ls-files", "-z"]).split("\0")) {
-		if (!path) continue;
+	// A declared gitlink must be covered by a relative input before we can reproduce it.
+	const gitlinks = new Map<string, boolean>();
+	for (const entry of git(top, ["ls-files", "--stage", "-z"]).split("\0")) {
+		if (!entry) continue;
+		const path = entry.slice(entry.indexOf("\t") + 1);
 		const root = path.split("/", 1)[0]!;
 		const include = path === "rust-toolchain.toml" || patterns.some((pattern) => matches(pattern, path));
+		if (entry.startsWith("160000 ")) {
+			gitlinks.set(path, include || SHELL_PROBES.has(root));
+			continue;
+		}
 		if (!include && (!SHELL_PROBES.has(root) || present.has(root))) continue;
 		const full = join(top, path);
 		const info = lstatSync(full, { throwIfNoEntry: false });
 		if (!info) continue;
-		// Don't follow links or try to reproduce submodules in the filtered tree.
+		// Don't follow links in the filtered tree.
 		if (!info.isFile() || realpathSync(full) !== full) return null;
 		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
 		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
 	}
 	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
 	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
-	// A path input can reach outside the checkout and has no equivalent relative to a temporary flake.
-	if (/"type"\s*:\s*"path"/.test(files.get("flake.lock")?.bytes.toString() ?? "")) return null;
-	return { files, present };
+	const paths = shellPaths(top, files.get("flake.lock")!.bytes.toString(), gitlinks);
+	if ([...gitlinks.values()].includes(true)) return null;
+	return paths && { files, present, paths };
 }
+
+const PROBE =
+	/\b(?:pathExists|readDir|readFileType|tryEval|pathIsDirectory|pathIsRegularFile|pathType|maybeMissing)\b/g;
 
 /**
  * A successful comparison cannot distinguish a negative existence check from no check at all.
  * Keep custom probes live, including those in imported expressions. Quest itself imports mkFlake
- * locally, whose sole probe helper reads the root names above.
+ * locally, whose sole probe helper reads the root names above. In a file of the path input `input`, whose
+ * whole tracked tree is keyed, a probe of a literal relative path that stays inside the input is covered.
  */
-function customProbe(path: string, bytes: Buffer): boolean {
+function customProbe(path: string, bytes: Buffer, input?: string): boolean {
 	let source = bytes.toString();
 	if (path === "nix/mk-flake.nix") {
 		source = source.replace('has = path: builtins.pathExists (self + "/${path}");', "");
@@ -436,9 +602,12 @@ function customProbe(path: string, bytes: Buffer): boolean {
 		for (const name of [...SHELL_PROBES, "rust-toolchain.toml"]) source = source.replaceAll(`has "${name}"`, "");
 		if (/\bhas\b/.test(source)) return true;
 	}
-	return /\b(?:pathExists|readDir|readFileType|tryEval|pathIsDirectory|pathIsRegularFile|pathType|maybeMissing)\b/.test(
-		source,
-	);
+	for (const match of source.matchAll(PROBE)) {
+		if (input === undefined || match[0] === "tryEval" || match[0] === "maybeMissing") return true;
+		const literal = /^\s+(\.\.?\/[\w.+\-/]*)(?=[\s;)\]}]|$)/.exec(source.slice(match.index + match[0].length));
+		if (!literal || !inside(posix.relative(input, posix.join(posix.dirname(path), literal[1]!)))) return true;
+	}
+	return false;
 }
 
 /** Reuse a checkout's shell derivation only after its declared sources alone reproduced it. */
@@ -451,21 +620,28 @@ export async function cachedDevShell(
 	const { nix, env, patterns } = options;
 	if (
 		!options.useCache ||
-		["NIX_CONFIG", "NIX_PATH", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
+		["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
 	)
 		return devShell(options);
 	const top = canonicalPath(options.top);
 	const inputs = shellInputs(top, patterns);
 	if (!inputs) return devShell(options);
-	const { files, present } = inputs;
+	const { files, present, paths } = inputs;
+	// Every worktree of a clone shares entries: the filtered evaluation below proved the declared files alone
+	// give the derivation. Distinct clones still keep their own.
+	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
-		version: 1,
-		top,
+		version: 3,
+		repository: canonicalPath(repository),
 		nix: canonicalPath(nix),
+		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
+		nixPath: env.NIX_PATH ?? null,
 		system: nixSystem(),
 		output: options.name,
 		patterns,
 		present: [...present],
+		// Each path input's whole tracked tree, so membership keys any existence check inside it.
+		paths: paths.size ? [...paths.values()].map(fileKey) : undefined,
 		files: [...files].map(([path, { bytes, executable }]) => [
 			path,
 			executable,
@@ -484,7 +660,7 @@ export async function cachedDevShell(
 	const dir = mkdtempSync(join(tmpdir(), "quest-flake-"));
 	try {
 		for (const [path, kind] of present) {
-			if (files.has(path)) continue;
+			if (files.has(path) || paths.has(path)) continue;
 			if (kind === "directory") mkdirSync(join(dir, path));
 			// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
 			// valid TOML and mask a content dependency until a later edit changes a default.
@@ -495,15 +671,31 @@ export async function cachedDevShell(
 			mkdirSync(dirname(dest), { recursive: true });
 			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
 		}
+		for (const file of paths.values()) {
+			const { path, mode, input } = file;
+			if (files.has(path)) continue;
+			const bytes = readPathFile(top, file);
+			// An edit since the key was read leaves no snapshot to check or cache, so this lookup stays live.
+			if (!bytes) return drv;
+			// A probe the key doesn't cover can never be reused, so skip the filtered evaluation.
+			if (mode !== "120000" && customProbe(path, bytes, input)) return drv;
+			const dest = join(dir, path);
+			mkdirSync(dirname(dest), { recursive: true });
+			if (mode === "120000") symlinkSync(bytes.toString(), dest);
+			else writeFileSync(dest, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
+		}
 		let filtered: string;
 		try {
 			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
 			filtered = devShell({ ...options, top: dir, flake: `path:${dir}` });
 		} catch (error) {
+			if (paths.size) return drv;
 			throw new Error(
 				`cannot reproduce the dev shell with [repo] shell inputs alone. Add missing files to [repo] shell in quest.toml.\n${error}`,
 			);
 		}
+		// A relative input can embed its parent store path, which changes when the snapshot omits files.
+		if (filtered !== drv && paths.size) return drv;
 		if (filtered !== drv)
 			throw new Error(
 				`the dev shell depends on files outside [repo] shell or captures self directly (${drv} vs ${filtered}). Declare its inputs in quest.toml or avoid embedding self.`,

@@ -133,6 +133,26 @@ function stage(value: unknown): CiStage {
 	};
 }
 
+/** Read a runner's stage table. Only measured fields may contribute to the job, never its identity or outcome. */
+export function ciMeasurements(rows: unknown) {
+	if (!Array.isArray(rows) || !rows.length) return fail("empty or missing stage table");
+	const totals: Partial<Record<(typeof JOB_METRICS)[number], number>> = {};
+	const stages = rows.map((row: unknown) => {
+		if (!isObject(row)) return fail("a stage");
+		exact(row, ["name", "status", "wallMs", ...JOB_METRICS], "a stage");
+		const measured = metrics(row, JOB_METRICS);
+		for (const key of JOB_METRICS) {
+			const value = measured[key];
+			if (value === undefined) continue;
+			const total = totals[key] ?? 0;
+			totals[key] = key === "peakMemoryBytes" ? Math.max(total, value) : total + value;
+		}
+		const { name, status, wallMs } = row;
+		return stage({ name, status, wallMs, ...metrics(row, STAGE_METRICS) });
+	});
+	return { totals, stages };
+}
+
 function run(value: unknown): CiRun {
 	if (!isObject(value)) return fail("the run");
 	exact(

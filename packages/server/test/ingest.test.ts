@@ -254,6 +254,27 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
+test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
+	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa1", pulls: [71], routing: routing(false) })],
+		breakages: [],
+	});
+	expect(
+		await select(
+			`SELECT plan_advice, advice_size FROM ui_writer_pulls WHERE repository_id = ${QUEST_ID} AND number = 71`,
+		),
+	).toEqual([{ plan_advice: false, advice_size: "L" }]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa2", routing: routing("yes") })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("plan advice");
+});
+
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {
 	const at = (ms: number) => iso(NOW + ms);
 	const interval = (start: number, end: number) => ({ start: at(start), end: at(end) });
@@ -674,9 +695,36 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		rulesVersion: "v1",
 	};
 	expect(await postTwice(INGEST.decisions.path, { decisions: [decision] })).toEqual({ rows: { decisions: 1 } });
-	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
-		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
+	expect(
+		await select("SELECT harness, ordinal, answer, prompts, answer_ms, dialog_id, disputes FROM decisions FINAL"),
+	).toEqual([
+		{
+			harness: "claude",
+			ordinal: 1,
+			answer: "agreed",
+			prompts: 2,
+			answer_ms: 5000,
+			dialog_id: null,
+			disputes: "[]",
+		},
 	]);
+	// A sender naming the prompt stores it; an unasked decision names none, and an empty one is refused.
+	expect(
+		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, index: 3, dialogId: "toolu_01" }] }),
+	).toEqual({ rows: { decisions: 1 } });
+	expect(await select("SELECT dialog_id FROM decisions FINAL WHERE ordinal = 3")).toEqual([
+		{ dialog_id: "toolu_01" },
+	]);
+	expect((await post(INGEST.decisions.path, { decisions: [{ ...decision, dialogId: "" }] })).status).toBe(400);
+	const unasked = {
+		...decision,
+		surfaced: false,
+		recommended: null,
+		picked: null,
+		answer: null,
+		load: { prompts: 2, waiting: 1, answerMs: null },
+	};
+	expect((await post(INGEST.decisions.path, { decisions: [{ ...unasked, dialogId: "toolu_01" }] })).status).toBe(400);
 	// Older senders' empty legacy fields still land; a ruling, which no column stores any more, is refused.
 	expect(
 		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, outcome: null, disputes: [] }] }),

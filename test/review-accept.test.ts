@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -119,12 +119,119 @@ fakes("a reply that does not match the schema fails rather than reads as clean",
 	const unscored = await quest("--root", s.repo, "review");
 	expect(unscored.code).toBe(1);
 	expect(unscored.stderr).toContain("no score from 0 to 10");
+	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
+});
+
+fakes("a malformed reply gets one schema-only repair turn in the same session", async () => {
+	const s = setup();
+	const repairs = () => s.calls().filter(({ stdin }) => stdin.includes("<validation-error>"));
+	const state = join(s.repo, ".git");
+	stubEnv("FAKE_REPLY", "Looks good to me.");
+	stubEnv(
+		"FAKE_REPAIR",
+		JSON.stringify({ score: 8, rationale: "Fix it.", recommendation: null, findings: [FINDING] }),
+	);
+	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
+	expect(first.code, first.stderr).toBe(0);
+	expect(repairs()).toHaveLength(1);
+	for (const { stdin } of repairs()) {
+		expect(stdin).toContain("is not JSON");
+		expect(stdin).toContain("Set `reviewed` to true only if you actually read and reviewed");
+		expect(stdin).toContain('"required"');
+		expect(stdin).not.toContain("by its `finding` number");
+	}
+	const rounds = JSON.parse(first.stdout).rounds as Round[];
+	expect(rounds).toMatchObject([{ reviewer: "claude", findings: [{ title: FINDING.title }] }]);
+	// The report turn and its repair both count under the session's findings.
+	expect(rounds[0]!.usage.filter(({ turn }) => turn === "findings")).toHaveLength(2);
+	expect(repairs()[0]!.argv).toContain(rounds[0]!.session);
+
+	// A later round's reply that names its fields its own way is repaired too.
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+	const responses = join(s.repo, ".tmp", "responses.md");
+	const renamed = { number: 1, status: "fixed", reason: "Fixed." };
+	const settled = (finding: number, disposition: string) => ({ finding, disposition, reason: "Checked." });
+	const kept = { ...FINDING, carries: null };
+	const reply = (earlier: unknown[], findings: unknown[] = [kept]) =>
+		JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings, earlier });
+	stubEnv("FAKE_REPLY", reply([renamed]));
+	stubEnv("FAKE_REPAIR", reply([settled(1, "fixed")]));
+	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses, "--json");
+	expect(later.code, later.stderr).toBe(0);
+	expect(repairs()).toHaveLength(2);
+	expect(repairs()[1]!.stdin).toContain("earlier entry 1 does not match the schema");
+	expect(repairs()[1]!.stdin).toContain("findings 1 exactly once");
+	expect((JSON.parse(later.stdout).rounds as Round[]).map(({ round }) => round)).toEqual([2]);
+
+	// A repair that is JSON but still misnumbers the earlier findings, or keeps one open uncarried, fails without
+	// saving the round.
+	write(s.repo, "src/lib.ts", "export const x = 5;\n");
+	git(s.repo, "commit", "-qam", "again");
+	const saved = readFileSync(sessionFile(state, "feature"), "utf8");
+	stubEnv("FAKE_REPLY", reply([renamed]));
+	for (const [repair, error] of [
+		[reply([settled(7, "fixed")]), "does not settle each of the last round's 1 finding(s) once"],
+		[reply([settled(1, "open")]), "keeps earlier finding(s) 1 open but its findings above low carry none"],
+	] as const) {
+		stubEnv("FAKE_REPAIR", repair);
+		const broken = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+		expect(broken.code).toBe(1);
+		expect(broken.stderr).toContain(error);
+		expect(readFileSync(sessionFile(state, "feature"), "utf8")).toBe(saved);
+	}
+	expect(repairs()).toHaveLength(4);
+
+	// A reviewer that says it did not review the head fails closed, with no repair turn to invent a verdict.
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, score: 9, rationale: "Unread.", findings: [] }));
+	const unread = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(unread.code).toBe(1);
+	expect(unread.stderr).toContain("reviewed=false");
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Could not read the change." }));
+	const bare = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(bare.code).toBe(1);
+	expect(bare.stderr).toContain("reviewed=false");
+	expect(repairs()).toHaveLength(4);
+	// A repair that still fails names both replies' errors.
+	stubEnv("FAKE_REPLY", reply([renamed]));
+	stubEnv("FAKE_REPAIR", "Still prose.");
+	const twice = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
+	expect(twice.code).toBe(1);
+	expect(twice.stderr).toContain("is not JSON after a repair turn (first reply: the reviewer's earlier entry 1");
+	expect(repairs()).toHaveLength(5);
+
+	// Codex resumes its session for the repair too.
+	const other = setup();
+	stubEnv("FAKE_REPLY", "I could not open the diff.");
+	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Private reply." }));
+	const unreadRepair = await quest("--root", other.repo, "review", "--harness", "codex");
+	expect(unreadRepair.code).toBe(1);
+	expect(unreadRepair.stderr).toContain("codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false)");
+	expect(unreadRepair.stderr).not.toContain("Private reply.");
+	stubEnv("FAKE_REPLY", "Looks good to me.");
+	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
+	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
+	expect(codex.code, codex.stderr).toBe(0);
+	const repair = other.calls().at(-1)!;
+	expect(repair.argv.slice(-2)).toEqual(["thread-1", "-"]);
+	stubEnv("FAKE_REPAIR_SESSION", "different-thread");
+	const lost = await quest("--root", other.repo, "review", "--harness", "codex", "--new");
+	expect(lost.code).toBe(1);
+	expect(lost.stderr).toContain("codex gpt-6.3-astra repair turn");
+	expect(lost.stderr).toContain("session mismatch");
 });
 
 test("the verdict is checked field by field, settling each earlier finding once", () => {
-	const scored = { score: 7, rationale: "Fix the finding.", recommendation: null, earlier: [] };
+	const scored = { reviewed: true, score: 7, rationale: "Fix the finding.", recommendation: null, earlier: [] };
+	expect(() => verdict({ structured: { ...scored, reviewed: undefined, findings: [] } }, 0)).toThrow(
+		"missing reviewed",
+	);
 	expect(verdict({ structured: { ...scored, findings: [{ ...FINDING, line: null }] } }, 0)).toEqual({
-		...scored,
+		score: 7,
+		rationale: scored.rationale,
+		recommendation: null,
+		earlier: [],
 		findings: [{ ...FINDING, line: null }],
 	});
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
@@ -138,7 +245,8 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		const note = { ...FINDING, severity: "low", ...blank };
 		expect(verdict({ structured: { ...scored, findings: [note] } }, 0).findings).toEqual([note]);
 	}
-	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("no findings list");
+	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
+	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");
 	for (const score of [-1, 11, 7.5, "7", undefined]) {
 		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
 	}
@@ -377,26 +485,25 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	]);
 });
 
-fakes("a new size pick settles the open findings of the reviewer it replaces", async () => {
+fakes("a default review replaces a saved Sol seat with Astra and settles its findings", async () => {
 	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	// --model names GPT-6.2 Astra, which replaces GPT-6.3 Astra as the size's pick.
+	// Seed the branch with an older ladder's model at the same effort.
+	expect((await quest("--root", s.repo, "review", "--model", "gpt-6.2-sol")).code).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
-	const other = ["--model", "gpt-6.2-astra"];
-	const unanswered = await quest("--root", s.repo, "review", ...other);
+	const unanswered = await quest("--root", s.repo, "review");
 	expect(unanswered.code).toBe(2);
 	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
-	const round = await quest("--root", s.repo, "review", ...other, "--responses", responses, "--json");
+	const round = await quest("--root", s.repo, "review", "--responses", responses, "--json");
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
 		["codex", "medium", 1, [1]],
-		["claude", "medium", 2, [2]],
+		["claude", "high", 2, [2]],
 	]);
-	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
+	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.3-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
 	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
 	expect(

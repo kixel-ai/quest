@@ -6,10 +6,11 @@ import {
 	REVIEW_CONTEXT,
 	contributorClearance,
 	unrecordedOutcome,
-	unreviewedHigh,
+	unreviewedProtected,
 } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
+	afkUnsure,
 	formatFinding,
 	handedBack,
 	heldToken,
@@ -182,6 +183,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	current(snapshot);
 	unheld(snapshot, undefined, deps.now());
 	validCausedBy(snapshot);
+	settledAfk(snapshot);
 	const slug = `${pr.owner}/${pr.repo}`;
 	const closing = issueReferences(snapshot.body, slug, true);
 	const sameClosingInput = (fresh: Snapshot) => {
@@ -212,6 +214,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		}
 		sameClosingInput(fresh);
 		validCausedBy(fresh);
+		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared)
 			throw new Refusal(
 				`${snapshot.url}'s PR body changed since its security pass was checked; run quest review on it, then land it again`,
@@ -220,11 +223,12 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	};
 	await passing(labels.github, pr, snapshot.url, sha);
 	await unsignaled(labels.github, pr, snapshot.url, sha);
-	const unreviewed = await unreviewedHigh(labels.github, { ...pr, base: snapshot.base }, sha);
+	const target = { ...pr, base: snapshot.base, baseSha: snapshot.baseSha };
+	const unreviewed = await unreviewedProtected(labels.github, target, sha);
 	if (unreviewed !== null)
 		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
-	const clearance = await contributorClearance(labels.github, { ...pr, base: snapshot.base }, sha);
+	const clearance = await contributorClearance(labels.github, target, sha);
 	if (!clearance.trusted) {
 		if (clearance.uncleared !== null)
 			throw new Refusal(
@@ -327,6 +331,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			throw error;
 		sameClosingInput(fresh);
 		validCausedBy(fresh);
+		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared) throw error;
 		await unsignaled(labels.github, pr, snapshot.url, sha);
 		return submit("merge");
@@ -467,6 +472,15 @@ function open(snapshot: Snapshot): void {
 function validCausedBy(snapshot: Snapshot): void {
 	const problem = causedByRefused(snapshot.body);
 	if (problem !== null) throw new Refusal(`${snapshot.url}: ${problem}`);
+}
+
+/** Refuse a PR whose `## Decisions` still holds an `AFK (unsure):` item, which waits on the maintainer. */
+function settledAfk(snapshot: Snapshot): void {
+	const count = afkUnsure(snapshot.body);
+	if (count > 0)
+		throw new Refusal(
+			`${snapshot.url} has ${count} unsettled AFK (unsure) ${count === 1 ? "decision" : "decisions"}; settle each \`AFK (unsure):\` decision in \`## Decisions\` with /quest-back first, then land it again`,
+		);
 }
 
 /**

@@ -506,7 +506,7 @@ export function outputSection(output: string): string {
 		: "\n\nThe fixer printed nothing before it stopped.";
 }
 
-/** The build and CI paths a fixer never edits unread. A high head's every path waits for a review at its requeue instead. */
+/** The build and CI paths a fixer never edits unread. A head changing a protected path waits for a review at its requeue instead. */
 const BUILD = ["flake.nix", "flake.lock", "shell.nix", "default.nix", ".gitmodules", ".envrc", "nix", ".github"];
 
 /** `git <args> -z`'s NUL-separated paths in `root`, untrimmed, since a path may start with a space. */
@@ -644,13 +644,6 @@ export function review(body: string, head: string, reason: string, attribution: 
 	const section = reviewSection(body);
 	if (!section) return `${body}\n\n## Review\n\n${line}`;
 	return `${body.slice(0, section.start)}\n\n${line}${body.slice(section.start)}`;
-}
-
-/** Who made each mechanical fix that `review` recorded in `body`'s `## Review` section, in its order there. */
-export function fixes(body: string): string[] {
-	const section = reviewSection(body);
-	if (!section) return [];
-	return [...body.slice(section.start, section.end).matchAll(/^mechanical fix by ([^:\n]+): /gm)].map((m) => m[1]!);
 }
 
 /**

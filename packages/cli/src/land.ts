@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
+import { afkUnsure, isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pin, pinned } from "@kixel-ai/quest-core/github/land";
 import { programEnvironment } from "./program";
 import {
@@ -37,9 +37,13 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 	return object((await github.graphql(PULL, { id })).node);
 }
 
-/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
+/**
+ * Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`, or its description
+ * holds an unsettled `AFK (unsure)` decision for `/quest-back`.
+ */
 export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
+	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name))) ||
+	(typeof pull.body === "string" && afkUnsure(pull.body) > 0);
 
 /** Why the live PR description blocks landing, or null if it passes. */
 export function causedByRefusal(pull: ObjectValue): string | null {
@@ -146,12 +150,8 @@ export interface Plan {
 
 /** A queued PR waiting on required checks that have not reported, or on an approving review. */
 export interface Waiting {
-	number: number;
-	url: string;
-	/** Its pick, from which the wait is measured. */
-	enabledAt: string;
-	/** The pinned head it waits on. */
-	head: string;
+	/** The pick as resolved, so the queue can still check it against the base and drop it. */
+	entry: Entry;
 	/** The required checks, and required workflows as `owner/name:path`, still pending on its head. */
 	pending: string[];
 	/** It still needs an approving review its base requires, which an automated reviewer may give. */
@@ -431,14 +431,7 @@ export async function resolveQueue(
 				eject("failed_checks", `required checks or workflows failed on its head: ${unmet.failing.join(", ")}`);
 			} else if (unmet.pending.length > 0 || approval) {
 				// It keeps its auto-merge and its place, and is built once its checks pass and it is approved.
-				plan.waiting!.push({
-					number: entry.number,
-					url: entry.url,
-					enabledAt: entry.enabledAt,
-					head: entry.head,
-					pending: unmet.pending,
-					approval,
-				});
+				plan.waiting!.push({ entry, pending: unmet.pending, approval });
 			} else {
 				plan.queue.push(entry);
 			}
@@ -484,7 +477,8 @@ export async function contexts(
 /**
  * The checks of `required` that commit `sha` failed, and those still pending or not yet reported, and whether
  * any of them reported on it, so an unrelated app's check never hides a push nothing built. A queue build's
- * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
+ * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it, and only a successful
+ * check run passes there: a pick that edits a candidate workflow's `if:` to skip a required check must not land.
  */
 export async function requiredChecks(
 	github: GitHub,
@@ -497,7 +491,7 @@ export async function requiredChecks(
 		const name = classifyCheck(context).check.name;
 		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
 	});
-	return { ...checks(current, { checks: required, workflows: [] }), reported };
+	return { ...checks(current, { checks: required, workflows: [] }, [], current, true), reported };
 }
 
 /**
@@ -506,13 +500,15 @@ export async function requiredChecks(
  * workflow replacing a cancelled one, is still going, since it may still create a failing job; `quest status`
  * reads only the jobs. Only the head's current checks count, from {@link currentChecks}: each check's latest run, as
  * for GitHub's mergeability, so a rerun supersedes a cancelled or failed run, without a cancelled run a newer
- * one replaced.
+ * one replaced. With `strict`, as on a queue build's commit, a required check run that concluded neutral or skipped
+ * fails rather than passes.
  */
 function checks(
 	latest: ObjectValue[],
 	required: Needs,
 	runs: WorkflowRun[] = [],
 	all: ObjectValue[] = latest,
+	strict = false,
 ): { failing: string[]; pending: string[] } {
 	const failing: string[] = [];
 	const pending: string[] = [];
@@ -543,15 +539,28 @@ function checks(
 	for (const need of required.checks) {
 		let result: "passed" | "failing" | "pending" = "pending";
 		let reported = false;
+		// The conclusion that alone failed a check passing everywhere else, to name it in the reason.
+		let unsuccessful: string | undefined;
+		let failed = false;
 		for (const context of latest) {
-			const { check, outcome } = classifyCheck(context);
+			const { check, outcome: classified } = classifyCheck(context);
+			let outcome = classified;
 			if (check.name !== need.name || (need.app !== null && appOf(context) !== need.app)) continue;
+			if (classified === "failing") failed = true;
+			if (strict && outcome === "passed" && context.__typename === "CheckRun") {
+				const conclusion = String(context.conclusion).toUpperCase();
+				if (conclusion !== "SUCCESS") {
+					outcome = "failing";
+					unsuccessful = conclusion.toLowerCase();
+				}
+			}
 			// A name reported by more than one app, or as both a run and a status, counts only once every report passes.
 			if (!reported || result === "passed") result = outcome;
 			reported = true;
 		}
 		const name = need.app === null ? need.name : `${need.name} (from app ${need.app})`;
-		if (result === "failing") failing.push(name);
+		if (result === "failing")
+			failing.push(unsuccessful && !failed ? `${name} (${unsuccessful}, not success)` : name);
 		else if (result === "pending") pending.push(name);
 	}
 	return { failing: failing.sort(), pending: pending.sort() };
@@ -656,6 +665,9 @@ export class MergeWorktree {
 			head,
 		]);
 		this.dirty = result.status !== 0;
+		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
+		if (result.status !== 0 && result.status !== 1)
+			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
 		if (result.status !== 0 && !settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
 		const pruned = prune(this.dir, head);

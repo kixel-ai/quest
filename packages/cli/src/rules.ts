@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { REFERENCE_MARKER, lines, programName, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
 
 /**
- * The prefix with which an agent attests that the user asked, in their own words, for a force-push or rebase, or picked
+ * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, or single job log, or picked
  * a `quest review --accept` or a review past a locked `next decide` checkpoint.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
@@ -21,6 +21,8 @@ export const RULES = {
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
 	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
+	ghJobLogs:
+		"Fetching logs per job with `gh run view --job` (`-j`) and `--log` or `--log-failed` drains the shared GitHub REST quota. Download once with `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` and search locally, or use `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only if the user explicitly requested one job's log.",
 	recommend:
 		"In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.",
 } as const;
@@ -90,20 +92,19 @@ export interface StopInput {
 /**
  * The `quest gate`, `quest agent start`, `resume`, or `wait`, and `quest wait` commands
  * still running in the background that the agent ending its turn started, in
- * a repository that uses Quest. Claude Code lists the whole session's
- * background work, subagents' included, so a command counts as this agent's
- * when its transcript holds the ID Claude Code gave the command on
- * backgrounding it (`ID: <id>`). Without a transcript, every gate counts, since
- * a gate is short, but no agent turn or wait does, since another agent's could
- * hold this one for hours. Claude Code stops a subagent's background commands
- * when it ends, so ending on one loses its result, and it lists a command only
- * while it runs, so a refusal lasts no longer than the command. Input without
- * the list, from a Claude Code older than it, has none. Agent turns and waits
- * count only when `waits` is set: a session someone attends keeps its own
- * background commands across turns and is woken when each ends.
+ * a repository that uses Quest, for a turn whose background commands end with it, as
+ * a subagent's or a headless session's do, so ending on one loses its result (a
+ * session someone attends keeps them across turns and wakes when each ends).
+ * Claude Code lists the whole session's background work, subagents' included, so a
+ * command counts as this agent's when its transcript holds the ID Claude Code gave
+ * the command on backgrounding it (`ID: <id>`). Without a transcript, every gate
+ * counts, since losing one loses a whole build, but no agent turn or wait does,
+ * since another agent's could hold this one for hours. Claude Code lists a command
+ * only while it runs, so a refusal lasts no longer than the command. Input without
+ * the list, from a Claude Code older than it, has none.
  */
-export function runningTasks(input: StopInput, waits: boolean): string[] {
-	const held = (input.background_tasks ?? []).flatMap((task) => {
+export function runningTasks(input: StopInput): string[] {
+	const running = (input.background_tasks ?? []).flatMap((task) => {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
 		const gate = calls.some((call) => call[0] === "gate");
@@ -111,9 +112,9 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 			(call) =>
 				call[0] === "wait" || (call[0] === "agent" && ["start", "resume", "wait"].includes(call[1] ?? "")),
 		);
-		return gate || (waits && blocking) ? [{ id: task.id, command: task.command, gate }] : [];
+		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
 	});
-	if (held.length === 0 || !usesQuest(input.cwd)) return [];
+	if (running.length === 0 || !usesQuest(input.cwd)) return [];
 	const path = input.hook_event_name === "SubagentStop" ? input.agent_transcript_path : input.transcript_path;
 	let transcript: string | undefined;
 	try {
@@ -121,7 +122,7 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	return held
+	return running
 		.filter((task) => (transcript === undefined ? task.gate : transcript.includes(`ID: ${task.id}`)))
 		.map((task) => task.command);
 }
@@ -205,21 +206,14 @@ export function checkoutRoot(cwd: string): string {
 	}
 }
 
-/** A single top-level command, whether it inherits PATH, and where its arguments end. */
-export function standaloneCommand(line: string): { argv: string[]; inheritsPath: boolean; end: number } | undefined {
+/** A single top-level command, and where its arguments end. */
+export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
 	// A command substitution's commands run inside the one command, so they leave it standalone.
 	const [simple, other] = simpleCommands(line).filter((command) => !command.nested);
 	if (simple === undefined || other) return undefined;
 	const { argv } = unwrap(simple.argv);
 	if (!argv.length) return;
-	// Plain assignments (including QUEST_USER_ASKED) and pass-through prefixes leave command lookup alone.
-	const prefix = simple.argv.slice(0, simple.argv.length - argv.length);
-	const inheritsPath = prefix.every(
-		(word) =>
-			["command", "time", "nice", "env"].includes(word) ||
-			(/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) && !word.startsWith("PATH=")),
-	);
-	return { argv, inheritsPath, end: simple.end };
+	return { argv, end: simple.end };
 }
 
 /** Check each simple command in a shell command line, following `sh -c` into its script, which inherits `inherited`. */
@@ -240,8 +234,26 @@ function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = 
 			if (!help()) found.add("pkill");
 		} else if (["stress", "stress-ng"].includes(program)) {
 			if (!help("--version", "-V")) found.add("load");
+		} else if (program === "gh") {
+			if (!help() && !env.has(USER_ASKED) && ghJobLogs(args)) found.add("ghJobLogs");
 		} else if (program === "git") git(args, env.has(USER_ASKED), found);
 	}
+}
+
+function ghJobLogs(args: string[]): boolean {
+	// gh accepts options before either subcommand. Skip their values when identifying run view.
+	const commands = [];
+	let job = false;
+	let log = false;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") break;
+		if (/^--job(=|$)|^-[vw]*j/.test(arg)) job = true;
+		else if (/^--log(-failed)?(=(1|t|T|true|True|TRUE))?$/.test(arg)) log = true;
+		else if (!arg.startsWith("-")) commands.push(arg);
+		if (/^(--(repo|job|attempt|jq|json|template)|-[vw]*[Rjaqt])$/.test(arg)) i++;
+	}
+	return commands[0] === "run" && commands[1] === "view" && job && log;
 }
 
 /** Options of `git` itself that take the next word. */

@@ -5,36 +5,34 @@ Instructions for a coding agent. A user pastes a line like
 (or "... to remove Quest"). Work from the repository root and show the user
 every file you changed before committing.
 
-Quest is a CLI that carries its skills and guide. A repository pins the binary
-with its own tool manager and keeps only one-line skill stubs and one reference
-line in its root instructions.
+Quest carries its skills and guide. Each repository keeps small skill stubs
+and a reference line in its root instructions.
 
-## Install and pin
+## Install once per host
 
-Pin the latest [release](https://github.com/kixel-ai/quest/releases) tag.
-A day's merges that change what Quest ships become one release, cut daily, so a
-release tag is at most about a day behind `main`; prefer it to pinning a commit.
-Releases ship binaries for Apple Silicon macOS and for Linux and native Windows
-on arm64 and x64. Intel Macs are unsupported.
-Never pin v0.1.0: it has no Windows archives and no `quest worktree hook`
-command, which `quest init`'s Claude Code hooks call. Every later release has
-both.
+Check `quest --version` first. **Ask the user before changing their global
+environment**, including installing or updating tools and editing PATH.
+With consent, choose one method for all repositories.
 
-Use the tool manager the repository already has:
+- **Nix** — `nix profile add github:kixel-ai/quest` tracks the default branch.
+- **mise** — `mise use -g github:kixel-ai/quest@latest`.
+- **macOS (Apple Silicon) or Linux (arm64 or x64)** — run
+  `curl -LsSf https://github.com/kixel-ai/quest/releases/latest/download/quest-installer.sh | sh`.
+  It installs to `~/.local/bin` by default and leaves shell configuration alone.
+- **Windows (arm64 or x64)** — follow the [verified ZIP instructions](docs/windows.md).
 
-- **mise** (`mise.toml`): `mise use github:kixel-ai/quest@<tag>`.
-- **nix flake** (`flake.nix`): add the input
-  `quest.url = "github:kixel-ai/quest/<tag-or-sha>"`, put
-  `quest.packages.${system}.default` in the dev shell, and update `flake.lock`.
-- **Neither:** ask the user before installing anything globally. With consent,
-  run the release's shell installer,
-  `curl -LsSf https://github.com/kixel-ai/quest/releases/download/<tag>/quest-installer.sh | sh`,
-  which puts `quest` in `~/.local/bin` (set `QUEST_INSTALL_DIR` to change it)
-  and edits no shell configuration. On native Windows, use the verified ZIP
-  installation in [the Windows guide](docs/windows.md) with consent instead of
-  the shell installer. Tell the user this install is unpinned.
+Confirm `quest --version` works inside the repository too. Remove any local
+mise or dev shell entry that shadows the host install. Keep the `quest` flake
+input for `quest.lib.mkFlake` or `nixpkgs.follows = "quest/nixpkgs"` only.
+The sandboxed `checks.quest` gets its own CLI. Never add
+`quest.packages.${system}.default` to a dev shell. On a hosted runner with
+Nix and no Quest, use `nix run github:kixel-ai/quest -- check`.
 
-Confirm `quest --version` runs before continuing.
+Use the package manager to update Nix or mise installs.
+For subsequent standalone or ZIP updates, run `quest upgrade --check`.
+With consent, run `quest upgrade` for the latest verified release or
+`quest upgrade --version <tag>` for a specific release. If the installed
+version predates this command, repeat the installation above once.
 
 ## Initialize
 
@@ -66,7 +64,9 @@ to proceed; never delete or rename their files to get past it.
 Claude Code's in `$CLAUDE_CONFIG_DIR/settings.json` (or
 `~/.claude/settings.json`), Codex's in `$CODEX_HOME/hooks.json` (or
 `~/.codex/hooks.json`) when that directory exists, and Antigravity's `quest`
-hook in `~/.gemini/config/hooks.json` when that directory exists. It sets Claude Code's
+hook in `~/.gemini/config/hooks.json`, and in each T3 Code Antigravity profile's
+`config/hooks.json` under `$T3CODE_HOME/userdata/providers/antigravity/` (or
+`~/.t3/userdata/...`), when that directory exists. It sets Claude Code's
 `env.BASH_MAX_TIMEOUT_MS` and `env.BASH_DEFAULT_TIMEOUT_MS` to 55 minutes, so
 agents can block on a long wait or build in one call instead of polling. It also adds the rules the `Quests: ` line points
 at to every session, and again after compaction, which would otherwise
@@ -104,7 +104,7 @@ a terminal, as an agent runs it, it only prints its report and exits 1 when it
 recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
-`quest usage`, `quest implementer`, and `quest records flush` also need `token-max` on the `PATH`;
+`quest implementer` and `quest records flush` also need `token-max` on the `PATH`;
 `cargo install --locked token-max` installs it, globally, so ask first.
 
 ## Opt into worktree hooks
@@ -171,12 +171,11 @@ Windows scheduled task `Quest Records <SID>` by hand.
 
 1. Run `quest uninstall`. It removes only unmodified stubs of any version, the
    `Quests: ` line, and the merge driver, and never deletes the quest tree.
-2. Remove the pin added above: the mise entry, or the flake input and dev
-   shell package. For an unpinned install, delete the `quest` binary the
-   installer placed (`~/.local/bin/quest` by default, or `quest.exe` in the
-   chosen Windows install directory). Remove any PATH entry you added. If the
-   user uses Quest in no other repository, run `quest setup --remove` before
-   removing the binary, since Quest's worktree hooks stop Claude Code making
-   worktrees once it cannot find `quest`.
+2. Keep the host install if any other repository uses it. Otherwise ask
+   before changing the host. With consent, run `quest setup --remove` first
+   so worktree hooks can still find Quest during removal. Remove the profile
+   entry with `nix profile remove <name>` (see `nix profile list`), run
+   `mise unuse -g github:kixel-ai/quest`, or delete the standalone binary
+   and any PATH entry added just for it. Keep flake inputs still in use.
 3. Ask the user whether to delete `quest/`. Git history keeps the plans either
    way.

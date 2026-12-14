@@ -25,11 +25,6 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 		status.reviewRecord === null
 			? "review-record -"
 			: `review-record ${status.reviewRecord.state} ${status.reviewRecord.head} ${status.reviewRecord.localReview ? "local-review" : "no-local-review"}`,
-		status.risk === null
-			? "risk -"
-			: status.risk.state === "malformed"
-				? `risk - malformed - ${status.risk.error}`
-				: `risk ${status.risk.tier} ${status.risk.state} ${dash(status.risk.classified)} ${dash(status.risk.reason)}`,
 		unrecordedLine(status.unrecorded),
 		...(status.author?.access === "write"
 			? []
@@ -56,6 +51,7 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 				`thread ${t.id} ${t.outdated ? "outdated" : "current"} ${t.lastAuthor} ${t.url} ${t.path}:${dash(t.line)}`,
 		),
 		...status.signals.map((s) => `signal ${s.kind} ${s.url} ${s.author}: ${s.text}`),
+		...(status.afkUnsure ? [`afk-unsure ${status.afkUnsure}`] : []),
 		...(status.holds.length
 			? status.holds.map(
 					(hold) =>
@@ -75,7 +71,7 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
 	const review = "quest review --base <remote>/<base>";
 	if (outcome === "findings accepted") {
-		return `in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 ${review} --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run ${review} for a fresh review`;
+		return `in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 ${review} --accept <reason> if the saved review still applies to the current diff. Otherwise run ${review} for a fresh review`;
 	}
 	return `rerun ${review} in the checkout that reviewed it`;
 }

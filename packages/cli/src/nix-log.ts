@@ -10,6 +10,8 @@ export const NIX_JSON_LOG = ["--log-format", "internal-json"];
 const FILE_TRANSFER = 101;
 const BUILD = 105;
 const SUBSTITUTE = 108;
+const BUILD_LOG_LINE = 101;
+const POST_BUILD_LOG_LINE = 107;
 const PROGRESS = 105;
 /** The most verbose level Nix prints by default (`lvlInfo`). */
 const INFO = 3;
@@ -98,6 +100,8 @@ export function nixLog(named: readonly string[]) {
 				activities.set(id, activity);
 				return shown && typeof event.text === "string" && event.text !== "" ? event.text : null;
 			}
+			if (action === "result" && (type === BUILD_LOG_LINE || type === POST_BUILD_LOG_LINE))
+				return typeof fields[0] === "string" ? fields[0] : null;
 			if (action === "stop") activities.delete(id);
 			else if (action === "result" && type === PROGRESS) {
 				const activity = activities.get(id);

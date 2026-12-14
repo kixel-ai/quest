@@ -42,7 +42,7 @@ import {
 	normalize,
 	questBranch,
 } from "@kixel-ai/quest-core/core";
-import { admission, processAdmission } from "./admission";
+import { type AdmissionOptions, admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { GitError, discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
@@ -68,13 +68,13 @@ import {
 	worktreePath,
 } from "./worktree";
 
-/** The CLIs that review and classify PRs; Antigravity never reviews. */
-export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+/** The CLIs that review PRs and run `quest`'s ranked lists. */
+export const REVIEW_HARNESSES = ["claude", "codex", "agy"] as const;
 export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
 
 /** The agent CLIs `quest agent` and `quest`'s ranked lists run. */
-export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
-export type HarnessName = (typeof HARNESSES)[number];
+export const HARNESSES = REVIEW_HARNESSES;
+export type HarnessName = ReviewHarness;
 
 /** Everything a launch names on its command line. */
 export interface Launch {
@@ -103,7 +103,7 @@ export interface TurnUsage {
 	output: number;
 }
 
-/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for `quest usage` and a records flush. */
+/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for a records flush. */
 export interface SavedAgySession {
 	session: string;
 	cwd: string;
@@ -589,8 +589,8 @@ export interface AgentDependencies {
 	base: string;
 	stdout(text: string): void;
 	stderr(text: string): void;
-	/** Wait until the host can carry one more agent, run by process `held` if any (see admission.ts). */
-	admit(signal: AbortSignal, notice: (text: string) => void, held?: number): Promise<void>;
+	/** Claim one slot, returning false if a non-blocking attempt finds the host busy. */
+	admit(signal: AbortSignal, notice: (text: string) => void, options: AdmissionOptions): Promise<boolean>;
 	/** Whether a stop ended the launch before its agent started; a detached run checks its run directory. */
 	cancelled?(): boolean;
 	/** The files the running quest executes from, as `Output.entry` names them, for the detached run. */
@@ -623,23 +623,23 @@ export const processDependencies = (
 	...out,
 	// A launch strips the gate's marks from the agent's environment (see `strippedEnvironment`), so its builds
 	// run in a scope of their own; a standalone `admit` is for a sub-agent that inherits this process's.
-	admit: (signal, notice, held) =>
+	admit: (signal, notice, options) =>
 		admission.admit(
-			processAdmission(held === undefined ? process.env : strippedEnvironment(process.env), notice),
+			processAdmission(options.held === undefined ? process.env : strippedEnvironment(process.env), notice),
 			signal,
-			held,
+			options,
 		),
 });
 
 /**
  * Admit one agent before it starts, for `quest agent admit` and every launch. Returns undefined once
- * admitted, else the signal's exit status when interrupted while waiting.
+ * admitted, 3 if busy, or the signal's exit status when interrupted while waiting.
  */
-export async function admitAgent(deps: AgentDependencies, held?: number): Promise<number | undefined> {
+export async function admitAgent(deps: AgentDependencies, options: AdmissionOptions): Promise<number | undefined> {
 	const cancel = interrupts();
 	try {
-		await deps.admit(cancel.signal, (text) => deps.stderr(`quest: ${text}\n`), held);
-		return undefined;
+		const admitted = await deps.admit(cancel.signal, (text) => deps.stderr(`quest: ${text}\n`), options);
+		return admitted ? undefined : 3;
 	} catch (error) {
 		if (cancel.signal.aborted) return cancelled(cancel.signal);
 		throw error;
@@ -788,24 +788,6 @@ function recordAgySession(
 	return kept;
 }
 
-/** The `agy` agent sessions saved in the clone at `root` that ended since `since`, epoch ms. */
-export function savedAgySessions(root: string, since: number): SavedAgySession[] {
-	const dir = agySessionsDir(root);
-	let names: string[];
-	try {
-		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	const found: SavedAgySession[] = [];
-	for (const name of names) {
-		const kept = load<SavedAgySession>(join(dir, name));
-		if (kept && kept.untracked.end >= since) found.push(kept);
-	}
-	return found;
-}
-
 /**
  * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
  * size, as a quest dispatched again after it was resized, follows another ranking, and a start on another branch,
@@ -861,7 +843,7 @@ export async function runAgent(
 	const harness = HARNESS[launch.harness];
 	const dir = spawnDirectory(deps.base, worktree);
 	// Waited out before the worktree is claimed, so a queued launch holds nothing.
-	const refused = await admitAgent(deps, process.pid);
+	const refused = await admitAgent(deps, { held: process.pid });
 	if (refused !== undefined) return refused;
 	// Found again once admitted: `which` returns the file PATH named, which a launcher update during a long wait
 	// may have replaced.

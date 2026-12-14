@@ -3,16 +3,7 @@
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
-import {
-	type Doc,
-	SIZES,
-	type Size,
-	type QuestRole,
-	TIERS,
-	type Tier,
-	questRole,
-	size,
-} from "@kixel-ai/quest-core/core";
+import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName, ReviewHarness } from "./agent";
 
 /** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors and planning). */
@@ -26,7 +17,7 @@ export interface Model {
 	effort: string;
 }
 
-/** One reviewing or classifying CLI running one model at one effort. */
+/** One reviewing CLI running one model at one effort. */
 export interface ReviewModel extends Model {
 	harness: ReviewHarness;
 }
@@ -34,27 +25,21 @@ export interface ReviewModel extends Model {
 /** The size of a PR with neither a quest nor `--size`. */
 export const DEFAULT_SIZE: Size = "M";
 
-const sol = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.2-sol", effort });
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
 const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
-const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon", effort });
+const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
-const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
- * Each size's code writers, ranked by $200/mo subscription cost and quality: Claude leads XS-M (Opus/Sonnet carry a
- * ~66x subsidy on Claude Ultra) with Astra 6.3 second (~46x on ChatGPT Pro 20x), while Astra 6.3 leads L and XL with
- * Opus second; Neon sits last as the third-vendor backup on every size (~48x on Google AI Ultra 20x). A spawn or
- * iterate runs the first that can run, falling to the next when its CLI is missing or logged out or it reaches its
- * usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
+ * Astra leads every code size while Codex quota is plentiful. Claude and then Neon cover outages and usage limits.
+ * XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
  * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
- * low, which misses too much. No size writes with Fable, which costs several times as much and draws on a limit a
- * subscription caps at half the weekly one.
+ * low, which misses too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [sonnet("high"), astra("medium"), neon("medium")],
-	S: [opus("medium"), astra("medium"), neon("medium")],
-	M: [opus("high"), astra("medium"), neon("high")],
+	XS: [astra("medium"), sonnet("high"), neon("medium")],
+	S: [astra("medium"), opus("medium"), neon("medium")],
+	M: [astra("medium"), opus("high"), neon("high")],
 	L: [astra("high"), opus("xhigh"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
 };
@@ -66,6 +51,9 @@ export const WRITERS: Record<Size, readonly Model[]> = {
 export const weaker = (reviewer: string, writer: string): boolean =>
 	reviewer !== writer && reviewer === "claude-sonnet-5-5";
 
+/** Whether some writer's model can make `model` {@link weaker}; without one, no writer's record can avoid it. */
+export const outrankable = (model: string): boolean => weaker(model, "");
+
 /**
  * Whether an entry runs model `model` or a {@link weaker} one, as `--exclude-model` avoids. `model` is a listed
  * model's ID, so callers pass a record's or flag's spelling through `canonicalModel` first.
@@ -74,10 +62,6 @@ export const unfit =
 	(model: string) =>
 	(entry: Model): boolean =>
 		entry.model === model || weaker(entry.model, model);
-
-/** The level a PR of `(size, tier)` reviews at: its size, one down for low risk and one up for high, within XS..XL. */
-export const reviewLevel = (size: Size, tier: Tier): Size =>
-	shifted(size, (TIERS.indexOf(tier) - TIERS.indexOf("medium")) as Shift);
 
 /** The higher of two levels, since a PR's level never lowers. */
 export const higher = (a: Size, b: Size): Size => (SIZES.indexOf(a) >= SIZES.indexOf(b) ? a : b);
@@ -92,22 +76,18 @@ export interface Ladder<T extends Model = Model> {
 }
 
 /**
- * The review ladder: every level seats two reviewers of different families, one Codex model and one Claude model,
- * with no fallback, so either one unable to run is an outage. Efforts rise strictly from rung to rung. Astra 6.3 is
- * the Codex seat on every level: on $200/mo subscriptions Astra 6.3 gets ~46x API value vs Sol 6.2's ~19x, making
- * Astra medium cheaper than Sol xhigh and Astra high comparable (on XL PRs `gpt-6.2-astra high` found 3.96 vs 2.36
- * fixed findings/PR at 16.8% vs 39.5% refuted against `gpt-6.2-sol xhigh`); M upgrades the cheaper Opus seat
- * (medium -> high, ~66x subsidy) before L upgrades Astra (medium -> high).
- * Neon and Fable advise but never review: Neon raised few valid findings the other seats missed and its usage is the
- * maintainer's own, and Fable raised fewer than Opus at several times the cost. Sonnet never reviews: most of its
- * findings were refuted, and it is weaker than every other writer.
+ * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
+ * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
+ * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra. Neon has very low
+ * refute rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were
+ * refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
-	XS: { seats: 2, models: [astra("low"), opus("medium")] },
-	S: { seats: 2, models: [astra("medium"), opus("medium")] },
-	M: { seats: 2, models: [astra("medium"), opus("high")] },
-	L: { seats: 2, models: [astra("high"), opus("high")] },
-	XL: { seats: 2, models: [astra("xhigh"), opus("xhigh")] },
+	XS: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
+	S: { seats: 2, models: [astra("medium"), opus("medium"), neon("medium")] },
+	M: { seats: 2, models: [astra("medium"), opus("high"), neon("high")] },
+	L: { seats: 2, models: [astra("high"), opus("high"), neon("high")] },
+	XL: { seats: 2, models: [astra("xhigh"), opus("xhigh"), neon("high")] },
 };
 
 /** The share of PRs, in 256ths, that each review shift draws: down one rung, or up one rung. */
@@ -139,27 +119,15 @@ export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boo
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
-/**
- * The models that set a PR's risk tier from its diff, ranked: the first that
- * can run classifies, past any logged out or at its usage limit. The tier never depends on who wrote the change,
- * so the list is the same for every PR, unlike the reviewers'. Haiku is the
- * cheapest, and the classifier's prompt stays below the 100k input tokens past
- * which it costs five times as much.
- */
-export const CLASSIFIERS: readonly ReviewModel[] = [
-	{ harness: "claude", model: "claude-haiku-5-5", effort: "low" },
-	sol("low"),
-];
-
-const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high"), fable("medium")] };
-const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh"), fable("high")] };
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh")] };
 
 /**
  * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
  * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
- * logged out, at its usage limit, or unable to run sandboxed on this host. Neon, then Astra one effort step above it,
- * then Fable at Neon's effort; no model runs at low. Small levels ask for less thought than M and up, which cost more
- * to get wrong. A tiebreak none can run is an outage, so no disputed finding goes unruled.
+ * logged out, at its usage limit, or unable to run sandboxed on this host.
+ * Astra runs one effort step above Neon. Both raise effort at M, where mistakes cost more.
+ * A tiebreak neither can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {
 	XS: SMALL,
@@ -182,14 +150,7 @@ export interface WriterCohort {
  * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
  * runs.
  */
-export const COHORTS: readonly WriterCohort[] = [
-	{
-		cohort: "m-backup-writer",
-		size: "M",
-		shareB: 64,
-		arms: { A: WRITERS.M[0]!, B: WRITERS.M[1]! },
-	},
-];
+export const COHORTS: readonly WriterCohort[] = [];
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
@@ -220,11 +181,10 @@ const drawArm = (path: string, shareB: number): Arm => {
 
 /**
  * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
- * 75% on `L`/`XL` (keeping a 25% control arm) and 25% on `M` (A/B while measuring whether M earns its call); 0% on
- * `XS`/`S` and `advice` quests.
+ * 75% on `M`/`L`/`XL` (keeping a 25% control arm); 0% on `XS`/`S` and `advice` quests.
  */
 const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
-	M: 64,
+	M: 192,
 	L: 192,
 	XL: 192,
 };

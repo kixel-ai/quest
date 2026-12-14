@@ -4,7 +4,7 @@
 import { parse, TomlError } from "smol-toml";
 
 import { HOST, type Host } from "./doc";
-import { matches, patternError } from "./risk";
+import { matches, patternError } from "./paths";
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 
 /** The manifest's path from the repository root. */
@@ -130,6 +130,8 @@ export interface ManifestRepo {
 	 * Set false when a custom `shellHook` reads mutable untracked files outside the derivation.
 	 */
 	shellEnvCache: boolean;
+	/** Whether a task gets `CI` unless its own `ci` says otherwise; true unless set. */
+	ci: boolean;
 }
 
 /** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
@@ -184,6 +186,12 @@ export type ManifestTask = {
 	 */
 	cache: boolean;
 	/**
+	 * Whether the task's digest also names this host's CPU instruction-set features, so a pass replays only on hosts
+	 * taking the same runtime-dispatched code paths, not on every host of the same architecture and OS; never set on a
+	 * task without Nix, which has no digest.
+	 */
+	cpuFeatures: boolean;
+	/**
 	 * Whether a release-gate run includes the test, so its failure holds a release: every test before the weekly tier
 	 * unless a nightly test sets `release_gate = false` to give signal only; never a weekly test or a setup step.
 	 */
@@ -195,6 +203,11 @@ export type ManifestTask = {
 	 * locate or authorize rather than change a result; every other task gets the caller's whole environment.
 	 */
 	pass: string[];
+	/**
+	 * Whether the task gets the caller's or dev shell's `CI`, which its digest then records: true unless it or
+	 * `[repo] ci` sets false, which lets hosts and CI runners share its passes.
+	 */
+	ci: boolean;
 	/** The JUnit XML report the task writes, from the repository root, or null. */
 	junit: string | null;
 	/** The `metrics.json` the task writes, from the repository root, or null. */
@@ -212,7 +225,7 @@ const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
 const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
-const REPO_KEYS = ["merge", "stable", "cache", "task_cache", "invalidate_all", "shell", "shell_env_cache"];
+const REPO_KEYS = ["merge", "stable", "cache", "task_cache", "invalidate_all", "shell", "shell_env_cache", "ci"];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -228,8 +241,10 @@ const SETUP_KEYS = [
 	"unit_inputs",
 	"environment",
 	"pass",
+	"ci",
 	"junit",
 	"metrics",
+	"cpu_features",
 ];
 const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
@@ -337,12 +352,17 @@ export function parseQuestManifest(text: string): ParsedManifest {
 			continue;
 		}
 		for (const [name, table] of Object.entries(tables)) {
-			const task = readTask(read, kind, name, table);
+			const task = readTask(read, kind, name, table, repo.ci);
 			if (task === null) continue;
 			// One name space, so an `after` entry names one task.
 			if (tasks.some((other) => other.name === name))
 				read.problem(header(task), `[tests.${name}] has the same name; a setup step needs its own`);
 			tasks.push(task);
+			if (task.cpuFeatures && !task.nix)
+				read.problem(
+					`${header(task)} cpu_features`,
+					"a task without Nix has no digest to name the host's CPU features in",
+				);
 			if (task.cache && !task.nix)
 				read.problem(
 					`${header(task)} cache`,
@@ -375,6 +395,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		invalidateAll: [],
 		shell: [],
 		shellEnvCache: true,
+		ci: true,
 	};
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
@@ -394,6 +415,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.shell !== undefined) repo.shell = read.patterns("[repo] shell", table.shell);
 	if (table.shell_env_cache !== undefined)
 		repo.shellEnvCache = read.boolean("[repo] shell_env_cache", table.shell_env_cache) ?? repo.shellEnvCache;
+	if (table.ci !== undefined) repo.ci = read.boolean("[repo] ci", table.ci) ?? repo.ci;
 	return repo;
 }
 
@@ -492,7 +514,14 @@ function readFmt(read: Reader, table: unknown): ManifestFmt | null {
 	return readCommand(read, "[fmt]", table, []);
 }
 
-function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table: unknown): ManifestTask | null {
+function readTask(
+	read: Reader,
+	kind: ManifestTask["kind"],
+	name: string,
+	table: unknown,
+	/** `[repo] ci`, which a task's own `ci` overrides. */
+	ci: boolean,
+): ManifestTask | null {
 	const where = header({ kind, name });
 	if (!NAME.test(name)) read.problem(where, "a task name holds only letters, digits, `_`, and `-`");
 	if (!isTable(table)) {
@@ -558,6 +587,10 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 				: table.cache === undefined
 					? nix && tier !== "nightly" && tier !== "weekly" && table.metrics === undefined
 					: (read.boolean(field("cache"), table.cache) ?? false),
+		cpuFeatures:
+			table.cpu_features === undefined
+				? false
+				: (read.boolean(field("cpu_features"), table.cpu_features) ?? false),
 		releaseGate: kind === "test" && tier !== "weekly",
 		environment,
 		pass: list("pass", (where, value) =>
@@ -569,9 +602,21 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 						: null,
 			),
 		),
+		ci: table.ci === undefined ? ci : (read.boolean(field("ci"), table.ci) ?? ci),
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
+	// A task that strips `CI` cannot also ask for it.
+	if (!task.ci) {
+		const from =
+			table.ci === undefined
+				? "`[repo] ci = false` strips; set `ci = true` here to keep it"
+				: "`ci = false` strips";
+		if (task.pass.some((name) => name.toUpperCase() === "CI"))
+			read.problem(field("pass"), `names \`CI\`, which ${from}`);
+		if (Object.keys(task.environment).some((name) => name.toUpperCase() === "CI"))
+			read.problem(field("environment"), `sets \`CI\`, which ${from}`);
+	}
 	if (kind === "test" && table.release_gate !== undefined) {
 		const gate = read.boolean(field("release_gate"), table.release_gate);
 		if (tier !== "nightly")

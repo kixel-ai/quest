@@ -1,17 +1,16 @@
-// Iterates and reviews read a PR's writer, and `quest usage` its posted reviews, from the rows the ingest server
+// Iterates and reviews read a PR's writer from the rows the ingest server
 // stores, through `/api/query`, across a repository rename.
 
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { readPostedReviews } from "../../cli/src/posted-reviews";
 import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/writers";
 import { insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { DAY, repositoryId, reviewRun, round, session } from "./seed";
+import { DAY, repositoryId, session } from "./seed";
 
 const TOKEN = "query-token";
 
@@ -126,69 +125,6 @@ beforeAll(async () => {
 		{ repository_id: WIDGET, name: "acme/widget", at: iso(RENAMED), source: "repository.renamed" },
 		{ repository_id: OTHER, name: "acme/gadget", at: iso(NOW - 2 * DAY), source: "repository.renamed" },
 	]);
-	// PR 9's review, posted under the old name before the rename, settled under the new one after it.
-	await insert(db, "review_runs", [
-		reviewRun({
-			repository: "acme/gadget",
-			repository_id: WIDGET,
-			number: 9,
-			run: "r1",
-			tier: "high",
-			classified: "high",
-		}),
-		reviewRun({
-			repository: "acme/gadget",
-			repository_id: OTHER,
-			number: 9,
-			run: "r2",
-			tier: "low",
-			classified: "low",
-		}),
-	]);
-	await insert(db, "review_rounds", [
-		round({
-			repository: "acme/gadget",
-			repository_id: 0,
-			named_at: iso(RENAMED - DAY),
-			number: 9,
-			run: "r1",
-			session: "s1",
-			findings: 2,
-		}),
-		round({
-			repository: "acme/gadget",
-			repository_id: OTHER,
-			number: 9,
-			run: "r2",
-			session: "s2",
-			harness: "claude",
-		}),
-	]);
-	const finding = (repository: string, session: string, n: number, severity: string) => ({
-		repository,
-		number: 9,
-		harness: session === "s1" ? "codex" : "claude",
-		session,
-		round: 1,
-		note: false,
-		finding: n,
-		path: "a.ts",
-		line_start: null,
-		line_end: null,
-		severity,
-		title: `finding ${n}`,
-		body: null,
-	});
-	await insert(db, "review_findings", [
-		{ ...finding("acme/gadget", "s1", 1, "high"), ingested_at: iso(RENAMED - DAY) },
-		{ ...finding("acme/gadget", "s1", 2, "medium"), ingested_at: iso(RENAMED - DAY) },
-		finding("acme/gadget", "s2", 1, "low"),
-	]);
-	const key = { number: 9, harness: "codex", session: "s1", round: 1 };
-	await insert(db, "finding_outcomes", [
-		{ ...key, repository: "acme/widget", repository_id: WIDGET, finding: 1, outcome: "fixed", reason: "done" },
-	]);
-	await insert(db, "finding_supersessions", [{ ...key, repository: "acme/widget", finding: 2, reason: "carried" }]);
 	const digest = createHash("sha256").update(TOKEN).digest("hex");
 	server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -220,14 +156,8 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 	);
 	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-backup-writer" });
-	// An iterate after a resize keeps the arm's entry while its cohort runs.
-	expect(iterateEntry(writers!)).toEqual({
-		harness: "codex",
-		model: "gpt-6.3-astra",
-		effort: "medium",
-		arm: "B",
-		cohort: "m-backup-writer",
-	});
+	// The recorded arm survives for attribution but no longer overrides the iterate's size ladder.
+	expect(() => iterateEntry(writers!)).toThrow("cohort m-backup-writer has ended");
 	expect(
 		await readPullWriters({ repository: "Acme/Widget", repositoryId: WIDGET, number: 6 }, { env, fetch }),
 	).toEqual({
@@ -268,7 +198,7 @@ test("a review counts the PR's recorded writer, and reads none without the query
 	);
 });
 
-test("a renamed repository's PR keeps the writers and reviews posted under its former name", async () => {
+test("a renamed repository's PR keeps the writers posted under its former name", async () => {
 	expect(
 		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 9 }, { env, fetch }),
 	).toEqual({
@@ -276,24 +206,4 @@ test("a renamed repository's PR keeps the writers and reviews posted under its f
 		arm: null,
 		cohort: null,
 	});
-	const posted = (await readPostedReviews({ owner: "acme", repo: "widget", id: WIDGET }, [9], { env, fetch })).get(9);
-	expect(posted?.risk?.tier).toBe("high");
-	expect(posted?.reviewers).toEqual([{ harness: "codex", session: "s1" }]);
-	expect(posted?.review.map((seat) => [seat.sessions, seat.tally])).toEqual([
-		[
-			["s1"],
-			{
-				rounds: 1,
-				first: { high: 1, medium: 1, low: 0 },
-				findings: { high: 1, medium: 0, low: 0 },
-				fixed: 1,
-				refuted: 0,
-				settled: 0,
-				open: 0,
-			},
-		],
-	]);
-	// The repository that took the old name reads only its own.
-	const reused = await readPostedReviews({ owner: "acme", repo: "gadget", id: OTHER }, [9], { env, fetch });
-	expect(reused.get(9)?.reviewers).toEqual([{ harness: "claude", session: "s2" }]);
 });

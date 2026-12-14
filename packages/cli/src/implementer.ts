@@ -6,10 +6,10 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { HarnessName } from "./agent";
-import { claudeLogs, eachLine, parseLine } from "./messages";
+import { claudeLogs, eachLine, parseLine } from "./transcript-parse";
 import { HARNESSES } from "./review-record";
 import { readRouting } from "./routing";
-import type { Session } from "./usage";
+import type { Session } from "./sessions";
 import type { EnvSession } from "./waits";
 
 /** One model at one effort. */
@@ -51,7 +51,12 @@ export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefin
 	if (claude) return { harness: "claude", session: claude };
 	if (env.CLAUDE_CODE_SESSION_ID)
 		throw new Error(
-			"quest's hook did not name this Claude Code session, which it cannot tell from a sub-agent's or a Codex thread's; run quest setup and call this as a standalone Bash command",
+			[
+				"quest's hook did not name this Claude Code session, which this command cannot tell from a sub-agent's or a Codex thread's. The hook appends --claude-session only when:",
+				"- the call is its own Bash command (inline VAR=value assignments, env, and redirects are fine; not inside a pipeline, &&/; list, $(...), or sh -c script), as in `quest review --base origin/main`;",
+				"- quest setup installed quest's PreToolUse hook in this Claude Code (run quest setup, then start a new session);",
+				"- the harness passes the hook's updated Bash input through (a harness that drops it needs fixing there).",
+			].join("\n"),
 		);
 	if (env.CODEX_THREAD_ID) return { harness: "codex", session: env.CODEX_THREAD_ID };
 	return null;

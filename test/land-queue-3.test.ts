@@ -2,12 +2,16 @@
 // github.com (test/land-shared.ts).
 
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { GitHub } from "../packages/core/src/github/client";
 import { ownQueue, watchPermissions } from "../packages/cli/src/land-watch";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
-import { run } from "./fixture";
+import { readRemote, run } from "./fixture";
 import { type Pull } from "./github";
+import { candidateBranch } from "../packages/cli/src/land-queue";
 import { REPOSITORY, git, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
 
 questOnPath();
@@ -231,6 +235,42 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(two.closed).toBeFalsy();
 	});
 
+	for (const conclusion of ["SKIPPED", "NEUTRAL"] as const)
+		test(`a required check that concluded ${conclusion.toLowerCase()} on the candidate drops the pick, leaving the base`, async () => {
+			const { forge, queue, pass } = queueSetup();
+			const pull = forge.pull("Skip it", { "skip.txt": "s\n" });
+			// A skipped required check passes on the pick's own head, where PR-only placeholders skip.
+			pull.runs = [{ name: "test", conclusion, url: "https://ci.test/pr" }];
+			const base = forge.main();
+			expect(await pass()).toEqual(["building 1"]);
+			report(forge, conclusion);
+			expect(await pass()).toEqual(["removed 1"]);
+			const removal = readRemoval(queue.state, 1)!;
+			expect(removal.reason).toBe("failed_checks");
+			// The author and the land fixer learn which check failed, though no job did.
+			const named = `test (${conclusion.toLowerCase()}, not success)`;
+			expect(readFileSync(removal.log!, "utf8")).toContain(named);
+			expect(pull.comments?.at(-1)?.body).toContain(named);
+			expect(forge.main()).toBe(base);
+			expect(pull.closed).toBeFalsy();
+		});
+
+	test("a skipped rerun of a required check fails the candidate though an earlier run succeeded", async () => {
+		const { forge, pass } = queueSetup();
+		forge.pull("Rerun", { "rerun.txt": "r\n" });
+		const base = forge.main();
+		await pass();
+		report(forge, "SUCCESS");
+		// The rerun is the check's latest run, so it alone counts.
+		forge.repo.commitRuns![queued(forge)!]!.push({
+			name: "test",
+			conclusion: "SKIPPED",
+			url: "https://ci.test/rerun",
+		});
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(forge.main()).toBe(base);
+	});
+
 	test("a title's CI-skip marker is unbracketed, so the queue workflow still builds the candidate", async () => {
 		const { forge, pass } = queueSetup();
 		forge.pull("Docs [skip ci]", { "docs.txt": "d\n" });
@@ -255,6 +295,71 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(await pass()).toEqual(["landed 2"]);
 		// The fast-forward and the PR branch's move both carry the workflow change.
 		expect(grants.filter(Boolean).length).toBeGreaterThanOrEqual(2);
+	});
+
+	describe("replacing a candidate branch another checkout pushed", () => {
+		/** A commit only the forge holds, on main's tree plus `files`, pushed to the candidate branch as another checkout would. */
+		const foreign = (forge: Forge, files: Record<string, string> = {}) => {
+			const index = join(forge.dir, `index-${Math.random()}`);
+			const env = { ...process.env, GIT_INDEX_FILE: index };
+			const sh = (...args: string[]) =>
+				execFileSync("git", args, { cwd: forge.origin, encoding: "utf8", env }).trim();
+			sh("read-tree", forge.main());
+			for (const [path, text] of Object.entries(files)) {
+				const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+					cwd: forge.origin,
+					encoding: "utf8",
+					input: text,
+				}).trim();
+				sh("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+			}
+			const commit = sh("commit-tree", sh("write-tree"), "-p", forge.main(), "-m", `foreign ${Math.random()}`);
+			git(forge.origin, "update-ref", `refs/heads/${candidateBranch("main")}`, commit);
+			return commit;
+		};
+
+		test.each([
+			["without", {}, false],
+			["with", { ".github/workflows/foreign.yml": "foreign" }, true],
+		])("fetches it to diff workflows %s a change against it", async (_, files, workflows) => {
+			const { forge, queue, pass, hooks } = queueSetup({}, true);
+			// The first pass clears queue branches, so the other checkout pushes after it.
+			await pass();
+			const lease = foreign(forge, files);
+			expect(() => git(queue.root, "cat-file", "-e", lease)).toThrow();
+			const grants: boolean[] = [];
+			hooks.token = (workflows) => void grants.push(workflows);
+			forge.pull("Code", { "code.txt": "one" });
+			expect(await pass()).toEqual(["building 1"]);
+			expect(queued(forge)).not.toBe(lease);
+			expect(grants.includes(true)).toBe(workflows);
+		});
+
+		test("fails the pass when the candidate moves before it can be fetched, and the next pass replaces it", async () => {
+			let first = "";
+			let second = "";
+			const forged: { forge?: Forge } = {};
+			const { forge, pass } = queueSetup({
+				read: async (root, args) => {
+					if (args[0] === "fetch" && args.includes(first)) {
+						second = foreign(forged.forge!);
+						throw new Error("not our ref");
+					}
+					return readRemote(root, args);
+				},
+			});
+			forged.forge = forge;
+			await pass();
+			first = foreign(forge);
+			forge.pull("Code", { "code.txt": "one" });
+			await expect(pass()).rejects.toThrow("not our ref");
+			expect(second).not.toBe("");
+			// Nothing was pushed over the concurrent writer's head.
+			expect(queued(forge)).toBe(second);
+			// The next pass looks the moved head up and replaces it.
+			expect(await pass()).toEqual(["building 1"]);
+			expect(queued(forge)).not.toBe(second);
+		});
 	});
 });
 

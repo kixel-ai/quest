@@ -1,5 +1,5 @@
-// The decisions a session made, read from its own transcript on this host, for a records flush to post and
-// `quest usage` to roll up, beside the escapes of the PRs they concern. Each answer to a blocking question is one asked
+// The decisions a session made, read from its own transcript on this host, for a records flush to post.
+// Each answer to a blocking question is one asked
 // `DecisionRecord`, saying who asked, what the person picked, and how long they took; each `Agent:` entry the session
 // introduced into a PR body it posted is one unasked `local-choice`, as `postedEntries` finds them. Dispute rulings are
 // not read here.
@@ -15,13 +15,13 @@ import {
 	type SessionRecord,
 	handBackWaits,
 } from "@kixel-ai/quest-core/core";
-import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./messages";
-import { FORK_COPY, type Posted, postedEntries } from "./posted";
+import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./transcript-parse";
+import { FORK_COPY, PULL_URL, type Posted, postedEntries } from "./posted";
 import { RECOMMENDED } from "./rules";
 import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
 import { transcriptFacts } from "./transcript";
 import { digest, readObject, writeObject } from "./user-config";
-import { type Pull, type Session, headedAt } from "./usage";
+import { type Pull, type Session, headedAt } from "./sessions";
 import { reachedBranches } from "./records";
 import type { Started } from "./routing";
 
@@ -126,8 +126,9 @@ const defers = (text: string) =>
 
 /**
  * The session's decisions: one asked per answer in `sources.answers`, then one unasked per entry its `sources.posts`
- * introduced, each indexed from 1 apart so a resend replaces each in place. An answer names the PR its session's
- * branch headed when the person answered, from the session's own repositories as session attribution matches them,
+ * introduced, each indexed from 1 apart so a resend replaces each in place. An answer names the one repository PR its
+ * question or header links by URL; where it links none or several, a coordinator's names none, and a branch-bound
+ * role's names the PR its session's branch headed when the person answered, from the session's own repositories as session attribution matches them,
  * else the session's one PR where the session ran on no branch then, as a detached reviewer does, and none on a branch
  * that headed no PR yet or whose repositories are unknown. An entry names the PR its post names, else the one its
  * branch headed then. Each `## Waiting` depth comes from that PR's body as it stood then, or as the post left it, a
@@ -149,7 +150,8 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 	const prompts = new Map<number | null, number>();
 	const asked = answers.map(({ answer: a, asked }, i): DecisionRecord => {
 		const end = Date.parse(a.time);
-		const number = pullAt(session, start, known, record, pulls, end);
+		const linked = askedPull(a, repository, pulls);
+		const number = linked ?? (BRANCH_BOUND[record.role] ? pullAt(session, start, known, record, pulls, end) : null);
 		const body = number === null ? null : bodyAt(number, pulls, history, end);
 		prompts.set(number, (prompts.get(number) ?? 0) + 1);
 		const picked = pickedOptions(a);
@@ -205,6 +207,41 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 			rulesVersion: record.rulesVersion,
 		})),
 	];
+}
+
+/**
+ * Whether a role's checkout branch names the PR it asks about; a coordinator's does not, running on `main` or another
+ * PR's branch while it asks about others.
+ */
+const BRANCH_BOUND: Record<Role, boolean> = {
+	planning: true,
+	implementing: true,
+	iterating: true,
+	reviewing: true,
+	classifying: true,
+	breaking: true,
+	coordinating: false,
+	merging: false,
+	advising: false,
+	auditing: false,
+};
+
+/** The `repository` PR numbers an answer's question or header links, distinct. */
+function linkedPulls(answer: Answer, repository: string): Set<number> {
+	const found = new Set<number>();
+	for (const text of [answer.question, answer.header ?? ""])
+		for (const [, repo, n] of text.matchAll(new RegExp(PULL_URL.source, "gi")))
+			if (repo!.toLowerCase() === repository) found.add(Number(n));
+	return found;
+}
+
+/**
+ * The one PR an answer's question or header links, if it is among the repository's read `pulls`, else null; several
+ * links are null even where only one was read, as `pulls` holds only recently updated PRs.
+ */
+function askedPull(answer: Answer, repository: string, pulls: Pull[]): number | null {
+	const linked = [...linkedPulls(answer, repository)];
+	return linked.length === 1 && pulls.some((p) => p.number === linked[0]) ? linked[0]! : null;
 }
 
 /** The branch the session last began naming at or before `at`, epoch ms, and when, or null where it named none by then. */
@@ -451,110 +488,4 @@ function category(a: Answer): DecisionCategory {
 	if (/\b(api|wire|breaking)\b/i.test(header)) return "public-api";
 	if (/\b(architecture|design)\b/i.test(header)) return "architecture";
 	return "scope";
-}
-
-/** Asked decisions of one rules version, category, and proposing seat, and how the maintainer answered them. */
-export interface DecisionRow {
-	rulesVersion: string;
-	category: DecisionCategory;
-	role: Role;
-	harness: string;
-	model: string;
-	effort: string;
-	arm: string | null;
-	cohort: string | null;
-	/** The decisions asked, and the PRs they were asked on, those asked on no one PR left out. */
-	asked: number;
-	pulls: number;
-	/** Those answered against a recommendation: the N of the agreement rate. */
-	answered: number;
-	agreed: number;
-	otherOption: number;
-	override: number;
-	/** The Wilson 95% interval of `agreed / answered`, never a bare rate; null while none were answered. */
-	agreement: { low: number; high: number } | null;
-	/** The median milliseconds from asking to the answer, over the decisions timed; null for none. */
-	medianAnswerMs: number | null;
-	/**
-	 * The PRs merged at least 7 days, whose escape is judged, that a decision of the row was answered on by their
-	 * merge: the N of the escape rate, since a PR's escape is one outcome however many decisions it holds.
-	 */
-	judged: number;
-	/** Those of them that a fix opened within 7 days of their merge names under `## Caused by`. */
-	escaped: number;
-	/** The Wilson 95% interval of `escaped / judged`; null while none were judged. */
-	escape: { low: number; high: number } | null;
-}
-
-/** The Wilson score interval of `k` successes in `n` trials at 95% confidence, or null for none. */
-export function wilson(k: number, n: number): { low: number; high: number } | null {
-	if (n === 0) return null;
-	const z = 1.959964;
-	const p = k / n;
-	const center = (p + (z * z) / (2 * n)) / (1 + (z * z) / n);
-	const half = (z / (1 + (z * z) / n)) * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
-	return { low: Math.max(0, center - half), high: Math.min(1, center + half) };
-}
-
-function median(values: number[]): number | null {
-	if (values.length === 0) return null;
-	const sorted = [...values].sort((a, b) => a - b);
-	const mid = sorted.length >> 1;
-	return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
-}
-
-/** A PR's merge, epoch ms, and its 7-day escape as `quest usage` judges it, null while unjudged. */
-export interface PullEscape {
-	merged: number;
-	escaped: boolean | null;
-}
-
-/**
- * The decisions rolled up by rules version, category, role, harness, model, effort, arm, and cohort, in that order.
- * `merges` gives each merged PR's escape, so a decision's later revert is read from the fixes naming its PR rather
- * than sent with it; a decision answered after its PR merged, as on a branch kept after the merge, judges nothing.
- */
-export function decisionRows(decisions: DecisionRecord[], merges: Map<number, PullEscape>): DecisionRow[] {
-	const groups = new Map<string, DecisionRecord[]>();
-	for (const d of decisions) {
-		const { role, harness, model, effort, arm, cohort } = d.actor;
-		const id = JSON.stringify([d.rulesVersion, d.category, role, harness, model, effort, arm, cohort]);
-		groups.set(id, [...(groups.get(id) ?? []), d]);
-	}
-	return [...groups]
-		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-		.map(([, group]) => {
-			const { rulesVersion, category, actor } = group[0]!;
-			const count = (answer: DecisionAnswer) => group.filter((d) => d.answer === answer).length;
-			const answered = group.filter((d) => d.answer !== null).length;
-			const agreed = count("agreed");
-			const judged = new Map<number, boolean>();
-			for (const d of group) {
-				const merge = d.number === null ? undefined : merges.get(d.number);
-				if (merge && merge.escaped !== null && Date.parse(d.at) <= merge.merged)
-					judged.set(d.number!, merge.escaped);
-			}
-			const escapes = [...judged.values()].filter(Boolean).length;
-			return {
-				rulesVersion,
-				category,
-				role: actor.role,
-				harness: actor.harness,
-				model: actor.model,
-				effort: actor.effort,
-				arm: actor.arm,
-				cohort: actor.cohort,
-				asked: group.length,
-				pulls: new Set(group.flatMap((d) => (d.number === null ? [] : [d.number]))).size,
-				answered,
-				agreed,
-				otherOption: count("other-option"),
-				override: count("override"),
-				agreement: wilson(agreed, answered),
-				medianAnswerMs: median(group.flatMap((d) => (d.load.answerMs === null ? [] : [d.load.answerMs]))),
-				judged: judged.size,
-				escaped: escapes,
-				escape: wilson(escapes, judged.size),
-			};
-		});
 }

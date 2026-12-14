@@ -13,7 +13,7 @@ import {
 	type ObjectValue,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { afkUnsure, type Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
 import { type Entry, git, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
@@ -174,10 +174,21 @@ interface Progress {
 	handled: Record<number, Record<string, string>>;
 	/** Per open PR, the armed pick GitHub refused to enqueue on the last pass, so each refusal is reported once. */
 	refused?: Record<number, string>;
-	/** Per PR the watcher took out of the queue for a signal, the comment saying why that GitHub has not taken yet. */
+	/**
+	 * Per PR the watcher took out of the queue for a signal or an unsettled `AFK (unsure)` decision, the comment saying
+	 * why that GitHub has not taken yet.
+	 */
 	unsaid?: Record<
 		number,
-		{ id: string; pick: string; head: string; text: string; failures: number; failedAt?: number }
+		{
+			id: string;
+			pick: string;
+			head: string;
+			text: string;
+			reason: "unanswered_signal" | "afk_unsure";
+			failures: number;
+			failedAt?: number;
+		}
 	>;
 }
 
@@ -205,7 +216,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 		pullRequests(states: OPEN, baseRefName: $base, first: 50, after: $after) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
-				id number url title headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
+				id number url title body headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
 				mergeQueueEntry { id state enqueuedAt }
@@ -379,10 +390,14 @@ async function enqueueArmed(
 	return { lines: output, queued };
 }
 
+/** Whether `pull`'s description holds an unsettled `AFK (unsure)` decision, which waits on /quest-back. */
+const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "string" && afkUnsure(pull.body) > 0;
+
 /**
  * Take each queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer the base
- * requires or a newer maintainer decision, out of the merge queue and disarm its auto-merge, so neither it nor
- * {@link enqueueArmed} lands it, and say why on it once per pick and head. Nothing waits for a reviewer: a signal that
+ * requires or a newer maintainer decision, or whose description holds an unsettled `AFK (unsure)` decision, out of the
+ * merge queue and disarm its auto-merge, so neither it nor {@link enqueueArmed} lands it, and say why on it once per
+ * pick and head. Nothing waits for a reviewer: a signal that
  * arrives before the merge ends the pick until a writer fixes or answers it and picks the PR again. A pull is read
  * again just before, so a head pushed since is left for the next pass.
  */
@@ -409,11 +424,18 @@ async function dequeueSignaled(
 		const number = Number(pull.number);
 		const head = string(pull.headRefOid);
 		const found = read.get(number);
-		if (!found || found.head !== head || found.signals.length === 0) continue;
+		const signals = found !== undefined && found.head === head ? found.signals : [];
+		if (signals.length === 0 && !unsettledAfk(pull)) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
+		// A description settled since the list was read no longer holds it.
+		if (signals.length === 0 && !unsettledAfk(now)) continue;
 		const pick = pickedAt(now);
 		if (pick === null) continue;
+		const why =
+			signals.length > 0
+				? `its head ${head} is held by ${describe(signals)}. Push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again.`
+				: "its `## Decisions` holds an unsettled `AFK (unsure)` decision. Settle it with /quest-back, then land it again.";
 		// The ejection ends a paused pick, which any enqueue would otherwise continue; ended before GitHub is
 		// asked, so a crash after it cannot keep the pick.
 		const own = requeuedHeads(state, number);
@@ -424,7 +446,8 @@ async function dequeueSignaled(
 			id: string(pull.id),
 			pick,
 			head,
-			text: `quest land watch: ended this pull request's pick, ${[now.mergeQueueEntry != null ? "taking it out of the queue" : "", now.autoMergeRequest != null ? "disarming its auto-merge" : ""].filter(Boolean).join(" and ")}, since its head ${head} is held by ${describe(found.signals)}. Push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again.`,
+			text: `quest land watch: ended this pull request's pick, ${[now.mergeQueueEntry != null ? "taking it out of the queue" : "", now.autoMergeRequest != null ? "disarming its auto-merge" : ""].filter(Boolean).join(" and ")}, since ${why}`,
+			reason: signals.length > 0 ? "unanswered_signal" : "afk_unsure",
 			failures: 0,
 		};
 		saveProgress();
@@ -471,7 +494,7 @@ async function dequeueSignaled(
 		}
 		numbers.add(number);
 		output.push(
-			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${found.signals.length} signals`,
+			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${signals.length > 0 ? `${signals.length} signals` : "afk-unsure"}`,
 		);
 	}
 	output.push(...(await sayUnsaid(github, repository, progress, saveProgress, now)));
@@ -515,7 +538,7 @@ async function sayUnsaid(
 				entry.text,
 				`signaled ${entry.head}`,
 				"quest land watch",
-				"unanswered_signal",
+				entry.reason,
 			);
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
@@ -976,6 +999,7 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 	const active = new Map<number, { id: string; head: string; enqueued: number }>();
 	const removed = new Map<number, Set<string>>();
 	return (pulls: ObjectValue[], github: GitHub) => {
+		const picks: Parameters<QueueReporter["snapshot"]>[0] = [];
 		const current = new Set<number>();
 		const open = new Set<number>();
 		for (const pull of pulls) {
@@ -1004,8 +1028,11 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 			const entry = object(pull.mergeQueueEntry);
 			active.set(number, { id: string(pull.id), head, enqueued: Date.parse(string(entry.enqueuedAt)) });
 			const state = entry.state;
-			report(number, head, state === "AWAITING_CHECKS" || state === "MERGEABLE" ? "testing" : "queued");
+			const testing = state === "AWAITING_CHECKS" || state === "MERGEABLE";
+			report(number, head, testing ? "testing" : "queued");
+			picks.push({ number, enqueuedAt: string(entry.enqueuedAt), testing });
 		}
+		report.snapshot(picks);
 		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
 		for (const [number, { id, head }] of active) {
 			if (current.has(number)) continue;

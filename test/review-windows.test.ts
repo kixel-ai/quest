@@ -74,8 +74,7 @@ for (const [install, shim] of [
 		stubEnv("FAKE_REPLY", JSON.stringify(clean));
 		const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
 		expect(result.code, result.stderr).toBe(0);
-		const [classifier, review, findings] = s.calls().filter((call) => call.argv.includes("-p"));
-		expect(classifier?.instructions).toContain("You set a pull request's risk tier");
+		const [review, findings] = s.calls().filter((call) => call.argv.includes("-p"));
 		expect(review?.instructions).toContain(instructions.trimEnd());
 		expect(findings?.instructions).toBe(review?.instructions);
 		expect(review?.argv).toContain("--append-system-prompt-file");
@@ -88,7 +87,7 @@ for (const [install, shim] of [
 windows("review rejects arbitrary batch code before running it", async () => {
 	const s = setup();
 	const marker = join(s.bin, "ran-batch");
-	// Both, so neither the classifier nor a seat reaches the host's own CLI.
+	// Both, so no seat reaches the host's own CLI.
 	for (const name of ["claude", "codex"]) write(s.bin, name + ".cmd", '@echo started>"' + marker + '"\r\n');
 	for (const name of ["claude", "codex"]) {
 		const unsupported = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", name);
@@ -172,11 +171,12 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 		server.once("error", reject);
 		server.listen(0, "127.0.0.1", resolve);
 	});
-	write(s.bin, "claude.cmd", npm9);
+	write(s.bin, "codex.cmd", npm9);
+	write(s.bin, "probe.cjs", FAKES.codex!);
 	write(
 		s.bin,
 		"review fixture.cjs",
-		"if (process.argv[2] === 'auth') process.exit(0);\n" +
+		"if (process.argv[2] !== 'exec') return require('./probe.cjs');\n" +
 			"const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });\n" +
 			"const socket = require('node:net').connect(" +
 			(server.address() as AddressInfo).port +
@@ -186,7 +186,7 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 	const controller = new AbortController();
 	const reason = new Error("advise aborted");
 	const running = advise(
-		{ root: s.repo, question: "Why do fixes keep failing?", harness: "claude", base: "origin/main" },
+		{ root: s.repo, question: "Why do fixes keep failing?", harness: "codex", base: "origin/main" },
 		{ env: process.env, pull: async () => null, queue: () => {}, signal: controller.signal },
 	);
 	running.catch(() => {});
@@ -209,7 +209,7 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 		await running.catch(() => {});
 	}
 	// The interrupted call finished cleaning up, so a second reaches the advisor.
-	write(s.bin, "review fixture.cjs", FAKES.claude!);
+	write(s.bin, "review fixture.cjs", FAKES.codex!);
 	stubEnv(
 		"FAKE_ASK",
 		JSON.stringify({
@@ -224,6 +224,6 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 			steps: ["Fix the loop."],
 		}),
 	);
-	const again = await quest("--root", s.repo, "advise", "--base", "origin/main", "--harness", "claude", "What next?");
+	const again = await quest("--root", s.repo, "advise", "--base", "origin/main", "--harness", "codex", "What next?");
 	expect(again.code, again.stderr).toBe(0);
 });
