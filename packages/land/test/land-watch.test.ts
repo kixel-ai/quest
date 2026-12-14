@@ -2,7 +2,7 @@ import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../
 import { parseQuestManifest } from "../../core/src/core/manifest";
 import { check as checkDocs, parse as parseDoc } from "../../core/src/core";
 import { committedSources } from "../../cli/src/tree";
-import { reviewTarget } from "../../core/src/github/review-trust";
+import { bodyDigest, reviewTarget } from "../../core/src/github/review-trust";
 import { EJECTED } from "../../core/src/github/land";
 import { carriedBy, jobsSection } from "../src/land-publish";
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
@@ -2116,7 +2116,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		drop(7, 30, "ci-2");
 		expect(await watch()).toEqual(["removed 7 failed_checks fix"]);
 		github.now = Date.parse(at(57));
-		expect(await watch()).toEqual([`requeued 6 ${heads[1]}`, `requeued 7 ${heads[2]}`]);
+		expect((await watch()).sort()).toEqual([`requeued 6 ${heads[1]}`, `requeued 7 ${heads[2]}`]);
 		expect(warnings).toHaveLength(1);
 	});
 	/** A base whose `nix/hash` its `[land.generated]` command derives from `lock`. */
@@ -2144,6 +2144,42 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			],
 		};
 	}
+
+	test.each(["merge", "generate"])(
+		"a cleared takeover leaves the contributor branch untouched on %s",
+		async (kind) => {
+			const { repo, state, context } = setup();
+			repo.advance(GENERATED);
+			const head = repo.pull(5, { lock: "2\n", "nix/hash": "2\n" });
+			repo.advance(kind === "generate" ? { "nix/hash": "base\n" } : { other: "base\n" });
+			const pull = dropped(5, head, "merge_conflict");
+			pull.author = { login: "outside", association: "NONE" };
+			pull.activity = {
+				comments: {
+					pageInfo: { hasNextPage: false, endCursor: null },
+					nodes: [
+						{
+							author: { __typename: "User", login: "maintainer" },
+							authorAssociation: "OWNER",
+							body: "Maintainer decision: takeover",
+						},
+					],
+				},
+			};
+			const reviews = reviewed(repo, head);
+			reviews[head]![0]!.description = `Review, body ${await bodyDigest("")}, security clear: passed`;
+			const github = { ...world([pull]), origin: repo.origin, reviews, now: Date.parse(at(6)) };
+			context.generator = join(state, "generator");
+			writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+			await context.running?.done;
+			expect(context.running).toBeUndefined();
+			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(head);
+			expect(out).toContain("handback 5");
+			expect(github.comments[5].at(-1)!.body).toContain("writer-owned replacement");
+			expect(github.mutations).toEqual([]);
+		},
+	);
 
 	test("a running generator leaves other picks live and cannot publish after a hold", async () => {
 		const { repo, state, context } = setup();
