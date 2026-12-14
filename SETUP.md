@@ -104,8 +104,9 @@ a terminal, as an agent runs it, it only prints its report and exits 1 when it
 recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
-`quest implementer` and `quest records flush` also need `token-max` on the `PATH`;
-`cargo install --locked token-max` installs it, globally, so ask first.
+`quest implementer` and `quest records flush` also need `token-max` on the `PATH`.
+`quest implementer` needs token-max 0.2.0 or newer for `sessions --session`.
+Ask before installing it globally with `cargo install --locked token-max`.
 
 ## Adapt the instructions
 
