@@ -355,8 +355,8 @@ interface Keyed {
 }
 
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */
-function treeCheck(dir: string, commit: string, removed?: string): Keyed[] {
-	const tree = committedSources(dir, commit, null);
+export function treeCheck(dir: string, commit: string, removed?: string, links: "skip" | "follow" = "skip"): Keyed[] {
+	const tree = committedSources(dir, commit, null, links);
 	const sources = tree.sources.filter(({ path }) => path !== removed);
 	const exists = (path: string) => path !== removed && tree.exists(path);
 	const docs = sources.map((source) => parse(source.path, source.text));
@@ -383,7 +383,7 @@ function treeCheck(dir: string, commit: string, removed?: string): Keyed[] {
 }
 
 /** How to read a file at the root of `commit`, a commit or a tree, as `quest check` reads the working tree's. */
-export function committedRoot(dir: string, commit: string): (path: string) => RootFile {
+function committedRoot(dir: string, commit: string): (path: string) => RootFile {
 	return (path) => {
 		const entry = git(dir, ["ls-tree", commit, "--", path]);
 		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);

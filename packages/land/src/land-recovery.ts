@@ -1,7 +1,7 @@
 // Recover a dropped pick only from deterministic evidence. Persist the chosen head before a leased push.
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { check, DANGLING, type LandingReceipt, parse, Refusal, UNSIZED } from "@kixel-ai/quest-core/core";
+import { DANGLING, type LandingReceipt, Refusal, UNSIZED } from "@kixel-ai/quest-core/core";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -14,9 +14,7 @@ import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-core/github/review-trust";
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import { UNREFUSED } from "../../cli/src/hold";
-import { committedRoot } from "../../cli/src/landed";
-import { manifestProblems } from "../../cli/src/test";
-import { committedSources } from "../../cli/src/tree";
+import { treeCheck } from "../../cli/src/landed";
 import { push, remoteHead } from "./land-head";
 import { readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
 import { tryGit, contains, enqueue, type RemoteRead } from "../../cli/src/land";
@@ -167,16 +165,14 @@ export function readRemoval(state: string, number: number): Removal | undefined 
 export function endPick(state: string, number: number, pick: string): void {
 	if (requeuedHeads(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
 }
-/**
- * Whether `quest check` finds nothing in `tree`, its quests or its quest.toml: a repair that fixed one finding but left
- * another would only drop again. Skill stubs are left out, since they follow the repository's pinned Quest, not the
- * watcher's.
- */
-function repaired(root: string, tree: string): boolean {
+/** The watcher may know rules the repository's pin doesn't. Only unrelated base findings can stay. */
+function repaired(root: string, base: string, tree: string): boolean {
 	try {
-		const read = committedSources(root, tree, null);
-		const docs = read.sources.map((source) => parse(source.path, source.text));
-		return check(docs, read.exists).length === 0 && manifestProblems(committedRoot(root, tree)).length === 0;
+		const known = new Set(treeCheck(root, base, undefined, "follow").map(({ key }) => key));
+		return treeCheck(root, tree, undefined, "follow").every(
+			({ finding, key }) =>
+				finding.message !== UNSIZED && !finding.message.startsWith(`${DANGLING}: `) && known.has(key),
+		);
 	} catch {
 		return false;
 	}
@@ -224,7 +220,7 @@ async function repair(
 		const merged = mergeBase(root, head, base.sha);
 		const edited = "head" in merged && merged.pruned.length + merged.emptied.length > 0;
 		// A generate pass would merge and prune the same tree again, so it must not publish a repair that failed here.
-		if (edited && !repaired(root, merged.tree)) throw new Handback(unrepaired(base));
+		if (edited && !repaired(root, base.sha, merged.tree)) throw new Handback(unrepaired(base));
 		if ("head" in merged && (conflict || edited))
 			return {
 				kind: "merge",
@@ -236,7 +232,7 @@ async function repair(
 		const pass = generation(root, head, base.sha);
 		if ("merge" in pass) {
 			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
-			if (pass.emptied.length > 0 && !repaired(root, pass.merge)) throw new Handback(unrepaired(base));
+			if (pass.emptied.length > 0 && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
 			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
 			if (context.running) return;
 			await refuseContributor(github, repository, entry, base.ref);
@@ -245,6 +241,10 @@ async function repair(
 				event: removal.event,
 				done: regenerate(root, state, number, pass, generator, conflict).then(
 					(next) => {
+						if (next && pass.emptied.length && !repaired(root, base.sha, next)) {
+							job.result = { error: new Handback(unrepaired(base)) };
+							return;
+						}
 						job.result = next
 							? {
 									repair: {

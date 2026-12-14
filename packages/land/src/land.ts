@@ -522,7 +522,7 @@ function prune(dir: string, finished: Set<string> | null, removed: readonly stri
 	if (finished?.size === 0 && !removed.length) return { pruned: [], emptied: [] };
 	let tree: ReturnType<typeof committedSources>;
 	try {
-		tree = committedSources(dir, git(dir, ["write-tree"]), null);
+		tree = committedSources(dir, git(dir, ["write-tree"]), null, "paths");
 	} catch {
 		// A tree `quest check` cannot read is its finding to report, not this edit's.
 		return { pruned: [], emptied: [] };
@@ -608,7 +608,6 @@ export class MergeWorktree {
 	private readonly driver: string;
 	/** Whether the base the worktree starts at opts into deleting emptied grouping epics, read from it alone. */
 	private readonly epics: boolean;
-	private readonly removed = new Set<string>();
 	/** The commit the worktree is clean at, or null after a merge left it mid-merge. */
 	private at: string | null;
 	/** Whether the last merge conflicted, which may leave untracked files behind. */
@@ -637,20 +636,14 @@ export class MergeWorktree {
 		this.epics = prunesEmptyEpics(root, start);
 	}
 
-	/** Whether a truncated batch needs to finalize its last successful pick. */
-	get hasDeferredRemovals(): boolean {
-		return this.removed.size > 0;
-	}
-
 	/**
 	 * Merge `head` into `onto`, staged in the worktree, and finish it as `prune` does; no PR hooks or config run.
-	 * `defer` saves removals for the final pick so a later child preserves its README and inbound links.
 	 * `settle`, given a conflicted merge, may resolve every conflict in the worktree and return true to keep it.
 	 */
 	merge(
 		head: string,
 		onto: string,
-		mode?: "defer" | { settle?: (dir: string) => boolean },
+		recovery?: { settle?: (dir: string) => boolean },
 	): ({ tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
@@ -668,13 +661,13 @@ export class MergeWorktree {
 		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
 		if (result.status !== 0 && result.status !== 1)
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
-		const recovery = typeof mode === "object" ? mode : undefined;
 		if (result.status !== 0 && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
-		if (this.epics) for (const path of removedQuests(this.dir)) this.removed.add(path);
-		const removed = mode === "defer" ? [] : [...this.removed];
-		const pruned = prune(this.dir, recovery ? null : finishedQuests(this.dir, head), removed);
-		if (mode !== "defer") this.removed.clear();
+		const pruned = prune(
+			this.dir,
+			recovery ? null : finishedQuests(this.dir, head),
+			this.epics ? removedQuests(this.dir) : [],
+		);
 		return { tree: git(this.dir, ["write-tree"]), ...pruned };
 	}
 

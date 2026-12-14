@@ -1130,14 +1130,16 @@ repeating while dropping those links clears another emptied epic's last
 sized README is the epic's final work and stays, as do the root, the
 milestones, and a README `quest check` rejects for anything but its emptied
 title, such as a misleveled `### Waiting`, even one `quest check --fix` would
-promote. The own queue tracks removals per pick and cleans up the assembled
-batch so a child added by a later pick keeps its epic. On a drop for an unsized
-title, the watcher merges the base into the PR, as for a dangling link, and
-requeues only when `quest check` then finds nothing in its quests or
-`quest.toml`; otherwise it hands the PR back, never regenerating
-`[land.generated]` files on that merge. A merge that removes an epic only
-once a conflict in `[land.generated]` paths is settled must pass the same
-check before regeneration starts.
+promote. The queue prunes each pick before committing it. A child added
+before or with the last completion keeps its group. If a later pick adds a
+child under a pruned group without restoring its README, the batch ends
+before that pick. Its author may need to restore the README.
+
+On a drop for an unsized title or dangling link, the watcher tries merging
+the base into the PR. A repair must clear unsized titles and dangling links
+and introduce no new quest or manifest findings compared with the base.
+The watcher checks an epic repair both before and after regeneration when
+settling a conflict in `[land.generated]` files.
 
 ### The watcher's own queue
 

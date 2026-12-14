@@ -50,7 +50,7 @@ function candidate(root: string, base: string, heads: string[]) {
 	let tip = base;
 	try {
 		for (const head of heads) {
-			const merged = worktree.merge(head, tip, head === heads.at(-1) ? undefined : "defer");
+			const merged = worktree.merge(head, tip);
 			if ("reason" in merged) throw new Error(merged.detail);
 			merges.push({ pruned: merged.pruned, emptied: merged.emptied });
 			tip = git(root, "commit-tree", merged.tree, "-p", tip, "-m", "pick");
@@ -149,10 +149,17 @@ describe("emptied grouping epics", () => {
 	});
 
 	test("a child another pick added, or a sized README, keeps the epic", () => {
-		const added = history({ "quest.toml": OPT_IN }, { ...FINISH, w: { "quest/m0/group/w.md": QUEST("W") } });
+		const added = history(
+			{ "quest.toml": OPT_IN },
+			{
+				...FINISH,
+				replace: { ...FINISH.y, "quest/m0/group/w.md": QUEST("W") },
+				w: { "quest/m0/group/w.md": QUEST("W") },
+			},
+		);
 		for (const order of [
 			["w", "x", "y"],
-			["x", "y", "w"],
+			["x", "replace"],
 		]) {
 			const kept = candidate(
 				added.root,

@@ -16,7 +16,7 @@ import {
 	string,
 } from "@kixel-ai/quest-core/github/client";
 import { landedComment } from "@kixel-ai/quest-core/github/claims";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { holds, isQuest, type Repository } from "@kixel-ai/quest-core/core";
 import { contains, git, tryGit } from "../../cli/src/land";
 import {
 	baseRemote,
@@ -552,22 +552,25 @@ class Queue {
 		let tip = plan.base.sha;
 		const worktree = new MergeWorktree(root, tip);
 		try {
-			let pending = picks.slice();
-			while (pending.length) {
-				const entry = pending.shift()!;
-				const merged = worktree.merge(entry.approved, tip, pending.length ? "defer" : undefined);
+			const emptied = new Set<string>();
+			for (const entry of picks) {
+				const merged = worktree.merge(entry.approved, tip);
 				if ("reason" in merged) {
-					if (members.length > 0) {
-						// The preceding pick now ends the batch. Replay it with epic cleanup enabled.
-						if (!worktree.hasDeferredRemovals) break;
-						pending = [members.pop()!.entry];
-						tip = members.at(-1)?.commit ?? plan.base.sha;
-						continue;
-					}
+					if (members.length > 0) break;
 					const { pick } = await this.pickOf(entry);
 					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
 					continue;
 				}
+				// Git can add a child cleanly even though an earlier pick removed its README.
+				// Leave that pick for the next batch, just like a conflict with the prefix.
+				if (emptied.size) {
+					const paths = git(root, ["ls-tree", "-r", "-z", "--name-only", merged.tree, "--", "quest"])
+						.split("\0")
+						.filter(isQuest);
+					for (const path of paths) emptied.delete(path);
+					if ([...emptied].some((readme) => paths.some((path) => holds(readme, path)))) break;
+				}
+				for (const readme of merged.emptied) emptied.add(readme);
 				const { pick, author } = await this.pickOf(entry);
 				const notes =
 					(merged.pruned.length
