@@ -84,6 +84,21 @@ test("import loops independently and keeps triage read-only for delegates", () =
 	expect(skill("run")!.body).toContain("Never triage or list GitHub issues");
 });
 
+test("contributor takeover moves work to a writer PR only from the live cleared head", () => {
+	for (const name of ["iterate", "review"]) {
+		const { body, instructions } = skill(name)!;
+		expect(body).toMatch(/takeover.*replacement PR/i);
+		expect(instructions).toContain("Maintainer decision: takeover");
+		expect(instructions).toMatch(
+			/QUEST_FORGE=github quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/,
+		);
+		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
+		expect(instructions).toContain("leave the original open with a comment linking the replacement");
+		expect(instructions).toContain("Never push to the contributor's branch");
+		expect(instructions).toContain("normal writer review");
+	}
+});
+
 test("only import can waive the planning branch exclusion under the shared merge rules", () => {
 	const rules = guideSections(["Merge picks"]);
 	expect(rules).toContain("unless `CONTRIBUTING.md` opts out");
