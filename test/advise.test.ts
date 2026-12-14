@@ -35,7 +35,8 @@ import {
 import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
-import { stubEnv, unstubAllEnvs } from "./stubs";
+import { onGitHub } from "./review-shared";
+import { stubEnv, unstubAllGlobals, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -650,6 +651,26 @@ test("preStartAdvice draws 75% on M/L/XL and 0% on XS/S and advice quests", () =
 		const rate = paths.filter((p) => preStartAdvice(p, size, "code")).length / paths.length;
 		expect(rate).toBeGreaterThan(0.65);
 		expect(rate).toBeLessThan(0.85);
+	}
+});
+
+fakes("quest advice identifies a split remote by the isolated repository name", async () => {
+	const s = setup();
+	git(s.repo, "checkout", "main");
+	write(s.repo, "quest/m1/a.md", "# [S] Check\n\n## Goal\n\nCheck.\n");
+	git(s.repo, "add", "quest/m1/a.md");
+	git(s.repo, "commit", "-m", "plan");
+	git(s.repo, "push", "origin", "main");
+	onGitHub(s.repo, [], true).privateFork = true;
+	try {
+		git(s.repo, "remote", "set-url", "origin", "https://github.com/upstream/widget.git");
+		git(s.repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git");
+		stubEnv("FAKE_ASK", JSON.stringify(PLAN_ADVICE));
+		const cli = await quest("--root", s.repo, "advise", "--quest", "quest/m1/a.md", "--harness", "codex");
+		expect(cli.code, cli.stderr).toBe(0);
+		expect(s.calls().at(-1)!.stdin).toContain("against `acme/widget`");
+	} finally {
+		unstubAllGlobals();
 	}
 });
 

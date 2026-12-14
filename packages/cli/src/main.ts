@@ -212,6 +212,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		}
 	};
 	// A run may choose its forge several times, such as for each claim `quest start` reads.
+	let shared: GitHubDependencies | undefined;
+	const github = (quota: GitHubDependencies["quota"] = "fail") => ({
+		...(shared ??= gitHubDependencies(warn)),
+		quota,
+	});
 	const forgeWarned = new Set<string>();
 	const forgeDependencies = (quota?: GitHubDependencies["quota"]): ForgeDependencies => ({
 		env: process.env,
@@ -219,7 +224,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		now: Date.now,
 		sleep,
 		github: () => ({
-			...gitHubDependencies(warn, quota),
+			...github(quota),
 			localHistory: localHistory(root()),
 		}),
 		warn: (line) => {
@@ -245,17 +250,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					sleep: (milliseconds: number) => sleep(milliseconds, undefined, { signal }),
 				};
 	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
-		github: () => cancellable(gitHubDependencies(warn), signal),
+		github: () => cancellable(github(), signal),
 		forge: (repository) => forgeFor(repository, cancellable(forgeDependencies(), signal)),
 		warn,
 	});
 	/** The PR `value` names, with the GitHub forge taking its writes. */
 	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
 		pull: pullRequest(value, root()),
-		writes: new GitHubWrites(
-			{ ...gitHubDependencies(warn), localHistory: localHistory(root()) },
-			landingCheck(root()),
-		),
+		writes: new GitHubWrites({ ...github(), localHistory: localHistory(root()) }, landingCheck(root())),
 	});
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
@@ -892,7 +894,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unmerged PR's branch still does. A " +
 				"GitHub remote's upstream is its repository, or the furthest parent up its fork chain reached " +
 				"through parents whose default branch has quest/README.md, so a fork with its own quests is its own " +
-				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest, a held waiting one included, is listed on stderr with its PR and how long ago that PR was last " +
+				"upstream, as is a private fork of a public repository, or one the remote pushes to. The branches and PRs of the fork the remote pushes to count too. Each skipped quest, a held waiting one included, is listed on stderr with its PR and how long ago that PR was last " +
 				"active, so a stale claim can be offered for takeover. A claim whose PR author cannot push to the upstream is a " +
 				"contributor's: those are grouped under a line per author with their newest activity, so one answer can take " +
 				"over all of them; where the reading token cannot see collaborator permissions, they are listed like the rest. " +
@@ -1124,9 +1126,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"deleted.\n\n" +
 				"The remote's upstream holds claims: on GitHub, the furthest parent up its fork chain reached through " +
 				"parents whose default branch has quest/README.md, or the remote's repository when its parent has " +
-				"none, so a fork with its own quests claims on itself. A fork of that upstream pushes the branch to " +
-				"itself and opens the PR on the upstream, and so does a remote that fetches from upstream but pushes " +
-				"to a fork. A failed lookup of a parent's README is an error. Off GitHub, only the branch is pushed, " +
+				"none, so a fork with its own quests claims on itself, as does a private fork of a public repository, " +
+				"such as a security advisory's, whether the remote fetches from it or only pushes to it. A fork of " +
+				"that upstream pushes the branch to itself and opens the PR on the upstream, and so does a remote that " +
+				"fetches from upstream but pushes to a fork. A failed lookup of a parent's README is an error. Off GitHub, only the branch is pushed, " +
 				"with a warning.\n\n" +
 				"--cleared claims a waiting quest anyway once you have verified every outside party's wait on it and its epics " +
 				"has cleared; it still refuses while any Maintainer item (a decision, an action, a PC step, or prose) remains, " +
@@ -1575,7 +1578,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.description(
 				"Open a PR from a branch already pushed to the remote, onto its default branch unless --base names " +
 					"another, and print its URL. The remote's upstream holds it, as quest start finds it: on GitHub, a " +
-					"fork's PR opens on the repository it came from.",
+					"fork's PR opens on the repository it came from, unless the fork is private and that repository public.",
 			)
 			.requiredOption("-t, --title <title>", "Title")
 			.option("-B, --base <branch>", "Branch to merge into (default: the upstream's default branch)")
@@ -2072,7 +2075,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
 			const deps: FlushDependencies = {
 				env: process.env,
-				github: () => gitHubDependencies(warn),
+				github,
 				sessions: runTokenMax,
 				tokenMaxVersion,
 				waits: (since) => readWaits(since),
@@ -2150,7 +2153,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(
 				reportIncident(
 					{ cwd: root(), id, found: options.found, pull: options.pr ?? null, at },
-					{ env: process.env, github: () => gitHubDependencies(warn), fetch: globalThis.fetch },
+					{ env: process.env, github, fetch: globalThis.fetch },
 				),
 				(breakage) =>
 					print(
@@ -2197,7 +2200,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"passes them. A --harness run cannot certify a multi-seat level. A clean lone run stays local and leaves existing statuses intact. It keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
-				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size, except when accepting the same head, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. Except when accepting the same head, an XS or S change of more than 300 changed lines, or an M one of more than 800, is then raised one size, since such changes caused fixes as often as the next size's PRs; the lines are those mergeBase..head adds and removes with renames found, leaving out lockfiles, files the merge base's .gitattributes marks linguist-generated, and binary files, and the report names the size it was raised from, the line count, and up to three of the files left out, quoted. ` +
+				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size, except when accepting the same head, it is raised to the largest size among the quests (including sized epic final tasks) the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. Except when accepting the same head, an XS or S change of more than 300 changed lines, or an M one of more than 800, is then raised one size, since such changes caused fixes as often as the next size's PRs; the lines are those mergeBase..head adds and removes with renames found, leaving out lockfiles, files the merge base's .gitattributes marks linguist-generated, and binary files, and the report names the size it was raised from, the line count, and up to three of the files left out, quoted. ` +
 				"The reviewer reaches its model as the user's own CLI " +
 				"does: Claude Code keeps ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, and its cloud providers' " +
 				"CLAUDE_CODE_USE_* switches and settings, and Codex keeps CODEX_CA_CERTIFICATE and sends its requests to " +
@@ -2813,7 +2816,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 												github,
 											);
 											const refs = upstreamRefs(gitRoot, up.git);
-											return { ref: up.git, sha: refs.base };
+											const repo = up.github?.repository;
+											return {
+												ref: repo ? `${repo.owner}/${repo.repo}` : "origin",
+												sha: refs.base,
+											};
 										},
 									},
 								).then((advised) => {

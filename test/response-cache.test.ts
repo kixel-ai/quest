@@ -1,6 +1,15 @@
 import { collaborator } from "./collaborator";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -40,6 +49,7 @@ function client(cache: ResponseCache, replies: Response[], token = "token", now 
 		sleep: async () => {},
 		warn: () => {},
 		cache,
+		isolation: new Map([["example/project", false]]),
 		fetch: (async (_input, init) => {
 			sent.push(new Headers(init?.headers).get("If-None-Match"));
 			const reply = replies.shift();
@@ -225,11 +235,13 @@ describe("TTL", () => {
 		const cache = diskResponseCache(directory());
 		let clock = 0;
 		const repository = { owner: "example", repo: "project" };
-		const first = client(cache, [json({ owner: { login: "Example" }, name: "Project" }, { etag: '"a"' })]);
+		const first = client(cache, [
+			json({ owner: { login: "Example" }, name: "Project", private: false }, { etag: '"a"' }),
+		]);
 		expect(await first.github.currentName(repository)).toBe("example/project");
 		const { github, sent } = client(
 			cache,
-			[json({ owner: { login: "New" }, name: "Project" }, { etag: '"b"' }), notModified()],
+			[json({ owner: { login: "New" }, name: "Project", private: false }, { etag: '"b"' }), notModified()],
 			"token",
 			() => clock,
 		);
@@ -250,31 +262,36 @@ describe("TTL", () => {
 		let clock = 1_000;
 		const { github, sent } = client(
 			cache,
-			[json({ default_branch: "main" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
+			[json({ default_branch: "main", private: false }, { etag: '"m"' }), notModified({ etag: '"m"' })],
 			"token",
 			() => clock,
 		);
 		const metadata = async () => (await github.request(repo, { ttl: METADATA_TTL })).json();
-		expect(await metadata()).toEqual({ default_branch: "main" });
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		clock += METADATA_TTL - 1;
-		expect(await metadata()).toEqual({ default_branch: "main" });
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		expect(sent).toEqual([null]);
 		clock += 1;
-		expect(await metadata()).toEqual({ default_branch: "main" });
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		expect(sent).toEqual([null, '"m"']);
 		// The 304 confirmed it, so the window starts again from there.
 		clock += METADATA_TTL - 1;
-		expect(await metadata()).toEqual({ default_branch: "main" });
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		expect(sent).toEqual([null, '"m"']);
 	});
 
 	test("an entry from a clock set back is revalidated, not trusted", async () => {
 		const cache = diskResponseCache(directory());
 		let clock = 10_000;
-		const { github, sent } = client(cache, [json({ v: 1 }, { etag: '"c"' }), notModified()], "token", () => clock);
+		const { github, sent } = client(
+			cache,
+			[json({ v: 1, private: false }, { etag: '"c"' }), notModified()],
+			"token",
+			() => clock,
+		);
 		await github.request(repo, { ttl: METADATA_TTL });
 		clock = 0;
-		expect(await (await github.request(repo, { ttl: METADATA_TTL })).json()).toEqual({ v: 1 });
+		expect(await (await github.request(repo, { ttl: METADATA_TTL })).json()).toEqual({ v: 1, private: false });
 		expect(sent).toEqual([null, '"c"']);
 	});
 
@@ -350,5 +367,93 @@ describe("disk cache", () => {
 		writeFileSync(join(path, key(1)), "{not json");
 		expect(await cache.get(key(1))).toBeUndefined();
 		expect(readdirSync(path)).toEqual([]);
+	});
+});
+
+describe("sensitive reads", () => {
+	/** How many answers `path` keeps. */
+	const kept = (path: string) =>
+		existsSync(path) ? readdirSync(path).filter((name) => !name.endsWith(".tmp")).length : 0;
+	const metadata = (name: string, visibility: { private: boolean; parent?: boolean }) => ({
+		full_name: name,
+		private: visibility.private,
+		fork: visibility.parent !== undefined,
+		...(visibility.parent === undefined
+			? {}
+			: { parent: { full_name: "public/project", private: visibility.parent } }),
+	});
+
+	test("a security advisory read is never kept", async () => {
+		const path = directory();
+		const { github, sent } = client(diskResponseCache(path), [
+			json([], { etag: '"a"' }),
+			json([], { etag: '"a"' }),
+		]);
+		await github.request("/repos/public/advised/security-advisories?state=draft");
+		await github.request("/repos/public/advised/security-advisories?state=draft");
+		expect(sent).toEqual([null, null]);
+		expect(kept(path)).toBe(0);
+	});
+
+	test("a private fork of a public repository is never kept, nor any read of it after", async () => {
+		const path = directory();
+		const { github, sent } = client(diskResponseCache(path), [
+			json(metadata("me/Advisory-ghsa", { private: true, parent: false }), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		await github.request("/repos/me/advisory-ghsa", { ttl: METADATA_TTL });
+		await github.request("/repos/me/advisory-ghsa/pulls/1");
+		await github.request("/repos/ME/Advisory-ghsa/pulls/1");
+		expect(sent).toEqual([null, null, null]);
+		expect(kept(path)).toBe(0);
+	});
+
+	test("a private fork read by ID is never kept, nor any read of it by name or ID after", async () => {
+		const path = directory();
+		const { github, sent } = client(diskResponseCache(path), [
+			json({ ...metadata("me/by-id-ghsa", { private: true, parent: false }), id: 77 }, { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		expect(await github.repositoryName(77)).toBe("me/by-id-ghsa");
+		await github.request("/repositories/77/pulls/1");
+		await github.request("/repos/me/by-id-ghsa/pulls/1");
+		expect(sent).toEqual([null, null, null]);
+		expect(kept(path)).toBe(0);
+	});
+
+	test("only previously cached metadata enables a new process to cache repository reads", async () => {
+		const path = directory();
+		// A process that read the fork's PR first, before anything told it the fork is private.
+		const first = client(diskResponseCache(path), [json({ number: 1 }, { etag: '"p"' })]);
+		await first.github.request("/repos/me/first-ghsa/pulls/1");
+		expect(first.sent).toEqual([null]);
+		expect(kept(path)).toBe(0);
+		// A public repository's metadata is kept, so the next process classifies it without asking GitHub again.
+		const second = client(diskResponseCache(path), [
+			json(metadata("me/public-of-public", { private: false, parent: false }), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		await second.github.request("/repos/me/public-of-public");
+		await second.github.request("/repos/me/public-of-public/pulls/1");
+		const third = client(diskResponseCache(path), [notModified({ etag: '"p"' })]);
+		await third.github.request("/repos/me/public-of-public/pulls/1");
+		expect(third.sent).toEqual(['"p"']);
+	});
+
+	test.each([
+		{ name: "me/private-own", visibility: { private: true } },
+		{ name: "me/private-of-private", visibility: { private: true, parent: true } },
+		{ name: "me/public-of-public", visibility: { private: false, parent: false } },
+	])("$name is kept as before", async ({ name, visibility }) => {
+		const path = directory();
+		const { github } = client(diskResponseCache(path), [
+			json(metadata(name, visibility), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		]);
+		await github.request(`/repos/${name}`);
+		await github.request(`/repos/${name}/pulls/1`);
+		expect(kept(path)).toBe(2);
 	});
 });

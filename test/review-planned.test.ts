@@ -105,11 +105,14 @@ test("an edited quest counts only for its title, goal, or plan, at the larger of
 	expect(planned(base, { "src/lib.ts": "x\n" }, { "quest/m0/a.md": questText("XL", "New.") }).size).toBeNull();
 });
 
-test("epics and milestones plan nothing, while a README whose children merged is a leaf", () => {
+test("only a sized epic plans final work, even with children", () => {
 	const children = { "quest/m0/epic/README.md": questText(null), "quest/m0/epic/child.md": questText("S") };
 	expect(planned(children, { "quest/m0/epic/README.md": questText(null, "Changed.") }).size).toBeNull();
 	expect(planned({}, { "quest/m0/README.md": questText("XL") }).size).toBeNull();
-	// A sized README whose directory holds no other quest is the epic's remaining work.
+	expect(planned({}, { ...children, "quest/m0/epic/README.md": questText("L") }).size).toEqual({
+		size: "L",
+		from: "planned (2 quests)",
+	});
 	expect(
 		planned(children, { "quest/m0/epic/child.md": null, "quest/m0/epic/README.md": questText("L", "Rest.") }).size,
 	).toEqual({ size: "L", from: "planned (quest/m0/epic/README.md)" });

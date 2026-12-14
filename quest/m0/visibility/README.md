@@ -1,4 +1,4 @@
-# Pivot kixel.quest to a ClickHouse visibility and metrics layer
+# [XS] Pivot kixel.quest to a ClickHouse visibility and metrics layer
 
 ## Goal
 
@@ -23,6 +23,8 @@ Decided 2026-12-01 (maintainer, `/quest-plan` after auditing `packages/web`, 2.9
 - **Backlog pruning.** ✅ Delete superseded Cloudflare/D1/DO/inbox/proxy/alert-hub/short-links/`m1` agent-orchestrator/`m2` mesh quests here (and the matching alert-hub cutover in host configuration) (rejected: parking them).
 
 Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): the epic's deployment and end-to-end verification waits moved to [its verification quest](/quest/m0/visibility/verify.md), since a wait on this README holds every child, including code quests the deployment itself needs.
+
+After all children land, check the deployment evidence against the issue and close it in the epic completion PR.
 
 ## Closes
 

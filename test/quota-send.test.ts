@@ -5,7 +5,8 @@ import { expect, test } from "bun:test";
 
 import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src/core";
 import { attributeGitHubRequests, countGitHubRequests, gitHubRequests } from "../packages/cli/src/github-requests";
-import { GitHub } from "../packages/core/src/github/client";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
+import { GitHub, METADATA_TTL } from "../packages/core/src/github/client";
 import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
 import { stateDirectory } from "../packages/cli/src/send";
 import { createHash } from "node:crypto";
@@ -152,9 +153,18 @@ test("each attempt records the command that made it, its route without IDs, and 
 		),
 	];
 	const transport = (async () => answers.shift() ?? Response.json({})) as typeof fetch;
-	const count = countGitHubRequests(transport, h.env, h.deps.now, (warning) => {
-		throw new Error(warning);
-	});
+	const count = countGitHubRequests(
+		transport,
+		h.env,
+		h.deps.now,
+		(warning) => {
+			throw new Error(warning);
+		},
+		new Map([
+			["kixel-ai/quest", false],
+			["acme/compare", false],
+		]),
+	);
 	attributeGitHubRequests("pr view");
 	await count(`https://api.github.com/repos/kixel-ai/quest/commits/${"a1".repeat(20)}/check-runs?per_page=100`);
 	attributeGitHubRequests("wait");
@@ -421,4 +431,98 @@ test("ingest receives both count and sample as POST with the host token", async 
 	}) as typeof fetch;
 	await quotaPass(deps);
 	expect(posts.map((p) => p.samples.length).sort()).toEqual([0, 2]);
+});
+
+test("a failed metadata body read leaves a redacted route and propagates the failure", async () => {
+	const h = host();
+	const response = Response.json({});
+	await response.text();
+	const count = countGitHubRequests((async () => response) as typeof fetch, h.env, h.deps.now, () => {});
+	await expect(count("https://api.github.com/repos/me/secret")).rejects.toThrow();
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(readFileSync(hour, "utf8")).toBe(".");
+	expect(readFileSync(`${hour}.routes`, "utf8")).toBe("-\tGET :private\terror\n");
+});
+
+test("a security advisory or a private fork of a public repository is counted without naming it", async () => {
+	const h = host();
+	const answers = [
+		Response.json({}, { headers: { "x-ratelimit-resource": "core" } }),
+		Response.json([], { headers: { "x-ratelimit-resource": "core" } }),
+		Response.json(
+			{ full_name: "me/quest-ghsa-xxxx", private: true, fork: true, parent: { private: false } },
+			{ headers: { "x-ratelimit-resource": "core" } },
+		),
+		Response.json({}, { headers: { "x-ratelimit-resource": "core" } }),
+		Response.json(
+			{ id: 9, full_name: "me/by-id-ghsa", private: true, fork: true, parent: { private: false } },
+			{ headers: { "x-ratelimit-resource": "core" } },
+		),
+		Response.json({}, { headers: { "x-ratelimit-resource": "core" } }),
+		Response.json(
+			{ full_name: "me/private", private: true, fork: false },
+			{ headers: { "x-ratelimit-resource": "core" } },
+		),
+	];
+	const count = countGitHubRequests(
+		(async () => answers.shift()!) as unknown as typeof fetch,
+		h.env,
+		h.deps.now,
+		(warning) => {
+			throw new Error(warning);
+		},
+	);
+	attributeGitHubRequests("advisories");
+	await count("https://api.github.com/repos/me/unknown/pulls/1");
+	await count("https://api.github.com/repos/kixel-ai/quest/security-advisories?state=draft");
+	const metadata = await count("https://api.github.com/repos/me/quest-ghsa-xxxx");
+	// The caller still reads the whole answer.
+	expect(((await metadata.json()) as { private: boolean }).private).toBe(true);
+	await count("https://api.github.com/repos/me/quest-ghsa-xxxx/pulls/1");
+	// Read by ID, as a sender reads a fork its review was recorded on.
+	await count("https://api.github.com/repositories/9");
+	await count("https://api.github.com/repos/me/by-id-ghsa/pulls/1");
+	await count("https://api.github.com/repos/me/private");
+	attributeGitHubRequests("-");
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(readFileSync(hour, "utf8")).toBe(".......");
+	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
+		"advisories\tGET :private\t200 core\n".repeat(6) + "advisories\tGET /repos/me/private\t200 core\n",
+	);
+});
+
+test("write routes use only fresh cached visibility without a metadata request", async () => {
+	const h = host();
+	const cache = diskResponseCache(tempDir());
+	const headers = { "x-ratelimit-resource": "core", etag: '"m"' };
+	const methods: string[] = [];
+	const client = () => {
+		const isolation = new Map<string, boolean>();
+		const transport = (async (_input, init) => {
+			methods.push(init?.method ?? "GET");
+			return Response.json({ private: false }, { headers });
+		}) as typeof fetch;
+		return new GitHub({
+			...h.deps.github(),
+			cache,
+			isolation,
+			fetch: countGitHubRequests(transport, h.env, h.deps.now, () => {}, isolation),
+		});
+	};
+	await client().request("/repos/me/project");
+	for (const advance of [METADATA_TTL - 1, 1]) {
+		h.clock.now += advance;
+		await client().request("/repos/me/project/issues/1", {
+			method: "PATCH",
+			body: {},
+		});
+	}
+	expect(methods).toEqual(["GET", "PATCH", "PATCH"]);
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(
+		readFileSync(hour + ".routes", "utf8")
+			.split("\n")
+			.slice(1, 3)
+			.map((line) => line.split("\t")[1]),
+	).toEqual(["PATCH /repos/me/project/issues/:n", "PATCH :private"]);
 });

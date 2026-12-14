@@ -166,7 +166,7 @@ export const storedSize = (value: unknown): unknown => (value === "XXS" ? "XS" :
 
 /**
  * A quest's size from its literal title, `# [XS|S|M|L|XL] Title`, or null when
- * it has none, as an epic with children does.
+ * it has none, as in a grouping-only README.
  */
 export function size(doc: Doc): Size | null {
 	const title = doc.title;
