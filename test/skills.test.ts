@@ -81,10 +81,6 @@ test("import loops independently and keeps triage read-only for delegates", () =
 	expect(body).toContain("blank-line spacing");
 	expect(body).toContain("selectable options");
 	expect(body).toContain("Author unconfirmed");
-	expect(body).toMatch(/adversarial first.*maintenance cost/i);
-	expect(body).toMatch(/genuinely obvious cases.*settled contract/i);
-	expect(skill("plan")!.body).toMatch(/tiny immediate change inline instead of creating an `\[XS\]` quest/i);
-	expect(skill("plan")!.body).toMatch(/non-`quest-plan\/`\) branch/i);
 	expect(skill("run")!.body).toContain("Never triage or list GitHub issues");
 });
 

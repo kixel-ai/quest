@@ -41,7 +41,7 @@ With `afk` / `afk soon` (or under `/quest-afk`), follow `/quest-afk`: decide int
 Run checks and `/quest-review` on each PR. Leave unresolved choices in draft `## Waiting`. Use settled Goals without re-interviewing. Return proposed drops to the coordinator. Replace `/quest-plan`’s Land step with these PRs.
 
 - Fix inline on a non-`quest-import/` branch with `Closes #N` and a `Kept:` PR comment if explicitly picked. Skip the label.
-- Use `/quest-plan` for remaining keepers in one `quest-import/<slug>` PR. Mention issues without closing keywords. Skip issues already owned in base `## Closes`.
+- Use `/quest-plan` to write quests for remaining `Plan` keepers in one `quest-import/<slug>` PR (never fix them inline). Mention issues without closing keywords. Skip issues already owned in base `## Closes`.
 
 ## Coordinator follow-through
 
