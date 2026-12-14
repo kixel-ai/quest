@@ -179,7 +179,7 @@ CREATE TABLE IF NOT EXISTS quests (
 	requires TEXT NOT NULL,
 	-- Its \`## Waiting\` items, as [{ party, text }].
 	waits TEXT NOT NULL,
-	hosts TEXT NOT NULL DEFAULT '[]',
+	hosts TEXT NOT NULL DEFAULT '{"os":[],"arch":[],"nix":false}',
 	claimed INTEGER NOT NULL DEFAULT 0,
 	claim_url TEXT,
 	goal TEXT,

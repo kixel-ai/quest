@@ -235,6 +235,56 @@ class FakeGitHub {
 				? json(200, { state: pull.state, closed_at: null, pull_request: { merged_at: pull.merged_at ?? null } })
 				: json(404, { message: "Not Found" });
 		}
+		if (url.pathname === "/graphql") {
+			const { owner, repo, number, branch, base, commit } = body.variables as ObjectValue;
+			const name = `${owner}/${repo}`;
+			const result = (repository: object) => json(200, { data: { repository } });
+			const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+			const query = String(body.query);
+			if (query.includes("ReviewPull"))
+				return result({
+					nameWithOwner: name,
+					pullRequest: this.pulls.find((p) => p.base === name && p.number === number),
+				});
+			if (query.includes("OpenPulls") || query.includes("ClosedPulls")) {
+				const pulls = this.pulls.filter(
+					(p) =>
+						p.base === name &&
+						(branch === undefined ? p.state === "open" : p.state === "closed" && p.head.ref === branch),
+				);
+				return result({
+					pullRequests: page(
+						pulls.map((p) => ({
+							number: p.number,
+							url: p.html_url,
+							state: p.merged_at ? "MERGED" : p.state.toUpperCase(),
+							headRefName: p.head.ref,
+							headRefOid: p.head.sha ?? "0".repeat(40),
+							baseRefName: p.into ?? "main",
+							headRepository: p.head.repo && { nameWithOwner: p.head.repo.full_name },
+							isDraft: p.draft,
+							createdAt: p.created_at,
+							updatedAt: p.updated_at,
+							body: p.body,
+						})),
+					),
+				});
+			}
+			if (query.includes("LandingComments"))
+				return result({
+					pullRequest: {
+						comments: page(this.pulls.find((p) => p.base === name && p.number === number)?.comments ?? []),
+					},
+				});
+			if (query.includes("LandingBase"))
+				return result({
+					ref: {
+						compare: this.compares.has(`${commit}...${String(base).slice("refs/heads/".length)}`)
+							? { status: "BEHIND", headTarget: { oid: commit } }
+							: null,
+					},
+				});
+		}
 		if (url.pathname === "/graphql" && /^query ReviewPreflight\b/.test(String(body.query))) {
 			const { owner, name } = body.variables as { owner: string; name: string };
 			const repo = this.repos.get(`${owner}/${name}`)!;
@@ -619,9 +669,8 @@ describe("start on GitHub", () => {
 		const github = new FakeGitHub();
 		// GitHub refused to move the head, so the queue closed the PR with its landing comment instead.
 		const commit = git(bare, "rev-parse", "main");
-		const at = new Date().toISOString();
 		const body = landedComment("main", commit, last, "https://example");
-		const marker = { user: { login: QUEUE_APP }, body, created_at: at, updated_at: at };
+		const marker = { author: { __typename: "Bot", login: QUEUE_APP }, body, lastEditedAt: null };
 		github.closed("example/project", BRANCH, last, false).comments = [marker];
 		github.compares.add(`${commit}...main`);
 		const warnings: string[] = [];
@@ -1237,7 +1286,7 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		expect(out.stderr).toContain("taking back the claim on https://github.com/example/project/pull/1 then failed");
 	});
 
-	test("quest review finds its branch's PR on the forge's list, and its body on the PR itself", async () => {
+	test("quest review reads the branch and PR body directly from GitHub GraphQL", async () => {
 		const { work, kixel, github: fake, asked } = served();
 		// The forge's list predates the `## Models` record just written, which GitHub already has.
 		kixel.add({ branch: "feature", body: "Does it." });
@@ -1254,11 +1303,8 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		};
 		const deps = { github, forge: (repository: Repository) => forgeFor(repository, forge), warn: () => {} };
 		expect(await pullModels(work, "origin/main", "feature", deps)).toEqual({ sizes: ["S"], implementers: [] });
-		expect(kixel.calls.map(({ call }) => call)).toEqual(["pulls"]);
-		expect(asked.filter((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toEqual([]);
-		expect(asked).toContain("POST /graphql");
-		expect(asked).not.toContain("GET /repos/example/project");
-		expect(asked).toContain("GET /repos/example/project/pulls/1");
+		expect(kixel.calls).toEqual([]);
+		expect(asked).toEqual(["POST /graphql", "POST /graphql", "POST /graphql"]);
 	});
 });
 
@@ -1530,6 +1576,7 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 			},
 			{
 				path: ONE,
+				hosts: { os: [], arch: [], nix: false },
 				pr: null,
 				dependents: 1,
 				ready: true,

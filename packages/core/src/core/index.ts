@@ -25,6 +25,8 @@ export {
 	entries,
 	has,
 	holds,
+	ARCH,
+	type Arch,
 	HOST,
 	type Host,
 	hosts,
@@ -207,6 +209,7 @@ export {
 export {
 	type CarriedRun,
 	type FindingOutcome,
+	type FindingRef,
 	type PostedCarry,
 	type PostedCheckpoint,
 	parseCheckpoint,

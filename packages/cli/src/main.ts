@@ -64,7 +64,8 @@ import {
 } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
-import { PENDING_MS, admission, processAdmission } from "./admission";
+import { which } from "./program";
+import { PENDING_MS, admission, probe as probeAdmission, processAdmission } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
@@ -295,7 +296,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after reserving that much for each agent admitted in the last " +
 				`${PENDING_MS / 60_000} minutes. On macOS the first agent skips the memory check. ` +
 				`Admission also waits while queued CPU charges exceed ${BACKLOG} CPU budgets and the queue head cannot fit. ` +
-				"Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
+				"Use `quest gate admit --probe` for read-only JSON host capabilities, memory in bytes, pending agents, CPU backlog and readiness. Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
 				"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
 				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
@@ -348,13 +349,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--tmpfs <size>", "Linux only: run on a private tmpfs of this cap, such as 512M or 8G", gateTmpfs)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
+		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
 		.argument("<command>", "Executable to run, or admit to wait for room for a subagent")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action(
 			(
 				command: string,
 				args: string[],
-				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean },
+				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean; probe?: boolean },
 			) => {
 				if (gateBoundary(questCommand(argv), 1) === null) {
 					if (
@@ -363,8 +365,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						options.metricsOut !== undefined ||
 						options.timeout !== undefined
 					)
-						throw new UsageError("gate admit accepts only --try");
+						throw new UsageError("gate admit accepts only --try or --probe");
 					const deps = processAdmission(process.env, warn);
+					if (options.probe) {
+						const arch =
+							process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
+						print(
+							JSON.stringify({
+								os: nativeOs(),
+								arch,
+								nix: process.platform !== "win32" && which("nix", process.env) !== undefined,
+								...probeAdmission(deps),
+							}),
+						);
+						return;
+					}
 					const cancel = interrupts();
 					pending = admission
 						.admit(deps, cancel.signal, { tryOnly: options.try })
@@ -379,6 +394,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						.finally(cancel.close);
 					return;
 				}
+				if (options.probe) throw new UsageError("--probe requires gate admit");
 				if (options.try) throw new UsageError("--try requires gate admit");
 				pending = gate([command, ...args], options).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
@@ -879,8 +895,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"blocked quests: those with no future Scheduled date or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
-				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
+				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts is {os, arch, nix} from ## Hosts. Match any listed OS (linux, macos, windows) and architecture " +
+				"(x86_64, aarch64), empty lists allow any, and nix requires Nix when true. Role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), recorded by quest records route, and advise is true when " +
 				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
@@ -1002,7 +1018,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects (with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects (quest entries add hosts as in unblocked --json, with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -1067,7 +1083,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								found.map((entry) => {
 									if (entry.pr !== null || entry.path === null) return entry;
 									const doc = byPath.get(entry.path);
-									return { ...entry, advise: doc && questAdvice(doc) };
+									return { ...entry, hosts: doc && hosts(doc), advise: doc && questAdvice(doc) };
 								}),
 							),
 						);

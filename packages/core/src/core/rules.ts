@@ -18,7 +18,7 @@ import {
 	entries,
 	has,
 	holds,
-	HOST,
+	HOST_TOKENS,
 	HOSTS,
 	hostOf,
 	ROLE,
@@ -206,14 +206,22 @@ function headings(found: Finding[], docs: Doc[], doc: Doc) {
 	}
 
 	// A dispatcher routes on these values, so a typo would strand the quest on no host.
+	const constraints = new Map<string, number>();
 	for (const entry of entries(doc, HOSTS)) {
-		if (hostOf(entry) === null) {
+		const token = hostOf(entry);
+		if (token === null) {
 			found.push({
 				path: doc.path,
 				line: entry.line,
-				message: `'## ${HOSTS}' item must open with one of ${HOST.join(", ")}, optionally followed by ' - why'`,
+				message: `'## ${HOSTS}' item must open with one of ${HOST_TOKENS.join(", ")}, optionally followed by ' - why'`,
 			});
-		}
+		} else if (constraints.has(token)) {
+			found.push({ path: doc.path, line: entry.line, message: `'## ${HOSTS}' repeats ${token}` });
+		} else constraints.set(token, entry.line);
+	}
+	const nix = constraints.get("nix");
+	if (nix !== undefined && constraints.has("windows") && !constraints.has("linux") && !constraints.has("macos")) {
+		found.push({ path: doc.path, line: nix, message: `'## ${HOSTS}' cannot require nix on windows alone` });
 	}
 
 	// A dispatcher picks a model list by role, so a typo would route to the wrong ladder.

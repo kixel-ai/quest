@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { emptiedEpics, move, remove } from "../packages/core/src/core";
-import { openPullRequests } from "../packages/core/src/github/claims";
-import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
+import { GitHubForge } from "../packages/core/src/github/forge";
+import { reading, type GitHubDependencies } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
 import { EPIC_README, M0_README, ROOT_README, TWO, Tree, initRepository, tempDir } from "./fixture";
 
@@ -983,34 +983,40 @@ test("open pull requests come from every page, by head branch", async () => {
 		now: () => 0,
 		sleep: async () => undefined,
 		warn: () => undefined,
-		fetch: async (input) => {
-			const url = new URL(String(input));
-			requested.push(url.pathname + url.search);
-			const page = url.searchParams.get("page");
-			// The first PR is from a fork and handed back; the second's fork was deleted.
-			const pull = (ref: string, n: number, body: string | null) => ({
-				number: n,
-				head: { ref, repo: n === 1 ? { full_name: "someone/project" } : null },
-				base: { ref: "main" },
-				draft: n === 1,
-				body,
-				created_at: "2026-10-21T12:00:00Z",
-				updated_at: "2026-10-21T13:00:00Z",
-				html_url: `https://github.com/example/project/pull/${n}`,
-			});
-			return page === null
-				? new Response(JSON.stringify([pull("quest/m0/a", 1, "Notes.\n\n## Waiting\n")]), {
-						headers: {
-							link: '<https://api.github.com/repos/example/project/pulls?state=open&page=2>; rel="next"',
-						},
-					})
-				: new Response(JSON.stringify([pull("feature", 2, null)]));
+		fetch: async (input, init) => {
+			if (new URL(String(input)).pathname !== "/graphql")
+				return new Response("core quota exhausted", { status: 403 });
+			const {
+				variables: { after },
+			} = JSON.parse(String(init?.body));
+			requested.push(after);
+			const first = after === null;
+			const n = first ? 1 : 2;
+			const pullRequests = {
+				pageInfo: { hasNextPage: first, endCursor: "second" },
+				nodes: [
+					{
+						number: n,
+						headRefName: first ? "quest/m0/a" : "feature",
+						headRefOid: String(n).repeat(40),
+						headRepository: first ? { nameWithOwner: "someone/project" } : null,
+						baseRefName: "main",
+						isDraft: first,
+						body: first ? "Notes.\n\n## Waiting\n" : "",
+						createdAt: "2026-10-21T12:00:00Z",
+						updatedAt: "2026-10-21T13:00:00Z",
+						url: `https://github.com/example/project/pull/${n}`,
+					},
+				],
+			};
+			return Response.json({ data: { repository: { pullRequests } } });
 		},
 	};
 	const times = { created: Date.parse("2026-10-21T12:00:00Z"), updated: Date.parse("2026-10-21T13:00:00Z") };
-	expect(await openPullRequests(new GitHub(deps), { owner: "example", repo: "project" })).toEqual([
+	expect((await new GitHubForge(reading(deps)).pulls({ owner: "example", repo: "project" })).value).toEqual([
 		{
 			number: 1,
+			sha: "1".repeat(40),
 			url: "https://github.com/example/project/pull/1",
 			branch: "quest/m0/a",
 			base: "main",
@@ -1022,6 +1028,7 @@ test("open pull requests come from every page, by head branch", async () => {
 		},
 		{
 			number: 2,
+			sha: "2".repeat(40),
 			url: "https://github.com/example/project/pull/2",
 			branch: "feature",
 			base: "main",
@@ -1032,8 +1039,5 @@ test("open pull requests come from every page, by head branch", async () => {
 			body: "",
 		},
 	]);
-	expect(requested).toEqual([
-		"/repos/example/project/pulls?state=open&per_page=100",
-		"/repos/example/project/pulls?state=open&page=2",
-	]);
+	expect(requested).toEqual([null, "second"]);
 });
