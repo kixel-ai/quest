@@ -23,9 +23,9 @@ Implementation notes:
   - Keep the built-in Overview counts and Pipeline drill-downs in agreement. Reuse the dashboard's existing issue and PR reads. Prefer a fresh complete poll over previous events, guard legacy transitions by PR head and base, and preserve unknown membership when evidence expires.
 - **Verification:** test counts and drill-downs agree across issue open/reopen/label/unlabel/close, repo rename, PR draft/ready toggles, `auto_merge`, and `quest land` `queue_events` transitions, and spot-check a real repository against GitHub.
 
-## Required
+## Related
 
-- [Retire the legacy Cloudflare D1/DO Worker and /forge client plumbing](/quest/m0/visibility/retire-cf-worker.md) - runs post-cutover per 2026-12-06 decision
+- [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - relaxed from `## Required` to `## Related` on 2026-12-14 (maintainer, `/quest-run`) now that `packages/server` is live
 
 ## Closes
 
