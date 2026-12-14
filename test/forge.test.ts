@@ -286,21 +286,23 @@ describe("status", () => {
 function claimsGitHub(): GitHubReadDependencies {
 	const pull = (number: number, ref: string, extra: Record<string, unknown> = {}) => ({
 		number,
-		html_url: `https://github.com/example/project/pull/${number}`,
-		head: { ref, sha: "c".repeat(40), repo: { full_name: "example/project" } },
-		base: { ref: "main" },
-		draft: true,
-		created_at: `2026-10-0${number}T00:00:00Z`,
-		updated_at: `2026-10-0${number}T01:00:00Z`,
+		url: `https://github.com/example/project/pull/${number}`,
+		headRefName: ref,
+		headRefOid: "c".repeat(40),
+		headRepository: { nameWithOwner: "example/project" },
+		baseRefName: "main",
+		isDraft: true,
+		createdAt: `2026-10-0${number}T00:00:00Z`,
+		updatedAt: `2026-10-0${number}T01:00:00Z`,
 		body: number === 2 ? "## Waiting\n\n- Maintainer: pick" : "",
 		...extra,
 	});
-	const open = [pull(1, "quest/m0/one"), pull(2, "quest/m0/two"), pull(3, "feature", { draft: false, body: null })];
+	const open = [pull(1, "quest/m0/one"), pull(2, "quest/m0/two"), pull(3, "feature", { isDraft: false, body: "" })];
 	const merged = [
 		pull(4, "quest/m0/done", {
-			head: { ref: "quest/m0/done", sha: "d".repeat(40) },
-			merged_at: "x",
-			merge_commit_sha: "e".repeat(40),
+			headRefOid: "d".repeat(40),
+			state: "MERGED",
+			mergeCommit: { oid: "e".repeat(40) },
 		}),
 	];
 	return {
@@ -309,13 +311,17 @@ function claimsGitHub(): GitHubReadDependencies {
 		now: () => 0,
 		sleep: async () => {},
 		warn: () => {},
-		fetch: async (input) => {
+		fetch: async (input, init) => {
 			const url = new URL(String(input));
 			if (url.pathname === "/repos/example/project") return Response.json({ default_branch: "main" });
-			if (url.pathname !== "/repos/example/project/pulls") throw new Error(`unexpected ${url.pathname}`);
-			if (url.searchParams.get("state") === "open") return Response.json(open);
-			const head = url.searchParams.get("head");
-			return Response.json(merged.filter((row) => `example:${row.head.ref}` === head));
+			if (url.pathname !== "/graphql") throw Error(url.pathname);
+			const {
+				variables: { branch },
+			} = JSON.parse(String(init?.body));
+			const nodes = branch === undefined ? open : merged.filter((row) => row.headRefName === branch);
+			return Response.json({
+				data: { repository: { pullRequests: { nodes, pageInfo: { hasNextPage: false } } } },
+			});
 		},
 	};
 }

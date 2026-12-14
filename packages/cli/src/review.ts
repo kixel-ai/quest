@@ -2696,10 +2696,22 @@ function failure(
 	return new Error(message);
 }
 
-/** A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. */
+/** The most of a reviewer's own rationale an error quotes, since it is model output of any length. */
+const UNREVIEWED_RATIONALE = 500;
+
+/**
+ * A reply saying its reviewer did not review the head, which no repair turn may turn into a verdict. It quotes the
+ * reply's rationale, flattened and cut to {@link UNREVIEWED_RATIONALE} characters, since that usually names the cause.
+ */
 export class UnreviewedError extends Error {
-	constructor(reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings") {
-		super(`no completed verdict (${reason})`);
+	constructor(
+		reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings",
+		rationale: unknown,
+	) {
+		const said = typeof rationale === "string" ? flat(rationale) : "";
+		const quoted =
+			said.length > UNREVIEWED_RATIONALE ? `${said.slice(0, UNREVIEWED_RATIONALE - 1).trimEnd()}…` : said;
+		super(`no completed verdict (${reason})${quoted ? `: ${quoted}` : ""}`);
 	}
 }
 
@@ -2715,13 +2727,13 @@ export function verdict(
 ): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	// A parsed verdict must confirm review before any of its other fields can be repaired.
-	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed");
-	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false");
-	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed");
+	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed", fields?.rationale);
+	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false", fields.rationale);
+	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed", fields.rationale);
 	const list = fields.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
 	const score = fields.score;
-	if (score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings");
+	if (score === 0 && list.length === 0) throw new UnreviewedError("score=0 with no findings", fields.rationale);
 	if (!(Number.isSafeInteger(score) && (score as number) >= 0 && (score as number) <= 10)) {
 		throw new Error("the reviewer's reply has no score from 0 to 10");
 	}
@@ -2967,11 +2979,17 @@ const CONFIRM =
 	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
 	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
 
-const REPORT =
-	`${CONFIRM} ${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
+const CONFIRM_PRIOR =
+	"Set `reviewed` to true only if your prior review turn above actually read and reviewed the requested change at this head. " +
+	"If that prior turn could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
+
+const REPORT_BODY =
+	`${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
 	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
 	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
 	"build the change another way: then give that approach and why, never the findings' fixes again.";
+
+const REPORT = `${CONFIRM} ${REPORT_BODY}`;
 
 /** The base's REVIEW.md, if it has one. */
 export interface Rules {
@@ -3169,7 +3187,7 @@ export function reportPrompt(head: string, earlier: Finding[] = [], first = 1): 
 		`Report your review above as JSON matching the response schema: every finding that holds at the head ${head}. ` +
 			"Read no files and run no commands: the review above already holds every finding, its severity, and the score.",
 		...(earlier.length > 0 ? [earlierList(earlier, first), settling("in `earlier`, as your review did,")] : []),
-		REPORT,
+		`${CONFIRM_PRIOR} ${REPORT_BODY}`,
 	].join("\n\n");
 }
 
@@ -3178,7 +3196,7 @@ export function repairPrompt(error: string, schema: object, earlier: number, fir
 	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
 	return [
 		"Your last reply does not match the response schema:\n\n" + `<validation-error>\n${error}\n</validation-error>`,
-		CONFIRM,
+		CONFIRM_PRIOR,
 		"Read no files, run no commands, and do not review again. Preserve any refusal or inability to review. Report as JSON " +
 			"matching exactly this schema, with its field names as given:\n\n" +
 			`<schema>\n${JSON.stringify(schema)}\n</schema>`,

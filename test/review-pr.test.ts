@@ -2,7 +2,7 @@ import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 import { bodyDigest } from "../packages/core/src/github/review-trust";
-import { selectPull } from "../packages/cli/src/review-record";
+import { pullMerged, selectPull } from "../packages/cli/src/review-record";
 import { type Started, review, savedReview } from "../packages/cli/src/review";
 import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -57,21 +57,21 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 		requests.push(new URL(input).pathname);
 		return fetch(input, init);
 	});
-	const select = () =>
-		selectPull(repo, url, undefined, {
-			github: () => ({
-				token: "token",
-				fetch: globalThis.fetch,
-				now: Date.now,
-				sleep: async () => {},
-				warn: () => {},
-				quota: "fail",
-			}),
-			forge: async () => {
-				throw Error("unexpected list");
-			},
+	const deps = {
+		github: () => ({
+			token: "token",
+			fetch: globalThis.fetch,
+			now: Date.now,
+			sleep: async () => {},
 			warn: () => {},
-		});
+			quota: "fail" as const,
+		}),
+		forge: async () => {
+			throw Error("unexpected list");
+		},
+		warn: () => {},
+	};
+	const select = () => selectPull(repo, url, undefined, deps);
 	const selected = await select();
 	expect(selected).toMatchObject({
 		repositoryId: 3002,
@@ -85,10 +85,41 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 	await expect(selected.verify("PR body for security review")).rejects.toThrow("body changed");
 	await selected.latest(head);
 	await selected.newest(head, git(repo, "rev-parse", "main"));
-	expect(requests.slice(1)).toEqual([
-		"/repos/upstream/widget/pulls/7",
-		...Array(2).fill(`/repos/upstream/widget/commits/${head}/statuses`),
-	]);
+	expect(requests.slice(1)).toEqual(["/graphql", "/graphql", "/graphql"]);
+	pull.sha = "e".repeat(40);
+	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
+	pull.sha = head;
+	pull.base = "release";
+	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
+	pull.base = "main";
+
+	// An intervening review of another diff must not hide this PR's latest status.
+	const from = git(repo, "rev-parse", "main");
+	await selected.attest({ head, from, state: "failure", description: "first" });
+	await selected.attest({ head, from: "f".repeat(40), state: "failure", description: "second" });
+	expect(await selected.newest(head, from)).toBe(1);
+	expect((await selected.latest(head))?.id).toBe(2);
+
+	// Only historical lookups may follow a renamed repository.
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (String(init?.body).includes("query ReviewPull("))
+			return Response.json({
+				data: {
+					repository: {
+						nameWithOwner: "new/widget",
+						pullRequest: {
+							number: 7,
+							state: "MERGED",
+							headRefOid: head,
+							mergeCommit: { oid: "f".repeat(40) },
+						},
+					},
+				},
+			});
+		return fetch(input, init);
+	});
+	expect(await pullMerged({ repository: "upstream/widget", number: 7 }, deps)).toBe(true);
+	await expect((await select()).verify(undefined)).rejects.toThrow("different PR");
 
 	// A private push target cannot change the repository an explicit --pr fetches from.
 	git(repo, "remote", "set-url", "--push", "upstream", "https://github.com/acme/widget.git");

@@ -1,11 +1,11 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
+import { branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
 import { releaseEvent } from "./releases";
 import { issueEvent } from "./issues";
-import { identity, observation, type Resolve, repositoryEvent } from "./repositories";
+import { id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
 
 /** GitHub’s maximum delivery size in bytes. */
 export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
@@ -31,6 +31,7 @@ export interface Webhook {
 export function pullRow(repository: string, repositoryId: number, pull: ObjectValue) {
 	const head = object(pull.head);
 	const ref = string(head.ref);
+	const claimed = claimBranch(ref);
 	const body = pull.body == null ? "" : String(pull.body);
 	// A deleted fork leaves the head with no repository.
 	const headRepository = head.repo == null ? null : identity(head.repo);
@@ -47,7 +48,9 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 		head_repository_id: headRepository?.id ?? 0,
 		base: object(pull.base).ref,
 		author: object(pull.user).login,
-		quest: ref.startsWith("quest/") ? branchQuest(ref) : null,
+		// Recorded so `v_claims` frees a claim branch only for a merge into the default branch, as `held()` does.
+		default_branch: string(object(object(pull.base).repo).default_branch),
+		quest: claimed === null ? null : branchQuest(claimed),
 		size: recordedSize(body),
 		waits: handBackWaits(body).map((w) => w.text),
 		body,
@@ -122,6 +125,58 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 	);
 }
 
+function optionalString(value: unknown) {
+	return value == null || value === "" ? null : string(value);
+}
+
+async function workflowEvent(
+	db: Connection,
+	event: "workflow_job" | "workflow_run",
+	payload: ObjectValue,
+	delivery: string,
+) {
+	const data = object(payload[event]);
+	const common = {
+		repository_id: identity(payload.repository).id,
+		run_attempt: id(data.run_attempt),
+		status: string(data.status),
+		head_branch: optionalString(data.head_branch),
+		created_at: optionalString(data.created_at),
+		delivery,
+	};
+	if (event === "workflow_run") {
+		await insert(db, "workflow_runs", [
+			{
+				...common,
+				run_id: id(data.id),
+				workflow_path:
+					optionalString(data.path) ??
+					(payload.workflow == null ? null : optionalString(object(payload.workflow).path)),
+				event: optionalString(data.event),
+				updated_at: optionalString(data.updated_at),
+			},
+		]);
+		return;
+	}
+	if (!Array.isArray(data.labels)) throw new Error("invalid workflow job labels");
+	await insert(db, "workflow_jobs", [
+		{
+			...common,
+			run_id: id(data.run_id),
+			job_id: id(data.id),
+			workflow_name: optionalString(data.workflow_name),
+			job_name: string(data.name),
+			conclusion: optionalString(data.conclusion),
+			started_at: optionalString(data.started_at),
+			completed_at: optionalString(data.completed_at),
+			runner_group_name: optionalString(data.runner_group_name),
+			runner_name: optionalString(data.runner_name),
+			labels: data.labels.map(string),
+			html_url: string(data.html_url),
+		},
+	]);
+}
+
 /** Verify the original bytes, then apply this server's event filters; a failed write fails the delivery so GitHub retries it. */
 export async function handleWebhook(request: Request, config: Webhook) {
 	if (request.method !== "POST") return text(405, "POST required", { Allow: "POST" });
@@ -137,11 +192,17 @@ export async function handleWebhook(request: Request, config: Webhook) {
 async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<Response | null> {
 	const event = headers.get("x-github-event");
 	if (!event) return text(400, "missing GitHub event");
-	if (["pull_request", "pull_request_review", "push", "delete", "release"].includes(event)) {
+	if (
+		["pull_request", "pull_request_review", "push", "delete", "release", "workflow_job", "workflow_run"].includes(
+			event,
+		)
+	) {
 		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");
 		const payload = object(JSON.parse(bytes.toString("utf8")));
-		if (event === "release") {
+		if (event === "workflow_job" || event === "workflow_run")
+			await workflowEvent(config.db, event, payload, delivery);
+		else if (event === "release") {
 			const repo = identity(payload.repository);
 			await releaseEvent(config.db, repo, string(payload.action), object(payload.release), (tag) =>
 				config.tagCommit(repo.id, tag, Number(object(payload.installation).id)),

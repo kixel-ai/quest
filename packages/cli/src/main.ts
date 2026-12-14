@@ -890,8 +890,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"records the arm and cohort with quest records route. Independently, pass --plan-advice advised or control when advise is present.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
-				"branch whose tip is a merged PR's head holds nothing, as quest start --help counts merged; any other closed, " +
-				"unmerged PR's branch still does. A " +
+				"branch is free once its tip lands on the default branch. An open retirement PR keeps a backport claimed " +
+				"even after branch deletion. A " +
 				"GitHub remote's upstream is its repository, or the furthest parent up its fork chain reached " +
 				"through parents whose default branch has quest/README.md, so a fork with its own quests is its own " +
 				"upstream, as is a private fork of a public repository, or one the remote pushes to. The branches and PRs of the fork the remote pushes to count too. Each skipped quest, a held waiting one included, is listed on stderr with its PR and how long ago that PR was last " +
@@ -1109,7 +1109,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"quest check rejects, which can hide a blocker. Refuses a blocked quest, a waiting one (one with a ## Waiting item on it " +
 				"or an epic above it), one missing from the " +
 				"upstream default branch, and one already held: a branch upstream or an open PR from that branch in " +
-				"any repository. A branch whose tip is a merged PR's head holds nothing, and the claim replaces it " +
+				"any repository, including an open retirement PR. Once a branch tip lands on the default branch, the claim replaces it " +
 				"with a lease on that tip. A rejected push means someone else pushed the branch first. A branch named after the claim " +
 				"branch's directory, or inside it, refuses the claim too, since git cannot hold both; the refusal names it " +
 				"and whether it is a merged PR's head, and leaves it in place. A PR counts as merged when GitHub marks it so, " +
@@ -1130,7 +1130,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--base <branch> builds the claim commit on that upstream branch instead, such as a release or stable branch, and " +
 				"opens the draft PR against it, failing when the upstream has no such branch. Readiness, the claim's branch, and " +
 				"the claim check still come from the default branch, so a quest is claimed once whichever branch it targets. " +
-				"Once that PR merges, delete the quest on the default branch in a deletion-only PR linking it.\n\n" +
+				"Before that PR lands, quest merge opens the deletion-only PR retiring the quest on the default branch, whose " +
+				"open PR holds the claim once GitHub deletes the quest's branch, and lands it only after that PR merges.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit on the branch its open PR targets (the --base branch when given, else " +
 				"the default branch).\n\n" +
@@ -1397,7 +1398,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for it, and refuses where nothing would wait, since an admin's token merges or enqueues past the requirement. It refuses a head on which quest check " +
 				"--no-stubs --base <base> --branch <head branch> finds anything, read from git objects fetched from the base repository, " +
 				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests, or whose ## Caused by section names a culprit without an allowed finder. It also refuses while an unanswered finding on the head from an online reviewer " +
-				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. It uses the method --squash or --rebase names, refusing one " +
+				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. " +
+				"Before a PR from a quest's branch lands on another base, such as one quest start --base opened, it opens that " +
+				"quest's retirement PR from retire/<quest branch> into the default branch, built on its tip and only deleting " +
+				"the quest in whichever quest tree on that tip holds it, or reuses the open one, and lands only once that PR is " +
+				"listed open, since it holds the claim after GitHub deletes the quest's branch. Fix any links the deletion would break on the default branch before landing the backport. It refuses a retirement PR until " +
+				"the PR its body names merges into another base. Kixel Quest's merge tap refuses both kinds of PR, leaving them " +
+				"to quest merge. " +
+				"It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
 				"auto-merge bound to it while required checks may be pending; a head behind the base is enqueued as " +

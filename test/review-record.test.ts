@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 import { FINDING, fakes, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
-import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -88,4 +88,20 @@ fakes("repeating the first seat keeps the second seat's dispute under the same r
 	const third = await respond();
 	expect(third.code, third.stderr).toBe(0);
 	expect(posts[2]!.runs[0]).toMatchObject({ outcome: "passed", disputes: [dispute] });
+});
+
+fakes("quest review only needs REST for the status writes on an uncontested head", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const url = new URL(input);
+		if (url.host === "api.github.com" && url.pathname !== "/graphql" && init?.method !== "POST")
+			return new Response("core quota exhausted", { status: 403 });
+		return github(input, init);
+	});
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+	const run = await quest("--root", repo, "review");
+	expect(run.code, run.stderr).toBe(0);
+	expect(writes.statuses.map((row) => row.state)).toEqual(["failure", "success"]);
 });
