@@ -435,7 +435,7 @@ agyFakes("a cross-check turn that crashes is a failed check, not a failed run", 
 	const failed = out.tiebreak.checks.filter((check: { failed?: string }) => check.failed !== undefined);
 	expect(failed).toMatchObject([{ harness: "claude", session: null, failed: expect.stringContaining("claude") }]);
 	expect(out.tiebreak.advisor).toBeNull();
-	expect(out.next).toStartWith("next respond");
+	expect(out.next).toStartWith("next decide");
 	expect(tiebreaks(s.calls())).toHaveLength(0);
 });
 
@@ -498,7 +498,7 @@ agyFakes("an unusable cross-check reply disputes nothing, leaving the peer's fin
 		{ session: null, failed: expect.any(String) },
 	]);
 	expect(out.tiebreak.advisor).toBeNull();
-	expect(out.next).toStartWith("next respond");
+	expect(out.next).toStartWith("next decide");
 	expect(tiebreaks(broken.calls())).toHaveLength(0);
 });
 

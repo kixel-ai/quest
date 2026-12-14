@@ -2928,8 +2928,9 @@ informs the author's choice but holds nothing. A score of 9 or 10 with a medium 
 A clean review passes at any valid score. Later rounds take `--responses`,
 the author's fixes and refutations, required after a round with open findings.
 
-A seat with open findings stalls if its score stays flat or falls, or if
-arbitration leaves a dispute open. With query access, Quest reads posted PR
+A seat with open findings stalls if its score stays flat or falls. An upheld
+reversible medium finding follows the same score rule. A dispute referred to
+the maintainer locks immediately. With query access, Quest reads posted PR
 rounds alongside local progress and keeps the highest review level across
 hosts. Each reviewed run saves the checkpoint round, lock, remaining authorized
 rounds, AFK use and latest seat scores. An acceptance saves the state before
