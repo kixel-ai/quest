@@ -129,9 +129,28 @@ export interface WriterComment {
 	body: string;
 }
 
-/** The most writer comments a review reads, the newest, and the most characters of each, so prompts stay bounded. */
-const WRITER_COMMENTS = 30;
-const WRITER_COMMENT_CHARS = 4000;
+/** The most characters of writer comment bodies a review reads in all, so prompts stay bounded. */
+export const WRITER_COMMENT_BUDGET = 60_000;
+
+/**
+ * `comments` within {@link WRITER_COMMENT_BUDGET} characters of body, plus an ellipsis on each body cut: every comment
+ * stays, however old, since an early approval settles a choice as much as a late one, and only the bodies longer than
+ * an equal share of what the shorter ones leave are cut, to that share, so a brief approval is never cut.
+ */
+export function boundComments(comments: WriterComment[], budget = WRITER_COMMENT_BUDGET): WriterComment[] {
+	const lengths = comments.map((each) => each.body.length).sort((a, b) => a - b);
+	let cap = Infinity;
+	let left = budget;
+	for (const [index, length] of lengths.entries()) {
+		const share = Math.floor(left / (lengths.length - index));
+		if (length > share) {
+			cap = share;
+			break;
+		}
+		left -= length;
+	}
+	return comments.map((each) => (each.body.length > cap ? { ...each, body: `${each.body.slice(0, cap)}…` } : each));
+}
 
 /**
  * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
@@ -170,10 +189,9 @@ export async function writerComments(github: GitHubReader, pr: PullRequest): Pro
 			writers.set(key, access.kind === "write");
 		}
 		if (!writers.get(key)) continue;
-		const clipped = body.length > WRITER_COMMENT_CHARS ? `${body.slice(0, WRITER_COMMENT_CHARS)}…` : body;
-		found.push({ login, at, ...(on !== undefined && { on }), body: clipped });
+		found.push({ login, at, ...(on !== undefined && { on }), body });
 	}
-	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-WRITER_COMMENTS);
+	return boundComments(found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)));
 }
 
 /** The most files GitHub's compare API lists. */

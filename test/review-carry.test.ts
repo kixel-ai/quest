@@ -92,6 +92,32 @@ describe("quest review --carry", () => {
 		]);
 	});
 
+	test("keeps decisions another pass on the PR flagged, though the carried pass flagged none", async () => {
+		// Another checkout's pass of a later commit flagged a decision before the carried head's slower pass landed.
+		let flagged = "";
+		const { s, writes, reviewed, head, mergeBase } = passed((repo) => {
+			write(repo, "src/lib.ts", "export const fast = true;\n");
+			git(repo, "add", ".");
+			git(repo, "commit", "-qm", "a flag");
+			flagged = git(repo, "rev-parse", "HEAD");
+			write(repo, "src/lib.ts", "export const fast = true; // the flag\n");
+		});
+		writes.statuses.unshift({
+			sha: flagged,
+			state: "success",
+			context: "quest review",
+			description: "Review: passed, decisions",
+			target_url: reviewTarget({ owner: "acme", repo: "widget" }, mergeBase, flagged),
+		});
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "comment only");
+		expect(run.code).toBe(0);
+		const carried = `carried from ${reviewed.slice(0, 12)}`;
+		expect(writes.statuses.slice(2).map(({ sha, state, description }) => [sha, state, description])).toEqual([
+			[head, "failure", `Review: passed, ${carried}, unrecorded, decisions`],
+			[head, "success", `Review: passed, ${carried}, decisions`],
+		]);
+	});
+
 	test("refuses a reviewed head no writer's passing status covers", async () => {
 		const failing = passed(typo, "Review: findings open", "failure");
 		let run = await quest("--root", failing.s.repo, "review", "--carry", failing.reviewed, "--reason", "typo");

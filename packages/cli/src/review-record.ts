@@ -1035,8 +1035,11 @@ export async function recordCarry(
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
 	const outcome = attested.outcome;
-	// A trivial edit after the review cannot drop the decisions it flagged.
-	const decisions = attested.decisions === true;
+	// A trivial edit after the review cannot drop the decisions it flagged, nor those any other writer's status on the
+	// PR attests, as a pass of a later diff that flagged one, since the carried pass may predate them.
+	const decisions =
+		attested.decisions === true ||
+		(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base }));
 	const failed = await pull.attest({
 		head: carry.head,
 		from: carry.mergeBase,

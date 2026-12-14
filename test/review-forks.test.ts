@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 
 import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
+import { WRITER_COMMENT_BUDGET, boundComments } from "../packages/core/src/github/review-trust";
 import { writeTokens } from "./kixel-fakes";
 import { FINDING, KIXEL, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -521,6 +522,59 @@ fakes("writers' verified PR comments reach every reviewer prompt, and no one els
 		expect(later).toContain(verified);
 	} finally {
 		unstubAllGlobals();
+	}
+});
+
+fakes("a writer's early approval reaches the reviewer past any number of later writer comments", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "admin";
+	const user = { login: "acme", type: "User" };
+	writes.comments.push(
+		{ body: "Approved: ship it as a public --fast flag.", user, created_at: "2026-10-01T00:00:00Z" },
+		...Array.from({ length: 40 }, (_, i) => ({
+			body: `Progress note ${i}: ${"x".repeat(3000)}`,
+			user,
+			created_at: new Date(Date.UTC(2026, 9, 2, i)).toISOString(),
+		})),
+	);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const run = await quest("--root", s.repo, "review");
+		expect(run.code, run.stderr).toBe(0);
+		const opening = at(s.calls(), "medium", "codex").at(-1)!.stdin;
+		expect(opening).toContain(
+			'<comment login="acme" at="2026-10-01T00:00:00Z">\nApproved: ship it as a public --fast flag.\n</comment>',
+		);
+		expect(opening).toContain("Progress note 0: ");
+		expect(opening).toContain("Progress note 39: ");
+		const writers = opening.slice(opening.indexOf("<writer-comments>"), opening.indexOf("</writer-comments>"));
+		expect(writers.length).toBeLessThan(WRITER_COMMENT_BUDGET + 41 * 100);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+test("bounded writer comments keep every comment and short body whole, cutting only the longest to one share", () => {
+	const comment = (body: string, i: number) => ({ login: "acme", at: `2026-10-0${i}T00:00:00Z`, body });
+	const short = [comment("a", 1), comment("bb", 2)];
+	expect(boundComments(short, 10)).toEqual(short);
+	// 100 left after the two short bodies split evenly between the two long ones.
+	const bounded = boundComments([comment("y".repeat(500), 1), ...short, comment("z".repeat(80), 4)], 103);
+	expect(bounded.map((each) => each.body)).toEqual([`${"y".repeat(50)}…`, "a", "bb", `${"z".repeat(50)}…`]);
+	// Seeded lengths: the bodies' total never passes the budget, and an uncut body never exceeds a cut one.
+	let seed = 7;
+	const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31);
+	for (let trial = 0; trial < 200; trial++) {
+		const bodies = Array.from({ length: 1 + (next() % 40) }, (_, i) => comment("w".repeat(next() % 5000), i));
+		const budget = next() % 60000;
+		const out = boundComments(bodies, budget);
+		expect(out.map((each) => each.at)).toEqual(bodies.map((each) => each.at));
+		const cut = out.filter((each, i) => each.body !== bodies[i]!.body);
+		const kept = cut.length === 0 ? 0 : cut[0]!.body.length - 1;
+		expect(out.reduce((sum, each) => sum + each.body.length, 0) - cut.length).toBeLessThanOrEqual(budget);
+		for (const [i, each] of out.entries())
+			if (each.body === bodies[i]!.body && cut.length > 0) expect(each.body.length).toBeLessThanOrEqual(kept);
 	}
 });
 

@@ -112,6 +112,11 @@ test("reviewer-flagged decisions hold /quest-run's auto-merge, reach the pick, a
 	const review = skill("review")!.body;
 	expect(review).toMatch(/each decision `quest review` flagged, with its seats, under `## Review` on a writer PR/);
 	expect(review).toMatch(/contributor PR, even after takeover, put them in the review comment or handoff summary/);
+	// A pass whose list stayed in another checkout's state skips no round, so the pick can still ask each decision.
+	expect(review).toMatch(
+		/\*\*Review\*\*[^\n]*`decisions` is `clear` or you hold the flagged list[^\n]*skip to step 5/,
+	);
+	expect(review).toMatch(/\*\*Review\*\*[^\n]*with `decisions pending` and no list, run a round to list them again/);
 });
 
 test("a skill that builds on nothing prints only its own instructions and guide sections", () => {
