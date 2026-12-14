@@ -1434,12 +1434,28 @@ function wastedSpend() {
 	);
 }
 
+function pricingGaps(rows, days) {
+	const counts = new Map();
+	for (const row of rows)
+		for (const [reason, n] of Object.entries(row.reasons))
+			counts.set(reason, (counts.get(reason) ?? 0) + Number(n));
+	if (!counts.size) return "";
+	return panel(
+		`Incomplete pricing · ${days} days`,
+		table(
+			["Reason", "Sessions"],
+			[...counts].sort((a, b) => b[1] - a[1]).map(([reason, n]) => [e(reason.replaceAll("_", " ")), num(n)]),
+		) + note("A session can have several reasons. Unspecified includes older uploads and unread transcript lines."),
+	);
+}
+
 function budget() {
 	const rows = projects.filter((x) => bucket(inRepo(D.prices, x.r)).length).sort((a, b) => b.spend - a.spend),
 		tot = bucket(D.prices),
 		un = sum(tot, (x) => x.un);
 	return stack(
 		`<div class="split flow">${priceSwitch()}<small>${sum(tot, (x) => x.i)} incomplete records · ${money(un)} unmapped API value</small></div>` +
+			pricingGaps(tot, range) +
 			chartPair("cost", "merged") +
 			pools() +
 			panel(
@@ -1845,6 +1861,7 @@ function sources() {
 				),
 			),
  )}</div>` +
+			pricingGaps(bucket(D.prices, 7), 7) +
 			panel(
 				"Supporting reports " + count(D.reports.length),
 				`<div class="line flow pad divider">${join(D.reports, (r) => button("report:" + r.id, e(r.title), "chip", r.description || r.title))}</div>`,

@@ -19,7 +19,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 // `quest review` names a carried finding's carrier once this server has deployed (quest/m1/telemetry/carried-dispute-sender.md).
 type Unsent = {
-	records: "breakerVerdict";
+	records: "breakerVerdict" | "unpricedCodes" | "catalogRevision";
 	reviews: "risk" | "checkpoint" | "carriedTo";
 	decisions: "outcome" | "disputes";
 };
