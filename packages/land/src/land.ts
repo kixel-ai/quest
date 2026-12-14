@@ -512,15 +512,14 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. With `epics`, it then
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Given `removed`, it then
  * deletes each grouping epic README the merge left with no child, as {@link emptiedEpics} picks them, and the links
  * to them likewise. Returns the documents it edited and the READMEs it deleted.
  */
-function prune(dir: string, head: string, recovery: boolean, epics: boolean): Pruned {
+function prune(dir: string, finished: Set<string> | null, removed: readonly string[]): Pruned {
 	// Batches need only the base's deletions. For a dropped pick, apply the complete
 	// check --fix to the staged blobs, never following a link in the PR checkout.
-	const finished = recovery ? null : finishedQuests(dir, head);
-	if (finished?.size === 0 && !epics) return { pruned: [], emptied: [] };
+	if (finished?.size === 0 && !removed.length) return { pruned: [], emptied: [] };
 	let tree: ReturnType<typeof committedSources>;
 	try {
 		tree = committedSources(dir, git(dir, ["write-tree"]), null);
@@ -535,8 +534,7 @@ function prune(dir: string, head: string, recovery: boolean, epics: boolean): Pr
 	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
 	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
 	const emptied = new Set<string>();
-	if (epics) {
-		const removed = removedQuests(dir);
+	if (removed.length) {
 		// Dropping the links to a removed epic may drop another emptied epic's last `Required` entry, so each round
 		// judges what the last left until none empties; every round removes a README, so it ends.
 		for (;;) {
@@ -610,6 +608,7 @@ export class MergeWorktree {
 	private readonly driver: string;
 	/** Whether the base the worktree starts at opts into deleting emptied grouping epics, read from it alone. */
 	private readonly epics: boolean;
+	private readonly removed = new Set<string>();
 	/** The commit the worktree is clean at, or null after a merge left it mid-merge. */
 	private at: string | null;
 	/** Whether the last merge conflicted, which may leave untracked files behind. */
@@ -638,14 +637,20 @@ export class MergeWorktree {
 		this.epics = prunesEmptyEpics(root, start);
 	}
 
+	/** Whether a truncated batch needs to finalize its last successful pick. */
+	get hasDeferredRemovals(): boolean {
+		return this.removed.size > 0;
+	}
+
 	/**
 	 * Merge `head` into `onto`, staged in the worktree, and finish it as `prune` does; no PR hooks or config run.
+	 * `defer` saves removals for the final pick so a later child preserves its README and inbound links.
 	 * `settle`, given a conflicted merge, may resolve every conflict in the worktree and return true to keep it.
 	 */
 	merge(
 		head: string,
 		onto: string,
-		recovery?: { settle?: (dir: string) => boolean },
+		mode?: "defer" | { settle?: (dir: string) => boolean },
 	): ({ tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
@@ -663,9 +668,13 @@ export class MergeWorktree {
 		// `git merge` exits 1 for a conflict; anything else is git or the environment failing, never the PR's fault.
 		if (result.status !== 0 && result.status !== 1)
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
+		const recovery = typeof mode === "object" ? mode : undefined;
 		if (result.status !== 0 && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
-		const pruned = prune(this.dir, head, recovery !== undefined, this.epics);
+		if (this.epics) for (const path of removedQuests(this.dir)) this.removed.add(path);
+		const removed = mode === "defer" ? [] : [...this.removed];
+		const pruned = prune(this.dir, recovery ? null : finishedQuests(this.dir, head), removed);
+		if (mode !== "defer") this.removed.clear();
 		return { tree: git(this.dir, ["write-tree"]), ...pruned };
 	}
 

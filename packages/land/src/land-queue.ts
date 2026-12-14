@@ -552,10 +552,18 @@ class Queue {
 		let tip = plan.base.sha;
 		const worktree = new MergeWorktree(root, tip);
 		try {
-			for (const entry of picks) {
-				const merged = worktree.merge(entry.approved, tip);
+			let pending = picks.slice();
+			while (pending.length) {
+				const entry = pending.shift()!;
+				const merged = worktree.merge(entry.approved, tip, pending.length ? "defer" : undefined);
 				if ("reason" in merged) {
-					if (members.length > 0) break;
+					if (members.length > 0) {
+						// The preceding pick now ends the batch. Replay it with epic cleanup enabled.
+						if (!worktree.hasDeferredRemovals) break;
+						pending = [members.pop()!.entry];
+						tip = members.at(-1)?.commit ?? plan.base.sha;
+						continue;
+					}
 					const { pick } = await this.pickOf(entry);
 					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
 					continue;

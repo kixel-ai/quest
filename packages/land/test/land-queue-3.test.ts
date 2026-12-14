@@ -196,6 +196,23 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(readRemoval(queue.state, 2)).toBeUndefined();
 	});
 
+	test("a conflict ends epic cleanup at the last successful pick", async () => {
+		const { forge, pass } = queueSetup({ batch: 3 });
+		forge.advance({
+			"quest.toml": "[land]\nprune_empty_epics = true\n",
+			"quest/m0/group/README.md": "# Group\n\n## Goal\n\nGroup.\n",
+			"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
+			"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
+		});
+		forge.pull("Finish X", { "quest/m0/group/x.md": null, "code.txt": "ours\n" });
+		forge.pull("Finish Y", { "quest/m0/group/y.md": null });
+		forge.pull("Clash", { "code.txt": "theirs\n", "quest/m0/group/z.md": "# [S] Z\n\n## Goal\n\nZ.\n" });
+		expect(await pass()).toEqual(["building 1,2"]);
+		const tip = queued(forge)!;
+		expect(git(forge.origin, "ls-tree", "-r", "--name-only", tip, "--", "quest/m0/group")).toBe("");
+		expect(git(forge.origin, "show", "-s", "--format=%B", tip)).toContain("Removed the emptied epics");
+	});
+
 	test("a pick conflicting with the base is dropped, and one conflicting only with an earlier pick waits", async () => {
 		const { forge, queue, pass } = queueSetup({ batch: 4 });
 		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" });

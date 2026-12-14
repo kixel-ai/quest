@@ -50,7 +50,7 @@ function candidate(root: string, base: string, heads: string[]) {
 	let tip = base;
 	try {
 		for (const head of heads) {
-			const merged = worktree.merge(head, tip);
+			const merged = worktree.merge(head, tip, head === heads.at(-1) ? undefined : "defer");
 			if ("reason" in merged) throw new Error(merged.detail);
 			merges.push({ pruned: merged.pruned, emptied: merged.emptied });
 			tip = git(root, "commit-tree", merged.tree, "-p", tip, "-m", "pick");
@@ -65,7 +65,10 @@ const quests = (root: string, commit: string) =>
 	git(root, "ls-tree", "-r", "--name-only", commit, "--", "quest").split("\n");
 const show = (root: string, commit: string, path: string) => git(root, "show", `${commit}:${path}`);
 
-const FINISH = { x: { "quest/m0/group/x.md": null }, y: { "quest/m0/group/y.md": null } };
+const FINISH = {
+	x: { "quest/m0/group/x.md": null },
+	y: { "quest/m0/group/y.md": null },
+};
 
 describe("emptied grouping epics", () => {
 	for (const order of [
@@ -147,9 +150,19 @@ describe("emptied grouping epics", () => {
 
 	test("a child another pick added, or a sized README, keeps the epic", () => {
 		const added = history({ "quest.toml": OPT_IN }, { ...FINISH, w: { "quest/m0/group/w.md": QUEST("W") } });
-		const kept = candidate(added.root, added.base, [added.heads.w!, added.heads.x!, added.heads.y!]);
-		expect(kept.merges.map((merge) => merge.emptied)).toEqual([[], [], []]);
-		expect(quests(added.root, kept.tip)).toContain("quest/m0/group/README.md");
+		for (const order of [
+			["w", "x", "y"],
+			["x", "y", "w"],
+		]) {
+			const kept = candidate(
+				added.root,
+				added.base,
+				order.map((name) => added.heads[name]!),
+			);
+			expect(show(added.root, kept.tip, "quest/m0/group/README.md")).toBe(GROUP.trim());
+			expect(show(added.root, kept.tip, "quest/m0/group/w.md")).toBe(QUEST("W").trim());
+			expect(show(added.root, kept.tip, "quest/m0/a.md")).toBe(A.trim());
+		}
 
 		// A sized README is the epic's own final work, ready once its children finish.
 		const sized = "# [M] Group\n\n## Goal\n\nShip the group.\n";

@@ -1130,7 +1130,8 @@ repeating while dropping those links clears another emptied epic's last
 sized README is the epic's final work and stays, as do the root, the
 milestones, and a README `quest check` rejects for anything but its emptied
 title, such as a misleveled `### Waiting`, even one `quest check --fix` would
-promote. The own queue does this for each pick; on a drop for an unsized
+promote. The own queue tracks removals per pick and cleans up the assembled
+batch so a child added by a later pick keeps its epic. On a drop for an unsized
 title, the watcher merges the base into the PR, as for a dangling link, and
 requeues only when `quest check` then finds nothing in its quests or
 `quest.toml`; otherwise it hands the PR back, never regenerating
