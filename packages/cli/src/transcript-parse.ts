@@ -1,4 +1,4 @@
-// The messages a person typed to their agents on this host, and their answers to agents' blocking
+// The messages a person typed to their agents on this host, and their answers to agents'
 // questions, and nothing an agent or harness wrote. Each source marks its sender: T3 Code's state for the sessions it
 // drives, Claude Code's `origin` for the rest of its sessions, and Codex's content provenance for its interactive ones.
 // Answers come from each harness's own log, which keeps the question's options.
@@ -90,9 +90,13 @@ export interface Message {
 	text: string;
 }
 
-/** One question an agent asked and blocked on, with the person's answer. */
+/** One question an agent asked, with the person's answer. */
 export interface Answer {
 	kind: "answer";
+	/** The harness call shared by questions in one dialog, if recorded. */
+	dialogId: string | null;
+	/** When the call began, epoch ms, if present in this transcript. */
+	askedAt: number | null;
 	/** ISO 8601 UTC, when the answer came back. */
 	time: string;
 	harness: string;
@@ -110,7 +114,7 @@ export interface Answer {
 	picked: string[];
 }
 
-/** A typed message or an answer to a blocking question. */
+/** A typed message or an answer to a question. */
 export type Entry = Message | Answer;
 
 /** Which messages `messages` returns: those since a local `YYYY-MM-DD`, from one repository or, when null, every one. */
@@ -303,6 +307,7 @@ export function readClaudeMessages(
 	repositories: Repositories,
 	skip?: () => void,
 ): Entry[] {
+	const starts = new Map<string, number>();
 	const entries: Entry[] = [];
 	let skill: string | null = null;
 	eachLine(path, (line, complete) => {
@@ -310,6 +315,7 @@ export function readClaudeMessages(
 		if (
 			!line.includes('"human"') &&
 			!line.includes("Base directory for this skill") &&
+			!line.includes('"AskUserQuestion"') &&
 			!line.includes('"answers"')
 		) {
 			if (skip) parseLine(path, line, complete, skip);
@@ -317,6 +323,17 @@ export function readClaudeMessages(
 		}
 		const record = parseLine(path, line, complete, skip);
 		if (!record || record.isSidechain === true) return;
+		const content = (record.message as { content?: unknown } | undefined)?.content;
+		if (record.type === "assistant" && Array.isArray(content)) {
+			for (const block of content) {
+				if (block?.type !== "tool_use" || block.name !== "AskUserQuestion" || typeof block.id !== "string")
+					continue;
+				const start = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
+				if (Number.isNaN(start)) throw new Error(`${path} has a question without a timestamp`);
+				starts.set(block.id, start);
+			}
+			return;
+		}
 		const result = record.toolUseResult as Record<string, unknown> | undefined;
 		const human = (record.origin as { kind?: unknown } | undefined)?.kind === "human";
 		skill = claudeSkill(record) ?? skill;
@@ -333,6 +350,16 @@ export function readClaudeMessages(
 			session,
 		};
 		if (asked) {
+			const ids = Array.isArray(content)
+				? content.flatMap((block) =>
+						block?.type === "tool_result" && typeof block.tool_use_id === "string"
+							? [block.tool_use_id as string]
+							: [],
+					)
+				: [];
+			const dialogId = ids.length === 1 ? ids[0]! : (ids.find((id) => starts.has(id)) ?? null);
+			const askedAt = dialogId === null ? null : (starts.get(dialogId) ?? null);
+			if (dialogId !== null) starts.delete(dialogId);
 			const answers = result!.answers as Record<string, unknown>;
 			if (typeof answers !== "object" || answers === null)
 				throw new Error(`${path} has answers in a shape quest does not know`);
@@ -350,7 +377,7 @@ export function readClaudeMessages(
 					throw new Error(`${path} has an answer in a shape quest does not know`);
 				entries.push(
 					answer(
-						{ ...base, skill },
+						{ ...base, skill, dialogId, askedAt },
 						q.question,
 						typeof q.header === "string" ? q.header : null,
 						options,
@@ -361,7 +388,7 @@ export function readClaudeMessages(
 			return;
 		}
 		if (record.entrypoint === T3_CLAUDE || record.isMeta === true) return;
-		const text = claudeText((record.message as { content?: unknown } | undefined)?.content);
+		const text = claudeText(content);
 		if (text !== null) entries.push({ kind: "message", ...base, text });
 	});
 	return entries;
@@ -433,7 +460,7 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 	let unmarked = false;
 	let where = "";
 	let skill: string | null = null;
-	const asked = new Map<string, CodexQuestion[] | null>();
+	const asked = new Map<string, { questions: CodexQuestion[]; askedAt: number } | null>();
 	// `request_user_input` calls whose output holds the answers.
 	const pending = new Set<string>();
 	eachLine(path, (line, complete) => {
@@ -473,8 +500,10 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			} catch (error) {
 				if (!(at < since)) throw error;
 			}
-			asked.set(item.call_id as string, questions);
-			if (item.name === "request_user_input") pending.add(item.call_id as string);
+			if (Number.isNaN(at)) throw new Error(`${path} has a question without a timestamp`);
+			if (typeof item.call_id !== "string") throw new Error(`${path} has a question without a call ID`);
+			asked.set(item.call_id, questions && { questions, askedAt: at });
+			if (item.name === "request_user_input") pending.add(item.call_id);
 			return;
 		}
 		const result = item.type === "function_call_output" && pending.delete(item.call_id as string);
@@ -487,18 +516,28 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			const each = codexReplies(path, text);
 			if (!each) return false;
 			for (const reply of each) {
-				const questions = asked.get(reply.call);
+				const dialog = asked.get(reply.call);
 				// A question before the window in a shape quest no longer knows was left unread above.
-				if (questions === null) continue;
-				const q = questions?.[reply.index];
-				if (!q) throw new Error(`${path} has an answer to a question its log does not hold`);
-				entries.push(answer({ ...base, skill }, q.question, q.header, q.options, [reply.answer]));
+				if (dialog === null) continue;
+				const q = dialog?.questions[reply.index];
+				if (!dialog || !q) throw new Error(`${path} has an answer to a question its log does not hold`);
+				entries.push(
+					answer(
+						{ ...base, skill, dialogId: reply.call, askedAt: dialog.askedAt },
+						q.question,
+						q.header,
+						q.options,
+						[reply.answer],
+					),
+				);
 			}
 			return true;
 		};
 		if (result) {
-			const questions = asked.get(item.call_id as string);
-			if (at < since || !questions) return;
+			const dialogId = item.call_id as string;
+			const dialog = asked.get(dialogId);
+			if (at < since || !dialog) return;
+			const { questions, askedAt } = dialog;
 			let output: unknown;
 			try {
 				output = JSON.parse(item.output as string);
@@ -514,7 +553,7 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 				if (picked === undefined) continue;
 				if (!Array.isArray(picked) || !picked.every((p) => typeof p === "string"))
 					throw new Error(`${path} has a Codex answer in a shape quest does not know`);
-				entries.push(answer({ ...base, skill }, q.question, q.header, q.options, picked));
+				entries.push(answer({ ...base, skill, dialogId, askedAt }, q.question, q.header, q.options, picked));
 			}
 			return;
 		}

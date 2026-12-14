@@ -2,6 +2,7 @@
 // browser never supplies SQL. Common projections use r for repository,
 // n for number or count, x for time, t for title and s for state.
 import { STREAMS } from "../src/health";
+import * as outcomes from "./outcomes";
 import * as routing from "./routing";
 
 export const pages = {
@@ -85,6 +86,7 @@ export const pages = {
     ORDER BY day`,
 	},
 	models: {
+		decisions: outcomes.decisions("30", "true"),
 		models: `SELECT role r,model m,effort e, size z, sessions n,spend_usd_complete complete,round(spend_usd,2) a,round(sub_spend_usd,2) c,reviewed_pulls p,round(rounds_per_pull,2) l, round(first_round_findings_per_pull,2) f,merged_7d d,escaped_7d b
     FROM ui_models
     ORDER BY sessions DESC`,
@@ -101,6 +103,7 @@ export const pages = {
     ORDER BY day`,
 	},
 	cost: {
+		wasted: outcomes.wasted("30", "true"),
 		pools: `SELECT day x, provider p, pool o, accounts n, weekly_burn_percent b, capacity_usd c, seat_usd s, api_usd a,
       api_complete ok, coverage v, gaps g, unknown_intervals u
     FROM v_subscription_cost

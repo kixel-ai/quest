@@ -23,7 +23,7 @@ import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
 import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { type FakePull, onGitHub } from "./review-shared";
+import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -64,6 +64,103 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		unstubAllGlobals();
 	}
 });
+
+for (const scenario of [
+	"unchanged",
+	"instructions",
+	"rules",
+	"Waiting edit",
+	"missing author",
+	"contributor",
+	"level",
+	"diff",
+] as const) {
+	fakes(`--accept after merging the base with ${scenario} context`, async () => {
+		const s = setup();
+		const pull: FakePull = { number: 7, body: "" };
+		if (scenario === "contributor") pull.author = { login: "stranger", association: "NONE" };
+		const pulls = [pull];
+		const writes = onGitHub(s.repo, pulls);
+		try {
+			const review = ["--root", s.repo, "review"];
+			const first = await quest(...review, "--size", "S");
+			expect(first.code, first.stderr).toBe(0);
+			const reviewed = git(s.repo, "rev-parse", "HEAD");
+			moveBase(s.repo, (dir) =>
+				write(
+					dir,
+					scenario === "instructions" ? "src/AGENTS.md" : scenario === "rules" ? "REVIEW.md" : "notes.md",
+					"new rule\n",
+				),
+			);
+			git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+			if (scenario === "Waiting edit") pull.body = "## Waiting\n\n- Maintainer: Accept these findings?";
+			if (scenario === "missing author") pulls.pop();
+			if (scenario === "diff") {
+				write(s.repo, "src/lib.ts", "export const x = 5;\n");
+				git(s.repo, "commit", "-qam", "another change");
+			}
+			const calls = s.calls().length;
+			const statuses = writes.statuses.length;
+			const posts = writes.posts.length;
+			const accepted = await asked(...review, "--size", scenario === "level" ? "XL" : "S", "--accept", "Fine.");
+			expect(s.calls()).toHaveLength(calls);
+			const state = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8"));
+			const head = git(s.repo, "rev-parse", "HEAD");
+			if (scenario === "unchanged" || scenario === "Waiting edit") {
+				expect(accepted.code, accepted.stderr).toBe(0);
+				expect(accepted.stdout).toContain(reviewed);
+				expect(accepted.stdout).toContain(
+					"\nnext done: the maintainer accepted the findings left open on this head\n",
+				);
+				expect(writes.statuses.at(-1)).toMatchObject({
+					sha: head,
+					state: "success",
+				});
+				expect(writes.posts.at(-1)!.runs).toMatchObject([
+					{
+						number: 7,
+						head,
+						outcome: "findings accepted",
+						rounds: [],
+						carried: { from: reviewed, reason: "Fine." },
+					},
+					{
+						number: 7,
+						head: reviewed,
+						outcome: "findings accepted",
+						rounds: writes.posts[0]!.runs[0]!.rounds,
+					},
+				]);
+				expect(state.history).toMatchObject([
+					{ title: FINDING.title, disposition: "accepted", reason: "Fine." },
+				]);
+			} else {
+				expect(accepted.code, accepted.stdout).toBe(2);
+				if (scenario === "missing author") expect(accepted.stderr).toContain("cannot verify writer access");
+				expect(accepted.stderr).toContain("only if the user picks another round");
+				expect(accepted.stderr).toContain("--responses <file>");
+				expect(writes.statuses).toHaveLength(statuses);
+				expect(writes.posts).toHaveLength(posts);
+				expect(state.history ?? []).toEqual([]);
+				if (scenario === "level" || scenario === "instructions") {
+					write(s.repo, ".tmp/responses.md", "1. Recheck this.\n2. Recheck this.\n");
+					const next = await asked(
+						...review,
+						"--size",
+						scenario === "level" ? "XL" : "S",
+						"--responses",
+						join(s.repo, ".tmp/responses.md"),
+					);
+					expect(next.code, next.stderr).toBe(0);
+					expect(s.calls().length).toBeGreaterThan(calls);
+				}
+			}
+		} finally {
+			unstubAllGlobals();
+		}
+	});
+}
 
 fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since it would store no round", async () => {
 	const s = setup();

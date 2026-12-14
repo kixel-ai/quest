@@ -103,6 +103,16 @@
           manifest = pkgs.lib.importJSON ./package.json;
           # package.json's packageManager pins Bun for CI runners without Nix.
           bunVersion = pkgs.lib.removePrefix "bun@" manifest.packageManager;
+          jsShell = args: pkgs.mkShell (args // { inputsFrom = [ self.devShells.${system}.js ]; });
+          # Wrangler needs Node and gate cancellation tests need GNU time.
+          testTools = [
+            pkgs.nodejs_24
+            pkgs.time
+          ]
+          # The node_modules hook's lock, which util-linux provides on Linux.
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.flock ];
+          # ClickHouse resolves the local zone here on runners without /usr/share/zoneinfo.
+          serverEnv.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
         in
         {
           inherit quest;
@@ -115,25 +125,33 @@
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          shell.packages =
-            with pkgs;
-            [
-              # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
-              # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
-              nodejs_24
-              # Exports and prices agent sessions.
-              token-max.packages.${system}.default
-              # GNU time, which the gate's cancellation tests put between Bash and their leaf.
-              time
-              # The visibility server's database, which packages/server's tests start a throwaway copy of.
-              clickhouse
-            ]
-            # The node_modules hook's lock, which `lib.mkFlake`'s util-linux provides on Linux.
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ flock ];
+          devShells.format = jsShell {
+            packages = [
+              pkgs.shfmt
+              pkgs.nixfmt
+            ];
+          };
+          devShells.test = jsShell {
+            # Gate cancellation runs Just recipes and the setup-mbx tests parse responses with jq.
+            packages = testTools ++ [
+              pkgs.just
+              pkgs.jq
+            ];
+          };
+          devShells.server = jsShell {
+            packages = [
+              pkgs.nodejs_24
+              pkgs.clickhouse
+            ];
+            env = serverEnv;
+          };
+          shell.packages = testTools ++ [
+            # Export and price agent sessions.
+            token-max.packages.${system}.default
+            pkgs.clickhouse
+          ];
           shell.shellHook = builtins.readFile ./nix/node-modules-hook.sh;
-          # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
-          # have no /usr/share/zoneinfo.
-          shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+          shell.env = serverEnv;
           checks = {
             # The bundle takes no commit, so a commit that leaves the CLI's sources alone reuses it.
             package =
@@ -161,6 +179,17 @@
             # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
               let
+                ci = builtins.fromTOML (builtins.readFile ./quest.toml);
+                published =
+                  task:
+                  let
+                    name = task.dev_shell or "default";
+                  in
+                  !(task.nix or true)
+                  || (
+                    assert self.devShells.${system} ? ${name} || throw "Missing devShells.${name} export";
+                    builtins.elem "devShells.${name}" ci.repo.cache || throw "Missing devShells.${name} in repo.cache"
+                  );
                 fixtureOf =
                   source: extra:
                   lib.mkFlake (
@@ -217,6 +246,7 @@
                     };
                   }).devShells.${system}.default.nativeBuildInputs;
               in
+              assert pkgs.lib.all published (builtins.attrValues ci.tests ++ builtins.attrValues ci.setup);
               assert builtins.elem pkgs.hello fixture.checks.${system}.quest.nativeBuildInputs;
               assert pkgs.lib.all (s: !(builtins.elem pkgs.hello s.nativeBuildInputs)) (
                 builtins.attrValues fixture.devShells.${system}

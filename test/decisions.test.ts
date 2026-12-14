@@ -199,6 +199,7 @@ describe("sessionDecisions", () => {
 		expect(found).toEqual([
 			{
 				...base,
+				dialogId: "q1",
 				index: 1,
 				at: "2026-11-06T09:02:30.000Z",
 				title: "scope question",
@@ -212,6 +213,7 @@ describe("sessionDecisions", () => {
 			},
 			{
 				...base,
+				dialogId: "q1",
 				index: 2,
 				at: "2026-11-06T09:02:30.000Z",
 				title: "public-api question",
@@ -225,6 +227,7 @@ describe("sessionDecisions", () => {
 			},
 			{
 				...base,
+				dialogId: "q2",
 				index: 3,
 				at: "2026-11-06T09:06:05.000Z",
 				title: "merge-pick question",
@@ -483,7 +486,11 @@ test("each entry a post introduced is one unasked decision, indexed apart, on th
 		[false, 2, 7, "2026-11-06T10:05:00.000Z", 1, 2],
 		[false, 3, 8, "2026-11-06T10:20:00.000Z", 0, 0],
 	]);
-	expect(found.slice(1).every((d) => d.category === "local-choice" && d.title === "local-choice entry")).toBe(true);
+	expect(
+		found
+			.slice(1)
+			.every((d) => d.dialogId === null && d.category === "local-choice" && d.title === "local-choice entry"),
+	).toBe(true);
 	expect(JSON.stringify(found)).not.toContain("Agent");
 	// The first-sent cache keeps each apart, so sending the asked one first leaves the unasked one at index 1 to keep.
 	const dir = tempDir();
@@ -532,6 +539,54 @@ test("an answer that only opens like an acceptance overrides, and a plan's Accep
 	expect(read([path]).map((d) => [d.category, d.answer])).toEqual([
 		["plan", "override"],
 		["plan", "agreed"],
+	]);
+});
+
+test("Codex replies in one turn keep each dialog's own wait and each question's index", () => {
+	const call = (call_id: string, timestamp: string, titles: string[]) => ({
+		type: "response_item",
+		timestamp,
+		payload: {
+			type: "function_call",
+			name: "request_user_input_async",
+			call_id,
+			arguments: JSON.stringify({
+				questions: titles.map((title) => ({ title, options: ["Yes", "No"] })),
+			}),
+		},
+	});
+	const reply = (id: string, index: number) => ({
+		questionItemId: JSON.stringify(["request_user_input_async", id, index]),
+		answer: "Yes",
+	});
+	const replies = [reply("first", 0), reply("first", 1), reply("second", 0)];
+	const path = transcript(
+		{
+			type: "session_meta",
+			payload: { id: "s1", cwd: "/w", source: "vscode", originator: "T3 Code" },
+		},
+		call("first", "2026-11-06T10:00:00Z", ["A?", "B?"]),
+		call("second", "2026-11-06T10:00:02Z", ["C?"]),
+		{
+			type: "response_item",
+			timestamp: "2026-11-06T10:00:03Z",
+			payload: {
+				role: "user",
+				content: [
+					{
+						type: "input_text",
+						text: `<send_user_message_question_reply>${JSON.stringify(replies)}</send_user_message_question_reply>`,
+					},
+				],
+			},
+		},
+	);
+	const found = read([path], "implementing", { harness: "codex" });
+	expect(parseDecisions({ decisions: found }).decisions).toEqual(found);
+	expect(found.map((d) => [d.index, d.dialogId, d.load.answerMs])).toEqual([
+		[1, "first", 3000],
+		[2, "first", 3000],
+		[3, "second", 1000],
 	]);
 });
 

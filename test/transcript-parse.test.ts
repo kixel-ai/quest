@@ -362,12 +362,14 @@ describe("readClaudeMessages", () => {
 				}),
 				skillTurn("2026-11-06T09:02:00Z", "/plugins/p/skills/quest-merge/"),
 				turn("2026-11-06T09:02:30Z", "<command-name>/compact</command-name>", { entrypoint: "t3-code" }),
-				claudeAnswer("2026-11-06T09:03:00Z", { "Which color?": "green, please" }),
+				claudeAnswer("2026-11-06T09:03:00Z", { "Which color?": "green, please" }, { message: { content: [] } }),
 				claudeAnswer("2026-11-06T09:04:00Z", { "Which color?": "Blue" }, { isSidechain: true }),
 			),
 		);
 		const base = {
 			kind: "answer",
+			dialogId: "t",
+			askedAt: null,
 			harness: "claude",
 			repository: "/work/proj",
 			session: SESSION,
@@ -403,6 +405,7 @@ describe("readClaudeMessages", () => {
 			},
 			{
 				...base,
+				dialogId: null,
 				time: "2026-11-06T09:03:00.000Z",
 				skill: "quest-merge",
 				header: "Color",
@@ -505,6 +508,8 @@ describe("readCodexMessages answers", () => {
 			const answers = [
 				{
 					...base,
+					dialogId: "call_b",
+					askedAt: Date.parse("2026-11-06T10:01:00Z"),
 					time: "2026-11-06T10:02:00.000Z",
 					header: "Mode",
 					question: "Which mode?",
@@ -514,6 +519,8 @@ describe("readCodexMessages answers", () => {
 				},
 				{
 					...base,
+					dialogId: "call_a",
+					askedAt: Date.parse("2026-11-06T10:01:00Z"),
 					time: "2026-11-06T10:03:00.000Z",
 					header: null,
 					question: "Ship it?",

@@ -1,9 +1,5 @@
-// `quest records flush`: one run over everything this host sends Kixel Quest, started detached by whatever queues a
-// session's record (the lifecycle hooks, `quest review`, `quest advise`, and agent turns), by a host's hourly timer
-// where one is set up, or by hand. One flush runs per user at a time, and its passes start at least `RECORDS_INTERVAL`
-// apart: a flush that finds another running leaves it its request, and the runner stays until no request is left, so no
-// queued stop waits for an unrelated trigger. A failing group is not waited for: it is tried again by the next flush a
-// trigger or timer starts after its backoff, so a holder lives at most an interval past the last request.
+// One scheduler per user coalesces requests from hooks and timers. Only actual passes exclude manual backfills,
+// so a sleeping scheduler never delays one. A failed group waits for another trigger after its backoff.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -12,24 +8,30 @@ import { join } from "node:path";
 import { hostLogsPass } from "./host-logs";
 import { questExecutable } from "./program";
 import { type QuotaDependencies, quotaPass } from "./quota";
+import { repriceIncomplete } from "./reprice";
 import {
-	type SendDependencies,
 	flushRequest,
 	heartbeat,
 	requestFlush,
+	type SendDependencies,
 	sendPass,
 	stateDirectory,
 	writeFailure,
 } from "./send";
 
 /**
- * The least time between the starts of two passes, since each costs a token-max run and GitHub reads: at most four an
+ * The least time between the starts of scheduled passes, since each costs a token-max run and GitHub reads: at most four an
  * hour, and a queued record waits no longer than this for its pass.
  */
 export const RECORDS_INTERVAL = 15 * 60_000;
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
+interface Backfill {
+	since: number | null;
+	/** Start a detached scheduler for any resends requested by the pass. */
+	followUp(): void;
+}
 
 /** What a flush reads, posts, locks, and waits with. */
 export interface FlushDependencies extends SendDependencies, Omit<QuotaDependencies, keyof SendDependencies> {
@@ -60,16 +62,22 @@ function nextPass(deps: FlushDependencies): number | null {
 	return last === null || last > now ? now : last + RECORDS_INTERVAL;
 }
 
-/**
- * Request a flush, then run passes until nothing calls for another, each sending the queued records and then whatever
- * heartbeat, quota sample, and host metrics are due. When another flush holds the lock, it returns at once and that
- * flush runs another pass for the request. Logs a line per thing sent, failed, or waited for; returns whether every
- * step succeeded. A failure outside a step is also left for the next stop hook to say, since a flush a hook started
- * has no output.
- */
-export async function flush(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
+/** Schedule queued work, or run one manual backfill and flush in this process without waiting out the interval. */
+export async function flush(
+	deps: FlushDependencies,
+	log: (line: string) => void,
+	backfill?: Backfill,
+): Promise<boolean> {
 	try {
-		return await run(deps, log);
+		mkdirSync(join(stateDirectory(deps.env), "pending"), {
+			recursive: true,
+			mode: 0o700,
+		});
+		if (!backfill) return await run(deps, log);
+		mkdirSync(flushDirectory(deps.env), { recursive: true, mode: 0o700 });
+		const ok = await lockedPass(deps, log, backfill);
+		if (existsSync(flushRequest(deps.env))) backfill.followUp();
+		return ok;
 	} catch (error) {
 		writeFailure(
 			deps.env,
@@ -81,11 +89,10 @@ export async function flush(deps: FlushDependencies, log: (line: string) => void
 
 async function run(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
 	const dir = flushDirectory(deps.env);
-	mkdirSync(join(stateDirectory(deps.env), "pending"), { recursive: true, mode: 0o700 });
 	requestFlush(deps.env);
 	let ok = true;
 	for (;;) {
-		const release = await deps.lock(join(dir, "lock"));
+		const release = await deps.lock(join(dir, "scheduler.lock"));
 		if (release === null) {
 			log("another flush is running, which takes up this request");
 			return ok;
@@ -98,8 +105,7 @@ async function run(deps: FlushDependencies, log: (line: string) => void): Promis
 					await deps.sleep(at - now);
 					continue;
 				}
-				rmSync(flushRequest(deps.env), { force: true });
-				ok = (await pass(deps, log)) && ok;
+				ok = (await lockedPass(deps, log)) && ok;
 			}
 		} finally {
 			await release();
@@ -109,10 +115,32 @@ async function run(deps: FlushDependencies, log: (line: string) => void): Promis
 	}
 }
 
-/** One pass; each step's failure is logged and leaves the others to run. */
-async function pass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
-	// Stamped at the start, so the stops of turns ending during the pass start no other.
-	writeFileSync(passedPath(deps.env), String(deps.now()));
+// Keep the original lock for passes so an older running flush also excludes writers. Back off because each
+// acquisition starts a helper process (PowerShell on Windows).
+async function lockedPass(deps: FlushDependencies, log: (line: string) => void, backfill?: Backfill): Promise<boolean> {
+	const path = join(flushDirectory(deps.env), "lock");
+	for (let delay = 250; ; delay = Math.min(delay * 2, 5000)) {
+		const release = await deps.lock(path);
+		if (!release) {
+			if (delay === 250) log("waiting for another flush to release the pass lock");
+			await deps.sleep(delay);
+			continue;
+		}
+		try {
+			// A manual pass may have drained the request or moved its deadline while we waited.
+			if (!backfill) {
+				const at = nextPass(deps);
+				if (at === null || at > deps.now()) return true;
+			}
+			return await pass(deps, log, backfill);
+		} finally {
+			await release();
+		}
+	}
+}
+
+/** Each step's failure leaves the others to run. */
+async function pass(deps: FlushDependencies, log: (line: string) => void, backfill?: Backfill): Promise<boolean> {
 	let ok = true;
 	const step = async (run: () => Promise<string[]>) => {
 		try {
@@ -122,6 +150,20 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 			log(error instanceof Error ? error.message : String(error));
 		}
 	};
+	if (backfill) {
+		await step(async () => {
+			const done = await repriceIncomplete(deps, backfill.since);
+			if (done.unread.length) ok = false;
+			return [
+				`${done.stored} incomplete session records are stored, ${done.local} with transcripts here: ` +
+					`sent ${done.sent} priced afresh, ${done.exact} now exact`,
+				...done.unread.map((line) => `left as stored: ${line}`),
+			];
+		});
+	}
+	// Leave queued stops visible throughout a potentially long backfill, even if its caller is killed.
+	writeFileSync(passedPath(deps.env), String(deps.now()));
+	rmSync(flushRequest(deps.env), { force: true });
 	await step(async () =>
 		(await sendPass(deps)).map((each) =>
 			each.refused

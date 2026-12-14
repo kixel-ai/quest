@@ -320,15 +320,14 @@ repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
 that branch if it is already checked out; when another worktree has the branch
 checked out, the checkout stays as it is and the second line prints that
-worktree's directory to work in. A local branch the base holds, or
-whose tip a merged PR from it landed (a squash merge leaves the base without its
-commits), starts over at the claim, keeping uncommitted changes; one with
-commits past a merged PR's head is refused before the claim, rather than
-discarded. Any other local branch left from an earlier attempt is not moved:
-the claim still succeeds, with a warning to merge the claim commit into it. A fork pushes to itself and opens the PR on its upstream, found
+worktree's directory to work in. A local tip landed on the default or selected branch
+(including by squash merge) restarts at the claim, keeping uncommitted changes.
+Quest refuses commits past a merged PR's head before claiming. Other unlanded
+work stays in place. Replay only the intended work onto the claim commit to
+avoid merging divergent histories. A fork pushes to itself and opens the PR on its upstream, found
 as for `unblocked --unclaimed`, so a fork with its own quests claims on
 itself. It reads
-readiness from the upstream default branch it builds on, not your checkout. It
+readiness from the upstream default branch, not your checkout. It
 fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
 blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
 and one someone else holds; a rejected push means
@@ -351,8 +350,20 @@ deletes them; the claim's PR deletes them instead. It still refuses while any
 `Maintainer` item remains, decision, action, PC step, or prose: only the
 maintainer settles those, by deleting them on the default branch.
 
+`--base <branch>` builds the claim commit on that upstream branch instead, such
+as a release or `stable` branch, and opens the draft PR against it, failing when
+the upstream has no such branch. Readiness, the claim's branch, and the claim
+check still come from the default branch, so a quest is claimed once whichever
+branch it targets. Once that PR merges, delete the quest on the default branch
+in a deletion-only PR linking it.
+
+```sh
+quest start --base stable quest/m2/port-fix.md
+```
+
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
-only while the tip is still an empty commit. Once work is on the branch, hand
+only while the tip is still an empty commit on the branch its open PR targets
+(the `--base` branch when given, else the default branch). Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 
@@ -2717,7 +2728,7 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
-before it; `--accept` runs no diff and is exempt. Every level seats two
+before it, except when accepting the same head. Every level seats two
 reviewers of different families, Codex and Claude Code first, with Antigravity
 Neon as a backup when either primary seat cannot run (missing, logged out, or at
 its usage limit), the same for every repository:
@@ -2774,7 +2785,7 @@ size among the quests (including sized epic final tasks) it adds or whose title,
 edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and permanent READMEs count for
-nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
+nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
 them. Then, `--size` included, an XS or S change of more than 300 changed
 lines, or an M one of more than 800, is raised one size, since such changes
 caused fixes as often as the next size's PRs did, and the `size` line says
@@ -3151,7 +3162,7 @@ reviewer that keeps a finding, or at a `next decide`. It needs the
 `QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
 a usage error without it. It
 runs no reviewer: it repeats each reviewer's last round of
-the same head, base, and merge base, sets the `quest review` status to
+the last reviewed diff against this base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
@@ -3161,6 +3172,19 @@ round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when no finding is open and no tiebreaker
 hand-back of the head awaits the maintainer. A lone `--harness` run cannot stand in for the level's first seat.
+
+After a base merge, `--accept` can attest the merged head directly. The
+rounds stay on the reviewed commit and the merged head records their reuse. The last
+rounds must meet the current review level, and each changed path must have
+the same mode and object ID on both sides of the diff as before. The base
+instructions and `REVIEW.md` must also match. Reviewers do not read a writer's
+PR body, so editing `## Waiting` or `## Validation` does not invalidate their
+rounds. A contributor's new head needs its own security pass on the current
+PR body. If these checks fail, nothing is
+accepted. Review the same target again, passing `--responses <file>` for
+open findings and prefixing the command with `QUEST_USER_ASKED=1` on a
+locked branch once the maintainer picks another round.
+
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
@@ -3314,6 +3338,18 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
+- `models`, `cost`, and `complete` are token-max's price at API list rates;
+  `complete` is false when a request went unpriced, as when token-max lacked a
+  model's rates. A flush also remembers a session whose record, or a
+  sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
+  the first pass after a different token-max package version is installed.
+  Automatic repricing stops 90 days after session start, when routing and
+  waits may expire. Builds with unchanged version strings need a manual backfill.
+  `quest records flush --reprice-incomplete [--since YYYY-MM-DD]` backfills
+  older records as the first step of a flush pass: it asks the ingest server's
+  `/api/query` (with the query token `quest query` reads) for the incomplete
+  records it stores, and resends each whose transcript is on this host as
+  stored, with only these three fields priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
   Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
@@ -3477,13 +3513,13 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record, and
 `quest review`, `quest advise`, and agent turns, then starts `quest records flush`
-in the background at low priority. Passes start at least 15 minutes apart, since
+in the background at low priority. Scheduled passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
-until when. Each pass scans transcripts at most once per queued destination,
-from its earliest eligible session start. One flush runs per user at a time,
-under an OS file lock, so passes never overlap and a session's uploads reach the
-store in order; a flush that finds another running leaves it the request, which
-the running one takes up. The running one exits once no stop queued since its
+until when. Queued sending scans transcripts at most once per destination,
+from its earliest eligible session start. A manual backfill scans separately. One scheduler per user takes requests
+from other flushes. A separate OS lock keeps passes from overlapping.
+A manual backfill waits only for an active pass, runs with the caller's settings,
+then flushes queued records even if repricing failed. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. It never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
@@ -3600,11 +3636,13 @@ at one minute and doubles up to six hours. A flush checks for a missing token-ma
 
 After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), a flush posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
-first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
-this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
-role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
-whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
-or was typed instead; and the minutes the person took. It names the one PR its question or header links by URL, if
+first and split into posts under its 1 MB limit. Each answer to a blocking or asynchronous question in a local
+transcript is one decision. Its session and position identify it on resend. Questions asked together share the
+harness call ID in `dialogId` so their wait counts once. The decision sends the elapsed milliseconds when known.
+The call's start time stays local to the calculation. The decision also includes the asking session's role,
+harness, main model and effort, the question category, and how the answer compared with the recommendation.
+A typed "whatever you recommend" counts as agreement. Other answers distinguish another option from a typed reply.
+It names the one PR its question or header links by URL, if
 that PR is among those read; otherwise a coordinating, merging, advising, or auditing session's names none, and
 another role's names the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
 branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch

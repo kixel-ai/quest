@@ -87,6 +87,8 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				(a, b) => STREAM_STATUSES.indexOf(a.st) - STREAM_STATUSES.indexOf(b.st),
 			);
 		if (page === "data") Object.assign(data, { reports, defaults });
+		if (page === "models" || page === "cost")
+			Object.assign(data, { reports: reports.filter(({ id }) => id in pages[page]), defaults });
 		if (page === "overview")
 			Object.assign(data, {
 				expected: health.expectedHosts,
