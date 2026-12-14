@@ -180,6 +180,12 @@ export interface Status {
 	 * so a pinned client that predates it drops it and still reads `securityPass`.
 	 */
 	securityPassExempt: boolean;
+	/**
+	 * Whether the counted pass attests unsettled decisions
+	 * (`pending`) or none (`clear`); absent when no passing review counts, or from a Kixel Quest predating it. Only
+	 * `clear` permits automatic merge selection; `pending` never blocks a maintainer's pick.
+	 */
+	decisions?: "pending" | "clear";
 	reactions: Reaction[];
 	/** Unresolved review threads, oldest first. */
 	threads: Thread[];
@@ -767,6 +773,8 @@ const statusFields = shape<Status>({
 	),
 	starterHold: nullable(shape<StarterHold>({ lastActive: time, age: string, url: string })),
 	duplicates: noDuplicates,
+	// Last, as a GitHub read sets it after the rest. A server older than this field sends none, which reads as unknown.
+	decisions: maybe(oneOf(["pending", "clear"] as const)),
 });
 
 /**

@@ -768,6 +768,15 @@ describe("wire", () => {
 		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, afkUnsure: "2" } })).toThrow(
 			"answer.value.afkUnsure: expected a count",
 		);
+		// A server before the decisions field sends none, which reads as unknown; one that does keeps it.
+		expect(read).not.toHaveProperty("decisions");
+		for (const decisions of ["pending", "clear"])
+			expect(parseForgeAnswer("status", { ...older, value: { ...attested, decisions } }).value.decisions).toBe(
+				decisions,
+			);
+		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, decisions: "held" } })).toThrow(
+			"answer.value.decisions",
+		);
 		// A field that has no default is still required.
 		const { head: __, ...headless } = attested.reviewRecord;
 		expect(() => parseForgeAnswer("status", { ...older, value: { ...attested, reviewRecord: headless } })).toThrow(

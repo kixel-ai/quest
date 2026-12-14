@@ -10,10 +10,21 @@ import {
 	protectedReason,
 } from "../core";
 import { eachPull } from "./batch";
-import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import {
+	GitHubDeadline,
+	GitHubGraphQLError,
+	link,
+	type GitHubReader,
+	type ObjectValue,
+	array,
+	object,
+	repositoryPath,
+	string,
+} from "./client";
+import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { history } from "./history";
-import { pullAuthor } from "./signals";
+import { canPush, pullAuthor } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -37,15 +48,20 @@ export const securityFinding = (title: string): boolean => /^security pass:/i.te
 
 /**
  * The status description `quest review` sets: a contributor PR's security pass or the reviewed commit a
- * `quest review --carry` carries the pass of, and its outcome. At most 98 characters, within GitHub's 140.
+ * `quest review --carry` carries the pass of, its outcome, and the decision marker on a pass.
+ * Open findings must stay unsuffixed so deployed readers recognize the failure.
  */
-export function attestation(outcome: Outcome, unrecorded = false, bound?: Security | { carried: string }): string {
-	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
+export function attestation(
+	outcome: Outcome,
+	unrecorded = false,
+	bound?: Security | { carried: string },
+	decisions = false,
+): string {
+	const passed = outcome !== "findings open";
+	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${passed && decisions ? ", decisions" : ""}`;
 	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
 	const from =
-		bound !== undefined && "carried" in bound && outcome !== "findings open"
-			? `, carried from ${bound.carried.slice(0, 12)}`
-			: "";
+		bound !== undefined && "carried" in bound && passed ? `, carried from ${bound.carried.slice(0, 12)}` : "";
 	return `Review${pass}: ${outcome}${from}${suffix}`;
 }
 
@@ -78,6 +94,179 @@ const ATTESTED =
 export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
 	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
 	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
+}
+
+// A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
+// keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
+const REWRITES = `query ReviewRewrites($owner: String!, $repo: String!, $number: Int!, $before: String) {
+	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+		timelineItems(last: 100, before: $before, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+			pageInfo { hasPreviousPage startCursor }
+			nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } }
+		}
+	} }
+}`;
+const FORMER = `query FormerReviews($owner: String!, $repo: String!, $number: Int!, $head: String!, $before: String) {
+	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+		baseRef { compare(headRef: $head) { commits(last: 100, before: $before) {
+			pageInfo { hasPreviousPage startCursor }
+			nodes { oid status { context(name: "${REVIEW_CONTEXT}") { id } } }
+		} } }
+	} }
+}`;
+
+// GraphQL connections can contain null nodes when an old commit is gone.
+function availableNodes(nodes: unknown) {
+	return array(Array.isArray(nodes) ? nodes.filter((node) => node !== null) : nodes);
+}
+
+async function* reviewedCommits(github: GitHubReader, pr: PullRequest) {
+	for (const { oid } of await reviewStatuses(github, pr)) yield { sha: oid, former: false };
+	const { owner, repo, number } = pr;
+	const heads = new Set<string>();
+	let before: string | null = null;
+	for (;;) {
+		const data = await github.graphql(REWRITES, { owner, repo, number, before });
+		const events = object(object(object(data.repository).pullRequest).timelineItems);
+		for (const event of availableNodes(events.nodes))
+			if (event.beforeCommit != null) heads.add(string(object(event.beforeCommit).oid));
+		const page = object(events.pageInfo);
+		if (!page.hasPreviousPage) break;
+		before = string(page.startCursor);
+	}
+	for (const head of heads) {
+		before = null;
+		for (;;) {
+			let data;
+			try {
+				data = await github.graphql(FORMER, { owner, repo, number, head, before });
+			} catch (error) {
+				if (
+					error instanceof GitHubGraphQLError &&
+					error.types.every((type) => type === "NOT_FOUND" || type === "UNPROCESSABLE")
+				)
+					break;
+				throw error;
+			}
+			const base = object(object(data.repository).pullRequest).baseRef;
+			const compare = base == null ? null : object(base).compare;
+			if (compare == null) break;
+			const commits = object(object(compare).commits);
+			for (const commit of availableNodes(commits.nodes))
+				if (commit.status != null && object(commit.status).context != null)
+					yield { sha: string(commit.oid).toLowerCase(), former: true };
+			const page = object(commits.pageInfo);
+			if (!page.hasPreviousPage) break;
+			before = string(page.startCursor);
+		}
+	}
+}
+
+/**
+ * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history,
+ * attests decisions flagged on the branch: they stay pending until the maintainer's pick, so a later review from a
+ * checkout that never saw them must keep them. A newer status on the same commit hides an older one from the commits'
+ * latest, so each reviewed commit's full list is read. Only a status bound to its commit's diff from the merge base
+ * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
+ * before a retarget, flags nothing here.
+ */
+export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
+	const reviewed = new Set<string>();
+	const writers = new Map<string, boolean>();
+	for await (const { sha, former } of reviewedCommits(github, pr)) {
+		if (reviewed.has(sha)) continue;
+		reviewed.add(sha);
+		let path: string | undefined = `${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`;
+		while (path) {
+			const page = await github.request(path, { allow: former ? [404, 422] : [] });
+			if (!page.ok) break;
+			path = link(page, "next");
+			for (const row of array(await page.json())) {
+				if (row.context !== REVIEW_CONTEXT) continue;
+				const description = typeof row.description === "string" ? row.description : "";
+				if (ATTESTED.exec(description)?.[5] === undefined) continue;
+				if (await bindingFault(github, pr, sha, row.target_url)) continue;
+				const user = row.creator == null ? null : object(row.creator);
+				const key = user === null ? "" : `${String(user.type)}:${String(user.login).toLowerCase()}`;
+				if (!writers.has(key)) {
+					// REST names the creator's kind `type`, where the gate's GraphQL read names it `__typename`.
+					const creator = user === null ? null : { __typename: user.type, login: user.login };
+					const fault = await writerFault(github, pr, sha, { creator });
+					// A permission GitHub will not show says nothing either way, and dropping the hold on it is unsafe.
+					if (fault?.unreadable) throw new Error(fault.why);
+					writers.set(key, fault === null);
+				}
+				if (writers.get(key)) return true;
+			}
+		}
+	}
+	return false;
+}
+
+/** A PR comment, review body, or inline review comment by an account GitHub shows with write access to the PR's repository. */
+export interface WriterComment {
+	login: string;
+	/** When GitHub says it was written or submitted. */
+	at: string;
+	/** An inline review comment's `path` or `path:line`; absent for a conversation comment or review body. */
+	on?: string;
+	body: string;
+}
+
+/** The most characters of writer comment bodies a review reads in all, so prompts stay bounded. */
+export const WRITER_COMMENT_BUDGET = 60_000;
+
+/**
+ * `comments` within {@link WRITER_COMMENT_BUDGET} characters of body, plus an ellipsis on each body cut: every comment
+ * stays, however old, since an early approval settles a choice as much as a late one, and only the bodies longer than
+ * an equal share of what the shorter ones leave are cut, to that share, so a brief approval is never cut.
+ */
+export function boundComments(comments: WriterComment[], budget = WRITER_COMMENT_BUDGET): WriterComment[] {
+	const lengths = comments.map((each) => each.body.length).sort((a, b) => a - b);
+	let cap = Infinity;
+	let left = budget;
+	for (const [index, length] of lengths.entries()) {
+		const share = Math.floor(left / (lengths.length - index));
+		if (length > share) {
+			cap = share;
+			break;
+		}
+		left -= length;
+	}
+	return comments.map((each) => (each.body.length > cap ? { ...each, body: `${each.body.slice(0, cap)}…` } : each));
+}
+
+/**
+ * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
+ * now, oldest first: what the shared review rules count as settling a decision, read here since a reviewer's sandbox
+ * has no network to verify them.
+ */
+export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
+	const activity = (await readActivity(github, pr, [pr.number])).get(pr.number)!;
+	if (activity.moved) throw new Error(`the head of PR #${pr.number} changed while it was read; retry`);
+	const rows: { row: ObjectValue; at: unknown; on?: string }[] = [
+		...activity.comments.map((row) => ({ row, at: row.createdAt })),
+		...activity.reviews.map((row) => ({ row, at: row.submittedAt })),
+	];
+	for (const thread of activity.reviewThreads) {
+		const path = string(thread.path);
+		const on = typeof thread.line === "number" ? `${path}:${thread.line}` : path;
+		for (const row of array(object(thread.comments).nodes)) rows.push({ row, at: row.createdAt, on });
+	}
+	const writers = new Map<string, boolean>();
+	const found: WriterComment[] = [];
+	for (const { row, at, on } of rows) {
+		const body = typeof row.body === "string" ? row.body.trim() : "";
+		const user = row.author == null ? null : object(row.author);
+		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
+		const login = string(user.login);
+		const association = row.authorAssociation;
+		const key = `${login.toLowerCase()}:${String(association)}`;
+		if (!writers.has(key)) writers.set(key, await canPush(github, pr, { login, bot: false, association }));
+		if (!writers.get(key)) continue;
+		found.push({ login, at, ...(on !== undefined && { on }), body });
+	}
+	return boundComments(found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)));
 }
 
 /** The most files GitHub's compare API lists. */
@@ -488,7 +677,7 @@ async function pathProtected(
 export interface Attested {
 	outcome: Outcome;
 	unrecorded: boolean;
-	/** The passing status ends in `, decisions`: the run flagged decisions no one has settled. Nothing writes it yet. */
+	/** The status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */
 	decisions?: true;
 	security?: Security;
 }
@@ -519,6 +708,29 @@ async function writerFault(
 }
 
 /**
+ * Why a `quest review` status on `sha` targeting `targetUrl` is not bound to `sha`'s diff from its merge base with the
+ * PR's base, or null when it is: a retargeted PR, or a base reset under it, has another diff than the one reviewed, from
+ * another merge base. A failed read throws.
+ */
+async function bindingFault(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	sha: string,
+	targetUrl: unknown,
+): Promise<string | null> {
+	const compared = await github.request(
+		`/repos/${pr.owner}/${pr.repo}/compare/${encodeURIComponent(pr.base)}...${sha}?per_page=1`,
+		{ allow: [404, 422] },
+	);
+	if (!compared.ok) return `GitHub cannot compare ${sha} with ${pr.base} (HTTP ${compared.status})`;
+	const from = string(object(object(await compared.json()).merge_base_commit).sha);
+	// The status lives in this repository, so its target's diff binds it, whatever name the reader's remote gives it.
+	if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`))
+		return `the ${REVIEW_CONTEXT} status on ${sha} attests another diff than ${pr.base}'s, from ${from}: ${String(targetUrl)}`;
+	return null;
+}
+
+/**
  * What a writer's `quest review` status on `sha`, in any state, attests for its diff from the merge base with the PR's
  * base, or why it attests nothing.
  */
@@ -532,25 +744,17 @@ async function boundStatus(
 	const { description, targetUrl } = status;
 	const fault = await writerFault(github, pr, sha, status);
 	if (fault !== null) return fault.why;
-	// A retargeted PR, or a base reset under it, has another diff than the one reviewed, from another merge base. A
-	// merged PR has none to compare: its merge base moved with the landing, so only its writer binds a status.
+	// A merged PR has no diff to compare: its merge base moved with the landing, so only its writer binds a status.
 	if (bind) {
-		let compared: Response;
+		let unbound: string | null;
 		try {
-			compared = await github.request(
-				`/repos/${pr.owner}/${pr.repo}/compare/${encodeURIComponent(pr.base)}...${sha}?per_page=1`,
-				{ allow: [404, 422] },
-			);
+			unbound = await bindingFault(github, pr, sha, targetUrl);
 		} catch (error) {
 			// A deadline is the caller's to handle; any other failure leaves the status unverified, not the PR unread.
 			if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
 			return `GitHub cannot compare ${sha} with ${pr.base}: ${error.message}`;
 		}
-		if (!compared.ok) return `GitHub cannot compare ${sha} with ${pr.base} (HTTP ${compared.status})`;
-		const from = string(object(object(await compared.json()).merge_base_commit).sha);
-		// The status lives in this repository, so its target's diff binds it, whatever name the reader's remote gives it.
-		if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`))
-			return `the ${REVIEW_CONTEXT} status on ${sha} attests another diff than ${pr.base}'s, from ${from}: ${String(targetUrl)}`;
+		if (unbound !== null) return unbound;
 	}
 	const attested = ATTESTED.exec(typeof description === "string" ? description : "");
 	if (attested === null)
