@@ -2880,7 +2880,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						{
 							env: process.env,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							progress: (pull) => postedProgress(pull, { env: process.env, fetch }),
+							progress: (pull) => postedProgress(pull, { env: process.env, fetch, github: deps.github }),
 							writers: (pull, pullModels) =>
 								knownWriters(pull, invokingSession(process.env, options.claudeSession), {
 									env: process.env,

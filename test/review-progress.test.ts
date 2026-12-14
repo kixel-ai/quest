@@ -69,3 +69,36 @@ test("delayed history cannot authorize an unposted lock, and a replayed unlock g
 	expect(recover(once, [a, b, c, d]).gate.lockedAtRound).toBe(4);
 	expect(recover(start, [a, b, { ...c, handBack: true }]).gate.lockedAtRound).toBe(3);
 });
+
+test("posted snapshots retain an AFK window, immediate redesign lock and attested acceptance across hosts", () => {
+	const a = turn("a", 7),
+		b = turn("b", 7),
+		c = turn("c", 7),
+		d = turn("d", 7);
+	const locked = recover(start, [a, b]).gate;
+	const snapshot = { round: 3, locked: false, remaining: 1, afkUnlocked: true, scores: { pick: 7 } };
+	const resumed = { ...c, snapshot };
+	const once = recover(start, [a, b, resumed]).gate;
+	expect(once.afkUnlocked).toBe(true);
+	expect(once.unlockedUntilRound).toBe(4);
+	expect(advance(once, d).lockedAtRound).toBe(4);
+	const redesign = { ...c, snapshot: { ...snapshot, locked: true, remaining: 0 } };
+	const held = recover(locked, [a, b, redesign]).gate;
+	expect(held.lockedAtRound).toBe(3);
+	expect(recover(start, [redesign]).gate.lockedAtRound).toBe(3);
+	const replay = { ...c, snapshot: { ...snapshot, remaining: 2 } };
+	expect(recover(held, [replay]).gate).toMatchObject({
+		lockedAtRound: null,
+		unlockedUntilRound: 5,
+		afkUnlocked: true,
+	});
+	const accepted: Attempt = { ...redesign, accepted: true };
+	for (const local of [start, held]) {
+		const restored = recover(local, [accepted]).gate;
+		expect(restored.round).toBe(3);
+		expect(restored.lockedAtRound).toBeNull();
+		expect(restored.afkUnlocked).toBeUndefined();
+		expect(restored.unlockedUntilRound).toBe(5);
+		expect(recover(restored, [redesign]).gate).toEqual(restored);
+	}
+});

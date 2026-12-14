@@ -1,4 +1,14 @@
-import { RUN_OUTCOMES, SIZES, type Size, storedSize } from "@kixel-ai/quest-core/core";
+import { GitHub, link, repositoryPath, type ObjectValue } from "@kixel-ai/quest-core/github/client";
+import { REVIEW_CONTEXT, reviewTarget, unrecordedOutcome } from "@kixel-ai/quest-core/github/review-trust";
+import type { ClaimDependencies } from "./claims";
+import {
+	type PostedCheckpoint,
+	parseCheckpoint,
+	RUN_OUTCOMES,
+	SIZES,
+	type Size,
+	storedSize,
+} from "@kixel-ai/quest-core/core";
 import { higher } from "./models";
 import { type QueryDependencies, query, queryConfigured } from "./query";
 import { repositoryFilter, type WrittenPull } from "./writers";
@@ -11,6 +21,8 @@ export interface Attempt {
 	seats: { id: string; seat: Seat; score: number | null; open: boolean }[];
 	disputed: boolean;
 	handBack: boolean;
+	snapshot?: PostedCheckpoint;
+	accepted?: true;
 }
 
 /** PR-wide progress survives changes of model, session, base and head. */
@@ -23,6 +35,18 @@ export interface Checkpoint {
 	seen: string[];
 }
 
+/** A bounded snapshot, independent of the checkout's deduplication history. */
+export function snapshot(gate: Checkpoint): PostedCheckpoint {
+	return {
+		round: gate.round,
+		locked: gate.lockedAtRound !== null,
+		remaining:
+			gate.lockedAtRound !== null || gate.unlockedUntilRound === null ? 0 : gate.unlockedUntilRound - gate.round,
+		afkUnlocked: gate.afkUnlocked === true,
+		scores: gate.scores,
+	};
+}
+
 /** Apply each reviewer turn once, even when a retry repeats one of the seats. */
 export function advance(before: Checkpoint, attempt: Attempt): Checkpoint {
 	return recover(before, [attempt]).gate;
@@ -31,7 +55,8 @@ export function advance(before: Checkpoint, attempt: Attempt): Checkpoint {
 /** Recover remote turns absent from the checkout, including turns posted by another host. */
 export function recover(local: Checkpoint, posted: Attempt[]) {
 	const seen = new Set(local.seen);
-	const scores = { ...local.scores };
+	let scores = { ...local.scores };
+	let afk = local.afkUnlocked;
 	let { round, lockedAtRound, unlockedUntilRound } = local;
 	let floor: Size = SIZES[0];
 	// A delayed post from before the last local turn cannot grant an unlock.
@@ -39,6 +64,27 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 	const overlap = posted.findIndex((run) => run.seats.some((s) => s.id === latest));
 	for (const [index, run] of posted.entries()) {
 		if (run.level) floor = higher(floor, run.level);
+		if (run.snapshot) {
+			const state = run.snapshot;
+			const answered = run.accepted && state.locked;
+			// Accepting or replaying unchanged seats can answer a lock without spending a round.
+			// A delayed snapshot must never relock an already answered turn.
+			if (
+				state.round > round ||
+				(state.round === round &&
+					(answered || state.remaining === 2) &&
+					lockedAtRound === round &&
+					run.seats.some((s) => seen.has(s.id)))
+			) {
+				round = state.round;
+				lockedAtRound = state.locked && !answered ? round : null;
+				unlockedUntilRound = answered ? round + 2 : state.remaining ? round + state.remaining : null;
+				afk = !answered && state.afkUnlocked ? true : undefined;
+				scores = { ...state.scores };
+			}
+			for (const seat of run.seats) seen.add(seat.id);
+			continue;
+		}
 		if (index < overlap || (local.lockedAtRound !== null && overlap < 0)) continue;
 		const seats = run.seats.filter((s) => !seen.has(s.id));
 		if (!seats.length) continue;
@@ -53,7 +99,10 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 			if (seat.score !== null) scores[seat.seat] = seat.score;
 		}
 	}
-	return { gate: { ...local, round, lockedAtRound, unlockedUntilRound, scores, seen: [...seen] }, floor };
+	return {
+		gate: { ...(afk && { afkUnlocked: afk }), round, lockedAtRound, unlockedUntilRound, scores, seen: [...seen] },
+		floor,
+	};
 }
 
 /** One row per gating seat, ordered by run, with cumulative disputes scoped to their raising round. */
@@ -62,7 +111,7 @@ export function progressSql(pull: WrittenPull) {
 	// status on each turn separates those attempts and keeps retries from moving them.
 	const where = repositoryFilter(pull);
 	return `WITH runs AS (
- SELECT id, unresolved, number, head, run, level, rules_version, outcome, disputes, ingested_at
+ SELECT id, unresolved, number, head, run, level, rules_version, outcome, disputes, ingested_at, checkpoint, review_status, base_sha, repository
  FROM v_review_runs WHERE ${where} AND number = ${pull.number} AND run != ''
 ), seats AS (
  SELECT id, unresolved, repository, number, head, run, seat, score, findings,
@@ -79,7 +128,8 @@ export function progressSql(pull: WrittenPull) {
  FROM review_round_orders FINAL WHERE number = ${pull.number}
  GROUP BY repository, number, turn
 )
-SELECT if(o.first_order = 0, r.run, toString(o.first_order)) AS run, r.level AS level,
+SELECT if(r.checkpoint IS NULL, if(o.first_order = 0, r.run, toString(o.first_order)), concat('snapshot:',r.head,':',r.run)) AS run,
+ r.checkpoint AS checkpoint, r.review_status AS status, r.head AS head, r.base_sha AS base, r.repository AS repository, r.level AS level,
  r.rules_version AS rulesVersion, r.outcome AS outcome, s.turn AS turn, s.seat AS seat,
  s.score AS score, s.findings AS findings, h.high AS high,
  arrayFilter(d -> JSONExtractString(d, 'roundId') = s.turn AND JSONHas(d, 'ruling')
@@ -90,8 +140,49 @@ LEFT JOIN orders o ON (o.repository, o.number, o.turn) = (s.repository, s.number
 ORDER BY o.first_order, r.ingested_at, r.run, s.seat`;
 }
 
+// An acceptance reposts the original turns before GitHub attests it. Only the very next
+// review status after that exact interim failure can establish that this acceptance landed.
+async function attested(
+	pull: WrittenPull,
+	row: { head: string; base: string; repository: string; status: string },
+	deps: Pick<ClaimDependencies, "github">,
+) {
+	if (!/^[0-9a-f]{40}$/.test(row.head) || !/^[0-9a-f]{40}$/.test(row.base) || !row.status)
+		throw new Error("invalid posted acceptance");
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const [originalOwner, originalRepo] = row.repository.split("/") as [string, string];
+	const target = reviewTarget({ owner: originalOwner, repo: originalRepo }, row.base, row.head);
+	const client = new GitHub(deps.github());
+	let newer: ObjectValue | undefined;
+	for (
+		let next: string | undefined = `${repositoryPath({ owner, repo })}/commits/${row.head}/statuses?per_page=100`;
+		next;
+	) {
+		const { rows, response } = await client.list(next);
+		for (const status of rows) {
+			if (status.context !== REVIEW_CONTEXT) continue;
+			if (status.node_id === row.status) {
+				return (
+					status.state === "failure" &&
+					status.target_url === target &&
+					unrecordedOutcome(status.description) === "findings accepted" &&
+					newer?.state === "success" &&
+					newer.target_url === target &&
+					status.description === newer.description + ", unrecorded"
+				);
+			}
+			newer = status;
+		}
+		next = link(response, "next");
+	}
+	return false;
+}
+
 /** Read the PR's posted progress when this host has warehouse access. */
-export async function postedProgress(pull: WrittenPull, deps: QueryDependencies): Promise<Attempt[]> {
+export async function postedProgress(
+	pull: WrittenPull,
+	deps: QueryDependencies & Pick<ClaimDependencies, "github">,
+): Promise<Attempt[]> {
 	if (!queryConfigured(deps.env)) return [];
 	const rows = await query(progressSql(pull), "json", deps);
 	const runs = new Map<string, Attempt>();
@@ -119,6 +210,11 @@ export async function postedProgress(pull: WrittenPull, deps: QueryDependencies)
 			disputed: false,
 			handBack: false,
 		};
+		if (row.checkpoint != null && !run.snapshot) {
+			run.snapshot = parseCheckpoint(JSON.parse(row.checkpoint));
+			if (row.outcome === "findings accepted" && run.snapshot.locked && (await attested(pull, row, deps)))
+				run.accepted = true;
+		}
 		const closed = new Set<number>();
 		for (const raw of row.rulings) {
 			const { finding, ruling } = JSON.parse(raw);

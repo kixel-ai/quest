@@ -1180,6 +1180,7 @@ export function reviewRun(
 		rulesVersion: version,
 		level: reviewed.level,
 		disputes: reviewed.disputes,
+		checkpoint: reviewed.progress,
 		rounds: reviewed.rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,

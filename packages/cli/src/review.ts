@@ -96,7 +96,7 @@ import {
 	tiebreakPrompt,
 } from "./tiebreak";
 import { securityFinding } from "@kixel-ai/quest-core/github/review-trust";
-import { advance, recover, type Attempt, type Checkpoint } from "./review-progress";
+import { advance, recover, snapshot, type Attempt, type Checkpoint } from "./review-progress";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -734,6 +734,8 @@ export interface Reviewed {
 	accepted?: string;
 	/** Whether the current review reached a design checkpoint. */
 	checkpoint: boolean;
+	/** An acceptance posts the preceding state until GitHub confirms the unlock. */
+	progress: ReturnType<typeof snapshot>;
 	/** What the cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
 	tiebreak?: Tiebreak;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
@@ -4243,6 +4245,7 @@ async function reviewHead(
 			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
 			checkpoint: false,
+			progress: snapshot(earlier),
 			...(contributor && { body: contributor.body }),
 			outcomes,
 			// The post stores the accepted rounds whether or not GitHub then attests them, so their findings stand for
@@ -4433,6 +4436,7 @@ async function reviewHead(
 		base,
 		sized,
 		checkpoint: gate.lockedAtRound !== null,
+		progress: snapshot(gate),
 		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
 		...(localOnly !== undefined && { localOnly }),

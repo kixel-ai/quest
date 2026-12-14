@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -304,7 +304,14 @@ fakes(
 					target_url: `https://github.com/acme/widget/compare/${base}...${head}`,
 				},
 			]);
-			const run = () => ({
+			const run = (round: number) => ({
+				checkpoint: {
+					round,
+					locked: round === 2,
+					remaining: 0,
+					afkUnlocked: false,
+					scores: { pick: 8, second: 8 },
+				},
 				repository: "acme/widget",
 				number: 7,
 				base: { ref: "main", sha: base },
@@ -340,7 +347,7 @@ fakes(
 				{
 					runs: [
 						{
-							...run(),
+							...run(1),
 							disputes: [],
 							head,
 							outcome: "findings open",
@@ -437,7 +444,7 @@ fakes(
 			expect(writes.posts[1]).toEqual({
 				runs: [
 					{
-						...run(),
+						...run(2),
 						head: kept,
 						outcome: "findings open",
 						order: 2,
@@ -495,7 +502,7 @@ fakes(
 			expect(writes.posts[2]).toEqual({
 				runs: [
 					{
-						...run(),
+						...run(2),
 						head: kept,
 						outcome: "findings accepted",
 						status: "SC_3",
@@ -1143,6 +1150,66 @@ fakes("an acceptance no status attests leaves the checkpoint locked", async () =
 		expect(github.posts.length).toBe(before + 1);
 		stubGlobal("fetch", fetching);
 		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+		const failed = github.posts.at(-1)!.runs[0]!;
+		expect(failed).toMatchObject({ checkpoint: { round: 2, locked: true } });
+		const success = await asked("--root", repo, "review", "--accept", "Fine.");
+		expect(success.code, success.stderr).toBe(0);
+		const accepted = github.posts.at(-1)!.runs[0]!;
+		rmSync(sessionFile(join(repo, ".git"), "feature"));
+		stubEnv("QUEST_INGEST_URL", "https://query.test");
+		stubEnv("QUEST_QUERY_TOKEN", "reader");
+		let posted = failed;
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (new URL(input).origin !== "https://query.test") return fetching(input, init);
+			if ("carried" in posted) throw new Error("unexpected carry");
+			const { repository, head, status, level, checkpoint, base, outcome, rounds } = posted;
+			return new Response(
+				rounds
+					.map((r) =>
+						JSON.stringify({
+							repository,
+							head,
+							status,
+							level,
+							checkpoint: JSON.stringify(checkpoint),
+							base: base.sha,
+							outcome,
+							run: "snapshot",
+							turn: `${r.harness}:${r.session}:${r.round}`,
+							seat: r.seat,
+							score: r.score,
+							findings: r.findings.length,
+							rulings: [],
+							high: [],
+						}),
+					)
+					.join("\n"),
+			);
+		});
+		// A later acceptance on the same diff must not answer the first one's interim failure.
+		const held = await quest("--root", repo, "review", "--new");
+		expect(held.stderr).toContain("locked at its Round 2");
+		posted = accepted;
+		const resumed = await quest("--root", repo, "review", "--new");
+		expect(resumed.code, resumed.stderr).toBe(0);
+		expect(github.posts.at(-1)!.runs[0]).toMatchObject({
+			checkpoint: { round: 3, locked: false, remaining: 1, afkUnlocked: false },
+		});
+		// Move to an empty checkout between every turn, including both halves of the AFK window.
+		for (const [run, round, locked, afkUnlocked] of [
+			[quest, 4, true, false],
+			[afk, 5, false, true],
+			[quest, 6, true, true],
+		] as const) {
+			posted = github.posts.at(-1)!.runs[0]!;
+			rmSync(sessionFile(join(repo, ".git"), "feature"));
+			const result = await run("--root", repo, "review", "--new");
+			expect(result.code, result.stderr).toBe(0);
+			expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round, locked, afkUnlocked } });
+		}
+		posted = github.posts.at(-1)!.runs[0]!;
+		rmSync(sessionFile(join(repo, ".git"), "feature"));
+		expect((await afk("--root", repo, "review", "--new")).stderr).toContain("already unlocked it once");
 	} finally {
 		unstubAllGlobals();
 	}

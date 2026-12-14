@@ -552,6 +552,21 @@ test("review progress and weekly scores read gating seats and count mature PRs o
 	expect(progress).toMatchObject([
 		{ run: "17", level: "XL", seat: "pick", turn: "codex:rv1:1", score: 2, findings: 4 },
 	]);
+	const checkpoint = JSON.stringify({ round: 2, locked: true, remaining: 0, afkUnlocked: true, scores: { pick: 2 } });
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository: REPOSITORY,
+			number: 1,
+			run: "codex:rv1:1",
+			level: "XL",
+			outcome: "findings accepted",
+			checkpoint,
+			review_status: "SC_1",
+		}),
+	]);
+	expect(
+		await rows(reader, progressSql({ repository: REPOSITORY, repositoryId: repositoryId(REPOSITORY), number: 1 })),
+	).toMatchObject([{ checkpoint, status: "SC_1", outcome: "findings accepted", turn: "codex:rv1:1" }]);
 	const sql = await Bun.file(new URL("../scripts/review-scores.sql", import.meta.url)).text();
 	const scores = await rows(
 		reader,

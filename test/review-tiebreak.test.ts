@@ -366,6 +366,7 @@ agyFakes("a redesign blocks passing and a same-head rerun keeps the unaccepted h
 	expect(second.code, second.stderr).toBe(0);
 	const initial = JSON.parse(second.stdout);
 	expect(initial.tiebreak.rulings).toMatchObject([{ closed: true }, { closed: true }]);
+	expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { locked: true, remaining: 0 } });
 	expect(passed({ ...initial, accepted: undefined })).toBe(false);
 	// The user unlocks the checkpoint and reruns the unchanged head, which replays both clean rounds.
 	stubEnv("QUEST_USER_ASKED", "1");

@@ -24,8 +24,9 @@ Implementation design:
 
 Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding while allowing a 0-open-finding round at `8/10` to pass; converging PRs (`5 -> 7 -> 8 -> clean`) run past 3 rounds without stalling; flat/regressing scores on open-finding rounds (`7 -> 7` or `7 -> 6`) stall across session/host resets and lock behind `QUEST_USER_ASKED=1`; an authorized 2-round window honors both rounds; unresolved `redesign` still locks even with zero open findings; effective level compares posted levels by index (`XL` above `L`); `quest query` reports per-seat score calibration.
 
+- ✅ [Save checkpoint state with each reviewed run](https://github.com/kixel-ai/quest/pull/2057#issuecomment-7684195242). A pending acceptance carries the preceding lock and its interim GitHub status. Verify the following status before unlocking. Rejected asking again on ambiguous histories because it can shorten an authorized window.
+
 ## Waiting
 
-- Maintainer: Review posts omit whether an AFK unlock was spent and whether a redesign accompanied open findings. Two histories with identical posts can require different locks. How should a fresh host recover these decisions?
-  - Record checkpoint state with each posted review (Recommended) - extend the strict review upload and warehouse schema so the user and AFK windows, hand-backs and lock state survive a host change. Deploy the receiver before the sender.
-  - Keep the current upload format - require a fresh user decision when history is ambiguous, which can shorten a previously authorized window.
+- Warehouse: after [0049](https://github.com/kixel-ai/quest/pull/2047) and [the reader migration](https://github.com/kixel-ai/quest/pull/2059) settle, move the staged review checkpoint SQL to the next contiguous migration. Land the receiver separately with `checkpoint` under `Unsent`.
+- Receiver rollout: deploy the visibility server and legacy Worker with the expanded parser before releasing the sender. Verify the deployed revisions and run `quest query "SELECT checkpoint, review_status FROM v_review_runs LIMIT 0"`. Only then enable checkpoint posts and reads, remove the `Unsent` entry and run the skew check against the landed receiver.

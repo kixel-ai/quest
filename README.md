@@ -2869,7 +2869,11 @@ the author's fixes and refutations, required after a round with open findings.
 A seat with open findings stalls if its score stays flat or falls, or if
 arbitration leaves a dispute open. With query access, Quest reads posted PR
 rounds alongside local progress and keeps the highest review level across
-hosts. A failed progress query stops the review. Without query credentials,
+hosts. Each reviewed run saves the checkpoint round, lock, remaining authorized
+rounds, AFK use and latest seat scores. An acceptance saves the state before
+the pick. Recovery unlocks it only when the next GitHub review status after
+that post's interim failure confirms acceptance on the same diff.
+A failed progress query stops the review. Without query credentials,
 only local history is available. Changing sessions or using `--new` preserves
 progress. A stall prints `next decide` and locks the branch, including
 `--new` and `--accept`. The user picks fixing the findings, accepting them,

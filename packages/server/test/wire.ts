@@ -20,7 +20,7 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
 	records: "breakerVerdict" | "planAdvice";
-	reviews: "risk" | "checkpoint";
+	reviews: "risk";
 	decisions: "outcome" | "disputes";
 };
 
@@ -338,6 +338,13 @@ export const CANONICAL = {
 						},
 					],
 					level: "M",
+					checkpoint: {
+						round: 3,
+						locked: true,
+						remaining: 0,
+						afkUnlocked: true,
+						scores: { pick: 8, second: 7, third: 6 },
+					},
 					disputes: [
 						{
 							roundId: "claude:r1:1",
