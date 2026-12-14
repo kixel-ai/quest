@@ -89,7 +89,9 @@ test("contributor takeover moves work to a writer PR only from the live cleared 
 		const { body, instructions } = skill(name)!;
 		expect(body).toMatch(/takeover.*replacement PR/i);
 		expect(instructions).toContain("Maintainer decision: takeover");
-		expect(instructions).toMatch(/QUEST_FORGE=github quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/);
+		expect(instructions).toMatch(
+			/QUEST_FORGE=github quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/,
+		);
 		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
 		expect(instructions).toContain("leave the original open with a comment linking the replacement");
 		expect(instructions).toContain("Never push to the contributor's branch");
