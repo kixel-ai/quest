@@ -534,13 +534,24 @@ function prune(dir: string, head: string, recovery: boolean, epics: boolean): Pr
 		: fixEdits(dir, tree.sources, tree.exists);
 	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
 	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
-	const emptied = epics ? emptiedEpics(tree.sources, texts, removedQuests(dir), tree.exists) : new Set<string>();
-	if (emptied.size > 0) {
-		const current = tree.sources.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
-		for (const path of emptied) texts.delete(path);
-		for (const [path, text] of remove(current, (path) => emptied.has(path))) texts.set(path, text);
-		for (const path of emptied) git(dir, ["update-index", "--force-remove", "--", path]);
+	const emptied = new Set<string>();
+	if (epics) {
+		const removed = removedQuests(dir);
+		// Dropping the links to a removed epic may drop another emptied epic's last `Required` entry, so each round
+		// judges what the last left until none empties; every round removes a README, so it ends.
+		for (;;) {
+			const staged = tree.sources.filter((source) => !emptied.has(source.path));
+			const next = emptiedEpics(staged, texts, [...removed, ...emptied], tree.exists);
+			if (next.size === 0) break;
+			const current = staged.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
+			for (const path of next) {
+				emptied.add(path);
+				texts.delete(path);
+			}
+			for (const [path, text] of remove(current, (path) => next.has(path))) texts.set(path, text);
+		}
 	}
+	for (const path of emptied) git(dir, ["update-index", "--force-remove", "--", path]);
 	for (const [path, text] of texts) {
 		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
 		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);

@@ -1124,7 +1124,9 @@ Only the base's `quest.toml` counts, never a PR's, so each base opts in on
 its own. When a merge removes a quest, the watcher deletes each epic README
 left with no child that names no size and owes no `## Waiting`,
 `## Scheduled`, `## Required` or `## Closes` entry, then each parent that
-empties in turn, and drops or unlinks links to them as `quest rm` does. A
+empties in turn, and drops or unlinks links to them as `quest rm` does,
+repeating while dropping those links clears another emptied epic's last
+`## Required` entry. A
 sized README is the epic's final work and stays, as do the root, the
 milestones, and a README `quest check` rejects for anything but its emptied
 title, such as a misleveled `### Waiting`, even one `quest check --fix` would
@@ -1132,7 +1134,9 @@ promote. The own queue does this for each pick; on a drop for an unsized
 title, the watcher merges the base into the PR, as for a dangling link, and
 requeues only when `quest check` then finds nothing in its quests or
 `quest.toml`; otherwise it hands the PR back, never regenerating
-`[land.generated]` files on that merge.
+`[land.generated]` files on that merge. A merge that removes an epic only
+once a conflict in `[land.generated]` paths is settled must pass the same
+check before regeneration starts.
 
 ### The watcher's own queue
 

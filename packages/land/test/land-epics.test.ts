@@ -119,6 +119,32 @@ describe("emptied grouping epics", () => {
 		expect(show(root, tip, "quest/m0/README.md")).toBe("# M0\n\n## Goal\n\nA milestone.");
 	});
 
+	test("an epic whose only prerequisite is another emptied epic goes with it", () => {
+		// Each PR finishes one child of both epics, so each passes alone; together they empty both.
+		const { root, base, heads } = history(
+			{
+				"quest.toml": OPT_IN,
+				"quest/m0/first/README.md":
+					"# First\n\n## Goal\n\nFirst.\n\n## Required\n\n- [Second](/quest/m0/second/README.md) - second\n",
+				"quest/m0/first/p.md": QUEST("P"),
+				"quest/m0/first/r.md": QUEST("R"),
+				"quest/m0/second/README.md": "# Second\n\n## Goal\n\nSecond.\n",
+				"quest/m0/second/q.md": QUEST("Q"),
+				"quest/m0/second/s.md": QUEST("S"),
+			},
+			{
+				one: { "quest/m0/first/p.md": null, "quest/m0/second/q.md": null },
+				two: { "quest/m0/first/r.md": null, "quest/m0/second/s.md": null },
+			},
+		);
+		const { merges, tip } = candidate(root, base, [heads.one!, heads.two!]);
+		expect(merges.map((merge) => merge.emptied)).toEqual([
+			[],
+			["quest/m0/first/README.md", "quest/m0/second/README.md"],
+		]);
+		expect(quests(root, tip).filter((path) => path.includes("first") || path.includes("second"))).toEqual([]);
+	});
+
 	test("a child another pick added, or a sized README, keeps the epic", () => {
 		const added = history({ "quest.toml": OPT_IN }, { ...FINISH, w: { "quest/m0/group/w.md": QUEST("W") } });
 		const kept = candidate(added.root, added.base, [added.heads.w!, added.heads.x!, added.heads.y!]);

@@ -182,6 +182,8 @@ function repaired(root: string, tree: string): boolean {
 	}
 }
 
+const unrepaired = (base: Base) => `merging ${base.ref} at ${base.sha} still leaves quest check findings`;
+
 const MERGER = "quest land watch";
 /** A job's status while it waits for a runner, which `failingJobs` reports as its conclusion. */
 const NOT_STARTED = ["queued", "waiting", "pending", "requested"];
@@ -222,8 +224,7 @@ async function repair(
 		const merged = mergeBase(root, head, base.sha);
 		const edited = "head" in merged && merged.pruned.length + merged.emptied.length > 0;
 		// A generate pass would merge and prune the same tree again, so it must not publish a repair that failed here.
-		if (edited && !repaired(root, merged.tree))
-			throw new Handback(`merging ${base.ref} at ${base.sha} still leaves quest check findings`);
+		if (edited && !repaired(root, merged.tree)) throw new Handback(unrepaired(base));
 		if ("head" in merged && (conflict || edited))
 			return {
 				kind: "merge",
@@ -234,6 +235,8 @@ async function repair(
 	if (!generatedBy(state, number, head) || !contains(root, base.sha, head)) {
 		const pass = generation(root, head, base.sha);
 		if ("merge" in pass) {
+			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
+			if (pass.emptied.length > 0 && !repaired(root, pass.merge)) throw new Handback(unrepaired(base));
 			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
 			if (context.running) return;
 			await refuseContributor(github, repository, entry, base.ref);

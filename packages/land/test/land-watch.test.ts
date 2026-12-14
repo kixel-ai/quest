@@ -2170,6 +2170,47 @@ exec "$@"
 		expect(github.mutations).toHaveLength(1);
 	});
 
+	for (const finding of [false, true]) {
+		test(`a [land.generated] conflict whose settled merge empties an epic is ${finding ? "handed back with an unrelated finding" : "regenerated without it"}`, async () => {
+			const { repo, state, context } = setup();
+			repo.advance({
+				...GENERATED,
+				"flake.nix": CACHED_FLAKE,
+				"quest.toml": `[land]\nprune_empty_epics = true\n\n${GENERATED["quest.toml"]}`,
+				"quest/m0/group/README.md": "# Group\n\n## Goal\n\nGroup.\n",
+				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
+				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
+			});
+			const head = repo.pull(5, {
+				lock: "2\n",
+				"nix/hash": "2\n",
+				"quest/m0/group/y.md": null,
+				// Neither dangling nor unsized, so only validating the settled merge sees it.
+				...(finding ? { "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
+			});
+			// The base finished x and moved the generated file, so only the settled merge empties the group.
+			repo.advance({ "nix/hash": "base\n", "quest/m0/group/x.md": null });
+			const github = { ...world([dropped(5, head, "merge_conflict")]), origin: repo.origin };
+			github.now = Date.parse(at(6));
+			context.generator = join(state, "generator");
+			writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+			const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
+			const out = await watch();
+			const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			if (finding) {
+				expect(out).toContain("handback 5");
+				expect(context.running).toBeUndefined();
+				expect(fixed()).toBe(head);
+				return;
+			}
+			expect(out).toEqual(["removed 5 merge_conflict fix"]);
+			await context.running!.done;
+			expect(await watch()).toEqual(["requeued 5 " + fixed()]);
+			expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
+			expect(git(repo.origin, "ls-tree", "-r", "--name-only", fixed(), "--", "quest/m0/group")).toBe("");
+		});
+	}
+
 	test("a conflict only in [land.generated] files is regenerated with no agent, and the PR's review carries", async () => {
 		const { repo, state, context } = setup();
 		repo.advance(GENERATED);

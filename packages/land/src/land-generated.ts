@@ -39,6 +39,8 @@ export interface Generation {
 	merge: string;
 	/** The PR head the queue dropped, then the base when `merge` merged it. */
 	parents: string[];
+	/** The emptied epic READMEs `merge` removed, as {@link mergeBase} reports them. */
+	emptied: string[];
 }
 
 /** `[land.generated]` as the base commit `commit` declares it, or null; throws on an invalid manifest. */
@@ -58,7 +60,7 @@ function declaredGenerated(root: string, commit: string): LandGenerated | null {
 export function generation(root: string, head: string, base: string): Generation | { not: string } {
 	const generated = declaredGenerated(root, base);
 	if (generated === null) return { not: `${base} declares no [land.generated]` };
-	if (contains(root, base, head)) return { generated, merge: head, parents: [head] };
+	if (contains(root, base, head)) return { generated, merge: head, parents: [head], emptied: [] };
 	// A conflict Git names no file for, such as a directory rename split, may fall anywhere.
 	const plain = tryGit(root, ["merge-tree", "--write-tree", "--name-only", "-z", head, base]);
 	if (plain.status !== 0 && plain.status !== 1) throw new Error(`git merge-tree failed: ${plain.stderr.trim()}`);
@@ -90,7 +92,7 @@ export function generation(root: string, head: string, base: string): Generation
 		return true;
 	});
 	if (!("head" in merged)) return { not: not || merged.detail };
-	return { generated, merge: merged.head, parents: [head, base] };
+	return { generated, merge: merged.head, parents: [head, base], emptied: merged.emptied };
 }
 
 /** Run the base's generator via the host sandbox and publish only its declared paths, using a private index. */
