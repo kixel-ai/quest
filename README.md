@@ -3364,8 +3364,10 @@ After a base merge, `--accept` can attest the merged head directly. The
 rounds stay on the reviewed commit and the merged head records their reuse. The last
 rounds must meet the current review level, and each changed path must have
 the same mode and object ID on both sides of the diff as before. The base
-instructions, `REVIEW.md` and PR body must also match. A contributor's new
-head always needs its own security pass. If these checks fail, nothing is
+instructions and `REVIEW.md` must also match. Reviewers do not read a writer's
+PR body, so editing `## Waiting` or `## Validation` does not invalidate their
+rounds. A contributor's new head needs its own security pass on the current
+PR body. If these checks fail, nothing is
 accepted. Review the same target again, passing `--responses <file>` for
 open findings and prefixing the command with `QUEST_USER_ASKED=1` on a
 locked branch once the maintainer picks another round.

@@ -718,10 +718,7 @@ export async function recordRounds(
 			else throw error;
 		}
 	}
-	const { moved } = reviewed;
-	const body = reviewed.body ?? moved?.body;
-	if (moved && !deps.selected && (await pull.body()) !== moved.body)
-		throw new Error("the PR body changed during acceptance; review it again");
+	const { moved, body } = reviewed;
 	await deps.selected?.verify(body);
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);

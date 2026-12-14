@@ -729,8 +729,8 @@ export interface Reviewed {
 	tiebreak?: Tiebreak;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
 	body?: string;
-	/** The original diff of an acceptance applied to a new head, and the writer body it checked. */
-	moved?: { head: string; mergeBase: string; body: string };
+	/** The original diff of an acceptance applied to a new head. */
+	moved?: { head: string; mergeBase: string };
 	/**
 	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
 	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
@@ -966,7 +966,7 @@ interface Session {
 	 * `body` digests the contributor's PR body the last round read, which a round
 	 * takes anew each time, so only a round repeated unreviewed needs it unchanged.
 	 */
-	given: { instructions: string; rules: string | null; body: string | null; writerBody?: string };
+	given: { instructions: string; rules: string | null; body: string | null };
 }
 
 /** What a turn needs to build its command line. */
@@ -4080,8 +4080,6 @@ async function reviewHead(
 	const given = {
 		instructions: digest(JSON.stringify(files)),
 		body: contributor === null ? null : digest(contributor.body),
-		// Writer bodies bind acceptance across a merge, but never trigger a contributor security pass.
-		...(author?.writer && { writerBody: digest(author.body) }),
 		// With the diffs' form, so a session that read the change some other way, which config or attributes could
 		// shape, reviews it whole again instead of resuming.
 		rules: digest(
@@ -4179,18 +4177,14 @@ async function reviewHead(
 				: "omit --accept <reason>");
 		let original: Reviewed["moved"];
 		if (moved) {
-			if (!author?.writer)
+			if (!author) throw new ReviewInputError(`cannot verify writer access for the PR author; ${retry}`);
+			if (!author.writer)
 				throw new ReviewInputError(`a contributor's new head needs its own security pass; ${retry}`);
 			if (
-				accepting.some(
-					({ given: old }) =>
-						old.instructions !== given.instructions ||
-						old.rules !== given.rules ||
-						old.writerBody !== given.writerBody,
-				)
+				accepting.some(({ given: old }) => old.instructions !== given.instructions || old.rules !== given.rules)
 			)
 				throw new ReviewInputError(
-					`the review rules, diff settings, base instructions, REVIEW.md or PR body changed; ${retry}`,
+					`the review rules, diff settings, base instructions or REVIEW.md changed; ${retry}`,
 				);
 			// Quote paths to compare even non-UTF-8 names losslessly. Compare both modes and both full object IDs.
 			const raw = (base: string, tip: string) =>
@@ -4211,7 +4205,7 @@ async function reviewHead(
 				raw(from, reviewedHead) !== raw(mergeBase, head)
 			)
 				throw new ReviewInputError(`the change differs from the last reviewed head; ${retry}`);
-			original = { head: reviewedHead, mergeBase: from, body: author.body };
+			original = { head: reviewedHead, mergeBase: from };
 		}
 		const last = accepting.map((session) => session.last);
 		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");

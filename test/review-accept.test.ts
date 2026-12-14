@@ -65,12 +65,22 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	}
 });
 
-for (const scenario of ["unchanged", "instructions", "rules", "body", "contributor", "level", "diff"] as const) {
+for (const scenario of [
+	"unchanged",
+	"instructions",
+	"rules",
+	"Waiting edit",
+	"missing author",
+	"contributor",
+	"level",
+	"diff",
+] as const) {
 	fakes(`--accept after merging the base with ${scenario} context`, async () => {
 		const s = setup();
 		const pull: FakePull = { number: 7, body: "" };
 		if (scenario === "contributor") pull.author = { login: "stranger", association: "NONE" };
-		const writes = onGitHub(s.repo, [pull]);
+		const pulls = [pull];
+		const writes = onGitHub(s.repo, pulls);
 		try {
 			const review = ["--root", s.repo, "review"];
 			const first = await quest(...review, "--size", "S");
@@ -84,7 +94,8 @@ for (const scenario of ["unchanged", "instructions", "rules", "body", "contribut
 				),
 			);
 			git(s.repo, "merge", "-q", "--no-edit", "origin/main");
-			if (scenario === "body") pull.body = "Changed.";
+			if (scenario === "Waiting edit") pull.body = "## Waiting\n\n- Maintainer: Accept these findings?";
+			if (scenario === "missing author") pulls.pop();
 			if (scenario === "diff") {
 				write(s.repo, "src/lib.ts", "export const x = 5;\n");
 				git(s.repo, "commit", "-qam", "another change");
@@ -96,7 +107,7 @@ for (const scenario of ["unchanged", "instructions", "rules", "body", "contribut
 			expect(s.calls()).toHaveLength(calls);
 			const state = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8"));
 			const head = git(s.repo, "rev-parse", "HEAD");
-			if (scenario === "unchanged") {
+			if (scenario === "unchanged" || scenario === "Waiting edit") {
 				expect(accepted.code, accepted.stderr).toBe(0);
 				expect(accepted.stdout).toContain(reviewed);
 				expect(accepted.stdout).toContain(
@@ -126,6 +137,7 @@ for (const scenario of ["unchanged", "instructions", "rules", "body", "contribut
 				]);
 			} else {
 				expect(accepted.code, accepted.stdout).toBe(2);
+				if (scenario === "missing author") expect(accepted.stderr).toContain("cannot verify writer access");
 				expect(accepted.stderr).toContain("only if the user picks another round");
 				expect(accepted.stderr).toContain("--responses <file>");
 				expect(writes.statuses).toHaveLength(statuses);
