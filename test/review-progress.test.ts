@@ -162,7 +162,7 @@ test("an independent improving round cannot clear a concurrent hand-back in eith
 function* permutations<T>(items: T[]): Generator<T[]> {
 	if (!items.length) yield [];
 	for (const [i, item] of items.entries())
-		for (const rest of permutations(items.toSpliced(i, 1))) yield [item, ...rest];
+		for (const rest of permutations(items.filter((_, j) => j !== i))) yield [item, ...rest];
 }
 
 test("late concurrent approvals answer exactly their turns and never slide the window", () => {
@@ -185,7 +185,7 @@ test("late concurrent approvals answer exactly their turns and never slide the w
 	] as const) {
 		for (const order of permutations([a, b, continuation])) {
 			const gate = order.reduce((gate, run) => recover(gate, [run]).gate, start);
-			expect(gate.lockedTurns.toSorted()).toEqual(locks);
+			expect(gate.lockedTurns).toEqual(locks);
 			expect(snapshot(gate).answered).toEqual(["a"]);
 			expect(snapshot(gate).afkUnlocked).toBe(true);
 		}
