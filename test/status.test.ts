@@ -138,6 +138,25 @@ test("lists the signals that hold the head: required reviewers' unanswered findi
 	]);
 });
 
+test("prints an afk-unsure line only while the body's ## Decisions holds unsettled AFK (unsure) items", async () => {
+	const decisions = (...items: string[]) =>
+		pull({
+			body: `Summary.\n\n## Decisions\n\n${items.join("\n")}\n`,
+			checks: null,
+			reviews: page([]),
+			threads: page([]),
+		});
+	const unsure = await pullRequestStatus(
+		pr,
+		setup([decisions("- AFK (unsure): kept the cache", "- AFK: renamed it", "- AFK (unsure): split it")]).deps,
+	);
+	expect(unsure.afkUnsure).toBe(2);
+	expect(statusLines(unsure).slice(-2)).toEqual(["afk-unsure 2", "hold -"]);
+	const settled = await pullRequestStatus(pr, setup([decisions("- Maintainer: kept the cache")]).deps);
+	expect(settled.afkUnsure).toBe(0);
+	expect(statusLines(settled).filter((line) => line.startsWith("afk-unsure"))).toEqual([]);
+});
+
 test("a queued PR with auto-merge and no checks reports both, and JSON is deterministic", async () => {
 	const body = pull({
 		state: "OPEN",
@@ -1076,7 +1095,7 @@ describe("the review record", () => {
 		const hidden = await read({ statuses: { [A]: passed(A) }, permissions: { maintainer: 403 } });
 		expect(hidden.warnings).toEqual(
 			none(
-				`cannot read the permission of maintainer, who set the quest review status on ${A}: Must have push access`,
+				`cannot read the permission of maintainer, who set the quest review status on ${A}: GitHub GraphQL error: Must have push access`,
 			),
 		);
 		for (const status of [403, 404, 422]) {

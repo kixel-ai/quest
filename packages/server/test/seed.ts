@@ -86,6 +86,7 @@ export function pull(fields: Record<string, unknown>): Record<string, unknown> {
 		head_ref: "quest/m0/a",
 		head_sha: sha(1),
 		base: "main",
+		default_branch: "main",
 		author: "kixelated",
 		quest: null,
 		size: null,
@@ -139,6 +140,25 @@ export function round(fields: Record<string, unknown>): Record<string, unknown> 
 		notes: 0,
 		...fields,
 	});
+}
+
+export function finding(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		repository: "kixel-ai/quest",
+		number: 1,
+		harness: "codex",
+		session: "r",
+		round: 1,
+		note: false,
+		finding: 1,
+		path: "src/a.ts",
+		line_start: 1,
+		line_end: null,
+		severity: "medium",
+		title: "A finding",
+		body: null,
+		...fields,
+	};
 }
 
 export function reviewRun(fields: Record<string, unknown>): Record<string, unknown> {

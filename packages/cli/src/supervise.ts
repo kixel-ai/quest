@@ -1,8 +1,5 @@
-// Linux process ownership for supervised checkout commands and gated ones. Each run gets its own
-// systemd user scope, named once and never reused, so its cgroup holds every descendant that does
-// not ask another service manager to start it. macOS tracks a checkout run's process tree instead
-// (see tracked.ts), and the gate settles for a process group there (see `group` in gate.ts).
-import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
+// Linux process ownership for gated commands and CI runs. Each systemd user scope gets a unique name.
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	closeSync,
@@ -90,8 +87,6 @@ export interface RunOptions {
 	 * signals (see `interrupts`).
 	 */
 	cancel?: Cancellation;
-	/** Pipes the command's streams to a protocol consumer instead of inheriting them. */
-	spawned?(child: ChildProcessWithoutNullStreams): void;
 	/** Read only stderr while the command inherits stdin and stdout. */
 	stderr?(stream: Readable): void;
 	/**
@@ -111,46 +106,26 @@ export interface RunOptions {
 	resources?(group: string, peakMemBytes?: number): void;
 }
 
-export interface Scopes {
-	/** Throws on a platform this backend cannot own processes on. */
-	check(): void;
-	/** Whether any process may still run in the scope. */
-	live(unit: string): boolean;
-	/** Kill every process left in the scope and resolve once it is empty, including when it is already gone. */
-	stop(unit: string): Promise<void>;
-	/**
-	 * Run a command in a new scope, then stop its remaining descendants: at once, or, when a
-	 * cancellation signalled the whole scope, once the scope empties or the run is killed, so each
-	 * process can finish its own cleanup. Resolves with the command's exit status, or the cancelled
-	 * status once asked to stop, only once the scope is empty. Rejects with `Retained` when that
-	 * cannot be confirmed, and otherwise only when the command never started.
-	 */
-	run(unit: string, cwd: string, command: string[], options?: RunOptions): Promise<number>;
-}
-
-/** The command may have started and its scope may still hold processes, so its run stays recorded. */
-export class Retained extends Error {}
-
 /**
  * How long a run waits for its scope to start. A healthy user manager, even one busy reloading,
  * starts one in well under this; past it, the manager is stuck and would leave the run waiting silently.
  */
 export const START_LIMIT = 60_000;
 
-export const UNSUPPORTED =
-	"quest worktree run needs macOS, or Linux 5.14 or later with a systemd user manager (systemd 254 or later) and unified cgroup v2";
+const UNSUPPORTED =
+	"Quest scopes require Linux 5.14 or later with a systemd user manager (systemd 254 or later) and unified cgroup v2";
 
 /**
  * The shell proves it runs in the scope's own v2 cgroup, then waits for the supervisor before it
  * executes the command. A supervisor that died never acknowledges, so the command never starts.
  */
-const handshake = (hold: boolean, peak = false) =>
+const handshake = (peak = false) =>
 	"IFS=: read -r hierarchy controllers path </proc/self/cgroup || exit 125; " +
 	'[ "$hierarchy:$controllers" = 0: ] || exit 125; ' +
-	(hold ? HOLD : "") +
+	HOLD +
 	'printf "%s\\n" "$path" >&3; ' +
 	"read -r admitted <&4 || exit 125; " +
-	`exec ${peak ? "" : "3>&- "}4<&-${hold ? " 5<&-" : ""}; exec "$@"`;
+	`exec ${peak ? "" : "3>&- "}4<&- 5<&-; exec "$@"`;
 
 /**
  * Keeps the scope's cgroup until the supervisor has read what it used: systemd removes an empty scope's cgroup as
@@ -211,7 +186,7 @@ function vacated(group: string, until?: AbortSignal): Promise<void> {
  * Whether this process's unified cgroup offers `cgroup.kill` (Linux 5.14), which stops every
  * descendant in a scope at once. Without it a run's scope could never be emptied.
  */
-export function killable(cgroups = "/sys/fs/cgroup", self = "/proc/self/cgroup"): boolean {
+function killable(cgroups = "/sys/fs/cgroup", self = "/proc/self/cgroup"): boolean {
 	const unified = readFileSync(self, "utf8")
 		.split("\n")
 		.find((line) => line.startsWith("0::"));
@@ -348,7 +323,8 @@ export interface Measured {
 	cpu: number | null;
 }
 
-export const systemdScopes: Scopes = {
+/** Check Linux scope support and stop scopes bound to a finished run. */
+export const systemdScopes = {
 	check() {
 		if (process.platform !== "linux" || !killable()) throw new Error(UNSUPPORTED);
 		try {
@@ -367,12 +343,7 @@ export const systemdScopes: Scopes = {
 		}
 	},
 
-	live(unit) {
-		const group = scopeGroup(unit);
-		return (group !== undefined && populated(group)) || boundTo(unit).some((bound) => systemdScopes.live(bound));
-	},
-
-	async stop(unit) {
+	async stop(unit: string): Promise<void> {
 		const group = scopeGroup(unit);
 		if (group !== undefined) {
 			kill(group);
@@ -380,16 +351,7 @@ export const systemdScopes: Scopes = {
 		}
 		await stopBound(unit);
 	},
-
-	run(unit, cwd, command, options = {}) {
-		return scoped(unit, cwd, command, options, false).then(({ status }) => status);
-	},
 };
-
-/** Like `systemdScopes.run`, also reading the CPU its scope used once the command exits. */
-export function measuredRun(unit: string, cwd: string, command: string[], options: RunOptions = {}): Promise<Measured> {
-	return scoped(unit, cwd, command, options, true);
-}
 
 /** Own a nested command without moving any of its resource use out of the admitted cgroup. */
 export async function subgroup(parent: string, cwd: string, command: string[], options: RunOptions): Promise<Measured> {
@@ -403,7 +365,7 @@ export async function subgroup(parent: string, cwd: string, command: string[], o
 			[
 				"/bin/sh",
 				"-c",
-				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' + handshake(true, peak),
+				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' + handshake(peak),
 				"quest-gate",
 				group,
 			],
@@ -416,7 +378,6 @@ export async function subgroup(parent: string, cwd: string, command: string[], o
 				abandon() {},
 				bound: false,
 				local: true,
-				measure: true,
 				peak,
 			},
 			cwd,
@@ -451,7 +412,8 @@ export function ciSlice(unit: string | null): string | undefined {
 	return id ? `background-questci${id.replaceAll("-", "")}.slice` : undefined;
 }
 
-function scoped(unit: string, cwd: string, command: string[], options: RunOptions, measure: boolean) {
+/** Run a command in a new systemd scope and read its CPU time before releasing the scope. */
+export function measuredRun(unit: string, cwd: string, command: string[], options: RunOptions = {}): Promise<Measured> {
 	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
 	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
 	const bound = enclosing ? [`--property=BindsTo=${enclosing}`, "--property=KillSignal=SIGKILL"] : [];
@@ -469,8 +431,8 @@ function scoped(unit: string, cwd: string, command: string[], options: RunOption
 			"--",
 			"/bin/sh",
 			"-c",
-			handshake(measure),
-			"quest-worktree",
+			handshake(),
+			"quest-gate",
 		],
 		(path) => path.endsWith(`/${unit}`),
 		{
@@ -489,7 +451,6 @@ function scoped(unit: string, cwd: string, command: string[], options: RunOption
 				cancel.unref();
 			},
 			bound: Boolean(enclosing),
-			measure,
 		},
 		cwd,
 		command,
@@ -588,8 +549,6 @@ interface Containment {
 	bound: boolean;
 	/** A child cgroup with a direct launcher that can be killed during startup. */
 	local?: boolean;
-	/** Whether to read the CPU the cgroup used once the command exits, holding the cgroup until then (see `HOLD`). */
-	measure: boolean;
 	/** Read the nested command's peak RSS from the launcher once it exits. */
 	peak?: boolean;
 }
@@ -597,7 +556,7 @@ interface Containment {
 /**
  * Start the handshake shell through `launch`, admit the command once the shell reports a cgroup
  * that `owns` accepts, and once the command exits, kill whatever is left in that cgroup and wait
- * until it is empty (see `Scopes.run`).
+ * until it is empty.
  */
 function contain(
 	launch: string[],
@@ -610,26 +569,18 @@ function contain(
 	return new Promise((resolve, reject) => {
 		const own = options.cancel ? undefined : interrupts();
 		const cancel = options.cancel ?? own!;
-		const pipe = options.spawned ? "pipe" : "inherit";
+
 		const child = spawn(launch[0], [...launch.slice(1), ...command], {
 			cwd,
 			env: { ...(options.env ?? process.env), [OWNER_GROUP]: ownGroup() },
-			stdio: [
-				pipe,
-				pipe,
-				options.stderr ? "pipe" : pipe,
-				"pipe",
-				"pipe",
-				...(describe.measure ? ["pipe" as const] : []),
-			],
+			stdio: ["inherit", "inherit", options.stderr ? "pipe" : "inherit", "pipe", "pipe", "pipe"],
 		});
-		options.spawned?.(child as ChildProcessWithoutNullStreams);
 		options.stderr?.(child.stderr!);
 		const report = child.stdio[3] as Readable;
-		const admission = (child.stdio as unknown as (Writable | null)[])[4]!;
+		const admission = child.stdio[4] as Writable;
 		// Closing it releases the process holding the cgroup.
-		const hold = (child.stdio as unknown as (Readable | null)[])[5];
-		hold?.on("error", () => {});
+		const hold = child.stdio.at(5)!;
+		hold.on("error", () => {});
 		let group: string | undefined;
 		let admitted = false;
 		let interrupted = 0;
@@ -746,13 +697,13 @@ function contain(
 			group = join("/sys/fs/cgroup", path);
 			if (interrupted) return;
 			admitted = true;
-			if (describe.measure) options.entered?.(group);
+			options.entered?.(group);
 			admission.end("admitted\n");
 		});
 
 		child.once("error", (error) => {
 			if (abandoned) return;
-			hold?.destroy();
+			hold.destroy();
 			cleanup();
 			reject(
 				(error as NodeJS.ErrnoException).code === "ENOENT"
@@ -765,12 +716,12 @@ function contain(
 			let cpu: number | null = null;
 			try {
 				// Read before anything else, while the holder keeps the cgroup; a run cancelled hard may have lost it.
-				if (describe.measure && group) cpu = (options.usage ?? cgroupUsage)(group);
+				if (group) cpu = (options.usage ?? cgroupUsage)(group);
 			} catch (error) {
 				// The reading only informs the record, so it never changes how the run ends.
 				process.stderr.write(`quest: cannot read the CPU ${describe.name} used: ${error}\n`);
 			}
-			if (describe.measure && admitted && group && options.resources) {
+			if (admitted && group && options.resources) {
 				try {
 					// The launcher writes RSS before it exits, but the pipe's last read can arrive after exit.
 					if (describe.peak && !report.readableEnded && !report.destroyed)
@@ -780,7 +731,7 @@ function contain(
 					process.stderr.write(`quest: cannot read resources from ${describe.name}: ${error}\n`);
 				}
 			}
-			hold?.destroy();
+			hold.destroy();
 			try {
 				// A terminal's Ctrl-C signals its whole foreground group, this process included, before any
 				// member can exit, so a command that exits at once on it can still report its exit before this
@@ -801,7 +752,7 @@ function contain(
 						await vacated(group);
 						await describe.emptied();
 					} catch (error) {
-						throw new Retained(
+						throw new Error(
 							`cannot confirm that ${describe.name} stopped: ${error instanceof Error ? error.message : error}`,
 						);
 					}

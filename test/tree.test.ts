@@ -262,7 +262,11 @@ describe("epics", () => {
 			"quest/m0/epic/sub/README.md",
 			"# [S] Sub\n\n## Goal\n\nThe end-to-end test once every child has merged.\n",
 		);
-		t.accepts();
+		const child = "quest/m0/epic/sub/check.md";
+		t.write(child, "# [XS] Check\n\n## Goal\n\nPrepare the test.\n").accepts();
+		expect(t.ready()).toContain(child);
+		expect(t.ready()).not.toContain("quest/m0/epic/sub/README.md");
+		t.remove(child).accepts();
 		expect(t.ready()).toContain("quest/m0/epic/sub/README.md");
 	});
 

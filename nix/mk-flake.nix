@@ -3,7 +3,7 @@
 # so a repository pins only `quest` (with `nixpkgs.follows = "quest/nixpkgs"`).
 # treefmt-nix and rust-overlay stay inputs of Quest's flake, not the repository's.
 {
-  # Quest's own flake, whose `quest` package the dev shell and check use by default.
+  # Quest's own flake, whose `quest` package the sandboxed check uses by default.
   quest,
   treefmt-nix,
   rust-overlay,
@@ -28,7 +28,7 @@
   # A treefmt-nix module, such as `{ programs.prettier.enable = true; }`; base and detected formatters use mkDefault.
   fmt ? { },
   # `{ pkgs, system }` to this system's outputs: `shell`, the arguments of the default dev shell's
-  # `pkgs.mkShell`; `quest`, the package to use instead of Quest's; and any outputs, such as `packages`,
+  # `pkgs.mkShell`; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
   # `checks`, or `apps`, merged with those this adds.
   perSystem ? _: { },
 }:
@@ -188,7 +188,6 @@ let
       linuxTools = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
       # treefmt refers to all enabled toolchains, so keep it with the interactive tools.
       presetPackages = [
-        questPackage
         treefmt
         pkgs.just
         pkgs.jq

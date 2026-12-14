@@ -3,16 +3,15 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { type DecisionRecord, type Role, type SessionRecord, parseDecisions } from "../packages/core/src/core";
 import {
-	decisionRows,
-	firstSent,
-	sessionAnswers,
-	sessionDecisions,
-	sessionPosts,
-	wilson,
-} from "../packages/cli/src/decisions";
-import type { Pull, Session } from "../packages/cli/src/usage";
+	type DecisionRecord,
+	type Role,
+	type SessionRecord,
+	afkUnsure,
+	parseDecisions,
+} from "../packages/core/src/core";
+import { firstSent, sessionAnswers, sessionDecisions, sessionPosts } from "../packages/cli/src/decisions";
+import type { Pull, Session } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";
 
 const lines = (...records: object[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
@@ -91,6 +90,7 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 		cost: 1,
 		complete: true,
 		skippedLines: 0,
+		deferredBytes: 0,
 		files,
 		...extra,
 	};
@@ -109,11 +109,9 @@ const record = (role: Role, pulls: number[], arm: "A" | "B" | null = null, rules
 const pull = (number: number, body: string): Pull => ({
 	number,
 	url: `https://github.com/acme/proj/pull/${number}`,
-	title: "A",
 	branch: "quest/m0/a",
 	repository: "acme/proj",
 	state: "open",
-	draft: true,
 	created: 0,
 	closed: null,
 	body,
@@ -201,6 +199,7 @@ describe("sessionDecisions", () => {
 		expect(found).toEqual([
 			{
 				...base,
+				dialogId: "q1",
 				index: 1,
 				at: "2026-11-06T09:02:30.000Z",
 				title: "scope question",
@@ -214,6 +213,7 @@ describe("sessionDecisions", () => {
 			},
 			{
 				...base,
+				dialogId: "q1",
 				index: 2,
 				at: "2026-11-06T09:02:30.000Z",
 				title: "public-api question",
@@ -227,6 +227,7 @@ describe("sessionDecisions", () => {
 			},
 			{
 				...base,
+				dialogId: "q2",
 				index: 3,
 				at: "2026-11-06T09:06:05.000Z",
 				title: "merge-pick question",
@@ -485,7 +486,11 @@ test("each entry a post introduced is one unasked decision, indexed apart, on th
 		[false, 2, 7, "2026-11-06T10:05:00.000Z", 1, 2],
 		[false, 3, 8, "2026-11-06T10:20:00.000Z", 0, 0],
 	]);
-	expect(found.slice(1).every((d) => d.category === "local-choice" && d.title === "local-choice entry")).toBe(true);
+	expect(
+		found
+			.slice(1)
+			.every((d) => d.dialogId === null && d.category === "local-choice" && d.title === "local-choice entry"),
+	).toBe(true);
 	expect(JSON.stringify(found)).not.toContain("Agent");
 	// The first-sent cache keeps each apart, so sending the asked one first leaves the unasked one at index 1 to keep.
 	const dir = tempDir();
@@ -534,6 +539,54 @@ test("an answer that only opens like an acceptance overrides, and a plan's Accep
 	expect(read([path]).map((d) => [d.category, d.answer])).toEqual([
 		["plan", "override"],
 		["plan", "agreed"],
+	]);
+});
+
+test("Codex replies in one turn keep each dialog's own wait and each question's index", () => {
+	const call = (call_id: string, timestamp: string, titles: string[]) => ({
+		type: "response_item",
+		timestamp,
+		payload: {
+			type: "function_call",
+			name: "request_user_input_async",
+			call_id,
+			arguments: JSON.stringify({
+				questions: titles.map((title) => ({ title, options: ["Yes", "No"] })),
+			}),
+		},
+	});
+	const reply = (id: string, index: number) => ({
+		questionItemId: JSON.stringify(["request_user_input_async", id, index]),
+		answer: "Yes",
+	});
+	const replies = [reply("first", 0), reply("first", 1), reply("second", 0)];
+	const path = transcript(
+		{
+			type: "session_meta",
+			payload: { id: "s1", cwd: "/w", source: "vscode", originator: "T3 Code" },
+		},
+		call("first", "2026-11-06T10:00:00Z", ["A?", "B?"]),
+		call("second", "2026-11-06T10:00:02Z", ["C?"]),
+		{
+			type: "response_item",
+			timestamp: "2026-11-06T10:00:03Z",
+			payload: {
+				role: "user",
+				content: [
+					{
+						type: "input_text",
+						text: `<send_user_message_question_reply>${JSON.stringify(replies)}</send_user_message_question_reply>`,
+					},
+				],
+			},
+		},
+	);
+	const found = read([path], "implementing", { harness: "codex" });
+	expect(parseDecisions({ decisions: found }).decisions).toEqual(found);
+	expect(found.map((d) => [d.index, d.dialogId, d.load.answerMs])).toEqual([
+		[1, "first", 3000],
+		[2, "first", 3000],
+		[3, "second", 1000],
 	]);
 });
 
@@ -636,67 +689,65 @@ test("no question words or option labels leave the host, only the category and h
 	expect(parseDecisions({ decisions: [plain!] }).decisions).toHaveLength(1);
 });
 
-test("wilson gives the 95% score interval, none without trials", () => {
-	expect(wilson(0, 0)).toBeNull();
-	const { low, high } = wilson(8, 10)!;
-	expect(low).toBeCloseTo(0.4902, 4);
-	expect(high).toBeCloseTo(0.9433, 4);
-	expect(wilson(5, 5)!.high).toBe(1);
-	expect(wilson(0, 5)!.low).toBeCloseTo(0, 10);
-});
+describe("afkUnsure", () => {
+	const unsure = "- AFK (unsure): kept the cache — cheaper (alternatives: drop it)";
 
-test("decisionRows groups by rules, category, and asker, counting answers, PRs, escapes, and the median wait", () => {
-	const decision = (index: number, extra: Partial<DecisionRecord>): DecisionRecord => ({
-		repository: "acme/proj",
-		number: 7,
-		session: "s1",
-		index,
-		at: "2026-11-06T09:00:00.000Z",
-		title: "Q",
-		actor: { role: "implementing", harness: "claude", model: "m", effort: "high", arm: null, cohort: null },
-		category: "scope",
-		surfaced: true,
-		recommended: "a",
-		picked: "a",
-		answer: "agreed",
-		load: { prompts: index, waiting: 0, answerMs: 1_000 * index },
-		rulesVersion: "v1",
-		...extra,
+	test("counts each unsettled AFK (unsure) item in ## Decisions, loose about case and emphasis", () => {
+		const body = [
+			"Summary.",
+			"",
+			"## Decisions",
+			"",
+			unsure,
+			"- AFK: renamed the flag — clearer (alternatives: keep it)",
+			"* **AFK (unsure):** split the module",
+			"  1. afk (Unsure): nested under another item",
+			"- Agent: kept the old test",
+			"",
+			"## Follow-ups",
+		].join("\n");
+		expect(afkUnsure(body)).toBe(3);
 	});
-	// #7 escaped its first week, and counts once for its two decisions; #8 merged too recently to judge; #10's one
-	// decision was answered after it merged, so it judges nothing.
-	const merged = Date.parse("2026-11-07T00:00:00Z");
-	const rows = decisionRows(
-		[
-			decision(1, {}),
-			decision(2, { answer: "other-option", number: 8 }),
-			decision(3, { answer: null, recommended: null, load: { prompts: 3, waiting: 0, answerMs: null } }),
-			decision(4, { answer: "override", number: null }),
-			decision(5, { category: "merge-pick", number: 9 }),
-			decision(6, { rulesVersion: "v2" }),
-			decision(7, { rulesVersion: "v3", number: 10, at: "2026-11-08T00:00:00.000Z" }),
-		],
-		new Map([
-			[7, { merged, escaped: true }],
-			[8, { merged, escaped: null }],
-			[9, { merged, escaped: false }],
-			[10, { merged, escaped: true }],
-		]),
-	);
-	expect(rows.map((r) => [r.rulesVersion, r.category, r.asked, r.pulls, r.answered, r.agreed])).toEqual([
-		["v1", "merge-pick", 1, 1, 1, 1],
-		["v1", "scope", 4, 2, 3, 1],
-		["v2", "scope", 1, 1, 1, 1],
-		["v3", "scope", 1, 1, 1, 1],
-	]);
-	expect(rows[1]).toMatchObject({ otherOption: 1, override: 1, medianAnswerMs: 2_000 });
-	expect(rows[1]!.agreement).toEqual(wilson(1, 3));
-	expect(rows.map((r) => [r.judged, r.escaped])).toEqual([
-		[1, 0],
-		[1, 1],
-		[1, 1],
-		[0, 0],
-	]);
-	expect(rows[1]!.escape).toEqual(wilson(1, 1));
-	expect(rows[3]!.escape).toBeNull();
+
+	test("skips items /quest-back rewrote to Maintainer:", () => {
+		const settled = "## Decisions\n\n- Maintainer: kept the cache — cheaper (alternatives: drop it)\n";
+		expect(afkUnsure(settled)).toBe(0);
+		expect(afkUnsure(`${settled}${unsure}\n`)).toBe(1);
+	});
+
+	test("skips examples in code fences, lines outside ## Decisions, and continuation lines", () => {
+		const body = [
+			unsure,
+			"",
+			"## Waiting",
+			"",
+			unsure,
+			"",
+			"## Decisions",
+			"",
+			"```md",
+			unsure,
+			"```",
+			"~~~",
+			unsure,
+			"~~~",
+			"- Agent: wrapped onto a lazy line",
+			"AFK (unsure): not an item of its own",
+			"",
+			"### Notes",
+			"",
+			"Prose mentioning AFK (unsure): is no item.",
+			"",
+			"## Plan",
+			"",
+			unsure,
+		].join("\n");
+		expect(afkUnsure(body)).toBe(0);
+		expect(afkUnsure(body.replace("## Plan", "### Plan"))).toBe(1);
+	});
+
+	test("reads no ## Decisions heading inside a fence as the section", () => {
+		expect(afkUnsure(`\`\`\`\n## Decisions\n\n${unsure}\n\`\`\`\n`)).toBe(0);
+		expect(afkUnsure("No sections.")).toBe(0);
+	});
 });

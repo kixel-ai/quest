@@ -15,16 +15,12 @@ import type { Body, Endpoint } from "../src/wire";
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
-// `quest` sends a decision's `dialogId` once this server has deployed (quest/m0/telemetry/decision-dialog-id-cli.md).
 // `quest break` posts its sessions' outcome once this server has deployed.
-// `quest test` sends a unit's digest, pass flag, and lookup and finish times once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
-// `quest gate` sends a gate run's per-reason `waited` split once this server has deployed (quest/m1/gate-wait-telemetry.md).
 type Unsent = {
 	records: "breakerVerdict";
-	reviews: "risk" | "closed";
-	decisions: "outcome" | "disputes" | "dialogId";
-	"host-metrics": "digest" | "passed" | "lookedUpAt" | "finishedAt" | "waited";
+	reviews: "risk" | "checkpoint";
+	decisions: "outcome" | "disputes";
 };
 
 /**
@@ -95,6 +91,8 @@ export type Variants<K extends Endpoint> = {
 		[V in ValueOf<Withheld<K>, F>]?: never;
 	};
 };
+
+const GATE_COMMANDS = ["bun", "lake build", "lake env", "nix develop ?", "nix shell ?", "nix-shell ?"];
 
 /** The receipt time the payloads are dated against, epoch ms. */
 export const NOW = Date.parse("2030-03-04T12:30:00Z");
@@ -219,15 +217,13 @@ export const CANONICAL = {
 						},
 					],
 					turns: [{ start: iso(NOW - HOUR), end: iso(NOW - 30 * MINUTE) }],
-					gated: [
-						{
-							command: "bun",
-							start: iso(NOW - 20 * MINUTE),
-							admitted: iso(NOW - 19 * MINUTE),
-							end: iso(NOW - 18 * MINUTE),
-							cpu: 500,
-						},
-					],
+					gated: GATE_COMMANDS.map((name) => ({
+						command: name,
+						start: iso(NOW - 20 * MINUTE),
+						admitted: iso(NOW - 19 * MINUTE),
+						end: iso(NOW - 18 * MINUTE),
+						cpu: 500,
+					})),
 					shell: [
 						{
 							calls: [
@@ -244,6 +240,7 @@ export const CANONICAL = {
 						picked: seat,
 						arm: "A",
 						cohort: "m-writer-effort",
+						planAdvice: true,
 						passed: [{ harness: "codex", model: "gpt-6.2-astra", effort: "high", reason: "limited" }],
 					},
 					rulesVersion: "v0.37.0",
@@ -352,7 +349,14 @@ export const CANONICAL = {
 							body: "Details.",
 							writer: { refutation: "Not a bug.", reviewerReply: "It is." },
 							peer: { ...seat, session: "p1", refutation: "Agreed, not a bug." },
-							ruling: { ...seat, session: "t1", verdict: "uphold", irreversible: false, reason: "Real." },
+							ruling: {
+								...seat,
+								session: "t1",
+								verdict: "uphold",
+								irreversible: false,
+								closed: false,
+								reason: "Real.",
+							},
 						},
 					],
 					rulesVersion: "v0.37.0",
@@ -432,6 +436,7 @@ export const CANONICAL = {
 					actor: { role: "implementing", ...seat, arm: "A", cohort: "m-writer-effort" },
 					category: "scope",
 					surfaced: true,
+					dialogId: "call_1",
 					recommended: "Keep it",
 					picked: "Keep it",
 					answer: "agreed",
@@ -588,26 +593,25 @@ export const CANONICAL = {
 					slots: { activeAgentsMax: 1, activeGatesMax: 2, queuedGatesMax: 3 },
 				},
 			],
-			gateRuns: [
-				{
-					kind: "gate",
-					context: "agent",
-					repository: REPOSITORY,
-					command: "bun",
-					recipe: "test",
-					task: "test",
-					crate: "quest-cli",
-					start: iso(NOW - 20 * MINUTE),
-					admitted: iso(NOW - 19 * MINUTE),
-					end: iso(NOW - 18 * MINUTE),
-					waitReason: "load",
-					exit: 0,
-					cancelled: false,
-					...command,
-					harness: "claude",
-					session: SESSION,
-				},
-			],
+			gateRuns: GATE_COMMANDS.map((name) => ({
+				kind: "gate",
+				context: "agent",
+				repository: REPOSITORY,
+				command: name,
+				recipe: "test",
+				task: "test",
+				crate: "quest-cli",
+				start: iso(NOW - 20 * MINUTE),
+				admitted: iso(NOW - 19 * MINUTE),
+				end: iso(NOW - 18 * MINUTE),
+				waitReason: "load",
+				waited: { load: 10000, memory: 20000, queue: 30000 },
+				exit: 0,
+				cancelled: false,
+				...command,
+				harness: "claude",
+				session: SESSION,
+			})),
 			admitWaits: [
 				{
 					kind: "agent-admit",
@@ -633,6 +637,10 @@ export const CANONICAL = {
 							task: "test",
 							crate: "quest-cli",
 							outcome: "hit-remote",
+							digest: "a".repeat(64),
+							lookedUpAt: iso(NOW - 19 * MINUTE),
+							passed: null,
+							finishedAt: null,
 							baselineProvenance: "remote",
 							seconds: 1,
 							cpuMs: 2,
@@ -756,6 +764,14 @@ const [records, unfound] = CANONICAL.records;
 const [record] = records.records;
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
+const [metrics] = CANONICAL["host-metrics"];
+const ran = {
+	...metrics,
+	cacheSavings: metrics.cacheSavings.map((run) => ({
+		...run,
+		units: run.units.map((unit) => ({ ...unit, passed: true, finishedAt: iso(NOW - 18 * MINUTE) })),
+	})),
+};
 const [reviews, unreviewed] = CANONICAL.reviews;
 /** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
 const refuted = { ...reviews, outcomes: reviews.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
@@ -872,7 +888,7 @@ const ENUMS = {
 		"cacheSavings.kind": { run: null },
 		"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null, weekly: null },
 		"cacheSavings.units.baselineProvenance": { local: null, remote: null },
-		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran: null, "skipped-diff": null },
+		"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran, "skipped-diff": null },
 		"cacheScrapes.kind": { scrape: null },
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},

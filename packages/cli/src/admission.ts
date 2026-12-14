@@ -57,16 +57,27 @@ export interface AdmissionDependencies {
 	waited?(start: number, end: number, reason: keyof Waited): Promise<void>;
 }
 
+/** A launcher holds its admission until it exits. A coordinator can decline to wait. */
+export interface AdmissionOptions {
+	held?: number;
+	tryOnly?: boolean;
+}
+
 /**
- * Wait until the host can carry one more agent, then record it. The host has room while its available memory leaves
+ * Claim a slot and return true. On a busy host, return false with `tryOnly`, otherwise wait.
+ * The host has room while its available memory leaves
  * one agent's `need` after taking that much for each agent admitted in the last PENDING_MS whose launcher, if it has
  * one, still runs. With none pending, the memory check passes where `gate.idleFloor` is false, as on macOS. With
  * memory to spare, the agent also waits while the gate's queue is `backlogged`, so builds already queued drain first.
  *
- * `held` is the process that runs the agent, as `quest agent run` does; without it, as for a
+ * `held` is the process that runs the agent; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
  */
-export async function admit(deps: AdmissionDependencies, signal: AbortSignal, held?: number): Promise<void> {
+export async function admit(
+	deps: AdmissionDependencies,
+	signal: AbortSignal,
+	{ held, tryOnly }: AdmissionOptions = {},
+): Promise<boolean> {
 	const holder = held === undefined ? {} : { pid: held, start: processStart(held) };
 	const started = deps.agents.now();
 	const waited: Waited = { memory: 0, queue: 0 };
@@ -92,8 +103,12 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 			const reason = !memory ? "memory" : backlogged(deps.limits, deps.gate) ? "queue" : null;
 			if (reason === null) {
 				const entry: Entry = { id: randomUUID(), at: now, ...holder };
-				if (deps.agents.publish(ledger, [...pending, entry])) return;
+				if (deps.agents.publish(ledger, [...pending, entry])) return true;
 				continue;
+			}
+			if (tryOnly) {
+				deps.notice(`busy (${reason})`);
+				return false;
 			}
 			// Each waiting call names what holds it once per reason, however long it waits.
 			if (!shown.has(reason)) {
@@ -126,7 +141,7 @@ export function pendingAgents(agents: Host<Entry>, ledger = agents.ledger(), now
 const agentsDirectory = (gate: string) => join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
 
 /**
- * The admission `quest agent` runs with: the host's own memory and ledgers. `env` is the agent's environment, which
+ * The admission `quest gate admit` runs with: the host's own memory and ledgers. `env` is the agent's environment, which
  * decides whether its builds run in the gate's scope, whose `background.slice` cap (see `sliceUser`) agents then read
  * with that uid, as the gate does.
  */
@@ -160,5 +175,5 @@ export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) 
 	};
 }
 
-/** The admission every `quest agent` command runs, held in an object so a test can replace it. */
+/** Coordinator admission, held in an object so a test can replace it. */
 export const admission = { admit };

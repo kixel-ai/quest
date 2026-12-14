@@ -8,7 +8,7 @@ Every week, group recurring agent mistakes in the quest repositories by the beha
 
 **Maintainer decisions.**
 
-- November 9: run weekly, using the forge and typed messages from `quest messages`. Keep verification guidance and the audit. Measure decision prompts before proposing any change.
+- November 9: run weekly, using the forge and typed messages from local transcripts and T3 state. Keep verification guidance and the audit. Measure decision prompts before proposing any change.
 - November 11 and December 1: route a runtime escape to the owner of the gate that could exercise it. File recurring classes as issues for import.
 - December 7 (superseding the filing destination above): add recurring classes this repository owns as follow-up quests in the audit PR. [Decision](https://github.com/kixel-ai/quest/pull/1668) [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L12-L16)
 - December 13 (superseding December 7): file all follow-ups (including in-repo recurring classes and prose-sunset proposals) as GitHub issues so `/quest-import` plans them on a stronger model for the maintainer's decision.
@@ -20,7 +20,23 @@ Every week, group recurring agent mistakes in the quest repositories by the beha
 
 - Keep a row per repository where the fix merged or the message was recorded. A move alone does not establish that the importing PR introduced a defect. For cross-window comparisons, use the two media repositories as one group and the three tooling repositories (Quest, host configuration and the historical Worker) as the other. This keeps Worker work in the same group across its move.
 - Pass the **local calendar date containing the prior UTC cutoff** to each date-only command. For the next run that is December 12 in Pacific time. Then filter to the precise UTC interval, excluding the start and including the end.
-- Prefer `quest query` against ClickHouse where it covers the window (sessions, review runs, breakages, decisions), falling back to `quest usage --since <local-date> --json` locally and over `--ssh` where ClickHouse lacks host-local data. Inventory typing hosts with `every-host --list`. Run `quest messages --all --since <local-date> --json` locally and `ssh <host> quest messages --all --since <local-date> --json` on each remote typing host. Each command reads messages only on the host that runs it. For each input (usage, message exports, review records and measurements), record what was readable. Label each aggregate with its coverage when an input is missing or unreadable. Report unavailable reviews and measurements as unknown. Use the factory's deterministic measurements where available.
+- Use `quest query` over ClickHouse `sessions`, `review_runs`, `v_escaped_bugs` and `decisions`. Inventory typing hosts with `every-host --list`. From the audit checkout, save this entrypoint as `.tmp/audit.ts` and bundle it once. It reads only the executing host's logs and T3 SQLite state. Remote hosts need Bun and Git, with no Quest checkout.
+
+  ```ts
+  import { homedir } from "node:os";
+  import { messages } from "../packages/cli/src/transcript-parse";
+  const since = process.argv[2];
+  if (!since || !/^\d{4}-\d{2}-\d{2}$/.test(since)) throw Error("Expected YYYY-MM-DD");
+  console.log(JSON.stringify(messages({ since, repository: null }, { env: process.env, home: homedir(), warn: console.error })));
+  ```
+
+  ```sh
+  bun build --target=bun .tmp/audit.ts > .tmp/audit.js
+  bun run - "$since" < .tmp/audit.js
+  ssh "$host" bun run - "$since" < .tmp/audit.js
+  ```
+
+  Set `since` to the local date above for each host and run the SSH line for each remote `host`. Keep JSON private. If Bun is missing from the SSH PATH, use its installed absolute path. Record a failed or unavailable host as missing coverage. For each input (sessions, message exports, review records and measurements), record what was readable. Label each aggregate with its coverage when an input is missing or unreadable. Report unavailable reviews and measurements as unknown. Use the factory's deterministic measurements where available.
 - Enumerate the `## Caused by` bullets in **every** fix with a GitHub merge timestamp in the window. Deduplicate by fix and named culprit, including the repository of each. `fixedBy` misses old culprits and incident rollups can collapse several links. Batch the PR metadata, checks and file lists. Keep pair bundles in ignored local storage, divide them into batches, and inspect the two merge diffs and the attribution line. Exclude planned follow-ups, inherited behavior, intentional policy changes and findings fixed before the culprit landed. Retain only the fix's attribution line as the escape record. No eval cases or model/effort tallies.
 - Distinguish an error visible in the diff, one a reviewer plausibly could have caught, and one that needed a runtime, platform or skipped lane. Tag races separately. Check whether a passing head had a finding or decision on the *same* defect. Route runtime fixes to the owner of the gate that could exercise them.
 - Count last-head review coverage from `v_pr_review_coverage`, whose `matched` prefers the queue-tested head (`tested`) over GitHub's final head (`head`). Still require a posted round on `reviewed_head`, since carried and no-local-reviewer runs match too. Report `earlier` as unknown, not uncovered: the land gate also carries a pass to a head with the same diff or one that only merged the base, and those heads have no run of their own. Only `none` counts as uncovered.

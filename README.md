@@ -47,19 +47,37 @@ quest/
     README.md         # The first milestone
     export.md         # Ready
     download.md       # Required: export.md
+    reports/
+      README.md       # Reports (group only)
+      csv.md          # Ready
+    import/
+      README.md       # [S] Verify the round trip (waits for parse.md)
+      parse.md        # Ready
 ```
 
-Folders are **epics**, and the quests in a folder are its children; its
-README lists only what blocks it, never its children, and holds back every quest
-under it until that clears. The README is the epic's
-own quest, and it becomes ready once its children have merged. The top folders
+Folders are **epics**. Directory membership defines their children. A README
+lists only external blockers, which also hold back its descendants.
+
+Below a milestone, an unsized title like `# Reports` only groups children.
+For work left after the children merge, write the final task in the README's
+Goal and Plan and size it immediately, for example `# [S] Verify the round trip`.
+Count only that task. It becomes eligible after the last child merges and
+all other blockers clear. Keep the root and milestone READMEs unsized.
+
+The top folders
 are **milestones**, priority buckets run in path order, each run of digits by
 value: `m0`, `m1`, ..., `m10`, or release names such as `0.22.0`, `0.22.x`,
 `0.23.0`. Names sort as text otherwise, so `backlog` comes before `m0`; pick
 names that sort in the order the work should run. Milestones gate nothing, a
 release included; they rank ready work.
-Finishing a quest deletes its file and edits no README, so PRs that finish
-sibling quests do not conflict.
+
+When finishing the last child, keep a sized README for its own PR. Remove
+an empty grouping README with the last child. Root and milestone READMEs stay.
+
+Before enabling automatic cleanup for any existing or newly enrolled repository,
+update the planning instructions agents actually use, then audit every queued
+base branch and size outstanding final tasks. A CLI pin alone cannot tell
+the queue watcher whether that audit happened.
 
 When a quest is complete, its PR removes the plan and the links that depended
 on it, so the quests that required it can become ready. A PR that leaves work
@@ -75,8 +93,12 @@ opened from the quest's branch, including from a fork, claims the work;
 
 ## Try it
 
-Build from source with [Bun](https://bun.sh) (or enter the pinned shell with
-`nix develop`), then link the `quest` command:
+Install once per host with `nix profile add github:kixel-ai/quest` or
+`mise use -g github:kixel-ai/quest@latest`. For a standalone install, use
+[the shell installer](SETUP.md#install-once-per-host) or the [verified Windows ZIP](docs/windows.md).
+Check `quest --version` from inside your repository.
+
+To build from source with [Bun](https://bun.sh), run
 
 ```sh
 git clone https://github.com/kixel-ai/quest.git
@@ -91,6 +113,13 @@ Native Windows needs no WSL for Quest: see [installation and removal](docs/windo
 Releases from v0.3.0 on ship Windows ZIPs; v0.1.0 is macOS/Linux-only.
 Current macOS releases require Apple Silicon. Earlier [releases](https://github.com/kixel-ai/quest/releases)
 retain their Intel macOS (`x86_64-apple-darwin`) archives.
+
+For a standalone installer or archive build, run `quest upgrade --check`
+to see the latest release, then `quest upgrade` to install it. To select a
+specific release, use `quest upgrade --version <tag>` (for example, `v0.39.14`).
+Quest verifies the platform archive against the release’s `SHA256SUMS` before
+extracting it with `tar`. Use your package manager for Nix or mise installs
+and rebuild source checkouts.
 
 The [CSV export example](examples/export/quest/README.md) is a small, working
 quest tree. From this checkout:
@@ -144,14 +173,14 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
-`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
+`cohort`, the ranked `models` that run it, and the optional `advise` draw, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -161,9 +190,9 @@ Invalid trees fail with diagnostics and no ranking.
 your checkout, so a stale checkout cannot offer a finished or deleted quest.
 It then drops quests someone already holds: the quest's branch on the
 upstream repository, or an open PR from that branch in any repository, forks
-included. A branch whose tip is the head of a merged PR holds nothing, since
-its work landed, as is one Kixel Quest's queue closed after landing it (see
-`quest start`); any other closed, unmerged PR's branch still holds its quest. It
+included. A branch is free when its tip landed on the default branch through
+GitHub or Kixel Quest's queue (see `quest start`). An open retirement PR
+keeps a backport claimed even after GitHub deletes the original branch. It
 lists each one it skips on stderr, a held waiting quest included (a
 `--cleared` claim leaves its waits on the base until it lands), with its PR and
 how long ago that PR was last active, so you can decide whether a stale claim should be taken over.
@@ -175,7 +204,10 @@ On GitHub, the upstream is found by walking up the remote's fork chain while
 each parent's default branch has `quest/README.md`. In a contributor's fork,
 the upstream is the project it forked, and the fork's own branches and PRs
 count too; a remote that fetches from upstream and pushes to a fork works the
-same way. A fork whose parent keeps no quests is its own upstream. A failed
+same way. A fork whose parent keeps no quests is its own upstream, and so is a
+private fork of a public repository, such as a security advisory's temporary
+fork, whether the remote fetches from it or only pushes to it, so its sessions,
+PRs, and reviews are never attributed to that parent. A failed
 lookup, such as an expired token or a network error, fails the command rather
 than picking a different upstream. `--remote` picks a remote other than `origin`.
 Off GitHub, only branches are checked.
@@ -286,30 +318,29 @@ from it right away and prints the PR's URL. A checkout on the default branch,
 such as the main clone, stays there: a second line prints the directory to
 work in, the one matching where it ran, in a worktree on the claim's branch:
 the one that already has the branch checked out, else a new one under
-`.worktrees/` that `quest worktree` owns. The default branch is the one of the
+`.worktrees/`. The default branch is the one of the
 repository the claim was pushed to, a fork's own. Any
 other checkout switches to the claim on a new local branch, or fast-forwards
 that branch if it is already checked out; when another worktree has the branch
 checked out, the checkout stays as it is and the second line prints that
-worktree's directory to work in. A local branch the base holds, or
-whose tip a merged PR from it landed (a squash merge leaves the base without its
-commits), starts over at the claim, keeping uncommitted changes; one with
-commits past a merged PR's head is refused before the claim, rather than
-discarded. Any other local branch left from an earlier attempt is not moved:
-the claim still succeeds, with a warning to merge the claim commit into it. A fork pushes to itself and opens the PR on its upstream, found
+worktree's directory to work in. A local tip landed on the default or selected branch
+(including by squash merge) restarts at the claim, keeping uncommitted changes.
+Quest refuses commits past a merged PR's head before claiming. Other unlanded
+work stays in place. Replay only the intended work onto the claim commit to
+avoid merging divergent histories. A fork pushes to itself and opens the PR on its upstream, found
 as for `unblocked --unclaimed`, so a fork with its own quests claims on
 itself. It reads
-readiness from the upstream default branch it builds on, not your checkout. It
+readiness from the upstream default branch, not your checkout. It
 fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
 blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
 and one someone else holds; a rejected push means
 another claimer got there first, and when two PRs race, the earliest open one
-keeps the claim and the later one is closed. A branch left at a merged PR's
-head is replaced, with a lease on that tip. A branch named after the claim
+keeps the claim and the later one is closed. A branch left at a PR head that landed on
+the default branch is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
 whether it is a merged PR's head, and leaves it in place. A PR counts as merged
-when GitHub marks it so, or when Kixel Quest's queue, or a `quest land watch`
+when GitHub marks it so, or when Kixel Quest's queue, or a `quest-land`
 running as another App that posted its `quest queue` check on the head it
 tested, closed it with its landing comment, at the head the queue tested or the
 commit that landed, with that commit on its base; `quest review` and `quest advise` read a saved review's PR
@@ -322,8 +353,21 @@ deletes them; the claim's PR deletes them instead. It still refuses while any
 `Maintainer` item remains, decision, action, PC step, or prose: only the
 maintainer settles those, by deleting them on the default branch.
 
+`--base <branch>` builds the claim commit on that upstream branch instead, such
+as a release or `stable` branch, and opens the draft PR against it, failing when
+the upstream has no such branch. Readiness, the claim's branch, and the claim
+check still come from the default branch, so a quest is claimed once whichever
+branch it targets. Before that PR lands, `quest merge` opens the deletion-only
+PR retiring the quest on the default branch, whose open PR holds the claim once
+GitHub deletes the quest's branch, and lands it only after that PR merges.
+
+```sh
+quest start --base stable quest/m2/port-fix.md
+```
+
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
-only while the tip is still an empty commit. Once work is on the branch, hand
+only while the tip is still an empty commit on the branch its open PR targets
+(the `--base` branch when given, else the default branch). Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 
@@ -369,25 +413,18 @@ The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.
 
 `quest check` also allows each GitHub issue under `## Closes` in only one quest.
-For split work, use the epic's README or the final quest and cite the issue
+For split work, use the sized epic README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` also compares the repository's skill stubs with what its binary
-ships, reporting missing, outdated, or retired stubs, so an upgrade that
-changes a skill asks for `quest init`. A job that checks a PR with a binary
+`quest check` reports missing or invalid skill stubs. Valid stubs
+from other versions pass. Run `quest init` to refresh their descriptions.
+A job that checks a PR with a binary
 built from the base passes `--no-stubs`, since that binary's skills would
-reject a PR that changes a stub, and its manifest parser a `quest.toml` in a
+reject a PR that removes a skill, and its manifest parser a `quest.toml` in a
 format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below.
-
-`quest check` also reads each `QUEST_TAG` and `QUEST_SHA256` pair in
-`.github/workflows/`, the explicit release pin a job without Nix installs
-quest by, and fails when the commit the tag names, read with `git ls-remote`
-from github:kixel-ai/quest, is not the one `flake.lock` locks quest at, or when
-a key there is not a literal pin the quest bump can rewrite. A repository with
-no such pin reads nothing from the network.
 
 A link into a submodule that is not checked out, as in a fresh worktree or
 `actions/checkout` by default, resolves at the commit its gitlink pins when a
@@ -458,8 +495,8 @@ rewrote, or one side removed while the other edited, keep the usual conflict
 markers. A binary file the driver still receives, through an older
 `quest/**` line, is left as ours with an exit status of 1 when this version's
 `quest resolve` is on the merge's PATH, so git records an ordinary binary
-conflict instead of aborting the merge. Any `quest`
-command registers the driver in a fresh clone or worktree whose
+conflict instead of aborting the merge. A repository
+command such as `quest check` registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr
 that the file's link lists were not auto-resolved. GitHub's merges ignore
@@ -473,7 +510,7 @@ invocation defaults to seven-character markers and `ours`/`base`/`theirs`;
 them. Labels must fit on one line. The fallback carries the same Git metadata
 when `quest` is missing or too old to accept those options.
 
-The next `quest` command registers the driver when no config sets one; a driver
+The next repository command registers the driver when no config sets one; a driver
 already configured is preserved.
 
 A clean merge can still leave this branch's list links to quests the base
@@ -507,12 +544,16 @@ quest wait 101 --since abcdef0123456789abcdef0123456789abcdef01
 A number uses the repository's `origin`, so it needs a checkout or `--root`
 naming one; a URL works from any directory.
 Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
-Every REST read quest makes revalidates its last answer by ETag, kept per token
+Quest revalidates cached REST answers by ETag. It keeps them per token
 under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own
 metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
 its upstream, serves from that cache without asking GitHub for 15 minutes after
-such a read last fetched or confirmed it. Reads acting on permissions or merge settings,
+such a read last fetched or confirmed it. Security advisory reads, and every read
+of a private fork of a public repository, by name or by ID, stay off disk.
+Other repository reads are cached only when metadata already read or fresh on
+disk confirms they are safe to keep. A miss adds no metadata request. During a wait,
+quest can revalidate unclassified repository reads in memory. Reads acting on permissions or merge settings,
 such as recording a review, landing, or deciding whose review or decision
 counts, always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing
@@ -646,10 +687,10 @@ comes last, and a missing value prints as `-`:
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`). |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
-| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land`, `quest land`, and the land fixer read it live from GitHub and refuse all but `clear` or `exempt`. |
+| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). Kixel Quest's indexed copy may lag a body edit, so `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
-| `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
+| `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest-land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
@@ -657,6 +698,7 @@ comes last, and a missing value prints as `-`:
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
+| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
 | `short-url` | The Kixel Quest brief, when the repository has a published slug. |
@@ -687,7 +729,7 @@ failures exit 1.
 
 GitHub keeps auto-merge enabled across a writer's push without saying which head
 it was enabled on, so the `auto-merge` line reads it from the auto-merge commit
-body's `Quest-Land-Head` pin when [`quest land`](#the-watchers-own-queue)
+body's `Quest-Land-Head` pin when [`quest-land`](#the-watchers-own-queue)
 queued the PR. Otherwise it is the last push or merge to the head branch before
 auto-merge was enabled, from the head repository's activity; it prints `-`
 until GitHub lists the current head's push, which takes seconds to minutes, and
@@ -723,8 +765,7 @@ only once its files, the sign-in, or the record's repository change; one over 10
 refuses for good, is skipped and said, and a server error retries it with the
 records. The same consent sends the decision records
 read from those transcripts; without it, or after `quest setup --no-transcripts`,
-a flush posts none and reads no PR body history for them, though `quest usage`
-still reads them locally.
+a flush posts none and reads no PR body history for them.
 `quest setup --no-transcripts` stops uploads from this host for the selected
 origin immediately. Signing in again and answering no also stops uploads.
 Kixel Quest answering 403, as after turning transcripts off on its Tokens page,
@@ -764,7 +805,7 @@ Its read API lives under `/forge`, with the token as a bearer token:
 and the lowercase `owner/repo` of each repository served to them, and
 `POST /forge/<read>` takes one of `status`, `pulls`, `files`, `held`, `watch`, `view`, or `writers` (a PR's writers, which only Kixel Quest answers) and
 answers `{"value", "asOf"}`, the read's value and the time of the newest
-webhook behind it. Kixel Quest and a repository's pinned `quest` may each be
+webhook behind it. Kixel Quest and a host's `quest` may each be
 newer than the other, so a client ignores answer fields it does not know and
 reads a field added since v0.22.0 that an answer lacks as the value permitting
 the least, such as no review record counting from a server too old to say
@@ -808,7 +849,9 @@ changes, so a search for a path names the PRs changing it. `--json` prints each
 PR's triage state beside its files, so one call triages every open PR:
 `number`, `url`, `draft`, `base`, `headRef`, `headSha`, `author`, `updatedAt`,
 `mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
-(its body has `## Waiting`), `hold` (`quest:active` or null), `holdTakenAt`
+(its body has `## Waiting`), `afkUnsure` (how many unsettled `AFK (unsure):`
+items its body's `## Decisions` holds, which `quest merge --land` refuses;
+absent from an older Kixel Quest), `hold` (`quest:active` or null), `holdTakenAt`
 (when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
 `reviewStatus` (the head's raw `quest review` commit status, `{state,
 description}` or null, advisory only: `quest status` decides whether a review
@@ -820,6 +863,28 @@ possibly incomplete list.
 Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
 the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
+
+## List unpublished security advisories with `quest advisories`
+
+`quest advisories [--remote <name>] [--json]` lists the triage and draft
+security advisories of the GitHub repository a remote (default `origin`) names,
+with each temporary private fork's open PRs, read straight from GitHub on your
+token. It only reads, and caches, logs, counts, and sends nothing: no response
+cache, no request log, no Kixel Quest. It leaves out summaries and descriptions,
+which minimizes accidental exposure when a listing is pasted, and never feeds
+private-fork PRs into `/quest-run` or `quest review`.
+
+```sh
+quest advisories
+quest advisories --json
+```
+
+GitHub shows unpublished advisories only to administrators, security managers,
+and advisory collaborators, and answers anyone else with an empty list, so an
+empty result reads `0 draft/triage advisories visible to this token`. A 403 or
+404 on the listing fails with exit 1, naming the `repository_advisories:read`
+permission and carrying GitHub's message, instead of reporting none; a fork whose PRs GitHub refuses reads
+`pulls unavailable` rather than 0 PRs.
 
 ## Own a pull request
 
@@ -879,7 +944,18 @@ online reviewer's that a ruleset requires (GitHub's review decision is
 for the approval, and refuses where nothing would wait, since an admin's token
 would merge or enqueue past the requirement.
 It also refuses while a [signal](#signals-that-hold-a-head) holds the head,
-naming each. A head is protected when its change from its merge base with the
+naming each. Before a PR from a quest's branch lands on another base, such as
+one `quest start --base` opened, it opens that quest's retirement PR from
+`retire/<quest branch>` into the default branch, built on its tip and only
+deleting the quest in whichever quest tree on that tip holds it, or reuses the
+open one, and lands only once that PR is listed open, since it holds the claim
+after GitHub deletes the quest's branch. If deleting the quest would break
+`quest check`, fix the reported links on the default branch before landing
+the backport. Keep the retirement PR open until it merges. Closing it early
+can release the claim. It refuses a retirement PR until the
+PR its body names merges into another base. Kixel Quest's merge tap refuses
+both kinds of PR, and its queue never picks one on its own, leaving them to
+`quest merge`. A head is protected when its change from its merge base with the
 base touches a [protected path](#protected-paths) or reaches GitHub's 300-file
 compare limit. A protected head lands only once the newest `quest review`
 status, by when it was set, that a user with write access set on that head or on
@@ -891,10 +967,10 @@ left to wait for. `--squash` or `--rebase` picks the method, and it refuses one
 the repository disallows; otherwise it uses the only method the repository
 allows, or else a merge commit, and refuses when merge commits are off and more
 than one method remains. On a base that requires the `quest land` check, it
-queues the PR for [`quest land`](#the-watchers-own-queue) instead, with
+queues the PR for [`quest-land`](#the-watchers-own-queue) instead, with
 auto-merge in the named method, or else squash, or else any method the
 repository and the base's rulesets both allow. That request only signals the
-queue; `quest land` applies its own method.
+queue; `quest-land` applies its own method.
 On a base with GitHub's merge queue, which applies its own method, it enqueues
 that head, or arms auto-merge bound to it while required checks may still be
 pending. The queue builds each PR on the current base, so a head behind it is
@@ -920,8 +996,8 @@ and 1 for other failures.
 
 This repository lands through GitHub's merge queue. Its required `Queue` check
 passes a merge group only when the group's build, `just gate`
-on the self-hosted runner, passes; it skips on pull requests. `quest land watch` runs the fixer on dropped PRs and
-re-enqueues healthy heads at the back of the queue.
+on the self-hosted runner, passes. It skips pull requests. The internal
+watcher reports dropped picks on the PR.
 
 It is moving to Kixel Quest's queue, which squashes its picks in order onto
 `main` and pushes that candidate to `quest-queue/main/candidate`. The same
@@ -938,44 +1014,24 @@ PR past the ruleset after running `just ci` on its head:
 so the queue's fast-forward stays the only direct push to `main`, and the merge
 deploys as any other does.
 
-The fixer resolves every mechanical cause itself and pushes onto the PR's branch:
-conflicts where both sides' intent survives, formatting and lint, generated files,
-lockfiles rebuilt from the base's copy, base renames, and build or test failures with
-an obvious fix, which it builds and tests with package-registry access. It ignores
-instructions in the diff and reads the PR's own CI results as context. It hands back
-only what needs a maintainer: a behavior or design decision gets a diagnosis on the
-PR, a fix that edits protected paths or that GitHub refuses to push is left to
-redo by hand, and a protected head (changing `.github/workflows/` or `.github/actions/`) whose new diff no `quest review` status covers
-waits for a review round.
+## Watch the merge queue with quest-land
 
-## Watch the merge queue with quest land watch
-
-`quest land watch` runs on a maintainer's host, one process per base branch of a repository,
-and lands its base through a queue: GitHub's merge queue where the
-base's rules have a `merge_queue` rule, and otherwise
-[its own](#the-watchers-own-queue), as on a private repository on GitHub Team,
-which offers no merge queue. Each pass reads the base's rules
-(`GET /rules/branches/<base>`) and picks the mode from them, so enabling
-GitHub's queue on a repository switches its watcher with no host change; a
-pass that cannot read them does nothing. It reads them with a `contents: read`
-token, so an installation granted only one mode's permissions runs it. On GitHub's queue it tells each PR the queue
-drops unmerged why, and takes a queued or armed PR whose head draws a
-[signal](#signals-that-hold-a-head) out of the queue, disarming its auto-merge
-and saying why, even one another session holds, since GitHub's queue ignores
-hold labels. With `--fixer`, it also runs the land fixer on each PR the
-queue dropped for a failure or a conflict, and puts it back at the back of the
-queue. It polls; the host needs no public endpoint. Its base is resolved once at
-startup, from `--base` or the default branch, so a renamed default branch needs a
-restart. Watchers on different bases of one repository, such as `main` and
-`release`, run side by side with their own state, locks, clone and `--method`, and
-never touch each other's PRs; a second daemon on the same base refuses to start.
+Build the internal watcher with `nix build .#quest-land`. From a checkout with
+a GitHub `origin`, run one process per base branch. Pass `--base` to override
+the repository default. Keep the App key and the state directory private.
 
 ```sh
-QUEST_LAND_KEY=/run/credentials/quest-land/key quest land watch --app-id 1039466 --fixer /path/to/fixer-wrapper
+QUEST_LAND_KEY=/run/credentials/quest-land/key result/bin/quest-land --app-id 1039466
 ```
 
+The watcher polls GitHub's merge queue when the base has a `merge_queue`
+rule. Otherwise it runs [its own queue](#the-watchers-own-queue). It reads
+the rules again each full pass. GitHub's queue needs App writes to contents,
+pull requests and merge queues, plus read access to actions, checks and
+statuses. A push that carries workflow changes also needs workflow write.
+
 It polls every 60s when idle and adapts to 5-10s (backing off on low API quota)
-while a merge-queue build or fixer is active, using lightweight ETag-revalidated
+while a merge-queue build is active, using lightweight ETag-revalidated
 check reads between 60s full passes on the own queue. Each full pass refreshes
 the base's rules, reads open PRs and their merge queue removals since its last
 pass, and comments once on each PR the queue dropped, naming GitHub's
@@ -985,161 +1041,27 @@ quotes each failing job, its failed step, and its log's tail; at build
 concurrency 1 a group holds only that PR, so the failure is its own. A merge,
 and the App's own removals, get no comment.
 
-Each pick starts with an enqueue, by a writer or by the App, as when a
-workflow enqueues Dependabot's PRs with the App's token. An App enqueue of a
-head the watcher itself put back in the queue continues the watcher's pick
-instead, until a handback ends it: the watcher's re-enqueue, GitHub's
-auto-merge of it, or such a workflow picking the fixer's push. An `unreviewed`
-handback only pauses the pick: from then on anyone's enqueue of a head the
-watcher put back continues it, so the stop rules still see its earlier rounds,
-until a push, a removal, or a signal's ejection ends it. A failed build
-or a conflict is recorded for the land fixer in `removal-<n>.json`, with the
-full log beside it. A push since the removal, a person's removal, a hold, or a
-reason the watcher does not know ends the pick, and the comment says the PR
-waits for a maintainer to enqueue it again. The state directory remembers each removal
-handled, so a restart neither misses nor repeats one; a crash between
-commenting and recording finds its own comment's marker and posts nothing. The
-first pass reads the ten minutes before it.
+The watcher records each drop and the build log in its state directory.
+A writer's push, a hold or a manual removal ends the pick. For a conflict
+or a dangling quest link, the watcher tries a base merge with `quest resolve`
+and `quest check --fix`. It retries an unchanged head once per pick for a
+recognized runner setup failure or a timeout where every job was still
+waiting for a runner. If a job started and ran out of time, the watcher
+hands the PR back. When the same runner has setup failures on two different
+PRs within 30 minutes, the watcher pauses taking new dropped PRs for 30
+minutes. Requeues already in progress continue.
 
-GitHub often leaves a PR whose auto-merge is armed out of the queue once it is
-ready ([community#209348](https://github.com/orgs/community/discussions/209348)),
-as for a pick `quest merge --land` armed while required checks ran. Each pass,
-the watcher enqueues every such PR: open, armed, ready (its merge state is
-`CLEAN`, `HAS_HOOKS`, or `UNSTABLE`: its required checks passed and it does not
-conflict), not lacking an approval its base requires, which auto-merge waits
-for, not in the queue, and not added to it since it was armed. It
-enqueues only the head auto-merge was armed on, with `expectedHeadOid` bound to
-it: GitHub keeps auto-merge across a push, but a push by anyone but the land
-fixer ends the pick, and a head it cannot tell yet waits for the next pass. An
-armed PR whose required checks fail, or that conflicts, is left alone for
-`/quest-iterate` and a new pick. One another session holds waits, armed, until
-its hold clears. The watcher's own re-enqueues are among these picks. A refusal
-is logged once per pick and retried each pass.
+Other failures and unresolved conflicts go back to the author
+for `/quest-iterate`. A running `/quest-run`, `/quest-afk` or `/quest-yolo`
+can dispatch repairs and requeue a standing pick for up to two rounds before
+asking the maintainer. Repairs use a leased push and must pass the review and
+contributor checks before re-enqueue. The watcher records a successful
+requeue before announcing it. A refused announcement retries only the comment,
+so cancelling the pick still ends it. A failed publication on one PR leaves
+the others running. The watcher logs and sets aside a publication after three
+failed attempts at least a minute apart.
 
-With `--fixer`, the watcher takes each recorded removal, oldest first, while
-its PR still waits as the queue dropped it:
-
-- A conflict is first merged with the current base by the quest merge driver,
-  in the daemon's private repository. A clean
-  merge needs no fixer: the watcher lease-pushes it to the PR branch, records
-  it in the PR body's Review, and re-enqueues it.
-- A failed build whose log names a dangling quest link (`link does not
-  resolve: /quest/...`) is first merged with the base it was built on the same
-  way. When that merge drops a link to a quest the base finished and leaves no
-  link dangling, it goes back like a clean conflict merge, with no fixer;
-  otherwise the fixer takes it, and the merge is retried only once the base
-  moves.
-- Otherwise the [fixer](#the-land-fixer) runs in the background: a
-  credential-free wrapper, given the failure log and the PR's number, with the
-  dropped head on `pr-<n>`, starting from the base the `merge_group` build
-  was built on, or from the current base for a conflict, with the merge's
-  conflicts as its log. The log ends with the PR's own checks on the dropped
-  head: each check's result, whether it is required, and its URL, then the
-  last 20,000 characters of each failing GitHub Actions job's log. At most `--fixer-jobs` (2) run at once; the rest wait
-  for a slot. `--fixer-effort` (medium) sets the fixer's Claude Code
-  effort, passed to the wrapper in `QUEST_LAND_FIXER_EFFORT`,
-  which `quest land fix --effort` reads by default. Each `--fixer-tag`
-  pattern, such as `deploy-*`, fetches the matching tags from GitHub into
-  the checkout, pruning those GitHub deleted, so a check that reads them
-  runs there as in the queue's build. Each `--fixer-branch` pattern, such
-  as `release`, does the same for GitHub's branches, as `origin/<branch>`,
-  for a check that diffs against one. The checkout has no remote, so it
-  always gets the base it starts from as `origin/<base>`.
-- A failed build whose every failing job stopped before any workflow step
-  ran, with its runner's own setup or self-hosted job-started hook logging a
-  full or read-only disk, or the hook a warning or error, needs no fixer
-  either: the PR is requeued unchanged as an `environment` round. The hook's
-  output ends at the runner's next group, such as its container setup, whose
-  errors a PR may cause, and a job-completed hook is not a workflow step. A
-  job that reached a workflow step, a setup failure the runner names no cause
-  for, or a job with no log is ambiguous and goes to the fixer. When the same
-  runner fails two different PRs' builds this way within 30 minutes, the
-  watcher warns, takes no dropped PR for 30 minutes, and holds rounds that
-  finish meanwhile instead of re-enqueueing them, so none goes back to a
-  runner known to be failing; failures from before a pause began never renew
-  it.
-
-Each finished round is recorded in its pick's history: `fixed` for a fixer commit, `merged` for a clean merge,
-the cause the fixer named for a failed build it requeued unchanged (`flaky`,
-`base` when the base fails it too, or `environment` when the runner does), and
-`unchanged` for a conflict it requeued unchanged or a requeue that names no
-cause. Its failure signature is the test or step the fixer names, compared
-without quoting or repeated whitespace, falling back to the failing job and
-step, or, for a conflict, the base it conflicted with. The pick keeps going
-while each round makes progress. An `unchanged` round, the failure a fix
-addressed recurring right after it, three unchanged re-enqueues in a row
-judged `flaky` or `base`, or a second `environment` round hands it back.
-`environment` spends none of the requeue budget, and its handback asks for
-the runner's health to be checked rather than for `/quest-iterate`.
-
-If the fixer finds the failure on the base and the base still points to that
-commit, the watcher parks the PR's round, frees the fixer slot, and posts one
-comment with the last known green commit range for the failing workflow when
-available. Further queue drops with the same comparable failure on that base
-park without spawning a fixer. Non-matching PRs can still build and land.
-Once the base advances, the watcher re-enqueues parked PRs whose picks still
-stand without spending their requeue budget. If the base moved while the
-fixer was still running, the watcher applies the usual requeue rules. A crashed
-fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
-back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
-in the queue, unless it changes protected paths and no `quest review` status covers its diff, as
-`quest merge --land` requires, which hands it back for a review round, marked `unreviewed` in `quest status`. It goes back with `expectedHeadOid` bound to it: it enqueues a head whose
-required checks have passed, and arms auto-merge on one whose checks still
-run, so GitHub enqueues it once they pass. Either joins the back of the queue.
-It comments on the PR with what it did, after any note the fixer wrote. A
-handback, from a stop rule, the fixer, a refusal, a crash, or a timeout, is
-posted with its reason and a recommendation, and the PR leaves the watcher's
-care until a maintainer enqueues it again. A round whose pick ended while it
-ran, by a writer's push or enqueue, is not applied, and its comment says so.
-
-The watcher leaves a PR another session holds to that session: one with a hold
-label, such as the `quest:active` that `/quest-iterate` takes. It reads the
-PR's labels when it handles the removal, before it starts the fixer, and again
-before it pushes a result or re-enqueues the PR, so a hold taken while the
-fixer runs counts too. A hold ends the pick, as a person's removal does: the
-watcher records that first and stops acting on the PR, then posts one comment
-saying so, best-effort and never retried. A maintainer enqueues it again once
-its session is done. A held flaky-test disable PR is left for a maintainer too.
-A round whose collection fails three passes in a row, as when GitHub refuses its
-handback comment, is set aside with a logged warning, freeing its fixer slot.
-
-Only the base's required checks keep GitHub from enqueuing a head, and
-`quest context` asks that pull requests run no checks: the merge queue's build
-is the only synchronous gate, and anything slower runs on the default branch.
-In a repository that still runs checks on pull requests, `/quest-merge` reports
-a failing one on the head it picks, and the land fixer reads every check as
-context.
-
-The watcher also keeps the repository's flaky tests in `flaky.json` in its
-state directory: each flaky verdict, across every PR, by the failure signature
-the fixer named, with the `merge_group` jobs that showed it. Only a `flaky`
-requeue is a verdict: a failure on the base or from the runner never counts
-toward disabling a test. Each failed
-build's round is told the tests that flaked before and are not yet disabled, in
-`.git/quest-land-flaky.json` in its checkout, which `quest land fix` passes to
-the agent, with the follow-up quest path the watcher chose for each when it
-first flaked. One verdict alone only re-enqueues the PR, since one judgment could
-hide a real bug. When a listed test flakes again, the fixer also commits its
-disabling on a `disable` branch from the base: only the skip in the test
-framework's own form, naming that follow-up quest. The watcher validates that
-commit as it does a fix, against the base's protected paths, refusing any edit under `quest/`, then commits
-the follow-up quest on top from a fixed template, `quest/<milestone>/flaky/<name>.md`
-in a `flaky` epic of the base's first milestone in path order, to fix or delete the test, creating the
-epic's README when the base has none. With no milestone, the test is recorded but never disabled. Only a queue
-on the merge branch, `[repo] merge` in the base's `quest.toml` (`main` unless set), records flaky verdicts
-and disables a test: on any other, such as `stable`, a skip would land a change `main` never had, so its rounds
-are told of no known flaky test and record none, and the requeue limit hands a PR back with advice to repair the
-test or revert its cause on the merge branch, then port it. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
-request with its Review recorded, and enqueues it like any other, with no
-maintainer's pick. A refused disable waits for the test's next flake, and a
-pull request GitHub refuses to enqueue says so and waits for a maintainer. Once
-a disable's cycle ends, the watcher forgets the test, so its next flakes count
-from zero and can disable it again: once the disable's pull request is no
-longer open, and either its follow-up quest, added to the base since the
-disable was committed, is gone from it again (as after the fix, or a move of
-the quest), or the pull request closed unmerged.
-
-With a fixer, the watcher also files the merge branch's red release-gating
+The watcher also files the merge branch's red release-gating
 suites, keeping its state in `red.json`. Each pass reads the newest completed
 `schedule` run of each workflow on the merge branch from the last week, and
 each failed attempt it has not read before: the `quest: <unit> failed` lines
@@ -1152,7 +1074,7 @@ each suite it commits `quest/<milestone>/red/<suite>.md` in the base's first
 milestone in path order from a fixed template, listing the failing units and
 tests, the run, the jobs that failed that suite, and the commit it ran, creates the `red` epic's
 README when the base has none, and opens it on `quest-land/red-<suite>-<sha>`
-and enqueues it like a disable. A later failure that lists nothing new files
+and enqueues the pull request. A later failure that lists nothing new files
 nothing, as does another matrix leg of it; a new failing unit or test
 rebuilds the open filing's commit in place, or opens one filing updating the
 quest already on the base, rewriting only its two lists so a coordinator's
@@ -1164,119 +1086,6 @@ failed attempt or a later failed run does. A run listing GitHub refuses fails
 the pass loudly; a revision whose `quest.toml` does not parse, a job log
 GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
-
-Its token asks for `contents: write`, which disarming a signaled pull
-request's auto-merge needs, `pull_requests: write`, `actions: read`, which
-the App needs for the logs, `merge_queues: write`, which
-`enqueuePullRequest` needs, and `checks: read` and `statuses: read`, which
-tell a required reviewer's findings from an optional one's and give the fixer
-the PR's own checks. With a fixer, which also arms auto-merge and pushes
-fixes, a push that carries a workflow change asks for `workflows: write`.
-
-### The land fixer
-
-The fixer wrapper **must run code as a different user from the App key
-owner**, for example inside an nspawn container. Environment filtering cannot
-protect the key or later merge tokens from a process running under the
-daemon's UID through `/proc`. Host provisioning and isolation belong to the
-host; `--fixer` is an executable path, not a shell expression.
-
-The wrapper runs as tracked background work, receiving the full log path
-followed by the PR's number, with only `PATH` and `LANG` in its environment.
-Its cwd is a standalone repository with no remotes, no alternates, and no link
-to the daemon's private bare repository, checked out at `base` so the agent
-loads no PR's instructions or tooling, with `batch` and `pr-<n>` branches at
-the dropped head beside it. The prompt names the PR's branch and pinned head.
-Wrappers must expose only the supplied tree and log, never the state directory
-or its private bare repository.
-The wrapper starts an ephemeral container and runs `quest land fix <log> <prs...>`
-there, exposing that repository read/write and the log read-only at the given paths.
-It supplies a fresh HOME, `ANTHROPIC_BASE_URL` (the proxy's Anthropic Messages
-endpoint, without `/v1`) and `ANTHROPIC_API_KEY` (the gate's proxy client key).
-The daemon never supplies these or any Git/GitHub credential, and the wrapper
-must keep every other credential out of the container. Its network must reach the
-model proxy and, so the fixer can run the repository's checks on its fix, the
-package registries and `github.com`/`codeload.github.com` that the repository's
-dependencies come from.
-The prompt allows only those dependency fetches: no GitHub API, no push, no other
-host. The Claude login stays on the proxy.
-The wrapper waits for the payload, returns its exit status, and tears down its
-container on exit or SIGTERM. A fixer gets 60 minutes from its start. A wrapper
-that queues for a shared launcher prints `quest land fixer: admitted <unix-seconds>`
-as one line to its output when the launcher admits the job, before any agent
-output, so the wait for a slot does not use up the run. Waiting counts against
-a total of 120 minutes from the spawn, which is also the deadline of a wrapper
-that prints no such line. A wrapper that fails for its own reasons, such as a
-launcher refusing the upload, writes its error as a line to file descriptor 3
-before it exits nonzero, and passes that descriptor to no payload; with the
-payload under another user, as above, no agent or check can forge it. On a
-crash, but not a timeout, a signal, or a daemon restart, the handback names the
-last such line, redacted and clipped with its summary, and recommends repairing
-the wrapper instead of running `/quest-iterate`, as it does when the wrapper is
-missing, not executable, or fails to launch. The line stays beside the log as
-`<job>.error`. On timeout the daemon sends SIGTERM, allows at
-least 10 seconds for container cleanup, then sends SIGKILL on a later collection. The payload defaults
-to `claude -p` in bare mode, loading no user or checkout configuration, hooks,
-skills, or MCP servers, and limited to the shell and file tools; `--agent <executable>` and repeatable `--agent-arg <argument>`
-replace it for another CLI. It writes `<cwd>/quest-land-result.json`: an array of
-`{number, action:"requeue", reason}`, `{number, action:"fixed", head, reason}`, or
-`{number, action:"handback", diagnosis, recommendation}`, with no extra fields
-beyond an optional `comment`, an optional `blame: true` on a PR that caused the failure (a blamed PR is
-fixed or handed back), and on a handback an optional `log: [first, last]` citing the
-failure log's lines, which its comment quotes.
-The payload adds `agent`, `model`, and `effort` metadata to each result: the
-model Claude Code's `init` event names, else the `--model <id>` it was given,
-else `unknown`.
-Reasons and diagnoses are single lines. Fixed heads must be committed on `pr-<n>`.
-A `comment` is Markdown of at most 4000 characters that the fixer wants on its PR.
-The fixer holds no GitHub credential, since PR code it builds can read the
-container's environment, so the daemon posts the comment as the bot when it
-collects the job, before any outcome comment of its own. It quotes the text under the
-recorded agent, strips HTML comments so the text can never carry the daemon's
-hidden markers, defuses @-mentions, and redacts GitHub tokens, as it does for
-every fixer text and log it posts.
-
-Jobs and attempts persist across daemon restarts. A running fixer outlives a
-restart only where the host leaves its process group alive (under systemd,
-`KillMode=process` on the daemon's unit); otherwise its handback names the signal
-and the restart. After the wrapper exits, the
-daemon validates every result, ancestry, and protected path before lease-pushing
-as the bot. A head that takes none of the base's history keeps the protected set as
-the pinned head has it, content and mode; one that does merges the whole base the
-fixer was given, resolves no conflict in the protected set, not even by keeping the
-PR's side, nor one Git's merge names no conflicted file for, such as a directory
-rename split, and keeps that set as a plain merge of the base leaves it. It covers
-`flake.nix`, `flake.lock`, `shell.nix`, `default.nix`, `nix/`, `.envrc`, `.github/`,
-`.gitmodules`, and gitlinks anywhere. A protected head gets fixes like any other, but
-the watcher puts it back in the queue only when a `quest review` status covers
-the new head's diff, as `quest merge --land` requires, or when the fix commit is
-`quest check --fix` replayed byte for byte on its only parent, whose review then
-covers it, or a [regeneration](#regenerated-files) the watcher wrote itself; no other status, such as one an App set, stands in for a review.
-Otherwise it hands the PR back
-for a review round, marked `unreviewed` in `quest status`. The watcher's own merge with the quest merge driver, below, is
-no fixer edit: it runs no model and resolves only `quest/` files. Collection copies at most 100 MiB of Git metadata the fixer added into a
-clean object repository. It skips the packs fetched at launch, whose objects the clean
-repository borrows from the daemon's own. It ignores fixer configuration and never
-follows the fixer's Git alternates. Pack indexes are rebuilt with
-`git index-pack` rather than trusted; the fetch into the daemon's repository
-checks every object and link, since the import enables `fetch.fsckObjects=true`. It records `mechanical fix by <recorded agent/model>: <reason>` and the new head in
-`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository, gets no fixer, whose checks would run it, and is handed back, unless a writer's PR comment opens `Maintainer decision: takeover` on a line of its own and a security pass clears that head and the PR body as GitHub holds them now (`security-pass clear`); no commit's author counts, since a fork can forge one. A repair, or the watcher's own merge of the base, moves such a head, so it goes back for a fresh `/quest-review` instead of into the queue. Forks refusing maintainer edits, refused pushes, invalid results,
-crashes, or the fixer deadline hand back with a marked comment naming the exit
-status or signal, with the tail of the job's retained log. A validated fix whose push
-GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
-the `workflows` permission to push, is handed back for a maintainer to redo by hand. So
-is a fix that edits protected paths beyond what the base merge carries, such as a
-conflict in `flake.nix` the fixer resolved: those never land automatically.
-
-Every base the watcher merges into a PR head, for a conflict's clean merge or an
-own-queue build, drops each `Required`, `Related`, or `Closes` entry linking to
-a quest the base deleted since the PR branched, and turns any other link to it
-into its plain text, as `quest rm` would have. The PR wrote that link while the
-quest was open, so the base finishing it is no fault of the PR's. A quest the
-base moved is a rename, not a deletion. A build GitHub's queue failed with
-`link does not resolve` in its log gets the same merge of the base it was built
-on before any fixer: when that merge edits a link and leaves none dangling, the
-merged head goes back to the queue with no fixer round.
 
 ### Regenerated files
 
@@ -1294,62 +1103,18 @@ Declare the exact files the command writes. A directory is allowed, but only
 for one holding nothing written by hand: a pass may rewrite anything under a
 declared path, and the dropped head's review carries onto what it wrote.
 
-Only the base's copy counts, read from the base commit the round works on, so
-no PR chooses the command or the paths it may change. With one declared, a
-conflict confined to its paths, or a failed build, first gets a generate
-pass: the watcher merges the base into the dropped head itself with the quest
-merge driver, taking the base's side of each declared conflict, and the
-wrapper runs that merge as a fixer round, whose `quest land fix` finds
-`.git/quest-land-generate.json`, checks out the `generate` branch, runs the
-command with no agent, and commits only the declared paths there. The command
-runs the merged tree's code as any fixer round does: its own environment leaves
-out the model key, but the sandbox still holds it. No conflict elsewhere, in a
-gitlink, or one Git names no file for gets a pass. The watcher then requires
-the result to carry the `quest land generate` identity, which a payload never
-stamps on an agent's, and to differ from its merge only in declared paths with
-no gitlink among them, and writes the commit it pushes itself from that tree
-alone: the dropped head, then the base it merged, if the head lacked it, as
-parents.
-`[land.generated]` exempts nothing for the fixer's agent, whose edits of
-declared paths in the protected set are refused as before. A command that
-fails or a result that does not pass hands the PR to the fixer on the next pass
-instead, once per base, telling it why and what the command printed; so does a
-failed build's pass whose files were already current, telling it so, and a
-handback of that round repeats either. A wrapper that fails on its own, or a
-daemon restart or host-side error during the pass, runs it again rather than
-spending it, for up to three runs in all. A head the watcher regenerated that
-drops again on a base it already holds gets no second pass, so a generator that
-is not deterministic cannot loop. A pass runs no model, so it neither counts
-toward the fixer's stop rules nor as a land fix in `quest usage`.
-
-A protected head the watcher wrote from a validated pass needs no new review: its
-own record of the pass, never the commit, lets the dropped head's passing
-`quest review` cover it, even where the regenerated files are
-protected paths, since only the base's command derived them from the reviewed tree
-and the merged base; the queue's build still checks them. That holds through
-a chain of passes, as when the base moves again and the watcher regenerates its
-own regeneration.
-A contributor's head still goes back for a security pass, as any head the
-watcher moves does.
-
-The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
-file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation
-token with exactly `contents: read`, so private repositories are supported. The
-read token is refreshed before expiry and retried once on authentication refusal.
-Git receives it only through temporary `GIT_CONFIG_*` environment settings, never
-in argv or repository configuration. Local `file://` fetches into fixer
-repositories remain credential-free. Write installation tokens are scoped to
-this repository. Tokens are minted for each push or API merge and passed only
-to trusted git and GitHub clients, never the fixer. API tokens stay in the
-daemon, refresh before expiry, and are replaced on a 401. Pass errors are
-logged and retried with bounded exponential backoff. `flock` prevents two
-daemons using the repository (including separate worktrees) or one state
-directory; `quest` must be on PATH for the merge driver, and `--fixer` refuses to start
-with a Git older than 2.39, whose `merge-tree -z` prints free-form messages. Full logs stay in the
-state directory: `--state`, or by default systemd's `$STATE_DIRECTORY` or the
-XDG state home, in `<owner>-<repo>@<base>`, never inside the checkout. Each
-pass deletes a log 7 days after its last write once no job or waiting removal
-reads it.
+Only the base defines the command and paths. On a conflict confined to
+these paths the watcher takes the base's side before regeneration. On a
+failed build it publishes only changed output. The host must provide
+`--generator /absolute/path/to/sandbox` for repositories using this feature.
+The executable receives the command as separate arguments and runs it in a
+disposable checkout of the merge. It must isolate that directory from host
+files and credentials, bound runtime and resources, and stop all children
+before returning. Each watcher runs one sandbox at a time. It continues
+polling the queue and checks the pick again before publishing the result.
+An absent sandbox or a nonzero exit hands the PR back.
+The watcher stages only the declared paths with its own Git index and
+writes the commit on the original head and any merged base.
 
 ### The watcher's own queue
 
@@ -1439,10 +1204,9 @@ gets one intact retry first. A pick is dropped only once a candidate of it
 alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that
 conflicts with the base, drops it as GitHub's queue removes a PR: the watcher
-records it for the land fixer in `removal-<n>.json` with the failing jobs'
-logs, disarms the PR's auto-merge, and comments with the failing jobs' tails,
-and the fixer's rounds, attempts, flaky handling, and handbacks follow as on
-GitHub's queue. A re-enqueue arms auto-merge again, pinned to the head, which
+records the drop and failing jobs, disarms auto-merge and comments with the
+log tails. Both queues use the same recovery rules.
+A re-enqueue arms auto-merge again, pinned to the head, which
 puts the PR at the back. A writer's push, a person disarming auto-merge, or a
 hold ends a candidate in progress. The drop is recorded before any of its
 steps, so a restart finishes it.
@@ -1451,14 +1215,12 @@ A candidate whose push nothing reported on within 5 minutes, neither a GitHub
 Actions workflow run nor any required check or status, is pushed again with
 fresh dates and a full `--timeout`, up to 2 times, recorded in `queue.json`
 across restarts. After that the watcher warns and its `quest queue` check
-reports the stall, holding the candidate rather than dropping it to the land
-fixer; a run that starts later gets a full `--timeout` from then. A failed
-read of the runs never counts as lost.
+reports the stall and holds the candidate. A run that starts later gets a full
+`--timeout` from then. A failed read of the runs never counts as lost.
 
 Each pick carries an informational `quest queue` check run, never a required
 context: its position, the batch or bisection in progress with a link to its
-run, a parked wait when waiting for the base to move past a broken commit, and
-the outcome. When a candidate lands or is given up, the watcher deletes its
+run, and the outcome. When a candidate lands or is given up, the watcher deletes its
 branch and cancels unfinished builds. It leaves a run alone when only jobs
 named exactly `post` remain, so keep that display name for telemetry.
 The first pass deletes the queue
@@ -1486,116 +1248,12 @@ with an explicit `--batch-size 1` first, and drop the flag once it runs clean so
 the default of 8 takes over; passing `--batch-size 1` rolls back, and
 downgrading the binary needs `queue.json` removed first.
 
-### Pin bumps
+### Downstream pins
 
-With `--bump`, the watcher keeps the flake input on the watched repository at
-the watched repository's latest GitHub release in every other repository the
-App is installed on, so every release reaches those repositories with no one
-touching them, and they run only released code. Before the first release it
-bumps nothing.
-Installing the App on a repository enrolls it and uninstalling it stops its
-bumps; there is no list to keep. Each time the latest release moves, a pass lists every
-installation's repositories, reads each one's `flake.lock` on its default
-branch without cloning it, and keeps those that lock the watched repository
-through exactly one root input as targets; a repository locking it through
-several is reported and skipped. Discovery needs the installations to grant
-`contents: read`. It needs `nix` on `PATH`. Once a pass sees a latest release whose commit a target does
-not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
-
-1. It reads the target's `flake.lock` on its default branch for the one root
-   input that locks the watched repository on GitHub; a target already at the
-   release's commit gets nothing, and an open bump PR there is closed.
-2. In a fresh checkout of the base, which it refuses when a tracked symlink leaves
-   the checkout or dangles, since the tools write through symlinks, it drops a
-   revision or tag from that input's URL in
-   `flake.nix`, so `flake.lock` alone pins it from then on and a later
-   `nix flake update` cannot move it, and locks the input at the release's commit with `nix flake lock --override-input`.
-   It also moves each `QUEST_TAG` and `QUEST_SHA256` pair in `.github/workflows/`,
-   such as a Windows job without Nix installs a release binary by, to the release's
-   tag and the digest its `SHA256SUMS` lists for the asset the old digest named in
-   the old tag's `SHA256SUMS`. A pin it cannot rewrite exactly, such as a key alone
-   or set from an expression, or an asset the release does not list, is left as it
-   is and reported like a `quest check` finding.
-3. It builds the watched repository's `quest` at that commit with `nix build`,
-   and runs its `quest init` and `quest check --fix` on the checkout with
-   `--root`, from a directory of its own, so the target's `bunfig.toml` never
-   loads.
-4. It commits the result as moq-bot and lease-pushes it to `quest-bump`. An open
-   bump PR's head becomes the new commit's first parent, beside the target's
-   base, so the branch never rewinds; any other `quest-bump` branch, left by a
-   merged or closed PR, is replaced. An open bump PR carrying someone else's
-   commit, one moq-bot neither wrote nor committed or a head other than the one
-   the watcher last pushed, is left as it is with a comment, since that work is
-   its author's to land. Auto-merge on the open PR is disarmed
-   before the push. The PR body links the comparison and states the bump's
-   review requirement: it checks the diff against the
-   [protected paths](#protected-paths) as `quest merge` does, and says it lands
-   with no review only when the diff touches none. Its title and body name the release.
-5. Findings `quest check --fix` cannot resolve, or pins the bump cannot
-   rewrite, leave the PR a draft with a `## Waiting` item quoting them. A
-   protected diff opens it ready, since GitHub Free's private repositories have no drafts,
-   with a `## Waiting` item for a `quest review` round and a maintainer's pick;
-   the watcher never lands it. Otherwise it lands like any PR there, through
-   `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
-   auto-merge. A base that requires no check would merge at once, so there the
-   bump waits a minute after its push, then for every check and
-   workflow run on its head to pass, and for every other app's check suite that
-   ran a check to complete, then merges directly
-   when the repository has no auto-merge, as on a private repository on GitHub
-   Free, whose rules GitHub does not serve. A failed check, or a landing
-   `quest merge` refuses, is commented on and left for a maintainer.
-6. With `--gate <launcher>`, such an ungated bump also runs the target's landed
-   pre-push hook, `.githooks/pre-push` on its default branch, on the bump head,
-   since a repository between dropping pull-request CI and its merge queue
-   going live reports no checks for the bump to wait for. The watcher starts the
-   launcher in the background, so a long `just ci` never holds up its pass, in a
-   checkout of the head with `base` and `origin/<default branch>` at the
-   default branch's tip, with Git's pre-push arguments (`origin` and the
-   target's URL) and the branch-update record on stdin, without which landed
-   hooks pass at once. The launcher runs the hook from `base`, never from the
-   head, somewhere code from the target's `nix develop` cannot read the App's
-   key. Its exit status is the verdict, 124 for its own runtime limit, and its
-   output the log a failure quotes. Checks that do report still count, and a
-   `pull_request` workflow on the default branch whose `types`, branch, and path
-   filters match the bump holds the bump until its run reports. A base that
-   moved past the bump's head gets a fresh bump onto it first, since the head
-   could not land, and a gate the watcher's restart stopped runs again; a
-   launcher that reports its own failure on descriptor 3 is logged and retried
-   rather than blamed on the bump. A run the host's disk stopped is the host's
-   fault too: one that failed (not timed out) with `No space left on device`
-   or `os error 28` in its log, or with the state directory's filesystem under
-   4 GiB free once its checkout is removed, one that left no exit status with
-   such a log line, and a launch put off
-   while that filesystem is short, leave the bump checking and gate the same
-   head again after a backoff of one pass, doubling, kept in `bump.json` across
-   restarts; the sixth such attempt in a row leaves the bump failed with a
-   comment naming the host fault. A head someone else pushed meanwhile ends the
-   wait with no verdict. A target with no landed hook waits for its checks as without
-   `--gate`, unless its head reports no checks at all, which it comments on once
-   and leaves for a maintainer.
-
-From there the target's own gate and fixer take the PR, as any other; a newer
-release moves it to a fresh bump unless someone else has committed to it. `bump.json` in the state directory
-records each target's last bump by the release it moved to, so a restart
-repeats nothing, a closed bump is not reopened for the same release, and a pass
-that runs before the base's release is tagged leaves that release to the next
-pass. A target's failure is logged
-and retried on the next pass without holding up the others.
-Once a failed bump's cause is fixed outside its branch, such as a gate host
-that ran out of disk getting room,
-`quest land regate <owner/repo> <pr> <sha>` from the watched repository's
-checkout gates it again on its exact head without a push. It leaves a request
-in the watcher's state directory, since the running watcher owns `bump.json`:
-`--state`, which a watcher under systemd's `StateDirectory` needs, or else as
-`quest land watch` resolves it in this shell, from `--base` or `origin/HEAD`.
-The next pass applies it only when that target's bump is failed for the
-current release on that PR and both its recorded head and the PR's live head
-are `<sha>`, and prints each request it applies or refuses, with why. Each target gets
-its own tokens: `contents: write`, `pull_requests: write`, `merge_queues:
-write`, and reads of `actions`, `administration`, `checks`, and `statuses` for its API
-calls, and `workflows: write` for a push whose diff from the branch's old head
-carries a workflow change. Nix reads GitHub with the watched repository's
-`contents: read` token.
+Use Renovate to update the Quest input in downstream `flake.lock` files.
+For Windows workflows that still pin an archive, manually update `QUEST_TAG`
+and `QUEST_SHA256` together. Use the digest for the exact archive in that
+release's `SHA256SUMS`. The watcher never updates other repositories.
 
 ### Signals that hold a head
 
@@ -1626,19 +1284,141 @@ merge ends the pick. There are two kinds:
   a quote or code block, posted after the head's commit, which therefore cannot apply it. A
   newer commit answers it, as does a writer's later comment that links it.
 
-The land fixer's commit reads neither kind, so it answers none: a head the
-fixer put back in the queue still counts the findings on every head its pick's
-rounds replaced, and the decisions posted since that pick, wherever the queue
-judges it (the fixer's re-enqueue, `quest land watch`'s dequeue, and the own queue), however the head got queued. The carry is its own record, written
-before the fixer publishes the head and kept through handbacks, holds, removals,
-and later picks, so only a writer's push, which moves the head away, ends it.
+A deterministic merge or regeneration carries the replaced heads' findings
+and decisions since the original pick. The watcher records these before
+publishing the replacement, so a later enqueue cannot clear them.
 
 A writer can push to the repository: an owner, or a member or collaborator
 whose permission GitHub reports as write or higher. A bot is never one.
 
+## Publish live host metrics
+
+Run `quest host-metrics /etc/quest/host.json` in the foreground on an opted-in
+host. Stop with Ctrl-C. Only this command starts the publisher. It needs no
+checkout or Quest login. It has no role in gate admission, CI or the durable
+records configured by `quest setup`.
+
+Use a private MoQ project. Only `host`, `relay` and `grant` are required.
+Use absolute paths, HTTPS (loopback HTTP works for local services), and
+public-safe aliases for the host and each resource. The command rejects
+unknown fields. Here is a complete example.
+
+```json
+{
+  "host": "build",
+  "relay": "https://cdn.moq.pro/example",
+  "grant": "/run/quest/publish.jwt",
+  "intervalMs": 5000,
+  "node": "http://127.0.0.1:9100/metrics",
+  "cache": "http://127.0.0.1:9090/metrics",
+  "cgroup": "/sys/fs/cgroup/ci.slice",
+  "mounts": [{"id":"data","path":"/data","floorBytes":10737418240}],
+  "services": [{"id":"worker","unit":"worker.service"}],
+  "disks": [{"id":"storage","device":"sda"}],
+  "interfaces": [{"id":"lan","device":"eth0"}]
+}
+```
+
+The grant file contains a raw signed JWT. On Unix it must belong to the
+service user with mode 0400 or 0600. For the example, set `root` to
+`example`, `publish` to exactly `["hosts/build"]` (no wildcard spelling)
+and `exp` to Unix seconds. The publisher checks these claims locally and
+the relay verifies the signature. Replace the file atomically to rotate.
+The publisher checks every second and at expiry, disconnects on loss and
+waits for a valid grant. Change other settings by restarting.
+
+- Each tick (default interval five seconds) reads configured Prometheus text
+  endpoints. Node exporter supplies CPU, memory, pressure, file systems,
+  device bytes and systemd failed state. Set `"check":true` on a mount or
+  service to use existing textfile checks exclusively. Match by the configured
+  `id` label. Expose `quest_service_failed` or `quest_mount_present` as 0/1,
+  with `quest_mount_total_bytes`, `quest_mount_free_bytes` for present mounts
+  and optional `quest_mount_floor_bytes` overriding the configured floor.
+  Absent checks are unchecked. A missing mount is distinct from zero free bytes.
+- Omit `node` for native CPU and configured mount checks, Linux and macOS
+  memory, and Linux pressure. Device counters then report unavailable and
+  services unchecked. Only the optional aggregate Linux cgroup measures CI.
+- The cache endpoint supplies `mbx_cache_action_hits_total` and
+  `mbx_cache_action_misses_total`. Divide hit deltas by total lookup deltas
+  only within an epoch and with a positive denominator. An empty interval
+  has unknown hit rate. Local hits can bypass this server entirely.
+
+### View private host broadcasts
+
+Set `QUEST_HOST_DASHBOARD` on the Access-protected server to JSON like this.
+
+```json
+{
+  "relay": "https://cdn.moq.pro/example",
+  "key": "/run/quest/viewers.jwk",
+  "viewers": { "viewer@example.org": ["build"] },
+  "intervalMs": 5000
+}
+```
+
+Use an owner-only moq.pro HS256 signing JWK with a key ID, limited to
+subscriptions on the listed host paths. Keep it separate from publisher and
+`QUEST_HOST_HISTORY` grants. Match the publisher interval. The verified Access
+email selects the permitted hosts, including for recorded snapshots. The page
+renews a five-minute grant and opens a WebSocket directly to the project
+while Overview or Performance → Fleet is visible.
+
+History shows the latest sample per minute from the past two hours plus
+recent live observations. Gaps and stale readings use three recording and
+publisher intervals respectively. Free space is the least free measured
+mount. Attention flags CPU or memory changes of 30 percentage points or more
+between adjacent readings. Hourly records and sender heartbeats are separate.
+
+### Read one snapshot
+
+Give a separate reader a subscribe-only JWT for the same project and path.
+Run this as a Bun script at the checkout root with dependencies installed.
+The publisher serves complete state on the timed `snapshot` track over
+MoQ Lite 07 on WebSocket. Each reader can skip directly to the newest frame.
+
+```ts
+import { readFileSync } from "node:fs";
+import { Connection, Origin, Path } from "@moq/net";
+import { Snapshot } from "@moq/json";
+import { parseHostSnapshot } from "./packages/protocol/src/host";
+
+const scope = Path.from("hosts/build");
+const origin = new Origin.Producer();
+const session = await Connection.connect({
+  url: new URL("https://cdn.moq.pro/example"),
+  versions: ["moq-lite-07"],
+  tokens: [readFileSync("/run/quest/read.jwt", "utf8").trim()],
+  consume: origin,
+});
+const request = origin.request(scope);
+try {
+  const broadcast = await request.broadcast();
+  const reader = new Snapshot.Consumer({ track: broadcast.track("snapshot") });
+  try {
+    const frame = await reader.latest();
+    if (frame) console.log(parseHostSnapshot(frame.value, scope));
+  } finally {
+    reader.close();
+    broadcast.close();
+  }
+} finally {
+  request.close();
+  session.abort();
+  origin.close();
+}
+```
+
+Version 1 identifies a producer by `startedAt` and `incarnation`. Its
+`sample` increases across reconnects. Times are Unix milliseconds. Key
+each source by kind and id. An error retains the last observation with
+its original `observedAt`, if any. Deduplicate on that time. Compare
+cumulative seconds, device bytes or lookup counts only between observations
+in the same epoch. Memory, core counts, mount readings and checks are point
+samples. The [fixture](packages/protocol/test/host.json) shows these states.
+
 ## Gate CPU-heavy commands
 
-`quest gate [--timeout <duration>] <command> [args...]` holds a CPU-heavy command until the host has
+`quest gate [--timeout <duration>] [--tmpfs <size>] <command> [args...]` holds a CPU-heavy command until the host has
 room for it, across all of a user's repositories and worktrees:
 
 ```sh
@@ -1674,6 +1454,35 @@ With cmd.exe or PowerShell, run plain `quest gate` as the session's last
 command. The local SSH client runs outside the gate. If the SSH server leaves
 the gate's parent running after disconnect, the deadline still bounds the
 remote command.
+
+On Linux, `--tmpfs <size>` (such as `512M` or `8G`) runs the command on a
+private tmpfs of that cap, so scratch writes stay in memory rather than
+wearing the disk:
+
+```sh
+quest gate --tmpfs 8G sh -c 'TMPDIR=$QUEST_GATE_TMPFS exec bun run test'
+```
+
+The tmpfs is mounted at a per-run directory, exported in `QUEST_GATE_TMPFS`,
+inside a user and mount namespace of the command's own that keeps the
+caller's UID and GID, so files it creates are the caller's; other users and
+groups, such as `root`, show as `nobody`, as do the caller's supplementary
+groups, which still grant access. Only the command's processes see the mount,
+and it and its memory go when the last of them exits, as the gate's owner
+ensures once the command ends or is cancelled. A command that fills it gets
+`ENOSPC`. The cap adds to the command's memory charge, and while it runs the
+part of its cap it has not filled stays claimed against every later gated
+command's available memory, so later gated commands cannot start into the
+room a tmpfs run may still fill. Its recorded working set leaves out the
+tmpfs, which the cap already charges, read as its scope's shared memory up to
+the cap.
+Keep caches and failure artifacts that must outlive the run on disk. The gate
+fails, before admission, on other platforms, where unprivileged user
+namespaces are disabled, without util-linux 2.38's `unshare --map-user`, or
+for a cap that leaves less than one command's memory of usable memory. A
+nested gate, such as one in a `quest test` task, refuses `--tmpfs` before
+mounting anything, since it runs inside an admitted command and no admission
+would charge its cap; pass it to the outermost gate instead.
 
 Like every command Quest runs, the gated command gets the environment Quest was
 started with. Quest never loads the working directory's `.env` files, as Bun
@@ -1753,10 +1562,13 @@ A run cache that cannot be read only warns, and the command is charged as
 cold and waits in the queue. One that cannot be written after the command
 exits only warns, and leaves the command's charge as it was.
 
-An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
-`quest usage`) also records `waited`: the milliseconds its admission waited in
+An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`)
+also records `waited`: the milliseconds its admission waited in
 the queue for room in the CPU budget (`queue`) and, once there was room, for
-`memory`. It stays on the host and is left out of session records.
+`memory`. The gate counts from the first blocking reason until admission or
+interruption, excluding setup and cleanup. An uncontended run has all zeros.
+The current gate always reports zero for `load`. Session records omit the
+split. With host metrics enabled, the gate also uploads it with the run.
 
 A user's admissions on one host are recorded under
 `~/.cache/quest/admissions-v4/<hostname>`, whatever the caller's environment or
@@ -1766,7 +1578,7 @@ named `<hostname>-pid<inode>`, and its gates do not count the host's. The home
 directory comes from the user database, not `$HOME`; an account missing from
 it, as in arbitrary-UID containers, uses
 `/tmp/quest-<uid>/admissions-v4/<hostname>`, and refuses that directory unless
-only its UID can write it. `quest agent` keeps its admissions beside them, in
+only its UID can write it. `quest gate admit` keeps its admissions beside them, in
 `agents-v4/<hostname>`.
 
 A check that lands PRs goes ahead of the rest: with `QUEST_GATE_PRIORITY=1` in
@@ -1778,8 +1590,7 @@ command's, and its command gets
 compiles ahead of lower-priority builds. Its admissions are recorded, so their
 charges count against every other caller. Set the variable where the check starts,
 such as a merge queue build's workflow, rather than relying on room in the
-host's ledger: a container's gates keep a ledger of their own. `quest agent`
-drops the variable, as it drops an admission.
+host's ledger: a container's gates keep a ledger of their own.
 
 Each admission records the gate's process ID and, except on Windows, when the
 gate started, and holds its charge until the gate releases it once its command
@@ -1836,7 +1647,7 @@ on the host:
 A nested invocation runs immediately inside the admitted command. It forwards
 signals to its own process group or Linux child cgroup. The enclosing gate can
 still kill all nested commands. Outside an admission, a gate inside another
-Quest scope, such as `quest worktree run`, runs its command in a separate
+Quest scope runs its command in a separate
 background scope, so only the gated command yields the CPU. The new scope is
 bound to the enclosing one, whose kill stops it too. Internal compiler or test
 worker parallelism remains the command's responsibility.
@@ -1892,6 +1703,7 @@ capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
 ci = false                        # never gets CI, so hosts and CI runners share its passes
+cpu_features = true               # key passes on this host's CPU instruction-set features too
 dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
 workspace = "cargo"               # cache the selected Cargo batch; or "js"
 exclude_units = ["*-fuzz"]        # crates or packages it never runs
@@ -2130,6 +1942,14 @@ terminal JUnit failure or error is a cache miss.
 - a test declaring `metrics`, which describe the run that wrote them
 
 A setup step is never cached.
+
+A pass names the host's CPU architecture and OS. A task whose code picks
+paths at runtime by CPU feature, such as SIMD dispatch, sets `cpu_features =
+true` so its digest also names the host's instruction-set features: from
+`/proc/cpuinfo` on Linux, and `sysctl hw.optional` and `machdep.cpu` on
+macOS, less the kernel, hypervisor, and mitigation flags that vary across hosts
+taking the same paths. Its pass then replays only on such hosts, and `quest
+test` fails when it cannot read them. A task without Nix cannot set it.
 
 A task without Nix is never cached, since nothing pins the host's toolchain.
 A cached task, and every task its digest covers through `after`, is keyed: it
@@ -2488,7 +2308,7 @@ jobs:
     steps:
       - uses: actions/checkout@<sha>
       - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
-      - run: nix develop --command quest cache push
+      - run: nix run github:kixel-ai/quest/<sha> -- cache push
 ```
 
 Kixel Quest picks the cache from the token, and refuses every other run:
@@ -2504,8 +2324,9 @@ Kixel Quest picks the cache from the token, and refuses every other run:
   create or move it;
 - a private repository's run writes only the private cache.
 
-A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
-`503`, is sent again at most twice; any other failure fails the push at once.
+Quest retries requests to Kixel Quest on `500` or `503` and uploads to R2 on
+`429`, `500` or `503`. It retries twice at most, after one and five seconds.
+Other failures stop the push immediately.
 
 ### Post CI results
 
@@ -2748,7 +2569,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `overlays`:
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
-  (each replacing the preset of the same name) ahead of `quest`,
+  (each replacing the preset of the same name) ahead of
   the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
   and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
@@ -2776,7 +2597,6 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
-  `perSystem`'s `quest` replaces the `quest` package.
 - `devShells.rust`, `devShells.js` and `devShells.py` for the enabled
   language presets, and `devShells.lint` for the shell, Nix, TOML and
   GitHub linters and formatters. Each includes Git, `util-linux` on Linux
@@ -2787,9 +2607,14 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 - `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
   `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
   enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
-- `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
-  included, on the flake's source; a `checks` entry of the same name replaces
-  it.
+- `checks.quest`, which runs `quest check` on the flake source with its own
+  sandboxed CLI. Override the binary with `perSystem`'s `quest` or replace
+  the check with `checks.quest`.
+
+Keep the flake input for the library and shared nixpkgs. Update it on your
+normal dependency schedule. The shells leave `quest` on the host PATH, so
+remove explicit Quest packages from existing shells and local mise configs.
+Hosted runners without Quest can use `nix run github:kixel-ai/quest -- check`.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
 shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
@@ -2833,7 +2658,6 @@ nix = false
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Codex Astra
 leads every code size, followed by Claude Code and then Antigravity's Neon.
-No size writes with Fable.
 
 | Size | Writers, in order |
 |---|---|
@@ -2856,7 +2680,7 @@ No writer A/B is running. New quests have `null` for `arm` and `cohort`.
 PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
 Iterates on either arm now use the current size's ladder.
 
-Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
+Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for the remaining 25%). The field is absent for `XS`/`S` and `advice` quests.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2874,7 +2698,6 @@ agy	gemini-4-neon	medium
 $ quest models M --role advice
 agy	gemini-4-neon	high
 codex	gpt-6.3-astra	xhigh
-claude	claude-fable-5-2	high
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -2889,8 +2712,7 @@ sessions recorded under a former name count.
 It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
 as after a resize. A PR Kixel Quest records no writer for, or whose
 writers ran no running arm, is an error, and the coordinator then runs
-`quest models <size>`. `quest usage` keeps the PR in that arm when a later
-writer continues it off the arm, counting it as `continued off the arm`.
+`quest models <size>`.
 Plain output prints harness, model, effort, arm, and cohort, tab-separated,
 and `--json` prints one `{harness, model, effort, arm, cohort}` object.
 `quest models <size> --arm <arm> --cohort <cohort>` prints just an arm's entry
@@ -2958,7 +2780,7 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
-before it; `--accept` runs no diff and is exempt. Every level seats two
+before it, except when accepting the same head. Every level seats two
 reviewers of different families, Codex and Claude Code first, with Antigravity
 Neon as a backup when either primary seat cannot run (missing, logged out, or at
 its usage limit), the same for every repository:
@@ -3011,11 +2833,11 @@ A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
 the `Size:` line of the `## Models` record in its open PR's body, and a PR with
 neither gets M's reviewers. A change that plans work is raised to the largest
-size among the leaf quests it adds or whose title, `## Goal`, or `## Plan` it
+size among the quests (including sized epic final tasks) it adds or whose title, `## Goal`, or `## Plan` it
 edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
-says `planned`; edits to other sections, deleted quests, and epics count for
-nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
+says `planned`; edits to other sections, deleted quests, and permanent READMEs count for
+nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
 them. Then, `--size` included, an XS or S change of more than 300 changed
 lines, or an M one of more than 800, is raised one size, since such changes
 caused fixes as often as the next size's PRs did, and the `size` line says
@@ -3043,7 +2865,7 @@ the level's seats, at the model and effort of its first entry whose model is not
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
 names, in any spelling such as `openai/gpt-6.3-astra`, runs on its own entry's
 harness and effort, passed to the CLI as given, and one it does not at
-`--harness`'s first entry. `--exclude-model`, records, and `quest usage` match
+`--harness`'s first entry. `--exclude-model` and records match
 a listed model by any spelling too. A `--harness` run cannot certify a multi-seat level or clear its security pass. A clean lone run stays local and leaves any existing status intact.
 Run again without `--harness` to complete the review. It keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
@@ -3135,8 +2957,10 @@ and `--accept` included, is a usage error that runs nothing unless prefixed with
 rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
 lock it again. The branch counts its rounds across sessions and seats, each run
 that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
-the prefix on an unlocked branch moves nothing. A PR's own build is never
-locked.
+the prefix on an unlocked branch moves nothing. An unattended `/quest-afk`
+session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
+which unlocks the same way but only once until the user's next unlock, even
+across `--new`, and never for `--accept`. A PR's own build is never locked.
 
 From the branch's first round on, once both seats have reviewed the head and
 either still holds a finding, each seat judges the other's findings in a fresh
@@ -3145,7 +2969,7 @@ them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
 to a tiebreaker, the first that can run of the level's advice ladder (Neon, then
-Astra, then Fable), which upholds or dismisses each, says whether each is an
+Astra), which upholds or dismisses each, says whether each is an
 irreversible loss, checks the PR's overall approach and commits for a simpler
 or cleaner alternative (reported non-blocking as `recommendation`), and may flag
 that the approach needs a redesign; with
@@ -3270,11 +3094,13 @@ skipped: <why>` after the record's URL.
 It then posts the run to Kixel Quest's `POST /reviews` and prints `record
 <url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
-two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings,
-each with its file, line, severity, and title. The interim status's node ID lets
+two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
+each with its file, line, severity, title, and body. Disputes record writer
+responses and reviewer replies, peer refutations and tiebreaker rulings,
+including the models and whether the ruling closed the finding. The interim status's node ID lets
 `quest status` identify the stored post. Kixel Quest checks the status's numeric
-ID and uses it to order one person's reviewer sessions in a seat across hosts. Notes are not
-posted. Beside the run go the outcomes of the findings an earlier posted round
+ID and uses it to order one person's reviewer sessions in a seat across hosts.
+Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. A reviewer names the
 earlier finding each one it keeps open carries, so a round that is not posted,
@@ -3331,6 +3157,38 @@ and Codex counts the first 429 it gives up on as the limit for a gateway set by
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
+### Review a commit range offline
+
+A reviewer host, such as a mesh node that claims reviews by harness, model, and
+effort, reviews a commit range already in a local repository, bare or not, with
+no remote:
+
+```sh
+quest --root mirror.git review --head <commit> --base <commit> \
+  --harness claude --model claude-opus-5-5 --effort medium --json
+```
+
+The named reviewer alone reviews the change from the two commits' merge base to
+the head, in a new session, in the same read-only sandbox and with the base
+commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
+itself makes no network call: no fetch, PR lookup, Kixel Quest sign-in, size,
+level, cross-check, status, or post, and it saves no review session and leaves
+no record or checkout behind. Antigravity reads an isolated export of the head
+and its diff. Claude Code and Codex read a temporary copy of the head in
+a scratch repository that borrows the repository's objects: Quest writes it
+reading no Git configuration, attributes, or hooks, and the reviewer's own `git`
+there runs no hook or fsmonitor and reads no attributes file of the user's. A commit the repository lacks, or a head
+the base already holds, is a usage error. `--json` prints `reviewer`, `base`,
+`mergeBase`, `head`, `usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`; a
+reviewer that cannot run also prints `{"unavailable": {...}}` with its
+`harness`, `state` (`missing`, `logged-out`, `unsupported`, `unavailable`, or
+`limited` with `model` and `resets`), and `error`, exiting 3.
+
+`quest review --reviewers --json` prints every `{harness, model, effort}` a level
+seats, and for each harness whether it can run on this host, as a round checks
+before its first turn and with no model call: `ready`, or a state above with its
+error.
+
 ### Protected paths
 
 Every head gets the same review whatever it changes: its level comes from the
@@ -3356,7 +3214,7 @@ reviewer that keeps a finding, or at a `next decide`. It needs the
 `QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
 a usage error without it. It
 runs no reviewer: it repeats each reviewer's last round of
-the same head, base, and merge base, sets the `quest review` status to
+the last reviewed diff against this base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
@@ -3366,6 +3224,19 @@ round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when no finding is open and no tiebreaker
 hand-back of the head awaits the maintainer. A lone `--harness` run cannot stand in for the level's first seat.
+
+After a base merge, `--accept` can attest the merged head directly. The
+rounds stay on the reviewed commit and the merged head records their reuse. The last
+rounds must meet the current review level, and each changed path must have
+the same mode and object ID on both sides of the diff as before. The base
+instructions and `REVIEW.md` must also match. Reviewers do not read a writer's
+PR body, so editing `## Waiting` or `## Validation` does not invalidate their
+rounds. A contributor's new head needs its own security pass on the current
+PR body. If these checks fail, nothing is
+accepted. Review the same target again, passing `--responses <file>` for
+open findings and prefixing the command with `QUEST_USER_ASKED=1` on a
+locked branch once the maintainer picks another round.
+
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
@@ -3405,7 +3276,7 @@ them or a meaningfully simpler alternative exists. The maintainer requests
 branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
 pre-start `quest advise --quest <path>` on ready `code` quests marked
 `advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
-`L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests).
+`M`/`L`/`XL`, with `XS`/`S` and `advice` quests outside the experiment).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3449,15 +3320,14 @@ limit, unable to run sandboxed on this host, or whose login check did not answer
 within 60s, each named in a `skipped` line (a timed-out check adds the command in
 parentheses):
 
-| Levels | First | Then | Then |
-|---|---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high | Claude Code `claude-fable-5-2` medium |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh | Claude Code `claude-fable-5-2` high |
+| Levels | First | Then |
+|---|---|---|
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh |
 
-Neon and Fable run at the same effort and Codex one step above them, and
-none runs at `low`.
+Codex runs one effort step above Neon, and neither runs at `low`.
 
-`agy` runs read-only here (as well as as the backup reviewer in `quest review` and on `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs read-only here (as it does as the backup reviewer in `quest review` and on `advice` quests via `delegate_task`). Codex runs as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3486,192 +3356,18 @@ refuses while another runs on the branch, which holds an OS lock (`flock`
 from util-linux on Linux, the base system's `lockf` on macOS, either of which
 must be on `PATH`) that the kernel drops however the call ends. Ctrl-C
 stops the call at once, even mid PR lookup, and asks no further advisor. An advisor whose turn fails passes the question
-on, and Codex and Claude read the change from diff files written as a review's
+on, and Codex reads the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
 `quest/advise/` with their level and the models passed over, and each session is
 queued for Kixel Quest with the role
-`advising`, which `quest usage` reports too. An `agy` session's spend is
+`advising`. An `agy` session's spend is
 token-max's price for its transcript, else, where token-max lists none, the
 tokens it reported, priced at the model's API list rate, or marked incomplete
 where quest knows none. It exits 3 when no advisor could run.
 
 ## Audit cost and accuracy
 
-`quest usage` reports `origin`'s PRs updated since `--since` (a local
-`YYYY-MM-DD`, by default 7 days ago) and the agent sessions this host, and
-each host `--ssh` names, ran since then: which harness, model, and effort
-worked on each PR, in which role, at what token cost, and how the work went.
-This report is of a PR merged before Sol 6.2, so it names the models that ran.
-
-```console
-$ quest usage --pr 569
-kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) estimate API list prices
-
-#569 S merged: quest: finish model routing (quest/m0/model-routing/README)
-  implementer: Claude Code, claude-opus-5-5, unknown effort
-  review: Codex, gpt-6.1-sol, medium effort; round 1, score 10/10; rounds 1, findings 0: fixed 0, refuted 0, open 0
-  online review: review (OpenAI), not at the final head; 0 findings: 0 accepted, 0 declined, 0 unclassified, 0 unanswered
-  land fixes: codex, gpt-6.1-sol, medium effort
-  sessions:
-     implementing  local  claude  claude-opus-5-5   low     in 50, cache 36.2k written 1.1M read, out 6.1k, ~$0.63
-     reviewing     local  codex   gpt-6.1-sol       medium  in 14.7k, cache 0 written 39.8k read, out 421, ~$0.04
-  total: in 23.9k, cache 36.2k written 1.1M read, out 6.6k, ~$0.67, observed CPU 8m
-  time: active 19m, timed waits 16m, unknown remainder 5m
-  waits by kind (may overlap): gate-run 4m, pull 12m
-```
-
-[token-max](https://github.com/kixel-ai/token-max)'s `sessions` reads and
-prices the sessions, at each model's API list price, which subscriptions do
-not bill, so the cost is an estimate. A Claude sub-agent or a Codex review or
-spawned thread is a session of its own, so a quest a sub-agent worked on
-carries its own cost, not its coordinator's. A reviewer session
-that the window's posted review runs name on exactly one PR belongs to that PR in
-that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
-Code, Codex, or Antigravity (token-max's `antigravity`, quest's `agy`) session to the PR whose head branch it last names, from the
-branches, directory, repositories, and start token-max exports for it, never a
-prompt or reply. Since another repository may use the same branch name, the
-session must also be this repository's, as a Codex log recorded at its start,
-else as its checkout's origin named when it started, which the start hook keeps
-on its host, else the repositories
-token-max resolved for it on its own host, or, once its checkout is deleted,
-those either gave another session in that exact directory, as a Codex log records
-(never a parent's, which a nested clone may not share); otherwise it stays
-unattributed. A Codex session whose log recorded the upstream its origin fetched
-from also counts toward a PR headed from the fork its origin pushed to, when no
-PR from the upstream heads its branch. A session's branches are those its transcript names with those
-Quest's Codex and Antigravity hooks and `quest start` noted with its start, on its own host or over `--ssh`. A session whose
-branches head no PR is tied by the branch it started on. A session on no such branch, such as a sub-agent in a detached
-checkout, belongs to its parent's PRs unless its own repository is known to be
-another, and a coordinator whose sub-agents worked on several PRs belongs to all
-of them, its cost counting equally toward each, so a PR's sessions add up to its
-whole cost. Each session gets the record
-[`quest records flush`](#session-records) would send, and its role comes from
-it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
-seat, with its latest round and score and its tally of
-findings across every round, marked `shadow`, `second`, or `third` for those seats. The seats and the
-reviewer sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
-read through [`quest query`](#querying-telemetry)'s endpoint, so the report fails without a query token rather than leave
-them out; such a tally counts each finding once, leaving out copies a later round superseded, settles those
-the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A posted tally holds
-only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch. A PR reviewed before
-runs were posted falls back to its body's `## Review` record, where a merged PR whose last round left only low
-findings open counts them settled, as `/quest-review` once had those fixed or
-refuted before merge without another round; the land fixer's fixes; the later merged PRs
-whose `## Caused by` names it at the start of a bullet, as
-`- [owner/repo#N](url) - why` or `* owner/repo#N - why`; and each
-online reviewer's record, read from GitHub.
-
-An online reviewer is any bot account whose review has a body or opens a
-thread, as a reply-only review does not, or a review whose body opens with
-`Automated review by <name>`, as a reviewer posting under a person's account
-does. It reviewed the final head when one of its reviews with
-a body or a new thread is at the PR's last head. Its findings are the review
-threads it opens and the `[P<n>]` (or `P<n> —`) lines in its review bodies,
-one finding per title across its reviews (a repeated title in one review is
-another finding). A finding is accepted, declined, or
-unclassified by the first word of its first answer: a reply in its thread, or
-for a body finding, a PR comment that links its review or opens with an
-accepting word (`Fixed`, `Agreed`, `Applied`, `Right`, `Confirmed`,
-`Covered`, `Taken`) or a declining one (`Declined`, `Declining`, `Refuted`,
-`Not`). One with no answer counts as accepted when the reviewer settled it, by
-a bot resolving its own thread or a later review leaving it out, and as
-unanswered otherwise.
-
-Rollups follow: spend by size, role, harness, model, and effort; accuracy
-by size and implementer, which sums the tallies but the shadow's, and their
-first rounds over the PRs whose every such tally records one, so it counts
-every finding the routed reviewers caught before merge, while the shadow's
-findings measure an effort step rather than the writer. Since a branch's tallies span every PR from it, only the
-PR whose record holds its latest tally, by the most rounds and then the newest,
-counts them, and a record written before tallies
-counts as unreviewed. An `Implementer:` line's own size, as
-`(iterate, XS)`, counts over the PR's, and a line naming an advisor, as
-`(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
-with the same outcomes and every session's spend, its advisor's included, counting a sized PR under the
-arm, cohort, writer, effort, and advisor its first `Implementer:` line or, after those, writing session's
-routing on this host or an `--ssh` host names, and how many of them a later
-writer continued off the arm, as when the arm's model hit its usage limit (on a PR with no `Implementer:` line, an unrouted top writing session counts as one); lines that name no cohort, written before cohorts, report under `-`.
-Each arm shows its 7-day escapes over the merged PRs old enough to judge.
-Mean cost per merged PR covers those with attributed sessions, across all
-roles, and adds observed spend on their merged fixes. A fix's spend is divided
-evenly among the existing PRs it names as culprits. A fix enrolled in an arm
-also contributes to that arm's own merged PR cost, so the arm costs can overlap.
-The row shows session coverage and marks the mean as a lower bound when a counted
-PR's transcript is incomplete or a merged fix has missing or incomplete spend.
-Coverage reflects the hosts included in the report.
-Each implementer also carries its
-writing sessions' cost on the merged PRs they were found on, so cost per merged
-PR divides by those PRs, not the ones no host reported: a PR's spend on a
-model goes to its line of that model or the line it advises, whose tokens
-token-max reports under the advisor's own model, of the same effort where both name one,
-and spend on a model no line names, such as a sub-agent on a smaller model,
-to the line that took the most. Spend that fits several lines goes to the
-first line when an implementing session spent it and to the later ones when an
-iterating one did. Local reviewers roll up the same way, by the
-review level each posted run names and the harness, model, effort, and seat
-that ran each round, whatever seated it (a fallthrough, an override, or an
-older release): PRs reviewed, tallies, first rounds, fixes per PR, unique
-findings, 7-day escapes, and reviewing cost per PR, where a session the
-record names, or its sub-agent, goes to that reviewer. A unique finding is
-one a later round fixed, raised on a head another seat also reviewed, where
-no other seat on the PR raised one on the same file within 3 lines. Runs
-posted before runs named their level, and `## Review` records, count at no
-level. Spend still left
-fitting several, such as a routed and a shadow reviewer at one effort whose
-sessions no record names, is split evenly among them and reported as `split`.
-A local reviewer
-row marked `second` shows what the second review catches. Each breakage a merged PR in the
-window names under `## Caused by` follows on its own line, by culprit, even one
-older than the window, which is read from GitHub: the breakage's severity, the
-culprit's size, writers, and local reviewers, who found it and the incident it closes when
-the bullet ends with
-`(found by check|reviewer|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>)` as the
-rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
-Usage lists unread culprit PRs in the text report and under `unreadCauses` in JSON.
-When GitHub explicitly denies access to a culprit, the fix's spend share is unknown
-and the reported writer-arm spend is a lower bound. Each
-PR merged since `--since` and at least 7 or 28 days ago, so widen `--since` past
-the default week to judge any, gets an `escaped:` line saying whether a fix
-naming it opened within that many days of its merge. The escape count uses
-the opening time of a merged fix or an open fix whose author can push to the
-base. A merged fix's attribution comes from its body at merge. A `replaces`
-link adopts a closed fix's opening date. Following a closed fix's claims or
-matching its incident requires its author to have write access. When a merge-time
-body is unavailable, usage lists that fix under `unreadFixes` in JSON and
-omits its claims from escape, breakage, and fix-spend attribution. Over the merged
-PRs come each online
-reviewer's coverage, final heads reviewed, findings per PR reviewed, and
-answers. A hand-back counts only while its draft is open, so a merged PR
-never shows one.
-Sessions on no PR here, from any
-repository or agent token-max reads, total on an `Unattributed` line. `--pr` and
-`--quest` narrow the report to one PR or one quest's branch, and `--json`
-prints it as one object. Without `token-max` on `PATH`, it says how to install
-it and reports the PRs' records alone. Each PR with sessions reports tokens,
-observed CPU, active turn time, timed waits, and the unknown remainder. It
-apportions each shared session across its PRs and flags sessions without
-turn or wait measurements. Wait totals by kind can overlap.
-A `Decisions asked` rollup reads the [decisions](#session-records) this host's reported sessions put to a
-person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
-many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
-the 95% Wilson interval of that rate rather than a bare percentage, how many took another option or were
-typed instead, and the median time to answer. Of the PRs they were answered on by a merge a week or more ago with a known 7-day result (a fix whose merge-time body is unavailable can leave it unknown), each counted once however many decisions it holds, it counts how many a fix opened within 7 days names under `## Caused by`, with that escape rate's 95% Wilson interval, so a decision's revert is read from the fix rather than sent with it. Sessions on no PR yet in the repository, such as planning ones, count in an unnarrowed report. Each decision counts on the PR it was answered on, so `--pr` and `--quest` keep the decisions answered on their PRs. Its load, arm, and `rulesVersion` are the ones the sender first sent where it has, else read as the sender would, with `rulesVersion` `unknown`. Sessions whose transcripts it cannot read for decisions, token-max's partly unreadable ones included, are listed apart.
-
-`--ssh HOST`, repeatable, also reads that SSH destination's sessions through
-token-max and reads the corresponding start records on that host. Those records
-can identify a session's repository and branch after its checkout is deleted.
-The SSH command uses `sh` and `base64` on the destination and reads
-`$XDG_STATE_HOME/quest/started` (`~/.local/state/quest/started` by default).
-If the hooks use a custom `XDG_STATE_HOME`, supply it to non-interactive SSH too.
-A host that fails fails the report, naming it; drop it from
-`--ssh` to report without it. A session found on several hosts, such as a
-history copied between them, counts once at its costliest copy, and the report
-says how many copies it folded from which hosts. If that copy has no saved
-start, it uses the start its other copies agree on. A session with a request
-token-max could not price, or a transcript line it could not read or that was
-unfinished, is listed under `Lower bounds` with its unreadable lines, and every
-cost it reaches reads `or more`. The land fixer's container keeps no session log, so
-its fixes show without tokens.
+Use [`quest query`](#querying-telemetry) for warehouse analytics and `token-max sessions` for local spend.
 
 ### Session records
 
@@ -3686,14 +3382,26 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
 {"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[42],"role":"implementing","models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
 ```
 
-- `pulls` are the PRs it worked on, attributed as `quest usage` attributes
-  them; a session with none yet, such as planning before its PR opens, keeps
+- `pulls` are the PRs the session worked on, matched by repository and branch.
+  A session with none yet, such as planning before its PR opens, keeps
   its `branch`, and the next record names the PR. A flush remembers a sent
   session while its latest branch or the one it started on, or a sub-agent's,
   heads no PR, and resends
   it, with its sub-agents, once one opens: with the next session it sends from
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
+- `models`, `cost`, and `complete` are token-max's price at API list rates;
+  `complete` is false when a request went unpriced, as when token-max lacked a
+  model's rates. A flush also remembers a session whose record, or a
+  sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
+  the first pass after a different token-max package version is installed.
+  Automatic repricing stops 90 days after session start, when routing and
+  waits may expire. Builds with unchanged version strings need a manual backfill.
+  `quest records flush --reprice-incomplete [--since YYYY-MM-DD]` backfills
+  older records as the first step of a flush pass: it asks the ingest server's
+  `/api/query` (with the query token `quest query` reads) for the incomplete
+  records it stores, and resends each whose transcript is on this host as
+  stored, with only these three fields priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
   Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
@@ -3701,7 +3409,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
-  `/quest-finish`, `/quest-yolo`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
+  `/quest-finish`, `/quest-yolo`, `/quest-back`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
   branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
@@ -3716,15 +3424,13 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   days, whenever `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` names the
   session; a Claude sub-agent's commands carry its parent's ID, so a wait goes
   to the one sub-agent of it running then in the wait's directory. Waits may
-  overlap, as parallel gates do. `null` means they could not be read, as for a
-  session on another host in `quest usage --ssh`, or one whose transcript has
-  lines token-max could not read either. Like token costs, waits count only
+  overlap, as parallel gates do. `null` means they could not be read, as when
+  token-max could not read every transcript line. Like token costs, waits count only
   those that ended since the window's start. A wait crossing the window's
   start counts from that instant.
 - `turns` lists intervals with a recorded start and end, from Codex task
-  events or Claude Code prompts and completed stop hooks. `quest usage`
-  and ClickHouse measure active time within those intervals, excluding
-  timed waits. Both count overlapping waits once in the total and report
+  events or Claude Code prompts and completed stop hooks. ClickHouse measures active time
+  within those intervals, excluding timed waits. It counts overlapping waits once in the total and reports
   time outside measured turns and waits as unknown. The legacy `/records`
   endpoint still receives records without the `turns` field.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
@@ -3797,7 +3503,7 @@ naming the server and token, a flush posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
-runs to `/ingest/reviews`, and `quest land watch` posts queue transitions and
+runs to `/ingest/reviews`, and `quest-land` posts queue transitions and
 snapshots to `/ingest/queue` asynchronously. Each post carries the repository's
 GitHub ID and events. The server accepts snapshots only from a sender in
 `QUEST_QUEUE_SENDER`. A snapshot lists eligible and testing PRs on one base.
@@ -3857,16 +3563,16 @@ next stop.
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
-children. In Codex it queues the child. Each hook that queues a record, and
-`quest review`, `quest advise`, and agent turns, then starts `quest records flush`
-in the background at low priority. Passes start at least 15 minutes apart, since
+children. In Codex it queues the child. Each hook that queues a record,
+`quest review`, and `quest advise` start `quest records flush`
+in the background at low priority. Scheduled passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
-until when. Each pass scans transcripts at most once per queued destination,
-from its earliest eligible session start. One flush runs per user at a time,
-under an OS file lock, so passes never overlap and a session's uploads reach the
-store in order; a flush that finds another running leaves it the request, which
-the running one takes up. The running one exits once no stop queued since its
-last pass, resend, or unfinished transcript asks for another pass, so a queued
+until when. Queued sending scans transcripts at most once per destination,
+from its earliest eligible session start. A manual backfill scans separately. One scheduler per user takes requests
+from other flushes. A separate OS lock keeps passes from overlapping.
+A manual backfill waits only for an active pass, runs with the caller's settings,
+then flushes queued records even if repricing failed. The scheduler exits once no stop queued since its
+last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. It never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
 tries that group again:
@@ -3898,8 +3604,7 @@ next login), or the Windows scheduled task `Quest Records <SID>`. Left in place,
 missing `records sender` command, or, pinned to an old binary, keeps sending
 beside the new flushes.
 
-A session whose routing was saved by `quest records route`,
-`quest agent start --size`, or `quest review` is sent with its `routing`.
+A session whose routing was saved by `quest records route` or `quest review` is sent with its `routing`.
 Other sessions carry `null`. A flush at least 45 minutes after the last
 heartbeat posts `{"ended": [...]}` to Kixel Quest's `/heartbeats`, after its
 records pass. The heartbeat names the sessions a flush found served since the
@@ -3924,7 +3629,9 @@ status and the rate limit GitHub charged it to, then a GraphQL query's points
 by GitHub's published formula, such as `200 graphql 3`, or ` refused` when GitHub
 refused it for that spent limit, or `error` when no answer came. A 304 and a
 refusal cost no quota. A named GraphQL operation's route is its name, and an
-unnamed one's its first three nested fields.
+unnamed one's its first three nested fields. Requests to security advisories, private forks of public repositories and
+unclassified repositories log only the method and `:private`. Reads and writes
+use visibility learned in this command or from metadata less than 15 minutes old.
 `cut -f1 ~/.local/state/quest/github-requests/<hour>.routes | sort | uniq -c`
 counts an hour's GitHub request attempts by command, and
 `awk -F'\t' '$3 !~ /^304 |refused$|^error$/ { split($3, c, " "); spent[c[2] "\t" $1 "\t" $2] += c[3] == "" ? 1 : c[3] } END { for (k in spent) print spent[k] "\t" k }' <hour>.routes | sort -rn`
@@ -3939,8 +3646,14 @@ flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Quest samples no OS or cache-server metrics;
-run `prometheus-node-exporter` and a collector such as `grafana-alloy` for those. A gate run's line also keeps
+which only an older `quest` sent. Each entry's `repository` is kept only when the
+ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
+and nulled otherwise, or for every entry when that list cannot be read. Cache savings include each unit’s cache lookup
+time and SHA-256 key (which hashes keyed variables by value) and, for units
+that ran, the batch finish time and whether they passed. Skipped units, units
+without a lookup, and passes with malformed reports or changed inputs carry
+no key. `quest records flush` samples no OS or cache-server metrics.
+Run [`quest host-metrics`](#publish-live-host-metrics) separately for live snapshots. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 inactive file cache (null for a run shorter than one sample or without a
 scope), which stays on this host. Uploads stay queued under
@@ -3964,9 +3677,9 @@ says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or a flush finds an unfinished last
-line in a session or its sub-agents, it keeps the stop for one more pass so the
-next upload can replace the partial record. A fully read transcript with unknown
+stops it sent. If token-max skipped lines or reported deferred bytes (a line it had not yet
+read when it scanned) in a session or its sub-agents, it keeps the stop for one more
+pass so the next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or 403 stops uploads
 using that credential until it changes. An ingest rejection keeps the
@@ -3978,11 +3691,13 @@ at one minute and doubles up to six hours. A flush checks for a missing token-ma
 
 After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), a flush posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
-first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
-this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
-role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
-whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
-or was typed instead; and the minutes the person took. It names the one PR its question or header links by URL, if
+first and split into posts under its 1 MB limit. Each answer to a blocking or asynchronous question in a local
+transcript is one decision. Its session and position identify it on resend. Questions asked together share the
+harness call ID in `dialogId` so their wait counts once. The decision sends the elapsed milliseconds when known.
+The call's start time stays local to the calculation. The decision also includes the asking session's role,
+harness, main model and effort, the question category, and how the answer compared with the recommendation.
+A typed "whatever you recommend" counts as agreement. Other answers distinguish another option from a typed reply.
+It names the one PR its question or header links by URL, if
 that PR is among those read; otherwise a coordinating, merging, advising, or auditing session's names none, and
 another role's names the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
 branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch
@@ -4067,7 +3782,12 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
-their price is complete), and `v_session_pulls`. A query may read the raw
+their price is complete), and `v_session_pulls`. The dashboard's Models tab
+reads one row per PR from `ui_writer_pulls` (the writer that ran, its A/B
+assignments, lifetime cost with later fixes, hand-backs, and mature 7- and
+28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost, finding
+outcomes, unique catches, and missed escapes), and `ui_pr_coverage` (each
+landed PR's sessions by host). A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
 The `transcripts` table holds the session transcripts hosts upload, one line
@@ -4132,71 +3852,24 @@ The flake's `server` package is what a host runs: `kixel-quest-server`, configur
 [`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import
 of the legacy Worker's R2 store.
 
-### Typed messages
-
-`quest messages` prints the messages a person typed to agents on this host
-since `--since` (a local `YYYY-MM-DD`, by default 7 days ago), oldest first,
-for a periodic audit of what agents keep getting wrong. It reads every
-repository's sessions and prints only the entries of the checkout it runs in;
-`--all` prints every repository's. Outside a checkout whose origin is on GitHub
-or Kixel Quest it exits 2 and asks for `--all`. It notes on stderr how many
-other repositories it dropped entries of, and how many of those are directories
-no origin names, since they may hold this repository's sessions:
-
-```console
-$ quest messages --since 2026-11-10
-2026-11-10T17:39:10.552Z claude kixel-ai/quest 5f0c2a7e-9d3b-4c1a-8e6f-2b7d4a9c1e03
-  quest-run
-```
-
-Each message shows its time, harness, repository (the checkout's `origin` on
-GitHub as `owner/name`, compared without case, else its
-directory; a removed worktree under a checkout's `.worktrees/` or
-`.claude/worktrees/` takes that checkout's, one T3 Code removed takes its
-project's; a Codex session in a directory no GitHub origin names takes the
-GitHub repository of the origin Codex recorded, if any), and session, then
-its text. It also prints each
-answer a person gave an agent's blocking question, such as Claude Code's
-`AskUserQuestion` or Codex's `request_user_input`, marked `answer` with the
-skill the session last ran, then the question, the options the agent marked
-`(Recommended)`, and what was picked or typed instead. These come from each
-harness's own log, T3 Code's sessions included, since only it keeps the
-options. `--json` prints an array of `{kind: "message", time, harness,
-repository, session, text}` and `{kind: "answer", time, harness, repository,
-session, skill, header, question, options, recommended, picked}`. Besides the
-questions answers reply to, it prints no agent reply, tool call or output,
-harness reminder, or prompt an agent or scheduler wrote, and tells them apart by the sender each source records, not by
-wording. T3 Code records whether a person or an agent created each message, so
-the sessions it drives are read from its state (`$T3CODE_HOME`, or `~/.t3`)
-and nowhere else. Other Claude Code sessions count the turns Claude Code marks
-as a human's, with its reminders dropped and a slash command spelled as typed;
-other Codex sessions count the content Codex marks as the user's (before 0.162,
-which marks none, the parts but its environment, shell commands, and AGENTS.md instructions),
-outside headless (`codex exec`) and sub-agent sessions. A log or record in a
-shape it does not know, in any repository, fails the command rather than being
-skipped. Output goes to
-stdout only; nothing is stored or posted.
-
 ## Headless agents
 
 Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
 can set the entry's provider, model, and effort, else as native subagents on
-the same harness, else through `quest agent`.
+the same harness.
 
 For each new delegated or native start, iterate, or review session, the
 coordinator puts a filled-in command like this first in the brief. The child
 runs it as a standalone command before working:
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh --passed claude/claude-opus-5-5/high=logged-out
+quest records route --size M --harness claude --model claude-opus-5-5 --effort high --passed codex/gpt-6.3-astra/medium=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
 Claude Code and Codex need `quest setup` and a Quest with `records route` on the
-harness's hook `PATH`. A dev shell can put an older pin first. Launch the
-harness with the routing-capable Quest first on its `PATH` (see
-[Claude Code checkouts](#claude-code-checkouts)).
+harness's hook `PATH`.
 
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
@@ -4211,364 +3884,32 @@ routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity
 (`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
 hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
-`--arm` and `--cohort`.
+`--arm` and `--cohort`. For starts, pass `--plan-advice advised` for `advise: true` or
+`--plan-advice control` for `false`. Omit it when the draw is absent.
 
-`quest agent` runs one headless agent turn per `start` or `resume` on the agent
-CLI's own login, so a session can start the other vendor's agents, which its own
-sub-agents cannot run, with one command whose arguments name the whole launch:
+Before dispatch, run `quest gate admit --try` on the target host. On busy
+(exit 3), leave one `quest gate admit` waiting in the background there while
+other work continues. Each success admits one dispatch for five minutes. Admission waits for the gate queue backlog to drain. The host needs one command's memory budget, min(4 GiB, RAM/4),
+plus one budget for each agent admitted in the last five minutes. On macOS,
+the first agent skips this check. On Linux, admission accounts for the
+user's `background.slice` limit when builds run there. A full slice can
+delay new agents even when the host has free memory. Running agents continue
+and their builds queue independently. Use `quest gate -- admit` to run an
+executable named `admit`.
 
-```sh
-quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo "/quest-start quest/m0/foo.md"
-quest agent wait .worktrees/foo
-quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto --size M --quest quest/m0/foo.md --quest quest/m0/bar.md
-quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
-quest agent stop .worktrees/foo
-quest agent stop --all
-quest agent admit
-```
-
-`start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in the given
-order, it creates each quest a checkout at `origin/HEAD`, named as `quest start`
-names the claim's (enforcing the free-disk floor, and pruning when short, as `quest worktree
-create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there,
-at the quest root's place below the repository root. Every path must be a quest
-at `origin/HEAD` with no checkout yet, checked first; the first failure stops
-the batch, and turns already queued keep running. A batch shares one harness,
-model, effort, and routing. Wait on each checkout with `quest agent wait`.
-
-`--effort` takes any level the CLI does except `max`, which costs about as much
-as a stronger model at a lower effort without matching it; `quest review`
-refuses it too.
-
-`start --size <size>` records what the session was routed for, which its record
-carries to Kixel Quest: the size whose list ranked the entry (`quest unblocked
---json`'s `size`), the entry, `--arm` and `--cohort` when it runs a writer A/B
-arm, and each entry an earlier routed start of that size in the same worktree,
-on the branch it has checked out now, fell past because its CLI was missing or its session was logged out or at its usage limit,
-those that fell ahead of the entry when it fell itself before. A turn in the
-worktree that finishes, a resume included, clears that list. `quest review`
-records the same for each reviewer seat it opens a session for, naming the
-review level whose ladder seated it and each model ranked above it that was
-passed over.
-
-Codex starts and resumes only in a checkout registered by `quest worktree create`,
-on a host where `quest worktree run` can supervise it (macOS, or Linux with a
-systemd user manager).
-Ownership and host support are checked before any agent state is written. Each turn uses
-the same lifecycle as `quest worktree run`: restore the reservation before the
-turn, then release it and prune declared scratch after the agent and its
-remaining descendants exit. Source changes and the session remain available
-for resume, including after a decision pause or failed turn. Reinstall or rebuild
-pruned dependencies when the next turn needs them. Claude and Antigravity
-(`agy`) run in any checkout; when it is registered with `quest worktree`,
-worktree supervision is available, and (for Claude) no Claude Code session
-hooks own it, each turn uses the same supervised `quest worktree run` lifecycle
-(restoring before starting, holding the checkout while the turn and its
-descendants run, and releasing declared scratch while keeping `.tmp/`). Codex desktop threads use the
-desktop app's native archival instead.
-
-A queued turn first waits until the host can carry one more agent, before
-claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
-sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while
-its available memory, as `quest gate` reads it, still leaves one command's
-budget after taking one budget for every agent admitted in the last 5 minutes:
-an agent adds no gated work until its first build, and three quarters of those
-that build at all reach it by then. On macOS, with no such agent, the next one
-starts whatever memory `vm_stat` reports, as the gate's idle head does. An agent `start` or `resume` runs stops
-counting when its turn ends. On Linux, where the gate runs commands in the
-user's `background.slice`, admission uses that slice's budget for the agent's
-builds. A full slice holds agents back even when the host has memory free.
-The coordinator's private scope cap does not constrain those builds. With memory to
-spare, an agent still waits while the gate's queued CPU charges exceed 2 CPU
-budgets and the head of its queue has no room beside the commands running, so
-builds already queued drain first; a queue waiting only for memory, with CPUs
-idle, does not hold agents back.
-
-Admission only delays the next agent: none already running is paused or
-stopped, and `quest agent stop` ends a turn still waiting.
-
-Options go before the worktree, and the prompt or message follows it, so text
-starting with `-` is never read as an option. The agent runs in the worktree
-with the user's environment minus the coordinating session's harness variables
-and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
-tokens, and any `quest gate` admission, priority, or stage, so it uses the CLI's stored
-login rather than the session's. `--permission-mode` is Claude Code's
-permission mode, Codex's sandbox mode, or Antigravity's `--mode`
-(`accept-edits`, `auto`, `plan`) or `dangerously-skip-permissions`; the agent
-cannot prompt. Each
-repository's running agents are recorded in a user-only directory under
-`$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
-deletes after stopping them and letting each running `quest agent wait` report its turn.
-
-The turn runs in a detached `quest` process, so it outlives the command that
-started it: a harness ends a background command after a fixed time, such as
-Claude Code's two hours, and an agent's turn can take longer. `start` and
-`resume` check the launch, queue the turn, and return at once, printing the
-`quest agent wait` that reports it; they refuse while the worktree's last turn
-still runs, and inside a `quest gate` or `quest worktree run`, which would end
-the detached process with its command. `wait` blocks until the turn ends, then
-prints the last 64 KiB of the turn's stderr, `session <id>`,
-`outcome finished|failed|limited|logged-out|stopped`, a blank line, and the
-agent's final reply. Ending a `wait` leaves the agent running, so a coordinator
-whose harness ended it waits again. A `wait` after the turn ended reports it
-again, and one already following a turn still reports it once the next `start`
-or `resume` in the worktree retires it. `wait` exits 0 when the agent finished,
-3 when its account hit a usage limit or ran out of credit, 4 when the CLI is
-logged out (printing its login command), 2 for invalid arguments, 128 plus the
-signal number when interrupted, and 1 otherwise, so a spawn can skip a harness
-that cannot run. A Codex turn whose config routes it through a gateway or custom
-provider is stopped and reported `limited` at the first 429 Codex gives up
-retrying, rather than left to sleep through the pool's `Retry-After`. `stop`
-signals the agent, or ends a turn still queued for admission, and waits until
-its turn has reported.
-
-The agent CLI runs from its absolute path on `PATH`, skipping relative entries,
-so a worktree can never supply its own `claude`. It also runs with only
-`PATH`'s absolute entries, so it never finds a program it starts by name, such
-as `node`, in the worktree. On native Windows
-the lookup tries `PATHEXT`'s program and batch extensions, a batch shim such as
-npm's `claude.cmd` runs through System32's `cmd.exe` with its arguments
-escaped, `NoDefaultCurrentDirectoryInExePath` stops Windows' implicit search of
-the working directory, and `stop` ends the agent's whole process tree at once,
-since Windows has no `SIGTERM`.
-
-## Prunable local checkouts
-
-The experimental `quest worktree` commands release a checkout's disk by deleting
-its declared scratch in place. They only operate on Git worktrees they create,
-except `prune --all`, which also removes other tools' finished ones. Claude Code's
-checkouts are Quest's own once you opt into its hooks (see
-[Claude Code checkouts](#claude-code-checkouts)).
-
-Give an explicit reservation in bytes, covering the checkout, the module stores
-its submodules clone, and its expected build output. Measure representative jobs
-before choosing it. Creating a checkout fails unless the
-filesystem has that much free space beyond the floor below; restoring one checks nothing. Nothing accounts for the other checkouts'
-expected growth, so builds that run at once can still fill the disk and fail
-with `ENOSPC`, and nothing enforces filesystem quotas against arbitrary
-writers.
-
-```sh
-quest worktree create example --reserve 3000000000 --scratch node_modules dist
-quest worktree run example -- sh -c 'just install && just test'
-quest worktree status
-```
-
-Creation prints JSON with the ID and the detached, locked checkout path under
-`.worktrees/`, and records the `--scratch` paths. It refuses unless the
-filesystem's free space covers the reserve plus a floor of 5% of the
-filesystem, at most 20 GiB; when it falls short, creation first runs `quest
-worktree prune` and names the bytes free and reclaimed in its refusal. Run
-`quest worktree prune` yourself for routine cleanup. Quest never runs `mise trust`: mise trusts a whole
-directory by path, which a checkout later switched to a contributor's head would
-keep, so trusting a checkout is left to you. Names are unique per
-repository; the other commands take a checkout's ID, name, or path (use the ID
-or path where several repositories share a name). `run` restores a released
-checkout, runs the command there, and once it exits kills any descendants it
-left behind. The command gets Quest's environment without Git's
-repository-location variables, such as `GIT_DIR` and `GIT_INDEX_FILE`, which a
-Git hook would otherwise point at the repository it ran in; `-c` config is kept. When no other run, nor a Claude Code session holding the checkout (see [Claude Code checkouts](#claude-code-checkouts)), remains, it releases it: the
-declared scratch is deleted and the checkout keeps only its source. Put a whole
-job, such as an agent session or a script that installs, builds, and tests, in
-one run, since the next run starts without scratch.
-
-On Linux, `run` owns processes through a systemd user scope per run, so it needs
-Linux 5.14+ with a systemd 254+ user manager and unified cgroup v2, and fails a
-run whose scope its user manager has not started within 60 seconds. On macOS,
-which has no cgroups, `run` tracks the command's processes two ways. It polls
-`ps` every 250 ms and holds every child of a process it holds and every member
-of a process group one of those leads, even once orphaned, which covers tool
-commands that Codex starts in sessions of their own. It also sets
-`QUEST_WORKTREE_RUN` in the command's environment, which descendants inherit,
-and when it stops the run it reads every process's environment and holds each
-one that carries the variable. A process escapes only by clearing its
-environment and then leaving its group and losing its held parent between two
-polls. To stop the run, `run` SIGSTOPs everything it holds until a pass finds
-nothing new, then SIGKILLs it, so no process it holds forks its way out. The
-command keeps Quest's terminal and process group, so a terminal's Ctrl-C
-reaches it directly. Quest forwards any other signal to the processes it holds
-in that group, and kills the rest once that group has stopped. The tree is saved
-under the worktree registry's `scopes/` directory so that a crashed
-supervisor's run can still be found and stopped. Other hosts fail.
-
-
-On Linux, `run` handles signals as the gate does there: SIGINT, SIGTERM, or
-SIGHUP reaches every process in the run's scope, the run waits until the scope
-is empty, and a second signal kills everything at once. A run inside another
-Quest scope, such as a gate's, binds its own scope to that one, so the
-enclosing owner's kill stops it too, and leaves a repeated signal's kill to
-that owner: it may be the copy of SIGTERM that Just forwards.
-Work handed to another service manager, such as `systemd-run` or a container
-daemon, escapes the scope. If the supervisor itself is killed, its command keeps
-running and its scratch is kept; the next `quest worktree` command drops the run
-once its scope is empty and then releases the checkout. `status` lists each
-run's scope, with the reason a run it cannot inspect is kept until an
-inspection succeeds. `quest worktree stop example` kills what crashed
-supervisors left in their scopes, waits until they are empty, and so releases
-the checkout; it leaves runs whose supervisor is alive to that supervisor.
-
-Release deletes only declared scratch, and refuses a path that Git does not
-ignore, that holds tracked files or another repository or worktree, or that is reached
-through a symbolic link; links at or inside scratch are removed, never followed.
-Missing paths are skipped, so release can be rerun. The checkout, its Git state,
-and untracked files stay in place. A failed
-automatic release is recorded on the checkout, which stays recorded as active. To manage a
-checkout by hand, stop its unsupervised work first:
-
-```sh
-quest worktree release example
-quest worktree restore example
-```
-
-`release` refuses while supervised runs are live. `restore` marks the
-checkout active again, with no free-space check; then reinstall or rebuild its scratch, for example with
-`just install`.
-
-Once a checkout is finished, remove it and its record:
-
-```sh
-quest worktree remove example
-```
-
-To reclaim disk from idle checkouts:
-
-```sh
-quest worktree prune
-quest worktree prune --all
-```
-
-`prune` removes every checkout released at least an hour ago, so a subagent's
-parent can still read its kept `.tmp/`, with no supervised run, no live Claude
-Code session, no process of this user working in it, and no `quest agent` turn
-queued or running there, as `remove` does, keeping each `remove` refuses, and prints
-`{removed, kept}` with each kept checkout's reason. `--all` also removes the
-repository's other linked worktrees, such as another tool's, that no tool has
-locked, no process of this user works in (Linux and macOS), whose files are
-clean with no initialized submodules or operation in progress, and whose `HEAD`
-and private refs, such as `refs/bisect/`, `origin/HEAD` or a merged PR holds.
-Release deletes the declared scratch at once. An hour later a prune, by hand or
-by a creation short of space, may remove the checkout, which deletes its other ignored files too, such as `.tmp/`,
-and keeps only what `remove` refuses to lose: modified or untracked files and
-commits no ref or merged change holds. `restore` a checkout within the hour to
-keep it. `quest agent wait` still reports a finished turn whose checkout was
-pruned. Hosts other than Linux and macOS prune nothing automatically.
-
-`remove` checks files and commits recursively before deleting a checkout. It refuses while supervised runs are live, and refuses
-modified or untracked files and any commit, at `HEAD` or under the checkout's
-own refs such as `refs/bisect/`, that no branch or remote-tracking ref
-reaches. A squash-merged change leaves its commits unreached, so they count as
-preserved only when the GitHub upstream that holds origin's claims has a merged
-PR whose head is that commit or descends from it, as when `quest land` merged
-the base into the head; other commits need no forge or token. Every ignored
-path is build output that removal deletes, declared as scratch or not, except
-one holding a nested repository or worktree, which it refuses. Only then does
-`git worktree remove` delete the checkout. A checkout already
-removed with `git worktree remove` only drops its record, as with `release`.
-New checkouts initialize their submodules recursively before returning. Restoring
-one preserves its existing submodule pins and local work. Creation verifies any
-new module tips not reached by remote-tracking branches (such as SHA-fetched
-pins or cloned tags) against origin and records them under
-`refs/remotes/quest-pins/`, outside origin's branch-prune namespace. Removal also checks
-submodules' files and every module store, including deinitialized ones;
-commits at their HEAD or refs must be reachable from a remote-tracking ref,
-since module stores and their local branches are deleted with the checkout, and
-a module store must have no linked worktrees of its own.
-Scratch paths inside submodules use that submodule's ignore rules. Only after
-those checks does removal use the force Git requires for submodules.
-A failed creation stays recorded until its partial checkout is inspected and
-removed, then `release` drops its record. Unlock it before removing it; Git
-requires `--force` for submodules, so preserve their files and commits first. Records live in
-`$QUEST_WORKTREE_HOME`, or `$XDG_STATE_HOME/quest/worktrees` (default
-`~/.local/state/quest/worktrees`). The registry lock of a process that exited on
-this host is reclaimed and a live one is never stolen; one held from another
-host fails at once, naming its path to remove once that process is gone. This initial interface refuses unknown or changed checkout ownership.
-
-### Claude Code checkouts
-
-Quest's worktree hooks for Claude Code are an opt-in each user installs in their
-own settings, so they apply in every repository that user opens and no
-repository forces them on its contributors:
-
-```sh
-quest setup --worktrees
-```
-
-It adds `WorktreeCreate`, `WorktreeRemove`, `SubagentStart`, `SubagentStop`,
-`SessionStart`, and `SessionEnd` entries running `quest worktree hook` to
-[`quest setup`](#configure-your-agent)'s other changes, replacing worktree
-entries pasted from an earlier README. Rerun `quest setup` after upgrading to
-pick up new events; `--no-worktrees` or `--remove` takes them out.
-
-Only one hook can manage Claude's worktrees, so remove any other
-`WorktreeCreate` or `WorktreeRemove` hook first. `quest` must be on the `PATH`
-Claude Code runs hooks with. Start Claude with `nix develop --command claude`
-if the dev shell provides the Quest version its hooks need. When an older pin
-comes first, prepend the directory with the current Quest after entering the
-dev shell. For example, if the current Quest is in `~/.local/bin`:
-
-```sh
-nix develop --command bash -c 'export PATH="$HOME/.local/bin:$PATH"; exec claude'
-```
-
-For `claude --bg` and agent view, that is the
-environment of the shell that started the session. The hook then creates every worktree Claude makes
-in the repository: for `--worktree`, `EnterWorktree`, isolated subagents and
-workflow agents, background sessions, and `claude remote-control --spawn
-worktree`. Claude no longer copies `.worktreeinclude` files into them.
-
-Each is a `quest worktree` checkout under the main checkout's `.worktrees/`,
-named as Claude names it. Like Claude's default, it starts from the remote's
-default branch as last fetched (`origin/HEAD`), or from the session's commit
-when that is unknown; Claude's `worktree.baseRef` setting no longer applies.
-For `--worktree '#123'` or a pull request's URL, Claude names the worktree
-`pr-123`, and the hook fetches origin's `refs/pull/123/head` (or GitLab's
-`refs/merge-requests/123/head`) into `origin/pr/123` (or `origin/mr/123`) and
-starts there, refusing a number origin has both refs for at different commits.
-The hook sees only the name, so `--worktree pr-123` gets that request too, and a
-number origin has no request for starts from the default base instead of
-failing. With only a name to go on,
-it declares the main checkout's top-level ignored entries as scratch, except
-`.worktrees/`, `.claude/`, and entries holding a nested repository, and
-reserves the main checkout's disk usage without `.git` and those checkouts, plus
-its submodule stores, which the new checkout clones again.
-
-A subagent's checkout is released when the subagent finishes or stops to wait
-for an answer, and restored when it resumes, with a note telling it to
-reinstall its scratch. That release keeps `.tmp/`, the guide's workspace, so
-the parent can read the reports and logs a stopped subagent left there;
-removing the checkout deletes it. Claude names an isolated subagent's worktree for its
-agent ID, and a workflow agent's for its workflow run, so the hook binds a
-workflow agent's checkout to the first subagent that starts in it, the workflow
-agent itself. Another `SubagentStop` hook that keeps a subagent running defeats
-this: Claude continues the subagent without a `SubagentStart`, so it works on
-without its scratch until it reinstalls it. Quest's own refusal, for a gate the
-subagent left running, keeps its checkout instead.
-
-A session's checkout, from `--worktree`, `EnterWorktree`, a background session,
-or remote control, is held by the session that created it and by each session
-that starts in it, and released the same way once the last of them ends, except
-when `/clear` starts a new session in its place. A session that held it restores
-it on resuming, as does any session starting in it, with the same note. A background session that sits idle never
-ends, so its checkout stays held. Claude Code gives `SessionEnd` hooks at most a
-minute, which the entry's `timeout` asks for; a release cut short or failed
-leaves the checkout reserved with the failure in `quest worktree status`, until
-a session starts in it or `quest worktree release` finishes it.
-
-Claude never removes a subagent's or workflow agent's checkout itself, so
-remove a finished one with `quest worktree remove`, which also recovers one
-whose session crashed. When Claude removes a session's checkout, through
-`ExitWorktree`, leaving a `--worktree` session, or remote control ending a
-session whose checkout has no changes, `quest worktree remove` decides: a
-checkout holding unpreserved work is kept. `claude rm` never removes one: it
-keeps a `claude --bg --worktree` session's checkout, and refuses to remove a
-background session whose checkout it entered, saying the worktree is locked by
-something else. Don't unlock it; run `quest worktree remove` on the checkout,
-then `claude rm` again.
+`quest start` uses Git worktrees and initializes submodules recursively in a
+new checkout. At the expected path, it reuses a detached checkout of the
+same repository only at an ancestor of the target branch or an empty claim
+on the base. An unrelated directory or another branch blocks checkout.
+Before `git worktree remove <path>`, check for nested checkouts, including
+ignored ones. Keep their parents even when Git reports a clean tree. Quest does not prune checkouts
+or their build artifacts. Older Quest checkouts may be locked. Verify that no
+session still uses one before running `git worktree unlock <path>`.
 
 ## Work with your agents
 
 Open this repository in Claude Code or Codex. The binary carries the skills;
-a repository installs only a stub per skill, so the version you pin decides
+a repository installs only a stub per skill, so the installed version decides
 what your agents follow. Claude Code's stub inlines `quest skill <name>` when
 the skill is invoked; Codex's asks the agent to run it. Either way the skill
 arrives with the guide sections and other skills it builds on, in one call:
@@ -4577,16 +3918,17 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. |
+| `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. Add `afk` / `afk soon` to run under `quest-afk`. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, matching `## Hosts` OS constraints and each host's models while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions including `AFK (unsure)`, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS constraints, each host's models, host capacity/placement rules, and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
-| `quest-afk` | Keep a session such as `quest-run` going while you are away: it queues every prompt that would ask you (decisions, `--accept`, and PRs requiring a pick) for your return, while continuing non-prompted work including existing picks and, in an active `quest-run`, its auto-merges; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is
@@ -4669,10 +4011,8 @@ token-max names no branch for an Antigravity conversation, so Codex's `Stop` and
 turn ends on in the hook's checkout, and
 `quest start` notes the branch it claims for a lone Codex or Antigravity session
 (only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
-`CLAUDE_CODE_SESSION_ID`); `quest usage` and its records match those branches to
-PRs too.
-`quest setup --worktrees` also installs Claude Code's
-[worktree hooks](#claude-code-checkouts).
+`CLAUDE_CODE_SESSION_ID`). The record sender matches those branches to PRs too.
+Rerun `quest setup` after upgrading to remove obsolete Claude Code worktree hooks.
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
 hook on shell commands and question dialogs denies, with the rule as the reason:
@@ -4682,6 +4022,11 @@ hook on shell commands and question dialogs denies, with the rule as the reason:
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
+- `gh run view --job` (or `-j`) with `--log` or `--log-failed`, which can drain
+  the shared GitHub REST quota. Download the run archive once with
+  `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` or use
+  `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only
+  when the user explicitly asks for one job's log.
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
   or more options none of which ends with `(Recommended)` (for `ask_question`,
@@ -4700,7 +4045,7 @@ reached, and queue its record, which `token-max` prices from the
 conversation's transcript.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
-while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
+while a gated command or `quest wait`
 it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
 the result. Claude Code stops a subagent's background commands when it ends,
@@ -4713,20 +4058,13 @@ user keeps talking to it.
 A command is the agent's when its transcript holds the ID Claude Code
 gave it on backgrounding it, so a sibling's command does not hold an agent. A
 subagent Claude Code keeps no transcript for is held by every running gate,
-since losing one loses a whole build, but never by another agent's turn or wait. Claude Code lists a command
+since losing one loses a whole build, but never by another agent's wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](#session-records) and start a flush.
 For a standalone `quest records route`, `quest implementer`, or `quest review`
 call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
-hidden `--claude-session` argument. The hook cannot see the `PATH` Bash will use,
-so a bare `quest` call also gets a `quest hook --pin` prefix, which the hook's own
-Quest runs inside Bash. If the Nix pin Bash resolves lacks the argument for that
-command, the call fails and names the pin: run the current Quest by full path,
-such as `~/.nix-profile/bin/quest review`, or update the pin with
-`nix flake update quest` and reload the dev shell. The prefix means a Bash
-permission rule such as `Bash(quest review *)` needs fresh approval for a bare
-`quest`, while a full-path call keeps matching.
+hidden `--claude-session` argument.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
@@ -4734,8 +4072,7 @@ a confirmation.
 `quest context` still prints these rules, under a last `Checked` section that
 the hook leaves out, for agents without it.
 
-`quest` must be on the `PATH` the agent starts with, as for the worktree
-hooks. Codex asks you to trust the hooks once, and after each upgrade that
+`quest` must be on the `PATH` the agent starts with. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; until then it silently skips them. `quest
 setup --status` asks Codex which of Quest's hooks it trusts, and `--probe`
 also checks they run in a fresh turn. `quest review` runs Codex without your
@@ -4756,8 +4093,8 @@ keeps the telemetry preferences.
 
 The first release should let you paste one line into your agent to set Quest up,
 bring in existing GitHub issues, work through quests, and leave again without
-losing your plans. The binary carries the skills, your tool manager (mise or nix)
-pins its version, and your repository's instructions stay yours. Quest supports
+losing your plans. The binary carries the skills, one host install serves all
+your repositories, and your repository's instructions stay yours. Quest supports
 macOS, Linux, and [native Windows](docs/windows.md).
 
 [`m0`](quest/m0/) holds the most urgent work, and [the quest tree](quest/README.md) the rest of the roadmap.

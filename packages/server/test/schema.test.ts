@@ -34,34 +34,36 @@ beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	reader = { url: server.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE };
-	const list = migrations();
-	const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
-	const base = list.slice(0, hostMetrics);
-	expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
-	const start = iso(Date.now() - DAY);
-	const end = iso(Date.parse(start) + 1000);
-	await insert(db, "sessions", [
-		beforeIds(
-			session({
-				session: "legacy-host-metrics",
-				raw: JSON.stringify({
-					shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+	await server.phase("migrate", async () => {
+		const list = migrations();
+		const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
+		const base = list.slice(0, hostMetrics);
+		expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
+		const start = iso(Date.now() - DAY);
+		const end = iso(Date.parse(start) + 1000);
+		await insert(db, "sessions", [
+			beforeIds(
+				session({
+					session: "legacy-host-metrics",
+					raw: JSON.stringify({
+						shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+					}),
 				}),
-			}),
-		),
-	]);
-	const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
-	expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
-		applied: list.slice(hostMetrics, freshness).map((m) => m.version),
-	});
-	await insert(db, "queue_snapshots", [
-		{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
-	]);
-	await insert(db, "host_gate_runs", [
-		{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
-	]);
-	expect(await migrate(server.admin, PASSWORD)).toEqual({
-		applied: list.slice(freshness).map((m) => m.version),
+			),
+		]);
+		const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
+		expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
+			applied: list.slice(hostMetrics, freshness).map((m) => m.version),
+		});
+		await insert(db, "queue_snapshots", [
+			{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
+		]);
+		await insert(db, "host_gate_runs", [
+			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+		]);
+		expect(await migrate(server.admin, PASSWORD)).toEqual({
+			applied: list.slice(freshness).map((m) => m.version),
+		});
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -709,6 +711,8 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	);
 	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 10, at: iso(now - 18 * DAY) }),
+		// Another escape on the same PR counts once in both the numerator and denominator.
+		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 14, at: iso(now - 17 * DAY) }),
 		// Found after its 7-day window: not an escape the rate counts.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),
 		// Found before it merged, by a fix opened while it was still open: no escape either.

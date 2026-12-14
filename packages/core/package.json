@@ -4,6 +4,7 @@
 	"type": "module",
 	"exports": {
 		"./core": "./src/core/index.ts",
+		"./host-grant": "./src/host-grant.ts",
 		"./github": "./src/github/index.ts",
 		"./github/*": "./src/github/*.ts"
 	},

@@ -14,6 +14,9 @@
         "smol-toml": "1.9.1",
       },
       "devDependencies": {
+        "@moq/json": "0.22.1",
+        "@moq/net": "0.22.1",
+        "@moq/qmux": "0.4.0",
         "@types/bun": "1.4.5",
         "@types/mdast": "4.0.4",
         "@types/node": "26.6.11",
@@ -39,6 +42,8 @@
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
+        "@moq/json": "0.22.1",
+        "@moq/net": "0.22.1",
         "commander": "15.1.0",
         "smol-toml": "1.9.1",
       },
@@ -57,6 +62,15 @@
         "smol-toml": "1.9.1",
       },
     },
+    "packages/land": {
+      "name": "@kixel-ai/quest-land",
+      "dependencies": {
+        "@kixel-ai/quest-cli": "workspace:*",
+        "@kixel-ai/quest-core": "workspace:*",
+        "commander": "15.1.0",
+        "smol-toml": "1.9.1",
+      },
+    },
     "packages/protocol": {
       "name": "@kixel-ai/quest-protocol",
     },
@@ -65,7 +79,9 @@
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
-        "jose": "6.2.19",
+        "@moq/json": "0.22.1",
+        "@moq/net": "0.22.1",
+        "jose": "6.3.0",
       },
     },
     "packages/web": {
@@ -266,11 +282,23 @@
 
     "@kixel-ai/quest-core": ["@kixel-ai/quest-core@workspace:packages/core"],
 
+    "@kixel-ai/quest-land": ["@kixel-ai/quest-land@workspace:packages/land"],
+
     "@kixel-ai/quest-protocol": ["@kixel-ai/quest-protocol@workspace:packages/protocol"],
 
     "@kixel-ai/quest-server": ["@kixel-ai/quest-server@workspace:packages/server"],
 
     "@kixel-ai/quest-web": ["@kixel-ai/quest-web@workspace:packages/web"],
+
+    "@moq/clock": ["@moq/clock@0.22.0", "", {}, "sha512-LqkPhA6HKrSkETyvnYI+4SBlzeFTvSvOrQwLJzU7NuEuJCGcD2K2uUfNmPOWj2e1tQd9zwIqzUpN3kfV0+TK/Q=="],
+
+    "@moq/json": ["@moq/json@0.22.1", "", { "dependencies": { "@moq/clock": "^0.22.0", "@moq/net": "^0.22.1", "@moq/signals": "^0.22.0" } }, "sha512-DL11JFUdyzZDzoepfmv2OLmf26Duc4rupL6VOCy2ANpfKhmjOOOxbcJGwHMMOQsCxNobEH+zDGwj24wXO/nZ2g=="],
+
+    "@moq/net": ["@moq/net@0.22.1", "", { "dependencies": { "@moq/clock": "^0.22.0", "@moq/qmux": "^0.4.0", "@moq/signals": "^0.22.0", "pako": "^3.0.3" } }, "sha512-BoT4PERENq+H9zYfwuG2v8xtjqWI2ela5uBiPyWh5Q7n9SfpbE+j1fyG7vKTpHRioxsT4FQzMPPu8giDcsLxdA=="],
+
+    "@moq/qmux": ["@moq/qmux@0.4.0", "", { "dependencies": { "@moq/clock": "^0.22.0" } }, "sha512-MIV4zIJcy9ar6CNy9vHrFbbJtawg3uutDa4TF3hjhKawJW4weA0WoCzFQtuKBQ0KAakpxnvYyQBb/QiL0vvQMA=="],
+
+    "@moq/signals": ["@moq/signals@0.22.0", "", { "dependencies": { "@moq/clock": "^0.22.0" } }, "sha512-kpVpXy0PBfQhe6wqsiOTHO/xkjKy/+NmvabAIQpHUuZDeQLtR1fhxUPxDrI1rXruAEN5mJxG6Vugj2dizemxyQ=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.6", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2" } }, "sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw=="],
 
@@ -554,7 +582,7 @@
 
     "jiti": ["jiti@2.7.0", "", { "bin": { "jiti": "lib/jiti-cli.mjs" } }, "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="],
 
-    "jose": ["jose@6.2.19", "", {}, "sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q=="],
+    "jose": ["jose@6.3.0", "", {}, "sha512-LlJZRLi7aBKfJWPFaikQ28HrxWWDU6a0j6zW0L/N+4rpZ5zdTWuf6QlBwGlsJufZuh/rajqt1Hx4JIZ6LaSqFg=="],
 
     "kleur": ["kleur@4.1.5", "", {}, "sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ=="],
 
@@ -669,6 +697,8 @@
     "node-fetch": ["node-fetch@2.7.0", "", { "dependencies": { "whatwg-url": "^5.0.0" }, "peerDependencies": { "encoding": "^0.1.0" }, "optionalPeers": ["encoding"] }, "sha512-c4FRfUm/dbcWZ7U+1Wq0AwCyFL+3nt2bEw05wfxSz+DWpWsitgmSgYmy2dQdWyKC1694ELPqMs/YzUSNozLt8A=="],
 
     "obug": ["obug@3.0.0", "", {}, "sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw=="],
+
+    "pako": ["pako@3.0.3", "", {}, "sha512-tmrebBBYI5FOw8QICGwJNqE8fotC8R+gwcxOvoFNv+GKehOI6Lc6YBolNcQNnC4v96l1wt7rh102ifD4kVeZAQ=="],
 
     "path-to-regexp": ["path-to-regexp@6.3.0", "", {}, "sha512-Yhpw4T9C6hPpgPeA28us07OJeqZ5EzQTkbfwuhsUg0c237RomFoETJgmp2sa3F/41gfLE6G5cqcYwznmeEeOlQ=="],
 

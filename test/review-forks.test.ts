@@ -17,6 +17,22 @@ afterEach(() => {
 const codex = <T extends { harness?: string }>(outcomes: readonly T[] = []) =>
 	outcomes.filter((each) => each.harness === "codex");
 
+fakes("a private fork of a public repository reviews only its own PR", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 11, body: "Public" }], true, [{ number: 12, body: "Private" }]);
+	writes.privateFork = true;
+	writes.pushAccess["acme/widget"] = true;
+	try {
+		const result = await quest("--root", repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		expect(writes.upstreamLists).toBe(0);
+		expect(writes.attestedIn).toEqual(["acme/widget"]);
+		expect(writes.posts).toHaveLength(0);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("a review from a subdirectory of a fork records on the upstream PR", async () => {
 	const s = setup();
 	const pull = { number: 11, body: "Body." };
@@ -270,6 +286,14 @@ fakes(
 				"record skipped: no open PR from feature into main in upstream/widget; for a PR into acme/widget, pass a base on a remote that fetches from it\n",
 			);
 			expect(writes.attestedIn).toHaveLength(2);
+
+			writes.privateFork = true;
+			const before = writes.upstreamLists;
+			const isolated = await quest("--root", s.repo, "review");
+			expect(isolated.code, isolated.stderr).toBe(0);
+			expect(isolated.stdout).toContain("pass a base on a remote that fetches from it");
+			expect(writes.upstreamLists).toBe(before);
+			expect(writes.attestedIn).toEqual(["acme/widget", "acme/widget"]);
 		} finally {
 			unstubAllGlobals();
 		}
@@ -334,7 +358,7 @@ fakes("a later round checks only what changed since the reviewed head, and the o
 
 const NOTE = { file: "src/lib.ts", line: 1, severity: "low", title: "Name the constant", body: "x says nothing." };
 
-fakes("a low finding is a note: printed, never posted, numbered, answered, or held against the head", async () => {
+fakes("a low finding is a note: printed and posted, never numbered, answered, or held against the head", async () => {
 	const s = setup();
 	const pull = {
 		number: 7,
@@ -716,6 +740,8 @@ test("an Implementer line reads as agents write it", () => {
 	// Comparisons fold the spellings of a listed or retired model, and keep an unlisted one's namespace.
 	expect(sameModel("openai/gpt-6.2-astra", "gpt-6.2-astra")).toBe(true);
 	expect(sameModel("gpt-6.1-sol", "gpt-6.2-sol")).toBe(false);
+	expect(sameModel("openai/gpt-6.2-sol", "GPT 6.2 Sol")).toBe(true);
+	expect(sameModel("anthropic/claude-fable-5-2", "Fable 5.2")).toBe(true);
 	expect(sameModel("internal/gpt-5-mini", "openai/gpt-5-mini")).toBe(false);
 	// So do those of a model no table lists, which runs only when named, so a writer's spelling still avoids it.
 	expect(sameModel("openai/gpt-6.2-astra", "GPT 6.2 Astra")).toBe(true);
@@ -808,13 +834,12 @@ fakes("a status GitHub refuses fails the run, unless the token cannot push, wher
 		const pull = { number: 9, body: "" };
 		const writes = onGitHub(s.repo, [pull]);
 		const head = git(s.repo, "rev-parse", "HEAD");
+		writes.pushAccess["acme/widget"] = push;
 		const fetch = globalThis.fetch;
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			const path = new URL(input).pathname;
 			if (path.includes("/statuses/")) return new Response(JSON.stringify({ message }), { status });
-			const response = await fetch(input, init);
-			if (path !== "/repos/acme/widget") return response;
-			return new Response(JSON.stringify({ ...((await response.json()) as object), permissions: { push } }));
+			return fetch(input, init);
 		});
 		try {
 			const result = await quest("--root", s.repo, "review");
@@ -1377,7 +1402,7 @@ fakes("a review refuses before any reviewer runs when the author's permission ca
 	try {
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code).toBe(1);
-		expect(result.stderr).toContain("collaborators/member/permission");
+		expect(result.stderr).toContain("cannot read the permission of member");
 		expect(reviewed(s.calls())).toEqual([]);
 	} finally {
 		unstubAllGlobals();

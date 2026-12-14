@@ -20,7 +20,7 @@ import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
 import { parameters, queries } from "../dashboards/queries";
 import { sharedClickHouse } from "./clickhouse";
-import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed";
+import { DAY, breakage, finding, iso, pull, round, session, sha, snapshot } from "./seed";
 
 let db: Connection;
 let reader: Connection;
@@ -173,7 +173,7 @@ const merged = (repository: [number, string], number: number, body: string, open
 			sha: sha(number),
 			repo: { id: repository[0], full_name: repository[1] },
 		},
-		base: { ref: "main" },
+		base: { ref: "main", repo: { default_branch: "main" } },
 		user: { login: "actor" },
 		body: `## Caused by\n${body}`,
 		created_at: iso(opened),
@@ -1280,13 +1280,19 @@ test("a repository whose last name another took shows apart, and a reposted roun
 	// `quest review --accept` reposts a round under its repository's name then, and may copy one to another PR.
 	const reviewed = (repository: string, repository_id: number, session: string, model: string) =>
 		round({ repository, repository_id, number: 61, session, model, findings: 1 });
-	await insert(db, "review_rounds", [
+	const rounds = [
 		reviewed("kq/gone", ID.gone, "rq-gone", "gone"),
 		reviewed("kq/fork-old", ID.fork, "rq-repost", "repost"),
 		reviewed("kq/fork", ID.fork, "rq-repost", "repost"),
 		reviewed("kq/fork", ID.fork, "rq-copy", "copy"),
 		reviewed("kq/gone", ID.taker, "rq-copy", "copy"),
-	]);
+	];
+	await insert(db, "review_rounds", rounds);
+	await insert(
+		db,
+		"review_findings",
+		rounds.map(({ repository, session }) => finding({ repository, number: 61, session })),
+	);
 	expect(
 		await rows(
 			db,
@@ -1317,7 +1323,7 @@ test("a repository whose last name another took shows apart, and a reposted roun
 	expect(
 		await rows(
 			db,
-			"SELECT repository, model, sum(finding_count) AS findings, sum(settled) AS settled, sum(fixed) AS fixed, sum(refuted) AS refuted FROM ui_reviewers WHERE model IN ('copy', 'repost') GROUP BY repository, model ORDER BY repository, model",
+			"SELECT repository, model, sum(r.findings) AS findings, sum(r.fixed + r.refuted + r.deferred) AS settled, sum(r.fixed) AS fixed, sum(r.refuted) AS refuted FROM ui_reviewer_pulls AS r WHERE model IN ('copy', 'repost') GROUP BY repository, model ORDER BY repository, model",
 			numbers,
 		),
 	).toEqual([
@@ -1497,6 +1503,11 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 			findings: 2,
 		}),
 	]);
+	await insert(
+		db,
+		"review_findings",
+		[1, 2].map((n) => finding({ repository: "kq/hop", number: 62, session: "rq-late", finding: n })),
+	);
 	await insert(db, "finding_outcomes", [
 		{
 			repository: "kq/hop",
@@ -1526,7 +1537,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 	expect(
 		await rows(
 			db,
-			"SELECT repository, sum(settled) AS settled, sum(fixed) AS fixed, sum(refuted) AS refuted FROM ui_reviewers WHERE model = 'late' GROUP BY repository",
+			"SELECT repository, sum(r.fixed + r.refuted + r.deferred) AS settled, sum(r.fixed) AS fixed, sum(r.refuted) AS refuted FROM ui_reviewer_pulls AS r WHERE model = 'late' GROUP BY repository",
 			numbers,
 		),
 	).toEqual([{ repository: `kq/hop (id ${ID.hop})`, settled: 2, fixed: 1, refuted: 1 }]);
@@ -1651,6 +1662,12 @@ test("clearing an incident ID preserves sibling incidents sharing the same pair"
 		JSON.stringify({ target: { repository: repository[0], incident: "first" }, replacement: { incident: null } }),
 	);
 	expect(await listed()).toEqual([{ ...first, incident: "" }, second]);
+	expect(
+		await rows(
+			reader,
+			"SELECT incident, culprit, fix, found FROM v_reported_breakages WHERE repository_id = 1711 ORDER BY incident",
+		),
+	).toEqual([first, second]);
 });
 
 test("a decision refuses an incident with no indexed fix", async () => {

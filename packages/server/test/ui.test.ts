@@ -16,7 +16,20 @@ import { routes } from "../src/main";
 import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+import {
+	DAY,
+	admit,
+	breakage,
+	finding,
+	iso,
+	pull,
+	repositoryId,
+	reviewRun,
+	round,
+	session,
+	sha,
+	snapshot,
+} from "./seed";
 
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived: never-seen
  * streams by name, then the admitted repositories. */
@@ -33,6 +46,8 @@ const STREAMS = [
 	"queue_snapshots",
 	"review_runs",
 	"sessions",
+	"workflow_jobs",
+	"workflow_runs",
 	"app_repositories",
 ];
 
@@ -123,7 +138,7 @@ test("every panel's query handles an empty store", async () => {
 		),
 	);
 	expect((await data("health")).rows).toEqual([
-		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1, partial_streams: 0 },
+		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 3, partial_streams: 0 },
 	]);
 });
 
@@ -456,7 +471,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("models")).rows).toContainEqual(
 		expect.objectContaining({ model: "writer", rounds_per_pull: 0, escape_pct: null }),
 	);
-	expect((await data("reviewers", filter)).rows[0]).toMatchObject({ seat: "shadow", fixed_pct: 100, per_fix_usd: 1 });
+	// The retired shadow seat stays out of reviewer ROI.
+	expect((await data("reviewers", filter)).rows).toEqual([]);
 	for (const id of ["prCost", "questCost"] as const)
 		expect((await data(id, filter)).rows[0]).toMatchObject({ total_usd: 6, fix_usd: 2 });
 	expect(day((await data("escapes", filter)).rows, "escaped_bugs")).toEqual([
@@ -543,6 +559,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 		round({ repository, number: 3, session: "partial", model }),
 		round({ repository, number: 3, session: "missing", model }),
 	]);
+	await insert(db, "review_findings", [finding({ repository, number: 2, session: "partial" })]);
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
 	]);
@@ -579,9 +596,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 		spend_usd: 6,
 		spend_usd_complete: false,
 		per_pr_usd: 3,
-		per_pr_usd_complete: false,
 		per_fix_usd: 6,
-		per_fix_usd_complete: false,
 	});
 	expect(reviews.find((r) => r.size === null)).toMatchObject({
 		spend_usd: 0,
@@ -1183,6 +1198,13 @@ test("host uploads, late events and record retries reach the distilled operation
 				gateRuns: [
 					{
 						...manual,
+						command: "setup",
+						start: iso(hour + 1100),
+						waitReason: null,
+						waited: { load: 0, memory: 0, queue: 0 },
+					},
+					{
+						...manual,
 						command: "bun test",
 						context: "agent",
 						repository: null,
@@ -1213,7 +1235,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_health WHERE host = 'ops-fixture' ORDER BY hour DESC`,
 		),
 	).toEqual([
-		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
+		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 3, gate_queue_ms: 1400, admit_waits: 1 },
 		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
 	]);
 	// A sender's per-reason split lands beside its single reason; an older sender's run, without one, reads null.
@@ -1224,6 +1246,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_waits WHERE host = 'ops-fixture' AND kind = 'gate-queue' ORDER BY start DESC, wait_reason`,
 		),
 	).toEqual([
+		{ wait_reason: null, wait_ms: 400, waited_load_ms: 0, waited_memory_ms: 0, waited_queue_ms: 0 },
 		{ wait_reason: "load", wait_ms: 500, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
 		{ wait_reason: "queue", wait_ms: 500, waited_load_ms: 0, waited_memory_ms: 200, waited_queue_ms: 300 },
 		{ wait_reason: "load", wait_ms: 1000, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
@@ -1274,10 +1297,25 @@ test("host uploads, late events and record retries reach the distilled operation
 			expect.objectContaining({ context: "agent", repository: "example/other", pulls: [] }),
 		]),
 	);
-	expect((await data("hostWaits", filter)).rows).toEqual(
+	const waits = (await data("hostWaits", filter)).rows;
+	expect(waits).toHaveLength(5);
+	expect(waits).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({ context: "manual", kind: "gate-queue", reason: "load", wait_seconds: 0.5 }),
-			expect.objectContaining({ context: "agent", kind: "gate-queue", reason: "queue", wait_seconds: 0.5 }),
+			expect.objectContaining({
+				context: "agent",
+				kind: "gate-queue",
+				reason: "queue",
+				waits: 1,
+				wait_seconds: 0.3,
+			}),
+			expect.objectContaining({
+				context: "agent",
+				kind: "gate-queue",
+				reason: "memory",
+				waits: 1,
+				wait_seconds: 0.2,
+			}),
 			expect.objectContaining({
 				context: "agent",
 				kind: "agent-admit",
@@ -1352,7 +1390,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			 FROM v_host_health WHERE host = 'ops-fixture' GROUP BY person ORDER BY person`,
 		),
 	).toEqual([
-		{ person: "dev", gate_runs: 3, cache_hits: 3 },
+		{ person: "dev", gate_runs: 4, cache_hits: 3 },
 		{ person: "second", gate_runs: 1, cache_hits: 3 },
 	]);
 });
@@ -1560,7 +1598,9 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	).length;
 	const active = coverage.filter(({ host_status }) => host_status === "active").length;
 	const count = (...statuses: string[]) =>
-		after.rows.filter(({ status }) => statuses.includes(String(status))).length;
+		after.rows.filter(
+			({ status, stream }) => !String(stream).startsWith("workflow_") && statuses.includes(String(status)),
+		).length;
 	expect((await data("health", "days=1")).rows).toEqual([
 		{
 			active_hosts: active,
@@ -2091,6 +2131,11 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 			findings: 1,
 		}),
 	]);
+	await insert(
+		db,
+		"review_findings",
+		[1, 2].map((n) => finding({ repository: repo, number: 1, session: "sub-astra", finding: n })),
+	);
 	await insert(db, "finding_outcomes", [
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 1, outcome: "fixed" },
 		{ repository: repo, number: 1, harness: "codex", session: "sub-astra", round: 1, finding: 2, outcome: "fixed" },
@@ -2108,7 +2153,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	const unlistedModel = modelRows.find((r) => r.model === "unlisted-model")!;
 	expect(unlistedModel.sub_spend_usd).toBeNull();
 
-	// ui_reviewers: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
+	// ui_reviewer_pulls: sub_spend_usd ($1), sub_per_pr_usd ($1), sub_per_fix_usd ($0.50 over 2 fixed findings); unlisted is null.
 	const revRows = (await data("reviewers", `repo=${encodeURIComponent(repo)}`)).rows;
 	const astraRev = revRows.find((r) => r.model === "gpt-6.3-astra")!;
 	expect(astraRev.spend_usd).toBeCloseTo(45.94, 2);
@@ -2128,4 +2173,113 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	expect(cache).toHaveLength(1);
 	expect(cache[0]!.estimated_savings_usd).toBeCloseTo(7.6, 2);
 	expect(Number(cache[0]!.unpriced_cache_read_tokens)).toBe(0);
+});
+
+test("weekly outcomes resolve renames, exclude unanswered prompts and split model spend across ended PRs", async () => {
+	const repository = "weekly/old";
+	const current = "weekly/current";
+	const repository_id = repositoryId(repository);
+	const at = iso(Date.now() - 3600000);
+	await admit(db, repository);
+	await insert(db, "repository_names", [
+		{
+			repository_id,
+			name: current,
+			at: iso(Date.now() - 1800000),
+			source: "seed",
+		},
+	]);
+	await insert(
+		db,
+		"decisions",
+		["agreed", "agreed", "other-option", "override", null, null].map((answer, ordinal) => ({
+			repository,
+			at,
+			ordinal,
+			answer,
+			surfaced: ordinal !== 5,
+			category: ordinal === 5 ? "local-choice" : "scope",
+			role: "planning",
+			harness: "codex",
+			session: "weekly",
+			model: "astra",
+			effort: "medium",
+			rules_version: "v1",
+		})),
+	);
+	const filter = "repo=" + current + "&days=7";
+	const decisions = (await data("decisions", filter)).rows;
+	expect(decisions.find((x) => x.category === "scope")).toMatchObject({
+		surfaced: 5,
+		answered: 4,
+		agreement_pct: 50,
+		alternate_pct: 25,
+		override_pct: 25,
+	});
+	const total = decisions.find((x) => x.all_categories);
+	expect(total?.unasked_pct).toBeCloseTo(100 / 6);
+	expect(decisions.find((x) => x.category === "local-choice")?.agreement_pct).toBeNull();
+
+	await insert(
+		db,
+		"pulls",
+		[1, 2, 3, 4].map((number) =>
+			pull({
+				repository,
+				number,
+				state: number === 4 ? "open" : "closed",
+				updated_at: at,
+			}),
+		),
+	);
+	await insert(db, "queue_landings", [
+		{
+			repository,
+			repository_id,
+			number: 1,
+			base: "main",
+			candidate: sha(1),
+			at,
+		},
+	]);
+	const part = {
+		effort: "high",
+		input: 1,
+		cache_write: 0,
+		cache_read: 0,
+		output: 0,
+		complete: true,
+	};
+	await insert(db, "sessions", [
+		session({
+			repository,
+			session: "weekly",
+			role: "planning",
+			pulls: [1, 2],
+			cost: 116.01,
+			models: [
+				{ ...part, model: "claude-opus-5-5", cost: 66.07 },
+				{ ...part, model: "gpt-6.3-astra", cost: 45.94 },
+			],
+		}),
+	]);
+	const spend = (await data("wasted", filter)).rows;
+	expect(spend).toHaveLength(4);
+	const all = spend.find((x) => x.all_models);
+	expect(all).toMatchObject({
+		closed_prs: 2,
+		merged_prs: 1,
+		wasted_complete: false,
+		merged_complete: true,
+		sub_merged_complete: false,
+	});
+	expect(all?.wasted_usd).toBeCloseTo(58.005, 3);
+	expect(all?.merged_per_pr_usd).toBeCloseTo(58.005, 3);
+	expect(all?.sub_wasted_usd).toBeCloseTo(1);
+	expect(spend.find((x) => x.model === "gpt-6.3-astra")).toMatchObject({
+		wasted_usd: 22.97,
+		sub_merged_per_pr_usd: 0.5,
+		sub_wasted_complete: true,
+	});
+	expect(spend.find((x) => !x.all_models && x.model === null)?.sub_wasted_usd).toBeNull();
 });

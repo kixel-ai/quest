@@ -1,7 +1,7 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -20,10 +20,8 @@ import {
 	HOOK_COMMAND,
 	PACKS_HOOK_COMMAND,
 	type Target,
-	WORKTREE_COMMAND,
-	WORKTREE_HOOKS,
+	hookState,
 	agyHook,
-	PIN_COMMANDS,
 	hook,
 	settingsPath,
 	setup,
@@ -180,7 +178,7 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 		Stop: [handler],
 	};
 	writeFileSync(path, JSON.stringify(theirs));
-	expect(setup(agy, { worktrees: true })).toEqual([`${path}: installed Quest's hooks`]);
+	expect(setup(agy)).toEqual([`${path}: installed Quest's hooks`]);
 	expect(read(path)).toEqual({ ...theirs, [AGY_HOOK_NAME]: installed });
 	expect(setup(agy)).toEqual([]);
 	// An earlier version's entry is replaced where it stands, and a flat event lists its handlers directly.
@@ -251,44 +249,24 @@ test("removing Quest's only settings drops the hooks and env keys", () => {
 	expect(setup(claude(path), { remove: true })).toEqual([]);
 });
 
-test("setup installs the worktree hooks on request, keeps them on rerun, and replaces pasted ones", () => {
+test.each([false, true])("setup strips obsolete worktree hooks and keeps other handlers (remove=%s)", (remove) => {
 	const path = join(tempDir(), "settings.json");
-	const pasted = { type: "command", command: `command -v quest >/dev/null || exit 1; ${WORKTREE_COMMAND}` };
-	const worktree = { type: "command", command: WORKTREE_COMMAND };
-	writeFileSync(
-		path,
-		JSON.stringify({
-			hooks: { WorktreeCreate: [{ hooks: [pasted] }], SessionEnd: [{ hooks: [{ ...pasted, timeout: 60 }] }] },
-		}),
-	);
-	setup(claude(path));
+	const target = claude(path);
+	setup(target);
 	const settings = read(path);
-	expect(settings.hooks.WorktreeCreate).toEqual([{ hooks: [worktree] }]);
-	expect(settings.hooks.SessionEnd).toEqual([
-		{ hooks: [{ ...ours, timeout: 60 }] },
-		{ hooks: [{ ...worktree, timeout: 60 }] },
-	]);
-	expect(settings.hooks.SessionStart).toEqual([
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
-		{ hooks: [worktree] },
-	]);
-	expect(Object.keys(settings.hooks).sort()).toEqual(
-		[...new Set([...CLAUDE_HOOKS, ...WORKTREE_HOOKS].map((h) => h.event))].sort(),
-	);
-	expect(setup(claude(path))).toEqual([]);
-	expect(setup(claude(path), { worktrees: true })).toEqual([]);
-
-	expect(setup(claude(path), { worktrees: false })).toEqual([`${path}: installed Quest's hooks`]);
-	expect(Object.keys(read(path).hooks)).toEqual([...new Set(CLAUDE_HOOKS.map((h) => h.event))]);
-	expect(setup(claude(path))).toEqual([]);
-	expect(setup(claude(path), { worktrees: true })).toEqual([`${path}: installed Quest's hooks`]);
-	setup(claude(path), { remove: true });
-	expect(read(path)).toEqual({});
-
-	const codex = join(tempDir(), "hooks.json");
-	setup({ kind: "codex", name: "Codex", path: codex, hooks: CODEX_HOOKS }, { worktrees: true });
-	expect(Object.keys(read(codex).hooks)).toEqual(CODEX_HOOKS.map((h) => h.event));
+	const other = { type: "command", command: "my-hook" };
+	const stale = { type: "command", command: "/bin/quest worktree hook" };
+	settings.hooks.WorktreeCreate = [{ hooks: [other, stale] }];
+	settings.hooks.WorktreeRemove = [{ hooks: [stale] }];
+	settings.hooks.SessionEnd.push({ hooks: [{ ...stale, timeout: 60 }] });
+	writeFileSync(path, JSON.stringify(settings));
+	expect(hookState(target)).toBe("drifted");
+	setup(target, { remove });
+	expect(read(path).hooks.WorktreeCreate).toEqual([{ hooks: [other] }]);
+	expect(read(path).hooks.WorktreeRemove).toBeUndefined();
+	expect(readFileSync(path, "utf8")).not.toContain("quest worktree hook");
+	expect(hookState(target)).toBe(remove ? "missing" : "current");
+	expect(setup(target, { remove })).toEqual([]);
 });
 
 test.each([
@@ -516,18 +494,11 @@ function sampled() {
 	return { env };
 }
 
-/** The check Claude's Bash hook runs inside Bash before a bare quest call, for a hook run as `/opt/bun /opt/quest`. */
-const ENTRY = ["/opt/quest", "/opt/bun"];
-const guard = (name: string) =>
-	`/opt/bun --no-env-file /opt/quest hook --pin ${name.includes(" ") ? `'${name}'` : name} && `;
-
 test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # inside'", "~/.nix-profile/bin/quest"])(
 	"Claude's Bash hook supplies the native child's session ID for %s records route",
 	(executable) => {
 		const cwd = checkout(`${REFERENCE_LINE}\n`);
-		const deps = { ...sampled(), entry: ENTRY };
-		// Only a bare quest resolves on Bash's PATH, which the hook cannot see.
-		const check = executable === "quest" || executable.startsWith("quest ") ? guard("records route") : "";
+		const deps = sampled();
 		const command = `${executable} records route --size M --harness claude --model claude-opus-5-5 --effort high`;
 		const call = {
 			hook_event_name: "PreToolUse",
@@ -551,7 +522,7 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 						hookEventName: "PreToolUse",
 						updatedInput: {
 							...original,
-							command: `${check}${command} --claude-session '${agent ?? "parent"}'${suffix}`,
+							command: `${command} --claude-session '${agent ?? "parent"}'${suffix}`,
 						},
 					},
 				});
@@ -562,31 +533,27 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 
 test("Claude's Bash hook names each concurrent child to quest implementer and quest review", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const deps = { ...sampled(), entry: ENTRY };
+	const deps = sampled();
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", tool_use_id: "t1", tool_name: "Bash" };
-	for (const [command, name] of [
-		["quest implementer", "implementer"],
-		["quest review --base origin/main", "review"],
-		["quest --root . review", "review"],
-	] as const)
+	for (const command of ["quest implementer", "quest review --base origin/main", "quest --root . review"])
 		for (const agent of ["a1", "a2"])
 			expect(
 				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput
 					.updatedInput.command,
-			).toBe(`${guard(name)}${command} --claude-session '${agent}'`);
+			).toBe(`${command} --claude-session '${agent}'`);
 	expect(hook({ ...call, tool_input: { command: "quest status 7" } }, deps)).not.toContain("updatedInput");
 	// A review of a checkout run from a directory outside any, as for a contributor's PR, is named too.
 	const outside = { ...call, cwd: tempDir(), agent_id: "a1", tool_input: { command: `quest --root ${cwd} review` } };
 	expect(JSON.parse(hook(outside, deps)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
-		updatedInput: { command: `${guard("review")}quest --root ${cwd} review --claude-session 'a1'` },
+		updatedInput: { command: `quest --root ${cwd} review --claude-session 'a1'` },
 	});
 	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
 });
 
 test("Claude's Bash hook denies a session-naming quest call it cannot name, and never allows one", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const deps = { ...sampled(), entry: ENTRY };
+	const deps = sampled();
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
 	const output = (command: string, at = cwd) => hook({ ...call, cwd: at, tool_input: { command } }, deps);
 	for (const [command, name] of [
@@ -614,10 +581,12 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		"quest records flush && echo ok",
 		"echo quest review | cat",
 		"grep -n 'quest implementer' README.md",
-		// A carry, an acceptance, and an --exclude-model round never read the session.
+		// A carry, an acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
 		"quest review --carry abc --reason 'docs only' --json | jq .",
 		`${USER_ASKED} quest review --accept ok && echo ok`,
 		"quest review --exclude-model=x | tail",
+		"quest review --reviewers --json | jq .harnesses",
+		"quest review --head abc123 --json | jq .",
 	])
 		expect(output(command)).toBe("");
 	// Standalone calls, with inline assignments, env, and redirects, are routed without granting permission.
@@ -635,78 +604,6 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		expect(result.updatedInput.command).toContain("--claude-session 'child'");
 		expect(result).not.toHaveProperty("permissionDecision");
 	}
-});
-
-test.skipIf(process.platform === "win32")("quest hook --pin checks the quest Bash resolves, per command", () => {
-	const bin = tempDir();
-	const pin = join(bin, "quest");
-	const shebang = "#!/nix/store/example-bun/bin/bun --no-env-file\n";
-	const old = 'program.command("review").action(review);program.command("implementer").action(implementer);';
-	const option = '.addOption(new Option("--claude-session <id>"))';
-	// Bash's PATH, which the hook never sees, holds the pin.
-	const check = (command: string) => {
-		const result = spawnSync(
-			process.execPath,
-			["--no-env-file", "packages/cli/src/bin.ts", "hook", "--pin", command],
-			{ env: { PATH: bin }, encoding: "utf8" },
-		);
-		return { status: result.status, stderr: result.stderr };
-	};
-	const allowed = { status: 0, stderr: "" };
-	const denied = (command: string) => {
-		const result = check(command);
-		expect(result.status).toBe(1);
-		for (const text of [
-			pin,
-			"--claude-session",
-			`quest ${command}`,
-			"~/.nix-profile/bin/quest",
-			"nix flake update quest",
-		])
-			expect(result.stderr).toContain(text);
-	};
-	// Without a quest on PATH, Bash fails on its own.
-	expect(check("review")).toEqual(allowed);
-	writeFileSync(pin, shebang + old, { mode: 0o755 });
-	for (const command of PIN_COMMANDS) denied(command);
-	// Some pins accept the hidden option only on records route.
-	writeFileSync(pin, shebang + old + `routeCommand(records.command("route"))${option}.action(route);\n`);
-	denied("review");
-	denied("implementer");
-	expect(check("records route")).toEqual(allowed);
-	writeFileSync(pin, shebang + `program.command("review")\n${option}.action(review);\n`);
-	expect(check("review")).toEqual(allowed);
-	denied("implementer");
-	// Shims and native binaries are not inspected, and the running quest knows its own commands through a symlink.
-	writeFileSync(pin, "#!/bin/sh\n" + old);
-	expect(check("review")).toEqual(allowed);
-	rmSync(pin);
-	symlinkSync(join(process.cwd(), "packages/cli/src/bin.ts"), pin);
-	expect(check("review")).toEqual(allowed);
-});
-
-test("Claude's Bash hook guards only a bare quest, whose program its PATH may not select", () => {
-	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const deps = { ...sampled(), entry: ENTRY };
-	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
-	const route = (command: string) =>
-		JSON.parse(hook({ ...call, tool_input: { command } }, deps)).hookSpecificOutput.updatedInput.command;
-	for (const command of [
-		"quest review --base origin/main",
-		`${USER_ASKED} quest review --new`,
-		"command quest review",
-	])
-		expect(route(command)).toBe(`${guard("review")}${command} --claude-session 'child'`);
-	expect(route(`quest --root ${cwd} implementer`)).toBe(
-		`${guard("implementer")}quest --root ${cwd} implementer --claude-session 'child'`,
-	);
-	// An explicit program or PATH selects its own quest.
-	for (const command of [
-		"~/.nix-profile/bin/quest review",
-		"env PATH=~/.nix-profile/bin:$PATH quest review",
-		"bun run --silent quest implementer",
-	])
-		expect(route(command)).toBe(`${command} --claude-session 'child'`);
 });
 
 test("Codex's trusted hook saves only a literal route for the calling session", () => {
@@ -729,12 +626,14 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		`${command} --claude-session parent`,
 		`${command} --harness claude`,
 		`${command} --arm B`,
+		`${command} --plan-advice null`,
 		`${command} --help`,
 	])
 		expect(JSON.parse(run(invalid)).hookSpecificOutput.permissionDecision).toBe("deny");
 	expect(run(`echo ${command}`)).toBe("");
 	expect(readRouting(env, "codex", "child")).toBeNull();
-	const args = "--arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
+	const args =
+		"--plan-advice control --arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
 	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
 		permissionDecision: "allow",
@@ -745,6 +644,7 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 		arm: "B",
 		cohort: "m-writer-effort",
+		planAdvice: false,
 		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
 	});
 	expect(readRouting(env, "codex", "parent")).toBeNull();
@@ -827,6 +727,42 @@ const agyDenial = (output: string) => {
 	return parsed.reason as string;
 };
 
+test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const blocked = [
+		"gh run view --repo owner/repo --job 123 --log",
+		'for id in 1 2; do gh run view --log-failed -j "$id"; done',
+		'while read id; do (command gh run view --job="$id" --log); done',
+		"sh -c 'gh -R owner/repo run view -j123 --log'",
+		"env gh run view -vj123 --log=true",
+		"gh run --job 123 view --log",
+	];
+	const allowed = [
+		"gh run view 123 --log-failed",
+		"gh run view --job 123",
+		"gh run view --job 123 --log --help",
+		"gh run view --job 123 --log=false",
+		"gh run view --job 123 && gh run view 456 --log",
+		`${USER_ASKED} sh -c 'gh run view -j 123 --log'`,
+	];
+	for (const command of [...blocked, ...allowed]) {
+		const expected = blocked.includes(command) ? RULES.ghJobLogs : "";
+		const call = {
+			hook_event_name: "PreToolUse",
+			cwd,
+			tool_name: "Bash",
+			tool_input: { command },
+		};
+		for (const codex of [false, true]) {
+			const result = hook(call, { ...deps, codex });
+			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
+		}
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		expect(agy && agyDenial(agy), command).toBe(expected);
+	}
+});
+
 test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming the same rules", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();
@@ -843,7 +779,7 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 		"stress-ng --cpu 8",
 		"echo x > /tmp/notes.txt",
 		`git commit -m "a ${EM_DASH} b"`,
-		"quest agent start . &",
+		"quest gate admit &",
 		"cargo test",
 	];
 	let denied = 0;
@@ -977,24 +913,24 @@ const shell = (id: string, command: string) => ({ id, type: "shell", status: "ru
 test.each([
 	["Stop", "transcript_path"],
 	["SubagentStop", "agent_transcript_path"],
-])("%s refuses while a gate, agent turn, or wait the agent started runs in the background", (event, key) => {
+])("%s refuses while a gated command or wait the agent started runs in the background", (event, key) => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const transcript = join(tempDir(), "agent.jsonl");
 	writeFileSync(
 		transcript,
-		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5", "c6"]
+		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c6"]
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
 	const gate = shell("b1", "cd repo && quest gate just test > .tmp/test.log 2>&1");
-	const agent = shell("b4", "quest agent start .worktrees/a --prompt 'go' > .tmp/a.log");
+	const admit = shell("b4", "quest gate --root . admit");
 	const wait = shell("b5", "bun run --silent quest wait 806 --since 2026-11-21T00:00:00Z");
 	// The global --root, in each spelling, still names the command.
 	const rooted = shell("b9", "quest --root .worktrees/a --root='a b' --root a\\ b wait 807");
 	const nested = shell("c2", "cd x && bash -c '/nix/store/q/bin/quest gate quest wait 808'");
 	const loop = shell("c3", 'for target in check test; do quest gate just "$target"; done');
-	const login = shell("c4", "/bin/bash -lc 'quest agent resume .worktrees/a'");
-	const collect = shell("c5", "quest agent wait .worktrees/a");
+	const escaped = shell("c4", "/bin/bash -lc 'quest gate -- admit'");
+
 	const pinned = shell("c6", "taskset -c 0 quest gate just test");
 	const stop = {
 		hook_event_name: event,
@@ -1005,62 +941,59 @@ test.each([
 		stop_hook_active: true,
 		background_tasks: [
 			gate,
-			// Another agent's gate and agent turn.
+			// Another agent's gate.
 			shell("b2", 'quest --root "a b" gate just check'),
-			shell("b6", "quest agent resume .worktrees/b --prompt 'more'"),
+
 			// This agent's commands that it need not block on.
 			shell("b3", "npm run dev"),
-			agent,
+			admit,
 			wait,
-			shell("b7", "quest agent stop .worktrees/a"),
+			shell("b7", "quest gate admit"),
 			shell("b8", "quest waiting"),
 			rooted,
 			// A quoted argument runs nothing.
 			shell("c1", "tail -F .tmp/a.log | grep 'quest wait 806'"),
 			nested,
 			loop,
-			login,
-			collect,
+			escaped,
 			pinned,
 			{ id: "a1", type: "subagent", status: "running", description: "review" },
 		],
 	};
 	// A user's own state, so a flush's failure on this host is never said here; this checkout has no origin.
-	// No CLAUDE_CODE_ENTRYPOINT, as an Agent SDK session, so agent turns and waits hold its Stop too.
+	// No CLAUDE_CODE_ENTRYPOINT, as an Agent SDK session, so waits hold its Stop too.
 	const deps = sampled();
 	const output = JSON.parse(hook(stop, deps));
 	expect(output.decision).toBe("block");
 	expect(output.reason.split("\n").filter((line: string) => line.startsWith("- "))).toEqual([
 		`- ${gate.command}`,
-		`- ${agent.command}`,
 		`- ${wait.command}`,
 		`- ${rooted.command}`,
 		`- ${nested.command}`,
 		`- ${loop.command}`,
-		`- ${login.command}`,
-		`- ${collect.command}`,
+		`- ${escaped.command}`,
 		`- ${pinned.command}`,
 	]);
-	// Without a transcript, every running gate counts as the agent's, but no agent turn or wait does.
+	// Without a transcript, every running gate counts as the agent's, but no wait does.
 	const unowned = JSON.parse(hook({ ...stop, [key]: "" }, deps)).reason;
 	expect(unowned).toContain("just check");
 	expect(unowned).toContain(nested.command);
 	expect(unowned).toContain(loop.command);
 	expect(unowned).toContain(pinned.command);
-	for (const task of [agent, wait, rooted, login, collect]) expect(unowned).not.toContain(task.command);
-	const gates = new Set(["b1", "b2", "c2", "c3", "c6"]);
+	for (const task of [admit, wait, rooted]) expect(unowned).not.toContain(task.command);
+	const gates = new Set(["b1", "b2", "c2", "c3", "c4", "c6"]);
 	const ungated = { ...stop, background_tasks: stop.background_tasks.filter((task) => !gates.has(task.id)) };
 	expect(hook({ ...ungated, [key]: "" }, deps)).toBe("");
-	// A running agent turn or wait alone still holds the agent that started it.
+	// A running wait alone still holds the agent that started it.
 	expect(JSON.parse(hook(ungated, deps)).reason).toContain(wait.command);
 	// It lets the turn end once they end, and outside a repository that uses Quest.
-	const owned = new Set(["b1", "b4", "b5", "b9", "c2", "c3", "c4", "c5", "c6"]);
+	const owned = new Set(["b1", "b5", "b9", "c2", "c3", "c4", "c6"]);
 	expect(hook({ ...stop, background_tasks: stop.background_tasks.filter((task) => !owned.has(task.id)) }, deps)).toBe(
 		"",
 	);
 	expect(hook({ ...stop, cwd: checkout(null) }, deps)).toBe("");
 	expect(() => hook({ hook_event_name: event, cwd }, deps)).toThrow("background_tasks");
-	// Print mode (`quest agent`'s workers) holds like any unattended session.
+	// Print mode holds like any unattended session.
 	const entry = (CLAUDE_CODE_ENTRYPOINT: string) => ({ ...deps, env: { ...deps.env, CLAUDE_CODE_ENTRYPOINT } });
 	expect(JSON.parse(hook(ungated, entry("sdk-cli"))).reason).toContain(wait.command);
 	expect(JSON.parse(hook(stop, entry("sdk-cli"))).reason).toContain(gate.command);
@@ -1072,7 +1005,7 @@ test.each([
 			expect(held).toContain(wait.command);
 			continue;
 		}
-		// An attended session's Stop ends on long gates, agent turns, and waits, since the harness wakes it when each ends.
+		// An attended session's Stop ends on long gates and waits, since the harness wakes it when each ends.
 		expect(hook(stop, attended)).toBe("");
 		expect(hook({ ...stop, [key]: "" }, attended)).toBe("");
 	}

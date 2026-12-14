@@ -84,6 +84,7 @@ import {
 	signalGroup,
 	statProcess,
 } from "../packages/cli/src/interrupt";
+import { admission } from "../packages/cli/src/admission";
 import { argumentBoundary, main } from "../packages/cli/src/main";
 import {
 	cgroupUsage,
@@ -93,6 +94,8 @@ import {
 	scopeGroup,
 	START_LIMIT,
 } from "../packages/cli/src/supervise";
+import { requireProgram } from "../packages/cli/src/program";
+import { SHIM_FIRST } from "../packages/core/src/core";
 import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -814,11 +817,16 @@ test("cancelling a waiting caller rejects admission and leaves the queue", async
 		...file,
 		memory: () => Infinity,
 		pressure: () => 0,
-		sleep: async () => controller.abort(new Error("cancelled")),
+		sleep: async () => {
+			busy.now = () => 41;
+			controller.abort(new Error("cancelled"));
+		},
 	};
-	await expect(admit({ cpu: 1, memory: GiB }, busy, controller.signal, { charge: unit })).rejects.toThrow(
+	const waited = { queue: 0, memory: 0 };
+	await expect(admit({ cpu: 1, memory: GiB }, busy, controller.signal, { charge: unit, waited })).rejects.toThrow(
 		"cancelled",
 	);
+	expect(waited).toEqual({ queue: 41, memory: 0 });
 	expect(file.ledger().admissions.map(({ id }) => id)).toEqual(["build"]);
 });
 
@@ -1309,13 +1317,13 @@ test("a nested gate can own its descendants without admitting them again", () =>
 		writeFileSync(file, `0::${slice}/${path}\n`);
 		return file;
 	};
-	const unit = "quest-worktree-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope";
+	const unit = "quest-ci-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope";
 	const terminal = cgroup("app-terminal-42.scope");
-	const worktree = cgroup(unit);
+	const ci = cgroup(unit);
 	const gated = cgroup("quest-gate-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope");
 	// A gate's child cgroup, and one a gate inside it made, stay in the scope.
 	const child = cgroup(`${unit}/quest-gate-1a2b/quest-gate-3c4d`);
-	expect(questScope(worktree)).toEqual({ unit, group: `/sys/fs/cgroup${slice}/${unit}` });
+	expect(questScope(ci)).toEqual({ unit, group: `/sys/fs/cgroup${slice}/${unit}` });
 	expect(questScope(gated)?.unit).toBe("quest-gate-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope");
 	expect(questScope(child)).toEqual({
 		unit,
@@ -1331,9 +1339,13 @@ test("a nested gate can own its descendants without admitting them again", () =>
 	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, gated).run);
 	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, child).run);
 	// An unadmitted call runs beside the enclosing scope, not inside it, in a scope the gate names.
-	const beside = owner({}, worktree);
+	const beside = owner({}, gated);
 	expect([direct, inside]).not.toContain(beside.run);
 	expect(beside.unit).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
+	expect(beside.group).toBe(beside.unit);
+	// Beside a CI stage, the scope runs in the stage's slice, where others read its tmpfs.
+	const stage = owner({}, cgroup("quest-ci-0f18849e-1c60.scope"));
+	expect(stage.group).toBe(`background-questci0f18849e1c60.slice/${stage.unit}`);
 });
 
 /** Gone, or a zombie its new parent has not reaped yet: either way it runs no code. */
@@ -2426,6 +2438,155 @@ function hostMetricsConfig(enabled: boolean) {
 	return { home, logs: join(home, "quest", "host-runs") };
 }
 
+test.each([true, false])(
+	"gate logs continuous admission intervals in both logs, interrupted=%s",
+	async (interrupted) => {
+		const { logs } = hostMetricsConfig(true);
+		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+		const state = { now: 0, memory: 0 };
+		const host = testHost(tempDir(), state);
+		host.publish(host.ledger(), [{ id: "build", at: 0, ...me, ...unit, cpu: hostLimits().cpu }]);
+		host.sleep = async (ms, signal) => {
+			// On Windows hold() also sleeps here, until the command exits.
+			if (ms !== POLL_MS)
+				return new Promise<void>((_, reject) =>
+					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+				);
+			if (state.now === 0) {
+				state.now = 10;
+				release(host, "build");
+				return;
+			}
+			state.now = 30;
+			if (interrupted) throw new Error("interrupted");
+			state.memory = Infinity;
+		};
+		// The first attempt to publish the admission loses a race after the last poll.
+		const publish = host.publish;
+		host.publish = (base, entries) => {
+			if (state.now === 30) {
+				state.now += 7;
+				return false;
+			}
+			return publish(base, entries);
+		};
+		const result = gate([process.execPath, "-e", "process.exit(0)"], {
+			host,
+			runs: fileRuns(tempDir()),
+		});
+		if (interrupted) await expect(result).rejects.toThrow("interrupted");
+		else expect(await result).toBe(0);
+		const waited = { load: 0, queue: 10, memory: interrupted ? 20 : 27 };
+		expect(readWaits(0)).toMatchObject([{ kind: "gate", waited }]);
+		expect(JSON.parse(readFileSync(join(logs, readdirSync(logs)[0]!), "utf8"))).toMatchObject({
+			waitReason: "queue",
+			waited,
+		});
+	},
+);
+
+test.skipIf(process.platform === "win32")("Nix gate logs use the shell's executables and directory", async () => {
+	const { home, logs } = hostMetricsConfig(true);
+	stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+	const shell = join(home, "shell");
+	mkdirSync(shell);
+	const executable = (path: string, code: string) => writeFileSync(path, `#!/bin/sh\n${code}\n`, { mode: 0o755 });
+	executable(join(shell, "lake"), `[ "$2" = 'secret *' ] || exit 9`);
+	executable(join(shell, "true"), "exit 0");
+	symlinkSync("/bin/sh", join(shell, "sh"));
+	symlinkSync("/usr/bin/env", join(shell, "env"));
+	symlinkSync(requireProgram("bash", process.env), join(shell, "bash"));
+	executable(join(home, "host-only"), "exit 0");
+	executable(
+		join(home, "nix"),
+		`[ "$2" != fail ] || exit 8
+shift 2
+cd "$DEV" || exit 1
+exec /usr/bin/env -i PATH="$DEV" MBX_CARGO_SHIM_DIR="$DEV" "$@"`,
+	);
+	executable(join(home, "nix-shell"), `exec /usr/bin/env -i PATH="$DEV" /bin/sh -c "$3"`);
+	stubEnv("DEV", shell);
+	stubEnv("PATH", home + ":" + process.env.PATH);
+	const host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	const cases: [string[], string, number][] = [
+		[["nix", "develop", "--command", "lake", "env", "secret *"], "lake env", 0],
+		[["nix", "develop", "-c", "./lake", "build", "secret *"], "lake build", 0],
+		[["nix", "develop", "-c", "true"], "true", 0],
+		[["nix", "develop", "-c", "env", "PATH=" + home, "host-only"], "host-only", 0],
+		[
+			[
+				"nix",
+				"develop",
+				"-c",
+				"sh",
+				"-c",
+				SHIM_FIRST,
+				"sh",
+				"env",
+				"TOKEN=secret",
+				"bash",
+				"-eo",
+				"pipefail",
+				"-c",
+				"lake env 'secret *'",
+			],
+			"lake env",
+			0,
+		],
+		[["nix", "develop", "-c", "host-only"], "nix develop ?", 127],
+		[["nix", "shell", "-c", "missing"], "nix shell ?", 127],
+		[["nix-shell", "--pure", "--run", "lake build 'secret *'; missing"], "lake build; nix-shell ?", 127],
+		[["nix", "develop", "fail", "-c", "host-only"], "nix develop ?", 8],
+	];
+	let cpu = 0;
+	for (const [argv, , exit] of cases) {
+		const metricsOut = join(home, randomUUID());
+		expect(await gate(argv, { host, metricsOut })).toBe(exit);
+		cpu += JSON.parse(readFileSync(metricsOut, "utf8")).cpuMs;
+	}
+	const waits = readWaits(0);
+	const rows = readdirSync(logs)
+		.sort()
+		.flatMap((file) =>
+			readFileSync(join(logs, file), "utf8")
+				.trim()
+				.split(/\n+/)
+				.map((line) => JSON.parse(line)),
+		);
+	const names = cases.map(([, command]) => command);
+	expect(waits).toMatchObject(names.map((command) => ({ command })));
+	expect(rows.map((row) => row.command)).toEqual(names);
+	expect(cpu).toBe(rows.reduce((sum, row) => sum + row.cpuMs, 0));
+});
+
+test.skipIf(process.platform === "win32")("cancelled Nix evaluation has no verified inner command", async () => {
+	const { home } = hostMetricsConfig(false);
+	stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+	const nix = join(home, "nix");
+	const ready = join(home, "ready");
+	const started = pipeReceipt(ready);
+	writeFileSync(
+		nix,
+		`#!/bin/sh
+: > "$READY"
+exec sleep 60
+`,
+		{ mode: 0o755 },
+	);
+	stubEnv("READY", ready);
+	const host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	vi.useFakeTimers();
+	try {
+		const result = gate([nix, "develop", "-c", "true"], { host, timeout: 2000 });
+		await started;
+		vi.advanceTimersByTime(4000);
+		expect(await result).toBe(124);
+		expect(readWaits(0)).toMatchObject([{ command: "nix develop ?" }]);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 test.each([true, false])("outer gates record manual command resources only with hostMetrics=%s", async (enabled) => {
 	const { home, logs } = hostMetricsConfig(enabled);
 	const output = join(home, "unit.json");
@@ -2448,6 +2609,7 @@ test.each([true, false])("outer gates record manual command resources only with 
 			exit: 7,
 			cancelled: false,
 			waitReason: null,
+			waited: { load: 0, queue: 0, memory: 0 },
 			recipe: null,
 			task: null,
 			crate: null,
@@ -2591,4 +2753,23 @@ test.skipIf(process.platform === "win32")("an empty passwd home reads as no home
 	expect(passwdDir(entry, 48)).toBeNull();
 	at(48, 1);
 	expect(passwdDir(entry, 48)).toBe("/home/a");
+});
+
+test("gate admit waits for coordinator admission without launching a process", async () => {
+	const admit = vi.spyOn(admission, "admit").mockResolvedValue(true);
+	try {
+		const output: string[] = [];
+		const write = (text: string) => {
+			output.push(text);
+		};
+		expect(await main(["--root", tempDir(), "gate", "admit"], { stdout: write, stderr: write })).toBe(0);
+		expect(output).toEqual([]);
+		expect(admit).toHaveBeenCalledTimes(1);
+		expect(admit.mock.calls[0][2]?.tryOnly).toBeFalsy();
+		admit.mockResolvedValueOnce(false);
+		expect(await main(["gate", "admit", "--try"], { stdout: write, stderr: write })).toBe(3);
+		expect(admit.mock.calls[1][2]?.tryOnly).toBe(true);
+	} finally {
+		admit.mockRestore();
+	}
 });

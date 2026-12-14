@@ -14,7 +14,7 @@ import {
 } from "../packages/core/src/core";
 import { buildRecords } from "../packages/cli/src/records";
 import { transcriptFacts } from "../packages/cli/src/transcript";
-import { type Pull, type Session, sessionRecords } from "../packages/cli/src/usage";
+import { type Pull, type Session, sessionRecords } from "../packages/cli/src/sessions";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
 
@@ -564,17 +564,16 @@ describe("buildRecords", () => {
 		cost: 1,
 		complete: true,
 		skippedLines: 0,
+		deferredBytes: 0,
 		files: [],
 		...extra,
 	});
 	const pull = (number: number, branch: string, created: string): Pull => ({
 		number,
 		url: `https://github.com/acme/proj/pull/${number}`,
-		title: "t",
 		branch,
 		repository: "acme/proj",
 		state: "open",
-		draft: false,
 		created: at(created),
 		closed: null,
 		body: "",

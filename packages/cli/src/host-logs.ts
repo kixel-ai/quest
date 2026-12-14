@@ -1,7 +1,7 @@
-// Uploading an opted-in host's gate runs, agent admission waits, and cache savings, which `quest gate`, `quest agent
+// Uploading an opted-in host's gate runs, agent admission waits, and cache savings, which `quest gate`, `quest gate
 // admit`, and `quest test` log under `$XDG_STATE_HOME/quest/{host-runs,cache-savings}/`, to the ingest server's
 // `POST /ingest/host-metrics`. Each `quest records flush` queues what was logged since and posts the queue, which keeps
-// through an outage until a week old. OS and cache-server metrics are the host's own exporters' job, not Quest's.
+// through an outage until a week old. Only the separate host-metrics command samples live OS and cache metrics.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
 	HOST_METRICS_LIMITS,
 	INGEST,
+	INGEST_REPOSITORIES,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostSpec,
@@ -192,7 +193,44 @@ async function post(
 }
 
 /**
- * Post each queued upload, oldest first, after dropping its entries older than a week. A 401 drops the queue and
+ * The lowercase `owner/repo` names the ingest server covers, which alone may be named in host metrics others can read;
+ * null when that list cannot be read, so every name is left out rather than an unserved one, such as a private fork's,
+ * leaking.
+ */
+async function coveredRepositories(
+	deps: HostLogsDependencies,
+	target: { url: string; token: string },
+): Promise<Set<string> | null> {
+	try {
+		const response = await deps.fetch(target.url + INGEST_REPOSITORIES, {
+			headers: { authorization: `Bearer ${target.token}` },
+			redirect: "error",
+		});
+		if (!response.ok) {
+			await response.body?.cancel();
+			return null;
+		}
+		const { repositories } = (await response.json()) as { repositories?: unknown };
+		if (!Array.isArray(repositories) || !repositories.every((each) => typeof each === "string")) return null;
+		return new Set(repositories.map((each: string) => each.toLowerCase()));
+	} catch {
+		return null;
+	}
+}
+
+/** `upload` with each repository the ingest server does not cover, or every one when `covered` is unknown, nulled. */
+export function coveredOnly(upload: HostMetricsUpload, covered: Set<string> | null): HostMetricsUpload {
+	const name = (repository: string | null) =>
+		repository !== null && covered?.has(repository.toLowerCase()) ? repository : null;
+	return {
+		...upload,
+		gateRuns: upload.gateRuns.map((run) => ({ ...run, repository: name(run.repository) })),
+		cacheSavings: upload.cacheSavings.map((run) => ({ ...run, repository: name(run.repository) })),
+	};
+}
+
+/**
+ * Post each queued upload, oldest first, naming only repositories the ingest server covers, after dropping its entries older than a week. A 401 drops the queue and
  * stops posting until the token changes; another refusal drops that upload; anything else backs off, doubling from
  * a minute to six hours or as `Retry-After` says.
  */
@@ -208,6 +246,8 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 	const names = readdirSync(queue)
 		.filter((name) => name.endsWith(".json"))
 		.sort();
+	// Read once a pass, as each upload posts, so a slug logged before its repository's coverage changed follows it.
+	let covered: Promise<Set<string> | null> | undefined;
 	for (const name of names) {
 		const path = join(queue, name);
 		let upload: HostMetricsUpload;
@@ -226,9 +266,10 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 			lines.push(`dropped the queued host metrics ${name}, older than a week`);
 			continue;
 		}
+		const body = JSON.stringify(coveredOnly(upload, await (covered ??= coveredRepositories(deps, target))));
 		let pending: ReturnType<typeof post> | undefined;
 		await consent(() => {
-			pending = post(deps, target, JSON.stringify(upload), lines);
+			pending = post(deps, target, body, lines);
 			void pending.catch(() => {});
 		});
 		if (!pending) return lines;

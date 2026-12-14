@@ -58,6 +58,7 @@ const listed = /<earlier-findings>\\n([\\s\\S]*?)\\n<\\/earlier-findings>/.exec(
 const earlier = [...listed.matchAll(/^(\\d+)\\. /gm)].map((m) => ({
 	finding: Number(m[1]),
 	disposition: process.env.FAKE_DISPOSITION ?? "fixed",
+	refutation: JSON.parse(process.env.FAKE_REFUTATIONS ?? "{}")[m[1]] ?? null,
 	reason: "Checked against the head.",
 }));
 let reply = (stdin.includes("<validation-error>") ? process.env.FAKE_REPAIR : undefined) ?? process.env.FAKE_REPLY ?? JSON.stringify({ score: 8, rationale: "Lands once the off-by-one is fixed.", findings: [${JSON.stringify(FINDING)}] });
@@ -128,8 +129,8 @@ const logged = (call) => {
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
  * findings reply, and FAKE_REPAIR the reply to a schema repair turn. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
  * peer reports a limit. FAKE_HANG_STATUS hangs Codex's status check. FAKE_HANG saves the first Codex attempt's PID and lets later turns run; FAKE_HANG_READY names a
- * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. With both Codex
- * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
+ * FIFO that attempt then writes its PID to, once its SIGTERM handler is installed. Opening the Codex FIFO pairs the two turns before the PID write,
+ * even when that write fails.
  */
 export const FAKES: Record<string, string> = {
 	claude: `
@@ -142,7 +143,9 @@ const extra = argv.includes("--add-dir") ? argv[argv.indexOf("--add-dir") + 1] :
 const readable = extra && Object.fromEntries(fs.readdirSync(extra).map((name) => [name, fs.readFileSync(require("node:path").join(extra, name), "utf8")]));
 const promptFile = argv[argv.indexOf("--append-system-prompt-file") + 1];
 const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileSync(promptFile, "utf8") : undefined;
-logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions });
+// The checkout's src/lib.ts, so a test sees which head the turn read.
+const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
+logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
 // FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
 const only = process.env.FAKE_FAILS?.split(",");
@@ -194,8 +197,14 @@ if (process.env.FAKE_QUOTED && findingsTurn) {
 if (fake("FAKE_LIMITED") && findingsTurn) {
 	const ready = process.env.FAKE_HANG_CODEX;
 	if (ready) {
-		if (process.env.FAKE_HANG) fs.writeFileSync(ready + ".waiting", "");
-		fs.readFileSync(ready);
+		// EOF without a ready byte means Codex failed before publishing its PID. Wait for cancellation.
+		const fd = fs.openSync(ready, "r");
+		const received = fs.readSync(fd, Buffer.alloc(1), 0, 1, null);
+		fs.closeSync(fd);
+		if (!received) {
+			setInterval(() => {}, 1000);
+			return;
+		}
 	}
 	if (fake("FAKE_LIMITED") !== "unknown") {
 		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
@@ -273,19 +282,24 @@ const event = (value) => console.log(JSON.stringify(value));
 const pid = process.env.FAKE_HANG;
 const ready = process.env.FAKE_HANG_CODEX;
 if (pid ? !fs.existsSync(pid) : ready) {
-	// It takes a while to exit when asked to, as a CLI saving its session does: from before it publishes its PID, or
-	// with FIFOs, once they are done, since a JavaScript handler cannot run while a FIFO's open blocks.
-	const slowExit = () => process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
+	// Opening the FIFO waits for Claude's findings turn. Signal readiness only after the
+	// handler and marker are in place, without relying on an empty write followed by EOF.
+	const fd = ready ? fs.openSync(ready, "w") : undefined;
 	if (pid) {
-		if (ready) fs.readFileSync(ready + ".waiting");
-		else slowExit();
 		fs.writeFileSync(pid, String(process.pid));
-		if (process.env.FAKE_HANG_READY) fs.writeFileSync(process.env.FAKE_HANG_READY, String(process.pid));
+		const published = process.env.FAKE_HANG_READY;
+		// A FIFO open blocks until its reader arrives. Keep SIGTERM's default action until then.
+		const receipt = published ? fs.openSync(published, "w") : undefined;
+		process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
+		if (receipt !== undefined) {
+			fs.writeSync(receipt, String(process.pid));
+			fs.closeSync(receipt);
+		}
 	}
-	if (ready) {
+	if (fd !== undefined) {
 		event({ type: "thread.started", thread_id: "thread-1" });
-		fs.writeFileSync(ready, "");
-		if (pid) slowExit();
+		fs.writeSync(fd, "1");
+		fs.closeSync(fd);
 	}
 	setInterval(() => {}, 1000);
 	return;
@@ -475,6 +489,8 @@ export interface Call {
 	instructions?: string;
 	/** The files of the directory a Claude Code turn was let read beside the checkout, as they stood. */
 	readable?: Record<string, string> | undefined;
+	/** The checkout's `src/lib.ts` as a Claude Code turn read it, if any. */
+	lib?: string;
 	/** The files of an Antigravity turn's directory, beside and in its working directory, as it ran. */
 	workspace?: Record<string, string> | null;
 }
@@ -569,6 +585,7 @@ export function setup(
 		"FAKE_HANG_CODEX",
 		"FAKE_HANG_READY",
 		"FAKE_DISPOSITION",
+		"FAKE_REFUTATIONS",
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
@@ -649,14 +666,20 @@ export async function questFrom(
 	return { code, stdout, stderr };
 }
 
-/** Run the CLI as `quest` does, prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
-export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-	const before = process.env.QUEST_USER_ASKED;
-	process.env.QUEST_USER_ASKED = "1";
+/** Run the CLI as `quest` does, prefixed with `<name>=1`. */
+async function prefixed(name: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const before = process.env[name];
+	process.env[name] = "1";
 	try {
 		return await quest(...args);
 	} finally {
-		if (before === undefined) delete process.env.QUEST_USER_ASKED;
-		else process.env.QUEST_USER_ASKED = before;
+		if (before === undefined) delete process.env[name];
+		else process.env[name] = before;
 	}
 }
+
+/** Run the CLI prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
+export const asked = (...args: string[]) => prefixed("QUEST_USER_ASKED", args);
+
+/** Run the CLI prefixed with `QUEST_AFK_UNLOCK=1`, as an unattended `/quest-afk` session unlocks a checkpoint. */
+export const afk = (...args: string[]) => prefixed("QUEST_AFK_UNLOCK", args);

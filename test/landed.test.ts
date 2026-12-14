@@ -259,6 +259,33 @@ describe("quest merge's landing check", () => {
 		});
 	}
 
+	test.each(["", "nested/"])("a deletion-only retirement would break a Required link under %s", async (prefix) => {
+		const tree = Tree.committed();
+		if (prefix) {
+			tree.write("nested/file", "");
+			git(tree, "mv", "quest", "nested/quest");
+			commit(tree, "move tree");
+		}
+		const sha = git(tree, "rev-parse", "main").trim();
+		const findings = await landingCheck(tempDir())({
+			remote: tree.path,
+			base: "main",
+			baseSha: sha,
+			branch: "quest/m0/epic/one",
+			sha,
+			token: "token",
+			closing: new Set(),
+			repository: "example/project",
+			retire: prefix + "quest/m0/epic/one.md",
+		});
+		expect(findings).toContainEqual(
+			expect.objectContaining({
+				path: prefix + "quest/m0/epic/two.md",
+				message: expect.stringContaining("link does not resolve"),
+			}),
+		);
+	});
+
 	describe("issues tracked by quests", () => {
 		const owner = "quest/m0/epic/one.md";
 		const sibling = "quest/m0/epic/two.md";

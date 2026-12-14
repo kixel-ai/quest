@@ -13,6 +13,9 @@ import {
 	codexFlags,
 	nextStep,
 	parseState,
+	repairPrompt,
+	reportPrompt,
+	reviewPrompt,
 	savedReview,
 	sessionFile,
 	tallied,
@@ -23,7 +26,7 @@ import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
 import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { type FakePull, onGitHub } from "./review-shared";
+import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -64,6 +67,103 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		unstubAllGlobals();
 	}
 });
+
+for (const scenario of [
+	"unchanged",
+	"instructions",
+	"rules",
+	"Waiting edit",
+	"missing author",
+	"contributor",
+	"level",
+	"diff",
+] as const) {
+	fakes(`--accept after merging the base with ${scenario} context`, async () => {
+		const s = setup();
+		const pull: FakePull = { number: 7, body: "" };
+		if (scenario === "contributor") pull.author = { login: "stranger", association: "NONE" };
+		const pulls = [pull];
+		const writes = onGitHub(s.repo, pulls);
+		try {
+			const review = ["--root", s.repo, "review"];
+			const first = await quest(...review, "--size", "S");
+			expect(first.code, first.stderr).toBe(0);
+			const reviewed = git(s.repo, "rev-parse", "HEAD");
+			moveBase(s.repo, (dir) =>
+				write(
+					dir,
+					scenario === "instructions" ? "src/AGENTS.md" : scenario === "rules" ? "REVIEW.md" : "notes.md",
+					"new rule\n",
+				),
+			);
+			git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+			if (scenario === "Waiting edit") pull.body = "## Waiting\n\n- Maintainer: Accept these findings?";
+			if (scenario === "missing author") pulls.pop();
+			if (scenario === "diff") {
+				write(s.repo, "src/lib.ts", "export const x = 5;\n");
+				git(s.repo, "commit", "-qam", "another change");
+			}
+			const calls = s.calls().length;
+			const statuses = writes.statuses.length;
+			const posts = writes.posts.length;
+			const accepted = await asked(...review, "--size", scenario === "level" ? "XL" : "S", "--accept", "Fine.");
+			expect(s.calls()).toHaveLength(calls);
+			const state = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8"));
+			const head = git(s.repo, "rev-parse", "HEAD");
+			if (scenario === "unchanged" || scenario === "Waiting edit") {
+				expect(accepted.code, accepted.stderr).toBe(0);
+				expect(accepted.stdout).toContain(reviewed);
+				expect(accepted.stdout).toContain(
+					"\nnext done: the maintainer accepted the findings left open on this head\n",
+				);
+				expect(writes.statuses.at(-1)).toMatchObject({
+					sha: head,
+					state: "success",
+				});
+				expect(writes.posts.at(-1)!.runs).toMatchObject([
+					{
+						number: 7,
+						head,
+						outcome: "findings accepted",
+						rounds: [],
+						carried: { from: reviewed, reason: "Fine." },
+					},
+					{
+						number: 7,
+						head: reviewed,
+						outcome: "findings accepted",
+						rounds: writes.posts[0]!.runs[0]!.rounds,
+					},
+				]);
+				expect(state.history).toMatchObject([
+					{ title: FINDING.title, disposition: "accepted", reason: "Fine." },
+				]);
+			} else {
+				expect(accepted.code, accepted.stdout).toBe(2);
+				if (scenario === "missing author") expect(accepted.stderr).toContain("cannot verify writer access");
+				expect(accepted.stderr).toContain("only if the user picks another round");
+				expect(accepted.stderr).toContain("--responses <file>");
+				expect(writes.statuses).toHaveLength(statuses);
+				expect(writes.posts).toHaveLength(posts);
+				expect(state.history ?? []).toEqual([]);
+				if (scenario === "level" || scenario === "instructions") {
+					write(s.repo, ".tmp/responses.md", "1. Recheck this.\n2. Recheck this.\n");
+					const next = await asked(
+						...review,
+						"--size",
+						scenario === "level" ? "XL" : "S",
+						"--responses",
+						join(s.repo, ".tmp/responses.md"),
+					);
+					expect(next.code, next.stderr).toBe(0);
+					expect(s.calls().length).toBeGreaterThan(calls);
+				}
+			}
+		} finally {
+			unstubAllGlobals();
+		}
+	});
+}
 
 fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since it would store no round", async () => {
 	const s = setup();
@@ -136,7 +236,9 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	expect(repairs()).toHaveLength(1);
 	for (const { stdin } of repairs()) {
 		expect(stdin).toContain("is not JSON");
-		expect(stdin).toContain("Set `reviewed` to true only if you actually read and reviewed");
+		expect(stdin).toContain(
+			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
+		);
 		expect(stdin).toContain('"required"');
 		expect(stdin).not.toContain("by its `finding` number");
 	}
@@ -152,7 +254,12 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const renamed = { number: 1, status: "fixed", reason: "Fixed." };
-	const settled = (finding: number, disposition: string) => ({ finding, disposition, reason: "Checked." });
+	const settled = (finding: number, disposition: string) => ({
+		finding,
+		disposition,
+		refutation: null,
+		reason: "Checked.",
+	});
 	const kept = { ...FINDING, carries: null };
 	const reply = (earlier: unknown[], findings: unknown[] = [kept]) =>
 		JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings, earlier });
@@ -204,11 +311,12 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	// Codex resumes its session for the repair too.
 	const other = setup();
 	stubEnv("FAKE_REPLY", "I could not open the diff.");
-	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Private reply." }));
+	stubEnv("FAKE_REPAIR", JSON.stringify({ reviewed: false, rationale: "Could not\n  open the diff." }));
 	const unreadRepair = await quest("--root", other.repo, "review", "--harness", "codex");
 	expect(unreadRepair.code).toBe(1);
-	expect(unreadRepair.stderr).toContain("codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false)");
-	expect(unreadRepair.stderr).not.toContain("Private reply.");
+	expect(unreadRepair.stderr).toContain(
+		"codex gpt-6.3-astra repair turn: no completed verdict (reviewed=false): Could not open the diff.",
+	);
 	stubEnv("FAKE_REPLY", "Looks good to me.");
 	stubEnv("FAKE_REPAIR", reply([], [FINDING]));
 	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
@@ -237,15 +345,23 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
 		"does not match",
 	);
-	// Kixel Quest stores each finding by its path and title, so neither may be blank; a note is never posted.
-	for (const blank of [{ file: "" }, { title: " " }]) {
-		expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, ...blank }] } }, 0)).toThrow(
-			"does not match",
-		);
-		const note = { ...FINDING, severity: "low", ...blank };
-		expect(verdict({ structured: { ...scored, findings: [note] } }, 0).findings).toEqual([note]);
+	for (const severity of ["high", "low"]) {
+		for (const blank of [{ file: "" }, { title: " " }, { body: " " }]) {
+			const finding = { ...FINDING, severity, ...blank };
+			expect(() => verdict({ structured: { ...scored, findings: [finding] } }, 0)).toThrow("does not match");
+		}
 	}
 	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
+	// An unreviewed reply's rationale is quoted on one line, cut so model output cannot flood the error.
+	expect(() => verdict({ structured: { reviewed: false, rationale: "No\n\tdiff." } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\): No diff\.$/,
+	);
+	expect(() => verdict({ structured: { reviewed: false, rationale: " " } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\)$/,
+	);
+	expect(() => verdict({ structured: { reviewed: false, rationale: "x".repeat(10_000) } }, 0)).toThrow(
+		/^no completed verdict \(reviewed=false\): x{499}…$/,
+	);
 	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");
 	for (const score of [-1, 11, 7.5, "7", undefined]) {
 		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
@@ -262,8 +378,8 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		);
 	}
 
-	const fixed = { finding: 1, disposition: "fixed", reason: "src/lib.ts:2 divides by the length." };
-	const refuted = { finding: 2, disposition: "refuted", reason: "The maintainer decided it." };
+	const fixed = { finding: 1, disposition: "fixed", refutation: null, reason: "src/lib.ts:2 divides by the length." };
+	const refuted = { finding: 2, disposition: "refuted", refutation: null, reason: "The maintainer decided it." };
 	const answered = { ...scored, findings: [], earlier: [refuted, fixed] };
 	expect(verdict({ structured: answered }, 2).earlier).toEqual([refuted, fixed]);
 	// A first round's schema has no `earlier`; a later one's requires it.
@@ -307,6 +423,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	for (const bad of [
 		{ ...fixed, disposition: "deferred" },
 		{ ...fixed, reason: " " },
+		{ ...refuted, finding: 1, refutation: "Invented." },
 		{ ...fixed, finding: 1.5 },
 	]) {
 		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow(
@@ -485,26 +602,25 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	]);
 });
 
-fakes("a new size pick settles the open findings of the reviewer it replaces", async () => {
+fakes("a default review replaces a saved Sol seat with Astra and settles its findings", async () => {
 	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	// --model names GPT-6.2 Astra, which replaces GPT-6.3 Astra as the size's pick.
+	// Seed the branch with an older ladder's model at the same effort.
+	expect((await quest("--root", s.repo, "review", "--model", "gpt-6.2-sol")).code).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
-	const other = ["--model", "gpt-6.2-astra"];
-	const unanswered = await quest("--root", s.repo, "review", ...other);
+	const unanswered = await quest("--root", s.repo, "review");
 	expect(unanswered.code).toBe(2);
 	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
-	const round = await quest("--root", s.repo, "review", ...other, "--responses", responses, "--json");
+	const round = await quest("--root", s.repo, "review", "--responses", responses, "--json");
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
 		["codex", "medium", 1, [1]],
 		["claude", "high", 2, [2]],
 	]);
-	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
+	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.3-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
 	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
 	expect(
@@ -710,4 +826,34 @@ test("quest merge refuses from any directory when the running source holds the P
 	expect(own.stderr).toContain("rerun with an installed quest");
 	expect(runsFromHead(head, [join(s.bin, "codex")])).toBe(false);
 	expect(runsFromHead("a".repeat(40), [join(s.repo, "src/lib.ts")])).toBe(false);
+});
+
+test("report and repair prompts confirm the prior review turn instead of contradicting Read no files", () => {
+	const head = "a".repeat(40);
+	const base = "b".repeat(40);
+	const report = reportPrompt(head);
+	const repair = repairPrompt("is not JSON", { type: "object" }, 0);
+	for (const prompt of [report, repair]) {
+		expect(prompt).toContain("Read no files");
+		expect(prompt).toContain(
+			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
+		);
+		expect(prompt).toContain(
+			"If that prior turn could not complete the review, including after an error or refusal, set `reviewed` to false",
+		);
+		expect(prompt).not.toContain("Set `reviewed` to true only if you actually read and reviewed");
+	}
+	const direct = reviewPrompt(
+		{
+			base: "origin/main",
+			mergeBase: base,
+			head,
+			empty: "c".repeat(40),
+			diff: "/tmp/change.patch",
+			rules: null,
+			earlier: [],
+		},
+		"schema",
+	);
+	expect(direct).toContain("Set `reviewed` to true only if you actually read and reviewed");
 });

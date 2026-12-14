@@ -64,7 +64,7 @@ export interface Manifest {
 	tasks: ManifestTask[];
 	/** The `[fmt]` table that replaces treefmt for `quest fmt`, or null. */
 	fmt: ManifestFmt | null;
-	/** The `[land]` table: how `quest land watch` treats the base's PRs. */
+	/** The `[land]` table: how `quest-land` treats the base's PRs. */
 	land: ManifestLand;
 }
 
@@ -76,7 +76,7 @@ export interface ManifestLand {
 
 /**
  * `[land.generated]`: files a command regenerates from the rest of the tree, such as Nix hashes from lockfiles, which
- * `quest land watch` regenerates with no agent when a PR's merge with the base conflicts only in them or leaves them
+ * `quest-land` regenerates with no agent when a PR's merge with the base conflicts only in them or leaves them
  * stale. Only the base's copy counts, never a PR's.
  */
 export interface LandGenerated {
@@ -186,6 +186,12 @@ export type ManifestTask = {
 	 */
 	cache: boolean;
 	/**
+	 * Whether the task's digest also names this host's CPU instruction-set features, so a pass replays only on hosts
+	 * taking the same runtime-dispatched code paths, not on every host of the same architecture and OS; never set on a
+	 * task without Nix, which has no digest.
+	 */
+	cpuFeatures: boolean;
+	/**
 	 * Whether a release-gate run includes the test, so its failure holds a release: every test before the weekly tier
 	 * unless a nightly test sets `release_gate = false` to give signal only; never a weekly test or a setup step.
 	 */
@@ -238,6 +244,7 @@ const SETUP_KEYS = [
 	"ci",
 	"junit",
 	"metrics",
+	"cpu_features",
 ];
 const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
@@ -351,6 +358,11 @@ export function parseQuestManifest(text: string): ParsedManifest {
 			if (tasks.some((other) => other.name === name))
 				read.problem(header(task), `[tests.${name}] has the same name; a setup step needs its own`);
 			tasks.push(task);
+			if (task.cpuFeatures && !task.nix)
+				read.problem(
+					`${header(task)} cpu_features`,
+					"a task without Nix has no digest to name the host's CPU features in",
+				);
 			if (task.cache && !task.nix)
 				read.problem(
 					`${header(task)} cache`,
@@ -575,6 +587,10 @@ function readTask(
 				: table.cache === undefined
 					? nix && tier !== "nightly" && tier !== "weekly" && table.metrics === undefined
 					: (read.boolean(field("cache"), table.cache) ?? false),
+		cpuFeatures:
+			table.cpu_features === undefined
+				? false
+				: (read.boolean(field("cpu_features"), table.cpu_features) ?? false),
 		releaseGate: kind === "test" && tier !== "weekly",
 		environment,
 		pass: list("pass", (where, value) =>

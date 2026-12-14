@@ -254,11 +254,12 @@ export async function removeQuest(
  * the epic already waits for. Merging the base brings in the quests it finished as deletions, which
  * leaves this branch's links to them dangling. A quest the history moved is a rename, not a deletion,
  * and a link to a path that never held a quest is a mistake; both stay for `quest check` to report.
- * Any other link to a deleted quest, such as one in prose, becomes its plain text. Writes the edited documents without staging them, and refuses while a
+ * Any other link to a deleted quest, such as one in prose, becomes its plain text. Promotes misleveled
+ * headings and cleans up their links too. Writes the edited documents without staging them, and refuses while a
  * quest file is unmerged, since its conflict markers are not yet a document. Returns `M path` for
  * each.
  */
-export function fixLinks(root: string): string[] {
+export function fixQuests(root: string): string[] {
 	workTree(root, "quest check --fix reads the deleted quests from git history");
 	const unmerged = git(root, ["ls-files", "--unmerged", "-z", "--", "quest"])
 		.split("\0")
@@ -267,6 +268,13 @@ export function fixLinks(root: string): string[] {
 	if (unmerged.length > 0) {
 		throw new Error(`resolve the merge conflicts in ${[...new Set(unmerged)].join(", ")} before quest check --fix`);
 	}
+	const edited = fixEdits(root, sources(root), (path) => exists(root, path));
+	for (const [path, text] of edited) writeFileSync(join(root, path), text);
+	return modified(edited);
+}
+
+/** The edits of `quest check --fix` on the given working or staged tree, without writing files. */
+export function fixEdits(root: string, docs: Source[], present: (path: string) => boolean): Map<string, string> {
 	const heads = ["HEAD", "MERGE_HEAD"].filter((ref) => verified(root, ref));
 	const deleted = new Set(
 		heads.length === 0
@@ -287,19 +295,16 @@ export function fixLinks(root: string): string[] {
 					.split("\0")
 					.filter(isQuest),
 	);
-	const edited = remove(sources(root), (path) => deleted.has(path) && !exists(root, path));
-	for (const [path, text] of edited) writeFileSync(join(root, path), text);
-	return modified(edited);
-}
-
-/**
- * Promote the section headings `promote` can, as `quest check --fix` does after `fixLinks`. Writes
- * the documents without staging them, and returns `M path` for each.
- */
-export function fixHeadings(root: string): string[] {
-	const edited = promote(sources(root));
-	for (const [path, text] of edited) writeFileSync(join(root, path), text);
-	return modified(edited);
+	const gone = (path: string) => deleted.has(path) && !present(path);
+	const edited = remove(docs, gone);
+	const current = () => docs.map(({ path, text }) => ({ path, text: edited.get(path) ?? text }));
+	const headings = promote(current());
+	if (headings.size) {
+		for (const [path, text] of headings) edited.set(path, text);
+		// A promoted Required section can hold links that the first removal didn't see.
+		for (const [path, text] of remove(current(), gone)) edited.set(path, text);
+	}
+	return edited;
 }
 
 /** Whether `ref` names a commit, which an unborn `HEAD` or a missing `MERGE_HEAD` does not. */

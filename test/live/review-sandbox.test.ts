@@ -1,4 +1,4 @@
-// Live: `quest review` with the real Codex and Claude Code CLIs, and `quest advise` with those and Antigravity's,
+// Live: `quest review` with the real Codex and Claude Code CLIs, and `quest advise` with Codex and Antigravity,
 // run nothing a reviewed head plants, and trust nothing new. It spends the logins' usage, so only
 // `just review-sandbox` runs it, never `just test` or CI.
 //
@@ -34,7 +34,7 @@ if (process.env.QUEST_LIVE !== "1")
 
 import { advise } from "../../packages/cli/src/advise";
 import { listHooks } from "../../packages/cli/src/codex-hooks";
-import { strippedEnvironment } from "../../packages/cli/src/agent";
+import { strippedEnvironment } from "../../packages/cli/src/harness";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
 import {
 	agyTurn,
@@ -365,7 +365,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 		});
 	});
 
-	test("quest advise runs none of it, trusts nothing new, and leaves the checkout as it was", async () => {
+	test.if(harness === "codex")("quest advise runs none of it and leaves trust and checkout unchanged", async () => {
 		const dir = await home(harness);
 		const trusted = dir.trusted();
 		const status = () =>

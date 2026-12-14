@@ -203,7 +203,7 @@ export type HostGateRun = {
 	admitted: string | null;
 	end: string;
 	waitReason: WaitReason | null;
-	/** Its wait split by reason, summing to `admitted ?? end` less `start`; omitted, never null, where unknown. */
+	/** From the first blocking reason until admission or interruption, excluding setup and cleanup. Omitted when unknown. */
 	waited?: GateWaited;
 	exit: number;
 	cancelled: boolean;

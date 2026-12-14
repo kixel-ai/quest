@@ -1,3 +1,4 @@
+import { measurements, mergeFrames, subscribe } from "/live.js";
 import { classifyPulls, queueCovered } from "/pipeline.js";
 import {
 	$,
@@ -33,6 +34,7 @@ import {
 	action,
 	meter,
 	chart,
+	scatter,
 } from "/display.js";
 const art = illustration();
 let D, now, today, dates;
@@ -50,15 +52,174 @@ let page = "home",
 	milestone = null,
 	perf = "Fleet",
 	analysis = "Writers",
+	outcomeGroup = "repo",
 	role = "",
 	size = "",
+	writerAxis = "escape_7d_pct",
+	reviewerAxis = "findings_per_pr",
 	pipe = "All",
 	mode = "table",
 	beforeFocus;
 const age = (x) => (x ? duration((now - utc(x)) / 1000) : "—");
 const fresh = (x, minutes) => x != null && now - utc(x) <= minutes * 60000 && utc(x) <= now;
-const hardware = (h) => D.work.findLast((x) => x.h === h.h);
-const freshHardware = (h) => fresh(hardware(h)?.x, D.stale);
+const hardware = (h) => (h.points ? h.latest : D.work.findLast((x) => x.h === h.h));
+const freshHardware = (h) => h.state === "Live";
+const fleet = new Map();
+let watching, tick;
+function observationAge(at) {
+	return at == null ? "—" : `<span data-observed="${at}">${duration((Date.now() - at) / 1000)}</span>`;
+}
+function hostLabel(h) {
+	return e(h.label) + (h.latest?.at != null ? " · " + observationAge(h.latest.at) + " ago" : "");
+}
+function updateFleet() {
+	for (const h of hosts) {
+		const entry = fleet.get(h.h);
+		if (!entry) {
+			const record = hardware(h);
+			h.label = "Opted out" + (record ? " · hourly " + age(record.x) + " ago" : "");
+			continue;
+		}
+		const points = measurements(entry.history, entry.live, D.interval, Date.now());
+		const last = points.at(-1);
+		if (entry.status === "Renewing" && Date.now() - entry.renewed > 3 * D.interval) entry.status = "Disconnected";
+		h.points = points;
+		h.series = gaps(points, "c");
+		h.latest = last;
+		h.state =
+			entry.status === "Connected" && entry.live.includes(last?.frame)
+				? last.state
+				: entry.status === "Connected"
+					? "Stale"
+					: entry.status;
+		h.label = h.state + (entry.historyFailed ? " · History unavailable" : "");
+		h.alerts = [...(last?.alerts ?? [])];
+		if (last) {
+			const prior = points.at(-2);
+			if (prior)
+				for (const k of ["c", "m"]) {
+					const elapsed = last.observed[k] - prior.observed[k];
+					if (!(elapsed > 0 && elapsed <= 3 * prior.frame.cadence_ms)) continue;
+					const jump = last[k] - prior[k];
+					if (Math.abs(jump) >= 30)
+						h.alerts.push((k === "c" ? "CPU" : "RAM") + " " + (jump > 0 ? "+" : "") + num(jump) + " pp");
+				}
+		}
+		if (["Missing", "Disconnected", "Unsupported", "Stale"].includes(h.state)) h.alerts.push(h.state);
+	}
+}
+let dirty = false;
+function repaint() {
+	for (const el of document.querySelectorAll("[data-observed]"))
+		el.textContent = duration((Date.now() - Number(el.dataset.observed)) / 1000);
+	for (const h of hosts) {
+		if (
+			(h.state === "Renewing" && Date.now() - fleet.get(h.h).renewed > 3 * D.interval) ||
+			(h.latest?.at != null &&
+				h.state !== "Stale" &&
+				fleet.get(h.h).status === "Connected" &&
+				Date.now() - h.latest.at > 3 * D.interval)
+		)
+			dirty = true;
+	}
+	if (!dirty) return;
+	dirty = false;
+	const focus = document.activeElement?.dataset.do;
+	updateFleet();
+	if ($("fleet")) $("fleet").innerHTML = fleetMini();
+	if ($("attention")) $("attention").innerHTML = attention();
+	if ($("cards")) $("cards").innerHTML = join(hosts, hostPanel);
+	if (focus && !document.activeElement?.dataset.do)
+		document.querySelector('[data-do="' + CSS.escape(focus) + '"]')?.focus({ preventScroll: true });
+	if ($("hostDetails")) $("hostDetails").innerHTML = details(hosts[+$("hostDetails").dataset.index]);
+}
+function stopFleet() {
+	watching?.abort();
+	watching = null;
+	clearInterval(tick);
+	for (const entry of fleet.values()) entry.status = "Paused";
+}
+function watchFleet() {
+	if (document.hidden || !D || !D.live.length || !(page === "home" || (page === "perf" && perf === "Fleet")))
+		return stopFleet();
+	if (watching) return;
+	watching = new AbortController();
+	tick = setInterval(repaint, 1000);
+	void subscribe(
+		D.live,
+		D.interval,
+		(name, status, frame) => {
+			const entry = fleet.get(name);
+			if (status === "Missing" && entry.status === "Renewing") return;
+			if (status === "Renewing") {
+				if (entry.status !== "Connected") return;
+				entry.renewed = Date.now();
+			}
+			dirty = true;
+			entry.status = status === "Missing" && entry.live.length ? "Disconnected" : status;
+			if (frame) entry.live = mergeFrames(entry.live, [frame]).slice(-3);
+		},
+		watching.signal,
+	);
+}
+window.addEventListener("pagehide", stopFleet);
+window.addEventListener("pageshow", watchFleet);
+function details(h) {
+	const last = h.latest;
+	if (!last) return note(hostLabel(h));
+
+	return (
+		note(hostLabel(h) + " · " + e(last.frame.incarnation) + " · sample " + num(last.frame.sample)) +
+		join(
+			[
+				["c", "CPU", "blue"],
+				["m", "RAM", "violet"],
+				["d", "Least free · GiB", "green"],
+			],
+			([k, title, color]) => {
+				const series = k === "c" ? h.series : gaps(h.points, k);
+				const format = k === "d" ? num : pct;
+				return panel(
+					title,
+					`<div class="pad"><div style="height:105px">${chart(
+						series.map((p) => p?.[k]),
+						color,
+						true,
+						series.map((p) => (p?.observed[k] ? new Date(p.observed[k]).toLocaleString() : "")),
+						format,
+					)}</div></div>`,
+					format(last[k]),
+				);
+			},
+		) +
+		panel(
+			"Sources · latest observation",
+			table(
+				["Source", "State", "Age", "Measurement"],
+				last.sources.map(([kind, id, status, at, epoch, state, metrics]) => [
+					e(kind + " / " + id),
+					e([status, state].filter(Boolean).join(" · ")),
+					observationAge(at),
+					Object.entries(metrics)
+						.map(([k, v]) => e(k.replace(/([A-Z])/g, " $1")) + " " + num(v))
+						.join("<br>") + (epoch ? "<br>Epoch " + e(epoch) : ""),
+				]),
+			),
+		) +
+		note(
+			"Counters are cumulative within each epoch. CPU uses consecutive observations. Gaps exceed three recording intervals.",
+		)
+	);
+}
+function gaps(points, key) {
+	return points.flatMap((point, i) => {
+		const previous = points[i - 1];
+		const at = point.observed[key],
+			before = previous?.observed[key];
+		if (!at || at === before) return [null];
+		return before && (at - before > 3 * previous.frame.cadence_ms || at < before) ? [null, point] : [point];
+	});
+}
 const totalOrUnknown = (items, fn = (x) => x) => (items.some((x) => fn(x) != null) ? sum(items, fn) : null);
 
 const queueLabel = (p) => (p.verified ? num(p.merging) : p.merging ? num(p.merging) + "*" : "—");
@@ -132,9 +293,11 @@ function index() {
 				s: pr?.s ?? (q.s === "claimed" ? "active" : q.s),
 			};
 		});
-	hosts = uniq([...D.expected, ...D.beats.map((x) => x.h), ...D.work.map((x) => x.h)]).map(
-		(h) => D.beats.find((x) => x.h === h) ?? { h },
-	);
+	hosts = uniq([...D.expected, ...D.live, ...D.beats.map((x) => x.h), ...D.work.map((x) => x.h)]).map((h) => ({
+		...D.beats.find((x) => x.h === h),
+		h,
+	}));
+	updateFleet();
 	projects = D.repositories
 		.map(({ r, archived, seeded, tree, pull }) => {
 			const q = inRepo(allQ, r),
@@ -332,7 +495,7 @@ function overview() {
 		metrics() +
 		alertBar() +
 		`<div class="two"><div class="stack">${panel("Repositories " + count(allOpen.length), '<div id="matrix">' + repositoryTable() + "</div>", toolbar)}
- ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}${releases()}</div><div class="stack rail">${attention()}${capacity()}${fleetMini()}</div></div>`
+ ${panel("Daily activity", `<div class="pad divider">${bigChart("merged", "green")}</div>`, button("page:activity", "Details " + icon("right", 14), "muted small"), "homeChart")}${releases()}</div><div class="stack rail"><div id="attention">${attention()}</div>${capacity()}<div id="fleet">${fleetMini()}</div></div></div>`
 	);
 }
 /** The panel a stream's gap affects, so Overview links each gap where its missing data would show. */
@@ -367,6 +530,9 @@ function attention() {
 	const gaps = D.gaps || [],
 		unseen = gaps.filter((x) => x.st === "never-seen");
 	const items = [
+		...hosts.flatMap((h, i) =>
+			h.alerts?.length ? [action("host", "gold", e(h.h), e(h.alerts.join(" · ")), "host:" + i)] : [],
+		),
 		waits && action("answer", "gold", waits + " PRs with open waits", "Review blockers and handoffs", "inbox"),
 		dropped && action("warning", "red", dropped + " open PRs last dropped", "Check queue exit reasons", "dropped"),
 		action(
@@ -566,11 +732,11 @@ function fleetMini() {
 				const a = hardware(b);
 				return button(
 					"host:" + i,
-					`<span class="clip">${e(b.h)}</span>${join(["c", "m", "d"], (k) => `<span class="right mono ${freshHardware(b) ? "" : "muted"}">${k === "d" ? num(a?.d) : pct(a?.[k])}</span>`)}`,
+					`<span class="clip">${e(b.h)}</span>${join(["c", "m", "d"], (k) => `<span class="right mono ${freshHardware(b) ? "" : "muted"}">${k === "d" ? num(a?.d) : pct(a?.[k])}</span>`)}<small style="grid-column:1/-1">${hostLabel(b)}</small>`,
 					"hostline",
 				);
 			},
-		)}</div>${note("Last hourly readings · muted values are stale")}`,
+		)}</div>${note("Least free mount · opted-out hosts show hourly records")}`,
 		button("perf:Fleet", icon("right"), "muted", "Performance details"),
 	);
 }
@@ -698,7 +864,7 @@ function miniFleet() {
 				"host:" + i,
 				`<b>${e(b.h)}</b><span class="mono">${last ? num(last.c == null ? null : Math.round(last.c)) + " / " + pct(last.m == null ? null : Math.round(last.m)) : "—"}</span>${meter(last?.c, freshHardware(b) ? "blue" : "muted")}`,
 				"monitorCell",
-				b.h + " · " + (last ? age(last.x) + " since sample" : "No resource sample"),
+				b.h + " · " + b.label,
 			);
 		},
 	)}</div></div>`;
@@ -898,94 +1064,290 @@ function pipeline() {
 			),
 	);
 }
+const WRITER_AXES = [
+	["escape_7d_pct", "7-day escapes", pct],
+	["escape_28d_pct", "28-day escapes", pct],
+	["first_round_findings_per_pr", "Round 1 findings / PR", num],
+	["rounds_per_pr", "Review rounds / PR", num],
+	["hand_back_pct", "Hand-backs", pct],
+	["fall_through_pct", "Fall-throughs", pct],
+];
+const REVIEWER_AXES = [
+	["findings_per_pr", "Findings / PR", num],
+	["fixed_per_pr", "Fixed / PR", num],
+	["unique_per_pr", "Unique catches / PR", num],
+	["missed_per_pr", "Missed bugs / PR", num],
+];
+/** A cell's PR count, which lists the PRs behind it, marked thin under the threshold. */
+const cellCount = (x) =>
+	button("cell:" + encodeURIComponent(x.cell), num(x.prs), "chip", "PRs behind this cell") +
+	(x.thin ? ` <small class="gold">thin</small>` : "");
+const interval = (v, lo, hi, f) => (v == null ? "—" : f(v) + (lo == null ? "" : `<small> ${f(lo)} – ${f(hi)}</small>`));
+const escapes = (x, d) =>
+	+x["merged_" + d] > 0
+		? interval(x[`escape_${d}_pct`], x[`escape_${d}_low_pct`], x[`escape_${d}_high_pct`], pct) +
+			`<small> ${num(x["escaped_" + d])} / ${num(x["merged_" + d])}</small>`
+		: "—";
+/**
+ * A routing XY chart of `rows`' cost `xKey` against the picked axis. A cost resting on incomplete pricing is a lower
+ * bound, marked in its tip, and one with no priced spend at all is left out rather than plotted as free.
+ */
+function frontier(rows, axes, axis, key, xKey, completeKey, xLabel, label) {
+	const [k, name, f] = axes.find((a) => a[0] === axis) ?? axes[0];
+	return `<div class="pad"><div class="split"><b>${e(xLabel)} against ${e(name)}</b>${select(
+		key,
+		axes.map(([v, n]) => [v, n]),
+		k,
+	)}</div>${scatter(
+		rows.map((x) => ({
+			label: label(x) + (x[completeKey] ? "" : " · lower bound"),
+			x: x[completeKey] || Number(x[xKey]) > 0 ? x[xKey] : null,
+			y: x[k],
+			faint: x.thin,
+		})),
+		money,
+		f,
+	)}</div>`;
+}
 function models() {
 	const menu = tabs(
 			"analysis",
 			[
 				["Writers", "By model"],
-				["Seats", "Reviewers"],
+				["Seats", "Reviewer ROI"],
+				["Decisions", "Decisions"],
 				["Tests", "Experiments"],
+				["Coverage", "Coverage"],
 				["Trend", "Spend trend"],
 			],
 			analysis,
 		),
 		roles = uniq(D.models.map((x) => x.r)).sort();
+	const sizes = select("size", [["", "All sizes"], ...["XS", "S", "M", "L", "XL"].map((s) => [s, s])], size);
 	let body = "",
-		controls = `<div class="line flow">${select("role", [["", "All roles"], ...roles.map((r) => [r, r])], role)}${select("size", [["", "All sizes"], ...["XS", "S", "M", "L", "XL"].map((s) => [s, s])], size)}</div>`;
+		controls = `<div class="line flow">${select("role", [["", "All roles"], ...roles.map((r) => [r, r])], role)}${sizes}</div>`;
+	const sized = (rows) => rows.filter((x) => !size || x.size === size);
 	if (analysis === "Writers") {
 		const items = D.models.filter((x) => (!role || role === x.r) && (!size || x.z === size));
-		body = panel(
-			"Model performance " + count(items.length),
-			(items.length
-				? table(
-						[
-							"Model",
-							"Effort",
-							"Role",
-							"Size",
-							"14d trend · 7d runs",
-							"Sessions",
-							"Est. cost",
-							"API list",
-							"Rounds / PR",
-							"R1 findings / PR",
-							"7d escapes",
-						],
-						items.map((x) => [
-							e(x.m || "Unknown"),
-							e(x.e || "—"),
-							e(x.r),
-							e(x.z || "—"),
-							sparkruns(x),
-							num(x.n),
-							money(x.c),
-							money(x.a) + (x.complete ? "" : " *"),
-							num(x.l),
-							num(x.f),
-							x.d > 0 ? `<span class="${x.b > 0 ? "gold" : "green"}">${x.b} / ${x.d}</span>` : "—",
-						]),
-					)
-				: empty("No matching cells.")) +
-				note(
-					"Lifetime totals · Activity covers 14 complete UTC days. Grouped by model and effort that ran. Escapes use only PRs with seven days of follow-up. Missing denominators stay blank. Subscription estimates exclude unpriced usage. * Partial API pricing.",
+		const writers = sized(D.writers);
+		body = stack(
+			panel(
+				"Model performance " + count(items.length),
+				(items.length
+					? table(
+							[
+								"Model",
+								"Effort",
+								"Role",
+								"Size",
+								"14d trend · 7d runs",
+								"Sessions",
+								"Est. cost",
+								"API list",
+								"Rounds / PR",
+								"R1 findings / PR",
+								"7d escapes",
+							],
+							items.map((x) => [
+								e(x.m || "Unknown"),
+								e(x.e || "—"),
+								e(x.r),
+								e(x.z || "—"),
+								sparkruns(x),
+								num(x.n),
+								money(x.c),
+								money(x.a) + (x.complete ? "" : " *"),
+								num(x.l),
+								num(x.f),
+								x.d > 0 ? `<span class="${x.b > 0 ? "gold" : "green"}">${x.b} / ${x.d}</span>` : "—",
+							]),
+						)
+					: empty("No matching cells.")) +
+					note(
+						"Lifetime totals · Activity covers 14 complete UTC days. Grouped by model and effort that ran. Escapes use only PRs with seven days of follow-up. Missing denominators stay blank. Subscription estimates exclude unpriced usage. * Partial API pricing.",
+					),
+				controls,
+			) +
+				panel(
+					"Writer frontier " + count(writers.length),
+					frontier(
+						writers,
+						WRITER_AXES,
+						writerAxis,
+						"writerAxis",
+						"mean_usd",
+						"mean_usd_complete",
+						"Mean API cost per merged PR",
+						(x) => `${x.size ?? "—"} ${x.model} ${x.effort}`,
+					) +
+						table(
+							[
+								"Size",
+								"Writer",
+								"PRs",
+								"Mean / merged PR",
+								"Median",
+								"R1 findings / PR",
+								"Rounds / PR",
+								"Hand-backs",
+								"Fall-throughs",
+								"7d escapes",
+								"28d escapes",
+							],
+							writers.map((x) => [
+								e(x.size || "—"),
+								e(`${x.model} ${x.effort}`) + `<small> ${e(x.harness)}</small>`,
+								cellCount(x),
+								interval(x.mean_usd, x.mean_low_usd, x.mean_high_usd, money) +
+									(x.mean_usd_complete ? "" : " *"),
+								money(x.median_usd),
+								num(x.first_round_findings_per_pr),
+								num(x.rounds_per_pr),
+								pct(x.hand_back_pct),
+								pct(x.fall_through_pct),
+								escapes(x, "7d"),
+								escapes(x, "28d"),
+							]),
+						) +
+						note(
+							"Lifetime · Each PR counts under the writer with most of its implementing and iterating spend. Cost is API list price with later fixes, with a 95% interval; rates carry 95% Wilson intervals. Escapes count only PRs 7 or 28 days past landing. Hand-backs are PRs whose writer recorded a decision while their body held waits, or whose body holds waits now; fall-throughs are PRs a writing session passed over a routed entry on. The chart leaves out cells missing either value or with no priced spend, and marks lower-bound costs. Thin cells have under 10 PRs. * Partial API pricing.",
+						),
 				),
-			controls,
+		);
+	} else if (analysis === "Decisions") {
+		body = panel(
+			"Decision convergence · 30 days",
+			table(
+				[
+					"Week of",
+					"Asker",
+					"Model",
+					"Rules",
+					"Category",
+					"Surfaced",
+					"Answered",
+					"Agreed",
+					"Alternate",
+					"Override",
+					"Unasked",
+				],
+				D.decisions.map((x) => [
+					e(x.week),
+					e(x.role + " · " + x.harness),
+					e(x.model + " " + x.effort),
+					e(x.rules_version),
+					x.all_categories ? "<b>All</b>" : e(x.category),
+					num(x.surfaced),
+					num(x.answered),
+					pct(x.agreement_pct),
+					pct(x.alternate_pct),
+					pct(x.override_pct),
+					pct(x.unasked_pct),
+				]),
+			) +
+				note(
+					"Weeks start Monday UTC. Outcomes cover answered prompts only. Unasked is the share of all decisions the agent made locally across categories.",
+				),
+			button("report:decisions", "Filter report", "chip"),
 		);
 	} else if (analysis === "Seats") {
-		let rows = D.seats;
+		const rows = sized(D.reviewers);
 		body = panel(
-			"Reviewer outcomes",
-			table(
-				["Model", "Effort", "Seat", "Size", "PRs", "Fixed", "Refuted", "Settled", "Est. / fix"],
-				rows.map((x) => [
-					e(x.m || "Unknown"),
-					e(x.e || "—"),
-					e(x.s),
-					e(x.z || "—"),
-					num(x.p),
-					num(x.f),
-					num(x.b),
-					num(x.n),
-					x.f > 0 && x.c != null ? money(x.c / x.f) : "—",
-				]),
-			) + note("Lifetime · PRs can have multiple seats. Missing prices are excluded."),
+			"Reviewer ROI " + count(rows.length),
+			frontier(
+				rows,
+				REVIEWER_AXES,
+				reviewerAxis,
+				"reviewerAxis",
+				"per_pr_usd",
+				"spend_usd_complete",
+				"API cost per PR",
+				(x) => `${x.size ?? "—"} ${x.model} ${x.effort} ${x.seat}`,
+			) +
+				table(
+					[
+						"Model",
+						"Effort",
+						"Seat",
+						"Size",
+						"PRs",
+						"API / PR",
+						"Est. / fix",
+						"Findings / PR",
+						"Fixed",
+						"Refuted",
+						"Open · superseded",
+						"Wrong approach",
+						"Unique catches",
+						"Missed bugs",
+					],
+					rows.map((x) => [
+						e(x.model || "Unknown"),
+						e(x.effort || "—"),
+						e(x.seat),
+						e(x.size || "—"),
+						cellCount(x),
+						money(x.per_pr_usd) + (x.spend_usd_complete ? "" : " *"),
+						money(x.sub_per_fix_usd),
+						num(x.findings_per_pr),
+						pct(x.fixed_pct),
+						pct(x.refuted_pct),
+						num(x.open_findings) + " · " + num(x.superseded_findings),
+						num(x.wrong_approach_prs),
+						num(x.unique_catches),
+						num(x.missed_bugs),
+					]),
+				) +
+				note(
+					"Lifetime · By the model and effort that ran each seat and the PR's quest size. Fixed and refuted rates are of settled findings; open and superseded findings count apart. Wrong approach counts PRs scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed, charted per PR another seat also reviewed; missed bugs escaped later. Findings leave out copies carried into later rounds. Est. / fix is the subscription estimate. Thin cells have under 10 PRs. * Partial API pricing.",
+				),
+			`<div class="line flow">${sizes}</div>`,
 		);
 	} else if (analysis === "Tests") {
-		const ks = uniq(D.cohorts.map((x) => x.k));
-		const coverage = D.assignmentCoverage[0];
+		const ks = uniq(D.experiments.map((x) => x.cohort));
 		body = stack(
 			`<div class="cards">${join(ks, (k) => {
-				let rows = D.cohorts.filter((x) => x.k === k),
-					n = sum(rows, (x) => x.n);
+				const rows = D.experiments.filter((x) => x.cohort === k),
+					arms = rows.filter((x) => x.arm !== "unknown"),
+					unknown = rows.find((x) => x.arm === "unknown"),
+					n = sum(arms, (x) => x.prs);
 				return panel(
 					e(k),
-					`<div class="pad divider"><div class="stack">${join(rows, (x) => `<div><div class="split"><b class="${x.a === "A" ? "blue" : "gold"}">Arm ${e(x.a)}</b><span class="mono">${x.n} PRs · ${pct(ratio(x.n, n))}</span></div><div style="padding:9px 0">${meter(ratio(x.n, n), x.a === "A" ? "blue" : "gold")}</div><div class="split"><small>${money(x.c / x.n)} API / PR</small><small>${x.d > 0 ? x.b + " / " + x.d + " escapes" : "No mature PRs"}</small></div></div>`)}</div></div>`,
+					`<div class="pad divider"><div class="stack">${join(arms, (x, i) => {
+						const c = i ? "gold" : "blue",
+							mature = Number(x.merged_7d),
+							target = x.target_prs,
+							goal = target === null ? "target share unknown" : `target ${pct((100 * x.share) / 256)}`,
+							progress = target === null ? "" : meter(ratio(mature, target), c);
+						return `<div><div class="split"><b class="${c}">Arm ${e(x.arm)}</b><span class="mono">${cellCount(x)} PRs · ${pct(ratio(x.prs, n))} · ${goal}</span></div><div style="padding:9px 0">${progress}</div><div class="split"><small>${num(mature)} / ${target === null ? "—" : num(target)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small><small>${mature > 0 ? escapes(x, "7d") : "No mature PRs"}</small></div><div class="split"><small>${money(x.mean_usd)}${x.mean_usd_complete ? "" : " *"} API / merged PR</small><small>Ran: ${e(x.writers.join(", "))}</small></div></div>`;
+					})}</div></div>` + (unknown ? note(`Unknown assignment: ${cellCount(unknown)} recent PRs.`) : ""),
 					pill("Observed", "green"),
 				);
 			})}</div>` +
-				(!ks.length ? empty("No writer assignments linked to PRs in this window.") : "") +
+				(!ks.length ? empty("No PRs assigned to a running A/B yet.") : "") +
 				note(
-					`Unknown assignment for ${num(coverage.unknown)} of ${num(coverage.total)} linked writer PRs over 14 days. These may include ineligible PRs and are excluded from arm totals. Each arm counts distinct PRs. Escapes use seven days of follow-up. Costs exclude later fixes.`,
+					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Plan advice counts recorded draws. M splits by Quest build into the earlier 25% and current 75% advised shares. Unidentified builds have no target. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
+				),
+		);
+	} else if (analysis === "Coverage") {
+		const merged = Number(D.coverage[0]?.merged_prs ?? 0),
+			none = D.coverage.find((x) => x.host === "(no sessions)");
+		body = panel(
+			"Merged PR coverage · 30 days",
+			`<div class="pad divider"><div class="split"><b>${num(merged)} merged PRs</b><span class="mono">${pct(ratio(merged - Number(none?.prs ?? 0), merged))} with sessions on record</span></div></div>` +
+				table(
+					["Host", "PRs", "Share", "Complete", "Lower bound", "Sessions"],
+					D.coverage.map((x) => [
+						e(x.host),
+						num(x.prs),
+						pct(x.merged_pct),
+						num(x.complete_prs),
+						num(x.incomplete_prs),
+						num(x.sessions),
+					]),
+				) +
+				note(
+					"PRs landed in the last 30 days by each host that uploaded a session on them; a PR several hosts worked on counts under each. Lower bound counts PRs where that host's spend is incomplete.",
 				),
 		);
 	} else {
@@ -1032,6 +1394,45 @@ function models() {
 		`<div class="split flow">${menu}${button("page:cost", "Spend " + icon("right", 15), "chip")}</div>` + body,
 	);
 }
+function wastedSpend() {
+	const prefix = price === "c" ? "sub_" : "";
+	const amount = (x, field, flag) => {
+		const value = x[prefix + field];
+		return money(value) + (value != null && !x[prefix + flag] ? "*" : "");
+	};
+	return panel(
+		"Closed-unmerged wasted spend · 30 days",
+		table(
+			["Week of", "Repository", "Model", "Closed", "Wasted", "Merged", "Cost / merge"],
+			D.wasted
+				.filter((x) => x.all_models === (outcomeGroup === "repo"))
+				.map((x) => [
+					e(x.week),
+					e(x.repository),
+					x.all_models ? "All" : e(x.model ?? "Unattributed"),
+					num(x.closed_prs),
+					amount(x, "wasted_usd", "wasted_complete"),
+					num(x.merged_prs),
+					amount(x, "merged_per_pr_usd", "merged_complete"),
+				]),
+		) +
+			note(
+				"Lifetime session spend by week of close or landing (Monday UTC). Repository totals count each PR once. * Partial pricing or missing sessions.",
+			),
+		'<div class="line flow">' +
+			tabs(
+				"outcomeGroup",
+				[
+					["repo", "Repository"],
+					["model", "By model"],
+				],
+				outcomeGroup,
+			) +
+			button("report:wasted", "Filter report", "chip") +
+			"</div>",
+	);
+}
+
 function budget() {
 	const rows = projects.filter((x) => bucket(inRepo(D.prices, x.r)).length).sort((a, b) => b.spend - a.spend),
 		tot = bucket(D.prices),
@@ -1066,6 +1467,7 @@ function budget() {
 						"¹ Period spend divided by merges for the selected basis. Includes work in progress. Estimates use model multipliers and are not invoices.",
 					),
 			) +
+			wastedSpend() +
 			(D.costs.length
 				? panel(
 						"Most expensive merges · trailing 7 days",
@@ -1153,8 +1555,8 @@ function activity() {
 
 function hostPanel(h, i) {
 	let history = D.work.filter((x) => x.h === h.h),
-		last = history.at(-1);
-	return `<div class="surface host"><div class="split"><h3 class="title">${icon("host", 16)}${e(h.h)}</h3>${pill(last ? (freshHardware(h) ? "Sample " : "Stale · ") + age(last.x) : "No sample", freshHardware(h) ? "blue" : "gold")}</div>
+		last = hardware(h);
+	return `<div class="surface host"><div class="split"><h3 class="title">${icon("host", 16)}${e(h.h)}</h3>${pill(hostLabel(h), freshHardware(h) ? "blue" : "gold")}</div>
  ${join(
 		[
 			["c", "CPU", "blue"],
@@ -1166,10 +1568,7 @@ function hostPanel(h, i) {
  )}
  <div class="split">${
 		last
-			? `<div class="tinyplot">${chart(
-					history.map((a) => a.c),
-					"blue",
-				)}</div>`
+			? `<div class="tinyplot">${chart(h.series?.map((p) => p?.c) ?? history.map((a) => a.c), "blue")}</div>`
 			: "<small>No CPU series</small>"
  }${button("host:" + i, "History " + icon("right", 13), "small blue")}</div></div>`;
 }
@@ -1182,16 +1581,22 @@ function performancePage() {
 		body = "";
 	if (perf === "Fleet")
 		body =
-			notice(
-				"Sender heartbeats and resource samples are independent. Mount and service checks are unavailable.",
-			) +
-			`<div class="cards">${join(hosts, hostPanel)}</div>` +
+			notice("Live hardware ages independently of sender heartbeats. Opted-out hosts show hourly records.") +
+			`<div id="cards" class="cards">${join(hosts, hostPanel)}</div>` +
 			panel(
 				"Host coverage",
 				table(
-					["Host", "Heartbeat", "Last resources", "Sessions · 24h", "Reviews · 24h", "Last gates", "Queued"],
+					[
+						"Host",
+						"Heartbeat",
+						"Last hourly record",
+						"Sessions · 24h",
+						"Reviews · 24h",
+						"Last gates",
+						"Queued",
+					],
 					hosts.map((h) => {
-						const l = hardware(h);
+						const l = D.work.findLast((x) => x.h === h.h);
 						return [
 							e(h.h),
 							fresh(h.x, D.stale) ? age(h.x) : pill(h.x ? "Stale · " + age(h.x) : "Missing", "gold"),
@@ -1424,7 +1829,7 @@ function sources() {
 						[
 							"models",
 							"Experiments",
-							"Observed writer arms. Eligibility is unavailable.",
+							"Assigned writer and plan-advice arms. Recent PRs without one show as unknown.",
 							"analysis:Tests",
 						],
 					],
@@ -1505,6 +1910,26 @@ function showReport(id) {
 	};
 	if (!report.filters.includes("pr")) void run();
 }
+/** The PRs behind a writer, reviewer or A/B cell, across every repository. */
+function cellSheet(cell) {
+	openSheet(`PRs behind <span class="mono">${e(cell)}</span>`, `<div id="result"></div>`);
+	void reportPages(
+		$("result"),
+		"cellPulls",
+		() => new URLSearchParams({ cell }),
+		(rows) =>
+			table(
+				["Repository", "PR", "Title", "Landed", "Spend"],
+				rows.map((x) => [
+					slug(x.repository),
+					linkPR(x.repository, x.number),
+					e(x.title || "—"),
+					time(x.landed_at) || "—",
+					money(x.spend_usd),
+				]),
+			),
+	)();
+}
 function reportPages(result, id, filters, renderRows) {
 	let seq = 0;
 	const run = async (offset = 0) => {
@@ -1576,16 +2001,30 @@ async function refresh(force = false, jump) {
 	const status = $("status");
 	status.innerHTML = force && D ? "" : note("Updating…");
 	try {
-		const [base, extra] = await Promise.all([
+		const [base, extra, recorded] = await Promise.all([
 			fetchPage("overview", force),
 			detail ? fetchPage(detail, force) : null,
+			page === "home" || page === "perf" || page === "watch"
+				? fetchData("/dashboard/hosts").catch(() => null)
+				: undefined,
 		]);
 		if (id !== requestId) return;
 		if ($("drawer").classList.contains("open")) {
 			status.innerHTML = "";
 			return;
 		}
-		D = { ...base.data, ...extra?.data };
+		if (JSON.stringify(D?.live) !== JSON.stringify(base.hosts)) {
+			stopFleet();
+			fleet.clear();
+		}
+		D = { ...base.data, ...extra?.data, live: base.hosts, interval: base.interval };
+		for (const name of D.live) {
+			const entry = fleet.get(name) ?? { history: [], live: [], status: "Missing" };
+			if (recorded !== undefined) entry.historyFailed = !recorded;
+			if (recorded) entry.history = recorded.filter((r) => r.host === name);
+			fleet.set(name, entry);
+		}
+		watchFleet();
 		if (D.catalog) D.schema = Object.fromEntries(D.catalog.map((x) => [x.name, x.fields]));
 		asOf = Math.min(base.at, extra?.at ?? Infinity);
 		now = Date.now();
@@ -1621,8 +2060,13 @@ async function refresh(force = false, jump) {
 	}
 }
 document.addEventListener("visibilitychange", () => {
-	if (document.hidden) clearTimeout(timer);
-	else void refresh(true);
+	if (document.hidden) {
+		clearTimeout(timer);
+		stopFleet();
+	} else {
+		watchFleet();
+		void refresh(true);
+	}
 });
 function handleNav(target, jump) {
 	page = target;
@@ -1863,43 +2307,43 @@ function hostSheet(i) {
 		last = a.at(-1);
 	openSheet(
 		"<b>" + e(h.h) + "</b>",
-		(last
-			? `<div class="split"><small>${last.k} cores · last sample ${age(last.x)} ago</small>${pill(freshHardware(h) ? "Reported" : "Stale", freshHardware(h) ? "blue" : "gold")}</div>` +
-				join(
-					[
-						["c", "CPU used", "blue"],
-						["m", "Peak memory", "violet"],
-						["d", "Free disk · GiB", "green"],
-					],
-					([k, t, c]) => {
-						const f = k === "d" ? num : pct,
-							v = a.map((x) => x[k]).filter(Number.isFinite);
-						return panel(
-							t,
-							`<div class="pad"><div style="height:105px">${chart(
-								a.map((x) => x[k]),
-								c,
-								true,
-								a.map((x) => x.x.slice(0, 16)),
-								f,
-							)}</div><div class="axis"><span>${fmt(time(a[0].x))}</span><span>${v.length ? f(Math.min(...v)) + " – " + f(Math.max(...v)) : ""}</span><span>${fmt(time(last.x))}</span></div></div>`,
-							"<b>" + f(last[k]) + "</b>",
-						);
-					},
-				) +
-				note(
-					"Hourly samples · peak load per core " +
-						num(last.l) +
-						" · I/O stall " +
-						pct(last.i) +
-						" · " +
-						num(last.g) +
-						" gates · " +
-						num(last.q) +
-						" queued",
-				) +
-				note("Per-mount floors and service state unavailable.")
-			: empty("No hardware samples. Sender heartbeat " + age(h.x) + " ago.")) +
+		`<div id="hostDetails" data-index="${i}">${details(h)}</div>` +
+			(last
+				? `<div class="split"><small>${last.k} cores · last sample ${age(last.x)} ago</small>${pill("Hourly record", "muted")}</div>` +
+					join(
+						[
+							["c", "CPU used", "blue"],
+							["m", "Peak memory", "violet"],
+							["d", "Free disk · GiB", "green"],
+						],
+						([k, t, c]) => {
+							const f = k === "d" ? num : pct,
+								v = a.map((x) => x[k]).filter(Number.isFinite);
+							return panel(
+								t,
+								`<div class="pad"><div style="height:105px">${chart(
+									a.map((x) => x[k]),
+									c,
+									true,
+									a.map((x) => x.x.slice(0, 16)),
+									f,
+								)}</div><div class="axis"><span>${fmt(time(a[0].x))}</span><span>${v.length ? f(Math.min(...v)) + " – " + f(Math.max(...v)) : ""}</span><span>${fmt(time(last.x))}</span></div></div>`,
+								"<b>" + f(last[k]) + "</b>",
+							);
+						},
+					) +
+					note(
+						"Hourly samples · peak load per core " +
+							num(last.l) +
+							" · I/O stall " +
+							pct(last.i) +
+							" · " +
+							num(last.g) +
+							" gates · " +
+							num(last.q) +
+							" queued",
+					)
+				: empty("No hourly records. Sender heartbeat " + age(h.x) + " ago.")) +
 			button("perf:CPU & waits", "CPU & waits " + icon("right", 13), "chip"),
 	);
 }
@@ -1935,6 +2379,7 @@ function dispatch(command) {
 	}
 	if (key === "imports") return openSheet("Import inbox", panel("Issues without a quest label", importsList()));
 	if (key === "report") return showReport(a);
+	if (key === "cell") return cellSheet(decodeURIComponent(a));
 
 	if (key === "schema")
 		return openSheet(
@@ -1956,6 +2401,9 @@ function dispatch(command) {
 			break;
 		case "price":
 			price = a;
+			break;
+		case "outcomeGroup":
+			outcomeGroup = a;
 			break;
 		case "analysis":
 			analysis = a;
@@ -2027,6 +2475,12 @@ document.addEventListener("change", (ev) => {
 			break;
 		case "size":
 			size = value;
+			break;
+		case "writerAxis":
+			writerAxis = value;
+			break;
+		case "reviewerAxis":
+			reviewerAxis = value;
 			break;
 		case "repoSelect":
 			selected = value;

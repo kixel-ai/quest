@@ -3,7 +3,7 @@ import { pages } from "../dashboards/pages";
 import { queries } from "../dashboards/queries";
 import { dashboard } from "../dashboards/server";
 import { sharedClickHouse, concurrent } from "./clickhouse";
-import { populate } from "./fixture";
+import { populate, syntheticWriter } from "./fixture";
 import { seedIssues, issueEvent } from "../src/shared/issues";
 import { admit, iso, pull, repositoryId, reviewRun, round, session } from "./seed";
 import { insert, rows, type Connection } from "../src/shared/clickhouse";
@@ -38,11 +38,22 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		const { data } = await get("/dashboard/" + name);
 		for (const key of Object.keys(pages[name as keyof typeof pages]))
 			expect(Array.isArray(data[key]), key).toBe(true);
+		if (name === "models" || name === "cost") {
+			const report = name === "models" ? "decisions" : "wasted";
+			expect(data[report]!.length).toBeGreaterThan(0);
+			expect(data.reports).toContainEqual(
+				expect.objectContaining({
+					id: report,
+					filters: expect.arrayContaining(["days", "repo"]),
+				}),
+			);
+			expect((await get<unknown>("/reports/" + report + "?days=30")).rows).toEqual(data[report]!.slice(0, 100));
+		}
 		if (name === "models") {
-			expect(data.cohorts).toEqual([]);
-			const [coverage] = data.assignmentCoverage as { unknown: string; total: string }[];
-			expect(Number(coverage!.total)).toBeGreaterThan(0);
-			expect(coverage!.unknown).toBe(coverage!.total);
+			for (const key of ["writers", "reviewers", "coverage"]) expect(data[key]!.length, key).toBeGreaterThan(0);
+			const arms = new Set((data.experiments as { cell: string }[]).map((row) => row.cell));
+			expect(arms.has("arm:plan-advice-M:advised")).toBe(true);
+			for (const arm of ["A", "B"]) expect(arms.has(`arm:${syntheticWriter.cohort}:${arm}`)).toBe(false);
 		}
 		if (name === "overview") {
 			expect(data.releases).toMatchObject([

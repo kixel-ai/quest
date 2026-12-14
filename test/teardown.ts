@@ -1,7 +1,6 @@
 // Per-test teardown that test/preload.ts registers once for the whole process. A module that calls `afterEach`
 // when first imported binds the hook only to the first test file importing it, so a later file sharing a
-// `bun test` process would skip its cleanup. Imports nothing from `bun:test`, since scripts/test.ts imports
-// test/fixers.ts, which uses `onTestEnd`, outside any test.
+// `bun test` process would skip its cleanup.
 
 import { cpSync } from "node:fs";
 

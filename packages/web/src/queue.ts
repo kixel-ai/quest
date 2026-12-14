@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { isHoldLabel, refused, type Signal, type Status } from "@kixel-ai/quest-core/core";
+import { afkUnsure, isHoldLabel, refused, retirement, type Signal, type Status } from "@kixel-ai/quest-core/core";
 import { GitHubReader, landedComment, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { Access } from "./access";
 import * as fanout from "./fanout";
@@ -625,6 +625,9 @@ export class Pass {
 					picks.set(node.number, { node, source: "pick", by: request.enabledBy?.login ?? null, at: request.enabledAt });
 				continue;
 			}
+			// A `--base` claim's PR and its retirement PR land only through `quest merge`, which opens the retirement PR before
+			// the claim's PR lands and holds it until that has; a pick the queue made itself would skip both, as a tap would.
+			if (retirement(node.headRefName, this.base, stored?.default_branch ?? null).kind !== "none") continue;
 			// The control plane's own pull request is on its own branch, never a fork's, and only at the head it pushed.
 			const own = owned.get(node.number);
 			if (own && !this.#fork(node) && own.head === node.headRefOid) {
@@ -914,6 +917,9 @@ export class Pass {
 			const caused = refused(node.body);
 			let wait: string | null = null;
 			if (node.labels.nodes.some((label) => isHoldLabel(label.name))) wait = "a session holds it";
+			// Settled by /quest-back rewriting the line, so it waits rather than drops.
+			else if (afkUnsure(node.body) > 0)
+				wait = "an `AFK (unsure)` decision in `## Decisions`, which /quest-back settles";
 			else if (node.reviewDecision === "CHANGES_REQUESTED") {
 				await this.#drop(entry, "changes_requested", "a reviewer requested changes");
 				continue;

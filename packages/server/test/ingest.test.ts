@@ -254,6 +254,27 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
+test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
+	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa1", pulls: [71], routing: routing(false) })],
+		breakages: [],
+	});
+	expect(
+		await select(
+			`SELECT plan_advice, advice_size FROM ui_writer_pulls WHERE repository_id = ${QUEST_ID} AND number = 71`,
+		),
+	).toEqual([{ plan_advice: false, advice_size: "L" }]);
+	const refused = await post(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "pa2", routing: routing("yes") })],
+		breakages: [],
+	});
+	expect(refused.status).toBe(400);
+	expect(await refused.text()).toContain("plan advice");
+});
+
 test("per-PR query shares session measurements and keeps historical time unknown", async () => {
 	const at = (ms: number) => iso(NOW + ms);
 	const interval = (start: number, end: number) => ({ start: at(start), end: at(end) });
@@ -324,6 +345,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		title,
 		body: "why",
 	});
+	const checkpoint = { round: 2, locked: true, remaining: 0, afkUnlocked: true, scores: { pick: 6 } };
 	const run = {
 		repository: "kixel-ai/quest",
 		number: 7,
@@ -359,10 +381,26 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	};
 	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
 	expect(
-		await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [outcome, superseded] }),
+		await postTwice(INGEST.reviews.path, {
+			repositoryId: QUEST_ID,
+			runs: [
+				{ ...run, outcome: "findings accepted", checkpoint, status: "SC_test" },
+				{
+					repository: run.repository,
+					number: run.number,
+					head: sha(9),
+					base: { ref: "main", sha: sha(2) },
+					outcome: "findings accepted",
+					status: "SC_test",
+					rounds: [],
+					carried: { from: run.head, reason: "trivial change" },
+				},
+			],
+			outcomes: [outcome, superseded],
+		}),
 	).toEqual({
 		rows: {
-			review_runs: 1,
+			review_runs: 2,
 			review_rounds: 1,
 			review_findings: 4,
 			review_round_orders: 0,
@@ -371,7 +409,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		},
 	});
 	expect(
-		await select("SELECT repository_id, run, tier, classified, level, risk_file, host FROM review_runs FINAL"),
+		await read(
+			"SELECT repository_id, run, tier, classified, level, risk_file, host FROM v_review_runs WHERE number = 7 AND carried_from IS NULL",
+		),
 	).toEqual([
 		{
 			repository_id: QUEST_ID,
@@ -381,6 +421,26 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 			level: "M",
 			risk_file: "none",
 			host: "laptop",
+		},
+	]);
+	expect(
+		await read(
+			"SELECT head, base_sha, carried_from, checkpoint, review_status FROM v_review_runs WHERE number = 7 ORDER BY head",
+		),
+	).toEqual([
+		{
+			head: run.head,
+			base_sha: run.base.sha,
+			carried_from: null,
+			checkpoint: JSON.stringify(checkpoint),
+			review_status: "SC_test",
+		},
+		{
+			head: sha(9),
+			base_sha: sha(2),
+			carried_from: run.head,
+			checkpoint: null,
+			review_status: "SC_test",
 		},
 	]);
 	expect(await select("SELECT repository_id, run, findings, notes, score FROM review_rounds FINAL")).toEqual([
@@ -448,6 +508,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
+	expect(await read("SELECT DISTINCT checkpoint, review_status FROM v_review_runs WHERE number = 8")).toEqual([
+		{ checkpoint: null, review_status: null },
+	]);
 	expect(await effective(8)).toEqual([
 		{ session: "newer", round: 1, finding: 1, outcome: "" },
 		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
@@ -557,6 +620,9 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 			.split("\n")
 			.map((line) => JSON.parse(line) as Record<string, unknown>);
 	};
+	expect(
+		await query("SELECT round_id, raising_model, tiebreaker_model FROM ui_tiebreaker_escapes WHERE number = 9"),
+	).toEqual([{ round_id: dispute.roundId, raising_model: "gpt-5", tiebreaker_model: dispute.ruling.model }]);
 	const [stored] = await query(
 		"SELECT level, rules_version, outcome, disputes FROM review_runs FINAL WHERE number = 9",
 	);

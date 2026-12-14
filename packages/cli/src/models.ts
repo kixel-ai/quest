@@ -4,7 +4,7 @@
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
-import type { HarnessName, ReviewHarness } from "./agent";
+import type { HarnessName, ReviewHarness } from "./harness";
 
 /** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors and planning). */
 export const MODEL_ROLES = ["code", "review", "advice"] as const;
@@ -29,14 +29,12 @@ const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "clau
 const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
 const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
-const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
  * Astra leads every code size while Codex quota is plentiful. Claude and then Neon cover outages and usage limits.
  * XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
  * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
- * low, which misses too much. No size writes with Fable, which costs several times as much and draws on a limit a
- * subscription caps at half the weekly one.
+ * low, which misses too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
 	XS: [astra("medium"), sonnet("high"), neon("medium")],
@@ -80,15 +78,9 @@ export interface Ladder<T extends Model = Model> {
 /**
  * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
  * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
- * two runnable models is still an outage. Primary efforts rise strictly from rung to rung. Astra 6.3 is the Codex
- * seat on every level: on $200/mo subscriptions Astra 6.3 gets ~46x API value vs Sol 6.2's ~19x, making Astra medium
- * cheaper than Sol xhigh and Astra high comparable (on XL PRs `gpt-6.2-astra high` found 3.96 vs 2.36 fixed
- * findings/PR at 16.8% vs 39.5% refuted against `gpt-6.2-sol xhigh`); M upgrades the cheaper Opus seat (medium ->
- * high, ~66x subsidy) before L upgrades Astra (medium -> high). Neon sits behind both primaries (medium on XS/S, high
- * on M-XL): it has very low refute rates (~5-12%) but lower recall and higher sub-effective cost/PR than Opus, so it
- * fills a seat only on fallback rather than replacing Opus. Fable advises but never reviews (fewer findings than Opus
- * at several times the cost). Sonnet never reviews: most of its findings were refuted, and it is weaker than every
- * other writer.
+ * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra. Neon has very low
+ * refute rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were
+ * refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
@@ -127,15 +119,15 @@ export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boo
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
-const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high"), fable("medium")] };
-const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh"), fable("high")] };
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh")] };
 
 /**
  * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
  * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
- * logged out, at its usage limit, or unable to run sandboxed on this host. Neon, then Astra one effort step above it,
- * then Fable at Neon's effort; no model runs at low. Small levels ask for less thought than M and up, which cost more
- * to get wrong. A tiebreak none can run is an outage, so no disputed finding goes unruled.
+ * logged out, at its usage limit, or unable to run sandboxed on this host.
+ * Astra runs one effort step above Neon. Both raise effort at M, where mistakes cost more.
+ * A tiebreak neither can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {
 	XS: SMALL,
@@ -189,25 +181,30 @@ const drawArm = (path: string, shareB: number): Arm => {
 
 /**
  * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
- * 75% on `L`/`XL` (keeping a 25% control arm) and 25% on `M` (A/B while measuring whether M earns its call); 0% on
- * `XS`/`S` and `advice` quests.
+ * 75% on `M`/`L`/`XL` (keeping a 25% control arm); `XS`/`S` and `advice` quests are not enrolled.
  */
 const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
-	M: 64,
+	M: 192,
 	L: 192,
 	XL: 192,
 };
 
 /**
  * Whether quest `path` of `sized` and `role` draws pre-start `quest advise --quest <path>` before starting work,
- * hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
+ * undefined outside the experiment. Hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
  */
-export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean {
-	if (role !== "code") return false;
+export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean | undefined {
+	if (role !== "code") return undefined;
 	const share = PLAN_ADVICE_SHARE[sized];
-	if (share === undefined) return false;
+	if (share === undefined) return undefined;
 	const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
 	return byte < share;
+}
+
+/** The draw from the quest itself, absent for unsized epics and unenrolled quests. */
+export function questAdvice(doc: Doc): boolean | undefined {
+	const sized = size(doc);
+	return sized === null ? undefined : preStartAdvice(doc.path, sized, questRole(doc));
 }
 
 /**
@@ -221,7 +218,7 @@ export function questWriters(doc: Doc): {
 	arm: Arm | null;
 	cohort: string | null;
 	models: readonly Model[];
-	advise: boolean;
+	advise: boolean | undefined;
 } {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.

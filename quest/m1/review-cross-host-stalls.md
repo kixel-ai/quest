@@ -2,9 +2,9 @@
 
 ## Goal
 
-Extend local checkpoint enforcement ([kixel-ai/quest#1499](https://github.com/kixel-ai/quest/pull/1499), Round 1+ in [kixel-ai/quest#1715](https://github.com/kixel-ai/quest/pull/1715)) across sessions and hosts via Kixel Quest's posted review runs (`packages/cli/src/posted-reviews.ts` merged with `.git/quest/review/`), so host changes, base merges, or session restarts never reset a PR's stall trajectory, highest review level, or checkpoint lock—and report per-seat score calibration/drift alongside 7-day escapes in `quest usage`.
+Extend local checkpoint enforcement ([kixel-ai/quest#1499](https://github.com/kixel-ai/quest/pull/1499), Round 1+ in [kixel-ai/quest#1715](https://github.com/kixel-ai/quest/pull/1715)) across sessions and hosts via Kixel Quest's posted review runs (`/api/query` results merged with `.git/quest/review/`), so host changes, base merges, or session restarts never reset a PR's stall trajectory, highest review level, or checkpoint lock—and report per-seat score calibration/drift alongside 7-day escapes in `quest query`.
 
-Non-goals: posting `disputes`, finding `body`, and round `notes` (split into [post-review-disputes.md](/quest/m0/telemetry/post-review-disputes.md)); blocking clean 0-open-finding rounds on numeric score (dropped to stay aligned with `assets/skills/review.md`'s `don't block on score`); or adding a lowest-effort nit-fix review round (dropped; `--carry` and trivial-edit skipping in [kixel-ai/quest#1634](https://github.com/kixel-ai/quest/pull/1634) cover post-pass mechanical edits).
+Non-goals: posting `disputes`, finding `body`, and round `notes` (split into post-review-disputes.md); blocking clean 0-open-finding rounds on numeric score (dropped to stay aligned with `assets/skills/review.md`'s `don't block on score`); or adding a lowest-effort nit-fix review round (dropped; `--carry` and trivial-edit skipping in [kixel-ai/quest#1634](https://github.com/kixel-ai/quest/pull/1634) cover post-pass mechanical edits).
 
 ## Plan
 
@@ -18,12 +18,8 @@ This decision authorizes the edits needed in `assets/skills/review.md`, `assets/
 
 Implementation design:
 
-- **Cross-session state:** read the PR's posted review runs (`level`, `disputes`, `rulesVersion`, per-seat scores, findings) from Kixel Quest via `packages/cli/src/posted-reviews.ts` merged with `.git/quest/review/`, persisting per-round `score` and `level` locally so session/host resets never clear trajectory or checkpoint locks.
+- **Cross-session state:** read the PR's posted review runs (`level`, `disputes`, `rulesVersion`, per-seat scores, findings) from Kixel Quest via `/api/query` as `packages/cli/src/writers.ts` does and merge them with `.git/quest/review/`, persisting per-round `score` and `level` locally so session/host resets never clear trajectory or checkpoint locks.
 - **Monotonic level floor:** compute effective review level as `max(exploredLevel, highestLevelEverRunOnPr)` comparing by index in `SIZES` (`XS`..`XL`, skipping absent/null posted values; `higher()` in `packages/cli/src/models.ts` already compares by index), so a later head never drops to a lower review level even if its diff shrinks or reclassifies lower.
-- **Score drift (`quest usage`):** emit per-seat score distributions alongside 7-day escapes.
+- **Score drift (`quest query`):** emit per-seat score distributions alongside 7-day escapes.
 
-Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding while allowing a 0-open-finding round at `8/10` to pass; converging PRs (`5 -> 7 -> 8 -> clean`) run past 3 rounds without stalling; flat/regressing scores on open-finding rounds (`7 -> 7` or `7 -> 6`) stall across session/host resets and lock behind `QUEST_USER_ASKED=1`; an authorized 2-round window honors both rounds; unresolved `redesign` still locks even with zero open findings; effective level compares posted levels by index (`XL` above `L`); `quest usage` reports per-seat score calibration.
-
-## Required
-
-- [Post review disputes, finding bodies, and round notes to Kixel Quest](/quest/m0/telemetry/post-review-disputes.md) - ensures cross-host dispute and finding state is persisted in Kixel Quest
+Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding while allowing a 0-open-finding round at `8/10` to pass; converging PRs (`5 -> 7 -> 8 -> clean`) run past 3 rounds without stalling; flat/regressing scores on open-finding rounds (`7 -> 7` or `7 -> 6`) stall across session/host resets and lock behind `QUEST_USER_ASKED=1`; an authorized 2-round window honors both rounds; unresolved `redesign` still locks even with zero open findings; effective level compares posted levels by index (`XL` above `L`); `quest query` reports per-seat score calibration.

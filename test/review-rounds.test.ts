@@ -6,7 +6,7 @@ import { afterEach, expect } from "bun:test";
 import type { Size } from "../packages/core/src/core";
 import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { FINDING, afk, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, OVERRIDDEN, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
@@ -90,9 +90,11 @@ fakes("Codex attests in the turn that sees the diff and an unread replacement ca
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ ...clean, reviewed: false, rationale: "Private reply." }));
 		const failed = await run();
 		expect(failed.code).toBe(1);
-		expect(failed.stderr).toContain("codex gpt-6.3-astra findings turn");
-		expect(failed.stderr).toContain("reviewed=false");
-		expect(failed.stderr + failed.stdout).not.toContain("Private reply.");
+		expect(failed.stderr).toContain(
+			"codex gpt-6.3-astra findings turn: no completed verdict (reviewed=false): Private reply.",
+		);
+		// The local error quotes the reviewer, but nothing it posts to the forge does.
+		expect(JSON.stringify(writes)).not.toContain("Private reply.");
 		expect(readFileSync(file, "utf8")).toBe(saved);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
@@ -114,12 +116,14 @@ fakes("Codex distinguishes missing and invalid confirmation and an empty zero wi
 		[{ reviewed: "false", findings: null }, "invalid reviewed"],
 		[{ reviewed: true, score: 0 }, "score=0 with no findings"],
 	] as const) {
-		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale: "Private reply.", findings: [], ...fields }));
+		const rationale = "I did not independently read and verify the requested head.";
+		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale, findings: [], ...fields }));
 		const failed = await quest("--root", s.repo, "review", "--harness", "codex");
 		expect(failed.code).toBe(1);
-		expect(failed.stderr).toContain("codex gpt-6.3-astra findings turn");
-		expect(failed.stderr).toContain(reason);
-		expect(failed.stderr).not.toContain("Private reply.");
+		// The reviewer's own rationale usually names why it could not review, so the error quotes it.
+		expect(failed.stderr).toContain(
+			`codex gpt-6.3-astra findings turn: no completed verdict (${reason}): ${rationale}`,
+		);
 	}
 	expect(s.calls().some(({ argv }) => argv[1] === "resume")).toBe(false);
 });
@@ -322,13 +326,17 @@ fakes(
 				round: 1,
 				score: 8,
 				rationale: "Lands once the off-by-one is fixed.",
-				findings: [{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one" }],
+				findings: [
+					{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one", body: FINDING.body },
+				],
+				notes: [],
 			};
 			expect(writes.posts).toEqual([
 				{
 					runs: [
 						{
 							...run(),
+							disputes: [],
 							head,
 							outcome: "findings open",
 							// Both GitHub IDs refer to the interim status the run set before posting.
@@ -347,8 +355,9 @@ fakes(
 			// The next round settles that finding from the responses, naming it by the round that raised it.
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
-			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+			write(s.repo, ".tmp/responses.md", "1. See the guard.\n2. See the test.\n");
 			stubEnv("FAKE_DISPOSITION", "refuted");
+			stubEnv("FAKE_REFUTATIONS", JSON.stringify({ 1: "See the guard.", 2: "See the test." }));
 			stubEnv(
 				"FAKE_REPLY",
 				JSON.stringify({
@@ -377,7 +386,17 @@ fakes(
 				round: 2,
 				score: 9,
 				rationale: "Fixes #3.",
-				findings: [{ path: "src/lib.ts", start: null, end: null, severity: "high", title: "Still off" }],
+				findings: [
+					{
+						path: "src/lib.ts",
+						start: null,
+						end: null,
+						severity: "high",
+						title: "Still off",
+						body: FINDING.body,
+					},
+				],
+				notes: [],
 			};
 			// Each seat starts a fresh session on the next head.
 			const secondClaude: string = secondOut.rounds[1].session;
@@ -395,9 +414,32 @@ fakes(
 				outcome: "refuted",
 				reason: "Checked against the head.",
 			});
+			const disputes = [seat, opus].map(({ harness, session }, i) => ({
+				roundId: `${harness}:${session}:1`,
+				finding: 1,
+				path: FINDING.file,
+				start: FINDING.line,
+				end: FINDING.line,
+				title: FINDING.title,
+				body: FINDING.body,
+				writer: {
+					refutation: i === 0 ? "See the guard." : "See the test.",
+					reviewerReply: "Checked against the head.",
+				},
+				peer: null,
+				ruling: null,
+			}));
 			expect(writes.posts[1]).toEqual({
 				runs: [
-					{ ...run(), head: kept, outcome: "findings open", order: 2, status: "SC_2", rounds: secondRounds },
+					{
+						...run(),
+						head: kept,
+						outcome: "findings open",
+						order: 2,
+						status: "SC_2",
+						rounds: secondRounds,
+						disputes,
+					},
 				],
 				outcomes: [refuted("codex", "thread-1"), refuted("claude", claudeSession)],
 			});
@@ -415,15 +457,12 @@ fakes(
 			expect(refused.code).toBe(2);
 			const calls = s.calls().length;
 			// A token that cannot push records no acceptance, so nothing is posted and the run fails.
+			writes.pushAccess["acme/widget"] = false;
 			const github = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const path = new URL(input).pathname;
 				if (path.includes("/statuses/")) return new Response('{"message":"Not Found"}', { status: 404 });
-				const response = await github(input, init);
-				if (path !== "/repos/acme/widget") return response;
-				return new Response(
-					JSON.stringify({ ...((await response.json()) as object), permissions: { push: false } }),
-				);
+				return github(input, init);
 			});
 			const unpushed = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(unpushed.code).toBe(1);
@@ -431,6 +470,7 @@ fakes(
 			expect(writes.posts).toHaveLength(2);
 			// Nor does the branch remember its findings as accepted, which a later reviewer would then omit.
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
+			writes.pushAccess["acme/widget"] = true;
 			stubGlobal("fetch", github);
 			const accepted = await asked("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);
@@ -448,7 +488,16 @@ fakes(
 			});
 			// The accepted round is posted again as the run's, its finding left to later work for the maintainer's reason.
 			expect(writes.posts[2]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings accepted", status: "SC_3", rounds: secondRounds }],
+				runs: [
+					{
+						...run(),
+						head: kept,
+						outcome: "findings accepted",
+						status: "SC_3",
+						rounds: secondRounds,
+						disputes,
+					},
+				],
 				outcomes: [
 					["codex", secondSession],
 					["claude", secondClaude],
@@ -487,7 +536,7 @@ fakes("a level L seat that cannot run, without the backup, is an outage that sto
 		stubEnv("FAKE_FAILS", "claude-opus-5-5");
 		const pid = join(s.bin, "..", "sol.pid");
 		const ready = join(s.bin, "..", "sol-ready");
-		execFileSync("mkfifo", [ready, `${ready}.waiting`]);
+		execFileSync("mkfifo", [ready]);
 		stubEnv("FAKE_HANG", pid);
 		stubEnv("FAKE_HANG_CODEX", ready);
 		const opus = await quest("--root", s.repo, "review", "--size", "L", "--new");
@@ -943,6 +992,32 @@ fakes("an attested --new at a checkpoint starts the sessions, and so the checkpo
 		next: expect.stringMatching(/^next respond: /),
 	});
 	expect((await round(quest)).round).toBe(2);
+});
+
+fakes("an AFK unlock runs the next two rounds once, never --accept, until the user's own unlock", async () => {
+	const { responses, round, refused } = await atCheckpoint();
+	expect(await refused(quest, "--responses", responses)).toContain("QUEST_AFK_UNLOCK=1, once");
+	// Refused before it spends the unlock.
+	expect(await refused(afk, "--accept", "Fine.")).toContain("--accept needs the user's explicit pick");
+	expect(await round(afk)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
+	// Leaving it set slides nothing past Round 5, and the branch takes no second AFK unlock.
+	expect(await round(afk)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
+	expect(await refused(afk, "--responses", responses)).toContain("QUEST_AFK_UNLOCK=1 already unlocked it once");
+	await refused(afk, "--new");
+	// The user's unlock gives the next lock an AFK unlock again.
+	expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
+	expect((await round(quest)).next).toMatch(/^next decide: /);
+	expect((await round(afk)).round).toBe(8);
+});
+
+fakes("an AFK --new starts the checkpoint over, yet the branch takes no second AFK unlock", async () => {
+	const { repo, round, refused } = await atCheckpoint();
+	const fresh = await afk("--root", repo, "review", "--new", "--json");
+	expect(fresh.code, fresh.stderr).toBe(0);
+	expect(JSON.parse(fresh.stdout)).toMatchObject({ rounds: [{ round: 1 }, { round: 1 }] });
+	expect((await round(quest)).round).toBe(2);
+	expect(await round(quest)).toMatchObject({ round: 3, next: expect.stringMatching(/^next decide: /) });
+	expect(await refused(afk, "--new")).toContain("QUEST_AFK_UNLOCK=1 already unlocked it once");
 });
 
 fakes("an acceptance needs the user's attestation, and a clean Round 3 never locks", async () => {

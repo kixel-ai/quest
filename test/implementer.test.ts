@@ -2,9 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { implementerLine, invokingSession, latestModel, sessionWriter } from "../packages/cli/src/implementer";
+import {
+	type TranscriptSession,
+	implementerLine,
+	invokingSession,
+	latestModel,
+	sessionWriter,
+} from "../packages/cli/src/implementer";
 import { saveRouting } from "../packages/cli/src/routing";
-import type { Session, Spent } from "../packages/cli/src/usage";
+import type { Session, Spent } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";
 
 const line = (value: object) => `${JSON.stringify(value)}\n`;
@@ -36,6 +42,7 @@ const session = (harness: string, id: string, files: string[], extra: Partial<Se
 	cost: 1,
 	complete: true,
 	skippedLines: 0,
+	deferredBytes: 0,
 	files,
 	...extra,
 });
@@ -79,13 +86,13 @@ describe("sessionWriter", () => {
 				claudeReply(4, "claude-opus-5-5", "medium") +
 				'{"type":"assistant", not json\n',
 		);
-		let asked: Date | undefined;
+		let asked: [Date, TranscriptSession] | undefined;
 		const env = { CLAUDE_CODE_SESSION_ID: "c1", CLAUDE_EFFORT: "xhigh" };
 		const writer = sessionWriter(invokingSession(env, "c1"), {
 			env,
 			home,
-			sessions: (since) => {
-				asked = since;
+			sessions: (since, only) => {
+				asked = [since, only];
 				return [
 					session("claude", "c1", [path], {
 						models: [spent("claude-opus-5-5", "high", 3), spent("claude-opus-5-5", "medium", 1)],
@@ -93,8 +100,8 @@ describe("sessionWriter", () => {
 				];
 			},
 		});
-		// The whole session is priced, from its first record.
-		expect(asked?.toISOString()).toBe(at(0));
+		// The whole session is priced, from its first record, reading only its own transcripts.
+		expect(asked).toEqual([new Date(at(0)), { harness: "claude", session: "c1" }]);
 		expect(writer).toEqual({
 			harness: "claude",
 			session: "c1",
@@ -222,7 +229,7 @@ describe("sessionWriter", () => {
 		// Without the hook's identity, a Claude Code sub-agent cannot be told from its parent.
 		fails(undefined, [], /hook did not name this Claude Code session/, { CLAUDE_CODE_SESSION_ID: "c1" });
 		fails("c2", [], /no transcript on this host of claude session c2/);
-		fails("c1", null, /token-max is not installed/);
+		fails("c1", null, /token-max is not installed.*0\.2\.0 or newer.*cargo install --locked token-max/);
 		fails("c1", [], /token-max lists no claude session c1/);
 		fails(
 			"c1",

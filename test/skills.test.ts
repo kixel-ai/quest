@@ -94,10 +94,12 @@ test("only import can waive the planning branch exclusion under the shared merge
 		expect(skill(name)!.body).not.toContain("**Auto-merge**");
 	}
 	expect(skill("import")!.body).toMatch(/explicitly picked every keeper.*`Agent:`/);
-	expect(skill("import")!.body).toContain("ask the maintainer on every remaining internal issue");
 	expect(skill("run")!.body).not.toContain("picked every keeper");
+});
+
+test("implementation follow-ups go to issue triage", () => {
 	expect(CONTEXT).toContain("never session tasks or (outside planning) quests");
-	expect(guideSections(["Creation"])).toContain("adds no quest files beyond moving or rolling over");
+	expect(guideSections(["Creation"])).toContain("as GitHub issues for `/quest-import` triage");
 });
 
 /** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */
@@ -118,6 +120,7 @@ test("an internal skill composes into others but is neither installed nor listed
 	expect(SKILLS.map((s) => s.name)).toEqual([
 		"advice",
 		"afk",
+		"back",
 		"brainstorm",
 		"finish",
 		"import",
@@ -150,4 +153,25 @@ test("the rules every task loads fit in one hook's context", () => {
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# TypeScript");
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# Shared review rules");
 	expect(() => contextPack("nope")).toThrow("no context pack named nope");
+});
+
+test("only blocked draft writers may retry a failed check hook", () => {
+	const docs = readFileSync(join(import.meta.dirname, "../docs/context.md"), "utf8");
+	expect(docs.startsWith(CONTEXT.trim())).toBe(true);
+	const workspace = CONTEXT.split("## Workspace")[1]?.split("\n## ")[0] ?? "";
+	expect(workspace).toMatch(/with unpushed or unfinished work.*commit WIP.*draft first/);
+	expect(workspace).toMatch(
+		/normal `git push` first.*Only .*pre-push checks, tests or lints.*QUEST_DRAFT_CHECKPOINT=1 git push/,
+	);
+	expect(workspace).toContain("never for secret, credential or policy failures");
+	expect(workspace).toContain("never on ready PRs, `/quest-review` or `/quest-merge`");
+	expect(workspace).toContain("stop without pushing (no `--no-verify`)");
+	expect(workspace).toMatch(/## Waiting.*release any hold/);
+	expect(workspace).toMatch(/next decide.*Ask first.*no unpushed or unfinished work.*ready/);
+	for (const name of ["start", "iterate", "run"]) {
+		expect(skill(name)!.body).toContain("Workspace checkpoint");
+	}
+	for (const name of ["review", "merge"]) {
+		expect(skill(name)!.instructions).not.toContain("QUEST_DRAFT_CHECKPOINT");
+	}
 });

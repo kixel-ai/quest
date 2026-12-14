@@ -10,6 +10,7 @@ import {
 } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
+	afkUnsure,
 	formatFinding,
 	handedBack,
 	heldToken,
@@ -26,6 +27,8 @@ import {
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-core/github/merge";
 import {
 	currentChecks,
+	updatePull,
+	WRITE,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
@@ -37,6 +40,7 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
 import { rerunUnrecorded } from "./status";
+import { retire } from "./retire";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
 import type { LandingCheck } from "./landed";
@@ -56,7 +60,7 @@ export async function take(pr: PullRequest, token: string | null, deps: GitHubDe
 		return null;
 	}
 
-	await labels.add(ACTIVE_LABEL);
+	await labels.add(snapshot);
 	const after = await labels.read();
 	const ours = latestHold(after.events, ACTIVE_LABEL);
 	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
@@ -90,10 +94,7 @@ export async function finish(pr: PullRequest, token: string | null, deps: GitHub
 	return holding(hold, async () => {
 		validCausedBy(snapshot);
 		if (handedBack(snapshot.body)) {
-			await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`, {
-				method: "PATCH",
-				body: { body: withoutHandBack(snapshot.body) },
-			});
+			await updatePull(labels.github, snapshot.id, { title: null, body: withoutHandBack(snapshot.body) });
 		}
 		await markReady();
 	});
@@ -172,6 +173,8 @@ export interface LandRequest {
  * That request only signals the queue: `quest land` lands with its own method. It takes no label.
  * It first refuses a head whose quest check finds anything, so the refusal comes before a queue
  * build is spent, even on a base whose gate checks it again, and a high head no `quest review` status covers.
+ * A quest branch's PR into another base first opens its quest's retirement PR, and a retirement PR waits for that
+ * PR to merge ({@link retire}).
  */
 export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<LandingReceipt> {
 	const { sha, method: named, direct = false } = request;
@@ -182,6 +185,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	current(snapshot);
 	unheld(snapshot, undefined, deps.now());
 	validCausedBy(snapshot);
+	settledAfk(snapshot);
 	const slug = `${pr.owner}/${pr.repo}`;
 	const closing = issueReferences(snapshot.body, slug, true);
 	const sameClosingInput = (fresh: Snapshot) => {
@@ -212,6 +216,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		}
 		sameClosingInput(fresh);
 		validCausedBy(fresh);
+		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared)
 			throw new Refusal(
 				`${snapshot.url}'s PR body changed since its security pass was checked; run quest review on it, then land it again`,
@@ -220,11 +225,12 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	};
 	await passing(labels.github, pr, snapshot.url, sha);
 	await unsignaled(labels.github, pr, snapshot.url, sha);
-	const unreviewed = await unreviewedProtected(labels.github, { ...pr, base: snapshot.base }, sha);
+	const target = { ...pr, base: snapshot.base, baseSha: snapshot.baseSha };
+	const unreviewed = await unreviewedProtected(labels.github, target, sha);
 	if (unreviewed !== null)
 		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
-	const clearance = await contributorClearance(labels.github, { ...pr, base: snapshot.base }, sha);
+	const clearance = await contributorClearance(labels.github, target, sha);
 	if (!clearance.trusted) {
 		if (clearance.uncleared !== null)
 			throw new Refusal(
@@ -236,7 +242,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 				`${snapshot.url}'s PR body changed while landing was checked; run quest review on it, then land it again`,
 			);
 	}
-	const findings = await request.check({
+	const head = {
 		remote: `https://github.com/${pr.owner}/${pr.repo}.git`,
 		base: snapshot.base,
 		baseSha: snapshot.baseSha,
@@ -245,31 +251,59 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		token: deps.token,
 		repository: slug,
 		closing,
-	});
+	};
+	const findings = await request.check(head);
 	if (findings.length > 0)
 		throw new Refusal(
 			`${snapshot.url} head ${sha} fails quest check against ${snapshot.base}:\n${findings.map(formatFinding).join("\n")}\nfix the PR, then land it again`,
 		);
+	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
+	const trunk = string(repository.default_branch);
 	const needs = await requirements(labels.github, pr, snapshot.base);
-	if (needs.checks.some((check) => check.name === LAND_CHECK)) {
+	const gated = needs.checks.some((check) => check.name === LAND_CHECK);
+	const readyToLand = async () => {
+		const fresh = await unchanged();
+		await unsignaled(labels.github, pr, snapshot.url, sha);
+		if (!gated && !fresh.queue && fresh.unapproved && repository.allow_auto_merge !== true)
+			throw new Refusal(
+				`${snapshot.url} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
+			);
+		return fresh;
+	};
+	const prepare = async () => {
+		const fresh = await readyToLand();
+		// Opening the retirement PR writes to GitHub. Finish preflight first and recheck after the round trips.
+		const kind = await retire(labels.github, pr, fresh, sha, trunk, async (branch, tip, path) => {
+			const problems = await request.check({
+				...head,
+				branch,
+				base: trunk,
+				baseSha: tip,
+				sha: tip,
+				closing: new Set(),
+				retire: path,
+			});
+			if (problems.length)
+				throw new Refusal(
+					`Deleting ${path} would break quest check on ${trunk}. Fix these on ${trunk} before landing:\n${problems.map(formatFinding).join("\n")}`,
+				);
+		});
+		return kind === "none" ? fresh : readyToLand();
+	};
+	if (gated) {
 		if (named !== undefined)
 			deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
-		const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
-		await unchanged();
-		// A finding or decision posted during the quest check above would otherwise ride into the queue.
-		await unsignaled(labels.github, pr, snapshot.url, sha);
+		await prepare();
 		return enqueue(labels.github, snapshot.id, snapshot.head, method);
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {
 		if (named !== undefined && named !== "merge")
 			deps.warn(`${snapshot.url} lands through a merge queue, which applies its own merge method`);
-		const fresh = await unchanged();
-		await unsignaled(labels.github, pr, snapshot.url, sha);
+		const fresh = await prepare();
 		return pick(labels, fresh, named ?? "merge");
 	}
-	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 	const method = mergeMethod(repository, named, snapshot.url);
 	if (!direct) {
 		// Otherwise auto-merge must be on.
@@ -297,13 +331,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			`${snapshot.url} head ${snapshot.head} does not contain ${snapshot.base} at ${base}; merge the base and rerun the repository's checks before landing`,
 		);
 	}
-	const fresh = await unchanged();
-	// A decision posted since the check above leaves the head as it was, so `expectedHeadOid` would not refuse it.
-	await unsignaled(labels.github, pr, snapshot.url, sha);
-	if (fresh.unapproved && repository.allow_auto_merge !== true)
-		throw new Refusal(
-			`${snapshot.url} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
-		);
+	const fresh = await prepare();
 	const submit = (action: "merge" | "arm") => labels.github.land({ action, id: fresh.id, head: fresh.head, method });
 	// Only --direct reaches here without auto-merge on; it merges at once rather than arm what GitHub refuses.
 	if (!fresh.unapproved && (repository.allow_auto_merge !== true || immediateMerge(fresh.mergeState, fresh.queue)))
@@ -327,6 +355,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			throw error;
 		sameClosingInput(fresh);
 		validCausedBy(fresh);
+		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared) throw error;
 		await unsignaled(labels.github, pr, snapshot.url, sha);
 		return submit("merge");
@@ -436,7 +465,7 @@ export async function release(pr: PullRequest, token: string, deps: GitHubDepend
 		return { label: event.label, token };
 	}
 	held(snapshot, token);
-	await labels.remove(event.label);
+	await labels.remove(snapshot);
 	return { label: event.label, token };
 }
 
@@ -467,6 +496,15 @@ function open(snapshot: Snapshot): void {
 function validCausedBy(snapshot: Snapshot): void {
 	const problem = causedByRefused(snapshot.body);
 	if (problem !== null) throw new Refusal(`${snapshot.url}: ${problem}`);
+}
+
+/** Refuse a PR whose `## Decisions` still holds an `AFK (unsure):` item, which waits on the maintainer. */
+function settledAfk(snapshot: Snapshot): void {
+	const count = afkUnsure(snapshot.body);
+	if (count > 0)
+		throw new Refusal(
+			`${snapshot.url} has ${count} unsettled AFK (unsure) ${count === 1 ? "decision" : "decisions"}; settle each \`AFK (unsure):\` decision in \`## Decisions\` with /quest-back first, then land it again`,
+		);
 }
 
 /**
@@ -518,30 +556,32 @@ function holder(snapshot: Snapshot, label: string, now: number): string {
 /** One PR's labels on GitHub. */
 class Labels {
 	readonly github: GitHub;
-	/** The PR's REST path as an issue, where its labels live. */
-	readonly issue: string;
 
 	constructor(
 		private readonly pr: PullRequest,
 		deps: GitHubDependencies,
 	) {
 		this.github = new GitHub(deps);
-		this.issue = `${repositoryPath(pr)}/issues/${pr.number}`;
 	}
 
-	read(): Promise<Snapshot> {
+	read() {
 		return readSnapshot(this.github, this.pr);
 	}
 
-	async add(label: string): Promise<void> {
-		await this.github.request(`${this.issue}/labels`, { body: { labels: [label] } });
+	async add(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
+		let label = snapshot.labelId;
+		if (label === null) {
+			const data = await this.github.graphql(WRITE.createLabel, {
+				repository: snapshot.repositoryId,
+				name: ACTIVE_LABEL,
+			});
+			label = string(object(object(data.createLabel).label).id);
+		}
+		await this.github.graphql(WRITE.addLabelsToLabelable, { id: snapshot.id, label });
 	}
 
-	/** Remove `label`; one already gone is fine. */
-	async remove(label: string): Promise<void> {
-		await this.github.request(`${this.issue}/labels/${encodeURIComponent(label)}`, {
-			method: "DELETE",
-			allow: [404],
-		});
+	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>): Promise<void> {
+		if (snapshot.labelId === null) throw new Error("held label missing from repository");
+		await this.github.graphql(WRITE.removeLabelsFromLabelable, { id: snapshot.id, label: snapshot.labelId });
 	}
 }

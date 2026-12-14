@@ -5,17 +5,7 @@
 // hook runs the same command and the handler dispatches on the event, so a new
 // hook is one more row in an agent's hooks and one more case in `hook`.
 
-import {
-	closeSync,
-	existsSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	readSync,
-	readdirSync,
-	realpathSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	type Repository,
@@ -31,10 +21,8 @@ import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCo
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import { languageContext } from "./context";
-import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { git } from "./git";
-import { questExecutable, which } from "./program";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
@@ -50,9 +38,6 @@ export const CODEX_HOOK_COMMAND = "quest hook --codex";
 
 /** The command Antigravity's rule hook runs, since its input differs from Claude Code's and Codex's. */
 export const AGY_HOOK_COMMAND = "quest hook --agy";
-
-/** The command the worktree hooks run; README-pasted entries ending in it are recognized too. */
-export const WORKTREE_COMMAND = "quest worktree hook";
 
 /** Claude Code truncates longer hook context to a preview and a file path it never asks Claude to read. */
 export const CONTEXT_LIMIT = 10_000;
@@ -81,8 +66,8 @@ const SESSION_END_TIMEOUT = 60;
  * without the session's. A second hook on each adds the checkout's primary
  * language packs, within its own context cap. PreToolUse blocks the shell
  * calls and question dialogs that break a rule a program can check. Stop and
- * SubagentStop refuse to end a turn while a gate, agent turn, or wait the agent
- * started still runs in the background, except in an attended session's Stop,
+ * SubagentStop refuse to end a turn while a gate or wait the agent started
+ * still runs in the background, except in an attended session's Stop,
  * which wakes when each ends. Stop, SubagentStop and SessionEnd queue records and start a
  * flush.
  */
@@ -139,8 +124,7 @@ export const AGY_HOOK_NAME = "quest";
 
 /**
  * A settings file `quest setup` writes: its path, its hooks, and whose it is.
- * Claude Code's also holds the foreground timeouts and takes the worktree
- * hooks; Antigravity's groups hooks under names rather than events.
+ * Claude Code's also holds the foreground timeouts. Antigravity groups hooks under names.
  */
 export interface Target {
 	kind: "claude" | "codex" | "agy";
@@ -193,16 +177,6 @@ function home(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * The entries `quest setup --worktrees` adds, handing Claude Code's worktrees,
- * and the subagent and session lifecycles that hold them, to `quest worktree`.
- */
-export const WORKTREE_HOOKS: readonly HookEntry[] = HOOK_EVENTS.map((event) => ({
-	event,
-	command: WORKTREE_COMMAND,
-	...(event === "SessionEnd" ? { settings: { timeout: SESSION_END_TIMEOUT } } : {}),
-}));
-
-/**
  * Claude Code's cap on a foreground command's timeout: 55 minutes, just under the
  * 1h prompt-cache TTL, so a blocking wait returns while the session's cache is warm.
  */
@@ -228,15 +202,13 @@ type Json = Record<string, unknown>;
 
 /**
  * Set Quest's settings in `target`'s file: its hooks (in Antigravity's, its
- * named hook), and in Claude Code's
- * `CLAUDE_ENV` and the worktree hooks when `worktrees` is true, or when it is
- * unset and the file already has them. With `remove`, take Quest's hooks out,
+ * named hook), and in Claude Code's `CLAUDE_ENV`. With `remove`, take Quest's hooks out,
  * and each `CLAUDE_ENV` variable that still holds Quest's value. Keeps every other setting and
  * hook, and writes once. Returns a line per change. A file that is not a JSON
  * object, or whose `env` or `hooks` is malformed, throws before anything is
  * written.
  */
-export function setup(target: Target, options: { remove?: boolean; worktrees?: boolean } = {}): string[] {
+export function setup(target: Target, options: { remove?: boolean } = {}): string[] {
 	const { path } = target;
 	const { remove = false } = options;
 	const original = existsSync(path) ? readFileSync(path, "utf8") : null;
@@ -258,9 +230,7 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 	const env = settings.env ?? {};
 	if (!isObject(env)) throw new Error(`${path}: env is not an object`);
 	const claude = target.kind === "claude";
-	const worktrees = claude && (options.worktrees ?? hasWorktreeHooks(settings));
-	const entries = worktrees ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
-	const hooked = withHooks(settings, remove ? [] : entries, path);
+	const hooked = withHooks(settings, remove ? [] : target.hooks, path);
 
 	const changes: string[] = [];
 	let updated = hooked;
@@ -288,7 +258,7 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 
 /**
  * Whether `target`'s file holds exactly the hooks this `quest` installs (`current`), none of them (`missing`), or
- * others, as an older or newer `quest setup` wrote (`drifted`). Worktree hooks count when present. A malformed file
+ * others, as an older or newer `quest setup` wrote (`drifted`). A malformed file
  * throws, as `setup` does.
  */
 export function hookState(target: Target): "current" | "missing" | "drifted" {
@@ -306,8 +276,6 @@ export function hookState(target: Target): "current" | "missing" | "drifted" {
 		return withNamedHook(settings, target.hooks, path) === settings ? "current" : "drifted";
 	}
 	if (withHooks(settings, [], path) === settings) return "missing";
-	const entries =
-		target.kind === "claude" && hasWorktreeHooks(settings) ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
 	// Only Quest's own handlers count, not where other tools' groups sit around them: Codex keys trust by a group's
 	// index, so advising a rewrite over another tool's appended group would invalidate trust that still holds.
 	const installed = Object.entries(settings.hooks as Json).flatMap(([event, groups]) =>
@@ -315,7 +283,7 @@ export function hookState(target: Target): "current" | "missing" | "drifted" {
 			(group.hooks as unknown[]).filter(isOurs).map((handler) => ({ event, matcher: group.matcher, handler })),
 		),
 	);
-	const wanted = entries.map(({ event, matcher, command = HOOK_COMMAND, settings: extra }) => ({
+	const wanted = target.hooks.map(({ event, matcher, command = HOOK_COMMAND, settings: extra }) => ({
 		event,
 		matcher,
 		handler: { type: "command", command, ...extra },
@@ -411,22 +379,7 @@ function isOurs(handler: unknown): handler is Json & { command: string } {
 		(handler.command === HOOK_COMMAND ||
 			handler.command === PACKS_HOOK_COMMAND ||
 			handler.command === CODEX_HOOK_COMMAND ||
-			handler.command.endsWith(WORKTREE_COMMAND))
-	);
-}
-
-/** Whether `settings` holds any of Quest's worktree hooks. */
-function hasWorktreeHooks(settings: Json): boolean {
-	if (!isObject(settings.hooks)) return false;
-	return Object.values(settings.hooks).some(
-		(groups) =>
-			Array.isArray(groups) &&
-			groups.some(
-				(group) =>
-					isObject(group) &&
-					Array.isArray(group.hooks) &&
-					group.hooks.some((handler) => isOurs(handler) && handler.command.endsWith(WORKTREE_COMMAND)),
-			),
+			handler.command.endsWith("quest worktree hook"))
 	);
 }
 
@@ -456,8 +409,6 @@ interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
-	/** The running hook's script and executable, as in the CLI's output dependencies. */
-	entry?: string[];
 	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
 	codex?: boolean;
 	/** Whether Claude Code's language-pack hook runs (`quest hook --packs`). */
@@ -478,8 +429,8 @@ const BLOCK_ON_TASKS =
  * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
  * rule as the reason. Stop and SubagentStop refuse to end the turn while a
- * gate, agent turn, or wait the agent started runs in the background, except
- * in an attended session's Stop (see `runningTasks`).
+ * gate or wait the agent started runs in the background, except in an
+ * attended session's Stop (see `runningTasks`).
  */
 export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
 	const value = input as Partial<HookInput> | null;
@@ -502,7 +453,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			try {
 				const stubs = stubFindings(root).length;
 				if (stubs > 0)
-					note = `\nQuest's skill stubs here differ from what quest ${version} plants (\`quest check\` lists ${stubs}): in a PR, run \`quest init\` with the repository's pinned quest, bumping the pin first if it is older.\n`;
+					note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). With consent, update Quest before running \`quest init\` in a PR. Check the diff for unintended skill removals.\n`;
 			} catch {
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
@@ -546,7 +497,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					return respond(codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env));
 			}
 			// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
-			return deps.codex ? "" : respond(claudeRoute(value, deps));
+			return deps.codex ? "" : respond(claudeRoute(value));
 		}
 		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.
 		case "PostToolUse":
@@ -729,44 +680,12 @@ function codexRoute(
 	}
 }
 
-const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
-
-/** The commands whose Claude Bash call the hook gives the caller's session. */
-export const PIN_COMMANDS = ["records route", "implementer", "review"] as const;
-
-/**
- * Fail when the `quest` Bash resolves on PATH is a Nix pin lacking --claude-session for `command`. `quest hook --pin`
- * runs it inside Bash just before the call, since the hook's PATH can differ from Bash's dev-shell PATH. The Nix
- * package is a Bun bundle, so its Commander registration is read without running it. Some pins accept the option for
- * `records route` alone.
- */
-export function checkPin(command: (typeof PIN_COMMANDS)[number], deps: HookDependencies): void {
-	const path = which("quest", deps.env);
-	if (!path || deps.entry?.some((entry) => existsSync(entry) && realpathSync(entry) === path)) return;
-	const fd = openSync(path, "r");
-	try {
-		// nix/package.nix keeps the shebang within 128 bytes. Leave shims and native binaries alone.
-		const header = Buffer.alloc(128);
-		readSync(fd, header, 0, header.length, 0);
-		if (!/^#!\/nix\/store\/\S+\/bin\/bun\s/.test(header.toString())) return;
-		const bundle = readFileSync(fd);
-		const start = bundle.indexOf(`.command("${command.split(" ").at(-1)}")`);
-		const end = bundle.indexOf(".action(", start);
-		if (start >= 0 && end >= 0 && bundle.subarray(start, end).includes("--claude-session <")) return;
-	} finally {
-		closeSync(fd);
-	}
-	throw new Error(
-		`The dev-shell pin ${path} on PATH lacks --claude-session for quest ${command}. Run ~/.nix-profile/bin/quest ${command} ... or update the pin with nix flake update quest.`,
-	);
-}
-
 /**
  * Claude Bash inherits the parent ID. Give the hook's identity to a standalone call of a command that names its own
  * session (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an
  * appended `--claude-session`, so a Bash permission rule matching the command's prefix still matches it.
  */
-function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
+function claudeRoute(value: Partial<HookInput>) {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
@@ -785,23 +704,16 @@ function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 	}
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	// Bash's PATH can differ from the hook's, so the call checks the quest it resolves, through this one, first.
-	// Wrappers such as `bun run --silent quest` and an explicit PATH can select an entirely different program.
-	const name = group === "records" ? "records route" : group;
-	const guard =
-		call.inheritsPath && call.argv[0] === "quest"
-			? `${[...questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]), "hook", "--pin", name].map(shellWord).join(" ")} && `
-			: "";
 	return {
 		updatedInput: {
 			...input,
-			command: `${guard}${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
+			command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
 		},
 	};
 }
 
 /**
- * The session-naming commands (`PIN_COMMANDS`) `line` runs, at any depth, that read the session; each needs the hook
+ * The session-naming commands `line` runs, at any depth, that read the session; each needs the hook
  * to name its session, which it does only for a standalone call.
  */
 function unnamedCalls(line: string): string[] {
@@ -816,9 +728,10 @@ function unnamedCalls(line: string): string[] {
 		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
 		const [group, action] = questCommand(argv.slice(1));
 		const name = group === "records" ? `records ${action}` : group;
-		// A carry, an acceptance, and an --exclude-model round never read the session.
-		if (name === "review" && options.some((arg) => /^--(carry|accept|exclude-model)(=|$)/.test(arg))) continue;
-		if (PIN_COMMANDS.some((command) => command === name)) found.push(name!);
+		// A carry, an acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
+		if (name === "review" && options.some((arg) => /^--(carry|accept|exclude-model|head|reviewers)(=|$)/.test(arg)))
+			continue;
+		if (name === "records route" || name === "implementer" || name === "review") found.push(name);
 	}
 	return found;
 }
