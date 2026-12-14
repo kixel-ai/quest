@@ -93,6 +93,8 @@ export type Variants<K extends Endpoint> = {
 	};
 };
 
+const GATE_COMMANDS = ["bun", "lake build", "lake env", "nix develop ?", "nix shell ?", "nix-shell ?"];
+
 /** The receipt time the payloads are dated against, epoch ms. */
 export const NOW = Date.parse("2030-03-04T12:30:00Z");
 
@@ -216,15 +218,13 @@ export const CANONICAL = {
 						},
 					],
 					turns: [{ start: iso(NOW - HOUR), end: iso(NOW - 30 * MINUTE) }],
-					gated: [
-						{
-							command: "bun",
-							start: iso(NOW - 20 * MINUTE),
-							admitted: iso(NOW - 19 * MINUTE),
-							end: iso(NOW - 18 * MINUTE),
-							cpu: 500,
-						},
-					],
+					gated: GATE_COMMANDS.map((name) => ({
+						command: name,
+						start: iso(NOW - 20 * MINUTE),
+						admitted: iso(NOW - 19 * MINUTE),
+						end: iso(NOW - 18 * MINUTE),
+						cpu: 500,
+					})),
 					shell: [
 						{
 							calls: [
@@ -593,27 +593,25 @@ export const CANONICAL = {
 					slots: { activeAgentsMax: 1, activeGatesMax: 2, queuedGatesMax: 3 },
 				},
 			],
-			gateRuns: [
-				{
-					kind: "gate",
-					context: "agent",
-					repository: REPOSITORY,
-					command: "bun",
-					recipe: "test",
-					task: "test",
-					crate: "quest-cli",
-					start: iso(NOW - 20 * MINUTE),
-					admitted: iso(NOW - 19 * MINUTE),
-					end: iso(NOW - 18 * MINUTE),
-					waitReason: "load",
-					waited: { load: 10000, memory: 20000, queue: 30000 },
-					exit: 0,
-					cancelled: false,
-					...command,
-					harness: "claude",
-					session: SESSION,
-				},
-			],
+			gateRuns: GATE_COMMANDS.map((name) => ({
+				kind: "gate",
+				context: "agent",
+				repository: REPOSITORY,
+				command: name,
+				recipe: "test",
+				task: "test",
+				crate: "quest-cli",
+				start: iso(NOW - 20 * MINUTE),
+				admitted: iso(NOW - 19 * MINUTE),
+				end: iso(NOW - 18 * MINUTE),
+				waitReason: "load",
+				waited: { load: 10000, memory: 20000, queue: 30000 },
+				exit: 0,
+				cancelled: false,
+				...command,
+				harness: "claude",
+				session: SESSION,
+			})),
 			admitWaits: [
 				{
 					kind: "agent-admit",

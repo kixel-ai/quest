@@ -39,7 +39,7 @@ import {
 import { stubbed } from "./job";
 import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
-import { type CommandMetrics, type GateWaited, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
+import { type CommandMetrics, type GateWaited, type WaitReason, argvName, unwrap } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, ciSlice, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
@@ -1524,6 +1524,8 @@ export interface GateOptions {
 
 /** What one gate observed of its run, for its logs. */
 interface Observed {
+	/** Verified before admission, refined only if the dev shell reports its environment. */
+	command?: string;
 	/** Wall-clock milliseconds when the command was admitted. */
 	admitted?: number;
 	/** The CPU milliseconds the command used, where its owner measured them. */
@@ -1534,6 +1536,35 @@ interface Observed {
 	resources?: Partial<CommandMetrics>;
 	/** The most working set a sample of the command's scope saw, where its owner sampled one. */
 	workingSet?: number | null;
+}
+
+// A private file survives pure shells without reserving a descriptor in the command. Disable tracing before
+// expanding either variable, even in a nix-shell --run with tracing already enabled.
+const CAPTURE = String.raw`set +x; printf '%s\0%s\0' "$PATH" "$PWD"`;
+
+function shellProbe(command: string[]) {
+	const nix = unwrap(command).nix;
+	if (!nix || process.platform === "win32") return;
+	const { start } = nix;
+	const legacy = nix.argv.length === 1;
+	// A leading dash could be interpreted as an option to exec.
+	if (!legacy && command[start]!.startsWith("-")) return;
+	const dir = mkdtempSync(resolve(tmpdir(), "quest-gate-"));
+	const file = join(dir, "shell");
+	try {
+		writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+		const execution = [...command];
+		if (legacy) {
+			// Keep --run in Nix's own shell, including its functions, options and positional parameters.
+			execution[start] = `(${CAPTURE}) >'${file.replaceAll("'", "'\\''")}' || :\n${command[start]}`;
+		} else {
+			execution.splice(start, 0, "/bin/sh", "-c", `${CAPTURE} >"$1" || :; shift; exec "$@"`, "sh", file);
+		}
+		return { execution, file, dir };
+	} catch (error) {
+		rmSync(dir, { recursive: true, force: true });
+		throw error;
+	}
 }
 
 /** Run from the CLI. A cancelled command reports its cancellation. */
@@ -1549,17 +1580,18 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
 	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
-	const directory = waits ? process.cwd() : "";
+	const directory = process.cwd();
 	let source: ReturnType<typeof gateSource> | undefined;
 	if (outermost && consent) {
 		try {
-			source = gateSource(command, directory || process.cwd(), process.env);
+			source = gateSource(command, directory, process.env);
 		} catch (error) {
 			warnHostMetrics(error);
 		}
 	}
 	const cancel = interrupts();
 	const observed: Observed = {};
+	if (waits || source) observed.command = argvName(command, runs(process.env, directory), null);
 	const collect = source !== undefined || metricsOut !== undefined;
 	try {
 		let status: number;
@@ -1600,7 +1632,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 				logWait(
 					{
 						kind: "gate",
-						command: source?.command ?? argvName(command, runs(process.env, directory)),
+						command: observed.command!,
 						start,
 						admitted,
 						end: ended,
@@ -1620,6 +1652,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 								{
 									kind: "gate",
 									...source,
+									command: observed.command!,
 									start,
 									admitted,
 									end: ended,
@@ -1729,9 +1762,18 @@ async function gated(
 	if (tmpfs !== undefined) env[TMPFS_ENV] = tmpfs.path;
 	let result: number;
 	let ran: number | undefined;
+	let probe: ReturnType<typeof shellProbe>;
 	try {
+		if (observed.command !== undefined) {
+			try {
+				probe = shellProbe(command);
+			} catch {
+				process.stderr.write("quest gate: cannot prepare dev-shell command observation\n");
+			}
+		}
+		const execution = probe?.execution ?? command;
 		result = await run(
-			tmpfs === undefined ? command : tmpfs.wrap(command),
+			tmpfs === undefined ? execution : tmpfs.wrap(execution),
 			env,
 			cancel,
 			// An outermost gate measures every run, which charges the command's next ones.
@@ -1749,6 +1791,22 @@ async function gated(
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		if ("cpu" in run) observed.cpu = run.cpu();
 		if ("peak" in run) observed.workingSet = run.peak();
+		if (probe) {
+			try {
+				const [path, pwd, end] = readFileSync(probe.file, "utf8").split("\0");
+				if (path !== undefined && pwd && isAbsolute(pwd) && end === "") {
+					const PATH = path
+						.split(":")
+						.map((entry) => resolve(pwd, entry))
+						.join(":");
+					observed.command = argvName(command, runs(process.env, work.cwd), runs({ PATH }, pwd));
+				}
+			} catch {
+				process.stderr.write("quest gate: cannot read dev-shell command observation\n");
+			} finally {
+				rmSync(probe.dir, { recursive: true, force: true });
+			}
+		}
 	}
 	const failed = await held;
 	// A run that succeeded, or took at least LIGHT_MS however it ended, shows what the command uses; a short failure or

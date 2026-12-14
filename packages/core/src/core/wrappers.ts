@@ -9,6 +9,7 @@ export function programName(path: string): string {
 		.replace(/\.(?:exe|cmd|bat|com)$/i, "");
 }
 
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice", "sudo"]);
@@ -21,6 +22,12 @@ const OPTION_VALUES: Record<string, string[]> = {
 	time: ["-f", "-o", "--format", "--output"],
 	timeout: ["-s", "-k", "--signal", "--kill-after"],
 };
+
+interface NixWrapper {
+	/** Where to observe the shell, after any PATH-restoring shim, in the original vector. */
+	start: number;
+	argv: string[];
+}
 
 /** A recognized shell's script flag, stopping at a script filename or the option boundary. */
 function shellFlag(argv: string[]): number {
@@ -44,14 +51,14 @@ export function shellScript(argv: string[]): string | undefined {
 export function unwrap(
 	argv: string[],
 	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[]): void } = {},
-): { argv: string[]; nix?: string[] } {
-	let nix: string[] | undefined;
+): { argv: string[]; nix?: NixWrapper } {
+	let nix: NixWrapper | undefined;
 	let rest = argv;
 	for (;;) {
 		const [path, ...args] = rest;
 		if (path === undefined) break;
 		const name = programName(path);
-		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(path)) {
+		if (ASSIGNMENT.test(path)) {
 			options.env?.add(path);
 			rest = args;
 			continue;
@@ -63,8 +70,15 @@ export function unwrap(
 			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
 		)
 			return { argv: [], nix };
-		else if (PREFIXES.has(name) && args.length) rest = dropOptions(args, OPTION_VALUES[name]);
-		else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
+		else if (PREFIXES.has(name) && args.length) {
+			const start = argv.length - rest.length;
+			rest = dropOptions(args, OPTION_VALUES[name]);
+			if (name === "env" && nix?.start === start) {
+				// env applies PATH and cwd before the task starts. With no program it just prints the environment.
+				const program = rest.findIndex((word) => !ASSIGNMENT.test(word));
+				if (program >= 0) nix.start = argv.length - rest.length + program;
+			}
+		} else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
 		else if (name === "taskset" && args.length) {
 			const next = tasksetCommand(args);
 			if (!next.length) break;
@@ -78,14 +92,14 @@ export function unwrap(
 		)
 			rest = dropOptions(args.slice(1), OPTION_VALUES.bun);
 		else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
-			const at = args.findIndex((arg) => arg === "--command" || arg === "-c");
+			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= [path, args[0]];
+			nix ??= { start: argv.length - args.length + at + 1, argv: [path, args[0]] };
 			rest = args.slice(at + 1);
 		} else if (name === "nix-shell") {
-			const at = args.indexOf("--run");
+			const at = nixCommand(args, true);
 			if (at < 0 || args[at + 1] === undefined) break;
-			nix ??= [path];
+			nix ??= { start: argv.length - args.length + at + 1, argv: [path] };
 			rest = ["sh", "-c", args[at + 1]!];
 		} else if (name === "quest") {
 			const command = questCommand(args);
@@ -95,12 +109,26 @@ export function unwrap(
 				if (!next.length) break;
 				rest = next;
 			} else break;
-		} else if (name === "sh" && args[0] === "-c" && args[1] === SHIM_FIRST && args[3] !== undefined)
+		} else if (name === "sh" && args[0] === "-c" && args[1] === SHIM_FIRST && args[3] !== undefined) {
+			if (nix && nix.start === argv.length - rest.length) nix.start += 4;
 			rest = args.slice(3);
-		else break;
+		} else break;
 		options.wrappers?.add(name);
 	}
 	return { argv: rest, nix };
+}
+
+/** A flag used as option data must never become an execution boundary. */
+function nixCommand(args: string[], legacy: boolean): number {
+	for (let i = 0; i < args.length; i++) {
+		const flag = args[i]!;
+		if (flag === "--command" || flag === "-c" || (legacy && flag === "--run")) return i;
+		if (flag === "--") break;
+		if (["--arg", "--argstr", "--option", "--override-input", "--redirect"].includes(flag)) i += 2;
+		else if (["--keep", "--log-format", "-I", "--include"].includes(flag)) i++;
+		else if (!legacy && ["--expr", "-E", "--file", "-f", "-k", "--unset", "-u", "--profile"].includes(flag)) i++;
+	}
+	return -1;
 }
 
 /** The options of `quest gate` (and the global `--root`) that take a value. */
