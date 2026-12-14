@@ -78,6 +78,8 @@ export function onGitHub(
 	comments: GitHubComment[];
 	/** The PR's reviews, as GitHub's REST API lists them. */
 	reviews: GitHubComment[];
+	/** The PR's inline review comments, as GitHub's REST API lists them. */
+	inline: (GitHubComment & { path: string; line: number | null })[];
 } {
 	const upstreamPulls = pulls;
 	const local = git(repo, "remote", "get-url", "origin");
@@ -101,6 +103,7 @@ export function onGitHub(
 		setter: "acme",
 		comments: [] as GitHubComment[],
 		reviews: [] as GitHubComment[],
+		inline: [] as (GitHubComment & { path: string; line: number | null })[],
 	});
 	// When GitHub set each of `writes.statuses`; one a test adds itself was set as it is listed.
 	const created: string[] = [];
@@ -303,7 +306,7 @@ export function onGitHub(
 		// The gate's walk of the head's merges of the base reads its commits from the checkout.
 		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname))
 			return (await objects(url, init))!;
-		// No closed PR here carries the queue's landing comment; `comments` and `reviews` are every open PR's.
+		// No closed PR here carries the queue's landing comment; `comments`, `reviews`, and `inline` are every open PR's.
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&
 			(init?.method ?? "GET") === "GET"
@@ -314,6 +317,11 @@ export function onGitHub(
 			(init?.method ?? "GET") === "GET"
 		)
 			return json(writes.reviews);
+		if (
+			/^\/repos\/(acme|upstream)\/widget\/pulls\/\d+\/comments$/.test(url.pathname) &&
+			(init?.method ?? "GET") === "GET"
+		)
+			return json(writes.inline);
 		throw new Error(`unexpected ${init?.method ?? "GET"} ${url.pathname}`);
 	});
 	return writes;

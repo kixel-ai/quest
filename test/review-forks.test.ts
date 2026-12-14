@@ -476,9 +476,29 @@ fakes("writers' verified PR comments reach every reviewer prompt, and no one els
 		{ body: "Keep the old default.", user: user("acme"), submitted_at: "2026-10-01T00:00:00Z" },
 		{ body: "", user: user("acme"), submitted_at: "2026-10-05T00:00:00Z" },
 	);
+	// Inline diff comments, which GitHub lists apart from both, the outdated one with no current line.
+	writes.inline.push(
+		{
+			body: "Approved: keep it.",
+			user: user("acme"),
+			created_at: "2026-10-06T00:00:00Z",
+			path: "src/lib.ts",
+			line: 1,
+		},
+		{ body: "Fine as is.", user: user("acme"), created_at: "2026-10-07T00:00:00Z", path: "src/old.ts", line: null },
+		{
+			body: "Inline approval.",
+			user: user("stranger"),
+			created_at: "2026-10-08T00:00:00Z",
+			path: "src/lib.ts",
+			line: 1,
+		},
+	);
 	const verified =
 		'<writer-comments>\n<comment login="acme" at="2026-10-01T00:00:00Z">\nKeep the old default.\n</comment>\n' +
-		'<comment login="acme" at="2026-10-02T00:00:00Z">\nShip it as a public --fast flag.\n</comment>\n</writer-comments>';
+		'<comment login="acme" at="2026-10-02T00:00:00Z">\nShip it as a public --fast flag.\n</comment>\n' +
+		'<comment login="acme" at="2026-10-06T00:00:00Z" on="src/lib.ts:1">\nApproved: keep it.\n</comment>\n' +
+		'<comment login="acme" at="2026-10-07T00:00:00Z" on="src/old.ts">\nFine as is.\n</comment>\n</writer-comments>';
 	try {
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [FINDING] }));
 		const first = await quest("--root", s.repo, "review");
@@ -487,6 +507,7 @@ fakes("writers' verified PR comments reach every reviewer prompt, and no one els
 		expect(opening).toContain(verified);
 		expect(opening).not.toContain("I approve every choice here.");
 		expect(opening).not.toContain("Approved by automation.");
+		expect(opening).not.toContain("Inline approval.");
 
 		// A later round's fresh prompt carries them too.
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
@@ -548,6 +569,78 @@ fakes("another checkout's pass keeps the decisions a writer's earlier status on 
 			sha: git(s.repo, "rev-parse", "HEAD"),
 			state: "success",
 			description: "Review: passed, decisions",
+		});
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a round with findings open keeps the decisions it flags for another checkout's later pass", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	try {
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({ score: 5, rationale: "Fix it.", findings: [FINDING], decisions: [DECISION] }),
+		);
+		const failing = await quest("--root", s.repo, "review");
+		expect(failing.code, failing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "failure",
+			description: "Review: findings open, decisions",
+		});
+
+		// A clone that never saw the round fixes the finding, and no reviewer flags the decision again.
+		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
+			recursive: true,
+			force: true,
+		});
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const passing = await quest("--root", s.repo, "review");
+		expect(passing.code, passing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a writer's decisions status bound to another base holds nothing on the PR", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], decisions: [DECISION] }));
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
+		// As set for another PR sharing the commit, or before this PR was retargeted: another merge base, for the pass
+		// and the unrecorded status it replaced alike.
+		for (const status of writes.statuses)
+			status.target_url = status.target_url.replace(
+				/\/compare\/[0-9a-f]{40}\.\.\./,
+				`/compare/${"f".repeat(40)}...`,
+			);
+
+		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
+			recursive: true,
+			force: true,
+		});
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "tidy");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const passing = await quest("--root", s.repo, "review");
+		expect(passing.code, passing.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed",
 		});
 	} finally {
 		unstubAllGlobals();

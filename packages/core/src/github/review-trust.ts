@@ -37,8 +37,9 @@ export const securityFinding = (title: string): boolean => /^security pass:/i.te
 
 /**
  * The status description `quest review` sets: a contributor PR's security pass or the reviewed commit a
- * `quest review --carry` carries the pass of, its outcome, and, on a pass, whether the branch's reviewers flagged
- * decisions no one has settled. At most 106 characters, within GitHub's 140.
+ * `quest review --carry` carries the pass of, its outcome, and whether the branch's reviewers flagged decisions no one
+ * has settled, kept on a failed round too so a later pass from another checkout inherits them. At most 106 characters,
+ * within GitHub's 140.
  */
 export function attestation(
 	outcome: Outcome,
@@ -47,7 +48,7 @@ export function attestation(
 	decisions = false,
 ): string {
 	const passed = outcome !== "findings open";
-	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${decisions && passed ? ", decisions" : ""}`;
+	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${decisions ? ", decisions" : ""}`;
 	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
 	const from =
 		bound !== undefined && "carried" in bound && passed ? `, carried from ${bound.carried.slice(0, 12)}` : "";
@@ -77,7 +78,7 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 const ATTESTED =
 	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
 	// for nothing now, so a review it attested still counts once a host upgrades.
-	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open)$/;
+	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?|findings open)(, decisions)?$/;
 
 /** The outcome of an unrecorded review status, when its description names one. */
 export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
@@ -86,12 +87,14 @@ export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findi
 }
 
 /**
- * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history, attests decisions
- * flagged on the branch: they stay pending until the maintainer's pick, so a later review from a checkout that never
- * saw them must keep them. A newer status on the same commit, such as a round with findings open, hides an older one
- * from the commits' latest, so each reviewed commit's full list is read.
+ * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history and in any state,
+ * attests decisions flagged on the branch: they stay pending until the maintainer's pick, so a later review from a
+ * checkout that never saw them must keep them. A newer status on the same commit hides an older one from the commits'
+ * latest, so each reviewed commit's full list is read. Only a status bound to its commit's diff from the merge base
+ * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
+ * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(github: GitHubReader, pr: PullRequest): Promise<boolean> {
+export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
 	const reviewed = new Set((await reviewStatuses(github, pr)).map((each) => each.oid));
 	const writers = new Map<string, boolean>();
 	for (const sha of reviewed) {
@@ -110,17 +113,19 @@ export async function flaggedDecisions(github: GitHubReader, pr: PullRequest): P
 				if (fault?.unreadable) throw new Error(fault.why);
 				writers.set(key, fault === null);
 			}
-			if (writers.get(key)) return true;
+			if (writers.get(key) && (await bindingFault(github, pr, sha, row.target_url)) === null) return true;
 		}
 	}
 	return false;
 }
 
-/** A PR comment or review body by an account GitHub shows with write access to the PR's repository. */
+/** A PR comment, review body, or inline review comment by an account GitHub shows with write access to the PR's repository. */
 export interface WriterComment {
 	login: string;
 	/** When GitHub says it was written or submitted. */
 	at: string;
+	/** An inline review comment's `path` or `path:line`; absent for a conversation comment or review body. */
+	on?: string;
 	body: string;
 }
 
@@ -129,12 +134,13 @@ const WRITER_COMMENTS = 30;
 const WRITER_COMMENT_CHARS = 4000;
 
 /**
- * The comments and review bodies on `pr` by users GitHub shows with write access now, oldest first: what the shared
- * review rules count as settling a decision, read here since a reviewer's sandbox has no network to verify them.
+ * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
+ * now, oldest first: what the shared review rules count as settling a decision, read here since a reviewer's sandbox
+ * has no network to verify them.
  */
 export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
 	const path = repositoryPath(pr);
-	const rows = [
+	const rows: { row: ObjectValue; at: unknown; on?: string }[] = [
 		...(await github.all(`${path}/issues/${pr.number}/comments?per_page=100`)).map((row) => ({
 			row,
 			at: row.created_at,
@@ -143,10 +149,16 @@ export async function writerComments(github: GitHubReader, pr: PullRequest): Pro
 			row,
 			at: row.submitted_at,
 		})),
+		// GitHub lists inline diff comments apart from both, and an outdated one has no current line.
+		...(await github.all(`${path}/pulls/${pr.number}/comments?per_page=100`)).map((row) => ({
+			row,
+			at: row.created_at,
+			on: typeof row.line === "number" ? `${string(row.path)}:${row.line}` : string(row.path),
+		})),
 	];
 	const writers = new Map<string, boolean>();
 	const found: WriterComment[] = [];
-	for (const { row, at } of rows) {
+	for (const { row, at, on } of rows) {
 		const body = typeof row.body === "string" ? row.body.trim() : "";
 		const user = row.user == null ? null : object(row.user);
 		if (body === "" || typeof at !== "string" || user === null || user.type !== "User") continue;
@@ -159,7 +171,7 @@ export async function writerComments(github: GitHubReader, pr: PullRequest): Pro
 		}
 		if (!writers.get(key)) continue;
 		const clipped = body.length > WRITER_COMMENT_CHARS ? `${body.slice(0, WRITER_COMMENT_CHARS)}…` : body;
-		found.push({ login, at, body: clipped });
+		found.push({ login, at, ...(on !== undefined && { on }), body: clipped });
 	}
 	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-WRITER_COMMENTS);
 }
@@ -572,7 +584,7 @@ async function pathProtected(
 export interface Attested {
 	outcome: Outcome;
 	unrecorded: boolean;
-	/** The passing status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */
+	/** The status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */
 	decisions?: true;
 	security?: Security;
 }
@@ -603,6 +615,29 @@ async function writerFault(
 }
 
 /**
+ * Why a `quest review` status on `sha` targeting `targetUrl` is not bound to `sha`'s diff from its merge base with the
+ * PR's base, or null when it is: a retargeted PR, or a base reset under it, has another diff than the one reviewed, from
+ * another merge base. A failed read throws.
+ */
+async function bindingFault(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	sha: string,
+	targetUrl: unknown,
+): Promise<string | null> {
+	const compared = await github.request(
+		`/repos/${pr.owner}/${pr.repo}/compare/${encodeURIComponent(pr.base)}...${sha}?per_page=1`,
+		{ allow: [404, 422] },
+	);
+	if (!compared.ok) return `GitHub cannot compare ${sha} with ${pr.base} (HTTP ${compared.status})`;
+	const from = string(object(object(await compared.json()).merge_base_commit).sha);
+	// The status lives in this repository, so its target's diff binds it, whatever name the reader's remote gives it.
+	if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`))
+		return `the ${REVIEW_CONTEXT} status on ${sha} attests another diff than ${pr.base}'s, from ${from}: ${String(targetUrl)}`;
+	return null;
+}
+
+/**
  * What a writer's `quest review` status on `sha`, in any state, attests for its diff from the merge base with the PR's
  * base, or why it attests nothing.
  */
@@ -616,25 +651,17 @@ async function boundStatus(
 	const { description, targetUrl } = status;
 	const fault = await writerFault(github, pr, sha, status);
 	if (fault !== null) return fault.why;
-	// A retargeted PR, or a base reset under it, has another diff than the one reviewed, from another merge base. A
-	// merged PR has none to compare: its merge base moved with the landing, so only its writer binds a status.
+	// A merged PR has no diff to compare: its merge base moved with the landing, so only its writer binds a status.
 	if (bind) {
-		let compared: Response;
+		let unbound: string | null;
 		try {
-			compared = await github.request(
-				`/repos/${pr.owner}/${pr.repo}/compare/${encodeURIComponent(pr.base)}...${sha}?per_page=1`,
-				{ allow: [404, 422] },
-			);
+			unbound = await bindingFault(github, pr, sha, targetUrl);
 		} catch (error) {
 			// A deadline is the caller's to handle; any other failure leaves the status unverified, not the PR unread.
 			if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
 			return `GitHub cannot compare ${sha} with ${pr.base}: ${error.message}`;
 		}
-		if (!compared.ok) return `GitHub cannot compare ${sha} with ${pr.base} (HTTP ${compared.status})`;
-		const from = string(object(object(await compared.json()).merge_base_commit).sha);
-		// The status lives in this repository, so its target's diff binds it, whatever name the reader's remote gives it.
-		if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`))
-			return `the ${REVIEW_CONTEXT} status on ${sha} attests another diff than ${pr.base}'s, from ${from}: ${String(targetUrl)}`;
+		if (unbound !== null) return unbound;
 	}
 	const attested = ATTESTED.exec(typeof description === "string" ? description : "");
 	if (attested === null)

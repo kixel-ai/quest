@@ -672,8 +672,9 @@ export async function pullOn(
 }
 
 /**
- * Read the author and PR body together so an acceptance can check the context of the last review, with the comments
- * and review bodies writers left on the PR, oldest first, which a reviewer's sandbox cannot verify.
+ * Read the author and PR body together so an acceptance can check the context of the last review, with the comments,
+ * review bodies, and inline review comments writers left on the PR, oldest first, which a reviewer's sandbox cannot
+ * verify.
  */
 export async function reviewAuthor(
 	root: string,
@@ -843,7 +844,8 @@ export async function recordRounds(
 	// token that cannot push sets no status that counts, so it reads none.
 	const decisions =
 		(reviewed.decisions?.length ?? 0) > 0 ||
-		(pull.canPush !== false && (await flaggedDecisions(pull.reader, { owner, repo, number: pull.number })));
+		(pull.canPush !== false &&
+			(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base })));
 	const attest = (state: "success" | "failure", unrecorded = false) =>
 		pull.attest({
 			head: reviewed.head,
