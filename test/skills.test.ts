@@ -112,6 +112,11 @@ test("only import can waive the planning branch exclusion under the shared merge
 	expect(skill("run")!.body).not.toContain("picked every keeper");
 });
 
+test("implementation follow-ups go to issue triage", () => {
+	expect(CONTEXT).toContain("never session tasks or (outside planning) quests");
+	expect(guideSections(["Creation"])).toContain("as GitHub issues for `/quest-import` triage");
+});
+
 /** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits inline in Claude Code", (_, skill) => {
 	const echoed = /; echo "([^"]*)"`/.exec(skill.stubs[".claude/skills"])![1]!;

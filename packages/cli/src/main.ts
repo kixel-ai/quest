@@ -730,8 +730,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With --base, also check that a PR from a quest's branch leaves that quest accurate. When the branch " +
 				"is a quest's path without .md (an epic's is quest/<path>/README) and that quest exists at the merge " +
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
-				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
-				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
+				"one that leaves work rewrites it to what remains. A branch under quest/ also may not add a quest " +
+				"document except moves and recurring rollovers. Any other branch adds no finding. Fetch <ref> first: " +
+				"a stale base can skip the claimed quest or flag quests already on the base as new.\n\n" +
 				"A repository's own check also reports missing or invalid skill stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
@@ -754,7 +755,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--base <ref>",
-			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
+			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest and adds none",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
