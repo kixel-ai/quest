@@ -382,3 +382,20 @@ describe("parseDecisions", () => {
 		expect(parseDecisions({ decisions: [] })).toEqual({ decisions: [] });
 	});
 });
+
+test("review checkpoint snapshots are strict and older posts remain readable", () => {
+	const checkpoint = { round: 3, locked: false, remaining: 1, afkUnlocked: true, scores: { pick: 6 } };
+	const post = upload([run({ checkpoint })]);
+	expect(parseReviews(post)).toEqual(post);
+	for (const extra of [
+		{ round: 0 },
+		{ remaining: 3 },
+		{ locked: true },
+		{ afkUnlocked: 1 },
+		{ scores: { shadow: 5 } },
+		{ scores: { pick: 11 } },
+		{ unknown: 1 },
+	])
+		expect(() => parseReviews(upload([run({ checkpoint: { ...checkpoint, ...extra } })]))).toThrow("checkpoint");
+	expect(() => parseReviews(upload([run({ checkpoint, outcome: "findings accepted" })]))).toThrow("status");
+});

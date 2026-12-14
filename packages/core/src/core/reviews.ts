@@ -145,12 +145,43 @@ interface RunFields {
 	status?: string;
 }
 
+/** State after the round, before a pending acceptance changes the lock. */
+export interface PostedCheckpoint {
+	round: number;
+	locked: boolean;
+	remaining: number;
+	afkUnlocked: boolean;
+	scores: Partial<Record<Exclude<SeatRole, "shadow">, number>>;
+}
+
+/** Validate both incoming review posts and snapshots read back from the warehouse. */
+export function parseCheckpoint(value: unknown): PostedCheckpoint {
+	const { fail, isObject, exact, flag, whole, score } = review;
+	if (!isObject(value) || !isObject(value.scores)) return fail("a checkpoint");
+	exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores"], "a checkpoint");
+	exact(value.scores, ["pick", "second", "third"], "checkpoint scores");
+	const locked = flag(value.locked, "checkpoint lock");
+	const remaining = whole(value.remaining, "checkpoint rounds remaining", locked ? 0 : 2);
+	const scores: PostedCheckpoint["scores"] = {};
+	for (const seat of ["pick", "second", "third"] as const) {
+		if (value.scores[seat] !== undefined) scores[seat] = score(value.scores[seat], "checkpoint score");
+	}
+	return {
+		round: whole(value.round, "checkpoint round", Number.MAX_SAFE_INTEGER - 2, 1),
+		locked,
+		remaining,
+		afkUnlocked: flag(value.afkUnlocked, "checkpoint AFK unlock"),
+		scores,
+	};
+}
+
 /** A run whose seats reviewed its head: each seat's round (empty only on an older quest's low-tier runs). */
 export interface ReviewedRun extends RunFields {
 	rounds: PostedRound[];
 	/** The level the run reviewed at. */
 	level?: Size;
 	disputes?: PostedDispute[];
+	checkpoint?: PostedCheckpoint;
 }
 
 /**
@@ -370,6 +401,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"rounds",
 			"level",
 			"disputes",
+			"checkpoint",
 			"rulesVersion",
 			"order",
 			"status",
@@ -396,6 +428,12 @@ function reviewRun(value: unknown): ReviewRun {
 		fail("only a low head passes with no local reviewer");
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
+	if (value.checkpoint !== undefined) {
+		if (run.outcome === "findings accepted" && !run.status)
+			fail("an acceptance checkpoint needs its interim status");
+		if (run.outcome === "passed with no local reviewer") fail("a run without reviewers holds a checkpoint");
+		run.checkpoint = parseCheckpoint(value.checkpoint);
+	}
 	if (value.level !== undefined) run.level = oneOf(storedSize(value.level), SIZES, "a run's level");
 	if (value.disputes !== undefined) {
 		if (!Array.isArray(value.disputes)) return fail("a run's disputes");
@@ -418,6 +456,7 @@ function carriedRun(fields: RunFields, value: Record<string, unknown>): CarriedR
 	const carried = { from: sha(c.from, "a carry's reviewed head"), reason: text(c.reason, "a carry's reason") };
 	if (carried.from === fields.head) fail("a run carries its own head");
 	if ((value.rounds as unknown[]).length > 0) fail("a carried run holds rounds");
+	if (value.checkpoint !== undefined) fail("a carried run holds a checkpoint");
 	if (value.disputes !== undefined) fail("a carried run holds disputes");
 	if (value.level !== undefined) fail("a carried run names a review level");
 	const { outcome } = fields;

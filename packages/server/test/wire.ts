@@ -20,7 +20,7 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
 	records: "breakerVerdict" | "planAdvice";
-	reviews: "risk";
+	reviews: "risk" | "checkpoint";
 	decisions: "outcome" | "disputes";
 };
 
