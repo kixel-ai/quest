@@ -10,12 +10,11 @@ Non-goals: new claim state on the forge, or changing claims that target the defa
 
 Found in [kixel-ai/quest#1893](https://github.com/kixel-ai/quest/pull/1893): `held()` (`packages/core/src/github/claims.ts`) frees a claim branch only for a PR merged into the default branch, but it and `v_claims` only see claims through a live branch or open PR, so auto-delete frees the quest as soon as the release PR merges. `v_claims` and its seed (`packages/server/src/shared/sync-tree.ts`) still free a branch merged into any base.
 
-## Waiting
+Decided 2026-12-13 (maintainer, `/quest-run`): ✅ Prepare a deletion-only PR against the default branch **before** the backport lands. Count the open retirement PR as the claim, and allow it to land only after the matching backport merges into the selected base. Opening it afterward leaves a gap when GitHub deletes the original branch. Rejected querying merged PR history for every ready quest and changing repository branch deletion settings.
 
-- Maintainer: How should a merged `--base` claim stay held once GitHub auto-deletes its branch?
-  - Retire on land (Recommended) - `/quest-merge` (or the queue) opens the deletion-only PR into the default branch as soon as a `--base` PR lands, so the window closes without new claim state; `v_claims` also learns the default branch so it stops freeing release merges
-  - Query merged PRs - `held()` also lists closed PRs merged into non-default bases for every quest branch, even once deleted (one more API read per ready quest on every `unblocked`/`start`), with a matching `v_claims` change
-  - Keep the branch - exempt `quest/*` branches merged into non-default bases from auto-delete (a ruleset or post-merge restore), so today's branch-based `held()` keeps working
+- Reuse the matching retirement PR on retry. Keep release changes out of its diff. Confirm the claim is visible before letting the backport land.
+- Make `held()`, `v_claims` and the initial sync agree across branch deletion and restart. A merge into another base must not free the claim.
+- Verify that a failed or closed-unmerged backport cannot retire the quest, that the quest stays unavailable between merges even with auto-delete, and that default-branch claims are unchanged.
 
 ## Related
 
