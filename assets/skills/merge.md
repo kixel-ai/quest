@@ -8,7 +8,7 @@ Requires write access to the PR's base repository; stop if lacking it. Run inlin
 1. **Inspect** the PR (arg or current branch) with `quest status <pr>`. Stop if another session holds it.
 2. **Check landability**:
    - Not draft, no conflicts, not `changes_requested`, no failed checks, required checks passed (except `quest land`, which runs in the queue).
-   - No open local/human findings, open decisions, or `signal` lines (nor `thread` lines if conversation resolution is required).
+   - No open local/human findings, open decisions (including unresolved `AFK (unsure)` entries in `## Decisions`), or `signal` lines (nor `thread` lines if conversation resolution is required).
    - **Counting review**: maintainer `review-record` is `current` or `diff-identical` with `local-review` (or `stale` only by trivial edits below). On GitHub, verify the reviewed head's `quest review` status (`gh api repos/<owner>/<repo>/commits/<sha>/status --jq '.statuses[] | select(.context == "quest review") | [.state, .description]'`) is `success`.
    - **Trivial post-review edits**: skip re-review on a writer PR when commits since a passing `local-review` are only non-behavioral or mechanical (e.g. clean base merges, formatting, typos, docs/comments, verbatim suggestions, `quest check --fix`, or base-merge lockfile/snapshot refreshes without new dependency versions) and queue directly; a PR changing `.github/workflows/` or `.github/actions/` (enforced by the land gate) and any change to logic, control flow, dependencies, API, state, concurrency, security, or behavioral tests still run `/quest-review`.
 3. **Route**:

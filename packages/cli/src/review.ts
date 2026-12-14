@@ -11,7 +11,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -23,7 +22,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -79,7 +78,7 @@ import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./state-io";
-import type { KeptSession, Untracked } from "./advise";
+import type { Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
 	type CrossRuling,
@@ -913,12 +912,15 @@ interface State {
  * The branch's `next decide` checkpoint. `round` counts the branch's runs that ran a reviewer since it started or its
  * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. The branch
  * locks at the round its open findings reach `unlockedUntilRound`, and a locked branch runs no round, `--new`, or
- * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds.
+ * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds. An unattended
+ * `/quest-afk` session may instead unlock it once for a round or `--new`, never `--accept`, with `QUEST_AFK_UNLOCK=1`.
  */
 export interface Checkpoint {
 	round: number;
 	lockedAtRound: number | null;
 	unlockedUntilRound: number;
+	/** An AFK unlock spent since the user's last unlock, kept across `--new`, which refuses another. */
+	afkUnlocked?: true;
 }
 
 /** The checkpoint a branch starts with, and `--new` starts over at. */
@@ -1001,6 +1003,12 @@ export interface Context {
 	head?: string;
 	/** Each `git diff` range the prompt names, as it names it, which a CLI with no shell is handed as a file. */
 	ranges?: string[];
+	/**
+	 * Shared turn directory kept across turns of one isolated review round (e.g. an initial turn and its verdict
+	 * repair) so the resumed turn sees the same exported head/diffs and, on macOS, the same isolated HOME. The caller
+	 * removes `path` once the round ends.
+	 */
+	isolatedDir?: { path?: string };
 }
 
 /** A custom model provider the user's CLI config selects, carried into a CLI that skips that config. */
@@ -1040,7 +1048,7 @@ interface Turn {
 	 * A private directory outside any repository, removed once the turn ends, and the directory in it the turn runs in
 	 * instead of the checkout.
 	 */
-	workspace?: { dir: string; cwd: string };
+	workspace?: { dir: string; cwd: string; keep?: true };
 	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
 	sandbox?: string;
 }
@@ -1477,8 +1485,6 @@ const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.all
  * has no `--ignore-user-config`, so it runs on an empty home, needing no login, and the review's stripped environment.
  */
 async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
-	// A Codex that is not installed passes the seat on as missing before its workspace can fail the run.
-	installed("codex", userEnv);
 	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
 	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
 	try {
@@ -1826,7 +1832,7 @@ function seatbelt(env: NodeJS.ProcessEnv): void {
  * The Seatbelt profile that keeps an agy run in `dir`, run on a home of its own in `dir` so that none of the user's agy
  * state or configuration is readable; none off macOS, where agy's rules alone hold.
  */
-function agySandbox(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined {
+function agySandbox(dir: string, env: NodeJS.ProcessEnv, reuse = false): Sandbox | undefined {
 	if (!SEATBELT) return undefined;
 	const program = installed("agy", env);
 	let programs: ReturnType<typeof agyPrograms>;
@@ -1836,7 +1842,7 @@ function agySandbox(dir: string, env: NodeJS.ProcessEnv): Sandbox | undefined {
 		throw new ReviewerUnavailableError("agy", "not supported", (error as Error).message);
 	}
 	const home = join(dir, AGY_HOME);
-	agyHome(userHome(env), home);
+	if (!reuse) agyHome(userHome(env), home);
 	return { profile: agyProfile({ programs, turn: dir, home }), env: { HOME: home } };
 }
 
@@ -1965,12 +1971,14 @@ function exportEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 /**
  * Write the tracked files of `head` in the checkout at `root` to `into` exactly as committed. A scratch Git directory
- * beside it borrows the checkout's objects and reads no configuration or attributes: the head's `.gitattributes`
+ * borrows the checkout's objects and reads no configuration or attributes: the head's `.gitattributes`
  * could otherwise run a filter driver or hide a file, as an archive leaves out what it marks `export-ignore`, and the
- * user's could run one the head's own attributes turn off. The checkout's own index stays untouched. A symlink becomes
- * a file holding its target, so no read follows one.
+ * user's could run one the head's own attributes turn off, or a hook path run a hook. The checkout's own index stays
+ * untouched. A symlink becomes a file holding its target, so no read follows one. The scratch directory's HEAD is detached at
+ * `head`; with `keep` as `"keep"` it is `into`'s `.git`, so a reviewer reading `into` can run `git` there, and with
+ * `"drop"` it is removed.
  */
-function exportHead(root: string, head: string, into: string): void {
+function exportHead(root: string, head: string, into: string, keep: "keep" | "drop"): void {
 	// The scratch directory has no refs, so the head is named by its commit.
 	const commit = git(root, ["rev-parse", "--verify", `${head}^{commit}`]);
 	const objects = join(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "objects");
@@ -1981,16 +1989,20 @@ function exportHead(root: string, head: string, into: string): void {
 	const listed = git(root, ["rev-list", "--objects", "--missing=print", "--no-walk", commit]);
 	if (listed.split("\n").some((line) => line.startsWith("?")))
 		git(root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", empty, commit]);
-	const scratch = `${into}.git`;
+	const scratch = keep === "keep" ? join(into, ".git") : `${into}.git`;
 	mkdirSync(join(scratch, "objects", "info"), { recursive: true, mode: 0o700 });
 	mkdirSync(join(scratch, "refs"), { mode: 0o700 });
-	writeFileSync(join(scratch, "HEAD"), "ref: refs/heads/export\n");
+	writeFileSync(join(scratch, "HEAD"), `${commit}\n`);
 	writeFileSync(join(scratch, "objects", "info", "alternates"), `${objects}\n`);
-	if (format !== "sha1")
-		writeFileSync(
-			join(scratch, "config"),
-			`[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = ${format}\n`,
-		);
+	// The files hold symlinks as their targets, which a kept repository's own `git` must read the same way. Its own
+	// configuration outranks the user's, so a reviewer's `git` there runs no hook or fsmonitor the user's names, and
+	// Git reads no attributes file of the user's, which it otherwise does even with no configuration.
+	writeFileSync(
+		join(scratch, "config"),
+		`[core]\n\trepositoryformatversion = ${format === "sha1" ? 0 : 1}\n\tsymlinks = false\n` +
+			"\thooksPath = /dev/null\n\tfsmonitor = false\n\tattributesFile = /dev/null\n" +
+			(format === "sha1" ? "" : `[extensions]\n\tobjectFormat = ${format}\n`),
+	);
 	// None of the caller's Git variables, such as GIT_CONFIG_PARAMETERS, carries configuration in.
 	const env = {
 		...exportEnvironment(process.env),
@@ -2010,19 +2022,9 @@ function exportHead(root: string, head: string, into: string): void {
 	};
 	try {
 		run("read-tree", ["read-tree", commit]);
-		run("checkout-index", [
-			"-c",
-			"core.symlinks=false",
-			// Git reads the user's own attributes file even with no configuration, so none is named.
-			"-c",
-			"core.attributesFile=/dev/null",
-			`--attr-source=${empty}`,
-			"checkout-index",
-			"--all",
-			`--prefix=${into}/`,
-		]);
+		run("checkout-index", [`--attr-source=${empty}`, "checkout-index", "--all", `--prefix=${into}/`]);
 	} finally {
-		rmSync(scratch, { recursive: true, force: true });
+		if (keep === "drop") rmSync(scratch, { recursive: true, force: true });
 	}
 }
 
@@ -2058,25 +2060,36 @@ function agyAgent(context: Context): string {
  * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux. With `schema`, the reply must fit
  * the context's schema, which the turn's directory holds, since on macOS agy reads nothing outside it.
  */
-export function agyTurn(context: Context, prompt: string, schema: boolean): Turn {
-	const files: Record<string, string> = {
-		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
-		...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
-		...headList(context),
-	};
-	// Created last, since a turn that is never run leaves its directory behind.
-	const dir = workspace(files, context.env, "agy");
-	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
-	const settings = join(dir, AGY_SETTINGS);
+export function agyTurn(context: Context, prompt: string, schema: boolean, session?: string): Turn {
+	const reused = context.isolatedDir?.path;
+	let dir: string;
+	let settings: string;
 	let sandbox: Sandbox | undefined;
-	try {
-		// The rules first, since they refuse a host agy cannot be confined on before any export.
-		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
-		sandbox = agySandbox(dir, context.env);
-		exported(context, dir);
-	} catch (error) {
-		rmSync(dir, { recursive: true, force: true });
-		throw error;
+	if (reused !== undefined) {
+		dir = reused;
+		settings = join(dir, AGY_SETTINGS);
+		if (schema) writeFileSync(join(dir, AGY_SCHEMA), JSON.stringify(context.schema), { mode: 0o600 });
+		sandbox = agySandbox(dir, context.env, true);
+	} else {
+		const files: Record<string, string> = {
+			[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
+			...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
+			...headList(context),
+		};
+		// Created last, since a turn that is never run leaves its directory behind.
+		dir = workspace(files, context.env, "agy");
+		// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
+		settings = join(dir, AGY_SETTINGS);
+		try {
+			// The rules first, since they refuse a host agy cannot be confined on before any export.
+			writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
+			sandbox = agySandbox(dir, context.env);
+			exported(context, dir);
+		} catch (error) {
+			rmSync(dir, { recursive: true, force: true });
+			throw error;
+		}
+		if (context.isolatedDir !== undefined) context.isolatedDir.path = dir;
 	}
 	return {
 		argv: [
@@ -2097,11 +2110,16 @@ export function agyTurn(context: Context, prompt: string, schema: boolean): Turn
 			"--disable-slash-commands",
 			"--settings",
 			settings,
+			...(session !== undefined ? ["--resume", session] : []),
 			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
-		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
+		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: session === undefined ? exportPrompt(context, dir, prompt) : prompt } })}\n`,
 		env: sandbox?.env ?? {},
-		workspace: { dir, cwd: join(dir, "workspace") },
+		workspace: {
+			dir,
+			cwd: join(dir, "workspace"),
+			...(context.isolatedDir !== undefined && { keep: true as const }),
+		},
 		sandbox: sandbox?.profile,
 	};
 }
@@ -2131,7 +2149,7 @@ function headList(context: Context): Record<string, string> {
  * binaries makes a patch no string holds, and the head could mark its own hunks binary.
  */
 function exported(context: Context, dir: string): void {
-	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"));
+	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"), "drop");
 	const ranges = context.ranges ?? [];
 	const empty = ranges.length > 0 ? emptyTree(context.root) : "";
 	for (const [index, range] of ranges.entries())
@@ -2166,13 +2184,14 @@ function exportPrompt(context: Context, dir: string, prompt: string): string {
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions but reviews nothing. It runs on the user's own login and, off macOS, configuration
- * directory, where it keeps its login when no keyring holds it, as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out,
- * except their skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the
- * account's models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
+ * Google's Antigravity CLI, which answers `quest advise`'s questions and serves as the backup reviewer seat. It runs
+ * on the user's own login and, off macOS, configuration directory, where it keeps its login when no keyring holds it,
+ * as over ssh; on macOS, on a home of its own; the reviewer agent keeps the user's customizations out, except their
+ * skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the account's
+ * models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
  * GOOGLE_API_KEY in favor of the login, so no credential is added.
  */
-const agy: Asker = {
+const agy: Reviewer = {
 	status: ["agy", "models"],
 	isolated: true,
 	remoteStatus: true,
@@ -2189,6 +2208,7 @@ const agy: Asker = {
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
 	ask: (context, _session, prompt) => agyTurn(context, prompt, true),
+	resume: (context, session, prompt) => agyTurn(context, prompt, true, session),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
 	// the whole conversation, every earlier turn's included, so the turn's own is its steps'.
@@ -2272,9 +2292,8 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harnes
 	return dir;
 }
 
-const CLIS: Record<HarnessName, Asker> = { claude, codex, agy };
-/** The CLIs that review; agy never reviews. */
-const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex };
+const REVIEWERS: Record<ReviewHarness, Reviewer> = { claude, codex, agy };
+const CLIS: Record<HarnessName, Asker> = REVIEWERS;
 
 /** All-zero usage carries no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -2485,8 +2504,10 @@ async function prepare(
 	signal?: AbortSignal,
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
-	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
 	const reviewer = CLIS[harness];
+	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
+	installed(reviewer.status[0]!, userEnv);
+	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
@@ -2510,8 +2531,6 @@ async function prepare(
 	const host = managed ? ", ignoring the host-managed provider's route" : "";
 	const loggedOut = `${harness} is not logged in${profile(reviewer, env)}${through}${host}; run \`${reviewer.login}\``;
 	const loggedIn = async (env: NodeJS.ProcessEnv) => {
-		// A CLI that is not installed passes the question on before its workspace can fail the run.
-		if (reviewer.isolated) installed(reviewer.status[0]!, env);
 		const dir = reviewer.isolated ? workspace({}, env, harness) : cwd;
 		let printed = "";
 		const reader: Reader = {
@@ -2625,7 +2644,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 		}
 		throw error;
 	} finally {
-		if (call.workspace) rmSync(call.workspace.dir, { recursive: true, force: true });
+		if (call.workspace && !call.workspace.keep) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
 	const { stderr } = ran;
 	// A CLI ended by a signal has no exit code, and fails.
@@ -2811,6 +2830,34 @@ function replied(reply: { structured?: unknown; text?: string }, what: string): 
 }
 
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+
+/**
+ * What a round of `mergeBase..head` follows from the base commit `base`: the instructions for every path it changes
+ * and the base's REVIEW.md, if any.
+ */
+export function baseRules(
+	root: string,
+	base: string,
+	mergeBase: string,
+	head: string,
+): { files: { path: string; text: string }[]; rules: Rules | null } {
+	// Both sides of a rename, so moving a file out of an instructed directory counts, and every submodule update,
+	// whatever the local config hides.
+	const changed = git(root, [
+		"diff",
+		"--name-only",
+		"--no-renames",
+		"--ignore-submodules=none",
+		"-z",
+		`${mergeBase}..${head}`,
+	])
+		.split("\0")
+		.filter(Boolean);
+	return {
+		files: baseInstructions(root, base, changed),
+		rules: exists(root, base, "REVIEW.md") ? { sha: base, text: show(root, base, "REVIEW.md") } : null,
+	};
+}
 
 /**
  * The base's agent instructions for this change: `AGENTS.md` and `CLAUDE.md`
@@ -3469,64 +3516,6 @@ function load(path: string): unknown {
 	}
 }
 
-/**
- * Where a branch's cross-check and tiebreaker sessions are kept beside its state at `statePath`: appended one JSON line
- * per session as each turn ends, so no run's rewrite of the state, abort, or outage loses one, and only `quest usage`
- * reads them.
- */
-const spentFile = (statePath: string) => join(dirname(statePath), "spent", `${basename(statePath, ".json")}.jsonl`);
-
-/** The cross-check and tiebreaker sessions kept in the clone whose common Git directory is `common`, for `quest usage`. */
-export function savedTiebreaks(common: string): KeptSession[] {
-	const dir = join(common, "quest", "review", "spent");
-	let names: string[];
-	try {
-		names = readdirSync(dir).filter((name) => name.endsWith(".jsonl"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	return names.flatMap((name) => {
-		const path = join(dir, name);
-		return readFileSync(path, "utf8")
-			.split("\n")
-			.filter(Boolean)
-			.map((line, index) => {
-				let kept: unknown;
-				try {
-					kept = JSON.parse(line);
-				} catch {
-					// A line cut short, as by a full disk.
-				}
-				if (!isKept(kept))
-					throw new ReviewInputError(
-						`${path}:${index + 1} is not a kept session; delete the file to drop its spend`,
-					);
-				return kept;
-			});
-	});
-}
-
-/** Whether `value` is a kept session as `spentFile` holds it. */
-function isKept(value: unknown): value is KeptSession {
-	const kept = value as Partial<KeptSession> | null | undefined;
-	return (
-		typeof kept?.harness === "string" &&
-		typeof kept.session === "string" &&
-		typeof kept.model === "string" &&
-		typeof kept.effort === "string" &&
-		typeof kept.branch === "string" &&
-		(kept.role === "reviewing" || kept.role === "advising") &&
-		(kept.pull === null || typeof kept.pull === "string") &&
-		(kept.usage === null ||
-			(["input", "cached", "output"] as const).every((field) => Number.isFinite(kept.usage?.[field]))) &&
-		typeof kept.start === "string" &&
-		!Number.isNaN(Date.parse(kept.start)) &&
-		typeof kept.end === "string" &&
-		!Number.isNaN(Date.parse(kept.end))
-	);
-}
-
 /** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
 export type SeatId = { reviewer: HarnessName; seat?: ExtraSeat };
 const seatKey = (seat: SeatId) => `${seat.reviewer}${seat.seat ? ` ${seat.seat}` : ""}`;
@@ -3637,7 +3626,8 @@ export function parseState(value: unknown): State {
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
 				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
-				Number.isInteger(state.checkpoint.unlockedUntilRound)));
+				Number.isInteger(state.checkpoint.unlockedUntilRound) &&
+				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
 }
@@ -3869,10 +3859,12 @@ function unanswered(
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
-	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself.
+	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself, though
+	// an unattended /quest-afk session may unlock a checkpoint once for a round or --new, for the user to relitigate later.
+	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	if (options.accept !== undefined && deps.env.QUEST_USER_ASKED !== "1")
 		throw new ReviewInputError(
-			"--accept needs the user's explicit pick to accept these findings; if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1",
+			`--accept needs the user's explicit pick to accept these findings; ${afk ? "QUEST_AFK_UNLOCK=1 never attests it, so leave it for the user" : "if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1"}`,
 		);
 
 	if (!options.selected && git(root, ["status", "--porcelain"]) !== "") {
@@ -3905,6 +3897,7 @@ async function reviewHead(
 	{ ref: baseRef, sha: baseSha }: { ref: string; sha: string },
 ): Promise<Reviewed> {
 	const asked = deps.env.QUEST_USER_ASKED === "1";
+	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = options.selected?.branch ?? sessionBranch(root, options.branch, baseBranch);
 	const checked: PostingCheck | undefined =
@@ -3912,8 +3905,6 @@ async function reviewHead(
 	const localOnly = checked?.localOnly;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
-	// As `quest usage` matches a kept session to its PR.
-	const pullUrl = pull === undefined ? null : `https://github.com/${pull.repository}/pull/${pull.number}`;
 	// Read once, before any reviewer spends a round.
 	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
@@ -3973,14 +3964,16 @@ async function reviewHead(
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
-	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it. A PR's own
-	// build judges itself unattended and records nothing, so no checkpoint holds it.
+	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it or, once
+	// until then, an AFK unlock answers it. A PR's own build judges itself unattended and records nothing, so no
+	// checkpoint holds it.
 	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
 	const gated = prior ?? (unclaimed ? saved : undefined);
 	const held = options.own ? null : (gated?.checkpoint?.lockedAtRound ?? null);
-	if (held !== null && !asked)
+	const afkSpent = gated?.checkpoint?.afkUnlocked === true;
+	if (held !== null && !asked && (!afk || afkSpent))
 		throw new ReviewInputError(
-			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept`,
+			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
 		);
 	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
 	if (unclaimed && options.responses === undefined && !options.fresh)
@@ -3995,11 +3988,13 @@ async function reviewHead(
 		(prior === undefined
 			? CHECKPOINT
 			: { ...CHECKPOINT, round: Math.max(0, ...prior.sessions.map((session) => session.rounds.length)) });
-	const checkpoint: Checkpoint = options.fresh
+	const { afkUnlocked: _, ...reached }: Checkpoint = options.fresh
 		? CHECKPOINT
 		: held !== null
 			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
 			: earlier;
+	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
+	const checkpoint: Checkpoint = { ...reached, ...((held === null ? afkSpent : !asked) && { afkUnlocked: true }) };
 	const floor = prior?.floor.level ?? SIZES[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
@@ -4035,20 +4030,7 @@ async function reviewHead(
 	if (options.accept === undefined)
 		plan(fill(seating(levelAt(sized.size), options, avoided).ladder, (entry) => !avoided(entry)));
 
-	// Both sides of a rename, so moving a file out of an instructed directory counts, and every submodule update,
-	// whatever the local config hides.
-	const changed = git(root, [
-		"diff",
-		"--name-only",
-		"--no-renames",
-		"--ignore-submodules=none",
-		"-z",
-		`${mergeBase}..${head}`,
-	])
-		.split("\0")
-		.filter(Boolean);
-	const files = baseInstructions(root, baseSha, changed);
-	const rules = exists(root, baseSha, "REVIEW.md") ? { sha: baseSha, text: show(root, baseSha, "REVIEW.md") } : null;
+	const { files, rules } = baseRules(root, baseSha, mergeBase, head);
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
 		instructions: digest(JSON.stringify(files)),
@@ -4332,11 +4314,6 @@ async function reviewHead(
 					...shared,
 					level,
 					signal: options.signal,
-					keep: (session) => {
-						const path = spentFile(statePath);
-						mkdirSync(dirname(path), { recursive: true });
-						appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
-					},
 				},
 				seats,
 				ran,
@@ -4551,8 +4528,6 @@ async function crossCheck(
 	> & {
 		level: Size;
 		signal: AbortSignal | undefined;
-		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
-		keep: (session: Omit<KeptSession, "branch" | "pull">) => void;
 	},
 	seats: Seat[],
 	rounds: Round[],
@@ -4594,7 +4569,7 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for a records flush and kept for `quest usage`.
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush.
 	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
 		// A clock stepped back mid-turn would otherwise end the session before it starts.
 		const end = Math.max(start, Date.now());
@@ -4615,16 +4590,6 @@ async function crossCheck(
 						end,
 					},
 				}),
-			});
-			shared.keep({
-				harness: entry.harness,
-				model: entry.model,
-				effort: entry.effort,
-				session,
-				usage,
-				role,
-				start: new Date(start).toISOString(),
-				end: new Date(end).toISOString(),
 			});
 		}
 	};
@@ -5024,12 +4989,123 @@ interface Seated {
 	session: Session;
 }
 
+/** A CLI with no shell reads each diff beside its export of the head. Others read the patch directly. */
+function roundDiff(context: Context, empty: string, name: string, range: string): string {
+	if (context.ranges) {
+		context.ranges.push(range);
+		return `the file named above that holds \`git diff ${range}\``;
+	}
+	const file = join(context.readable!, name);
+	modelDiff(context.root, empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
+	return `\`${file}\``;
+}
+
+/** What a round asks its new CLI session: to review the whole change, or a later round's `laterPrompt`. */
+type Opening = { full: FullRound } | { later: string };
+
+interface FreshRound {
+	cli: Cli;
+	harness: ReviewHarness;
+	context: Context;
+	/** Where the reviewer reads the head. */
+	cwd: string;
+	opening: Opening;
+	/** The findings the round settles, numbered from `first`. */
+	earlier: Finding[];
+	first: number;
+	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
+	opened?: (session: string, tokens: Omit<Usage, "turn">[]) => void;
+}
+
+/** A round's reply from its one CLI session. */
+interface Fresh {
+	checked: Verdict;
+	session: string;
+	usage: Usage[];
+}
+
+/**
+ * Run a round's turns in one new CLI session: a whole-change review turn and then a findings turn for a reviewer with a
+ * native review, else one findings turn, and one repair turn for a reply that breaks the schema. Every turn must stay
+ * in the session that read the change.
+ */
+async function freshRound(round: FreshRound): Promise<Fresh> {
+	const { cli, harness, context, cwd, opening, earlier, first } = round;
+	const reviewer = REVIEWERS[harness];
+	const usage: Usage[] = [];
+	let session: string | undefined;
+	let phase: Usage["turn"] | "repair" = "findings";
+	// A repair counts as findings usage.
+	const step = async (call: Turn, name: Usage["turn"] | "repair") => {
+		phase = name;
+		cli.failed = undefined;
+		cli.failedUsage = undefined;
+		const done = await turn(cli, call, cwd, context.model, phase);
+		if (done.session === undefined) throw new Error(`${harness} ${context.model} ${phase} turn: missing session`);
+		if (session !== undefined && done.session !== session) {
+			cli.failed = done.session;
+			throw new Error(`${harness} ${context.model} ${phase} turn: session mismatch`);
+		}
+		session = done.session;
+		if (done.structured === undefined && !done.text?.trim())
+			throw new Error(`${harness} ${context.model} ${phase} turn: no review output`);
+		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
+		return done;
+	};
+	try {
+		let prompt: string;
+		if ("later" in opening) prompt = opening.later;
+		else if (reviewer.review) {
+			await step(reviewer.review(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
+			prompt = reportPrompt(opening.full.head, earlier, first);
+		} else prompt = reviewPrompt(opening.full, "schema");
+		const reply = await step(
+			session === undefined
+				? reviewer.ask(context, randomUUID(), prompt)
+				: reviewer.resume(context, session, prompt),
+			"findings",
+		);
+		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
+		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
+		// review the head fails closed, since a reformat would only invent a verdict.
+		try {
+			return { checked: verdict(reply, earlier.length, first), session: session!, usage };
+		} catch (error) {
+			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
+			const repair = repairPrompt(error.message, context.schema, earlier.length, first);
+			const repairedReply = await step(reviewer.resume(context, session!, repair), "repair");
+			try {
+				return { checked: verdict(repairedReply, earlier.length, first), session: session!, usage };
+			} catch (repaired) {
+				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
+				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
+			}
+		}
+	} catch (error) {
+		if (error instanceof UnreviewedError)
+			throw new Error(`${harness} ${context.model} ${phase} turn: ${error.message}`);
+		throw error;
+	} finally {
+		if (context.isolatedDir?.path !== undefined) rmSync(context.isolatedDir.path, { recursive: true, force: true });
+		// A failed turn may have spent tokens in a different session.
+		for (const id of new Set([session, cli.failed])) {
+			if (id === undefined) continue;
+			const tokens =
+				id === session
+					? [...usage, ...(cli.failed === session && reported(cli.failedUsage) ? [cli.failedUsage] : [])]
+					: reported(cli.failedUsage)
+						? [cli.failedUsage]
+						: [];
+			round.opened?.(id, tokens);
+		}
+	}
+}
+
 /** One reviewer's round, running a fresh scoped check when nothing but the head changed. */
 async function reviewWith(shared: Shared, seat: Seat, responses: string | undefined): Promise<Seated> {
 	const { root, change, given, rules } = shared;
 	const { reviewer: picked, session: stored, first, seat: role } = seat;
 	const harness = picked.harness;
-	const reviewer = REVIEWERS[harness];
 	const previous = stored?.rounds.at(-1);
 	const earlier = previous?.findings ?? [];
 	// Responses answer findings by number; a reviewer with none of its own would read others' as its own.
@@ -5079,12 +5155,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const schemaFile = saveSchema(shared.dir, replySchema);
 	// The same directory across a round's turns, since it is one of Claude's flags, which the prompt cache keys on.
 	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
-	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
-	const write = (name: string, range: string) => {
-		const file = join(readable, name);
-		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
-		return `\`${file}\``;
-	};
 	const context: Context = {
 		mergeBase: change.mergeBase,
 		root,
@@ -5096,38 +5166,23 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		env: cli.env,
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
 		readable,
+		...(cli.reviewer.isolated && {
+			head: change.head,
+			ranges: [],
+			isolatedDir: {},
+		}),
 	};
 
-	const usage: Usage[] = [];
 	// Every round runs in a fresh CLI session, queued for a records flush whatever its turns end in, since each spent
 	// tokens. Recording each round under its own CLI session ID lets Kixel Quest join every round's spend and sub-agents
 	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
 	const started = Date.now();
-	let session: string | undefined;
-	let phase: Usage["turn"] | "repair" = "findings";
-	// All turns must belong to the session that read the change. A repair counts as findings usage.
-	const step = async (call: Turn, name: Usage["turn"] | "repair") => {
-		phase = name;
-		cli.failed = undefined;
-		cli.failedUsage = undefined;
-		const done = await turn(cli, call, root, context.model, phase);
-		if (done.session === undefined) throw new Error(`${harness} ${context.model} ${phase} turn: missing session`);
-		if (session !== undefined && done.session !== session) {
-			cli.failed = done.session;
-			throw new Error(`${harness} ${context.model} ${phase} turn: session mismatch`);
-		}
-		session = done.session;
-		if (done.structured === undefined && !done.text?.trim())
-			throw new Error(`${harness} ${context.model} ${phase} turn: no review output`);
-		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
-		return done;
-	};
-	let checked: Verdict;
+	let ran: Fresh;
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
 		const whole = `${change.mergeBase}..${change.head}`;
-		const diff = write("change.patch", whole);
+		const diff = roundDiff(context, change.empty, "change.patch", whole);
 		const full = {
 			...change,
 			rules,
@@ -5138,7 +5193,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			past: shared.past,
 			contributor: shared.contributor,
 		};
-		let prompt: string;
+		let opening: Opening = { full };
 		if (same) {
 			const since = `${previous!.head} ${change.head}`;
 			// Collect earlier low-severity notes from prior rounds (falling back to `last.notes` for older state files).
@@ -5149,61 +5204,47 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				seen.add(key);
 				return true;
 			});
-			prompt = laterPrompt({
-				...full,
-				previous: previous!.head,
-				since: write("since.patch", since),
-				round: stored!.rounds.length + 1,
-				noted,
-			});
-		} else if (reviewer.review) {
-			await step(reviewer.review(context, randomUUID(), reviewPrompt(full, "native")), "review");
-			prompt = reportPrompt(change.head, earlier, first);
-		} else {
-			prompt = reviewPrompt(full, "schema");
+			opening = {
+				later: laterPrompt({
+					...full,
+					previous: previous!.head,
+					since: roundDiff(context, change.empty, "since.patch", since),
+					round: stored!.rounds.length + 1,
+					noted,
+				}),
+			};
 		}
-		const reply = await step(
-			session === undefined
-				? reviewer.ask(context, randomUUID(), prompt)
-				: reviewer.resume(context, session, prompt),
-			"findings",
-		);
-		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
-		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
-		// review the head fails closed, since a reformat would only invent a verdict.
-		try {
-			checked = verdict(reply, earlier.length, first);
-		} catch (error) {
-			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
-			const repair = repairPrompt(error.message, replySchema, earlier.length, first);
-			const repairedReply = await step(reviewer.resume(context, session!, repair), "repair");
-			try {
-				checked = verdict(repairedReply, earlier.length, first);
-			} catch (repaired) {
-				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
-				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
-			}
-		}
-	} catch (error) {
-		if (error instanceof UnreviewedError)
-			throw new Error(`${harness} ${context.model} ${phase} turn: ${error.message}`);
-		throw error;
+		ran = await freshRound({
+			cli,
+			harness,
+			context,
+			cwd: root,
+			opening,
+			earlier,
+			first,
+			opened: (id, tokens) =>
+				shared.queued({
+					harness,
+					session: id,
+					start: started,
+					role: "reviewing",
+					...(harness === "agy" && {
+						untracked: {
+							model: picked.model,
+							effort: picked.effort,
+							input: tokens.reduce((sum, u) => sum + u.input, 0),
+							cached: tokens.reduce((sum, u) => sum + u.cached, 0),
+							output: tokens.reduce((sum, u) => sum + u.output, 0),
+							end: Math.max(started, Date.now()),
+						},
+					}),
+					...(shared.routing && { routing: shared.routing(picked) }),
+				}),
+		});
 	} finally {
-		// A failed turn may have spent tokens in a different session.
-		for (const id of new Set([session, cli.failed])) {
-			if (id === undefined) continue;
-			shared.queued({
-				harness,
-				session: id,
-				start: started,
-				role: "reviewing",
-				...(shared.routing && { routing: shared.routing(picked) }),
-			});
-		}
 		rmSync(readable, { recursive: true, force: true });
 	}
-	// Either turn that failed threw, so a session is open here.
-	const sessionId = session!;
+	const { checked, session: sessionId, usage } = ran;
 	const { score, rationale, recommendation, findings: all, earlier: answers } = checked;
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
@@ -5287,7 +5328,7 @@ export function nextStep(
 	tiebreak?: Tiebreak,
 ): string {
 	const locked = enforced
-		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds"
+		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds (an unattended /quest-afk coordinator may instead prefix one round or --new with QUEST_AFK_UNLOCK=1, never --accept)"
 		: "";
 	if (tiebreak?.decide === true) {
 		const why = [
@@ -5413,3 +5454,7 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 		...(tiebreak.redesign.needed ? ["", `redesign ${flat(tiebreak.redesign.reason)}`] : []),
 	];
 }
+
+// What a reviewer host's offline run (`review-host.ts`) shares with a branch's round, so its sandboxing, instructions,
+// diffs, and turns stay written once.
+export { exportHead, freshRound, instructionsPrompt, prepare, roundDiff, saveSchema, workspace };

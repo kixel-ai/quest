@@ -10,7 +10,3 @@ Compare present and past utilization without mistaking missed observations or a 
 - Batch observed snapshots into ClickHouse. Retain producer, observation and receipt times, source identity, units, coverage and counter epoch. Deduplicate repeated snapshots by host, incarnation and sample identity. Prevent older observations or a retired incarnation from moving latest state backwards.
 - Expose current and historical views to the existing restricted reader. Derive rates from counter differences over elapsed observation time within an epoch. Reject negative deltas, resets and nonpositive intervals. Report a long interval as such. Never apportion a recovered total to unseen buckets or interpolate gauge values. Keep legacy rollups and native records from being counted again.
 - Test against real ClickHouse with a known trace containing reconnect duplicates, skipped samples, delayed delivery, a source reset, a host reboot and recorder downtime. Compare deltas and gap locations with an independent reduction of the trace.
-
-## Required
-
-- [Publish host snapshots](/quest/m1/live-hosts/publish.md) - shared contract and publisher fixture

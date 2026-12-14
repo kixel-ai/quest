@@ -2,13 +2,13 @@ import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** The CLIs that review PRs; Antigravity never reviews. */
-export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+/** The CLIs that review PRs. */
+export const REVIEW_HARNESSES = ["claude", "codex", "agy"] as const;
 export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
 
 /** The CLIs on Quest's ranked lists. */
-export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
-export type HarnessName = (typeof HARNESSES)[number];
+export const HARNESSES = REVIEW_HARNESSES;
+export type HarnessName = ReviewHarness;
 
 /** How a CLI's login is restored, and the errors it fails a turn with once the login is gone. */
 export interface Login {

@@ -32,6 +32,10 @@ import { stubEnv } from "./stubs";
 
 questOnPath();
 
+// Windows reports child exit codes, but has no POSIX signal status for the parent to observe.
+const failures = [{ script: "exit 3", status: "3" }];
+if (process.platform !== "win32") failures.push({ script: "kill -TERM $$", status: "on SIGTERM" });
+
 const MANIFEST = (command: string) =>
 	`[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", ${JSON.stringify(command)}]\n`;
 /** Regenerates `nix/hash` from `lock`, as a Nix hash follows its lockfile, and leaves a stray file the pass never commits. */
@@ -258,18 +262,14 @@ describe("a generate pass", () => {
 
 	test("fails when the command fails, so the watcher hands the PR to the fixer", async () => {
 		const { checkout, run } = await pass();
-		writeFileSync(
-			join(checkout, ".git", GENERATE_INPUT),
-			JSON.stringify({ paths: ["nix"], command: ["sh", "-c", "exit 3"] }),
-		);
-		await expect(run()).rejects.toThrow("the [land.generated] command exited 3");
-		expect(existsSync(join(checkout, FIX_RESULT))).toBe(false);
-		writeFileSync(
-			join(checkout, ".git", GENERATE_INPUT),
-			JSON.stringify({ paths: ["nix"], command: ["sh", "-c", "kill -TERM $$"] }),
-		);
-		await expect(run()).rejects.toThrow("the [land.generated] command exited on SIGTERM");
-		expect(existsSync(join(checkout, FIX_RESULT))).toBe(false);
+		for (const { script, status } of failures) {
+			writeFileSync(
+				join(checkout, ".git", GENERATE_INPUT),
+				JSON.stringify({ paths: ["nix"], command: ["sh", "-c", script] }),
+			);
+			await expect(run()).rejects.toThrow(`the [land.generated] command exited ${status}`);
+			expect(existsSync(join(checkout, FIX_RESULT))).toBe(false);
+		}
 	});
 });
 
@@ -295,15 +295,11 @@ describe("a generator's exit", () => {
 	test("still drains both pipes and reports the status of a child that exited before it was awaited", async () => {
 		const script = (exit: string) => `printf out; printf err >&2; ${exit}`;
 		expect(await exited(script("exit 0"))).toEqual({ result: "ok", out: "out", err: "err" });
-		expect(await exited(script("exit 3"))).toEqual({
-			result: "the [land.generated] command exited 3",
-			out: "out",
-			err: "err",
-		});
-		expect(await exited(script("kill -TERM $$"))).toEqual({
-			result: "the [land.generated] command exited on SIGTERM",
-			out: "out",
-			err: "err",
-		});
+		for (const { script: exit, status } of failures)
+			expect(await exited(script(exit))).toEqual({
+				result: `the [land.generated] command exited ${status}`,
+				out: "out",
+				err: "err",
+			});
 	});
 });

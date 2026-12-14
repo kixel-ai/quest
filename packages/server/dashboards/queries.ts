@@ -1,4 +1,5 @@
 import { UNATTRIBUTED } from "../src/task-cache";
+import * as routing from "./routing";
 
 /** The window is bound separately from the query text, as are all report filters. */
 const DAYS = "{days:UInt16}";
@@ -162,21 +163,32 @@ export const queries = {
 			first_round_findings_per_pull, merged_7d, escaped_7d, escape_pct
 			FROM ui_models ORDER BY sub_spend_usd DESC NULLS LAST, spend_usd DESC, size, role, model, effort`,
 	},
+	writers: {
+		title: "Writer frontier",
+		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is API list price per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Hand-backs are PRs whose writing session recorded a decision while their body held waits, or whose body holds waits now; fall-throughs are PRs any writing session passed over a routed entry on. First-round findings take each seat's first review. Thin cells have under ${routing.THIN} PRs; cellPulls lists a cell's PRs.`,
+		sql: routing.writers(REPO),
+	},
 	reviewers: {
-		title: "Reviewer returns by seat",
+		title: "Reviewer ROI",
+		description: `Lifetime, by the model and effort that ran each seat and the PR's quest size. Spend splits each reviewing session, its sub-agents included, over its rounds; sub_*_usd estimates $200/mo subscription-effective spend. Fixed and refuted rates are of settled findings (fixed, refuted or deferred); superseded and still-open findings count apart. Wrong approach counts PRs it scored 0 to 3; unique catches are fixed findings no other seat raised within 3 lines on a head both reviewed, per PR another seat also reviewed (shared_prs); findings leave out copies carried into later rounds; missed bugs are escaped bugs later found in its PRs. Thin cells have under ${routing.THIN} PRs.`,
+		sql: routing.reviewers(REPO),
+	},
+	experiments: {
+		title: "A/B cohorts",
+		description: `Lifetime, by running cohort and the arm each PR was assigned, whichever writer ran it. Target PRs are the mature merged PRs each arm needs, in one design per cohort sized by its shares, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts quest PRs at the cohort's size started in that window with no assignment on record.`,
+		sql: routing.experiments(REPO),
+	},
+	prCoverage: {
+		title: "Merged PR coverage by host",
 		description:
-			"Lifetime. Each reviewer session's cost is split over its recorded rounds; sub_*_usd estimates $200/mo subscription-effective spend. Outcome rates use settled findings.",
-		sql: `SELECT size, harness, model, effort, seat, sum(pr_count) AS prs, sum(finding_count) AS findings,
-			sum(fixed) AS fixed_findings, 100 * fixed_findings / nullIf(sum(settled), 0) AS fixed_pct,
-			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
-			sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd,
-			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
-			sumOrNull(sub_cost) AS sub_spend_usd, sub_spend_usd / prs AS sub_per_pr_usd,
-			sub_spend_usd / nullIf(fixed_findings, 0) AS sub_per_fix_usd,
-			(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
-			spend_usd_complete AS per_pr_usd_complete, spend_usd_complete AS per_fix_usd_complete
-			FROM ui_reviewers WHERE ${REPO} GROUP BY size, harness, model, effort, seat
-			ORDER BY size, harness, model, effort, seat`,
+			"PRs landed in the window by each host that uploaded a session on them, and those no session names. A PR several hosts worked on counts under each; incomplete PRs have spend that is only a lower bound.",
+		sql: routing.coverage(REPO, DAYS),
+	},
+	cellPulls: {
+		title: "PRs behind a cell",
+		description:
+			"The PRs behind a writer, reviewer or A/B cell (as writer:M:claude:claude-opus-5-5:high), newest landing first. Spend is the PR's lifetime cost for writers and arms, and the seat's own for reviewers.",
+		sql: routing.cellPulls(REPO, "{cell:String}"),
 	},
 	questCost: {
 		title: "Lifetime cost per quest",
@@ -543,6 +555,7 @@ export const defaults = {
 	milestone: "",
 	state: "",
 	pr: "",
+	cell: "",
 	dimension: "repository",
 	lookups: "authenticated",
 };

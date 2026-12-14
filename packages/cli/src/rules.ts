@@ -16,7 +16,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 
 /**
- * The prefix with which an agent attests that the user asked, in their own words, for a force-push or rebase, or picked
+ * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, or single job log, or picked
  * a `quest review --accept` or a review past a locked `next decide` checkpoint.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
@@ -29,6 +29,8 @@ export const RULES = {
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
 	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
+	ghJobLogs:
+		"Fetching logs per job with `gh run view --job` (`-j`) and `--log` or `--log-failed` drains the shared GitHub REST quota. Download once with `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` and search locally, or use `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only if the user explicitly requested one job's log.",
 	recommend:
 		"In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.",
 } as const;
@@ -210,21 +212,14 @@ export function checkoutRoot(cwd: string): string {
 	}
 }
 
-/** A single top-level command, whether it inherits PATH, and where its arguments end. */
-export function standaloneCommand(line: string): { argv: string[]; inheritsPath: boolean; end: number } | undefined {
+/** A single top-level command, and where its arguments end. */
+export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
 	// A command substitution's commands run inside the one command, so they leave it standalone.
 	const [simple, other] = simpleCommands(line).filter((command) => !command.nested);
 	if (simple === undefined || other) return undefined;
 	const { argv } = unwrap(simple.argv);
 	if (!argv.length) return;
-	// Plain assignments (including QUEST_USER_ASKED) and pass-through prefixes leave command lookup alone.
-	const prefix = simple.argv.slice(0, simple.argv.length - argv.length);
-	const inheritsPath = prefix.every(
-		(word) =>
-			["command", "time", "nice", "env"].includes(word) ||
-			(/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) && !word.startsWith("PATH=")),
-	);
-	return { argv, inheritsPath, end: simple.end };
+	return { argv, end: simple.end };
 }
 
 /** Check each simple command in a shell command line, following `sh -c` into its script, which inherits `inherited`. */
@@ -245,8 +240,26 @@ function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = 
 			if (!help()) found.add("pkill");
 		} else if (["stress", "stress-ng"].includes(program)) {
 			if (!help("--version", "-V")) found.add("load");
+		} else if (program === "gh") {
+			if (!help() && !env.has(USER_ASKED) && ghJobLogs(args)) found.add("ghJobLogs");
 		} else if (program === "git") git(args, env.has(USER_ASKED), found);
 	}
+}
+
+function ghJobLogs(args: string[]): boolean {
+	// gh accepts options before either subcommand. Skip their values when identifying run view.
+	const commands = [];
+	let job = false;
+	let log = false;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") break;
+		if (/^--job(=|$)|^-[vw]*j/.test(arg)) job = true;
+		else if (/^--log(-failed)?(=(1|t|T|true|True|TRUE))?$/.test(arg)) log = true;
+		else if (!arg.startsWith("-")) commands.push(arg);
+		if (/^(--(repo|job|attempt|jq|json|template)|-[vw]*[Rjaqt])$/.test(arg)) i++;
+	}
+	return commands[0] === "run" && commands[1] === "view" && job && log;
 }
 
 /** Options of `git` itself that take the next word. */

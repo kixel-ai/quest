@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "../packages/core/src/github/client";
+import { history } from "../packages/core/src/github/history";
 import { canPush } from "../packages/core/src/github/signals";
 
 const repo = "/repos/example/project";
@@ -47,6 +48,32 @@ function client(cache: ResponseCache, replies: Response[], token = "token", now 
 	});
 	return { github, sent };
 }
+
+test("immutable history skips revalidation across readers while branch comparisons revalidate", async () => {
+	const cache = diskResponseCache(directory());
+	const a = "a".repeat(40),
+		b = "b".repeat(40);
+	const pr = { owner: "example", repo: "project", base: "main" };
+	const replies = [
+		{ tree: { sha: b }, parents: [] },
+		{ truncated: false, tree: [] },
+		{ encoding: "base64", content: "YQ==" },
+		{ merge_base_commit: { sha: a } },
+		{ status: "behind" },
+	].map((body) => json(body, { etag: '"v"' }));
+	const first = client(cache, replies);
+	const second = client(cache, [notModified()], "token", () => 1e12);
+	for (const { github } of [first, second]) {
+		const read = history(github, pr);
+		await read.commit(a);
+		await read.tree(b);
+		await read.blob(a);
+		expect(await read.mergeBase(a, b)).toBe(a);
+		expect(await read.onBase(a)).toBe(true);
+	}
+	expect(first.sent).toHaveLength(5);
+	expect(second.sent).toEqual(['"v"']);
+});
 
 describe("ETag revalidation", () => {
 	test("a second identical GET sends If-None-Match and serves the cached body on 304", async () => {
@@ -193,26 +220,50 @@ describe("ETag revalidation", () => {
 });
 
 describe("TTL", () => {
+	test("rename reads ignore push ETag changes across clients until 24 hours, then follow a transfer", async () => {
+		const cache = diskResponseCache(directory());
+		let clock = 0;
+		const repository = { owner: "example", repo: "project" };
+		const first = client(cache, [json({ owner: { login: "Example" }, name: "Project" }, { etag: '"a"' })]);
+		expect(await first.github.currentName(repository)).toBe("example/project");
+		const { github, sent } = client(
+			cache,
+			[json({ owner: { login: "New" }, name: "Project" }, { etag: '"b"' }), notModified()],
+			"token",
+			() => clock,
+		);
+		const day = 24 * 60 * 60_000;
+		for (clock of [METADATA_TTL, day - 1]) expect(await github.currentName(repository)).toBe("example/project");
+		expect(sent).toEqual([]);
+		clock = day;
+		expect(await github.currentName(repository)).toBe("new/project");
+		clock += day;
+		expect(await github.currentName(repository)).toBe("new/project");
+		clock += day - 1;
+		expect(await github.currentName(repository)).toBe("new/project");
+		expect(sent).toEqual(['"a"', '"b"']);
+	});
+
 	test("repository metadata serves unasked within the TTL, then revalidates, and a 304 restarts it", async () => {
 		const cache = diskResponseCache(directory());
 		let clock = 1_000;
 		const { github, sent } = client(
 			cache,
-			[json({ owner: { login: "Example" }, name: "Project" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
+			[json({ default_branch: "main" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
 			"token",
 			() => clock,
 		);
-		const name = () => github.currentName({ owner: "example", repo: "project" });
-		expect(await name()).toBe("example/project");
+		const metadata = async () => (await github.request(repo, { ttl: METADATA_TTL })).json();
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null]);
 		clock += 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null, '"m"']);
 		// The 304 confirmed it, so the window starts again from there.
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main" });
 		expect(sent).toEqual([null, '"m"']);
 	});
 

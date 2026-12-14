@@ -5,17 +5,7 @@
 // hook runs the same command and the handler dispatches on the event, so a new
 // hook is one more row in an agent's hooks and one more case in `hook`.
 
-import {
-	closeSync,
-	existsSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	readSync,
-	readdirSync,
-	realpathSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	type Repository,
@@ -33,7 +23,6 @@ import { CONTEXT } from "./skills";
 import { languageContext } from "./context";
 import { queue } from "./send";
 import { git } from "./git";
-import { questExecutable, which } from "./program";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
@@ -420,8 +409,6 @@ interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
-	/** The running hook's script and executable, as in the CLI's output dependencies. */
-	entry?: string[];
 	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
 	codex?: boolean;
 	/** Whether Claude Code's language-pack hook runs (`quest hook --packs`). */
@@ -466,7 +453,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			try {
 				const stubs = stubFindings(root).length;
 				if (stubs > 0)
-					note = `\nQuest's skill stubs here differ from what quest ${version} plants (\`quest check\` lists ${stubs}): in a PR, run \`quest init\` with the repository's pinned quest, bumping the pin first if it is older.\n`;
+					note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). With consent, update Quest before running \`quest init\` in a PR. Check the diff for unintended skill removals.\n`;
 			} catch {
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
@@ -510,7 +497,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					return respond(codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env));
 			}
 			// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
-			return deps.codex ? "" : respond(claudeRoute(value, deps));
+			return deps.codex ? "" : respond(claudeRoute(value));
 		}
 		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.
 		case "PostToolUse":
@@ -693,44 +680,12 @@ function codexRoute(
 	}
 }
 
-const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
-
-/** The commands whose Claude Bash call the hook gives the caller's session. */
-export const PIN_COMMANDS = ["records route", "implementer", "review"] as const;
-
-/**
- * Fail when the `quest` Bash resolves on PATH is a Nix pin lacking --claude-session for `command`. `quest hook --pin`
- * runs it inside Bash just before the call, since the hook's PATH can differ from Bash's dev-shell PATH. The Nix
- * package is a Bun bundle, so its Commander registration is read without running it. Some pins accept the option for
- * `records route` alone.
- */
-export function checkPin(command: (typeof PIN_COMMANDS)[number], deps: HookDependencies): void {
-	const path = which("quest", deps.env);
-	if (!path || deps.entry?.some((entry) => existsSync(entry) && realpathSync(entry) === path)) return;
-	const fd = openSync(path, "r");
-	try {
-		// nix/package.nix keeps the shebang within 128 bytes. Leave shims and native binaries alone.
-		const header = Buffer.alloc(128);
-		readSync(fd, header, 0, header.length, 0);
-		if (!/^#!\/nix\/store\/\S+\/bin\/bun\s/.test(header.toString())) return;
-		const bundle = readFileSync(fd);
-		const start = bundle.indexOf(`.command("${command.split(" ").at(-1)}")`);
-		const end = bundle.indexOf(".action(", start);
-		if (start >= 0 && end >= 0 && bundle.subarray(start, end).includes("--claude-session <")) return;
-	} finally {
-		closeSync(fd);
-	}
-	throw new Error(
-		`The dev-shell pin ${path} on PATH lacks --claude-session for quest ${command}. Run ~/.nix-profile/bin/quest ${command} ... or update the pin with nix flake update quest.`,
-	);
-}
-
 /**
  * Claude Bash inherits the parent ID. Give the hook's identity to a standalone call of a command that names its own
  * session (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an
  * appended `--claude-session`, so a Bash permission rule matching the command's prefix still matches it.
  */
-function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
+function claudeRoute(value: Partial<HookInput>) {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
@@ -749,23 +704,16 @@ function claudeRoute(value: Partial<HookInput>, deps: HookDependencies) {
 	}
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	// Bash's PATH can differ from the hook's, so the call checks the quest it resolves, through this one, first.
-	// Wrappers such as `bun run --silent quest` and an explicit PATH can select an entirely different program.
-	const name = group === "records" ? "records route" : group;
-	const guard =
-		call.inheritsPath && call.argv[0] === "quest"
-			? `${[...questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]), "hook", "--pin", name].map(shellWord).join(" ")} && `
-			: "";
 	return {
 		updatedInput: {
 			...input,
-			command: `${guard}${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
+			command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
 		},
 	};
 }
 
 /**
- * The session-naming commands (`PIN_COMMANDS`) `line` runs, at any depth, that read the session; each needs the hook
+ * The session-naming commands `line` runs, at any depth, that read the session; each needs the hook
  * to name its session, which it does only for a standalone call.
  */
 function unnamedCalls(line: string): string[] {
@@ -780,9 +728,10 @@ function unnamedCalls(line: string): string[] {
 		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
 		const [group, action] = questCommand(argv.slice(1));
 		const name = group === "records" ? `records ${action}` : group;
-		// A carry, an acceptance, and an --exclude-model round never read the session.
-		if (name === "review" && options.some((arg) => /^--(carry|accept|exclude-model)(=|$)/.test(arg))) continue;
-		if (PIN_COMMANDS.some((command) => command === name)) found.push(name!);
+		// A carry, an acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
+		if (name === "review" && options.some((arg) => /^--(carry|accept|exclude-model|head|reviewers)(=|$)/.test(arg)))
+			continue;
+		if (name === "records route" || name === "implementer" || name === "review") found.push(name);
 	}
 	return found;
 }

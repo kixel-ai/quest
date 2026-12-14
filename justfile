@@ -30,7 +30,7 @@ _test pattern *args:
         if "$use_ci_base"; then args=(--base "origin/$GITHUB_BASE_REF" "$@"); fi
     fi
     quest() { bun --no-env-file packages/cli/src/bin.ts "$@"; }
-    # Anything a test or setup step runs as `quest`, such as a nested `quest gate`, must be this checkout's, not the dev shell's pinned one.
+    # Anything a test or setup step runs as `quest`, such as a nested `quest gate`, must use this checkout.
     mkdir -p .tmp/shim
     # Written aside and renamed, so a run beside this one never executes a half-written shim.
     printf '#!/bin/sh\nexec bun --no-env-file "%s/packages/cli/src/bin.ts" "$@"\n' "$PWD" >.tmp/shim/quest.$$

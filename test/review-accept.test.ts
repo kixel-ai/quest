@@ -485,26 +485,25 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	]);
 });
 
-fakes("a new size pick settles the open findings of the reviewer it replaces", async () => {
+fakes("a default review replaces a saved Sol seat with Astra and settles its findings", async () => {
 	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	// --model names GPT-6.2 Astra, which replaces GPT-6.3 Astra as the size's pick.
+	// Seed the branch with an older ladder's model at the same effort.
+	expect((await quest("--root", s.repo, "review", "--model", "gpt-6.2-sol")).code).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
-	const other = ["--model", "gpt-6.2-astra"];
-	const unanswered = await quest("--root", s.repo, "review", ...other);
+	const unanswered = await quest("--root", s.repo, "review");
 	expect(unanswered.code).toBe(2);
 	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
-	const round = await quest("--root", s.repo, "review", ...other, "--responses", responses, "--json");
+	const round = await quest("--root", s.repo, "review", "--responses", responses, "--json");
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
 		["codex", "medium", 1, [1]],
 		["claude", "high", 2, [2]],
 	]);
-	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
+	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.3-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
 	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
 	expect(

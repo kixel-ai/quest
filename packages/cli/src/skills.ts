@@ -2,10 +2,10 @@
 //
 // A repository installs only a stub per skill. Claude Code's stub inlines
 // `quest skill <name>` when the skill is invoked; the stub other agents read
-// asks them to run it. Either way the binary a repository pins decides which
-// instructions its agents follow. `quest skill` prints the skill with the guide
+// asks them to run it. Either way the installed binary determines which
+// instructions an agent follows. `quest skill` prints the skill with the guide
 // sections and the other skills it builds on, so one invocation holds them all.
-// Upgrading rewrites only the stubs themselves, when they changed and nobody
+// Running `quest init` refreshes the stubs themselves, when they changed and nobody
 // edited them.
 
 import { PREFIX, type SkillDir } from "@kixel-ai/quest-core/core";
@@ -13,6 +13,7 @@ import guide from "../../../assets/AGENTS.md";
 import context from "../../../assets/CONTEXT.md";
 import advice from "../../../assets/skills/advice.md";
 import afk from "../../../assets/skills/afk.md";
+import back from "../../../assets/skills/back.md";
 import brainstorm from "../../../assets/skills/brainstorm.md";
 import finish from "../../../assets/skills/finish.md";
 import grill from "../../../assets/skills/grill.md";
@@ -170,6 +171,7 @@ export function compose(skills: readonly Skill[]): string {
 export const SKILLS: readonly Skill[] = Object.entries({
 	advice,
 	afk,
+	back,
 	brainstorm,
 	finish,
 	import: importSkill,
