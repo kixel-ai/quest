@@ -8,6 +8,8 @@ export interface Connection {
 	password: string;
 	/** The database unqualified names resolve in; omitted for statements that create it. */
 	database?: string;
+	/** Optional lifetime of a batch, including reading the response. */
+	signal?: AbortSignal;
 }
 
 /** A statement ClickHouse refused, with its HTTP status and ClickHouse's own error text. */
@@ -34,7 +36,7 @@ export async function send(
 		method: "POST",
 		headers: { "X-ClickHouse-User": connection.user, "X-ClickHouse-Key": connection.password },
 		body: sql,
-		signal,
+		signal: signal ?? connection.signal,
 	});
 }
 

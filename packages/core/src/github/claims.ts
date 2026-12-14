@@ -153,7 +153,7 @@ export const landedMarker = (commit: string, tested: string) => `<!-- quest land
 
 /**
  * The commit and tested head each unedited landing comment on PR `number` names, from Kixel Quest's queue, or from
- * another App whose own queue check is on the head the comment names, as a `quest land watch` running as that App
+ * another App whose own queue check is on the head the comment names, as a `quest-land` running as that App
  * posts on each head it tests. A `[bot]` login names one App, and only that App can post a check run as itself.
  */
 async function receipts(

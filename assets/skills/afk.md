@@ -23,5 +23,7 @@ Default to making decisions instead of blocking on user input so work keeps adva
 
 For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and handle anything unanswered under the rules above.
 
+On a standing pick's `landing-stopped` handback, auto-dispatch `/quest-iterate` for repairs or `/quest-review` for same-head `unreviewed`, then re-run `/quest-merge` once resolved and landable under the merge rules above. Never repeat the watcher's unchanged retry. After two rounds per pick, queue the question. Manual dequeue or another session's hold ends the pick.
+
 Carry existing user picks until they land or hit a hard gate. Finish with a `## Summaries` report noting the AFK run start timestamp (UTC) and grouped into: merged PRs (noting confident `AFK:` decisions), ready PRs held for `/quest-back` (each `AFK (unsure)` decision with choice, alternatives, and recommendation), and hard blockers (`Maintainer (PC):` separate).
 Messages adding work or asking for status amend afk; `/quest-back` or an explicit return ends afk and hands off to `/quest-back`.
