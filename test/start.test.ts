@@ -404,7 +404,7 @@ describe("start on GitHub", () => {
 		expect(git(work, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 	});
 
-	test("a local branch from an earlier attempt gets a worktree, with a warning to merge the claim", async () => {
+	test("a local branch from an earlier attempt gets a worktree, with a warning to replay only intended work", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
 		git(work, "switch", "-q", "-c", BRANCH);
@@ -415,8 +415,8 @@ describe("start on GitHub", () => {
 		const started = await start(work, new FakeGitHub(), warnings);
 		expect(warnings).toEqual([
 			`claimed, but local branch ${BRANCH} already exists from an earlier attempt; ` +
-				`it is checked out in ${worktreeOf(work)}; merge the claim commit ${started.sha} into it, ` +
-				"and resume that work before pushing",
+				`it is checked out in ${worktreeOf(work)}; do not merge divergent histories; ` +
+				`replay only the intended work onto the claim commit ${started.sha} before pushing`,
 		]);
 		expect(started.worktree).toBe(worktreeOf(work));
 		expect(git(work, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
@@ -1735,6 +1735,31 @@ describe("start --base on GitHub", () => {
 		await expect(releaseQuest(work, ONE, "origin", deps(github), "main")).rejects.toThrow(Refusal);
 		expect(await releaseQuest(work, ONE, "origin", deps(github), "release")).toMatchObject({ branch: BRANCH });
 	});
+
+	for (const landed of ["main", "squash", "unlanded"]) {
+		test(`cross-base retry from divergent main (${landed})`, async () => {
+			const { bare, release, trunk } = diverged();
+			const github = new FakeGitHub();
+			const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+			git(work, "fetch", "-q", "origin", "main");
+			git(work, "switch", "-q", "-c", BRANCH, trunk);
+			if (landed !== "main") git(work, "commit", "-q", "--allow-empty", "-m", "earlier work");
+			const earlier = git(work, "rev-parse", BRANCH);
+			if (landed === "squash") github.closed("example/project", BRANCH, earlier, true);
+			git(work, "switch", "-q", "main");
+			const warnings: string[] = [];
+			const started = await start(work, github, warnings, ONE, "release");
+			expect(git(work, "rev-parse", `${started.sha}^@`)).toBe(release);
+			if (landed === "unlanded") {
+				expect(git(work, "rev-parse", BRANCH)).toBe(earlier);
+				expect(warnings.join("\n")).toContain("do not merge");
+				expect(warnings.join("\n")).toContain(started.sha);
+			} else {
+				expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
+				expect(warnings).toEqual([]);
+			}
+		});
+	}
 
 	test("retrying a released default-branch claim with --base restarts it on the base branch", async () => {
 		const { bare, release, trunk } = diverged();

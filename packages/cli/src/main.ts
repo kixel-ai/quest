@@ -1104,11 +1104,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"claim was pushed to, a fork's own when it differs from its upstream's. Any other " +
 				"checkout switches to the claim on a new local branch, or fast-forwards that branch when it is " +
 				"checked out; when another worktree has the branch checked out, the checkout stays as it is and the " +
-				"second line prints that worktree's directory to work in. A local branch the base holds, or whose tip a merged PR from it landed (a squash merge " +
-				"leaves the base without its commits), starts over at the claim, keeping uncommitted changes; one " +
-				"with commits past a merged PR's head is refused before the claim, rather than discarded. Any other " +
-				"local branch left from an earlier attempt is not moved: the claim still succeeds, with a warning to " +
-				"merge the claim commit into it.\n\n" +
+				"second line prints that worktree's directory to work in. A local tip landed on the default or selected branch " +
+				"(including by squash merge) restarts at the claim, keeping uncommitted changes. Quest refuses commits " +
+				"past a merged PR's head before claiming. Other unlanded work stays in place. Replay only the intended " +
+				"work onto the claim commit to avoid merging divergent histories.\n\n" +
 				"Readiness comes from the fetched upstream default branch's tree, not the checkout. Fails on a tree " +
 				"quest check rejects, which can hide a blocker. Refuses a blocked quest, a waiting one (one with a ## Waiting item on it " +
 				"or an epic above it), one missing from the " +

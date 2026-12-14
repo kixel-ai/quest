@@ -57,11 +57,12 @@ function conflicts(branch: string, name: string): boolean {
  */
 export async function startQuest(
 	root: string,
-	{ remote, up, base, branches, tree, onto }: Target,
+	target: Target,
 	path: string,
 	title: string,
 	deps: ClaimDependencies,
 ): Promise<Started> {
+	const { remote, up, base, branches, tree, onto } = target;
 	const branch = questBranch(path);
 	if (!tree.docs.some((doc) => doc.path === path)) throw notUpstream(path);
 	const { claims, landed } = await held(root, up, [branch], branches);
@@ -78,7 +79,7 @@ export async function startQuest(
 		throw new Refusal(
 			`local branch ${conflict} conflicts with ${branch}; stop and report this without deleting or renaming it`,
 		);
-	const stale = await staleLocal(root, up, parent, into, branch);
+	const stale = await staleLocal(root, target, branch);
 	const holder = checkedOut(root).get(`refs/heads/${branch}`);
 	if (holder !== undefined && !existsSync(holder))
 		throw new Refusal(
@@ -144,24 +145,13 @@ export async function startQuest(
 	return { branch, sha, url, worktree };
 }
 
-/**
- * The tip of a local `branch` left by an earlier PR that landed, which the claim starts over from the base
- * instead of resuming, or `null` when there is none or it is an earlier attempt to resume. A tip the base
- * holds, or that a merged PR from the branch had as its head or below it, has nothing the base lacks; a squash
- * merge leaves the base without the PR's commits, so only the forge says. A tip with commits past a merged
- * PR's head holds work no PR landed, and is refused rather than discarded.
- */
-async function staleLocal(
-	root: string,
-	up: Upstream,
-	base: string,
-	into: string | null,
-	branch: string,
-): Promise<string | null> {
+/** A tip landed on either the default or selected branch can restart. Squash merges need forge evidence. */
+async function staleLocal(root: string, { up, base, onto }: Target, branch: string): Promise<string | null> {
 	const ref = `refs/heads/${branch}`;
 	if (!succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) return null;
 	const tip = git(root, ["rev-parse", ref]);
 	if (succeeds(root, ["merge-base", "--is-ancestor", tip, base])) return tip;
+	if (onto && succeeds(root, ["merge-base", "--is-ancestor", tip, onto.tip])) return tip;
 	// A released empty claim built on another branch, as when a claim on the default branch is retried with --base,
 	// holds nothing, and resuming it would carry that branch's commits into the PR.
 	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
@@ -169,15 +159,13 @@ async function staleLocal(
 		parents.length === 1 &&
 		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
 		/^Quest-Claim: /m.test(git(root, ["log", "-1", "--format=%B", tip])) &&
-		!succeeds(root, ["merge-base", "--is-ancestor", parents[0], base])
+		!succeeds(root, ["merge-base", "--is-ancestor", parents[0], onto?.tip ?? base])
 	)
 		return tip;
 	const github = up.github;
 	if (github === null) return null;
-	// Only landings on the branch the claim builds on count: a PR merged into another may not have reached it.
-	const target = into ?? github.defaultBranch;
 	const merged = (await mergedPulls(github.client, github.repository, github.head, branch)).filter(
-		({ base: landed }) => landed === target,
+		({ base: landed }) => landed === github.defaultBranch || landed === onto?.branch,
 	);
 	const local = merged.filter(({ head }) => succeeds(root, ["cat-file", "-e", `${head}^{commit}`]));
 	if (local.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
@@ -278,6 +266,10 @@ async function obstructed(
 	].join("\n");
 }
 
+function resume(sha: string): string {
+	return `do not merge divergent histories; replay only the intended work onto the claim commit ${sha} before pushing`;
+}
+
 /**
  * Put work on the claim's branch without moving a checkout off the default branch: a checkout on it,
  * such as the main clone, is left alone, and the branch's worktree is returned, the one that already
@@ -328,8 +320,8 @@ async function place(
 		if (!restarted)
 			warn(
 				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
-					`${switched ? `it is checked out in ${path}; ` : `switch ${path} to it, `}` +
-					`merge the claim commit ${sha} into it, and resume that work before pushing`,
+					`${switched ? `it is checked out in ${path}; ` : `switch ${path} to it; `}` +
+					resume(sha),
 			);
 	} else if (!succeeds(path, ["switch", "--quiet", "-c", branch, sha])) {
 		throw new Error(`could not switch ${path} to a new ${branch}`);
@@ -371,7 +363,7 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 		if (git(other, ["rev-parse", "HEAD"]) !== sha) {
 			warn(
 				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
-					`it is checked out in ${other}; merge the claim commit ${sha} into it, and resume that work before pushing`,
+					`it is checked out in ${other}; ${resume(sha)}`,
 			);
 		}
 		return other;
@@ -379,7 +371,7 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 	if (head(root) === ref) {
 		// Already on the quest's branch, as after `git worktree add -b`: catch it up to the claim.
 		if (!succeeds(root, ["merge", "--ff-only", "--quiet", sha])) {
-			warn(`${branch} has diverged from the claim commit; merge ${sha} into it before pushing`);
+			warn(`${branch} has diverged from the claim commit; ${resume(sha)}`);
 		}
 	} else {
 		const exists = succeeds(root, ["rev-parse", "--verify", "--quiet", ref]);
@@ -387,7 +379,7 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 		if (exists && git(root, ["rev-parse", ref]) !== sha) {
 			warn(
 				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
-					`switch to it, merge the claim commit ${sha} into it, and resume that work before pushing`,
+					`switch to it; ${resume(sha)}`,
 			);
 		} else if (!succeeds(root, ["switch", "--quiet", ...(exists ? [branch] : ["-c", branch, sha])])) {
 			if (!exists) git(root, ["update-ref", ref, sha, ""]);
