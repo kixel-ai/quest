@@ -192,8 +192,14 @@ fakes(
 			expect(stranger.stdout).toContain("record skipped: no open PR from feature into main");
 
 			own.push({ number: 5, body: "Own." });
+			// The fork advanced during review. Its new commit exists only on the remote, with the same merge base.
+			const origin = join(s.repo, "..", "origin.git");
+			writes.liveForkTip = git(origin, "commit-tree", "main^{tree}", "-p", "main", "-m", "advance");
 			const result = await quest("--root", s.repo, "review");
 			expect(result.code, result.stderr).toBe(0);
+			expect(git(s.repo, "rev-parse", writes.liveForkTip + "^{commit}")).toBe(writes.liveForkTip);
+			writes.liveForkTip = undefined;
+
 			expect(result.stdout).toContain(
 				`record https://github.com/acme/widget/pull/5; post skipped: ${KIXEL} does not serve acme/widget\n`,
 			);

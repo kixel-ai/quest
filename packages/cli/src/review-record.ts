@@ -15,7 +15,7 @@ import {
 	reviewSection,
 } from "@kixel-ai/quest-core/core";
 import { recorded } from "./models-record";
-import { type ClaimDependencies, same } from "./claims";
+import { type ClaimDependencies, ensure, same } from "./claims";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-core/github/claims";
 import {
 	CLOCK_SKEW,
@@ -38,7 +38,7 @@ import {
 	reviewTarget,
 	securityFinding,
 } from "@kixel-ai/quest-core/github/review-trust";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { version } from "./version";
 import type { Fork } from "./sessions";
 import { contains } from "./land";
@@ -342,6 +342,10 @@ const PREFLIGHT = `query ReviewPreflight($owner: String!, $name: String!, $numbe
 	}
 }`;
 
+function notFound(error: unknown) {
+	return error instanceof GitHubGraphQLError && error.types.length === 1 && error.types[0] === "NOT_FOUND";
+}
+
 /** Resolve fresh permissions and the selected ref together, following only parents that keep quests. */
 async function reviewRemote(top: string, name: string, deps: ClaimDependencies, selection: number | string) {
 	const remote = requireRemote(top, name);
@@ -360,13 +364,7 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 			});
 		// A number on the upstream need not exist on the fork. GitHub rejects the entire query in that case.
 		const data = await query(pull).catch((error: unknown) => {
-			if (
-				pull &&
-				error instanceof GitHubGraphQLError &&
-				error.types.length === 1 &&
-				error.types[0] === "NOT_FOUND"
-			)
-				return query(false);
+			if (pull && notFound(error)) return query(false);
 			throw error;
 		});
 		const info = object(data.repository);
@@ -399,21 +397,26 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 	const head = pushed && !same(pushed, self.repository) ? await read(pushed, false) : self;
 	let up = self;
 	while (up.parent && !up.isolated) {
-		const data = await client.graphql(
-			`query QuestParent($owner:String!, $repo:String!) {
+		const data = await client
+			.graphql(
+				`query QuestParent($owner:String!, $repo:String!) {
 			repository(owner:$owner,name:$repo) { object(expression:"HEAD:quest/README.md") { oid } }
 		}`,
-			{ ...up.parent },
-		);
-		if (object(data.repository).object === null) break;
+				{ ...up.parent },
+			)
+			.catch((error: unknown) => {
+				if (notFound(error)) return null;
+				throw error;
+			});
+		if (data === null || data.repository === null || object(data.repository).object === null) break;
 		up = await read(up.parent);
 	}
-	return { client, fetched: self.repository, head, up };
+	return { client, remote: name, fetched: self.repository, head, up };
 }
 
 type GitHubRemote = NonNullable<Awaited<ReturnType<typeof reviewRemote>>>;
 
-async function snapshot(client: GitHub, repository: Repository, number: number) {
+async function snapshot(client: GitHub, repository: Repository, number: number): Promise<ObjectValue> {
 	const data = await client.graphql(
 		`query ReviewPull($owner:String!, $repo:String!, $number:Int!) {
 		repository(owner:$owner, name:$repo) {
@@ -429,9 +432,9 @@ async function snapshot(client: GitHub, repository: Repository, number: number) 
 	const repo = object(data.repository);
 	const pull = object(repo.pullRequest);
 	const name = `${repository.owner}/${repository.repo}`;
-	if (pull.number !== number || string(repo.nameWithOwner).toLowerCase() !== name.toLowerCase())
+	if (pull.number !== number)
 		throw new Error(`GitHub returned a different PR for https://github.com/${name}/pull/${number}`);
-	return pull;
+	return { ...pull, nameWithOwner: string(repo.nameWithOwner) };
 }
 
 function bodyOf(data: ObjectValue) {
@@ -491,6 +494,8 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 		body: async () => author.body,
 		async verify(body: string | undefined) {
 			const now = await snapshot(github.client, repository, number);
+			if (string(now.nameWithOwner).toLowerCase() !== name)
+				throw new Error(`GitHub returned a different PR for ${url}`);
 			if (now.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 			if (now.headRefOid !== selected.head || now.baseRefName !== selected.base)
 				throw new Error(`${url} changed head or base during review; review it again`);
@@ -637,7 +642,14 @@ function reviewPull(
 			);
 			const ref = object(data.repository).ref;
 			if (ref === null) return null;
-			return git(root, ["merge-base", string(object(object(ref).target).oid), sha]);
+			const oid = string(object(object(ref).target).oid);
+			ensure(root, github.remote, oid);
+			try {
+				return git(root, ["merge-base", oid, sha]);
+			} catch (error) {
+				if (error instanceof GitError && error.status === 1) return null;
+				throw error;
+			}
 		},
 		author: async () =>
 			snapshotAuthor(github.client, repository, await snapshot(github.client, repository, pull.number)),
