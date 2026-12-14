@@ -474,7 +474,7 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 	} catch (error) {
 		writeFailure(
 			deps.env,
-			`session records were not sent and stay queued, retried with backoff: ${error instanceof Error ? error.message : String(error)}`,
+			`session record processing failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		throw error;
 	}

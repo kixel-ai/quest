@@ -2544,7 +2544,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"changes. With host metrics off it removes what it queued. This command samples no OS or cache-server metrics. " +
 				"Run quest host-metrics separately for live snapshots.\n\n" +
 				"A sent session whose record, or a sub-agent's, token-max priced incompletely, as when it lacked a model's rates, is sent again, " +
-				"rebuilt from its stop, once by the first pass after a different token-max version is installed, until its transcript is gone. " +
+				"rebuilt from its stop, once after each token-max version change for up to 90 days from session start while its transcript remains. Use --reprice-incomplete for older sessions. " +
 				"--reprice-incomplete skips the interval and asks the ingest server's /api/query, with " +
 				"QUEST_QUERY_TOKEN or query.json as quest query reads them, for every incomplete session record it stores, since --since's local " +
 				"date if given, and sends each whose transcript token-max lists on this host again as stored, read just before, with only its " +
