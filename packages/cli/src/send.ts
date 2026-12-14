@@ -25,7 +25,6 @@ import {
 import { type Untracked, unlisted, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
 import {
-	type Asked,
 	type BodyVersion,
 	bodyHistory,
 	firstSent,
@@ -40,7 +39,7 @@ import { destination } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { eachLine } from "./transcript-parse";
+import { type Answer, eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
 import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
@@ -1243,7 +1242,7 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const sessions: { session: Session; record: SessionRecord; answers: Asked[]; posts: Posted[] }[] = [];
+	const sessions: { session: Session; record: SessionRecord; answers: Answer[]; posts: Posted[] }[] = [];
 	for (const [session, record] of records) {
 		try {
 			const answers = sessionAnswers(session, name) ?? [];
