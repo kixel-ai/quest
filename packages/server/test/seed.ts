@@ -86,6 +86,7 @@ export function pull(fields: Record<string, unknown>): Record<string, unknown> {
 		head_ref: "quest/m0/a",
 		head_sha: sha(1),
 		base: "main",
+		default_branch: "main",
 		author: "kixelated",
 		quest: null,
 		size: null,

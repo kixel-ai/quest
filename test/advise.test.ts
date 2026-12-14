@@ -36,7 +36,7 @@ import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
-import { stubEnv, unstubAllGlobals, unstubAllEnvs } from "./stubs";
+import { stubEnv, stubGlobal, unstubAllGlobals, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -108,6 +108,24 @@ test("advice must compare at least two approaches and recommend one of them", ()
 	expect(() => parseAdvice({ ...ADVICE, verdict: "maybe" })).toThrow("schema");
 	expect(() => parseAdvice({ ...ADVICE, beyond: "no" })).toThrow("schema");
 	expect(() => parseAdvice({ ...ADVICE, recommendation: "Rewrite" })).toThrow("did not compare");
+});
+
+fakes("quest advise reads the current PR with REST core exhausted", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "Current branch proposal" }]);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname !== "/graphql") return new Response("core quota exhausted", { status: 403 });
+		return github(input, init);
+	});
+	try {
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		const run = await quest("--root", s.repo, "advise", "--harness", "codex", "check proposal");
+		expect(run.code, run.stderr).toBe(0);
+		expect(s.calls().some((call) => call.stdin.includes("Current branch proposal"))).toBe(true);
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
 agyFakes("a packaging-only request hands back advice to change the CLI", async () => {

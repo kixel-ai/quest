@@ -8,7 +8,7 @@ import { type Round, review, savedReview, sessionFile } from "../packages/cli/sr
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, afk, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { codexReset, OVERRIDDEN, onGitHub, reviewersOf, moveBase } from "./review-shared";
+import { codexReset, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -90,9 +90,11 @@ fakes("Codex attests in the turn that sees the diff and an unread replacement ca
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ ...clean, reviewed: false, rationale: "Private reply." }));
 		const failed = await run();
 		expect(failed.code).toBe(1);
-		expect(failed.stderr).toContain("codex gpt-6.3-astra findings turn");
-		expect(failed.stderr).toContain("reviewed=false");
-		expect(failed.stderr + failed.stdout).not.toContain("Private reply.");
+		expect(failed.stderr).toContain(
+			"codex gpt-6.3-astra findings turn: no completed verdict (reviewed=false): Private reply.",
+		);
+		// The local error quotes the reviewer, but nothing it posts to the forge does.
+		expect(JSON.stringify(writes)).not.toContain("Private reply.");
 		expect(readFileSync(file, "utf8")).toBe(saved);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
@@ -114,12 +116,14 @@ fakes("Codex distinguishes missing and invalid confirmation and an empty zero wi
 		[{ reviewed: "false", findings: null }, "invalid reviewed"],
 		[{ reviewed: true, score: 0 }, "score=0 with no findings"],
 	] as const) {
-		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale: "Private reply.", findings: [], ...fields }));
+		const rationale = "I did not independently read and verify the requested head.";
+		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale, findings: [], ...fields }));
 		const failed = await quest("--root", s.repo, "review", "--harness", "codex");
 		expect(failed.code).toBe(1);
-		expect(failed.stderr).toContain("codex gpt-6.3-astra findings turn");
-		expect(failed.stderr).toContain(reason);
-		expect(failed.stderr).not.toContain("Private reply.");
+		// The reviewer's own rationale usually names why it could not review, so the error quotes it.
+		expect(failed.stderr).toContain(
+			`codex gpt-6.3-astra findings turn: no completed verdict (${reason}): ${rationale}`,
+		);
 	}
 	expect(s.calls().some(({ argv }) => argv[1] === "resume")).toBe(false);
 });
@@ -280,7 +284,7 @@ fakes(
 		const writes = onGitHub(s.repo, [pull]);
 		try {
 			const first = await quest("--root", s.repo, "review");
-			expect(first.stderr).toBe(OVERRIDDEN);
+			expect(first.stderr).toBe("");
 			expect(first.code).toBe(0);
 			expect(first.stdout).toContain("record https://github.com/acme/widget/pull/7\n");
 			const head = git(s.repo, "rev-parse", "HEAD");

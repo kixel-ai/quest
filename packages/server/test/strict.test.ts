@@ -131,7 +131,7 @@ test("a webhook delivery fails so GitHub redelivers it when a column its rows ca
 				state: "open",
 				draft: false,
 				head: { ref: "feature", sha: sha(1), repo: repository },
-				base: { ref: "main" },
+				base: { ref: "main", repo: { default_branch: "main" } },
 				user: { login: "actor" },
 				body: "",
 				created_at: at,

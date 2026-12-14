@@ -17,7 +17,7 @@ import {
 	snapshotRepositories,
 	totals,
 } from "../src/backfill";
-import { type Connection, exec, rows } from "../src/shared/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 
 const T0 = Date.parse("2026-11-20T00:00:00Z");
@@ -166,7 +166,7 @@ const pull = (number: number, merged: boolean, fields: Record<string, unknown> =
 	body: "Does a thing.\n\n## Models\n\n- Size: S\n",
 	user: { login: "kixelated" },
 	head: { ref: `quest/m0/p${number}`, sha: sha(number) },
-	base: { ref: "main" },
+	base: { ref: "main", repo: { default_branch: "main" } },
 	created_at: iso(T0),
 	updated_at: iso(T0 + 3_600_000),
 	closed_at: iso(T0 + 3_600_000),
@@ -1395,6 +1395,58 @@ test("a repository's PR history imports under its ID after another repository ta
 	await expect(imported(memory(objects), clickhouseSink(db))).rejects.toThrow(
 		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took as late or later`,
 	);
+});
+
+test("a replayed PR merged into another base keeps its claim branch held, as a live one does", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	const closed = (number: number, ref: string, base: Record<string, unknown>) => {
+		const head = { ref, sha: sha(number), repo: { full_name: "kixel-ai/quest" } };
+		objects.set(`log/repository/${QUEST}/${String(1795900000000 + number).padStart(16, "0")}.json`, {
+			kind: "closed-pull",
+			at: T0 + number,
+			context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+			body: { pull: pull(number, true, { head, base }), reviews: [], events: [], files: [] },
+		});
+	};
+	closed(50, "quest/m0/backport", { ref: "release", repo: { default_branch: "main" } });
+	closed(51, "quest/m0/fix", { ref: "main", repo: { default_branch: "main" } });
+	closed(53, "retire/quest/m0/backport", { ref: "main", repo: { default_branch: "main" } });
+	objects.set(`log/posts/${String(1795900000001).padStart(16, "0")}.json`, {
+		kind: "records",
+		at: T0 + 1,
+		context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	await insert(
+		db,
+		"claim_branches",
+		(
+			[
+				[50, "quest/m0/backport"],
+				[51, "quest/m0/fix"],
+			] as const
+		).map(([number, head_ref]) => ({
+			repository: "kixel-ai/quest",
+			repository_id: QUEST,
+			head_ref,
+			head_sha: sha(number),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		})),
+	);
+	expect(await select("SELECT number, default_branch, quest FROM pulls FINAL ORDER BY number")).toEqual([
+		{ number: 50, default_branch: "main", quest: "quest/m0/backport.md" },
+		{ number: 51, default_branch: "main", quest: "quest/m0/fix.md" },
+		{ number: 53, default_branch: "main", quest: "quest/m0/backport.md" },
+	]);
+	expect(await select(`SELECT quest, claim_url FROM v_claims WHERE repository_id = ${QUEST}`)).toEqual([
+		{ quest: "quest/m0/backport.md", claim_url: "quest/m0/backport" },
+	]);
 });
 
 test("CI rows are refused under a name a later repository's log shows another repository took", async () => {
