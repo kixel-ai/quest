@@ -35,5 +35,4 @@ Decided 2026-12-13 (maintainer, `/quest-run`): ✅ upgrade the legacy Worker in 
 
 ## Related
 
-- [Commit and push decision-blocked draft checkpoints before prompting](/quest/m1/decision-checkpoint-push.md) - handles writer-recognized decisions during start/iterate
 - [Tiebreaker v3 audit](/quest/m1/tiebreaker-v3-audit.md) - measures dismissal safety; revisit filtering decisions only if it holds and flags prove noisy
