@@ -33,12 +33,9 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
   - On `reproduced`, evaluate the reproducer skeptically like a blocking finding: normally fix the root cause (keeping the reproducer as a permanent regression test when existing suites do not already cover that contract or race; on the next head, re-verify the prior reproducer passes first rather than blindly multiplying redundant tests) and return to step 3; if the reproducer falsely flags an intended behavior change or unpromised assumption, refute it with hard evidence via maintainer decision (`QUEST_USER_ASKED=1` acceptance) rather than reverting intended work.
   - On exit 3 (Codex outage), handle like a reviewer outage (keep draft, record under `## Waiting`).
 - **Telemetry emission & tests:**
+  - Rollout verified 2026-12-14 UTC. The [live server](https://github.com/kixel-ai/quest/commit/1ab3eecf4fbb688aba291c1ca2bad45b6b51faec) has `sessions.breaker_verdict`. After deploying the [legacy Worker](https://github.com/kixel-ai/quest/commit/d6c27d5e09b1a888f1f914bf81727da9d19f586d) and letting its Durable Objects roll over, the deploying agent sent a synthetic `"breaking"` record to `/records` and received HTTP 200 with one record accepted and none refused.
   - Emit `"breaking"` session records with `breakerVerdict` only (removing it from `Unsent` and `records.role=breaking`, `records.breakerVerdict=*`, and `decisions.actor.role=breaking` from `Unemitted` in `packages/server/test/wire.ts`; no `arm` wire field). The reproducer summary stays in the local cache and the PR, never on the session record, which holds no prompt, reply, or transcript text.
   - Add tests covering `breakerPilot` hash distribution/independence, contributor refusal in v1 (both `--auto` skip and manual non-zero refusal), credential env/HOME scrubbing, worktree cleanup on error, base-vs-head + contract-check verification, cached `reproduced` blocking on resumed `/quest-review`, and `server-skew`.
-
-## Required
-
-- [Verify the server accepts breaking telemetry before the CLI sends it](/quest/m1/adversarial-breaker/rollout.md) - production server must accept `"breaking"` records before the CLI emits them
 
 ## Related
 
