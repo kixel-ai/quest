@@ -284,7 +284,10 @@ test.each(["", B2, R2 + "/bucket", R2 + "?query", R2 + ".example.org"])(
 );
 
 test.each(["wrong", null])("Nix refuses a NAR with checksum %s even at the right size", async (checksum) => {
-	const headers = new Headers({ "Content-Length": String(NAR_BODY.length) });
+	const headers = new Headers({
+		"Content-Length": String(NAR_BODY.length),
+		"Last-Modified": new Date(NOW).toUTCString(),
+	});
 	if (checksum !== null) headers.set("x-amz-checksum-sha256", checksum);
 	faults.set(`HEAD /nix-public-ci/${NAR}`, [new Response(null, { headers })]);
 	const result = await post(`${NIX}/push/narinfo`, { cache: "public-ci", narinfos: [narinfo] }, await nixToken());
