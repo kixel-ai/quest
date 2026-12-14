@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
-import { admit, alive, fileHost, type Admission, type Host, RAMP_MS } from "../packages/cli/src/gate";
+import { admit, alive, fileHost, type Host, RAMP_MS } from "../packages/cli/src/gate";
 import { fileRuns, runsDirectory } from "../packages/cli/src/gate-runs";
 import { privateTmpfs, tmpfsSize } from "../packages/cli/src/gate-tmpfs";
 import { argumentBoundary } from "../packages/cli/src/main";
@@ -85,11 +85,14 @@ test("a tmpfs cap adds to the memory charge, and stays claimed until filled", as
 			group,
 		}),
 	).toBe("started");
-	const [entry] = host.ledger().admissions as Admission[];
+	const ledger = host.ledger();
+	const entry = ledger.admissions[0]!;
 	expect(entry).toMatchObject({ memory: 5 * GiB, tmpfs: 4 * GiB, group });
 
 	// Past its ramp, the command has filled 1 GiB, which available memory already shows; the other 3 GiB stay claimed.
 	state.now = RAMP_MS + 1;
+	// Simulate hold's refresh so the admission stays live on Windows, where process start times are unknown.
+	expect(host.publish(ledger, [{ ...entry, seen: state.now }])).toBe(true);
 	state.filled[group] = GiB;
 	const big = { charge: { cpu: 1, memory: 8 * GiB } };
 	expect(await atOnce(host, big)).toBe("memory");

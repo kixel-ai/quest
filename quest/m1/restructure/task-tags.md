@@ -12,6 +12,4 @@ The [maintainer chose to ship tag support first](https://github.com/kixel-ai/que
 - Switch `justfile`'s `_test`, `check` and `test` recipes to `--tag check` and `--tag test`. Preserve native Windows selection and the skip for `package` without Nix.
 - Have `[tests.quest-check]` fail with the names of tests carrying neither or both tags. Verify both failures and run `just check` and `just test`.
 
-## Waiting
-
-- Maintainer (action): After [the parser lands](https://github.com/kixel-ai/quest/pull/1832), upgrade the installed merge CLI and the running land watcher to builds containing it. Verify both deployments with `quest --version` and confirm `quest test --help` lists `--tag` for both binaries before tagging this repository's manifest.
+Verified 2026-12-13 (/quest-run) that the installed merge CLI and the running land watcher's package both report [2e5cb29](https://github.com/kixel-ai/quest/commit/2e5cb29fb3355b9e10e3a2cf708aa166d77a97d0), which includes the parser. Both list `--tag` in `quest test --help` and selected the tagged test with `quest test --query --tier gate --all --tag demo`.

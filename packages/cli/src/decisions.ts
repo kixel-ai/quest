@@ -1,5 +1,5 @@
 // The decisions a session made, read from its own transcript on this host, for a records flush to post.
-// Each answer to a blocking question is one asked
+// Each answer to a question is one asked
 // `DecisionRecord`, saying who asked, what the person picked, and how long they took; each `Agent:` entry the session
 // introduced into a PR body it posted is one unasked `local-choice`, as `postedEntries` finds them. Dispute rulings are
 // not read here.
@@ -19,17 +19,10 @@ import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages
 import { FORK_COPY, PULL_URL, type Posted, postedEntries } from "./posted";
 import { RECOMMENDED } from "./rules";
 import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
-import { transcriptFacts } from "./transcript";
 import { digest, readObject, writeObject } from "./user-config";
 import { type Pull, type Session, headedAt } from "./sessions";
 import { reachedBranches } from "./records";
 import type { Started } from "./routing";
-
-/** One answer a session's transcript holds, and when its question was asked, epoch ms, where the transcript says. */
-export interface Asked {
-	answer: Answer;
-	asked: number | null;
-}
 
 /**
  * Each question the local session asked and a person answered, in the order its transcript holds them, or null for
@@ -37,16 +30,11 @@ export interface Asked {
  * read whole, or with none. A transcript deleted since token-max listed it has none; one in a shape quest does not
  * know throws, for the caller to say.
  */
-export function sessionAnswers(session: Session, repository: string): Asked[] | null {
+export function sessionAnswers(session: Session, repository: string): Answer[] | null {
 	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
 		return null;
 	try {
-		const answers = readAnswers(session.harness, session.id, session.files, repository);
-		if (answers.length === 0) return [];
-		// Match answers to their question timings, including questions that let the agent keep working.
-		const started = new Map<number, number>();
-		for (const q of transcriptFacts(session.harness, session.files).questions) started.set(q.end, q.start);
-		return answers.map((answer) => ({ answer, asked: started.get(Date.parse(answer.time)) ?? null }));
+		return readAnswers(session.harness, session.id, session.files, repository);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
@@ -81,7 +69,7 @@ export interface DecisionSources {
 	repository: string;
 	session: Session;
 	record: SessionRecord;
-	answers: Asked[];
+	answers: Answer[];
 	/** Its PR body posts that introduced `Agent:` entries, as `postedEntries` reads them. */
 	posts: Posted[];
 	/** The repository's PRs, for the branch each answer came on and the body its PR had then. */
@@ -148,7 +136,7 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 		cohort: writer?.cohort ?? null,
 	};
 	const prompts = new Map<number | null, number>();
-	const asked = answers.map(({ answer: a, asked }, i): DecisionRecord => {
+	const asked = answers.map((a, i): DecisionRecord => {
 		const end = Date.parse(a.time);
 		const linked = askedPull(a, repository, pulls);
 		const number = linked ?? (BRANCH_BOUND[record.role] ? pullAt(session, start, known, record, pulls, end) : null);
@@ -166,13 +154,14 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 			actor,
 			category: category(a),
 			surfaced: true,
+			dialogId: a.dialogId,
 			recommended: null,
 			picked: null,
 			answer: answerOf(a, picked),
 			load: {
 				prompts: prompts.get(number)!,
 				waiting: body === null ? 0 : handBackWaits(body).length,
-				answerMs: asked === null ? null : end - asked,
+				answerMs: a.askedAt === null ? null : end - a.askedAt,
 			},
 			rulesVersion: record.rulesVersion,
 		};
@@ -200,6 +189,7 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 			actor,
 			category: "local-choice",
 			surfaced: false,
+			dialogId: null,
 			recommended: null,
 			picked: null,
 			answer: null,

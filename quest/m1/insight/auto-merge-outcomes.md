@@ -8,7 +8,7 @@ Non-goals: proxy heuristics over current ClickHouse tables that cannot distingui
 
 ## Plan
 
-Decided 2026-12-13 (afk, `/quest-afk` from pre-start `quest advise` on [operator-decisions-and-convergence.md](/quest/m1/insight/operator-decisions-and-convergence.md)): ✅ split auto-merge vs `Ask first` outcomes into this telemetry-backed follow-up quest rather than shipping misleading heuristics before merge-mode and exclusion provenance exist in ClickHouse.
+Decided 2026-12-13 (afk, `/quest-afk` from pre-start `quest advise` on [decision convergence](https://github.com/kixel-ai/quest/pull/2047)): ✅ split auto-merge vs `Ask first` outcomes into this telemetry-backed follow-up quest rather than shipping misleading heuristics before merge-mode and exclusion provenance exist in ClickHouse.
 
 - Extend `quest` telemetry, shared wire schemas (`packages/core`), and `packages/server` ClickHouse ingest to record merge-mode provenance (`auto_merge` vs manual pick) and `Ask first` hold reasons (including reviewer-flagged decisions once [review-decision-gate.md](/quest/m1/review-decision-gate.md) lands, changed rule/workflow paths, external author status, and `AFK (unsure)` holds).
 - Deploy the ClickHouse ingest migration before releasing CLI senders that emit the new fields (per expand-before-contract).
@@ -19,7 +19,3 @@ Tests: wire/ingest tests in `packages/server/test/` and seeded ClickHouse dashbo
 ## Required
 
 - [Flag unasked consequential decisions in quest review to hold auto-merge](/quest/m1/review-decision-gate.md) - produces the reviewer-flagged decision signal needed for `Ask first` exclusion tracking
-
-## Related
-
-- [Surface decision convergence and closed-unmerged spend in ClickHouse](/quest/m1/insight/operator-decisions-and-convergence.md) - sibling view for decision convergence and closed-unmerged wasted spend
