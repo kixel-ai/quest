@@ -3897,13 +3897,13 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record, and
 `quest review`, `quest advise`, and agent turns, then starts `quest records flush`
-in the background at low priority. Passes start at least 15 minutes apart, since
+in the background at low priority. Scheduled passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
 until when. Each pass scans transcripts at most once per queued destination,
-from its earliest eligible session start. One flush runs per user at a time,
-under an OS file lock, so passes never overlap and a session's uploads reach the
-store in order; a flush that finds another running leaves it the request, which
-the running one takes up. The running one exits once no stop queued since its
+from its earliest eligible session start. One scheduler per user takes requests
+from other flushes. A separate OS lock keeps passes from overlapping.
+A manual backfill waits only for an active pass, runs with the caller's settings,
+then flushes queued records even if repricing failed. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. It never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it

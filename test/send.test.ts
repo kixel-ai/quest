@@ -29,12 +29,13 @@ import {
 } from "../packages/core/src/core";
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { agyHook, hook } from "../packages/cli/src/hooks";
-import { type FlushDependencies, RECORDS_INTERVAL, flush, repriceFlush } from "../packages/cli/src/flush";
+import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";
 import {
 	HEARTBEAT_INTERVAL,
 	type Pending,
 	type SendDependencies,
 	heartbeat,
+	flushRequest,
 	parseInstant,
 	postIngest,
 	queue,
@@ -1177,7 +1178,7 @@ test.each([false, true])("every stop that queues starts a flush (Codex: %s)", (c
  * sender's clock, noting each wait and, from the flush's own stamp, each pass's start.
  */
 function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () => {}, onSleep: () => void = () => {}) {
-	const lock = { held: false };
+	const locks = new Set<string>();
 	const passes: number[] = [];
 	const waits: number[] = [];
 	const stamp = join(sent.deps.env.XDG_STATE_HOME!, "quest", "records", "flush", "passed");
@@ -1188,12 +1189,12 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 	const deps: FlushDependencies = {
 		...sent.deps,
 		host: "laptop",
-		lock: async () => {
-			if (lock.held) return null;
-			lock.held = true;
+		lock: async (path) => {
+			if (locks.has(path)) return null;
+			locks.add(path);
 			return async () => {
-				onRelease();
-				lock.held = false;
+				if (path === join(stamp, "..", "scheduler.lock")) onRelease();
+				locks.delete(path);
 			};
 		},
 		sleep: async (ms) => {
@@ -1211,7 +1212,7 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 			note();
 		}
 	};
-	return { deps, lock, log, passes, waits, run };
+	return { deps, locks, log, passes, waits, run };
 }
 
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
@@ -1221,7 +1222,7 @@ test("a failing group never keeps the flush alive: the next trigger after its ba
 	// Kixel Quest keeps failing until the third upload.
 	const sent = sender(env, () => (sent.uploads.length < 3 ? 500 : 200), [session("s1", "quest/m0/a")]);
 	sent.deps.interval = 40 * 60_000;
-	const { run, log, passes, waits, lock } = flushing(sent);
+	const { run, log, passes, waits, locks } = flushing(sent);
 	const start = sent.clock.now;
 	expect(await run()).toBe(false);
 	expect(log[0]).toContain("tried again by the first flush after 40 minutes");
@@ -1229,7 +1230,7 @@ test("a failing group never keeps the flush alive: the next trigger after its ba
 	// One pass, then the lock is let go with the group still backing off.
 	expect(passes).toEqual([start]);
 	expect(waits).toEqual([]);
-	expect(lock.held).toBe(false);
+	expect(locks.size).toBe(0);
 	expect(pending(env)).toHaveLength(1);
 	// A stop a minute later waits out the interval; its group still backs off and sits that pass out.
 	sent.clock.now += 60_000;
@@ -1267,7 +1268,7 @@ test("a flush that finds another running leaves it the request, which it takes u
 	expect(first.log).toContain("another flush is running, which takes up this request");
 	expect(first.passes).toEqual([start, start + RECORDS_INTERVAL]);
 	expect(pending(env)).toEqual([]);
-	expect(first.lock.held).toBe(false);
+	expect(first.locks.size).toBe(0);
 });
 
 test("a request made as the running flush releases its lock is taken up, not stranded", async () => {
@@ -1507,6 +1508,27 @@ test("a flush sends the resend its own pass queues, an interval later, with no o
 		next.uploads.map((upload) => parseWorkerUpload(upload.body).records.map((r) => [r.session, r.pulls])),
 	).toEqual([[["s2", []]], [["s1", [9]]]]);
 	expect(passes).toEqual([Date.parse("2026-11-06T14:00:00Z"), Date.parse("2026-11-06T14:00:00Z") + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a manual pass hands its resend to a detached scheduler without waiting an interval", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const first = session("s1", "fix/x", { files: [transcript()] });
+	await sendPass(sender(env, 200, [first]).deps);
+	const s2 = later(env, root, "s2");
+	const next = sender(env, 200, [first, s2], () => {}, [opened(9, "fix/x", "2026-11-06T13:30:00Z")]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	const { deps, run, waits, locks } = flushing(next);
+	const followUps: number[] = [];
+	// No ingest server, so repricing fails but the ordinary pass still discovers the PR.
+	expect(await flush(deps, () => {}, { since: null, followUp: () => followUps.push(locks.size) })).toBe(false);
+	expect(followUps).toEqual([0]);
+	expect(waits).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
+	await run();
+	expect(waits).toEqual([RECORDS_INTERVAL]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -3338,9 +3360,6 @@ const storedRecord = (id: string, extra: Partial<SessionRecord> = {}): SessionRe
 	...extra,
 });
 
-/** The telemetry URL an ingest host sends to. */
-const INGEST_URL = `${URL_}/ingest`;
-
 /** A user whose host sends to, and queries, one ingest server. */
 const ingestHome = () => ({ ...home(), QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static", QUEST_QUERY_TOKEN: "q" });
 
@@ -3437,7 +3456,7 @@ test("--reprice-incomplete reprices only stored incomplete records with transcri
 		{ id: 0, record: storedRecord("orphan", { repository: "acme/gone" }) },
 	];
 	const pass = store(env, sessions, stored, ["acme/old"]);
-	const done = await repriceIncomplete(pass.deps, Date.parse("2026-11-01T00:00:00Z"), INGEST_URL);
+	const done = await repriceIncomplete(pass.deps, Date.parse("2026-11-01T00:00:00Z"));
 	expect(done).toEqual({
 		stored: 6,
 		local: 5,
@@ -3479,76 +3498,104 @@ test("--reprice-incomplete reprices only stored incomplete records with transcri
 	expect(rememberedFiles(env).get("kept")).toEqual(remembering);
 });
 
-test("--reprice-incomplete runs first in the next locked pass, at once, and the pass still sends when it fails", async () => {
+test("a manual pass bypasses a sleeping scheduler, uses the caller's query token and flushes even on failure", async () => {
 	const env = ingestHome();
 	const root = checkout();
-	const old = session("old", "fix/x", { harness: "codex", files: [transcript()] });
-	const s1 = session("s1", "quest/m0/a");
-	const pass = store(env, [repriced(old), s1], [{ id: 1001, record: storedRecord("old") }]);
-	const { deps, run, log, waits, lock } = flushing(pass);
-	const sent = `sent 1 records and 0 decisions of acme/proj to ${URL_}/ingest/records`;
-	const repriceLine =
-		"1 incomplete session records are stored, 1 with transcripts here: sent 1 priced afresh, 1 now exact";
-	// The lines of the reprice and record steps, apart from the heartbeat and quota steps these tests leave failing.
-	const records = () => log.splice(0).filter((line) => !/heartbeat|quota/.test(line));
-	const asked = { since: null, url: INGEST_URL };
+	const old = session("old", "fix/x", {
+		harness: "codex",
+		files: [transcript()],
+	});
+	const pass = store(env, [repriced(old), session("s1", "quest/m0/a")], [{ id: 1001, record: storedRecord("old") }]);
+	const { deps, run, waits } = flushing(pass);
 	await run();
-	records();
-
-	// Another flush holds the lock, so the command waits for it to run the backfill at its next pass, at once and
-	// before it sends the queued stop, and reports its outcome.
-	lock.held = true;
+	const lines: string[] = [];
+	const manual = () =>
+		flush(deps, (line) => lines.push(line), {
+			since: null,
+			followUp: () => {
+				throw new Error("unexpected follow-up");
+			},
+		});
 	queue(stopped(root), env);
-	const holder = { ...deps, sleep: async () => ((lock.held = false), void (await run())) };
-	expect(await repriceFlush(holder, (line) => log.push(line), asked)).toBe(true);
-	expect(records()).toEqual([
-		"another flush is running, which takes up this request",
-		"waiting for the running flush's next pass to run the backfill",
-		repriceLine,
-		sent,
-	]);
-	expect(waits).toEqual([]);
+	const sleeping = Promise.withResolvers<void>();
+	const wake = Promise.withResolvers<void>();
+	const scheduler = run({
+		...deps,
+		env: { ...env, QUEST_QUERY_TOKEN: "other" },
+		sleep: async (ms) => {
+			sleeping.resolve();
+			await wake.promise;
+			pass.clock.now += ms;
+		},
+	});
+	await sleeping.promise;
+	await manual();
+	expect(lines[0]).toContain("sent 1 priced afresh");
 	expect(pass.bodies.map((b) => b.records.map((r) => r.session))).toEqual([["old"], ["s1"]]);
-
-	// A failing backfill fails the command but leaves the pass to send.
+	wake.resolve();
+	await scheduler;
+	expect(waits).toEqual([]);
 	pass.down.query = true;
 	queue(stopped(root), env);
-	expect(await repriceFlush(deps, (line) => log.push(line), asked)).toBe(false);
-	const failed = records();
-	expect(failed).toHaveLength(2);
-	expect(failed[0]).toContain("503");
-	expect(failed[1]).toBe(sent);
-	pass.down.query = false;
+	lines.length = 0;
+	expect(await manual()).toBe(false);
+	expect(lines[0]).toContain("503");
+	expect(lines[1]).toContain("sent 1 records");
+	expect(pending(env)).toEqual([]);
+});
 
-	// A flush sending elsewhere refuses a backfill asked for another server.
-	queue(stopped(root), env);
-	expect(
-		await repriceFlush(deps, (line) => log.push(line), { since: null, url: "https://other.example/ingest" }),
-	).toBe(false);
-	expect(records()).toEqual([
-		`--reprice-incomplete was asked for https://other.example/ingest, but the flush running it sends to ${INGEST_URL}`,
-		sent,
-	]);
+test("a manual pass waits for a killed holder and preserves the request through repricing", async () => {
+	const env = ingestHome();
+	const pass = store(env, [], []);
+	const { deps, locks } = flushing(pass);
+	queue(stopped(checkout()), env);
+	const path = join(flushRequest(env), "..", "lock");
+	locks.add(path);
+	const events: string[] = [];
+	const fetch = deps.fetch;
+	deps.fetch = (async (input, init) => {
+		if (String(input).includes("/api/query"))
+			events.push(`query: ${locks.has(path)} ${existsSync(flushRequest(env))}`);
+		return fetch(input, init);
+	}) as typeof fetch;
+	deps.sleep = async () => {
+		if (!locks.delete(path)) throw new Error("unexpected wait");
+		events.push("holder died");
+	};
+	await flush(deps, () => {}, { since: null, followUp: () => {} });
+	expect(events).toEqual(["holder died", "query: true true"]);
+	expect(locks.size).toBe(0);
+});
 
-	// Neither is retried on the next pass.
-	pass.clock.now += RECORDS_INTERVAL;
-	queue(stopped(root), env);
-	await run();
-	expect(records()).toEqual([sent]);
-	expect(pass.sql).toHaveLength(2);
+test("a scheduler rechecks the request after losing the pass lock to a manual flush", async () => {
+	const pass = store(ingestHome(), [], []);
+	const { deps, run, log } = flushing(pass);
+	let raced = false;
+	await run({
+		...deps,
+		lock: async (path) => {
+			if (!raced && path === join(flushRequest(deps.env), "..", "lock")) {
+				raced = true;
+				await flush(deps, () => {}, { since: null, followUp: () => {} });
+			}
+			return deps.lock(path);
+		},
+	});
+	expect(pass.sql).toHaveLength(1);
+	expect(log).toEqual([]);
 });
 
 test("--reprice-incomplete fails before reading anything without an ingest server, or querying another", async () => {
 	const env = home();
 	const { deps } = sender(env, 200, []);
-	await expect(repriceIncomplete(deps, null, INGEST_URL)).rejects.toThrow("none is configured");
+	await expect(repriceIncomplete(deps, null)).rejects.toThrow("none is configured");
 	Object.assign(env, { QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" });
 	writeFileSync(
 		join(env.XDG_CONFIG_HOME!, "quest", "query.json"),
 		JSON.stringify({ url: "https://other.example", token: "q" }),
 		{ mode: 0o600 },
 	);
-	await expect(repriceIncomplete(deps, null, INGEST_URL)).rejects.toThrow(
+	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
 		"the query server https://other.example is not the ingest server",
 	);
 });

@@ -2561,7 +2561,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--since <date>",
 			"With --reprice-incomplete, the first local date to price again, as YYYY-MM-DD (default: all)",
 			(value) => {
-				if (parseInstant(`${value}T00:00:00Z`) === null) throw new InvalidArgumentError("a date must be YYYY-MM-DD");
+				if (parseInstant(`${value}T00:00:00Z`) === null)
+					throw new InvalidArgumentError("a date must be YYYY-MM-DD");
 				return new Date(`${value}T00:00:00`).getTime();
 			},
 		)
@@ -2583,7 +2584,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				lock: lockFile,
 				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 			};
-			const reprice = options.repriceIncomplete ? { since: options.since ?? null, followUp: flushRecords } : undefined;
+			const reprice = options.repriceIncomplete
+				? { since: options.since ?? null, followUp: flushRecords }
+				: undefined;
 			settle(flush(deps, log, reprice), (ok) => (ok ? 0 : 1));
 		});
 	recordsCommand
