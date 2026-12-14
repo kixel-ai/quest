@@ -12,6 +12,4 @@ The [maintainer chose to ship `dev_shell` support first](https://github.com/kixe
 - In `quest.toml`, list those and `devShells.js`/`devShells.lint` in `[repo] cache`, and set `dev_shell` on each Nix task: `format` for `format`; `lint` for `actionlint` and `shellcheck`; `test` for `test`, `test-scripts` and `setup.cache-types`; `server` for `test-packages`; `js` for the rest. Keep `package` and treefmt on the default shell.
 - In `checks.mk-flake`, assert every Nix task's `dev_shell` (default `default`) is exported and listed in `[repo] cache`. See it fail on an unlisted shell, then run `just check` and `just test`.
 
-## Waiting
-
-- Maintainer (action): After [the parser lands](https://github.com/kixel-ai/quest/pull/1850), upgrade the installed merge CLI and the running land watcher to builds containing it. Verify both deployments with `quest --version` and confirm each accepts a `quest.toml` setting `dev_shell` (for example `quest test --query` in a checkout of this quest's branch) before adopting it here.
+Verified 2026-12-13 (/quest-run) that the installed merge CLI and the running land watcher's package both report [2e5cb29](https://github.com/kixel-ai/quest/commit/2e5cb29fb3355b9e10e3a2cf708aa166d77a97d0), which includes the parser. Both selected a gate test with `dev_shell = "sample"` using `quest test --query --tier gate --all --tag demo`.

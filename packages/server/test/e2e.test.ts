@@ -92,7 +92,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 			INGEST_SECRET,
 			upload,
 		);
-		expect({ status: response?.status, oversized, refused }).toEqual({
+		expect({ status: response?.status, oversized: oversized.size, refused }).toEqual({
 			status: 200,
 			oversized: 0,
 			refused: undefined,

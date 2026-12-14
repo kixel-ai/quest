@@ -139,7 +139,7 @@ import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, u
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { logWait, pullWaitKind, readWaits } from "./waits";
 import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
-import { RECORDS_INTERVAL, flush, startFlush } from "./flush";
+import { type FlushDependencies, RECORDS_INTERVAL, flush, startFlush } from "./flush";
 import { lockFile } from "./lock";
 import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
@@ -155,7 +155,7 @@ import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
 import { implementerLine, invokingSession, sessionWriter } from "./implementer";
-import { type Fork, runTokenMax } from "./sessions";
+import { type Fork, runTokenMax, tokenMaxVersion } from "./sessions";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
@@ -1106,11 +1106,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"claim was pushed to, a fork's own when it differs from its upstream's. Any other " +
 				"checkout switches to the claim on a new local branch, or fast-forwards that branch when it is " +
 				"checked out; when another worktree has the branch checked out, the checkout stays as it is and the " +
-				"second line prints that worktree's directory to work in. A local branch the base holds, or whose tip a merged PR from it landed (a squash merge " +
-				"leaves the base without its commits), starts over at the claim, keeping uncommitted changes; one " +
-				"with commits past a merged PR's head is refused before the claim, rather than discarded. Any other " +
-				"local branch left from an earlier attempt is not moved: the claim still succeeds, with a warning to " +
-				"merge the claim commit into it.\n\n" +
+				"second line prints that worktree's directory to work in. A local tip landed on the default or selected branch " +
+				"(including by squash merge) restarts at the claim, keeping uncommitted changes. Quest refuses commits " +
+				"past a merged PR's head before claiming. Other unlanded work stays in place. Replay only the intended " +
+				"work onto the claim commit to avoid merging divergent histories.\n\n" +
 				"Readiness comes from the fetched upstream default branch's tree, not the checkout. Fails on a tree " +
 				"quest check rejects, which can hide a blocker. Refuses a blocked quest, a waiting one (one with a ## Waiting item on it " +
 				"or an epic above it), one missing from the " +
@@ -1132,8 +1131,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--cleared claims a waiting quest anyway once you have verified every outside party's wait on it and its epics " +
 				"has cleared; it still refuses while any Maintainer item (a decision, an action, a PC step, or prose) remains, " +
 				"since only the maintainer settles those, by deleting them on the default branch.\n\n" +
+				"--base <branch> builds the claim commit on that upstream branch instead, such as a release or stable branch, and " +
+				"opens the draft PR against it, failing when the upstream has no such branch. Readiness, the claim's branch, and " +
+				"the claim check still come from the default branch, so a quest is claimed once whichever branch it targets. " +
+				"Once that PR merges, delete the quest on the default branch in a deletion-only PR linking it.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
-				"while that tip is still an empty commit.\n\n" +
+				"while that tip is still an empty commit on the branch its open PR targets (the --base branch when given, else " +
+				"the default branch).\n\n" +
 				"Run by a lone Codex or Antigravity session (only one of CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID " +
 				"set, without CLAUDE_CODE_SESSION_ID) whose start Quest's hooks kept, it notes the claimed branch in " +
 				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though a Codex transcript names only " +
@@ -1151,19 +1155,32 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Claim a quest whose only ## Waiting items, on it and its epics, are outside parties' you verified have cleared",
 		)
 		.option("--remote <name>", "Remote to push the claim to", "origin")
-		.action((path: string, options: { release?: boolean; cleared?: boolean; remote: string }) => {
+		.option(
+			"--base <branch>",
+			"Upstream branch to build the claim on and open its PR against, instead of the default branch",
+		)
+		.action((path: string, options: { release?: boolean; cleared?: boolean; remote: string; base?: string }) => {
+			const onto = options.base ?? null;
 			const deps = claimDependencies();
 			if (options.release) {
-				settle(releaseQuest(root(), find(load(root()), path).path, options.remote, deps), (released) => {
-					print(`deleted ${released.branch}`);
-					for (const url of released.closed) print(`closed ${url}`);
-				});
+				settle(
+					(async () => {
+						// A backport quest may be missing from a checkout on the release branch; the default branch names it.
+						const at = await target(root(), options.remote, deps);
+						const doc = locate(at.tree.docs, path) ?? find(load(root()), path);
+						return releaseQuest(root(), doc.path, options.remote, deps, onto);
+					})(),
+					(released) => {
+						print(`deleted ${released.branch}`);
+						for (const url of released.closed) print(`closed ${url}`);
+					},
+				);
 				return;
 			}
 			settle(
 				(async () => {
 					// Readiness comes from the upstream default branch the claim builds on, not the checkout.
-					const at = await target(root(), options.remote, deps);
+					const at = await target(root(), options.remote, deps, onto);
 					const doc = locate(at.tree.docs, path);
 					if (doc === null) throw notUpstream(find(load(root()), path).path);
 					// A malformed tree can hide a blocker, as a misspelled `## Required` does.
@@ -1990,8 +2007,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.description(
 			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, and quest advise start " +
-				"in the background after queuing a record. Passes start at least " +
-				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One flush runs per user at a time; one that finds another running exits at once, and ` +
+				"in the background after queuing a record. Scheduled passes start at least " +
+				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
 				"without another trigger; a failing group is not waited for, but tried again by the first flush after its backoff. Hosts that should report while no agent runs, such as always-on servers, run it " +
 				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
@@ -2000,7 +2017,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the token quest login stored for its URL as a bearer token, one upload per repository. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, " +
 				"it posts to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
 				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
-				"Each pass runs token-max at most once per queued destination. A record is built " +
+				"Queued sending scans transcripts at most once per destination. Manual backfill scans separately. A record is built " +
 				"from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
 				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
@@ -2010,7 +2027,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
-				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
+				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, one decision per answer to a blocking or asynchronous question in a local transcript. Questions asked together share the harness call ID in dialogId. Each decision includes its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
 				"A record carries routing saved by quest records route or quest review. At least 45 " +
@@ -2024,29 +2041,52 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
 				"changes. With host metrics off it removes what it queued. This command samples no OS or cache-server metrics. " +
-				"Run quest host-metrics separately for live snapshots.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
+				"Run quest host-metrics separately for live snapshots.\n\n" +
+				"A sent session whose record, or a sub-agent's, token-max priced incompletely, as when it lacked a model's rates, is sent again, " +
+				"rebuilt from its stop, once after each token-max version change for up to 90 days from session start while its transcript remains. Use --reprice-incomplete for older sessions. " +
+				"--reprice-incomplete skips the interval and asks the ingest server's /api/query, with " +
+				"QUEST_QUERY_TOKEN or query.json as quest query reads them, for every incomplete session record it stores, since --since's local " +
+				"date if given, and sends each whose transcript token-max lists on this host again as stored, read just before, with only its " +
+				"models, cost, and completeness priced afresh, when they changed. It needs the query and ingest servers to be one; a record it " +
+				"cannot read, or the store refuses, is left as stored, and the pass still runs. The caller waits only for an active pass, " +
+				"runs the backfill with its own settings, then flushes even if the backfill failed.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
-		.action(() => {
+		.option(
+			"--reprice-incomplete",
+			"First price again the incomplete records the ingest server stores for this host's transcripts",
+		)
+		.option(
+			"--since <date>",
+			"With --reprice-incomplete, the first local date to price again, as YYYY-MM-DD (default: all)",
+			(value) => {
+				if (parseInstant(`${value}T00:00:00Z`) === null)
+					throw new InvalidArgumentError("a date must be YYYY-MM-DD");
+				return new Date(`${value}T00:00:00`).getTime();
+			},
+		)
+		.action((options: { repriceIncomplete?: boolean; since?: number }) => {
+			if (options.since !== undefined && !options.repriceIncomplete)
+				throw new UsageError("--since only applies with --reprice-incomplete");
 			background();
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
-			settle(
-				flush(
-					{
-						env: process.env,
-						github: () => gitHubDependencies(warn),
-						sessions: runTokenMax,
-						waits: (since) => readWaits(since),
-						fetch: globalThis.fetch,
-						now: Date.now,
-						interval: BACKOFF_START,
-						host: hostname(),
-						lock: lockFile,
-						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-					},
-					log,
-				),
-				(ok) => (ok ? 0 : 1),
-			);
+			const deps: FlushDependencies = {
+				env: process.env,
+				github: () => gitHubDependencies(warn),
+				sessions: runTokenMax,
+				tokenMaxVersion,
+				waits: (since) => readWaits(since),
+				fetch: globalThis.fetch,
+				now: Date.now,
+				interval: BACKOFF_START,
+				host: hostname(),
+				lock: lockFile,
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+			};
+			const reprice = options.repriceIncomplete
+				? { since: options.since ?? null, followUp: flushRecords }
+				: undefined;
+			settle(flush(deps, log, reprice), (ok) => (ok ? 0 : 1));
 		});
 	recordsCommand
 		.command("install")

@@ -21,6 +21,7 @@ import {
 	type RecordUpload,
 	REFERENCE_LINE,
 	type Routing,
+	type SessionRecord,
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
@@ -34,6 +35,7 @@ import {
 	type Pending,
 	type SendDependencies,
 	heartbeat,
+	flushRequest,
 	parseInstant,
 	postIngest,
 	queue,
@@ -41,7 +43,8 @@ import {
 	sendPass,
 	writeFailure,
 } from "../packages/cli/src/send";
-import { saveRouting, saveStarted } from "../packages/cli/src/routing";
+import { repriceIncomplete } from "../packages/cli/src/reprice";
+import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/sessions";
 import { run, tempDir } from "./fixture";
@@ -221,6 +224,7 @@ function sender(
 			windows.push(since);
 			return sessions;
 		},
+		tokenMaxVersion: () => (sessions === null ? null : "0.1.0"),
 		waits: () => [],
 		now: () => clock.now,
 		interval: 60_000,
@@ -1174,7 +1178,7 @@ test.each([false, true])("every stop that queues starts a flush (Codex: %s)", (c
  * sender's clock, noting each wait and, from the flush's own stamp, each pass's start.
  */
 function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () => {}, onSleep: () => void = () => {}) {
-	const lock = { held: false };
+	const locks = new Set<string>();
 	const passes: number[] = [];
 	const waits: number[] = [];
 	const stamp = join(sent.deps.env.XDG_STATE_HOME!, "quest", "records", "flush", "passed");
@@ -1185,12 +1189,12 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 	const deps: FlushDependencies = {
 		...sent.deps,
 		host: "laptop",
-		lock: async () => {
-			if (lock.held) return null;
-			lock.held = true;
+		lock: async (path) => {
+			if (locks.has(path)) return null;
+			locks.add(path);
 			return async () => {
-				onRelease();
-				lock.held = false;
+				if (path === join(stamp, "..", "scheduler.lock")) onRelease();
+				locks.delete(path);
 			};
 		},
 		sleep: async (ms) => {
@@ -1208,7 +1212,7 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 			note();
 		}
 	};
-	return { deps, lock, log, passes, waits, run };
+	return { deps, locks, log, passes, waits, run };
 }
 
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
@@ -1218,7 +1222,7 @@ test("a failing group never keeps the flush alive: the next trigger after its ba
 	// Kixel Quest keeps failing until the third upload.
 	const sent = sender(env, () => (sent.uploads.length < 3 ? 500 : 200), [session("s1", "quest/m0/a")]);
 	sent.deps.interval = 40 * 60_000;
-	const { run, log, passes, waits, lock } = flushing(sent);
+	const { run, log, passes, waits, locks } = flushing(sent);
 	const start = sent.clock.now;
 	expect(await run()).toBe(false);
 	expect(log[0]).toContain("tried again by the first flush after 40 minutes");
@@ -1226,7 +1230,7 @@ test("a failing group never keeps the flush alive: the next trigger after its ba
 	// One pass, then the lock is let go with the group still backing off.
 	expect(passes).toEqual([start]);
 	expect(waits).toEqual([]);
-	expect(lock.held).toBe(false);
+	expect(locks.size).toBe(0);
 	expect(pending(env)).toHaveLength(1);
 	// A stop a minute later waits out the interval; its group still backs off and sits that pass out.
 	sent.clock.now += 60_000;
@@ -1264,7 +1268,7 @@ test("a flush that finds another running leaves it the request, which it takes u
 	expect(first.log).toContain("another flush is running, which takes up this request");
 	expect(first.passes).toEqual([start, start + RECORDS_INTERVAL]);
 	expect(pending(env)).toEqual([]);
-	expect(first.lock.held).toBe(false);
+	expect(first.locks.size).toBe(0);
 });
 
 test("a request made as the running flush releases its lock is taken up, not stranded", async () => {
@@ -1504,6 +1508,27 @@ test("a flush sends the resend its own pass queues, an interval later, with no o
 		next.uploads.map((upload) => parseWorkerUpload(upload.body).records.map((r) => [r.session, r.pulls])),
 	).toEqual([[["s2", []]], [["s1", [9]]]]);
 	expect(passes).toEqual([Date.parse("2026-11-06T14:00:00Z"), Date.parse("2026-11-06T14:00:00Z") + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a manual pass hands its resend to a detached scheduler without waiting an interval", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const first = session("s1", "fix/x", { files: [transcript()] });
+	await sendPass(sender(env, 200, [first]).deps);
+	const s2 = later(env, root, "s2");
+	const next = sender(env, 200, [first, s2], () => {}, [opened(9, "fix/x", "2026-11-06T13:30:00Z")]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	const { deps, run, waits, locks } = flushing(next);
+	const followUps: number[] = [];
+	// No ingest server, so repricing fails but the ordinary pass still discovers the PR.
+	expect(await flush(deps, () => {}, { since: null, followUp: () => followUps.push(locks.size) })).toBe(false);
+	expect(followUps).toEqual([0]);
+	expect(waits).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
+	await run();
+	expect(waits).toEqual([RECORDS_INTERVAL]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -2984,14 +3009,14 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	const exact = (body: RecordUpload) => Buffer.byteLength(JSON.stringify(body));
 	const post = (body: RecordUpload, limit: number) =>
 		postIngest(fetch, URL_ + "/ingest/records", "static", body, limit);
-	expect((await post(one, exact(one))).oversized).toBe(0);
-	expect((await post(two, exact(two))).oversized).toBe(0);
+	expect((await post(one, exact(one))).oversized.size).toBe(0);
+	expect((await post(two, exact(two))).oversized.size).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(two)]);
 	sizes.length = 0;
 	// One byte less splits the pair, and leaves out a record that alone is over it.
-	expect((await post(two, exact(two) - 1)).oversized).toBe(0);
+	expect((await post(two, exact(two) - 1)).oversized.size).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(one)]);
-	expect((await post(one, exact(one) - 1)).oversized).toBe(1);
+	expect((await post(one, exact(one) - 1)).oversized.size).toBe(1);
 
 	// A post refused for good drops only its own records: the ones after it still post. A failure a retry may fix stops
 	// them, and is the answer, so the whole group is retried.
@@ -3167,4 +3192,454 @@ test("a Worker queue posts to the Worker when ingest.json appears after its pass
 	await sendPass(deps);
 	expect(uploads.map((u) => u.token)).toEqual(["Bearer secret"]);
 	expect(pending(env)).toEqual([]);
+});
+
+/** Each remembered session's kept file, by session. */
+const rememberedFiles = (env: NodeJS.ProcessEnv) => {
+	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "remembered");
+	return new Map(
+		readdirSync(dir)
+			.flatMap((group) => readdirSync(join(dir, group)).map((name) => join(dir, group, name)))
+			.map((path) => {
+				const kept = JSON.parse(readFileSync(path, "utf8")) as { pending: Pending; incomplete?: string };
+				return [kept.pending.session, kept] as const;
+			}),
+	);
+};
+
+/** `s` priced by a token-max that lacks its model's rates, or by one that has them. */
+const unpriced = (s: Session): Session => ({
+	...s,
+	models: [{ ...s.models[0]!, model: "new-model", cost: 0, complete: false }],
+	cost: 0,
+	complete: false,
+});
+const repriced = (s: Session): Session => ({
+	...s,
+	models: [{ ...s.models[0]!, model: "new-model", cost: 3, complete: true }],
+	cost: 3,
+	complete: true,
+});
+
+test("a session priced incompletely is sent again once per new token-max, keeping its stop's review, rules, and tokens", async () => {
+	const env = home();
+	const root = checkout();
+	const start = Date.parse("2026-11-06T10:00:00Z");
+	const review = {
+		harness: "claude",
+		session: "rev",
+		cwd: root,
+		start,
+		branch: "quest/m0/a",
+		role: "reviewing" as const,
+	};
+	queue({ ...review, pull: "https://github.com/acme/proj/pull/7" }, env);
+	queue({ ...stopped(root), session: "stuck" }, env);
+	const end = Date.parse("2026-11-06T11:00:00Z");
+	queue(
+		{
+			harness: "agy",
+			session: "advisor",
+			cwd: root,
+			start,
+			pull: "https://github.com/acme/proj/pull/7",
+			branch: "quest/m0/a",
+			role: "advising",
+			untracked: { model: "unknown-model", effort: "high", end, input: 9, output: 2, cached: 0 },
+		},
+		env,
+	);
+	queue({ ...stopped(root), session: "exact" }, env);
+	const files = { rev: [transcript()], stuck: [transcript()], exact: [transcript()] };
+	const at = (id: keyof typeof files, tail = "kix-review/1") => session(id, tail, { files: files[id] });
+	const old = [unpriced(at("rev")), unpriced(at("stuck", "quest/m0/a")), at("exact", "quest/m0/a")];
+	const sent = (pass: ReturnType<typeof sender>) =>
+		pass.uploads.flatMap((u) =>
+			parseWorkerUpload(u.body).records.map((r) => [r.session, r.role, r.pulls, r.cost, r.complete]),
+		);
+
+	const first = sender(env, 200, old);
+	await sendPass(first.deps);
+	expect(pending(env)).toEqual([]);
+	// The exact session needs nothing; every incomplete one keeps its whole stop and the token-max that priced it.
+	const kept = rememberedFiles(env);
+	expect([...kept.keys()].sort()).toEqual(["advisor", "rev", "stuck"]);
+	expect(kept.get("rev")).toMatchObject({
+		incomplete: "0.1.0",
+		pending: { reviewed: { pull: "https://github.com/acme/proj/pull/7", branch: "quest/m0/a", role: "reviewing" } },
+	});
+	expect(kept.get("advisor")!.pending.untracked).toMatchObject({ model: "unknown-model", input: 9 });
+	for (const each of kept.values()) {
+		expect(each.pending.rules).toBeString();
+		expect(each.pending.read).toBeNumber();
+	}
+
+	// The same token-max sends nothing again.
+	const same = sender(env, 200, old);
+	await sendPass(same.deps);
+	expect(same.uploads).toEqual([]);
+
+	// A new one requeues each once: the review keeps its PR and role, priced exactly now, and is forgotten.
+	const fresh = [repriced(at("rev")), unpriced(at("stuck", "quest/m0/a")), at("exact", "quest/m0/a")];
+	const upgraded = sender(env, 200, fresh);
+	upgraded.deps.tokenMaxVersion = () => "0.2.0";
+	await sendPass(upgraded.deps);
+	expect(sent(upgraded).sort()).toEqual([
+		["advisor", "advising", [7], expect.any(Number), false],
+		["rev", "reviewing", [7], 3, true],
+		["stuck", "implementing", [7], 0, false],
+	]);
+	expect(upgraded.windows).toEqual([new Date(start)]);
+	expect(pending(env)).toEqual([]);
+	const after = rememberedFiles(env);
+	expect([...after.keys()].sort()).toEqual(["advisor", "stuck"]);
+	expect(after.get("stuck")).toMatchObject({ incomplete: "0.2.0" });
+	expect({ ...after.get("advisor")!.pending, queued: "" }).toEqual({ ...kept.get("advisor")!.pending, queued: "" });
+
+	// Still incomplete under it, they are not retried on every pass.
+	const again = sender(env, 200, fresh);
+	again.deps.tokenMaxVersion = () => "0.2.0";
+	await sendPass(again.deps);
+	expect(again.uploads).toEqual([]);
+});
+
+test("automatic repricing keeps archived rollouts until attribution expires and preserves independent PR waits", async () => {
+	const env = home();
+	const root = checkout();
+	const dir = tempDir();
+	mkdirSync(join(dir, "sessions"));
+	mkdirSync(join(dir, "archived_sessions"));
+	const path = join(dir, "sessions", "rollout-old.jsonl");
+	const archive = join(dir, "archived_sessions", "rollout-old.jsonl");
+	writeFileSync(path, readFileSync(transcript()));
+	const sessions = (file: string) => [
+		unpriced(session("s1", "quest/m0/a", { files: [file] })),
+		unpriced(session("waiting", "fix/x", { files: [file] })),
+	];
+	queue(stopped(root), env);
+	queue({ ...stopped(root), session: "waiting" }, env);
+	await sendPass(sender(env, 200, sessions(path)).deps);
+	renameSync(path, archive);
+	const next = sender(env, 200, sessions(archive));
+	next.deps.tokenMaxVersion = () => "new";
+	await sendPass(next.deps);
+	expect(next.uploads).toHaveLength(1);
+	next.clock.now += ROUTING_AGE;
+	next.deps.tokenMaxVersion = () => "newer";
+	await sendPass(next.deps);
+	expect(next.uploads).toHaveLength(1);
+	expect(remembered(env)).toEqual(["waiting"]);
+	expect(rememberedFiles(env).get("waiting")!.incomplete).toBeUndefined();
+});
+
+test("a broken pricing index or version probe reports failure without blocking queued uploads", async () => {
+	const env = home();
+	const root = checkout();
+	const sent = sender(env, 200, [unpriced(session("s1", "quest/m0/a", { files: [transcript()] }))]);
+	queue(stopped(root), env);
+	await sendPass(sent.deps);
+	const stray = join(env.XDG_STATE_HOME!, "quest", "records", "remembered", "bad");
+	mkdirSync(stray);
+	writeFileSync(join(stray, "bad.json"), "{}");
+	queue(stopped(root), env);
+	await expect(sendPass(sent.deps)).rejects.toThrow("holds no remembered session");
+	expect(sent.uploads).toHaveLength(2);
+	rmSync(stray, { recursive: true });
+	sent.deps.tokenMaxVersion = () => {
+		throw new Error("version failed");
+	};
+	queue(stopped(root), env);
+	await expect(sendPass(sent.deps)).rejects.toThrow("version failed");
+	expect(sent.uploads).toHaveLength(3);
+	expect(pending(env)).toEqual([]);
+});
+
+test("an incomplete session whose transcript is gone is forgotten, not queued, on a token-max upgrade", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const file = transcript();
+	await sendPass(sender(env, 200, [unpriced(session("s1", "quest/m0/a", { files: [file] }))]).deps);
+	expect(remembered(env)).toEqual(["s1"]);
+	rmSync(file);
+	const upgraded = sender(env, 200, []);
+	upgraded.deps.tokenMaxVersion = () => "0.2.0";
+	await sendPass(upgraded.deps);
+	expect(upgraded.uploads).toEqual([]);
+	expect(pending(env)).toEqual([]);
+	expect(remembered(env)).toEqual([]);
+});
+
+/** A record the store holds, as an older pass sent it for a detached reviewer. */
+const storedRecord = (id: string, extra: Partial<SessionRecord> = {}): SessionRecord => ({
+	harness: "codex",
+	session: id,
+	parent: null,
+	repository: "acme/proj",
+	branch: "fix/x",
+	quest: null,
+	pulls: [5],
+	role: "reviewing",
+	models: [
+		{
+			model: "new-model",
+			effort: "high",
+			input: 1,
+			cacheWrite: 0,
+			cacheRead: 0,
+			output: 1,
+			cost: 0,
+			complete: false,
+		},
+	],
+	cost: 0,
+	complete: false,
+	start: "2026-11-06T10:00:00.000Z",
+	end: "2026-11-06T11:00:00.000Z",
+	waits: [],
+	gated: [],
+	shell: null,
+	split: null,
+	routing: {
+		size: "M",
+		picked: { harness: "codex", model: "gpt", effort: "high" },
+		arm: null,
+		cohort: null,
+		passed: [],
+	},
+	rulesVersion: "0.30.0",
+	...extra,
+});
+
+/** A user whose host sends to, and queries, one ingest server. */
+const ingestHome = () => ({ ...home(), QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static", QUEST_QUERY_TOKEN: "q" });
+
+/**
+ * An ingest host's sender whose query server stores `stored`, by repository ID, recording each SQL and upload, and
+ * refusing uploads naming a repository in `stale` as the store refuses one it no longer admits under that name.
+ */
+function store(
+	env: NodeJS.ProcessEnv,
+	sessions: Session[],
+	stored: { id: number; record: SessionRecord }[],
+	stale: string[] = [],
+) {
+	const pass = sender(env, 200, sessions);
+	const worker = pass.deps.fetch;
+	const sql: string[] = [];
+	const bodies: RecordUpload[] = [];
+	const down = { query: false };
+	pass.deps.fetch = (async (input, init) => {
+		const url = String(input);
+		if (url === `${URL_}/forge`) return worker(input, init);
+		if (url === `${URL_}/api/query?format=json`) {
+			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer q");
+			if (down.query) return new Response("down", { status: 503 });
+			const text = String(init?.body);
+			sql.push(text);
+			const line = (row: object) => `${JSON.stringify(row)}\n`;
+			const asked = [...text.matchAll(/\('(\w+)', '([\w-]+)'\)/g)].map((m) => `${m[1]}\0${m[2]}`);
+			const rows = asked.length
+				? stored
+						.filter(({ record }) => asked.includes(`${record.harness}\0${record.session}`))
+						.map(({ id, record }) =>
+							line({
+								harness: record.harness,
+								session: record.session,
+								repository_id: String(id),
+								raw: JSON.stringify(record),
+							}),
+						)
+				: stored.map(({ record }) =>
+						line({
+							harness: record.harness,
+							session: record.session,
+							start_ms: String(Date.parse(record.start)),
+						}),
+					);
+			return new Response(rows.join(""));
+		}
+		// A flush's heartbeat and quota steps, which these tests leave failing.
+		if (url !== `${URL_}/ingest/records`) return new Response("not here", { status: 404 });
+		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
+		const body = parseUpload(JSON.parse(String(init?.body)));
+		if (stale.includes(body.records[0]!.repository))
+			return new Response("repository acme/old (id 1001) is not one the Kixel Quest App admits here", {
+				status: 422,
+			});
+		bodies.push(body);
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	return { ...pass, sql, bodies, down };
+}
+
+test("--reprice-incomplete reprices only stored incomplete records with transcripts here, keeping all else as stored", async () => {
+	const env = ingestHome();
+	const root = checkout();
+	queue({ ...stopped(root), session: "kept" }, env);
+	const codex = (id: string, extra: Partial<Session> = {}) =>
+		session(id, "fix/x", { harness: "codex", files: [transcript()], ...extra });
+	const kept = session("kept", "quest/m0/a", { files: [transcript()] });
+	// The host first sends one incomplete session itself, so it is remembered for a token-max upgrade.
+	const before = store(env, [unpriced(kept)], []);
+	await sendPass(before.deps);
+	expect(remembered(env)).toEqual(["kept"]);
+	const remembering = rememberedFiles(env).get("kept");
+
+	const sessions = [
+		repriced(codex("old")),
+		unpriced(codex("unknown")),
+		codex("exact"),
+		repriced(kept),
+		repriced(codex("moved")),
+		repriced(codex("orphan")),
+	];
+	const stored = [
+		{ id: 1001, record: storedRecord("old") },
+		// token-max still cannot price it, so it is not resent.
+		{ id: 1001, record: storedRecord("unknown") },
+		// Another host's: token-max lists no transcript for it here.
+		{ id: 1001, record: storedRecord("elsewhere") },
+		{ id: 1001, record: storedRecord("kept", { harness: "claude", role: "implementing", pulls: [7] }) },
+		// Sent before its repository was renamed, so the store no longer admits it under that name.
+		{ id: 1001, record: storedRecord("moved", { repository: "acme/old" }) },
+		// Neither its sender nor the store's name history names its repository.
+		{ id: 0, record: storedRecord("orphan", { repository: "acme/gone" }) },
+	];
+	const pass = store(env, sessions, stored, ["acme/old"]);
+	const done = await repriceIncomplete(pass.deps, Date.parse("2026-11-01T00:00:00Z"));
+	expect(done).toEqual({
+		stored: 6,
+		local: 5,
+		sent: 2,
+		exact: 2,
+		unread: [
+			"codex session orphan: the store resolves acme/gone to no repository",
+			`${URL_}/ingest/records refused 1 records of acme/old: repository acme/old (id 1001) is not one the Kixel Quest App admits here`,
+		],
+	});
+	expect(pass.sql[0]).toContain("NOT (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))");
+	expect(pass.sql[0]).toContain(`start >= fromUnixTimestamp64Milli(toInt64(${Date.parse("2026-11-01T00:00:00Z")}))`);
+	expect(pass.sql[0]).toContain("FROM sessions FINAL");
+	expect(pass.sql[1]).toContain("aliases[repository]");
+	expect(pass.sql[1]).toContain(
+		"FROM sessions FINAL WHERE (harness, session) IN (('codex', 'old'), ('codex', 'unknown'), ('claude', 'kept'), ('codex', 'moved'), ('codex', 'orphan')) AND NOT (complete",
+	);
+	expect(pass.windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
+	// Only its pricing changes: the detached reviewer's and the remembered session's role, PR, routing, and rules
+	// stay as stored.
+	const patched = (record: SessionRecord, s: Session) => ({
+		...record,
+		models: [s.models[0]!],
+		cost: 3,
+		complete: true,
+	});
+	expect(pass.bodies).toEqual([
+		{
+			repositoryId: 1001,
+			records: [
+				patched(storedRecord("old"), repriced(codex("old"))),
+				patched(storedRecord("kept", { harness: "claude", role: "implementing", pulls: [7] }), repriced(kept)),
+			],
+			breakages: [],
+		},
+	]);
+	// Nothing is queued, and the remembered session is left for the upgrade path.
+	expect(pending(env)).toEqual([]);
+	expect(rememberedFiles(env).get("kept")).toEqual(remembering);
+});
+
+test("a manual pass bypasses a sleeping scheduler, uses the caller's query token and flushes even on failure", async () => {
+	const env = ingestHome();
+	const root = checkout();
+	const old = session("old", "fix/x", {
+		harness: "codex",
+		files: [transcript()],
+	});
+	const pass = store(env, [repriced(old), session("s1", "quest/m0/a")], [{ id: 1001, record: storedRecord("old") }]);
+	const { deps, run, waits } = flushing(pass);
+	await run();
+	const lines: string[] = [];
+	const manual = () =>
+		flush(deps, (line) => lines.push(line), {
+			since: null,
+			followUp: () => {
+				throw new Error("unexpected follow-up");
+			},
+		});
+	queue(stopped(root), env);
+	await run({
+		...deps,
+		env: { ...env, QUEST_QUERY_TOKEN: "other" },
+		sleep: async (ms) => {
+			await manual();
+			pass.clock.now += ms;
+		},
+	});
+	expect(lines[0]).toContain("sent 1 priced afresh");
+	expect(pass.bodies.map((b) => b.records.map((r) => r.session))).toEqual([["old"], ["s1"]]);
+	expect(waits).toEqual([]);
+	pass.down.query = true;
+	queue(stopped(root), env);
+	lines.length = 0;
+	expect(await manual()).toBe(false);
+	expect(lines[0]).toContain("503");
+	expect(lines[1]).toContain("sent 1 records");
+	expect(pending(env)).toEqual([]);
+});
+
+test("a manual pass waits for a killed holder and preserves the request through repricing", async () => {
+	const env = ingestHome();
+	const pass = store(env, [], []);
+	const { deps, locks } = flushing(pass);
+	queue(stopped(checkout()), env);
+	const path = join(flushRequest(env), "..", "lock");
+	locks.add(path);
+	const events: string[] = [];
+	const fetch = deps.fetch;
+	deps.fetch = (async (input, init) => {
+		if (String(input).includes("/api/query"))
+			events.push(`query: ${locks.has(path)} ${existsSync(flushRequest(env))}`);
+		return fetch(input, init);
+	}) as typeof fetch;
+	deps.sleep = async () => {
+		if (!locks.delete(path)) throw new Error("unexpected wait");
+		events.push("holder died");
+	};
+	await flush(deps, () => {}, { since: null, followUp: () => {} });
+	expect(events).toEqual(["holder died", "query: true true"]);
+	expect(locks.size).toBe(0);
+});
+
+test("a scheduler rechecks the request after losing the pass lock to a manual flush", async () => {
+	const pass = store(ingestHome(), [], []);
+	const { deps, run, log } = flushing(pass);
+	let raced = false;
+	await run({
+		...deps,
+		lock: async (path) => {
+			if (!raced && path === join(flushRequest(deps.env), "..", "lock")) {
+				raced = true;
+				await flush(deps, () => {}, { since: null, followUp: () => {} });
+			}
+			return deps.lock(path);
+		},
+	});
+	expect(pass.sql).toHaveLength(1);
+	expect(log).toEqual([]);
+});
+
+test("--reprice-incomplete fails before reading anything without an ingest server, or querying another", async () => {
+	const env = home();
+	const { deps } = sender(env, 200, []);
+	await expect(repriceIncomplete(deps, null)).rejects.toThrow("none is configured");
+	Object.assign(env, { QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" });
+	writeFileSync(
+		join(env.XDG_CONFIG_HOME!, "quest", "query.json"),
+		JSON.stringify({ url: "https://other.example", token: "q" }),
+		{ mode: 0o600 },
+	);
+	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
+		"the query server https://other.example is not the ingest server",
+	);
 });

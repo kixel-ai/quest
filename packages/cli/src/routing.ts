@@ -202,7 +202,7 @@ function startedFields(value: unknown): Started | null {
 }
 
 /** Whether `transcript` is still there, or, for a Codex rollout, archived to `archived_sessions`, which token-max reads too. */
-function transcriptStays(transcript: string): boolean {
+export function transcriptStays(transcript: string): boolean {
 	if (existsSync(transcript)) return true;
 	// Either separator, since a Windows Codex records its rollout path with backslashes.
 	const archived = /^(.*)[\\/]sessions[\\/](?:\d{4}[\\/]\d{2}[\\/]\d{2}[\\/])?(rollout-[^\\/]+)$/.exec(transcript);
