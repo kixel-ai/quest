@@ -15,6 +15,7 @@ import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId, session, sha } from "./seed";
 
 let db: Connection;
+let reader: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let refWrite: Promise<void> | undefined;
 let tagReads = 0;
@@ -26,7 +27,7 @@ const culpritReads: string[] = [];
 const culpritPulls = new Map<string, Record<string, unknown> | null>();
 let culprits: Lookups;
 beforeAll(async () => {
-	({ db } = await sharedClickHouse());
+	({ db, reader } = await sharedClickHouse());
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	culprits = lookups(db, async (repository, number) => {
 		const key = `${repository}#${number}`;
@@ -105,7 +106,7 @@ test("an authenticated delivery of an ignored event type answers 204 with no out
 	try {
 		for (const invalid of [null, "0".repeat(64)])
 			expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
-		expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
+		expect((await deliver("check_run", bytes, "i")).status).toBe(204);
 		expect(outbound).not.toHaveBeenCalled();
 	} finally {
 		outbound.mockRestore();
@@ -155,6 +156,137 @@ test("a failed local write fails the delivery so GitHub redelivers it", async ()
 	} finally {
 		refWrite = undefined;
 	}
+});
+
+test("workflow deliveries fold sparse states across merges and join only the exact run attempt", async () => {
+	const repository = { id: repositoryId("org/actions"), full_name: "org/actions" };
+	await admit(db, repository.full_name);
+	const created_at = "2020-01-01T00:00:00Z";
+	const started_at = "2020-01-01T00:01:00Z";
+	const completed_at = "2020-01-01T00:02:00Z";
+	const job = {
+		id: 11,
+		run_id: 42,
+		run_attempt: 1,
+		name: "build",
+		workflow_name: null,
+		head_branch: null,
+		created_at,
+		started_at: null,
+		completed_at: null,
+		runner_name: null,
+		runner_group_name: null,
+		labels: ["self-hosted"],
+		html_url: "https://github.com/org/actions/actions/runs/42/job/11",
+	};
+	const post = async (event: string, action: string, data: object, guid: string, repo = repository) => {
+		const bytes = Buffer.from(JSON.stringify({ action, repository: repo, ...data }));
+		expect((await deliver(event, bytes, guid)).status).toBe(204);
+	};
+	const sendJob = (status: string, fields: object, guid = status, repo = repository) =>
+		post("workflow_job", status, { workflow_job: { ...job, status, ...fields } }, guid, repo);
+	await sendJob("completed", { completed_at, conclusion: "success" });
+	// Redelivery uses the original GUID and bytes.
+	await sendJob("completed", { completed_at, conclusion: "success" });
+	await sendJob("in_progress", { started_at, runner_name: "worker" });
+	await sendJob("in_progress", { runner_group_name: "deploy" }, "group");
+	await sendJob("queued", {});
+	await sendJob("waiting", {});
+	await sendJob(
+		"completed",
+		{ id: 12, run_attempt: 2, conclusion: "cancelled", runner_name: "", runner_group_name: "", completed_at },
+		"rerun",
+	);
+	await insert(db, "repository_names", [
+		{ repository_id: 999999, name: "outside/repo", at: created_at, source: "seed" },
+	]);
+	await sendJob("queued", {}, "outside", { id: 999999, full_name: "outside/repo" });
+	await exec(db, "OPTIMIZE TABLE workflow_jobs FINAL");
+	const run = {
+		id: 42,
+		run_attempt: 2,
+		event: "merge_group",
+		status: "completed",
+		created_at,
+		updated_at: completed_at,
+	};
+	await post("workflow_run", "completed", { workflow_run: run, workflow: { path: "deploy.yml" } }, "second");
+	const jobs = () =>
+		rows(
+			reader,
+			`SELECT repository, run_attempt, status, conclusion, runner_name, runner_group_name,
+		dateDiff('second', created_at, started_at) AS wait, completed_at IS NOT NULL AS finished, workflow_path, event
+		FROM v_workflow_jobs ORDER BY run_attempt`,
+		);
+	const first = {
+		repository: "org/actions",
+		run_attempt: 1,
+		status: "completed",
+		conclusion: "success",
+		runner_name: "worker",
+		runner_group_name: "deploy",
+		wait: 60,
+		finished: 1,
+		workflow_path: null,
+		event: null,
+	};
+	const second = {
+		...first,
+		run_attempt: 2,
+		conclusion: "cancelled",
+		runner_name: null,
+		runner_group_name: null,
+		wait: null,
+		workflow_path: "deploy.yml",
+		event: "merge_group",
+	};
+	expect(await jobs()).toEqual([first, second]);
+	await post("workflow_run", "completed", { workflow_run: { ...run, run_attempt: 1, path: "first.yml" } }, "first");
+	await post(
+		"workflow_run",
+		"requested",
+		{ workflow_run: { ...run, run_attempt: 1, status: "queued", updated_at: created_at } },
+		"late",
+	);
+	await post(
+		"workflow_run",
+		"in_progress",
+		{ workflow_run: { ...run, run_attempt: 1, status: "in_progress" } },
+		"tie",
+	);
+	expect(await rows(reader, "SELECT repository_id FROM repository_names WHERE source LIKE 'workflow%'")).toEqual([]);
+	await insert(db, "repository_names", [
+		{ repository_id: repository.id, name: "org/new", at: completed_at, source: "seed" },
+	]);
+	expect(await jobs()).toEqual([
+		{ ...first, repository: "org/new", workflow_path: "first.yml", event: "merge_group" },
+		{ ...second, repository: "org/new" },
+	]);
+	expect(
+		await rows(
+			reader,
+			`SELECT repository, jobs_latest_at IS NOT NULL AS jobs, runs_latest_at IS NOT NULL AS runs
+		FROM v_workflow_ingestion_coverage WHERE repository IN ('org/new', 'org/base', 'outside/repo') ORDER BY repository`,
+		),
+	).toEqual([
+		{ repository: "org/base", jobs: 0, runs: 0 },
+		{ repository: "org/new", jobs: 1, runs: 1 },
+	]);
+	expect(
+		await rows(
+			reader,
+			`SELECT stream, status, latest_at > observed_at AS delayed, toSecond(observed_at) AS seconds,
+		toMinute(observed_at) AS minutes FROM ui_ingestion_health WHERE days = 1 AND stream LIKE 'workflow%' ORDER BY stream`,
+		),
+	).toEqual(
+		["workflow_jobs", "workflow_runs"].map((stream) => ({
+			stream,
+			status: "quiet",
+			delayed: 1,
+			seconds: 0,
+			minutes: 2,
+		})),
+	);
 });
 
 const repo = "org/base";

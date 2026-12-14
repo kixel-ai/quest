@@ -7,7 +7,7 @@ import { array, object, string, type ObjectValue } from "@kixel-ai/quest-core/gi
 import { type Connection, insert, rows } from "./clickhouse";
 
 /** A GitHub ID from a signed payload or the App's listing. */
-function id(value: unknown): number {
+export function id(value: unknown): number {
 	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
 		throw new Error("invalid GitHub response: expected an ID");
 	return value;
