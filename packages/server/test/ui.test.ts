@@ -46,6 +46,8 @@ const STREAMS = [
 	"queue_snapshots",
 	"review_runs",
 	"sessions",
+	"workflow_jobs",
+	"workflow_runs",
 	"app_repositories",
 ];
 
@@ -136,7 +138,7 @@ test("every panel's query handles an empty store", async () => {
 		),
 	);
 	expect((await data("health")).rows).toEqual([
-		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1, partial_streams: 0 },
+		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 3, partial_streams: 0 },
 	]);
 });
 
@@ -1596,7 +1598,9 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	).length;
 	const active = coverage.filter(({ host_status }) => host_status === "active").length;
 	const count = (...statuses: string[]) =>
-		after.rows.filter(({ status }) => statuses.includes(String(status))).length;
+		after.rows.filter(
+			({ status, stream }) => !String(stream).startsWith("workflow_") && statuses.includes(String(status)),
+		).length;
 	expect((await data("health", "days=1")).rows).toEqual([
 		{
 			active_hosts: active,
