@@ -37,15 +37,20 @@ export const securityFinding = (title: string): boolean => /^security pass:/i.te
 
 /**
  * The status description `quest review` sets: a contributor PR's security pass or the reviewed commit a
- * `quest review --carry` carries the pass of, and its outcome. At most 98 characters, within GitHub's 140.
+ * `quest review --carry` carries the pass of, its outcome, and, on a pass, whether the branch's reviewers flagged
+ * decisions no one has settled. At most 106 characters, within GitHub's 140.
  */
-export function attestation(outcome: Outcome, unrecorded = false, bound?: Security | { carried: string }): string {
-	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
+export function attestation(
+	outcome: Outcome,
+	unrecorded = false,
+	bound?: Security | { carried: string },
+	decisions = false,
+): string {
+	const passed = outcome !== "findings open";
+	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${decisions && passed ? ", decisions" : ""}`;
 	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
 	const from =
-		bound !== undefined && "carried" in bound && outcome !== "findings open"
-			? `, carried from ${bound.carried.slice(0, 12)}`
-			: "";
+		bound !== undefined && "carried" in bound && passed ? `, carried from ${bound.carried.slice(0, 12)}` : "";
 	return `Review${pass}: ${outcome}${from}${suffix}`;
 }
 
@@ -488,7 +493,7 @@ async function pathProtected(
 export interface Attested {
 	outcome: Outcome;
 	unrecorded: boolean;
-	/** The passing status ends in `, decisions`: the run flagged decisions no one has settled. Nothing writes it yet. */
+	/** The passing status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */
 	decisions?: true;
 	security?: Security;
 }

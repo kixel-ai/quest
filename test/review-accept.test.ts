@@ -11,6 +11,7 @@ import {
 	baseInstructions,
 	claudeFlags,
 	codexFlags,
+	flaggedUnion,
 	nextStep,
 	parseState,
 	savedReview,
@@ -335,6 +336,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		recommendation: null,
 		earlier: [],
 		findings: [{ ...FINDING, line: null }],
+		decisions: [],
 	});
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
 		"does not match",
@@ -414,6 +416,40 @@ test("the verdict is checked field by field, settling each earlier finding once"
 			"earlier entry 1",
 		);
 	}
+});
+
+test("a reply's decisions parse apart from findings, and a CLI that leaves out an empty list reads as none", () => {
+	const scored = { reviewed: true, score: 9, rationale: "Lands.", recommendation: null, findings: [] };
+	const decision = { file: "src/lib.ts", line: 3, title: "Adds a public flag", body: "A config key would do." };
+	expect(verdict({ structured: { ...scored, decisions: [decision] } }, 0).decisions).toEqual([decision]);
+	expect(verdict({ structured: scored }, 0).decisions).toEqual([]);
+	expect(() => verdict({ structured: { ...scored, decisions: {} } }, 0)).toThrow("no decisions list");
+	for (const bad of [{ title: " " }, { body: "" }, { line: 0 }, { severity: undefined, file: 3 }])
+		expect(() => verdict({ structured: { ...scored, decisions: [{ ...decision, ...bad }] } }, 0)).toThrow(
+			"decision 1 does not match",
+		);
+});
+
+test("the branch's decisions are a union naming every seat that flagged each, which a repeated round adds nothing to", () => {
+	const decision = { file: "src/lib.ts", line: 3, title: "Adds a public flag", body: "A config key would do." };
+	const round = (decisions: object[], seat?: "second", unchanged = false) =>
+		({ decisions, unchanged, ...(seat && { seat }) }) as unknown as Round;
+	const first = flaggedUnion(
+		[],
+		[round([decision]), round([{ ...decision, line: 9, title: "adds a public flag" }], "second")],
+	);
+	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
+	const other = { ...decision, title: "Changes the default" };
+	const later = flaggedUnion(first, [round([other], "second"), round([other], undefined, true)]);
+	expect(later).toEqual([
+		{ ...decision, seats: ["pick", "second"] },
+		{ ...other, seats: ["second"] },
+	]);
+	// The earlier union is left as it was.
+	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
+	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], undefined, true, undefined, 2)).toBe(
+		"next done: no findings remain on this head; list the 2 flagged decision(s) for the maintainer's pick, which holds automatic merge selection, but fix nothing for them",
+	);
 });
 
 test("each changed directory keeps its own instructions, and a directory's symlink is given once", () => {

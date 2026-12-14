@@ -816,12 +816,14 @@ export async function recordRounds(
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const security = await securityOf(reviewed);
+	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them.
+	const decisions = (reviewed.decisions?.length ?? 0) > 0;
 	const attest = (state: "success" | "failure", unrecorded = false) =>
 		pull.attest({
 			head: reviewed.head,
 			from: mergeBase,
 			state,
-			description: attestation(outcome, unrecorded, security),
+			description: attestation(outcome, unrecorded, security, decisions),
 		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
@@ -950,7 +952,7 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description: attestation(outcome, false, security),
+			description: attestation(outcome, false, security, decisions),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
@@ -1018,11 +1020,13 @@ export async function recordCarry(
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
 	const outcome = attested.outcome;
+	// A trivial edit after the review cannot drop the decisions it flagged.
+	const decisions = attested.decisions === true;
 	const failed = await pull.attest({
 		head: carry.head,
 		from: carry.mergeBase,
 		state: "failure",
-		description: attestation(outcome, true, { carried: carry.from }),
+		description: attestation(outcome, true, { carried: carry.from }, decisions),
 	});
 	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
 	const run: CarriedRun = {
@@ -1050,7 +1054,7 @@ export async function recordCarry(
 		head: carry.head,
 		from: carry.mergeBase,
 		failure: failed.id,
-		description: attestation(outcome, false, { carried: carry.from }),
+		description: attestation(outcome, false, { carried: carry.from }, decisions),
 	});
 	return passed === null ? { url: pull.url, attested } : { url: pull.url, attested, status: passed };
 }

@@ -409,6 +409,58 @@ fakes("a low finding is a note: printed and posted, never numbered, answered, or
 	}
 });
 
+const DECISION = {
+	file: "src/lib.ts",
+	line: 1,
+	title: "Adds a public --fast flag",
+	body: "The Plan names no flag; a config key would do.",
+};
+
+fakes("a flagged decision passes the head, stays on the branch, and marks every later pass's status", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [], decisions: [DECISION] }));
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		expect(first.stdout).toContain(
+			"\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n  The Plan names no flag; a config key would do.\n",
+		);
+		expect(first.stdout).toMatch(/\nnext done: no findings remain on this head; list the 1 flagged decision\(s\)/);
+		const head = git(s.repo, "rev-parse", "HEAD");
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: head,
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+
+		// A later round that flags nothing keeps the branch's decision, is told of it, and its pass still attests it.
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "tidy");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Lands.", findings: [] }));
+		const second = await quest("--root", s.repo, "review");
+		expect(second.code, second.stderr).toBe(0);
+		expect(at(s.calls(), "medium", "codex").at(-1)!.stdin).toContain(
+			"<earlier-decisions>\n- src/lib.ts:1 Adds a public --fast flag\n</earlier-decisions>",
+		);
+		expect(second.stdout).toContain("\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n");
+		expect(writes.statuses.at(-1)).toMatchObject({
+			sha: git(s.repo, "rev-parse", "HEAD"),
+			state: "success",
+			description: "Review: passed, decisions",
+		});
+
+		// --new keeps it too, since only the maintainer's pick settles it.
+		write(s.repo, "src/lib.ts", "export const x = 5;\n");
+		git(s.repo, "commit", "-qam", "again");
+		const fresh = await quest("--root", s.repo, "review", "--new");
+		expect(fresh.code, fresh.stderr).toBe(0);
+		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("what the branch settled without a fix reaches every later prompt, even after --new", async () => {
 	const s = setup();
 	const pull = {

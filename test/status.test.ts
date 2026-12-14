@@ -1166,6 +1166,24 @@ describe("the review record", () => {
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
+	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {
+		for (const [description, decisions] of [
+			["Review: passed, decisions", "pending"],
+			[`Review: findings accepted, carried from ${B.slice(0, 12)}, decisions`, "pending"],
+			["Review: passed", "clear"],
+		] as const) {
+			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
+			expect(found.status.decisions, description).toBe(decisions);
+			const lines = statusLines(found.status);
+			expect(lines[lines.indexOf(found.record!) + 1], description).toBe(`decisions ${decisions}`);
+			expect(JSON.parse(JSON.stringify(found.status)).decisions, description).toBe(decisions);
+		}
+		// With no review that counts, the field is absent and no line prints, which reads as unknown.
+		const unreviewed = await read();
+		expect(unreviewed.status).not.toHaveProperty("decisions");
+		expect(statusLines(unreviewed.status).some((line) => line.startsWith("decisions "))).toBe(false);
+	});
+
 	test("counts an older quest's status that names a risk tier and file, whatever the base holds", async () => {
 		for (const description of [
 			`Risk low, risk file ${"0".repeat(12)}: passed`,
@@ -1465,12 +1483,17 @@ describe("security pass", () => {
 	});
 
 	test("the longest description stays within GitHub's 140 characters and parses back", async () => {
-		const longest = attestation("passed with no local reviewer", true, {
-			body: await bodyDigest("x"),
-			pass: "failed",
-		});
-		expect(longest.length).toBeLessThanOrEqual(140);
+		const longest = attestation(
+			"passed with no local reviewer",
+			true,
+			{ body: await bodyDigest("x"), pass: "failed" },
+			true,
+		);
+		expect(longest.length).toBe(106);
 		expect(unrecordedOutcome(longest)).toBe("passed with no local reviewer");
+		const carried = attestation("passed with no local reviewer", true, { carried: "a".repeat(40) }, true);
+		expect(carried.length).toBeLessThanOrEqual(106);
+		expect(unrecordedOutcome(carried)).toBe("passed with no local reviewer");
 		expect(await bodyDigest("x")).toMatch(/^[A-Za-z0-9_-]{22}$/);
 	});
 });

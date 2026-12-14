@@ -81,6 +81,17 @@ describe("quest review --carry", () => {
 		expect(posted).not.toHaveProperty("risk");
 	});
 
+	test("keeps the reviewed pass's decisions marker, so a trivial edit cannot drop the hold", async () => {
+		const { s, writes, reviewed, head } = passed(typo, "Review: passed, decisions");
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "comment only");
+		expect(run.code).toBe(0);
+		const carried = `carried from ${reviewed.slice(0, 12)}`;
+		expect(writes.statuses.slice(1).map(({ sha, state, description }) => [sha, state, description])).toEqual([
+			[head, "failure", `Review: passed, ${carried}, unrecorded, decisions`],
+			[head, "success", `Review: passed, ${carried}, decisions`],
+		]);
+	});
+
 	test("refuses a reviewed head no writer's passing status covers", async () => {
 		const failing = passed(typo, "Review: findings open", "failure");
 		let run = await quest("--root", failing.s.repo, "review", "--carry", failing.reviewed, "--reason", "typo");
@@ -206,7 +217,15 @@ describe("the land gate's trust", () => {
 		expect(attestation("findings open", true, { carried: A })).toBe("Review: findings open");
 	});
 
-	test("reads a trailing decisions marker on a passing status, which no writer sets yet", async () => {
+	test("writes the decisions marker last, only on a pass, as the gate reads it back", () => {
+		const carried = attestation("passed", true, { carried: A }, true);
+		expect(carried).toBe(`Review: passed, carried from ${A.slice(0, 12)}, unrecorded, decisions`);
+		expect(unrecordedOutcome(carried)).toBe("passed");
+		expect(attestation("findings accepted", false, undefined, true)).toBe("Review: findings accepted, decisions");
+		expect(attestation("findings open", false, undefined, true)).toBe("Review: findings open");
+	});
+
+	test("reads a trailing decisions marker on a passing status", async () => {
 		const flagged = "Review: passed, decisions";
 		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", flagged, A) }), base, A, [B])).toEqual({
 			attested: { outcome: "passed", unrecorded: false, decisions: true },

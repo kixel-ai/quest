@@ -25,6 +25,7 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 		status.reviewRecord === null
 			? "review-record -"
 			: `review-record ${status.reviewRecord.state} ${status.reviewRecord.head} ${status.reviewRecord.localReview ? "local-review" : "no-local-review"}`,
+		...(status.decisions === undefined ? [] : [`decisions ${status.decisions}`]),
 		unrecordedLine(status.unrecorded),
 		...(status.author?.access === "write"
 			? []
