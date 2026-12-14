@@ -9,6 +9,7 @@ import {
 	isQuest,
 	MANIFEST_FILE,
 	parseQuestManifest,
+	permanent,
 	refused,
 	remove,
 	type Repository,
@@ -527,10 +528,13 @@ function prune(dir: string, finished: Set<string> | null, removed: readonly stri
 		// A tree `quest check` cannot read is its finding to report, not this edit's.
 		return { pruned: [], emptied: [] };
 	}
-	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
+	// Membership needs every README. Link cleanup must never infer a linked milestone
+	// is finished from its empty placeholder, but linked children still count as work.
+	const sources = tree.sources.filter(({ mode, path }) => mode !== "120000" || !permanent(path));
+	const modes = new Map(sources.map((source) => [source.path, source.mode]));
 	const texts = finished
-		? remove(tree.sources, (path) => finished.has(path) && !tree.exists(path))
-		: fixEdits(dir, tree.sources, tree.exists);
+		? remove(sources, (path) => finished.has(path) && !tree.exists(path))
+		: fixEdits(dir, sources, tree.exists);
 	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
 	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
 	const emptied = new Set<string>();
@@ -541,7 +545,9 @@ function prune(dir: string, finished: Set<string> | null, removed: readonly stri
 			const staged = tree.sources.filter((source) => !emptied.has(source.path));
 			const next = emptiedEpics(staged, texts, [...removed, ...emptied], tree.exists);
 			if (next.size === 0) break;
-			const current = staged.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
+			const current = sources
+				.filter((source) => !emptied.has(source.path))
+				.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
 			for (const path of next) {
 				emptied.add(path);
 				texts.delete(path);

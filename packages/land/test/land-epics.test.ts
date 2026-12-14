@@ -1,6 +1,6 @@
 // A base that opts in through `[land] prune_empty_epics` lands sibling PRs that each finish one of a grouping epic's
 // last quests without leaving its unsized README behind.
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { MergeWorktree, mergeBase } from "../src/land";
@@ -127,12 +127,15 @@ describe("emptied grouping epics", () => {
 			},
 			{},
 		);
+		renameSync(join(root, "quest/m0/README.md"), join(root, "m0.md"));
+		symlinkSync("../../m0.md", join(root, "quest/m0/README.md"));
 		mkdirSync(join(root, "quest/m1"));
 		symlinkSync("../../m1.md", join(root, "quest/m1/README.md"));
 		const base = commit(root, {});
-		const head = commit(root, FINISH.x);
+		const head = commit(root, { ...FINISH.x, ...FINISH.y });
 		const { tip } = candidate(root, base, [head]);
 		expect(show(root, tip, "quest/m2/wait.md")).toBe(requires.trim());
+		expect(quests(root, tip)).not.toContain("quest/m0/group/README.md");
 	});
 
 	test("a nested cascade removes each emptied level up to the milestone", () => {
