@@ -2836,9 +2836,8 @@ session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
 names that session on a standalone call, as for `quest implementer`, and
 `CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
-Claude Code session the hook did not name, the review fails. If `/api/query`
-returns HTTP 5xx or is unreachable during writer lookup, the review warns and uses the PR's
-`## Models` Implementer entries plus the local transcript. `--exclude-model`
+Claude Code session the hook did not name, the review fails. A failed writer query stops review.
+`--exclude-model`
 names each model to avoid instead, with every model weaker than it. With no
 writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
@@ -2928,12 +2927,13 @@ informs the author's choice but holds nothing. A score of 9 or 10 with a medium 
 A clean review passes at any valid score. Later rounds take `--responses`,
 the author's fixes and refutations, required after a round with open findings.
 
-A seat with open findings stalls if its score stays flat or falls. An upheld
+A seat stalls if its score stays flat or falls across consecutive rounds
+with open findings. A clean round clears its baseline. An upheld
 reversible medium finding follows the same score rule. A dispute referred to
 the maintainer locks immediately. With query access, Quest reads posted PR
 rounds alongside local progress and keeps the highest review level across
 hosts. Each reviewed run saves the checkpoint round, lock, remaining authorized
-rounds, AFK use and latest seat scores. An acceptance saves the state before
+rounds, AFK use and seat scores for open findings. An acceptance saves the state before
 the pick. Recovery unlocks it only when the next GitHub review status after
 that post's interim failure confirms acceptance on the same diff.
 A failed progress query stops the review. Without query credentials,
@@ -2967,7 +2967,9 @@ it, it joins the findings later prompts list as settled, and it no longer holds
 the head, which passes once nothing else does. An upheld medium finding stays
 open. Any disputed high or irreversible finding, upheld or dismissed, and any
 redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round. On the same diff the lock requires an attested `--accept`,
+whatever its round. A fresh host recovers the lock but needs authorization
+to restart and cannot replay the full ruling. In the original checkout,
+on the same diff the lock requires an attested `--accept`,
 with one exception. After a contributor edits the PR body, a two-seat review
 with no open findings retires a hand-back if it required no redesign and the
 raising seats explicitly marked every disputed high or irreversible finding

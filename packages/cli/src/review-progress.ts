@@ -103,7 +103,8 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 		if (run.handBack || (unlockedUntilRound === null && stalled)) for (const seat of seats) locked.add(seat.id);
 		for (const seat of seats) {
 			seen.add(seat.id);
-			if (seat.score !== null) scores[seat.seat] = seat.score;
+			if (!seat.open) delete scores[seat.seat];
+			else if (seat.score !== null) scores[seat.seat] = seat.score;
 		}
 	}
 	return {

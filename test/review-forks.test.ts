@@ -554,7 +554,7 @@ fakes(
 	},
 );
 
-fakes("a review uses the PR's Implementer models when the writer query is unavailable", async () => {
+fakes("a query outage stops review before any reviewer runs", async () => {
 	const s = setup();
 	const pull: FakePull = { number: 7, body: "## Models\n\n- Size: S\n- Implementer: Claude Code, Opus 5.5, high\n" };
 	onGitHub(s.repo, [pull]);
@@ -564,23 +564,16 @@ fakes("a review uses the PR's Implementer models when the writer query is unavai
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (new URL(input).origin !== query) return github(input, init);
-		if (String(init?.body).includes("v_review_runs")) return new Response("");
 		return new Response("temporarily unavailable", { status: 530 });
 	});
-	const args = ["--root", s.repo, "review", "--new"];
-	const warning =
-		"https://query.test/api/query?format=json answered HTTP 530. Using the local transcript and the PR's ## Models for writer lookup.";
 	try {
-		const continued = await quest(...args);
-		expect(continued.code, continued.stderr).toBe(0);
-		expect(continued.stderr).not.toContain(warning);
-		expect(continued.stdout).toContain("reviewer codex gpt-6.3-astra");
-		for (const size of [[], ["--size", "S"]]) {
-			const avoided = await quest(...args, ...size, "--harness", "claude", "--model", "claude-sonnet-5-5");
-			expect(avoided.code, avoided.stderr).toBe(2);
-			expect(avoided.stderr).toContain(warning);
-			expect(avoided.stderr).toContain("claude-sonnet-5-5 is avoided");
+		for (const flags of [[], ["--harness", "claude", "--model", "claude-sonnet-5-5"]]) {
+			const run = await quest("--root", s.repo, "review", ...flags);
+			expect(run.code).toBe(1);
+			expect(run.stderr).toContain("HTTP 530");
+			expect(run.stderr).not.toContain("Using the local transcript");
 		}
+		expect(s.calls()).toBeEmpty();
 	} finally {
 		unstubAllGlobals();
 	}

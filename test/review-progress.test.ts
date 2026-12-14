@@ -50,7 +50,9 @@ test("progress merges local and posted turns exactly once, with an independent l
 	}
 	const third = advance(gate, turn("c", 8));
 	expect(third.lockedTurns).toBeEmpty();
-	expect(advance(third, turn("d", 7, false)).lockedTurns).toBeEmpty();
+	const clean = advance(third, turn("d", 10, false));
+	expect(clean.lockedTurns).toBeEmpty();
+	expect(advance(clean, turn("e", 7)).lockedTurns).toBeEmpty();
 	expect(advance(third, { ...turn("d", 7, false), handBack: true }).lockedTurns).toEqual(["d"]);
 });
 

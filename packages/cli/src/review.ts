@@ -629,11 +629,8 @@ export interface ReviewDependencies {
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
 	/** Posted turns for the open PR, read before spending a review round. */
 	progress?: (pull: IdentifiedPull) => Promise<Attempt[]>;
-	/**
-	 * The models of the PR's writers to review no weaker than, given its open PR (undefined for a branch with none)
-	 * and a lazy read of its Models record for use during an outage. Without this lookup, no writer is known.
-	 */
-	writers?: (pull: IdentifiedPull | undefined, pullModels: () => Promise<ModelsRecord>) => Promise<string[]>;
+	/** The PR's writer models, including the current session. */
+	writers?: (pull: IdentifiedPull | undefined) => Promise<string[]>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
@@ -3162,7 +3159,7 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 		DEPENDENTS,
 		format === "schema"
 			? `Report as JSON matching the response schema every finding that holds at ${change.head}. ${REPORT}`
-			: `${SEVERITY} End with a score from 0 to 10 for how ready the head is to land, and one sentence on why.`,
+			: `${SEVERITY} ${SCALE}`,
 	].join("\n\n");
 }
 
@@ -3927,8 +3924,7 @@ async function reviewHead(
 			`${contributor.login}'s PR body is ${contributor.body.length} characters, over the security pass's limit of ${BODY_LIMIT}, so no reviewer ran; shorten it to at most ${BODY_LIMIT} (the author, or a maintainer taking the PR over) and review again`,
 		);
 	// The PR's own record names its size, so the author passes no flag for it.
-	const readModels = async () => deps.models?.(root, baseRef, branch);
-	const record = options.size === undefined ? await readModels() : undefined;
+	const record = options.size === undefined ? await deps.models?.(root, baseRef, branch) : undefined;
 	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
 	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
 	// Writers only avoid a model that some writer outranks, so a run whose candidates (the size's lists and a named
@@ -3942,7 +3938,7 @@ async function reviewHead(
 		options.accept !== undefined ||
 		!candidates.some((model) => model !== undefined && outrankable(canonicalModel(model)))
 			? []
-			: ((await deps.writers?.(checked, async () => (options.size === undefined ? record : readModels()))) ?? []);
+			: ((await deps.writers?.(checked)) ?? []);
 	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;

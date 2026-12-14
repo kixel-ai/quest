@@ -465,7 +465,7 @@ test("the next step follows the checkpoint across seat session resets", () => {
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
 	const s = setup();
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Checked.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Checked.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	stubEnv("FAKE_REPLY", undefined);
 	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];

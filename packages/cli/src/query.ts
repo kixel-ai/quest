@@ -34,16 +34,6 @@ export interface QueryDependencies {
 	fetch: typeof fetch;
 }
 
-/** The query endpoint was unreachable or returned HTTP 5xx. */
-export class QueryUnavailableError extends Error {
-	readonly summary: string;
-
-	constructor(summary: string, detail?: string) {
-		super(detail === undefined ? summary : `${summary}: ${detail}`);
-		this.summary = summary;
-	}
-}
-
 /**
  * The visibility server's origin, failing when unset or on one that would send the token in clear. There is no
  * default: until the server is cut over, kixel.quest serves no /api/query.
@@ -93,7 +83,7 @@ export async function query(sql: string, format: QueryFormat, deps: QueryDepende
 	});
 	const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
 	const unavailable = (error: unknown): never => {
-		throw new QueryUnavailableError(`${endpoint} failed: ${describe(error)}`);
+		throw new Error(`${endpoint} failed: ${describe(error)}`);
 	};
 	let response: Response;
 	try {
@@ -111,6 +101,5 @@ export async function query(sql: string, format: QueryFormat, deps: QueryDepende
 	if (response.ok) return response.text().catch(unavailable);
 	const summary = `${endpoint} answered HTTP ${response.status}`;
 	const detail = (await response.text().catch(describe)).trim().slice(0, 2000);
-	if (response.status >= 500 && response.status < 600) throw new QueryUnavailableError(summary, detail);
 	throw new Error(`${summary}: ${detail}`);
 }
