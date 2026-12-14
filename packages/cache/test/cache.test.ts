@@ -555,6 +555,31 @@ test.each([
 	},
 );
 
+test("Nix refresh copies a shared NAR once before all its stale narinfos", async () => {
+	// Seven paths exceed the six workers, so the last one finds an already completed copy.
+	const hashes = Array.from({ length: 7 }, (_, i) => String(i).repeat(32));
+	const nar = `/nix-public-ci/${NAR}`;
+	const infos = hashes.map((hash) => {
+		const key = `/nix-public-ci/${hash}.narinfo`;
+		objects.set(key, { body: narinfo.replace(HASH, hash), modified: NOW - 8 * DAY });
+		return key;
+	});
+	const credential = await nixToken();
+	const refresh = () => post(`${NIX}/push/refresh`, { hashes }, credential);
+	const missing = await refresh();
+	expect(missing.status).toBe(409);
+	expect(await missing.json()).toMatchObject({ missing: hashes });
+	expect(copied).toEqual([]);
+	expect(outbound.filter((call) => call === `PUT ${R2}${nar}`)).toHaveLength(1);
+
+	objects.set(nar, { body: NAR_BODY });
+	const res = await refresh();
+	expect(res.status).toBe(200);
+	expect(await res.json()).toEqual({ hashes: Object.fromEntries(hashes.map((hash) => [hash, "refreshed"])) });
+	expect(copied[0]).toBe(nar);
+	expect(copied.slice(1).sort()).toEqual(infos);
+});
+
 test("Nix refresh answers release-only paths and names paths whose CI NAR or narinfo is gone", async () => {
 	const other = `${"1".repeat(32)}`;
 	const gone = `${"2".repeat(32)}`;

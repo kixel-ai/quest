@@ -763,6 +763,8 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>, now: numbe
 	const hashes = storeHashes(body);
 	if (hashes instanceof Response) return hashes;
 	const r2 = ci.writer;
+	// Keep completed copies too, since later workers can encounter the same NAR.
+	const copies = new Map<string, Promise<boolean>>();
 	const outcomes = await each(hashes, async (hash) => {
 		const key = `${hash}.narinfo`;
 		const res = await r2.fetch(objectUrl(ci, key));
@@ -781,7 +783,12 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>, now: numbe
 				if (fresh(nar, now)) return [hash, "refreshed"] as const;
 			}
 			// The NAR first, so a narinfo never outlives the NAR it names.
-			const held = (await touch(r2, ci, url)) && (await touch(r2, ci, key));
+			let copy = copies.get(url);
+			if (!copy) {
+				copy = touch(r2, ci, url);
+				copies.set(url, copy);
+			}
+			const held = (await copy) && (await touch(r2, ci, key));
 			return [hash, held ? "refreshed" : "missing"] as const;
 		}
 		if (res.status !== 404) throw new Error(`nix-public-ci answered ${await answer(res)} to GET ${key}`);
