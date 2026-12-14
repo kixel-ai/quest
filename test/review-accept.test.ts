@@ -152,7 +152,12 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const renamed = { number: 1, status: "fixed", reason: "Fixed." };
-	const settled = (finding: number, disposition: string) => ({ finding, disposition, reason: "Checked." });
+	const settled = (finding: number, disposition: string) => ({
+		finding,
+		disposition,
+		refutation: null,
+		reason: "Checked.",
+	});
 	const kept = { ...FINDING, carries: null };
 	const reply = (earlier: unknown[], findings: unknown[] = [kept]) =>
 		JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings, earlier });
@@ -237,13 +242,11 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
 		"does not match",
 	);
-	// Kixel Quest stores each finding by its path and title, so neither may be blank; a note is never posted.
-	for (const blank of [{ file: "" }, { title: " " }]) {
-		expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, ...blank }] } }, 0)).toThrow(
-			"does not match",
-		);
-		const note = { ...FINDING, severity: "low", ...blank };
-		expect(verdict({ structured: { ...scored, findings: [note] } }, 0).findings).toEqual([note]);
+	for (const severity of ["high", "low"]) {
+		for (const blank of [{ file: "" }, { title: " " }, { body: " " }]) {
+			const finding = { ...FINDING, severity, ...blank };
+			expect(() => verdict({ structured: { ...scored, findings: [finding] } }, 0)).toThrow("does not match");
+		}
 	}
 	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("missing reviewed");
 	expect(() => verdict({ text: '{"reviewed":true}' }, 0)).toThrow("no findings list");
@@ -262,8 +265,8 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		);
 	}
 
-	const fixed = { finding: 1, disposition: "fixed", reason: "src/lib.ts:2 divides by the length." };
-	const refuted = { finding: 2, disposition: "refuted", reason: "The maintainer decided it." };
+	const fixed = { finding: 1, disposition: "fixed", refutation: null, reason: "src/lib.ts:2 divides by the length." };
+	const refuted = { finding: 2, disposition: "refuted", refutation: null, reason: "The maintainer decided it." };
 	const answered = { ...scored, findings: [], earlier: [refuted, fixed] };
 	expect(verdict({ structured: answered }, 2).earlier).toEqual([refuted, fixed]);
 	// A first round's schema has no `earlier`; a later one's requires it.
@@ -307,6 +310,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	for (const bad of [
 		{ ...fixed, disposition: "deferred" },
 		{ ...fixed, reason: " " },
+		{ ...refuted, finding: 1, refutation: "Invented." },
 		{ ...fixed, finding: 1.5 },
 	]) {
 		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow(

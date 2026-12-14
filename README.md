@@ -3441,11 +3441,13 @@ skipped: <why>` after the record's URL.
 It then posts the run to Kixel Quest's `POST /reviews` and prints `record
 <url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
-two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings,
-each with its file, line, severity, and title. The interim status's node ID lets
+two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
+each with its file, line, severity, title, and body. Disputes record writer
+responses and reviewer replies, peer refutations and tiebreaker rulings,
+including the models and whether the ruling closed the finding. The interim status's node ID lets
 `quest status` identify the stored post. Kixel Quest checks the status's numeric
-ID and uses it to order one person's reviewer sessions in a seat across hosts. Notes are not
-posted. Beside the run go the outcomes of the findings an earlier posted round
+ID and uses it to order one person's reviewer sessions in a seat across hosts.
+Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. A reviewer names the
 earlier finding each one it keeps open carries, so a round that is not posted,

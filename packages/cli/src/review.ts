@@ -31,6 +31,7 @@ import {
 	type Size,
 	storedSize,
 	type FindingOutcome,
+	type PostedDispute,
 	matches,
 	type Doc,
 	holds as epicHolds,
@@ -305,7 +306,7 @@ export const openFindings = (round: Pick<Round, "findings" | "closed">): Finding
 
 /** A reply's verdict on the reviewed head; `earlier` settles the last round's findings by their number. */
 export type Verdict = Pick<Round, "score" | "rationale" | "recommendation" | "findings"> & {
-	earlier: { finding: number; disposition: Settled["disposition"]; reason: string }[];
+	earlier: { finding: number; disposition: Settled["disposition"]; reason: string; refutation: string | null }[];
 };
 
 const FINDINGS = {
@@ -350,10 +351,11 @@ const EARLIER = {
 	items: {
 		type: "object",
 		additionalProperties: false,
-		required: ["finding", "disposition", "reason"],
+		required: ["finding", "disposition", "reason", "refutation"],
 		properties: {
 			finding: { type: "integer", minimum: 1 },
 			disposition: { type: "string", enum: DISPOSITIONS },
+			refutation: { type: ["string", "null"] },
 			reason: { type: "string" },
 		},
 	},
@@ -707,6 +709,8 @@ export interface Reviewed {
 	partial?: true;
 	/** Each reviewer's round. */
 	rounds: Round[];
+	/** Disputes attached to the posted rounds, including those a repeat or acceptance re-posts. */
+	disputes: PostedDispute[];
 	tallies: Tally[];
 	/** The level the run reviewed at: the size moved by the PR's draw, or the branch's earlier level, which never lowers. */
 	level: Size;
@@ -953,6 +957,8 @@ interface Session {
 	}[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
 	last: Round;
+	/** The first seat keeps the entire run's disputes because its round keys the run in ClickHouse. */
+	disputes?: PostedDispute[];
 	/**
 	 * The PR `last` was posted on. Kixel Quest refuses an outcome for a finding it never stored, as one a failed post or
 	 * an older quest left unposted, and takes one only for the PR that holds it.
@@ -2720,7 +2726,12 @@ export class UnreviewedError extends Error {
  * The verdict in a reply, checked against `schema` so a malformed reply fails rather than reads as clean,
  * and settling each of the last round's `earlier` findings, numbered from `first`, exactly once.
  */
-export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
+export function verdict(
+	reply: { structured?: unknown; text?: string },
+	earlier: number,
+	first = 1,
+	responses?: string,
+): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	// A parsed verdict must confirm review before any of its other fields can be repaired.
 	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed");
@@ -2750,8 +2761,9 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 			!SEVERITIES.includes(finding.severity as Finding["severity"]) ||
 			typeof finding.title !== "string" ||
 			typeof finding.body !== "string" ||
-			// Kixel Quest stores a finding only by its path and title; a note is never posted.
-			(finding.severity !== "low" && (finding.file.trim() === "" || finding.title.trim() === ""))
+			finding.file.trim() === "" ||
+			finding.title.trim() === "" ||
+			finding.body.trim() === ""
 		) {
 			throw new Error(`the reviewer's finding ${index + 1} does not match the schema`);
 		}
@@ -2785,7 +2797,14 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 		) {
 			throw new Error(`the reviewer's earlier entry ${index + 1} does not match the schema`);
 		}
+		const refutation = answer.refutation;
+		if (
+			refutation !== null &&
+			(typeof refutation !== "string" || !refutation.trim() || !responses?.includes(refutation))
+		)
+			throw new Error(`earlier entry ${index + 1} needs a verbatim writer refutation from the responses or null`);
 		return {
+			refutation,
 			finding: answer.finding as number,
 			disposition: answer.disposition as Settled["disposition"],
 			reason: answer.reason,
@@ -3015,7 +3034,8 @@ const settling = (where: string) =>
 	`Settle each ${where} by its number: \`fixed\` when the head fixes it, \`refuted\` when the author's ` +
 	"refutation holds or you would now rate it low, or `open` when it still holds, reporting it as a finding again " +
 	"above low that names its number in `carries` (null on each new finding). Give each a one-sentence reason citing " +
-	"the fix, the refutation's evidence, or why it still holds.";
+	"the fix, the refutation's evidence, or why it still holds. In `refutation`, quote the author's refutation of " +
+	"that finding verbatim from the responses, even if you reject it. Use null for a claimed fix or no refutation.";
 
 /** The author's responses to the last round's findings, and how a refutation stands. */
 function responseParts(responses: string | undefined): string[] {
@@ -3182,7 +3202,7 @@ export function repairPrompt(error: string, schema: object, earlier: number, fir
 		...(earlier > 0
 			? [
 					`List each of the last review's findings ${numbers} exactly once in \`earlier\`, by its \`finding\` number ` +
-						"with a `disposition` and a `reason`, and for each one left `open`, report a finding above low whose " +
+						"with a `disposition`, `reason` and verbatim writer `refutation` or null, and for each one left `open`, report a finding above low whose " +
 						"`carries` is that number.",
 				]
 			: []),
@@ -4218,6 +4238,7 @@ async function reviewHead(
 			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
+			disputes: accepting[0]!.disputes ?? [],
 			tallies,
 			level,
 			explored,
@@ -4320,7 +4341,24 @@ async function reviewHead(
 				options.responses,
 			)
 		: undefined;
-	if (tiebreak !== undefined) done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	const disputes = done[0]!.session.disputes ?? [];
+	for (const seat of done) if (seat.writer) disputes.push(...seat.writer);
+	// Bind rulings to this cross-check, not a prior hand-back still locking the branch.
+	if (tiebreak) {
+		for (const ruling of tiebreak.rulings) {
+			const { round } = done[ruling.round]!;
+			const { harness, model, effort, session: peer } = tiebreak.checks[1 - ruling.round]!;
+			const { verdict, irreversible, closed, reason } = ruling;
+			disputes.push({
+				...disputedFinding(round, ruling.finding),
+				writer: null,
+				peer: { harness, model, effort, session: peer, refutation: ruling.refutation },
+				ruling: { ...tiebreak.advisor!, verdict, irreversible, closed, reason },
+			});
+		}
+		done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	}
+	if (disputes.length) done[0]!.session.disputes = disputes;
 	const rounds = done.map((each) => each.round);
 	if (reviewed) {
 		for (const prior of tiebreaks) {
@@ -4387,6 +4425,7 @@ async function reviewHead(
 	store(null);
 	return {
 		rounds,
+		disputes,
 		...(rounds.length < REVIEWS[level].seats && { partial: true }),
 		tallies: after,
 		level,
@@ -4985,8 +5024,23 @@ interface Seat {
 
 /** A reviewer's finished round and its session as saved. */
 interface Seated {
+	writer?: PostedDispute[];
 	round: Round;
 	session: Session;
+}
+
+/** A dispute names the raising round and its raw, one-based finding, even after closures renumber responses. */
+function disputedFinding(round: Round, finding: number) {
+	const { file, line, title, body } = round.findings[finding - 1]!;
+	return {
+		roundId: `${round.reviewer}:${round.session}:${round.round}`,
+		finding,
+		path: file,
+		start: line,
+		end: line,
+		title,
+		body,
+	};
 }
 
 /** A CLI with no shell reads each diff beside its export of the head. Others read the patch directly. */
@@ -5013,6 +5067,7 @@ interface FreshRound {
 	/** The findings the round settles, numbered from `first`. */
 	earlier: Finding[];
 	first: number;
+	responses?: string;
 	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
 	opened?: (session: string, tokens: Omit<Usage, "turn">[]) => void;
 }
@@ -5069,13 +5124,17 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
 		// review the head fails closed, since a reformat would only invent a verdict.
 		try {
-			return { checked: verdict(reply, earlier.length, first), session: session!, usage };
+			return { checked: verdict(reply, earlier.length, first, round.responses), session: session!, usage };
 		} catch (error) {
 			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
 			const repair = repairPrompt(error.message, context.schema, earlier.length, first);
 			const repairedReply = await step(reviewer.resume(context, session!, repair), "repair");
 			try {
-				return { checked: verdict(repairedReply, earlier.length, first), session: session!, usage };
+				return {
+					checked: verdict(repairedReply, earlier.length, first, round.responses),
+					session: session!,
+					usage,
+				};
 			} catch (repaired) {
 				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
 				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
@@ -5222,6 +5281,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			opening,
 			earlier,
 			first,
+			responses: answered,
 			opened: (id, tokens) =>
 				shared.queued({
 					harness,
@@ -5299,7 +5359,21 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 					},
 		unchanged: false,
 	};
+	const writer: PostedDispute[] = [];
+	if (last) {
+		const open = openIndexed(last);
+		for (const { finding, refutation, reason } of answers) {
+			if (refutation === null) continue;
+			writer.push({
+				...disputedFinding(last, open[finding - first]!.index + 1),
+				writer: { refutation, reviewerReply: reason },
+				peer: null,
+				ruling: null,
+			});
+		}
+	}
 	return {
+		writer,
 		round,
 		session: {
 			reviewer: harness,
