@@ -17,6 +17,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
+import { privateTranscript } from "./routing";
 import { loginFor } from "./tokens";
 import type { Session } from "./sessions";
 import { digest, readObject, writeObject } from "./user-config";
@@ -102,7 +103,8 @@ export async function sendTranscripts(uploads: TranscriptUploads): Promise<strin
 		const body = await gzipped(s.files, state);
 		// Consent or the token may have changed while compressing or between uploads.
 		if (!allowed()) return notes;
-		if (body === "missing") continue;
+		// The caller can become private while the gzip stream is still reading its transcript.
+		if (body === "missing" || privateTranscript(env, s.harness, s.id)) continue;
 		if (body === "over") {
 			notes.push(`${s.harness} session ${s.id}'s transcript is over 100 MiB gzipped, so it was not uploaded`);
 			writeObject(sent, stamp);

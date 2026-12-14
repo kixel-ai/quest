@@ -48,7 +48,8 @@ import {
 	CI_STATUSES,
 	type CiStatus,
 } from "@kixel-ai/quest-core/core";
-import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { LOGINS, type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { breakPull, BreakRefusal } from "./break";
 import { cancelled, interrupts } from "./interrupt";
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
@@ -102,6 +103,7 @@ import {
 	ReviewOutageError,
 	TiebreakOutageError,
 	type Started,
+	ReviewLimitError,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -2027,7 +2029,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
 		)
 		.description(
-			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, and quest advise start " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest break, and quest advise start " +
 				"in the background after queuing a record. Scheduled passes start at least " +
 				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
@@ -2050,7 +2052,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, one decision per answer to a blocking or asynchronous question in a local transcript. Questions asked together share the harness call ID in dialogId. Each decision includes its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
-				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
+				"transcript follows its record. Breaker sessions (breaking), their advisors (advising), and protected callers send metrics without transcripts or decisions. An eligible transcript uploads again when it, the sign-in, or its repository changes. " +
 				"A record carries routing saved by quest records route or quest review. At least 45 " +
 				'minutes after its last, it posts to /heartbeats, {"ended": [...]}, naming ' +
 				"each session a flush found served since its last heartbeat, even if the record upload failed, so Kixel " +
@@ -2194,6 +2196,67 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		warn(error instanceof Error ? error.message : String(error));
 		return 1;
 	};
+	const enqueue = (session: Parameters<typeof queue>[0]) => {
+		// Only the dashboard loses a session that is not queued, so it never fails the call.
+		try {
+			const queued = queue(session, process.env);
+			for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+			if (queued.queued) flushRecords();
+		} catch (error) {
+			warn(`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	};
+	program
+		.command("break")
+		.summary("Check a writer PR with a gated reproducer after read-only review")
+		.description(
+			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 2 for invalid input, 3 for an incomplete check.",
+		)
+		.argument("[pr]", PR_ARGUMENT)
+		.option("--base <remote/branch>", "Check the PR against this base")
+		.addOption(new Option("--auto", "Check the current head, skipping non-writers").conflicts("force"))
+		.option("--force", "Bypass pilot selection and the local cache")
+		.option(
+			"--evidence",
+			"Show an upheld reproducer only after excluding the calling Codex session from transcript uploads",
+		)
+		.action(
+			(
+				pr: string | undefined,
+				options: { auto?: boolean; force?: boolean; base?: string; evidence?: boolean },
+			) => {
+				const cancel = interrupts();
+				pending = breakPull({ ...options, pr, root: root() }, claimDependencies(cancel.signal), {
+					signal: cancel.signal,
+					entry: out.entry ?? [process.argv[1], process.execPath],
+					queue: enqueue,
+				})
+					.then((result) => {
+						print(result.verdict + " " + result.summary);
+						return result.verdict === "reproduced" ? 1 : 0;
+					})
+					.catch((error) => {
+						if (cancel.signal.aborted) return cancelled(cancel.signal);
+						if (error instanceof BreakRefusal) {
+							warn(error.message);
+							return 1;
+						}
+						if (error instanceof ReviewInputError || error instanceof InputError) {
+							warn(error.message);
+							return 2;
+						}
+						if (error instanceof ReviewLimitError) warn(error.message);
+						else if (error instanceof ReviewerUnavailableError) {
+							const login = error.reason === "logged out" || error.reason === "login rejected";
+							warn(
+								`${error.harness} ${error.reason}${login ? ", run " + LOGINS[error.harness].command : ""}`,
+							);
+						} else warn("incomplete breaker check");
+						return 3;
+					})
+					.finally(() => cancel.close());
+			},
+		);
 	program
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
@@ -2797,18 +2860,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const stop = () => interrupted.abort(new Error("quest advise was interrupted"));
 				for (const name of signals) process.on(name, stop);
 				const github = claimDependencies(interrupted.signal);
-				const enqueue = (session: Parameters<typeof queue>[0]) => {
-					// Only the dashboard loses a session that is not queued, so it never fails the call.
-					try {
-						const queued = queue(session, process.env);
-						for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
-						if (queued.queued) flushRecords();
-					} catch (error) {
-						warn(
-							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
-						);
-					}
-				};
 				const run =
 					options.quest !== undefined
 						? (() => {
