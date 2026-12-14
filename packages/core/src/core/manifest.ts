@@ -72,6 +72,11 @@ export interface Manifest {
 export interface ManifestLand {
 	/** The `[land.generated]` table, or null. */
 	generated: LandGenerated | null;
+	/**
+	 * `prune_empty_epics`: whether `quest-land` deletes an unsized grouping epic README that merging a PR leaves with
+	 * no child. Only the base's copy counts, never a PR's.
+	 */
+	pruneEmptyEpics: boolean;
 }
 
 /**
@@ -461,14 +466,21 @@ function readCommand(
 function readLand(read: Reader, table: unknown): ManifestLand {
 	if (!isTable(table)) {
 		read.problem("[land]", "expected a table");
-		return { generated: null };
+		return { generated: null, pruneEmptyEpics: false };
 	}
-	read.keys("[land]", table, ["generated"]);
-	if (table.generated === undefined) return { generated: null };
-	const generated = table.generated;
+	read.keys("[land]", table, ["generated", "prune_empty_epics"]);
+	const pruneEmptyEpics =
+		table.prune_empty_epics === undefined
+			? false
+			: (read.boolean("[land] prune_empty_epics", table.prune_empty_epics) ?? false);
+	return { generated: readGenerated(read, table.generated), pruneEmptyEpics };
+}
+
+function readGenerated(read: Reader, generated: unknown): LandGenerated | null {
+	if (generated === undefined) return null;
 	if (!isTable(generated)) {
 		read.problem("[land.generated]", "expected a table");
-		return { generated: null };
+		return null;
 	}
 	read.keys("[land.generated]", generated, GENERATED_KEYS);
 	const where = (key: string) => `[land.generated] ${key}`;
@@ -502,7 +514,7 @@ function readLand(read: Reader, table: unknown): ManifestLand {
 		command = generated.command as string[];
 		if (command[0]!.trim() === "") read.problem(where("command"), "names no program");
 	}
-	return { generated: { paths, command } };
+	return { paths, command };
 }
 
 function readFmt(read: Reader, table: unknown): ManifestFmt | null {

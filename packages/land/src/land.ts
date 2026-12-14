@@ -2,7 +2,18 @@ import { ALLOWS, METHOD_NAMES, CONTEXTS, contexts, git, tryGit } from "../../cli
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { afkUnsure, isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
+import {
+	afkUnsure,
+	emptiedEpics,
+	isHoldLabel,
+	isQuest,
+	MANIFEST_FILE,
+	parseQuestManifest,
+	permanent,
+	refused,
+	remove,
+	type Repository,
+} from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-core/github/land";
 import {
 	GitHub,
@@ -502,30 +513,76 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
- * changed.
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Given `removed`, it then
+ * deletes each grouping epic README the merge left with no child, as {@link emptiedEpics} picks them, and the links
+ * to them likewise. Returns the documents it edited and the READMEs it deleted.
  */
-function prune(dir: string, head: string, recovery: boolean): string[] {
+function prune(dir: string, finished: Set<string> | null, removed: readonly string[]): Pruned {
 	// Batches need only the base's deletions. For a dropped pick, apply the complete
 	// check --fix to the staged blobs, never following a link in the PR checkout.
-	const finished = recovery ? null : finishedQuests(dir, head);
-	if (finished?.size === 0) return [];
+	if (finished?.size === 0 && !removed.length) return { pruned: [], emptied: [] };
 	let tree: ReturnType<typeof committedSources>;
 	try {
-		tree = committedSources(dir, git(dir, ["write-tree"]), null);
+		tree = committedSources(dir, git(dir, ["write-tree"]), null, "paths");
 	} catch {
 		// A tree `quest check` cannot read is its finding to report, not this edit's.
-		return [];
+		return { pruned: [], emptied: [] };
 	}
-	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
+	// Membership needs every README. Link cleanup must never infer a linked milestone
+	// is finished from its empty placeholder, but linked children still count as work.
+	const sources = tree.sources.filter(({ mode, path }) => mode !== "120000" || !permanent(path));
+	const modes = new Map(sources.map((source) => [source.path, source.mode]));
 	const texts = finished
-		? remove(tree.sources, (path) => finished.has(path) && !tree.exists(path))
-		: fixEdits(dir, tree.sources, tree.exists);
+		? remove(sources, (path) => finished.has(path) && !tree.exists(path))
+		: fixEdits(dir, sources, tree.exists);
+	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
+	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
+	const emptied = new Set<string>();
+	if (removed.length) {
+		// Dropping the links to a removed epic may drop another emptied epic's last `Required` entry, so each round
+		// judges what the last left until none empties; every round removes a README, so it ends.
+		for (;;) {
+			const staged = tree.sources.filter((source) => !emptied.has(source.path));
+			const next = emptiedEpics(staged, texts, [...removed, ...emptied], tree.exists);
+			if (next.size === 0) break;
+			const current = sources
+				.filter((source) => !emptied.has(source.path))
+				.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
+			for (const path of next) {
+				emptied.add(path);
+				texts.delete(path);
+			}
+			for (const [path, text] of remove(current, (path) => next.has(path))) texts.set(path, text);
+		}
+	}
+	for (const path of emptied) git(dir, ["update-index", "--force-remove", "--", path]);
 	for (const [path, text] of texts) {
 		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
 		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);
 	}
-	return [...texts.keys()];
+	return { pruned: [...texts.keys()], emptied: [...emptied].sort() };
+}
+
+/** What {@link prune} changed: the documents it edited, then the emptied epic READMEs it deleted. */
+interface Pruned {
+	pruned: string[];
+	emptied: string[];
+}
+
+/** The quests the staged merge removes from `HEAD`, a quest moved elsewhere included, since it leaves its epic too. */
+function removedQuests(dir: string): string[] {
+	return git(dir, ["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--", "quest"])
+		.split("\0")
+		.filter(isQuest);
+}
+
+/** Whether the base commit `commit` sets `[land] prune_empty_epics`. A manifest that fails to parse opts into nothing. */
+function prunesEmptyEpics(root: string, commit: string): boolean {
+	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
+	if (shown.status !== 0) return false;
+	// The queue build's own `quest check` reports an invalid manifest; failing here would stall every pick on it.
+	const parsed = parseQuestManifest(shown.stdout);
+	return parsed.ok && parsed.manifest.land.pruneEmptyEpics;
 }
 
 function finishedQuests(dir: string, head: string): Set<string> {
@@ -555,12 +612,15 @@ export class MergeWorktree {
 	readonly dir: string;
 	private readonly root: string;
 	private readonly driver: string;
+	/** Whether the base the worktree starts at opts into deleting emptied grouping epics, read from it alone. */
+	private readonly epics: boolean;
 	/** The commit the worktree is clean at, or null after a merge left it mid-merge. */
 	private at: string | null;
 	/** Whether the last merge conflicted, which may leave untracked files behind. */
 	private dirty = false;
 	private closed = false;
 
+	/** `start` is the base: its `quest.toml` alone, never a pick's, decides what merges prune. */
 	constructor(root: string, start: string) {
 		const probe = spawnSync("quest", ["help", "resolve"], { stdio: "ignore" });
 		if (probe.status !== 0) {
@@ -579,6 +639,7 @@ export class MergeWorktree {
 		git(root, ["worktree", "prune"]);
 		git(root, ["worktree", "add", "--quiet", "--detach", this.dir, start]);
 		this.at = start;
+		this.epics = prunesEmptyEpics(root, start);
 	}
 
 	/**
@@ -589,7 +650,7 @@ export class MergeWorktree {
 		head: string,
 		onto: string,
 		recovery?: { settle?: (dir: string) => boolean },
-	): { tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
+	): ({ tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
 		this.at = null;
@@ -608,8 +669,12 @@ export class MergeWorktree {
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
 		if (result.status !== 0 && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
-		const pruned = prune(this.dir, head, recovery !== undefined);
-		return { tree: git(this.dir, ["write-tree"]), pruned };
+		const pruned = prune(
+			this.dir,
+			recovery ? null : finishedQuests(this.dir, head),
+			this.epics ? removedQuests(this.dir) : [],
+		);
+		return { tree: git(this.dir, ["write-tree"]), ...pruned };
 	}
 
 	/**
@@ -632,14 +697,16 @@ export function mergeBase(
 	head: string,
 	base: string,
 	settle?: (dir: string) => boolean,
-): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
+): ({ head: string; tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
 	const worktree = new MergeWorktree(root, base);
 	try {
 		const merged = worktree.merge(head, base, { settle });
 		if ("reason" in merged) return merged;
-		const message = merged.pruned.length
-			? `quest land: merge tested base\n\nApply quest check --fix to ${merged.pruned.join(", ")}.\n`
-			: "quest land: merge tested base\n";
+		const notes = [
+			...(merged.pruned.length ? [`Apply quest check --fix to ${merged.pruned.join(", ")}.`] : []),
+			...(merged.emptied.length ? [`Remove the emptied epics ${merged.emptied.join(", ")}.`] : []),
+		];
+		const message = `quest land: merge tested base\n${notes.map((note) => `\n${note}\n`).join("")}`;
 		const commit = git(root, ["commit-tree", merged.tree, "-p", head, "-p", base], { input: message, env: BOT });
 		return { head: commit, ...merged };
 	} finally {

@@ -16,7 +16,7 @@ import {
 	string,
 } from "@kixel-ai/quest-core/github/client";
 import { landedComment } from "@kixel-ai/quest-core/github/claims";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { holds, isQuest, type Repository } from "@kixel-ai/quest-core/core";
 import { contains, git, tryGit } from "../../cli/src/land";
 import {
 	baseRemote,
@@ -552,6 +552,7 @@ class Queue {
 		let tip = plan.base.sha;
 		const worktree = new MergeWorktree(root, tip);
 		try {
+			const emptied = new Set<string>();
 			for (const entry of picks) {
 				const merged = worktree.merge(entry.approved, tip);
 				if ("reason" in merged) {
@@ -560,10 +561,22 @@ class Queue {
 					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
 					continue;
 				}
+				// Git can add a child cleanly even though an earlier pick removed its README.
+				// Leave that pick for the next batch, just like a conflict with the prefix.
+				if (emptied.size) {
+					const paths = git(root, ["ls-tree", "-r", "-z", "--name-only", merged.tree, "--", "quest"])
+						.split("\0")
+						.filter(isQuest);
+					for (const path of paths) emptied.delete(path);
+					if ([...emptied].some((readme) => paths.some((path) => holds(readme, path)))) break;
+				}
+				for (const readme of merged.emptied) emptied.add(readme);
 				const { pick, author } = await this.pickOf(entry);
-				const notes = merged.pruned.length
-					? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
-					: "";
+				const notes =
+					(merged.pruned.length
+						? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
+						: "") +
+					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "");
 				const message = unskipped(
 					`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
 				);

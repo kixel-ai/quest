@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { GitHub } from "../../core/src/github/client";
 import { ownQueue, watchPermissions } from "../src/land-watch";
 import { readRemoval } from "../src/land-recovery";
-import { readRemote, run } from "../../../test/fixture";
+import { CACHED_FLAKE, readRemote, run } from "../../../test/fixture";
 import { type Pull } from "../../../test/github";
 import { candidateBranch } from "../src/land-queue";
 import { REPOSITORY, git, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
@@ -195,6 +195,50 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(readRemoval(queue.state, 2)).toBeUndefined();
 	});
+
+	for (const last of ["conflict", "orphan", "unrelated"])
+		test(`each epic pick passes the workflow before a later ${last} pick`, async () => {
+			const { forge, pass } = queueSetup({ batch: 3 });
+			forge.advance({
+				"flake.nix": CACHED_FLAKE,
+				"quest.toml": "[land]\nprune_empty_epics = true\n",
+				"quest/m0/group/README.md": "# Group\n\n## Goal\n\nGroup.\n",
+				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
+				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
+			});
+			forge.pull("Finish X", { "quest/m0/group/x.md": null, "code.txt": "ours\n" });
+			forge.pull("Finish Y", { "quest/m0/group/y.md": null });
+			forge.pull(
+				"Later",
+				last === "conflict"
+					? { "code.txt": "theirs\n" }
+					: last === "orphan"
+						? { "quest/m0/group/z.md": "# [S] Z\n\n## Goal\n\nZ.\n" }
+						: { other: "ok" },
+			);
+
+			expect(await pass()).toEqual([last === "unrelated" ? "building 1,2,3" : "building 1,2"]);
+			const checkout = forge.clone();
+			const commits = git(checkout, "rev-list", "--reverse", `${forge.main()}..${queued(forge)!}`).split("\n");
+			for (const [index, commit] of commits.entries()) {
+				git(checkout, "checkout", "--quiet", "--detach", commit);
+				const result = run(
+					"--root",
+					checkout,
+					"check",
+					"--no-stubs",
+					"--base",
+					commit + "^",
+					"--branch",
+					`topic-${index + 1}`,
+				);
+				expect(result.stderr).toBe("");
+				expect(result.code).toBe(0);
+			}
+			const tip = commits[1]!;
+			expect(git(forge.origin, "ls-tree", "-r", "--name-only", tip, "--", "quest/m0/group")).toBe("");
+			expect(git(forge.origin, "show", "-s", "--format=%B", tip)).toContain("Removed the emptied epics");
+		});
 
 	test("a pick conflicting with the base is dropped, and one conflicting only with an earlier pick waits", async () => {
 		const { forge, queue, pass } = queueSetup({ batch: 4 });
