@@ -3517,23 +3517,16 @@ test("a manual pass bypasses a sleeping scheduler, uses the caller's query token
 			},
 		});
 	queue(stopped(root), env);
-	const sleeping = Promise.withResolvers<void>();
-	const wake = Promise.withResolvers<void>();
-	const scheduler = run({
+	await run({
 		...deps,
 		env: { ...env, QUEST_QUERY_TOKEN: "other" },
 		sleep: async (ms) => {
-			sleeping.resolve();
-			await wake.promise;
+			await manual();
 			pass.clock.now += ms;
 		},
 	});
-	await sleeping.promise;
-	await manual();
 	expect(lines[0]).toContain("sent 1 priced afresh");
 	expect(pass.bodies.map((b) => b.records.map((r) => r.session))).toEqual([["old"], ["s1"]]);
-	wake.resolve();
-	await scheduler;
 	expect(waits).toEqual([]);
 	pass.down.query = true;
 	queue(stopped(root), env);
