@@ -2850,7 +2850,7 @@ session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
 names that session on a standalone call, as for `quest implementer`, and
 `CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
-Claude Code session the hook did not name, the review fails. A failed writer query stops review.
+Claude Code session the hook did not name, the review fails.
 `--exclude-model`
 names each model to avoid instead, with every model weaker than it. With no
 writer known, none is avoided. `--harness` names the only reviewer instead of
@@ -2950,7 +2950,11 @@ hosts. Each reviewed run saves the checkpoint round, lock, remaining authorized
 rounds, AFK use and seat scores for open findings. An acceptance saves the state before
 the pick. Recovery unlocks it only when the next GitHub review status after
 that post's interim failure confirms acceptance on the same diff.
-A failed progress query stops the review. Without query credentials,
+If a writer or progress lookup times out, loses its connection or returns HTTP
+5xx, Quest warns and uses local history for that lookup. A fresh host may miss
+a remote checkpoint or writer during the outage. Other failures, including
+HTTP 4xx, invalid configuration and malformed results, stop review. Explicit
+queries still fail on outages. Without query credentials,
 only local history is available. Changing sessions or using `--new` preserves
 progress. A stall prints `next decide` and locks the branch, including
 `--new` and `--accept`. The user picks fixing the findings, accepting them,

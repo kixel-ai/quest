@@ -1256,3 +1256,43 @@ for (const moved of [false, true])
 			unstubAllGlobals();
 		}
 	});
+
+fakes("acceptance cannot attach a remote lock to older local rounds", async () => {
+	const { repo } = setup();
+	const github = onGitHub(repo, [{ number: 7, body: "" }]);
+	try {
+		expect((await quest("--root", repo, "review")).code).toBe(0);
+		const fetching = globalThis.fetch;
+		stubEnv("QUEST_INGEST_URL", "https://query.test");
+		stubEnv("QUEST_QUERY_TOKEN", "reader");
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+			new URL(input).origin !== "https://query.test"
+				? fetching(input, init)
+				: new Response(
+						JSON.stringify({
+							run: "remote",
+							level: "S",
+							outcome: "findings open",
+							seat: "pick",
+							turn: "codex:remote:2",
+							score: 7,
+							findings: 1,
+							high: [],
+							rulings: [],
+							checkpoint: JSON.stringify({
+								round: 2,
+								locked: true,
+								remaining: 0,
+								afkUnlocked: false,
+								scores: { pick: 7 },
+							}),
+						}),
+					),
+		);
+		const result = await asked("--root", repo, "review", "--accept", "Fine.");
+		expect(result.stderr).toContain("different reviewer turns");
+		expect(github.posts).toHaveLength(1);
+	} finally {
+		unstubAllGlobals();
+	}
+});

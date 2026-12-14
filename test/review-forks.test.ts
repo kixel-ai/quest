@@ -560,7 +560,7 @@ fakes(
 	},
 );
 
-fakes("a query outage stops review before any reviewer runs", async () => {
+fakes("review warns and uses local history only on transient query outages", async () => {
 	const s = setup();
 	const pull: FakePull = { number: 7, body: "## Models\n\n- Size: S\n- Implementer: Claude Code, Opus 5.5, high\n" };
 	onGitHub(s.repo, [pull]);
@@ -568,18 +568,25 @@ fakes("a query outage stops review before any reviewer runs", async () => {
 	const query = "https://query.test";
 	stubEnv("QUEST_INGEST_URL", query);
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
+	let status = 530;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (new URL(input).origin !== query) return github(input, init);
-		return new Response("temporarily unavailable", { status: 530 });
+		return new Response("temporarily unavailable", { status });
 	});
 	try {
-		for (const flags of [[], ["--harness", "claude", "--model", "claude-sonnet-5-5"]]) {
-			const run = await quest("--root", s.repo, "review", ...flags);
+		const args = ["--root", s.repo, "review", "--new", "--exclude-model", "x"];
+		for (status of [400, 403, 429, 200]) {
+			const run = await quest(...args);
 			expect(run.code).toBe(1);
-			expect(run.stderr).toContain("HTTP 530");
-			expect(run.stderr).not.toContain("Using the local transcript");
+			expect(run.stderr).toContain(status === 200 ? "JSON" : `HTTP ${status}`);
 		}
 		expect(s.calls()).toBeEmpty();
+		status = 530;
+		const run = await quest(...args);
+		expect(run.code, run.stderr).toBe(0);
+		expect(run.stderr).toContain("HTTP 530");
+		expect(run.stderr).toContain("local review history");
+		expect(s.calls().length).toBeGreaterThan(0);
 	} finally {
 		unstubAllGlobals();
 	}

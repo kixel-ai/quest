@@ -123,3 +123,31 @@ test("equal round locks follow their own turns even when answers arrive out of o
 		}
 	}
 });
+
+test("a same-round replay cannot lose an AFK unlock", () => {
+	const snapshot = { round: 1, locked: true, remaining: 0, afkUnlocked: false, scores: { pick: 5 } };
+	const a = { ...turn("a", 5), snapshot };
+	const spent = { ...a, snapshot: { ...snapshot, afkUnlocked: true } };
+	expect(recover(start, [a, spent]).gate.afkUnlocked).toBe(true);
+});
+
+test("an independent improving round cannot clear a concurrent hand-back in either arrival order", () => {
+	const snapshot = { round: 1, locked: true, remaining: 0, afkUnlocked: true, scores: { pick: 5 } };
+	const held = { ...turn("a", 5), snapshot };
+	const improved = {
+		...turn("b", 7),
+		snapshot: { ...snapshot, round: 2, locked: false, afkUnlocked: false, scores: { pick: 7 } },
+	};
+	for (const [first, second] of [
+		[held, improved],
+		[improved, held],
+	] as const) {
+		const local = recover(start, [first]).gate;
+		const merged = recover(local, [second]).gate;
+		expect(merged.lockedTurns).toEqual(["a"]);
+		expect(merged.afkUnlocked).toBe(true);
+		expect(merged.round).toBe(2);
+		expect(merged.scores).toEqual({ pick: 7 });
+		expect(recover(merged, [held, improved]).gate).toEqual(merged);
+	}
+});

@@ -617,3 +617,59 @@ test("review progress and weekly scores read gating seats and count mature PRs o
 		{ seat: "second", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
 	]);
 });
+
+test("review progress excludes read-only posts and orders a repeated seat with its new partner", async () => {
+	const pull = { repository: REPOSITORY, number: 91 };
+	const checkpoint = JSON.stringify({
+		round: 2,
+		locked: true,
+		remaining: 0,
+		afkUnlocked: false,
+		scores: { pick: 6 },
+	});
+	const turns = ["old", "middle", "new", "reader", "legacy"];
+	await insert(
+		db,
+		"review_runs",
+		["old", "middle", "reader", "legacy"].map((session) =>
+			reviewRun({
+				...pull,
+				run: `codex:${session}:1`,
+				checkpoint: session === "legacy" ? null : checkpoint,
+				review_status: ["middle", "old"].includes(session) ? session : null,
+			}),
+		),
+	);
+	await insert(
+		db,
+		"review_rounds",
+		turns.map((session) =>
+			round({
+				...pull,
+				session,
+				seat: session === "new" ? "second" : "pick",
+				run: `codex:${session === "new" ? "old" : session}:1`,
+			}),
+		),
+	);
+	await insert(
+		db,
+		"review_round_orders",
+		turns
+			.slice(0, 3)
+			.map((session, i) => ({
+				...pull,
+				harness: "codex",
+				session,
+				round: 1,
+				seat: i === 2 ? "second" : "pick",
+				github_id: 1,
+				review_order: i + 1,
+			})),
+	);
+	const progress = await rows<{ turn: string }>(
+		reader,
+		progressSql({ ...pull, repositoryId: repositoryId(REPOSITORY) }),
+	);
+	expect(progress.map((r) => r.turn)).toEqual(["codex:middle:1", "codex:old:1", "codex:new:1"]);
+});

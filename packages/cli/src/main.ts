@@ -2194,8 +2194,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
-				"A failed writer query stops review. " +
-				"With query credentials, review also reads posted PR levels and seat progress. A failed progress query stops the review. In a Claude Code session the hook did not name, the review fails. " +
+				"With query credentials, review also reads posted PR levels and seat progress. " +
+				"Writer and progress lookups warn and use local history on timeout, network failure or HTTP 5xx. Other errors stop review. In a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.3-astra, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
 				"passes them. A --harness run cannot certify a multi-seat level. A clean lone run stays local and leaves existing statuses intact. It keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
@@ -2584,9 +2584,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						{
 							env: process.env,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							progress: (pull) => postedProgress(pull, { env: process.env, fetch, github: deps.github }),
+							progress: (pull) =>
+								postedProgress(pull, { env: process.env, fetch, github: deps.github, warn }),
 							writers: (pull) =>
 								knownWriters(pull, invokingSession(process.env, options.claudeSession), {
+									warn,
 									env: process.env,
 									home: homedir(),
 									fetch,

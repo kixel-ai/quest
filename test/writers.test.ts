@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import {
 	type WriterRow,
 	iterateEntry,
+	readPullWriters,
 	knownWriters,
 	parseWriterRows,
 	pullWriters,
@@ -66,7 +67,7 @@ test("the writer query names only a well-formed PR, and its rows parse strictly"
 	expect(() => parseWriterRows(json.replace('"cost":2', '"cost":"2"'))).toThrow("cost is not a number");
 });
 
-test("review writer discovery combines transcript and posted models and propagates query errors", async () => {
+test("review writer discovery combines transcript and posted models and warns only on transient outages", async () => {
 	const tree = new Tree().write(
 		"projects/-w/session.jsonl",
 		'{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","message":{"model":"claude-sonnet-5-5"}}\n',
@@ -116,6 +117,12 @@ test("review writer discovery combines transcript and posted models and propagat
 			if (outcome.error) throw outcome.error;
 			return outcome.response!.clone();
 		}) as typeof globalThis.fetch;
-		await expect(knownWriters(pull, turn, { ...deps, fetch })).rejects.toThrow(`${endpoint} ${outcome.reason}`);
+		const warnings: string[] = [];
+		expect(await knownWriters(pull, turn, { ...deps, fetch, warn: (line) => warnings.push(line) })).toEqual([
+			"claude-sonnet-5-5",
+		]);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain(`${endpoint} ${outcome.reason}`);
+		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(outcome.reason);
 	}
 });

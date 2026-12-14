@@ -5,7 +5,7 @@ import { ARMS as ARM_NAMES, type Arm } from "@kixel-ai/quest-core/core";
 import { type TranscriptSession, latestModel } from "./implementer";
 import { type Model, armEntry } from "./models";
 import { canonicalModel } from "./models-record";
-import { type QueryDependencies, query, queryConfigured } from "./query";
+import { type QueryDependencies, query, reviewQuery } from "./query";
 
 /** One model's spend in one writing session on the PR, as the query returns it. */
 export interface WriterRow {
@@ -142,13 +142,13 @@ export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): Itera
 export async function knownWriters(
 	pull: WrittenPull | undefined,
 	turn: TranscriptSession | null,
-	deps: QueryDependencies & { home: string },
+	deps: QueryDependencies & { home: string; warn?: (line: string) => void },
 ): Promise<string[]> {
 	const models: string[] = [];
 	const latest = turn === null ? null : latestModel(turn, deps);
 	if (latest !== null) models.push(latest);
-	if (pull !== undefined && queryConfigured(deps.env)) {
-		const writers = await readPullWriters(pull, deps);
+	if (pull !== undefined) {
+		const writers = pullWriters(parseWriterRows(await reviewQuery(writerSql(pull), deps)));
 		if (writers !== null) models.push(...writers.models);
 	}
 	return models;

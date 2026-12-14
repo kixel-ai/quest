@@ -10,7 +10,7 @@ import {
 	storedSize,
 } from "@kixel-ai/quest-core/core";
 import { higher } from "./models";
-import { type QueryDependencies, query, queryConfigured } from "./query";
+import { type QueryDependencies, reviewQuery } from "./query";
 import { repositoryFilter, type WrittenPull } from "./writers";
 
 type Seat = "pick" | "second" | "third";
@@ -69,25 +69,33 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 			const turns = run.seats.map((s) => s.id);
 			const fresh = turns.filter((id) => !seen.has(id));
 			for (const id of turns) seen.add(id);
-			if (state.round < round) continue;
 			const answered = run.accepted && state.locked;
 			const locking = state.locked && !answered;
-			// Independent hosts can reach the same round. Release only the answered
-			// turns, and ignore delayed copies of turns already answered here.
-			if (state.round > round) {
-				locked.clear();
-				afk = undefined;
-			} else if (locking) {
-				if (!fresh.length) continue;
-			} else {
-				if (!(answered || state.remaining === 2) || !turns.some((id) => locked.has(id))) continue;
+			const matches = turns.some((id) => locked.has(id));
+			// A lock can arrive after a concurrent host has already advanced. An
+			// acceptance or unchanged retry only answers the turns it reposts.
+			if (answered || state.remaining === 2) {
 				for (const id of turns) locked.delete(id);
-				if (locked.size) continue;
 			}
-			if (locking) for (const id of state.round > round ? turns : fresh) locked.add(id);
+			if (state.round <= round) {
+				if (state.afkUnlocked && !answered && (matches || fresh.length)) afk = true;
+				if (locking) {
+					for (const id of fresh) locked.add(id);
+					if (!fresh.length) continue;
+					unlockedUntilRound = null;
+				} else if (!(answered || state.remaining === 2) || !matches || locked.size) continue;
+				if (state.round < round) continue;
+			} else {
+				// The first authorized round has one attempt left or immediately
+				// hands back. Ordinary improvement cannot answer a concurrent lock.
+				if (state.remaining === 1 || locking) locked.clear();
+				if (!locked.size) afk = undefined;
+				if (locking) for (const id of turns) locked.add(id);
+			}
 			round = state.round;
-			unlockedUntilRound = answered ? round + 2 : state.remaining ? round + state.remaining : null;
-			afk = (locking && afk) || (!answered && state.afkUnlocked) || undefined;
+			const remaining = answered ? 2 : state.remaining;
+			unlockedUntilRound = !locked.size && remaining ? round + remaining : null;
+			afk = (locked.size && afk) || (!answered && state.afkUnlocked) || undefined;
 			scores = { ...state.scores };
 			continue;
 		}
@@ -124,6 +132,8 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 export function progressSql(pull: WrittenPull) {
 	// When only the second seat runs again, the first seat still keys both posts. The first GitHub
 	// status on each turn separates those attempts and keeps retries from moving them.
+	// A read-only CLI posts telemetry without a status. Older posts only stored its numeric order.
+	// Order snapshots by their newest seat's first appearance so a reused pick cannot move a retry back.
 	const where = repositoryFilter(pull);
 	return `WITH runs AS (
  SELECT id, unresolved, number, head, run, level, rules_version, outcome, disputes, ingested_at, checkpoint, review_status, base_sha, repository
@@ -148,7 +158,7 @@ export function progressSql(pull: WrittenPull) {
  FROM review_round_orders FINAL WHERE number = ${pull.number}
  GROUP BY repository, number, turn
 )
-SELECT if(r.checkpoint IS NULL, if(o.first_order = 0, r.run, toString(o.first_order)), concat('snapshot:',r.head,':',r.run)) AS run,
+SELECT if(r.checkpoint IS NULL, toString(o.first_order), concat('snapshot:',r.head,':',r.run)) AS run,
  c.targets AS carries, r.checkpoint AS checkpoint, r.review_status AS status, r.head AS head, r.base_sha AS base, r.repository AS repository, r.level AS level,
  r.rules_version AS rulesVersion, r.outcome AS outcome, s.turn AS turn, s.seat AS seat,
  s.score AS score, s.findings AS findings, h.high AS high,
@@ -159,7 +169,9 @@ LEFT JOIN carries c ON (c.id, c.unresolved, c.repository, c.number, c.carried_fr
  = (r.id, r.unresolved, r.repository, r.number, r.head, r.review_status)
 LEFT JOIN highs h ON (h.id, h.unresolved, h.number, h.turn) = (s.id, s.unresolved, s.number, s.turn)
 LEFT JOIN orders o ON (o.repository, o.number, o.turn) = (s.repository, s.number, s.turn)
-ORDER BY o.first_order, r.ingested_at, r.run, s.seat`;
+WHERE if(r.checkpoint IS NULL, o.first_order > 0, r.review_status IS NOT NULL)
+ORDER BY if(r.checkpoint IS NULL, o.first_order,
+ max(o.first_order) OVER (PARTITION BY r.head, r.run)), r.ingested_at, r.run, s.seat`;
 }
 
 // An acceptance reposts the original turns before GitHub attests it. Only the very next
@@ -205,10 +217,9 @@ async function attested(
 /** Read the PR's posted progress when this host has warehouse access. */
 export async function postedProgress(
 	pull: WrittenPull,
-	deps: QueryDependencies & Pick<ClaimDependencies, "github">,
+	deps: QueryDependencies & Pick<ClaimDependencies, "github"> & { warn?: (line: string) => void },
 ): Promise<Attempt[]> {
-	if (!queryConfigured(deps.env)) return [];
-	const rows = await query(progressSql(pull), "json", deps);
+	const rows = await reviewQuery(progressSql(pull), deps);
 	const runs = new Map<string, Attempt>();
 	const held = new Set<Attempt>();
 	for (const line of rows.trim().split("\n")) {

@@ -4190,6 +4190,8 @@ async function reviewHead(
 			original = { head: reviewedHead, mergeBase: from };
 		}
 		const last = accepting.map((session) => session.last);
+		if (earlier.lockedTurns.some((id) => !last.some((r) => id === `${r.reviewer}:${r.session}:${r.round}`)))
+			throw new ReviewInputError(`the checkpoint holds different reviewer turns from the local rounds; ${retry}`);
 		if (last.some(unread)) throw new ReviewInputError("an unread round cannot be accepted; review the head again");
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
 		// accepted with a smaller default size that skips a seat it requires.
