@@ -1,3 +1,4 @@
+import { collaborator } from "./collaborator";
 // A fake of the GitHub endpoints the land tests call, answering from an
 // in-memory world. It never holds or forwards real credentials, and it refuses
 // anything it does not model. Like GitHub, it scopes each installation token
@@ -774,6 +775,8 @@ export function fakeGitHub(world: World) {
 			);
 			if (!repo || !scope.repositories.has(`${repo.owner}/${repo.name}`))
 				return json({ errors: [{ type: "NOT_FOUND", message: "Not Found" }] });
+			if (query.includes("collaborators("))
+				return collaborator(variables.login, roleOf(repo, variables.login) ?? 404);
 			return json(graphql(repo, query, variables));
 		}
 		if (!repo || !scope.repositories.has(fullName!)) return notFound();

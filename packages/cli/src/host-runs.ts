@@ -6,12 +6,10 @@ import {
 	type HostGateRun,
 	type LoggedGateRun,
 	HOST_HARNESSES,
-	argvName,
 	isPackageUnitName,
 	recipeWord,
 } from "@kixel-ai/quest-core/core";
 import { GitError, git } from "./git";
-import { runs } from "./program";
 import { appendLog, envSessions, logDirectory } from "./waits";
 
 /** The subset of gate measurements handed to a task runner. */
@@ -125,13 +123,12 @@ export function gateSource(
 	command: string[],
 	cwd: string,
 	env: NodeJS.ProcessEnv,
-): Pick<HostGateRun, "context" | "repository" | "command" | "recipe" | "task" | "crate" | "harness" | "session"> {
+): Pick<HostGateRun, "context" | "repository" | "recipe" | "task" | "crate" | "harness" | "session"> {
 	const caller = hostCaller(env);
 	return {
 		...caller,
 		context: gateContext(env) ?? (caller ? "agent" : "manual"),
 		repository: repository(cwd),
-		command: argvName(command, runs(env, cwd)),
 		recipe: justRecipe(command, cwd),
 		task: env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK) ? env.QUEST_RUN_TASK : null,
 		// A batch of one crate or package is that unit's run; a batch of several stays at the task's scope.

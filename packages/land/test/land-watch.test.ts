@@ -33,6 +33,7 @@ import { runnerFailure, clip } from "../src/land-watch-flaky";
 import { readRemoval, type Recovery } from "../src/land-recovery";
 import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
 import { stubEnv } from "../../../test/stubs";
+import { collaborator } from "../../../test/collaborator";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
 
@@ -223,6 +224,8 @@ function deps(world: World): GitHubDependencies {
 			world.requests.push(`${init?.method ?? "GET"} ${path}`);
 			if (path === "/graphql") {
 				const { query, variables } = JSON.parse(String(init?.body));
+				if (query.includes("collaborators("))
+					return collaborator(variables.login, variables.login === "maintainer" ? "admin" : "read");
 				if (query.includes("viewer")) return Response.json({ data: { viewer: { login: `${APP}[bot]` } } });
 				if (query.includes("defaultBranchRef"))
 					return Response.json({ data: { repository: { defaultBranchRef: { name: "main" } } } });
@@ -499,8 +502,6 @@ function deps(world: World): GitHubDependencies {
 						.map((item) => ({ number: item.number, node_id: `PR_${item.number}` })),
 				);
 			}
-			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
-			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
 			// A commit's tree and parents, from the upstream repository.
 			const commit = /^\/repos\/upstream\/project\/git\/commits\/(\w+)$/.exec(path);
 			if (commit && world.origin) {

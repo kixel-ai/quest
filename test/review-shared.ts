@@ -1,3 +1,4 @@
+import { collaborator } from "./collaborator";
 // Helpers the review test files share; test/review.test.ts and review-*.test.ts are one suite split so
 // `bun test --parallel` runs its files in separate workers.
 
@@ -207,22 +208,13 @@ export function onGitHub(
 				author_association: pull.author?.association ?? "OWNER",
 			});
 		}
-		// GitHub refuses a permission lookup it will not answer, unless `permissions` names one; a throw here would read
-		// as a network error and retry.
-		const permission = /^\/repos\/(acme|upstream)\/widget\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
-		if (permission) {
-			const found = writes.permissions[decodeURIComponent(permission[2]!)];
-			return found === undefined
-				? json({ message: "Resource not accessible by integration" }, 403)
-				: json({ permission: found });
-		}
 		// The land gate's reads: each commit's newest `quest review` status, set by `setter`.
 		if (url.pathname === "/graphql") {
-			const { query } = JSON.parse(String(init?.body)) as { query: string };
+			const { query, variables } = JSON.parse(String(init?.body));
+			if (query.includes("collaborators("))
+				return collaborator(variables.login, writes.permissions[variables.login] ?? 403);
 			if (query.includes("query ReviewPreflight(")) {
-				const {
-					variables: { owner: login, number, pull, branch },
-				} = JSON.parse(String(init?.body));
+				const { owner: login, number, pull, branch } = variables;
 				const data = info(login, fork && login === "acme" ? "upstream" : null);
 				const pr = (login === owner ? upstreamPulls : forkPulls).find((p) => p.number === number);
 				if (pull && !pr)
