@@ -12,6 +12,7 @@ import { ISSUER, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 const SITE = "https://kixel.quest";
 const NIX = "https://nix.kixel.quest";
+const R2 = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
 const B2 = "https://s3.us-east-005.backblazeb2.com";
 const B2_API = "https://api005.backblazeb2.com/b2api/v4";
 const NOW = Date.parse("2030-03-04T12:00:00Z");
@@ -37,24 +38,24 @@ const narinfo = `StorePath: ${STORE_PATH}\nURL: ${NAR}\nCompression: zstd\nFileH
 const buckets: Record<string, string> = {
 	"tasks-public": "TASKS_B2_PUBLIC",
 	"tasks-private": "TASKS_B2_PRIVATE",
-	"nix-public-release": "NIX_B2_PUBLIC_RELEASE",
-	"nix-public-ci": "NIX_B2_PUBLIC_CI",
-	"nix-private-kixel-ai": "NIX_B2_PRIVATE_KIXEL_AI",
-	"nix-private-kixelated": "NIX_B2_PRIVATE_KIXELATED",
-	"nix-private-moq-dev": "NIX_B2_PRIVATE_MOQ_DEV",
+	"nix-public-release": "NIX_R2_PUBLIC_RELEASE",
+	"nix-public-ci": "NIX_R2_PUBLIC_CI",
+	"nix-private-kixel-ai": "NIX_R2_PRIVATE_KIXEL_AI",
+	"nix-private-kixelated": "NIX_R2_PRIVATE_KIXELATED",
+	"nix-private-moq-dev": "NIX_R2_PRIVATE_MOQ_DEV",
 };
 
 let keys: CryptoKeyPair;
 let outbound: string[];
 let copied: string[];
-/** Stored objects; `modified` is the upload time B2 reports, `NOW` when unset and no `Last-Modified` when null. */
+/** Stored objects; `modified` is the upload time R2 reports, `NOW` when unset and no `Last-Modified` when null. */
 let objects: Map<string, { body: string; seconds?: string; modified?: number | null }>;
 let tagRules: string[];
 let minting: Record<string, unknown>[];
 let cacheEvents: unknown[];
 let cacheEventResponse: Response | Promise<Response>;
 /**
- * Queued B2 failures, keyed by `METHOD /bucket/key`: each such request takes the next answer instead, or throws the next
+ * Queued R2 failures, keyed by `METHOD /bucket/key`: each such request takes the next answer instead, or throws the next
  * error, until none is left.
  */
 let faults: Map<string, (Response | Error)[]>;
@@ -105,6 +106,7 @@ async function storage(request: Request, url: URL): Promise<Response> {
 	const id = buckets[bucket];
 	const authorization = request.headers.get("Authorization") ?? "";
 	const credential = url.searchParams.get("X-Amz-Credential") ?? /Credential=([^,]+)/.exec(authorization)?.[1];
+	if (url.origin === R2) expect(credential).toContain("/auto/s3/aws4_request");
 	if (id === undefined || !credential?.startsWith(`${id}_`)) return new Response(null, { status: 403 });
 	// A fault keyed with a Range answers only that ranged read.
 	for (const key of [
@@ -127,13 +129,14 @@ async function storage(request: Request, url: URL): Promise<Response> {
 			if (stored === undefined) {
 				return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
 			}
-			// B2 stores a copy as a new upload.
+			// R2 stores a copy as a new upload.
 			stored.modified = NOW;
 			copied.push(source);
 			return new Response("<CopyObjectResult><ETag>etag</ETag></CopyObjectResult>");
 		}
 		if (url.pathname.endsWith("/" + NAR)) {
-			expect(url.searchParams.get("X-Amz-SignedHeaders")).toContain("x-amz-checksum-sha256");
+			expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("content-encoding;host;x-amz-checksum-sha256");
+			expect(request.headers.get("Content-Encoding")).toBe("identity");
 			expect(request.headers.get("x-amz-checksum-sha256")).toBe(CHECKSUM);
 		}
 		objects.set(url.pathname, {
@@ -209,7 +212,11 @@ beforeEach(() => {
 		if (request.url === `${ISSUER}/.well-known/jwks`) {
 			return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", keys.publicKey)), kid: KID }] });
 		}
-		if (url.origin === B2) return storage(request, url);
+		if (url.origin === R2 || url.origin === B2) {
+			const nix = url.pathname.startsWith("/nix-");
+			expect(url.origin).toBe(nix ? R2 : B2);
+			return storage(request, url);
+		}
 		if (url.origin === "https://api.github.com") {
 			if (url.pathname === `/app/installations/${INSTALLATION}/access_tokens`) {
 				expect(request.headers.get("Authorization")?.split(".")).toHaveLength(3);
@@ -260,6 +267,35 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+test.each(["", B2, R2 + "/bucket", R2 + "?query", R2 + ".example.org"])(
+	"Nix rejects an invalid R2 origin %s before signing",
+	async (endpoint) => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(
+			new Request(`${NIX}/${NARINFO}`),
+			{ ...env, NIX_R2_ENDPOINT: endpoint },
+			ctx,
+		);
+		await waitOnExecutionContext(ctx);
+		expect(response.status).toBe(500);
+		expect(outbound).toEqual([]);
+	},
+);
+
+test.each(["wrong", null])("Nix refuses a NAR with checksum %s even at the right size", async (checksum) => {
+	const headers = new Headers({
+		"Content-Length": String(NAR_BODY.length),
+		"Last-Modified": new Date(NOW).toUTCString(),
+	});
+	if (checksum !== null) headers.set("x-amz-checksum-sha256", checksum);
+	faults.set(`HEAD /nix-public-ci/${NAR}`, [new Response(null, { headers })]);
+	const result = await post(`${NIX}/push/narinfo`, { cache: "public-ci", narinfos: [narinfo] }, await nixToken());
+	expect(result.status).toBe(409);
+	expect(faults.size).toBe(0);
+	expect(objects.size).toBe(0);
+});
+
 test("Nix private objects require a static credential and are never served publicly", async () => {
 	objects.set(`/nix-private-moq-dev/${NARINFO}`, { body: "private narinfo" });
 	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
@@ -279,9 +315,9 @@ test("Nix private objects require a static credential and are never served publi
 	expect(res.headers.get("X-Cache-Worker-Version")).toBe(env.VERSION.id);
 	expect(await res.text()).toBe("private narinfo");
 	expect(new TextDecoder().decode(await (await route(`${NIX}/${NAR}`)).arrayBuffer())).toBe(NAR_BODY);
-	expect(outbound.every((url) => url.includes(B2))).toBe(true);
+	expect(outbound.every((url) => url.includes(R2))).toBe(true);
 
-	// An unavailable bucket's log line names B2's reason.
+	// An unavailable bucket's log line names R2's reason.
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	vi.spyOn(console, "warn").mockImplementation(() => {});
 	const xml = "<Error><Code>ServiceUnavailable</Code><Message>slow down</Message></Error>";
@@ -329,10 +365,10 @@ test("Nix private reads search only the token's accounts, in fixed order before 
 		expect(new TextDecoder().decode(await response.arrayBuffer())).toBe(body);
 	}
 	expect(await (await read(moqNarinfo, "kixel-reader")).text()).toBe("public narinfo");
-	expect(outbound.every((request) => request.includes(B2))).toBe(true);
+	expect(outbound.every((request) => request.includes(R2))).toBe(true);
 });
 
-/** A NAR body that breaks after its first `bytes` characters, as a reset B2 stream does. */
+/** A NAR body that breaks after its first `bytes` characters, as a reset R2 stream does. */
 function breaking(body: string, bytes: number): ReadableStream<Uint8Array> {
 	let pulls = 0;
 	return new ReadableStream({
@@ -343,7 +379,7 @@ function breaking(body: string, bytes: number): ReadableStream<Uint8Array> {
 	});
 }
 
-test("Nix answers single byte ranges of a cold B2 read with 206 or 416, and the whole object otherwise", async () => {
+test("Nix answers single byte ranges of a cold R2 read with 206 or 416, and the whole object otherwise", async () => {
 	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
 	const kept: Response[] = [];
 	vi.spyOn(caches, "default", "get").mockReturnValue({
@@ -400,6 +436,54 @@ test("Nix answers single byte ranges of a cold B2 read with 206 or 416, and the 
 	expect(head.headers.get("Accept-Ranges")).toBe("bytes");
 });
 
+test("Nix HEAD probes distinguish missing, denied and unavailable objects without opening bodies", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const probe = () => route(`${NIX}/${NAR}`, { method: "HEAD" });
+	const release = `HEAD /nix-public-release/${NAR}`;
+	expect((await probe()).status).toBe(404);
+	expect(outbound).toEqual([`HEAD ${R2}/nix-public-release/${NAR}`, `HEAD ${R2}/nix-public-ci/${NAR}`]);
+	faults.set(release, [new Response(null, { status: 502 })]);
+	expect((await probe()).status).toBe(503);
+	expect(errors.mock.calls.flat().join(" ")).toContain(`nix-public-release/${NAR} answered 502`);
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	faults.set(release, [new Response(null, { status: 403 })]);
+	expect((await probe()).status).toBe(500);
+	faults.set(release, [new Response(null, { status: 502 })]);
+	const hit = await probe();
+	expect(hit.status).toBe(200);
+	expect(hit.body).toBeNull();
+	expect(hit.headers.get("Content-Length")).toBe(String(NAR_BODY.length));
+	expect(outbound.every((call) => call.startsWith("HEAD "))).toBe(true);
+});
+
+test("Nix repeat pushes parse CI narinfos and probe only headers elsewhere", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const token = await nixToken();
+	const ci = `${R2}/nix-public-ci`;
+	const release = `${R2}/nix-public-release`;
+	const check = async (action: string) => {
+		outbound.length = 0;
+		return post(`${NIX}/push/${action}`, { cache: "public-ci", hashes: [HASH] }, token);
+	};
+	objects.set(`/nix-public-release/${NARINFO}`, { body: "release" });
+	for (const action of ["missing", "refresh"]) {
+		expect((await check(action)).status).toBe(200);
+		expect(outbound.filter((call) => call.includes(R2))).toEqual([
+			`GET ${ci}/${NARINFO}`,
+			`HEAD ${release}/${NARINFO}`,
+		]);
+	}
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	for (const action of ["missing", "refresh"]) {
+		expect((await check(action)).status).toBe(200);
+		expect(outbound).toEqual([`GET ${ci}/${NARINFO}`, `HEAD ${ci}/${NAR}`]);
+		faults.set(`HEAD /nix-public-ci/${NAR}`, [new Response(null, { status: 403, headers: { "cf-ray": "ray-1" } })]);
+		expect((await check(action)).status).toBe(500);
+		expect(errors.mock.calls.at(-1)?.[0]).toContain(`nix-public-ci answered 403 to HEAD ${NAR} (request ray-1)`);
+	}
+});
+
 test("Nix resumes a broken ranged read from where it broke, up to the range's end", async () => {
 	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
 	vi.spyOn(console, "error").mockImplementation(() => {});
@@ -438,7 +522,7 @@ test("Nix slices warm edge hits and refills entries kept without an ETag", async
 	const body = "0123456789";
 	objects.set(`/nix-public-ci/${key}`, { body });
 	const edge = new Request(`${NIX}/${key}`);
-	// An entry kept before the cache sent ETags is read from B2 again.
+	// An entry kept before the cache sent ETags is read from R2 again.
 	await caches.default.put(
 		edge,
 		new Response("stale", {
@@ -447,7 +531,7 @@ test("Nix slices warm edge hits and refills entries kept without an ETag", async
 	);
 	const first = await route(`${NIX}/${key}`, { headers: { Range: "bytes=1-3" } });
 	expect(await first.text()).toBe("123");
-	expect(outbound).toContain(`GET ${B2}/nix-public-ci/${key}`);
+	expect(outbound).toContain(`GET ${R2}/nix-public-ci/${key}`);
 	const refilled = await caches.default.match(edge);
 	expect(refilled?.headers.get("ETag")).toBe('"etag"');
 	expect(await refilled?.text()).toBe(body);
@@ -518,6 +602,31 @@ test.each([
 		for (const key of copies) expect(objects.get(`/nix-public-ci/${key}`)?.modified).toBe(NOW);
 	},
 );
+
+test("Nix refresh copies a shared NAR once before all its stale narinfos", async () => {
+	// Seven paths exceed the six workers, so the last one finds an already completed copy.
+	const hashes = Array.from({ length: 7 }, (_, i) => String(i).repeat(32));
+	const nar = `/nix-public-ci/${NAR}`;
+	const infos = hashes.map((hash) => {
+		const key = `/nix-public-ci/${hash}.narinfo`;
+		objects.set(key, { body: narinfo.replace(HASH, hash), modified: NOW - 8 * DAY });
+		return key;
+	});
+	const credential = await nixToken();
+	const refresh = () => post(`${NIX}/push/refresh`, { hashes }, credential);
+	const missing = await refresh();
+	expect(missing.status).toBe(409);
+	expect(await missing.json()).toMatchObject({ missing: hashes });
+	expect(copied).toEqual([]);
+	expect(outbound.filter((call) => call === `PUT ${R2}${nar}`)).toHaveLength(1);
+
+	objects.set(nar, { body: NAR_BODY });
+	const res = await refresh();
+	expect(res.status).toBe(200);
+	expect(await res.json()).toEqual({ hashes: Object.fromEntries(hashes.map((hash) => [hash, "refreshed"])) });
+	expect(copied[0]).toBe(nar);
+	expect(copied.slice(1).sort()).toEqual(infos);
+});
 
 test("Nix refresh answers release-only paths and names paths whose CI NAR or narinfo is gone", async () => {
 	const other = `${"1".repeat(32)}`;
@@ -595,7 +704,7 @@ test.each([
 	).toBe(true);
 });
 
-test("Nix names B2's reason when it refuses a NAR check, and a resent batch stores what a failed one left", async () => {
+test("Nix names R2's reason when it refuses a NAR check, and a resent batch stores what a failed one left", async () => {
 	const narinfos = { cache: "private", narinfos: [narinfo, narinfo.replace(HASH, "1".repeat(32))] };
 	const oidc = await nixToken({ repository_visibility: "private" });
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -625,7 +734,7 @@ test("Nix names B2's reason when it refuses a NAR check, and a resent batch stor
 	expect(objects.get(`${bucket}/${"1".repeat(32)}.narinfo`)?.body).toContain("Sig: nix.test-moq-dev-1:");
 });
 
-test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail naming B2's code after the last", async () => {
+test("Nix pushes resend R2 calls answered 429, 500, or 503 a few times, and fail naming R2's code after the last", async () => {
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	const xml = (code: string) => `<Error><Code>${code}</Code><Message>incident id 1</Message></Error>`;
 	const fail = (key: string, ...statuses: number[]) =>
@@ -642,7 +751,7 @@ test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail
 
 	// Recovering within the tries: the narinfo read on the second, the NAR read on the third.
 	fail(`GET /nix-public-ci/${NARINFO}`, 503);
-	fail(`GET /nix-public-ci/${NAR}`, 429, 500);
+	fail(`HEAD /nix-public-ci/${NAR}`, 429, 500);
 	const recovered = await missing([HASH]);
 	expect(recovered.status).toBe(200);
 	expect(await recovered.json()).toEqual({ missing: [] });
@@ -653,7 +762,7 @@ test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail
 	expect(Math.max(...waits)).toBeGreaterThanOrEqual(250);
 	expect(Math.max(...waits)).toBeLessThan(750);
 
-	// Failing every try fails the request, naming B2's code, and sends no fourth.
+	// Failing every try fails the request, naming R2's code, and sends no fourth.
 	waits = [];
 	fail(`GET /nix-public-ci/${NARINFO}`, 500, 503, 500, 200);
 	expect((await missing([HASH])).status).toBe(500);
@@ -663,6 +772,15 @@ test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail
 		`nix-public-ci answered 500 (InternalError: incident id 1) to GET ${NARINFO}`,
 	);
 	faults.clear();
+
+	// R2 throttles repeated writes to one key for a second.
+	waits = [];
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
+	fail(`PUT /nix-public-ci/${NAR}`, 429, 429);
+	expect((await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await nixToken())).status).toBe(200);
+	expect(waits).toHaveLength(2);
+	expect(waits[0]).toBeGreaterThanOrEqual(1000);
+	expect(waits[1]).toBeGreaterThanOrEqual(2000);
 
 	// A copy's 524 is not resent.
 	waits = [];
@@ -674,7 +792,7 @@ test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail
 	expect(waits).toEqual([]);
 });
 
-test("Nix reads resend B2's brief refusals, answering 503 only once a bucket refused every try", async () => {
+test("Nix reads resend R2's brief refusals, answering 503 only once a bucket refused every try", async () => {
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
 	const refuse = (key: string, ...statuses: number[]) =>
@@ -693,7 +811,7 @@ test("Nix reads resend B2's brief refusals, answering 503 only once a bucket ref
 	expect(await hit.text()).toBe(narinfo);
 	expect(waits).toHaveLength(1);
 	expect(warnings.mock.calls.map((call) => call[0])).toEqual([
-		`B2 answered 503, resending: GET ${B2}/nix-public-release/${NARINFO}`,
+		`R2 answered 503, resending: GET ${R2}/nix-public-release/${NARINFO}`,
 	]);
 
 	// A NAR whose own bucket recovers on its third try, after a 429 and a 500.
@@ -756,7 +874,7 @@ test("Nix reads resend B2's brief refusals, answering 503 only once a bucket ref
 	expect(new TextDecoder().decode(await (await route(`${NIX}/${NAR}`)).arrayBuffer())).toBe(NAR_BODY);
 	expect(faults.size).toBe(0);
 	expect(waits).toEqual([]);
-	expect(errors.mock.calls.at(-1)?.[0]).toContain(`Nix cache edge fill failed: ${NIX}/${NAR}: B2 answered 503`);
+	expect(errors.mock.calls.at(-1)?.[0]).toContain(`Nix cache edge fill failed: ${NIX}/${NAR}: R2 answered 503`);
 });
 
 test.each([

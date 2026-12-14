@@ -18,7 +18,7 @@ const HASH = new RegExp(`^sha256:(${SHA256})$`);
 /** Nix's base-32 digits, in order. */
 const DIGITS = "0123456789abcdfghijklmnpqrsvwxyz";
 
-/** The SHA-256 a NAR's key names, base64 as S3's `x-amz-checksum-sha256` takes it, so B2 refuses any other bytes. */
+/** The SHA-256 a NAR's key names, base64 as S3's `x-amz-checksum-sha256` takes it, so R2 refuses any other bytes. */
 export function narChecksum(key: string): string {
 	const text = NAR.exec(key)?.[1];
 	if (text === undefined) throw new Error(`not a NAR key: ${key}`);

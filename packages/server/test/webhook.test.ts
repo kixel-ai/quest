@@ -5,6 +5,7 @@ import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfi
 import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
+import { identity, observation } from "../src/shared/repositories";
 import { seedIssues } from "../src/shared/issues";
 import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { pins } from "../src/shared/releases";
@@ -12,9 +13,10 @@ import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, repositoryId, session, sha } from "./seed";
+import { admit, pull as seedPull, repositoryId, session, sha } from "./seed";
 
 let db: Connection;
+let reader: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let refWrite: Promise<void> | undefined;
 let tagReads = 0;
@@ -26,7 +28,7 @@ const culpritReads: string[] = [];
 const culpritPulls = new Map<string, Record<string, unknown> | null>();
 let culprits: Lookups;
 beforeAll(async () => {
-	({ db } = await sharedClickHouse());
+	({ db, reader } = await sharedClickHouse());
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	culprits = lookups(db, async (repository, number) => {
 		const key = `${repository}#${number}`;
@@ -105,7 +107,7 @@ test("an authenticated delivery of an ignored event type answers 204 with no out
 	try {
 		for (const invalid of [null, "0".repeat(64)])
 			expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
-		expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
+		expect((await deliver("check_run", bytes, "i")).status).toBe(204);
 		expect(outbound).not.toHaveBeenCalled();
 	} finally {
 		outbound.mockRestore();
@@ -157,6 +159,137 @@ test("a failed local write fails the delivery so GitHub redelivers it", async ()
 	}
 });
 
+test("workflow deliveries fold sparse states across merges and join only the exact run attempt", async () => {
+	const repository = { id: repositoryId("org/actions"), full_name: "org/actions" };
+	await admit(db, repository.full_name);
+	const created_at = "2020-01-01T00:00:00Z";
+	const started_at = "2020-01-01T00:01:00Z";
+	const completed_at = "2020-01-01T00:02:00Z";
+	const job = {
+		id: 11,
+		run_id: 42,
+		run_attempt: 1,
+		name: "build",
+		workflow_name: null,
+		head_branch: null,
+		created_at,
+		started_at: null,
+		completed_at: null,
+		runner_name: null,
+		runner_group_name: null,
+		labels: ["self-hosted"],
+		html_url: "https://github.com/org/actions/actions/runs/42/job/11",
+	};
+	const post = async (event: string, action: string, data: object, guid: string, repo = repository) => {
+		const bytes = Buffer.from(JSON.stringify({ action, repository: repo, ...data }));
+		expect((await deliver(event, bytes, guid)).status).toBe(204);
+	};
+	const sendJob = (status: string, fields: object, guid = status, repo = repository) =>
+		post("workflow_job", status, { workflow_job: { ...job, status, ...fields } }, guid, repo);
+	await sendJob("completed", { completed_at, conclusion: "success" });
+	// Redelivery uses the original GUID and bytes.
+	await sendJob("completed", { completed_at, conclusion: "success" });
+	await sendJob("in_progress", { started_at, runner_name: "worker" });
+	await sendJob("in_progress", { runner_group_name: "deploy" }, "group");
+	await sendJob("queued", {});
+	await sendJob("waiting", {});
+	await sendJob(
+		"completed",
+		{ id: 12, run_attempt: 2, conclusion: "cancelled", runner_name: "", runner_group_name: "", completed_at },
+		"rerun",
+	);
+	await insert(db, "repository_names", [
+		{ repository_id: 999999, name: "outside/repo", at: created_at, source: "seed" },
+	]);
+	await sendJob("queued", {}, "outside", { id: 999999, full_name: "outside/repo" });
+	await exec(db, "OPTIMIZE TABLE workflow_jobs FINAL");
+	const run = {
+		id: 42,
+		run_attempt: 2,
+		event: "merge_group",
+		status: "completed",
+		created_at,
+		updated_at: completed_at,
+	};
+	await post("workflow_run", "completed", { workflow_run: run, workflow: { path: "deploy.yml" } }, "second");
+	const jobs = () =>
+		rows(
+			reader,
+			`SELECT repository, run_attempt, status, conclusion, runner_name, runner_group_name,
+		dateDiff('second', created_at, started_at) AS wait, completed_at IS NOT NULL AS finished, workflow_path, event
+		FROM v_workflow_jobs ORDER BY run_attempt`,
+		);
+	const first = {
+		repository: "org/actions",
+		run_attempt: 1,
+		status: "completed",
+		conclusion: "success",
+		runner_name: "worker",
+		runner_group_name: "deploy",
+		wait: 60,
+		finished: 1,
+		workflow_path: null,
+		event: null,
+	};
+	const second = {
+		...first,
+		run_attempt: 2,
+		conclusion: "cancelled",
+		runner_name: null,
+		runner_group_name: null,
+		wait: null,
+		workflow_path: "deploy.yml",
+		event: "merge_group",
+	};
+	expect(await jobs()).toEqual([first, second]);
+	await post("workflow_run", "completed", { workflow_run: { ...run, run_attempt: 1, path: "first.yml" } }, "first");
+	await post(
+		"workflow_run",
+		"requested",
+		{ workflow_run: { ...run, run_attempt: 1, status: "queued", updated_at: created_at } },
+		"late",
+	);
+	await post(
+		"workflow_run",
+		"in_progress",
+		{ workflow_run: { ...run, run_attempt: 1, status: "in_progress" } },
+		"tie",
+	);
+	expect(await rows(reader, "SELECT repository_id FROM repository_names WHERE source LIKE 'workflow%'")).toEqual([]);
+	await insert(db, "repository_names", [
+		{ repository_id: repository.id, name: "org/new", at: completed_at, source: "seed" },
+	]);
+	expect(await jobs()).toEqual([
+		{ ...first, repository: "org/new", workflow_path: "first.yml", event: "merge_group" },
+		{ ...second, repository: "org/new" },
+	]);
+	expect(
+		await rows(
+			reader,
+			`SELECT repository, jobs_latest_at IS NOT NULL AS jobs, runs_latest_at IS NOT NULL AS runs
+		FROM v_workflow_ingestion_coverage WHERE repository IN ('org/new', 'org/base', 'outside/repo') ORDER BY repository`,
+		),
+	).toEqual([
+		{ repository: "org/base", jobs: 0, runs: 0 },
+		{ repository: "org/new", jobs: 1, runs: 1 },
+	]);
+	expect(
+		await rows(
+			reader,
+			`SELECT stream, status, latest_at > observed_at AS delayed, toSecond(observed_at) AS seconds,
+		toMinute(observed_at) AS minutes FROM ui_ingestion_health WHERE days = 1 AND stream LIKE 'workflow%' ORDER BY stream`,
+		),
+	).toEqual(
+		["workflow_jobs", "workflow_runs"].map((stream) => ({
+			stream,
+			status: "quiet",
+			delayed: 1,
+			seconds: 0,
+			minutes: 2,
+		})),
+	);
+});
+
 const repo = "org/base";
 const old = "2026-01-01T00:00:00Z";
 const newer = "2026-01-02T00:00:00Z";
@@ -166,7 +299,7 @@ const fix = {
 	state: "open",
 	draft: true,
 	head: { ref: "quest/m0/a", sha: sha(1), repo: { id: repositoryId(repo), full_name: repo } },
-	base: { ref: "main" },
+	base: { ref: "main", repo: { default_branch: "main" } },
 	user: { login: "actor" },
 	body: "## Models\n- Size: M\n\n## Waiting\n- Maintainer (action): check\n\n## Caused by\n- other/project#3 - wrong (found by check; severity high; replaces https://github.com/other/project/pull/4)",
 	created_at: old,
@@ -794,6 +927,125 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 		{ quest: "quest/m0/q3.md", claim_url: url(3) },
 		{ quest: "quest/m0/q4.md", claim_url: url(4) },
 	]);
+});
+
+test("a quest merged into another base stays claimed, by its branch and then its retirement PR, until that PR merges", async () => {
+	const repository = "org/retire";
+	const id = repositoryId(repository);
+	const at = "2026-01-02T00:00:00Z";
+	const pr = (number: number, ref: string, base: string) => ({
+		...fix,
+		number,
+		draft: false,
+		body: "",
+		head: { ref, sha: sha(number), repo: { id, full_name: repository } },
+		base: { ref: base, repo: { default_branch: "main" } },
+		created_at: at,
+		updated_at: at,
+	});
+	const merged = (p: ReturnType<typeof pr>) => ({ ...p, state: "closed", closed_at: at, merged_at: at });
+	let deliveries = 0;
+	const post = (p: object, action: string) =>
+		deliver(
+			"pull_request",
+			Buffer.from(
+				JSON.stringify({
+					action,
+					pull_request: p,
+					repository: { id, full_name: repository },
+					sender: { login: "actor" },
+				}),
+			),
+			`retire-${++deliveries}`,
+		);
+	const branch = (head_ref: string, head_sha: string, deleted: boolean, version: number) =>
+		insert(db, "claim_branches", [
+			{ repository, repository_id: id, head_ref, head_sha, deleted, version, delivery: "push" },
+		]);
+	const claims = () => rows(db, `SELECT quest, claim_url FROM v_claims WHERE repository_id = ${id} ORDER BY quest`);
+	const release = pr(1, "quest/m0/backport", "release");
+	const main = pr(2, "quest/m0/fix", "main");
+	await branch("quest/m0/backport", sha(1), false, 1);
+	await branch("quest/m0/fix", sha(2), false, 1);
+	await post(release, "opened");
+	await post(main, "opened");
+	await post(merged(release), "closed");
+	await post(merged(main), "closed");
+	// A merge into main frees its branch; one into the release branch does not, as `held()` decides.
+	expect(await claims()).toEqual([{ quest: "quest/m0/backport.md", claim_url: "quest/m0/backport" }]);
+	// GitHub deletes the merged branch, and the open retirement PR into main holds the quest instead.
+	const retirement = pr(3, "retire/quest/m0/backport", "main");
+	await post(retirement, "opened");
+	await branch("quest/m0/backport", sha(1), true, 2);
+	const url = `https://github.com/${repository}/pull/3`;
+	expect(await claims()).toEqual([{ quest: "quest/m0/backport.md", claim_url: url }]);
+	await post(merged(retirement), "closed");
+	expect(await claims()).toEqual([]);
+});
+
+test("a landing recorded without its default branch is judged by the one its repository's rows record", async () => {
+	const repository = "org/legacy";
+	const id = repositoryId(repository);
+	const branches = ["quest/m0/main", "quest/m0/release", "quest/m0/current"];
+	await insert(
+		db,
+		"claim_branches",
+		branches.map((head_ref, i) => ({
+			repository,
+			repository_id: id,
+			head_ref,
+			head_sha: sha(i + 1),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		})),
+	);
+	const at = new Date().toISOString().slice(0, 19).replace("T", " ");
+	const landed = (number: number, base: string) => {
+		// Written before 0052, the row has no default branch and reads as NULL.
+		const { default_branch: _, ...row } = seedPull({
+			repository,
+			number,
+			head_ref: branches[number - 1],
+			head_sha: sha(number),
+			head_repository_id: id,
+			state: "merged",
+			merged_at: at,
+			closed_at: at,
+			base,
+		});
+		return row;
+	};
+	const claims = () => rows(db, `SELECT quest FROM v_claims WHERE repository_id = ${id} ORDER BY quest`);
+	await insert(db, "pulls", [landed(1, "main"), landed(2, "release")]);
+	// No row of the repository records its default branch yet, so no landing frees a branch.
+	expect(await claims()).toEqual([
+		{ quest: "quest/m0/current.md" },
+		{ quest: "quest/m0/main.md" },
+		{ quest: "quest/m0/release.md" },
+	]);
+	// The startup listing supplies the default even if the repository never gets another PR.
+	const repo = identity({ id, full_name: repository, default_branch: "main" });
+	await insert(db, "repository_names", [observation(repo, new Date().toISOString(), "seed")]);
+	expect(await claims()).toEqual([{ quest: "quest/m0/current.md" }, { quest: "quest/m0/release.md" }]);
+	await insert(db, "pulls", [
+		seedPull({
+			repository,
+			number: 3,
+			head_ref: "quest/m0/current",
+			head_sha: sha(3),
+			head_repository_id: id,
+			quest: "quest/m0/current.md",
+		}),
+	]);
+	expect(
+		await rows(db, `SELECT number, default_branch FROM pulls FINAL WHERE repository_id = ${id} ORDER BY number`),
+	).toEqual([
+		{ number: 1, default_branch: null },
+		{ number: 2, default_branch: null },
+		{ number: 3, default_branch: "main" },
+	]);
+	expect(await claims()).toEqual([{ quest: "quest/m0/current.md" }, { quest: "quest/m0/release.md" }]);
 });
 
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {

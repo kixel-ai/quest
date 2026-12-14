@@ -1534,7 +1534,6 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 				dependents: 1,
 				ready: true,
 				gates: { alone: 1, jointly: 0 },
-				advise: false,
 				waits: [
 					{
 						line: expect.any(Number),

@@ -459,7 +459,7 @@ test("the running A/Bs and their shares are the ones `quest` draws with", () => 
 			const path = `quest/m1/draw-${i}.md`;
 			const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
 			expect(preStartAdvice(path, size, "code"), `${size} ${path}`).toBe(
-				experiment !== undefined && byte < experiment.arms.advised!,
+				experiment === undefined ? undefined : byte < experiment.arms.advised!,
 			);
 		}
 	}

@@ -173,14 +173,14 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}],"advise":false}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
-`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
+`cohort`, the ranked `models` that run it, and the optional `advise` draw, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -190,9 +190,9 @@ Invalid trees fail with diagnostics and no ranking.
 your checkout, so a stale checkout cannot offer a finished or deleted quest.
 It then drops quests someone already holds: the quest's branch on the
 upstream repository, or an open PR from that branch in any repository, forks
-included. A branch whose tip is the head of a merged PR holds nothing, since
-its work landed, as is one Kixel Quest's queue closed after landing it (see
-`quest start`); any other closed, unmerged PR's branch still holds its quest. It
+included. A branch is free when its tip landed on the default branch through
+GitHub or Kixel Quest's queue (see `quest start`). An open retirement PR
+keeps a backport claimed even after GitHub deletes the original branch. It
 lists each one it skips on stderr, a held waiting quest included (a
 `--cleared` claim leaves its waits on the base until it lands), with its PR and
 how long ago that PR was last active, so you can decide whether a stale claim should be taken over.
@@ -335,8 +335,8 @@ fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
 blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
 and one someone else holds; a rejected push means
 another claimer got there first, and when two PRs race, the earliest open one
-keeps the claim and the later one is closed. A branch left at a merged PR's
-head is replaced, with a lease on that tip. A branch named after the claim
+keeps the claim and the later one is closed. A branch left at a PR head that landed on
+the default branch is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
 whether it is a merged PR's head, and leaves it in place. A PR counts as merged
@@ -357,8 +357,9 @@ maintainer settles those, by deleting them on the default branch.
 as a release or `stable` branch, and opens the draft PR against it, failing when
 the upstream has no such branch. Readiness, the claim's branch, and the claim
 check still come from the default branch, so a quest is claimed once whichever
-branch it targets. Once that PR merges, delete the quest on the default branch
-in a deletion-only PR linking it.
+branch it targets. Before that PR lands, `quest merge` opens the deletion-only
+PR retiring the quest on the default branch, whose open PR holds the claim once
+GitHub deletes the quest's branch, and lands it only after that PR merges.
 
 ```sh
 quest start --base stable quest/m2/port-fix.md
@@ -938,7 +939,18 @@ online reviewer's that a ruleset requires (GitHub's review decision is
 for the approval, and refuses where nothing would wait, since an admin's token
 would merge or enqueue past the requirement.
 It also refuses while a [signal](#signals-that-hold-a-head) holds the head,
-naming each. A head is protected when its change from its merge base with the
+naming each. Before a PR from a quest's branch lands on another base, such as
+one `quest start --base` opened, it opens that quest's retirement PR from
+`retire/<quest branch>` into the default branch, built on its tip and only
+deleting the quest in whichever quest tree on that tip holds it, or reuses the
+open one, and lands only once that PR is listed open, since it holds the claim
+after GitHub deletes the quest's branch. If deleting the quest would break
+`quest check`, fix the reported links on the default branch before landing
+the backport. Keep the retirement PR open until it merges. Closing it early
+can release the claim. It refuses a retirement PR until the
+PR its body names merges into another base. Kixel Quest's merge tap refuses
+both kinds of PR, and its queue never picks one on its own, leaving them to
+`quest merge`. A head is protected when its change from its merge base with the
 base touches a [protected path](#protected-paths) or reaches GitHub's 300-file
 compare limit. A protected head lands only once the newest `quest review`
 status, by when it was set, that a user with write access set on that head or on
@@ -2307,8 +2319,9 @@ Kixel Quest picks the cache from the token, and refuses every other run:
   create or move it;
 - a private repository's run writes only the private cache.
 
-A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
-`503`, is sent again at most twice; any other failure fails the push at once.
+Quest retries requests to Kixel Quest on `500` or `503` and uploads to R2 on
+`429`, `500` or `503`. It retries twice at most, after one and five seconds.
+Other failures stop the push immediately.
 
 ### Post CI results
 
@@ -2662,7 +2675,7 @@ No writer A/B is running. New quests have `null` for `arm` and `cohort`.
 PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
 Iterates on either arm now use the current size's ladder.
 
-Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for `XS`/`S` and `advice` quests).
+Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for the remaining 25%). The field is absent for `XS`/`S` and `advice` quests.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -3273,7 +3286,7 @@ them or a meaningfully simpler alternative exists. The maintainer requests
 branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
 pre-start `quest advise --quest <path>` on ready `code` quests marked
 `advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
-`M`/`L`/`XL`, 0% of `XS`/`S` and `advice` quests).
+`M`/`L`/`XL`, with `XS`/`S` and `advice` quests outside the experiment).
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3881,7 +3894,8 @@ routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity
 (`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
 hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
-`--arm` and `--cohort`.
+`--arm` and `--cohort`. For starts, pass `--plan-advice advised` for `advise: true` or
+`--plan-advice control` for `false`. Omit it when the draw is absent.
 
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while
