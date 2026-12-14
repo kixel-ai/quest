@@ -19,9 +19,6 @@ export const codexReset = new Date(2026, 10, 5, 15, 15).toISOString().replace(".
  * `upstream/widget`, whose root holds the quest tree, and the PRs are upstream's. Returns the PR bodies
  * each PATCH wrote.
  */
-/** What a run on GitHub alone prints, since `onGitHub` keeps the reads of a repository Kixel Quest serves there. */
-export const OVERRIDDEN = `quest: QUEST_FORGE=github spends your GitHub quota on reads Kixel Quest (${KIXEL}) may serve; set it only to rerun a command Kixel Quest failed\n`;
-
 /** An open PR from `feature` into `main`, from `acme/widget` unless `head` names another repository. */
 export type FakePull = {
 	number: number;
@@ -45,7 +42,7 @@ export function onGitHub(
 	statuses: { sha: string; state: string; context: string; description: string; target_url: string }[];
 	/** The repository each of `statuses` was set in. */
 	attestedIn: string[];
-	forkMergeBase: string | undefined;
+	liveForkTip: string | undefined;
 	/** The fork's base tip on GitHub, by default the checkout's fetched one. */
 	forkBaseTip: string | undefined;
 	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
@@ -76,7 +73,7 @@ export function onGitHub(
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
 		attestedIn: [] as string[],
 		posts: [] as WorkerReviewUpload[],
-		forkMergeBase: undefined as string | undefined,
+		liveForkTip: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
 		lagging: 0,
@@ -127,30 +124,80 @@ export function onGitHub(
 		if (url.pathname === "/repos/upstream/widget") return json(info("upstream", null));
 		if (url.pathname.startsWith("/repos/upstream/widget/contents/"))
 			return url.pathname.endsWith("/contents/quest/README.md") ? json({}) : json({}, 404);
-		const listed = /^\/repos\/(acme|upstream)\/widget\/pulls$/.exec(url.pathname);
-		if (listed && (listed[1] === owner || fork)) {
-			expect(url.searchParams.get("state")).toBe("open");
-			const at = listed[1]!;
-			if (at === owner) {
-				writes.upstreamLists++;
-				writes.listing?.(writes.upstreamLists);
-			}
+		if (url.pathname === "/graphql") {
+			const { query, variables } = JSON.parse(String(init?.body));
+			const { owner: at, number, sha } = variables;
 			const pulls = at === owner ? upstreamPulls : forkPulls;
-			const row = ({ head, sha, author: _, base: __, ...p }: FakePull, ref: string, base: string) => ({
-				...p,
-				html_url: `https://github.com/${at}/widget/pull/${p.number}`,
-				head: { ref, repo: { full_name: head ?? "acme/widget" }, ...(sha === undefined ? {} : { sha }) },
-				base: { ref: base },
-				draft: false,
-				created_at: "2026-10-01T00:00:00Z",
-				updated_at: "2026-10-01T00:00:00Z",
-			});
-			// The record's PR among others: one from another branch, and one from the same branch into another base.
-			return json([
-				...pulls.map((p) => row(p, p.branch ?? "feature", p.base ?? "main")),
-				row({ number: 90, body: "other" }, "other", "main"),
-				row({ number: 91, body: "other" }, "feature", "release"),
-			]);
+			const result = (repository: object) => json({ data: { repository } });
+			if (query.includes("query QuestParent(")) return result({ object: { oid: baseTip } });
+			if (query.includes("query ReviewBase("))
+				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
+			if (query.includes("query LatestReview(")) {
+				let i = writes.statuses.length - writes.lagging - 1;
+				while (i >= 0 && (writes.statuses[i]!.sha !== sha || writes.statuses[i]!.context !== "quest review"))
+					i--;
+				const item = writes.statuses[i];
+				return result({
+					object: {
+						status: item
+							? {
+									context: {
+										id: `SC_${i + 1}`,
+										state: item.state.toUpperCase(),
+										targetUrl: item.target_url,
+										description: item.description,
+										createdAt: created[i] ?? new Date().toISOString(),
+									},
+								}
+							: null,
+					},
+				});
+			}
+			if (query.includes("query ReviewPull(")) {
+				const pr = pulls.find((p) => p.number === number);
+				return result({
+					nameWithOwner: at + "/widget",
+					pullRequest: {
+						number,
+						state: pr ? "OPEN" : "CLOSED",
+						headRefOid: pr?.sha,
+						baseRefName: pr?.base ?? "main",
+						body: pr?.body ?? "",
+						author: { __typename: "User", login: pr?.author?.login ?? "acme" },
+						authorAssociation: pr?.author?.association ?? "OWNER",
+					},
+				});
+			}
+			if (query.includes("query LandingComments("))
+				return result({ pullRequest: { comments: { nodes: [], pageInfo: { hasNextPage: false } } } });
+			if (query.includes("query OpenPulls(")) {
+				if (at === owner) {
+					writes.upstreamLists++;
+					writes.listing?.(writes.upstreamLists);
+				}
+				const row = (p: FakePull) => ({
+					number: p.number,
+					body: p.body ?? "",
+					url: `https://github.com/${at}/widget/pull/${p.number}`,
+					headRefName: p.branch ?? "feature",
+					headRepository: { nameWithOwner: p.head ?? "acme/widget" },
+					headRefOid: p.sha ?? "0".repeat(40),
+					baseRefName: p.base ?? "main",
+					isDraft: false,
+					createdAt: "2026-10-01T00:00:00Z",
+					updatedAt: "2026-10-01T00:00:00Z",
+				});
+				return result({
+					pullRequests: {
+						pageInfo: { hasNextPage: false },
+						nodes: [
+							...pulls.map(row),
+							row({ number: 90, body: "other", branch: "other" }),
+							row({ number: 91, body: "other", base: "release" }),
+						],
+					},
+				});
+			}
 		}
 		const at = /^\/repos\/(acme|upstream)\/widget\/pulls\/(\d+)$/.exec(url.pathname);
 		const patched = at && (at[1] === owner || fork) ? [at[0], at[2]] : null;
@@ -161,15 +208,6 @@ export function onGitHub(
 			holding.find((p) => p.number === Number(patched[1]))!.body = body;
 			return json({});
 		}
-		// GitHub's merge base for a fork PR's head, by default the checkout's own; `forkMergeBase` stands in for a fork
-		// whose base moved past what the checkout fetched.
-		const compared = /^\/repos\/acme\/widget\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
-		if (compared && fork)
-			return json({
-				merge_base_commit: {
-					sha: writes.forkMergeBase ?? git(repo, "merge-base", "origin/main", compared[1]!),
-				},
-			});
 		const attested = /^\/repos\/(acme|upstream)\/widget\/statuses\/([0-9a-f]{40})$/.exec(url.pathname);
 		if (attested && (attested[1] === owner || fork) && init?.method === "POST") {
 			if (writes.forbidden) return json({ message: "Resource not accessible by integration" }, 403);
@@ -193,21 +231,6 @@ export function onGitHub(
 					.filter((status) => status.sha === statusList[2])
 					.reverse(),
 			);
-		if (patched && (init?.method ?? "GET") === "GET") {
-			const pull = holding.find((p) => p.number === Number(patched[1]));
-			// A PR that left the open list closed unmerged, as one replaced by another.
-			if (pull === undefined) return json({ number: Number(patched[1]), merged_at: null, state: "closed" });
-			return json({
-				merged_at: null,
-				state: "open",
-				number: pull.number,
-				base: { ref: pull.base ?? "main", repo: { full_name: at![1] + "/widget" } },
-				head: { ref: pull.branch ?? "feature", sha: pull.sha },
-				body: pull.body,
-				user: { login: pull.author?.login ?? "acme", type: "User" },
-				author_association: pull.author?.association ?? "OWNER",
-			});
-		}
 		// The land gate's reads: each commit's newest `quest review` status, set by `setter`.
 		if (url.pathname === "/graphql") {
 			const { query, variables } = JSON.parse(String(init?.body));

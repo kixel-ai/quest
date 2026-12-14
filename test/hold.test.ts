@@ -107,6 +107,15 @@ class FakePull {
 	forbidden = new Set<string>();
 	/** The `quest review` status on each commit, as GraphQL's `StatusContext` gives it. */
 	statuses: Record<string, ObjectValue> = {};
+	backport = {
+		number: 4,
+		url: "https://github.com/example/project/pull/4",
+		state: "MERGED",
+		headRefName: "quest/m0/example",
+		headRefOid: "6".repeat(40),
+		baseRefName: "release",
+		mergeCommit: { oid: "7".repeat(40) },
+	};
 	/** A real repository's commits, trees, blobs, and comparisons other than the head's with the base. */
 	git?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
 	private clock = Date.parse("2026-10-21T12:00:00Z");
@@ -276,6 +285,12 @@ class FakePull {
 				this.queueEntry = this.entry();
 			}
 			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
+		}
+		if (query.includes("query Backport") || query.includes("query LandingComments")) {
+			expect(variables.number).toBe(this.backport.number);
+			const comments = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+			const pullRequest = query.includes("query Backport") ? this.backport : { comments };
+			return { data: { repository: { pullRequest } } };
 		}
 		if (query.includes("query ReviewStatuses"))
 			return {
@@ -1414,8 +1429,6 @@ class Retirements {
 	others = ["quest/README.md", "src/a.ts"];
 	/** The files `main...retire/quest/m0/example`, and so its open PR, changes. */
 	files: ObjectValue[] = [{ filename: Retirements.QUEST, status: "removed" }];
-	/** Other PRs by number, as REST returns them. */
-	pulls: Record<number, ObjectValue> = {};
 	/** Whether GitHub lists open PRs yet; it may not right after one opens. */
 	listed = true;
 
@@ -1441,14 +1454,13 @@ class Retirements {
 		const numbered = /^\/pulls\/(\d+)$/.exec(path);
 		if (numbered && Number(numbered[1]) !== 7) {
 			const number = Number(numbered[1]);
-			const found = this.open.find((pull) => pull.number === number) ?? this.pulls[number];
+			const found = this.open.find((pull) => pull.number === number);
 			if (method === "PATCH") {
 				found!.body = body.body;
 				writes.push(`edit #${number}`);
 			}
 			return Response.json(found);
 		}
-		if (/^\/issues\/\d+\/comments$/.test(path)) return Response.json([]);
 		if (path === `/git/ref/heads/${Retirements.BRANCH}`) {
 			const sha = this.refs.get(Retirements.BRANCH);
 			return sha === undefined ? Response.json({}, { status: 404 }) : Response.json({ object: { sha } });
@@ -1650,32 +1662,23 @@ describe("merge --land of a --base claim", () => {
 		pull.branch = Retirements.BRANCH;
 		pull.files = [Retirements.QUEST];
 		pull.removed.add(Retirements.QUEST);
-		const github = new Retirements(pull);
-		const backport = "https://github.com/example/project/pull/4";
+		new Retirements(pull);
+		const merged = pull.backport;
+		const backport = merged.url;
 		const named = retirementBody(link, Retirements.QUEST, backport, "release");
 		pull.body = named;
-		const release = (state: ObjectValue) => ({
-			number: 4,
-			html_url: backport,
-			state: "closed",
-			merged_at: null,
-			head: { ref: "quest/m0/example", sha: "6".repeat(40) },
-			base: { ref: "release" },
-			...state,
-		});
-		const merged = { merged_at: "2026-10-21T00:00:00Z", merge_commit_sha: "7".repeat(40) };
-		github.pulls[4] = release({ state: "open" });
+		pull.backport = { ...merged, state: "OPEN" };
 		expect(await refused(merge(pull))).toContain(`only once ${backport} merges into release; it has not`);
 		// Closed without merging, as a failed backport is, it still cannot retire the quest.
-		github.pulls[4] = release({});
+		pull.backport = { ...merged, state: "CLOSED" };
 		expect(await refused(merge(pull))).toContain("it has not");
 		// Only a merged PR from the quest's own branch into another base counts.
-		github.pulls[4] = release({ ...merged, head: { ref: "quest/m0/other", sha: "6".repeat(40) } });
+		pull.backport = { ...merged, headRefName: "quest/m0/other" };
 		expect(await refused(merge(pull))).toContain("not quest/m0/example into release");
-		github.pulls[4] = release({ ...merged, base: { ref: "main" } });
+		pull.backport = { ...merged, baseRefName: "main" };
 		expect(await refused(merge(pull))).toContain("not quest/m0/example into release");
 		// Retargeted and merged into another release branch, it never reached the one the body names.
-		github.pulls[4] = release({ ...merged, base: { ref: "stable" } });
+		pull.backport = { ...merged, baseRefName: "stable" };
 		expect(await refused(merge(pull))).toContain("into stable, not quest/m0/example into release");
 		pull.body = "Summary.";
 		expect(await refused(merge(pull))).toContain("names no PR");
@@ -1683,7 +1686,7 @@ describe("merge --land of a --base claim", () => {
 		expect(await refused(merge(pull))).toContain("names no PR");
 		expect(pull.writes).toEqual([]);
 		pull.body = named;
-		github.pulls[4] = release(merged);
+		pull.backport = merged;
 		await merge(pull);
 		expect(pull.writes).toEqual([ARM]);
 	});
@@ -1691,17 +1694,8 @@ describe("merge --land of a --base claim", () => {
 	test("a retirement PR lands only while its head just deletes the quest", async () => {
 		const pull = new FakePull();
 		pull.branch = Retirements.BRANCH;
-		pull.body = retirementBody(link, Retirements.QUEST, "https://github.com/example/project/pull/4", "release");
-		const github = new Retirements(pull);
-		github.pulls[4] = {
-			number: 4,
-			html_url: "https://github.com/example/project/pull/4",
-			state: "closed",
-			merged_at: "2026-10-21T00:00:00Z",
-			merge_commit_sha: "7".repeat(40),
-			head: { ref: "quest/m0/example", sha: "6".repeat(40) },
-			base: { ref: "release" },
-		};
+		pull.body = retirementBody(link, Retirements.QUEST, pull.backport.url, "release");
+		new Retirements(pull);
 		const refusal = `retires ${Retirements.QUEST} only by deleting it, but head ${HEAD} changes more than that`;
 		pull.files = [Retirements.QUEST, "src/a.ts"];
 		pull.removed.add(Retirements.QUEST);
@@ -1752,7 +1746,7 @@ describe("merge --land of a --base claim", () => {
 		const pull = new FakePull();
 		pull.branch = Retirements.BRANCH;
 		const nested = "packages/app/quest/m0/example.md";
-		const backport = "https://github.com/example/project/pull/4";
+		const backport = pull.backport.url;
 		pull.body = retirementBody(
 			`https://github.com/example/project/blob/main/${nested}`,
 			nested,
@@ -1762,15 +1756,7 @@ describe("merge --land of a --base claim", () => {
 		const github = new Retirements(pull);
 		github.quest = nested;
 		github.others = ["packages/app/quest/README.md"];
-		github.pulls[4] = {
-			number: 4,
-			html_url: backport,
-			state: "closed",
-			merged_at: "2026-10-21T00:00:00Z",
-			merge_commit_sha: "7".repeat(40),
-			head: { ref: "quest/m0/example", sha: "6".repeat(40) },
-			base: { ref: "release" },
-		};
+
 		// Deleting a file at the root's relative path leaves the claimed quest on main.
 		pull.files = [Retirements.QUEST];
 		pull.removed.add(Retirements.QUEST);
