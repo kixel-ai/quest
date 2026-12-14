@@ -242,7 +242,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 				`${snapshot.url}'s PR body changed while landing was checked; run quest review on it, then land it again`,
 			);
 	}
-	const findings = await request.check({
+	const head = {
 		remote: `https://github.com/${pr.owner}/${pr.repo}.git`,
 		base: snapshot.base,
 		baseSha: snapshot.baseSha,
@@ -251,7 +251,8 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		token: deps.token,
 		repository: slug,
 		closing,
-	});
+	};
+	const findings = await request.check(head);
 	if (findings.length > 0)
 		throw new Refusal(
 			`${snapshot.url} head ${sha} fails quest check against ${snapshot.base}:\n${findings.map(formatFinding).join("\n")}\nfix the PR, then land it again`,
@@ -272,7 +273,21 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const prepare = async () => {
 		const fresh = await readyToLand();
 		// Opening the retirement PR writes to GitHub. Finish preflight first and recheck after the round trips.
-		const kind = await retire(labels.github, pr, fresh, sha, trunk);
+		const kind = await retire(labels.github, pr, fresh, sha, trunk, async (branch, tip, path) => {
+			const problems = await request.check({
+				...head,
+				branch,
+				base: trunk,
+				baseSha: tip,
+				sha: tip,
+				closing: new Set(),
+				retire: path,
+			});
+			if (problems.length)
+				throw new Refusal(
+					`Deleting ${path} would break quest check on ${trunk}. Fix these on ${trunk} before landing:\n${problems.map(formatFinding).join("\n")}`,
+				);
+		});
 		return kind === "none" ? fresh : readyToLand();
 	};
 	if (gated) {

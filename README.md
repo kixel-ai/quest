@@ -190,9 +190,9 @@ Invalid trees fail with diagnostics and no ranking.
 your checkout, so a stale checkout cannot offer a finished or deleted quest.
 It then drops quests someone already holds: the quest's branch on the
 upstream repository, or an open PR from that branch in any repository, forks
-included. A branch whose tip is the head of a merged PR holds nothing, since
-its work landed, as is one Kixel Quest's queue closed after landing it (see
-`quest start`); any other closed, unmerged PR's branch still holds its quest. It
+included. A branch is free when its tip landed on the default branch through
+GitHub or Kixel Quest's queue (see `quest start`). An open retirement PR
+keeps a backport claimed even after GitHub deletes the original branch. It
 lists each one it skips on stderr, a held waiting quest included (a
 `--cleared` claim leaves its waits on the base until it lands), with its PR and
 how long ago that PR was last active, so you can decide whether a stale claim should be taken over.
@@ -335,8 +335,8 @@ fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
 blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
 and one someone else holds; a rejected push means
 another claimer got there first, and when two PRs race, the earliest open one
-keeps the claim and the later one is closed. A branch left at a merged PR's
-head is replaced, with a lease on that tip. A branch named after the claim
+keeps the claim and the later one is closed. A branch left at a PR head that landed on
+the default branch is replaced, with a lease on that tip. A branch named after the claim
 branch's directory, such as `quest/m1/epic` for `quest/m1/epic/one`, or inside
 it, refuses the claim, since git cannot hold both; the refusal names it and
 whether it is a merged PR's head, and leaves it in place. A PR counts as merged
@@ -942,7 +942,10 @@ one `quest start --base` opened, it opens that quest's retirement PR from
 `retire/<quest branch>` into the default branch, built on its tip and only
 deleting the quest in whichever quest tree on that tip holds it, or reuses the
 open one, and lands only once that PR is listed open, since it holds the claim
-after GitHub deletes the quest's branch. It refuses a retirement PR until the
+after GitHub deletes the quest's branch. If deleting the quest would break
+`quest check`, fix the reported links on the default branch before landing
+the backport. Keep the retirement PR open until it merges. Closing it early
+can release the claim. It refuses a retirement PR until the
 PR its body names merges into another base. Kixel Quest's merge tap refuses
 both kinds of PR, and its queue never picks one on its own, leaving them to
 `quest merge`. A head is protected when its change from its merge base with the

@@ -51,6 +51,8 @@ async function located(github: GitHub, path: string, sha: string, branch: string
 	return found[0] ?? null;
 }
 
+type CheckDeletion = (branch: string, tip: string, path: string) => Promise<void>;
+
 /**
  * Refuse to land `pull` until what its {@link retirement} needs holds, for the quest {@link located} on `trunk`'s tip.
  * A claim's PR into another base gets its quest's
@@ -66,9 +68,10 @@ export async function retire(
 	{ url, branch, base, body }: { url: string; branch: string; base: string; body: string },
 	sha: string,
 	trunk: string,
+	checkDeletion: CheckDeletion,
 ) {
 	const needs = retirement(branch, base, trunk);
-	if (needs.kind === "backport") await prepare(github, pull, url, needs.branch, base, trunk);
+	if (needs.kind === "backport") await prepare(github, pull, url, needs.branch, base, trunk, checkDeletion);
 	if (needs.kind === "retirement") await merged(github, pull, url, body, sha, needs.branch, base, trunk);
 	return needs.kind;
 }
@@ -80,6 +83,7 @@ async function prepare(
 	branch: string,
 	base: string,
 	trunk: string,
+	checkDeletion: CheckDeletion,
 ): Promise<void> {
 	const path = repositoryPath(pull);
 	const tip = object(await (await github.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json());
@@ -88,6 +92,7 @@ async function prepare(
 	// Already retired: no quest is left on the default branch for anyone to claim.
 	if (quest === null) return;
 	const head = retireBranch(branch);
+	await checkDeletion(branch, sha, quest);
 	const body = retirementBody(
 		`https://github.com/${pull.owner}/${pull.repo}/blob/${trunk}/${quest}`,
 		quest,

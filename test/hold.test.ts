@@ -1504,6 +1504,26 @@ describe("merge --land of a --base claim", () => {
 	const ARM = `enablePullRequestAutoMerge ${HEAD} MERGE`;
 	const link = `https://github.com/example/project/blob/main/${Retirements.QUEST}`;
 
+	test("a blocked retirement refuses the backport before writing to GitHub", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		new Retirements(pull);
+		await expect(
+			land(
+				PR,
+				{
+					sha: HEAD,
+					check: async (head) =>
+						head.retire === Retirements.QUEST && head.sha === Retirements.TRUNK
+							? [{ path: "quest/m0/other.md", line: 3, message: "link does not resolve" }]
+							: [],
+				},
+				pull.deps(),
+			),
+		).rejects.toThrow("link does not resolve");
+		expect(pull.writes).toEqual([]);
+	});
+
 	test("a release PR writes nothing when preflight refuses to land", async () => {
 		const pull = new FakePull();
 		pull.baseRef = "release";
