@@ -47,19 +47,37 @@ quest/
     README.md         # The first milestone
     export.md         # Ready
     download.md       # Required: export.md
+    reports/
+      README.md       # Reports (group only)
+      csv.md          # Ready
+    import/
+      README.md       # [S] Verify the round trip (waits for parse.md)
+      parse.md        # Ready
 ```
 
-Folders are **epics**, and the quests in a folder are its children; its
-README lists only what blocks it, never its children, and holds back every quest
-under it until that clears. The README is the epic's
-own quest, and it becomes ready once its children have merged. The top folders
+Folders are **epics**. Directory membership defines their children. A README
+lists only external blockers, which also hold back its descendants.
+
+Below a milestone, an unsized title like `# Reports` only groups children.
+For work left after the children merge, write the final task in the README's
+Goal and Plan and size it immediately, for example `# [S] Verify the round trip`.
+Count only that task. It becomes eligible after the last child merges and
+all other blockers clear. Keep the root and milestone READMEs unsized.
+
+The top folders
 are **milestones**, priority buckets run in path order, each run of digits by
 value: `m0`, `m1`, ..., `m10`, or release names such as `0.22.0`, `0.22.x`,
 `0.23.0`. Names sort as text otherwise, so `backlog` comes before `m0`; pick
 names that sort in the order the work should run. Milestones gate nothing, a
 release included; they rank ready work.
-Finishing a quest deletes its file and edits no README, so PRs that finish
-sibling quests do not conflict.
+
+When finishing the last child, keep a sized README for its own PR. Remove
+an empty grouping README with the last child. Root and milestone READMEs stay.
+
+Before enabling automatic cleanup for any existing or newly enrolled repository,
+update the planning instructions agents actually use, then audit every queued
+base branch and size outstanding final tasks. A CLI pin alone cannot tell
+the queue watcher whether that audit happened.
 
 When a quest is complete, its PR removes the plan and the links that depended
 on it, so the quests that required it can become ready. A PR that leaves work
@@ -384,7 +402,7 @@ The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.
 
 `quest check` also allows each GitHub issue under `## Closes` in only one quest.
-For split work, use the epic's README or the final quest and cite the issue
+For split work, use the sized epic README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
@@ -2788,10 +2806,10 @@ A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
 the `Size:` line of the `## Models` record in its open PR's body, and a PR with
 neither gets M's reviewers. A change that plans work is raised to the largest
-size among the leaf quests it adds or whose title, `## Goal`, or `## Plan` it
+size among the quests (including sized epic final tasks) it adds or whose title, `## Goal`, or `## Plan` it
 edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
-says `planned`; edits to other sections, deleted quests, and epics count for
+says `planned`; edits to other sections, deleted quests, and permanent READMEs count for
 nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
 them. Then, `--size` included, an XS or S change of more than 300 changed
 lines, or an M one of more than 800, is raised one size, since such changes

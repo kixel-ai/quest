@@ -1,4 +1,4 @@
-# Slim Quest to its high-value core and trim docs and CLI help
+# [L] Slim Quest to its high-value core and trim docs and CLI help
 
 ## Goal
 

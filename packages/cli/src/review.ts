@@ -34,7 +34,6 @@ import {
 	type PostedDispute,
 	matches,
 	type Doc,
-	holds as epicHolds,
 	isQuest,
 	permanent,
 	type PassedReason,
@@ -525,9 +524,9 @@ function largest(sizes: readonly (Size | null)[]): Size | null {
 const PLANS = "quest/";
 
 /**
- * The largest size among the leaf quests `mergeBase..head` adds or whose title, goal, or plan it edits, each at the
- * larger of its two sides so the change cannot lower its own review, or null when it plans none. Epics, which carry no
- * size, and deleted quests count for nothing. The paths are read as a model reads the diff, from the merge base, so a
+ * The largest size among the quests `mergeBase..head` adds or whose title, goal, or plan it edits, each at the
+ * larger of its two sides so the change cannot lower its own review, or null when it plans none. Permanent READMEs
+ * and deleted quests count for nothing. The paths are read as a model reads the diff, from the merge base, so a
  * base that moved past it shows nothing the change did not do.
  */
 export function plannedSize(root: string, change: Pick<Change, "mergeBase" | "head" | "empty">): Sized | null {
@@ -543,9 +542,6 @@ export function plannedSize(root: string, change: Pick<Change, "mergeBase" | "he
 	])
 		.split("\0")
 		.filter(Boolean);
-	const quests = git(root, ["ls-tree", "-r", "--name-only", "-z", head, "--", PLANS])
-		.split("\0")
-		.filter((path) => path !== "" && isQuest(path));
 	const counted: { path: string; size: Size }[] = [];
 	for (let i = 0; i + 1 < fields.length;) {
 		const status = fields[i]!;
@@ -553,9 +549,7 @@ export function plannedSize(root: string, change: Pick<Change, "mergeBase" | "he
 		const from = fields[i + 1]!;
 		const path = renamed ? fields[i + 2]! : from;
 		i += renamed ? 3 : 2;
-		if (status === "D" || !matches(PLANS, path) || !isQuest(path)) continue;
-		// An epic holds another quest; a README whose children all merged is a leaf like any other.
-		if (permanent(path) || quests.some((each) => epicHolds(path, each))) continue;
+		if (status === "D" || !matches(PLANS, path) || !isQuest(path) || permanent(path)) continue;
 		const text = show(root, head, path);
 		const doc = parse(path, text);
 		const before = status === "A" || !isQuest(from) ? null : show(root, mergeBase, from);

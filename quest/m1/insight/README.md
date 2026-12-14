@@ -1,4 +1,4 @@
-# Factory insight
+# [M] Factory insight
 
 ## Goal
 
