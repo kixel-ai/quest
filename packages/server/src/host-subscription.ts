@@ -146,6 +146,6 @@ export async function recordHosts(db: Database, setting: string, shutdown: Abort
 		await subscribe(config, history.observe, shutdown);
 	} finally {
 		clearInterval(timer);
-		await history.flush();
+		await history.close();
 	}
 }

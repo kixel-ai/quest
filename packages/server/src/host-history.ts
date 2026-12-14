@@ -61,6 +61,11 @@ export function recorder(db: Connection, hosts: string[], cadence: number) {
 		});
 		return writing;
 	}
+	async function close() {
+		await flush();
+		if (pending.size) await flush();
+		if (pending.size) console.warn(`Host history shutdown left ${pending.size} host snapshots unsaved.`);
+	}
 	function observe(host: string, value: unknown, at = Date.now()) {
 		if (!hosts.includes(host)) throw new Error("unconfigured host");
 		const frame = parseHostSnapshot(value, hostScope(host));
@@ -94,5 +99,5 @@ export function recorder(db: Connection, hosts: string[], cadence: number) {
 		);
 		if (changed) void flush();
 	}
-	return { observe, flush };
+	return { observe, flush, close };
 }

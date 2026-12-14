@@ -41,22 +41,33 @@ CREATE OR REPLACE VIEW v_host_observations AS
 SELECT * EXCEPT(first_delivery) FROM host_observations FINAL
 COMMENT 'One actual measurement per source and observation instant, including service and mount states';
 
--- Sort only the requested half-open range. Reduce older points to one predecessor
--- per series so a gap of any length can still be recovered at the left edge.
+-- Observation time can run backwards across restarts. Find the producer span
+-- touching the request per host, keeping every intervening point and the last
+-- earlier point per series. Only filter by observation time after computing lag.
 CREATE OR REPLACE VIEW v_host_history AS
-WITH points AS (
+WITH bounds AS (
+	SELECT host, min(tuple(started_at, incarnation, sample)) AS lo,
+		max(tuple(started_at, incarnation, sample)) AS hi
+	FROM v_host_observations
+	WHERE observed_at >= {from_ms:Int64} AND observed_at < {until_ms:Int64}
+	GROUP BY host
+), points AS (
 	SELECT host, kind, id, metric.name AS name, started_at, incarnation, sample, captured_at,
 		received_at, cadence_ms, status, observed_at, epoch, state,
-		metric.unit AS unit, metric.counter AS counter, metric.value AS value
+		metric.unit AS unit, metric.counter AS counter, metric.value AS value,
+		tuple(started_at, incarnation, sample) AS position
 	FROM v_host_observations ARRAY JOIN metrics AS metric
 ), bounded AS (
-	SELECT * FROM points WHERE observed_at >= {from_ms:Int64} AND observed_at < {until_ms:Int64}
+	SELECT * EXCEPT(position, lo, hi)
+	FROM points INNER JOIN bounds USING (host)
+	WHERE position BETWEEN lo AND hi
 	UNION ALL
 	SELECT host, kind, id, name, untuple(argMax(
 		tuple(started_at, incarnation, sample, captured_at, received_at, cadence_ms, status, observed_at,
 			epoch, state, unit, counter, value),
-		tuple(started_at, incarnation, sample)))
-	FROM points WHERE observed_at < {from_ms:Int64}
+		position))
+	FROM points INNER JOIN bounds USING (host)
+	WHERE position < lo
 	GROUP BY host, kind, id, name
 ), intervals AS (
 	SELECT *,
@@ -74,5 +85,5 @@ SELECT * EXCEPT(previous_epoch, previous_value),
 		elapsed_ms <= 0, 'nonpositive', counter AND value < previous_value, 'decrease', 'ok') AS boundary,
 	if(counter AND boundary = 'ok', value - previous_value, NULL) AS delta,
 	delta / (elapsed_ms / 1000) AS rate_per_second
-FROM intervals WHERE observed_at >= {from_ms:Int64}
+FROM intervals WHERE observed_at >= {from_ms:Int64} AND observed_at < {until_ms:Int64}
 COMMENT 'Observed gauges and cumulative counters in [from_ms, until_ms). Gap means over three recording ticks. Deltas cover the entire interval';

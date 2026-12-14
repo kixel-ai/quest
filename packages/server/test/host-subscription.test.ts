@@ -92,7 +92,7 @@ test("Bun receives the latest authorized snapshot, reconnects on rotation and cl
 	}
 });
 
-test("a stalled, failed batch leaves only the newest pending sample per host", async () => {
+test("shutdown retries the newest pending sample per host after a stalled batch fails", async () => {
 	const started = Promise.withResolvers<void>();
 	const fail = Promise.withResolvers<Response>();
 	const writes: string[] = [];
@@ -114,8 +114,7 @@ test("a stalled, failed batch leaves only the newest pending sample per host", a
 		for (let sample = 4; sample <= 10; sample++)
 			history.observe("build", { ...golden, sample }, Date.now() + sample * 60000);
 		fail.resolve(new Response(null, { status: 503 }));
-		await history.flush();
-		await history.flush();
+		await history.close();
 		expect(writes).toHaveLength(2);
 		expect(
 			writes[1]

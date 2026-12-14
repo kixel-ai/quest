@@ -56,10 +56,14 @@ test("the restricted reader sees actual intervals, not retries or carried-forwar
 	await record(frame("b", 3, 10, "device", 10), 1);
 	await record(frame("c", 1, 11, "reboot", 100));
 	await record(frame("d", 1, 11, "reboot", 101));
+	// A restart after a backwards clock correction puts an older producer beyond the upper bound.
+	await record(frame("e", 1, 6, "reboot", 120));
+	await record(frame("f", 1, 8, "reboot", 125));
+	await record(frame("g", 1, 6.5, "reboot", 130));
 	history = start();
 	await record({ ...first, capturedAt: 99999999 });
-	expect(await rows(reader, "SELECT incarnation FROM v_host_current")).toEqual([{ incarnation: "d" }]);
-	expect(await rows(reader, "SELECT toInt32(count()) AS n FROM host_snapshots")).toEqual([{ n: 11 }]);
+	expect(await rows(reader, "SELECT incarnation FROM v_host_current")).toEqual([{ incarnation: "g" }]);
+	expect(await rows(reader, "SELECT toInt32(count()) AS n FROM host_snapshots")).toEqual([{ n: 14 }]);
 	const points = [
 		[1, 10],
 		[2, 70],
@@ -69,6 +73,9 @@ test("the restricted reader sees actual intervals, not retries or carried-forwar
 		[10, 10],
 		[11, 100],
 		[11, 101],
+		[6, 120],
+		[8, 125],
+		[6.5, 130],
 	] as const;
 	const expected = points.map(([at, value], i) => {
 		const prev = points[i - 1];
@@ -97,6 +104,12 @@ test("the restricted reader sees actual intervals, not retries or carried-forwar
 			"SELECT value,boundary,delta,rate_per_second AS rate,gap FROM v_host_history(from_ms=0, until_ms=720000) WHERE name='cpuSeconds' ORDER BY started_at,sample",
 		),
 	).toEqual(expected);
+	expect(
+		await rows(
+			reader,
+			"SELECT value,boundary,delta,rate_per_second AS rate,gap FROM v_host_history(from_ms=390000, until_ms=420000) WHERE name='cpuSeconds'",
+		),
+	).toEqual([expected[10]]);
 	expect(
 		await rows(
 			reader,
