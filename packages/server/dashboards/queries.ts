@@ -156,6 +156,12 @@ export const queries = {
 			"day, series",
 		),
 	},
+	merges: {
+		title: "Merge modes and Ask first exclusions",
+		description:
+			"Landed PRs by explicit pick. Unknown means no matching pick. Reasons overlap. Escape rates include only PRs at least seven days old.",
+		sql: outcomes.merges(DAYS, REPO),
+	},
 	decisions: {
 		title: "Weekly decision convergence",
 		description:

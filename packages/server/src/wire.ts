@@ -10,6 +10,7 @@ import {
 	parseDecisions,
 	parseHeartbeat,
 	parseHostMetrics,
+	parseMerges,
 	parseQueue,
 	parseQuota,
 	parseReviews,
@@ -21,6 +22,7 @@ import {
 
 /** Each endpoint's body parser, by the kind of post it takes; `now` is the receipt time, epoch ms. */
 export const PARSERS = {
+	merges: (body: unknown) => parseMerges(body),
 	records: (body: unknown) => parseUpload(body),
 	reviews: (body: unknown) => parseReviews(body),
 	decisions: (body: unknown) => parseDecisions(body),

@@ -5,7 +5,7 @@
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
+// reviews, merges and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
 	INGEST,
@@ -13,6 +13,7 @@ import {
 	TASK_CACHE_EVENTS_PATH,
 	type FindingOutcome,
 	type IngestKind,
+	type MergeUpload,
 	type OutcomesRefused,
 	type RecordUpload,
 	type ReviewUpload,
@@ -58,7 +59,7 @@ type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims
 /** A post's rows and the repository references to check before storing any of them. */
 interface Post {
 	rows: rows.Rows | ((writers: ReadonlySet<number>) => rows.Rows);
-	admit: number | RecordUpload | ReviewUpload | null;
+	admit: number | RecordUpload | MergeUpload | ReviewUpload | null;
 }
 
 /** Rows any repository may store. */
@@ -73,6 +74,19 @@ const ENDPOINTS: {
 		queueSenders?: ReadonlySet<string>,
 	) => Post | string;
 } = {
+	merges: (body) => {
+		const upload = PARSERS.merges(body);
+		return {
+			admit: upload,
+			rows: {
+				merge_picks: upload.picks.map(({ rulesVersion, ...pick }) => ({
+					...pick,
+					repository_id: upload.repositoryId,
+					rules_version: rulesVersion ?? null,
+				})),
+			},
+		};
+	},
 	records: (body, sender, now) => {
 		const upload = PARSERS.records(body);
 		return { rows: rows.records(upload, sender, now), admit: upload };
@@ -193,7 +207,12 @@ const roundKey = (r: RoundRef) => JSON.stringify([r.repository, r.number, r.harn
 async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<Admission> {
 	if (typeof upload === "number") return (await admitted(db, upload)) ? null : { repository: String(upload) };
 	const eligible = await repositories(db);
-	const primary = "runs" in upload ? upload.runs[0] : (upload.records[0] ?? upload.breakages[0]);
+	const primary =
+		"picks" in upload
+			? upload.picks[0]
+			: "runs" in upload
+				? upload.runs[0]
+				: (upload.records[0] ?? upload.breakages[0]);
 	const target = primary && eligible.get(primary.repository);
 	if (primary) {
 		if (target?.repository_id !== upload.repositoryId)

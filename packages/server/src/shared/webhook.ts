@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
+import { afkUnsure, branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
@@ -77,6 +77,9 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 	await insert(db, "pull_events", [
 		{
 			repository,
+			repository_id: signed.id,
+			afk_unsure: afkUnsure(row.body),
+			waiting: row.waits.length,
 			number: row.number,
 			head_sha: row.head_sha,
 			delivery,

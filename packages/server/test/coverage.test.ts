@@ -5,7 +5,8 @@ import { beforeAll, expect, test } from "bun:test";
 
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, iso, pull, repositoryId, reviewRun, sha } from "./seed";
+import { merges } from "../dashboards/outcomes";
+import { DAY, breakage, admit, iso, pull, repositoryId, reviewRun, sha } from "./seed";
 
 const repository = "example/coverage";
 let db: Connection;
@@ -105,4 +106,140 @@ test("a landed PR reads once however many times the queue landed it", async () =
 			},
 		),
 	).toEqual([1, 2, 3, 4, 5].map((number) => ({ number, n: 1 })));
+});
+test("merge outcomes prefer tested picks, retain prior holds and count each mature PR once", async () => {
+	const repository_id = repositoryId(repository);
+	const landed = Date.now() - 10 * DAY;
+	const at = iso(landed);
+	const common = { repository, repository_id };
+	await insert(
+		db,
+		"pulls",
+		[6, 7, 8].map((number) =>
+			pull({
+				...common,
+				number,
+				head_sha: sha(number),
+				state: "merged",
+				merged_at: at,
+				head_ref: "quest-plan/test",
+			}),
+		),
+	);
+	await insert(db, "queue_landings", [{ ...common, number: 6, base: "main", candidate: sha(60), at }]);
+	const pick = (number: number, head: number, mode = "manual") => ({
+		...common,
+		number,
+		head: sha(head),
+		mode,
+		at,
+	});
+	await insert(db, "merge_picks", [
+		pick(2, 20),
+		pick(2, 21, "auto_merge"),
+		pick(2, 22),
+		pick(4, 41),
+		pick(6, 6),
+		pick(7, 7),
+	]);
+	await insert(db, "review_runs", [
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(20),
+			decisions: "[{}]",
+			checkpoint: '{"locked":true}',
+			changed_rules: true,
+			outcome: "findings accepted",
+		}),
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(21),
+			run: "current",
+			author_access: "read",
+			changed_github: true,
+		}),
+		reviewRun({
+			repository,
+			number: 2,
+			head: sha(22),
+			run: "moved",
+			changed_codeowners: true,
+		}),
+		reviewRun({
+			repository,
+			number: 6,
+			head: sha(60),
+			checkpoint: '{"locked":false}',
+		}),
+	]);
+	await insert(db, "pull_events", [
+		{
+			repository,
+			number: 2,
+			delivery: "old",
+			head_sha: sha(20),
+			at,
+			waiting: 1,
+			afk_unsure: 1,
+		},
+	]);
+	await insert(
+		db,
+		"breakage_reports",
+		[
+			[6, 0],
+			[6, DAY],
+			[7, -1],
+			[7, 7 * DAY + 1],
+			[8, 7 * DAY],
+		].map(([culprit, offset], i) =>
+			breakage({
+				...common,
+				fix_repository: repository,
+				fix_repository_id: repository_id,
+				culprit,
+				fix: 100 + i,
+				at: iso(landed + offset!),
+			}),
+		),
+	);
+	const result = await rows(
+		reader,
+		`SELECT number,mode,reasons,mature_7d,escaped_7d FROM v_merge_outcomes WHERE repository='${repository}' ORDER BY number`,
+	);
+	expect(result).toHaveLength(8);
+	expect(result[1]).toEqual({
+		number: 2,
+		mode: "auto_merge",
+		reasons: ["AFK (unsure)", "Waiting", "decisions", "checkpoint", "non-writer", ".github/"],
+		mature_7d: false,
+		escaped_7d: false,
+	});
+	expect(result[2]).toMatchObject({ reasons: ["--accept"] });
+	expect(result[3]).toMatchObject({ mode: "unknown" });
+	expect(result[5]).toMatchObject({
+		mode: "manual",
+		reasons: ["quest-plan"],
+		escaped_7d: true,
+	});
+	expect(result[6]).toMatchObject({ escaped_7d: false });
+	expect(result[7]).toMatchObject({ escaped_7d: true });
+	const report = await rows<{ mode: string; reason: string }>(reader, merges("30", `repository='${repository}'`), {
+		output_format_json_quote_64bit_integers: "0",
+	});
+	expect(report.filter((x) => x.mode === "manual")).toContainEqual({
+		mode: "manual",
+		reason: "All PRs",
+		prs: 2,
+		mature_prs: 2,
+		escaped_prs: 1,
+		escape_pct: 50,
+	});
+	expect(report.find((x) => x.mode === "auto_merge" && x.reason === "Any exclusion")).toMatchObject({
+		prs: 1,
+		mature_prs: 0,
+		escape_pct: null,
+	});
 });
