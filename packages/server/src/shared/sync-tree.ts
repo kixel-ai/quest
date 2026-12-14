@@ -81,6 +81,7 @@ export async function syncTree(repository: string) {
 	if (pulls.length) await insert(db, "pulls", pulls);
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
 	// A branch left behind by a PR that merged or the queue landed holds no claim; the seed has no such PRs to say so.
+	// Like `v_claims`, any base counts until quest/m1/base-claim-retention.md settles release landings.
 	const reader = new GitHubReader({
 		fetch,
 		now: Date.now,
@@ -94,7 +95,7 @@ export async function syncTree(repository: string) {
 	for (const r of refs) {
 		const head_ref = string(r.ref).slice("refs/heads/".length);
 		const head_sha = string(object(r.object).sha);
-		if ((await mergedPull(reader, { owner, repo }, { owner, repo }, head_ref, head_sha)) !== null) continue;
+		if ((await mergedPull(reader, { owner, repo }, { owner, repo }, head_ref, head_sha, null)) !== null) continue;
 		branches.push({
 			repository: self.name,
 			repository_id: self.id,

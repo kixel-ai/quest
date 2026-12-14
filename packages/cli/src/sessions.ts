@@ -148,6 +148,20 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	return start.origin === null ? null : [start.origin];
 };
 
+/**
+ * The version `token-max --version` prints, whose release fixes the rates it prices with, or null when it is not
+ * installed.
+ */
+export function tokenMaxVersion(): string | null {
+	const result = spawnSync("token-max", ["--version"], { encoding: "utf8" });
+	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+	if (result.error) throw result.error;
+	if (result.status !== 0) throw new Error(`token-max --version exited ${result.status}: ${result.stderr.trim()}`);
+	const version = result.stdout.trim();
+	if (version === "") throw new Error("token-max --version printed no version");
+	return version;
+}
+
 /** Minimum token-max release for targeted session reads and how to install it. */
 export const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install --locked token-max`";
 

@@ -28,6 +28,7 @@ function github(world: {
 			requested.push(url.pathname + url.search);
 			const [, , owner, repo, ...rest] = url.pathname.split("/");
 			const name = `${owner}/${repo}`;
+			if (rest.length === 0) return Response.json({ default_branch: "main" });
 			if (rest.join("/") === "git/matching-refs/heads/quest/")
 				return Response.json(
 					Object.entries(world.refs[name] ?? {}).map(([ref, sha]) => ({ ref, object: { sha } })),
@@ -368,4 +369,36 @@ test("a repository GitHub names no visibility for, or whose parent's it omits, f
 	await expect(destination(forkChain({ fork: true, parent: undefined }).client, fork, "")).rejects.toThrow(
 		"GitHub names no visibility for /repos/someone/project's parent",
 	);
+});
+
+test("held keeps a branch whose PR merged only into another branch, such as a release", async () => {
+	const merged = (ref: string, sha: string, into: string, n: number) => ({
+		label: `example:${ref}`,
+		head: { sha },
+		base: { ref: into },
+		merged_at: "2026-10-20T00:00:00Z",
+		merge_commit_sha: "f".repeat(40),
+		html_url: `https://github.com/example/project/pull/${n}`,
+	});
+	const { client } = github({
+		refs: {},
+		open: {},
+		closed: {
+			"example/project": [
+				merged("quest/m0/released", "a".repeat(40), "release", 1),
+				merged("quest/m0/landed", "b".repeat(40), "main", 2),
+			],
+		},
+	});
+	const tips = new Map([
+		["quest/m0/released", "a".repeat(40)],
+		["quest/m0/landed", "b".repeat(40)],
+	]);
+	const found = await held(client, { upstream: { repository: upstream, tips } }, [
+		"quest/m0/released",
+		"quest/m0/landed",
+	]);
+	// The default branch still keeps a quest only a release landed, until a deletion-only PR retires it.
+	expect(found.claims.map((claim) => claim.branch)).toEqual(["quest/m0/released"]);
+	expect(found.landed).toEqual(new Map([["quest/m0/landed", "b".repeat(40)]]));
 });
