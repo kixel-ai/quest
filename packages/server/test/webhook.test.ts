@@ -850,44 +850,66 @@ test("a quest merged into another base stays claimed, by its branch and then its
 	expect(await claims()).toEqual([]);
 });
 
-test("a landing recorded before pulls had default_branch still frees its branch, whatever its base", async () => {
+test("a landing recorded without its default branch is judged by the one its repository's rows record", async () => {
 	const repository = "org/legacy";
 	const id = repositoryId(repository);
-	await insert(db, "claim_branches", [
-		{
+	const branches = ["quest/m0/main", "quest/m0/release", "quest/m0/current"];
+	await insert(
+		db,
+		"claim_branches",
+		branches.map((head_ref, i) => ({
 			repository,
 			repository_id: id,
-			head_ref: "quest/m0/old",
-			head_sha: sha(1),
+			head_ref,
+			head_sha: sha(i + 1),
 			deleted: false,
 			version: 1,
 			delivery: "push",
-		},
-		{
-			repository,
-			repository_id: id,
-			head_ref: "quest/m0/new",
-			head_sha: sha(2),
-			deleted: false,
-			version: 1,
-			delivery: "push",
-		},
-	]);
+		})),
+	);
 	const at = new Date().toISOString().slice(0, 19).replace("T", " ");
-	const landed = { state: "merged", merged_at: at, closed_at: at, base: "release", head_repository_id: id };
-	// Written before 0051, the row has no default branch and reads as NULL, so it keeps freeing as it did.
-	const { default_branch: _, ...legacy } = seedPull({ ...landed, repository, number: 1, head_ref: "quest/m0/old" });
-	const current = seedPull({ ...landed, repository, number: 2, head_ref: "quest/m0/new", head_sha: sha(2) });
-	await insert(db, "pulls", [legacy, current]);
+	const landed = (number: number, base: string) => {
+		// Written before 0051, the row has no default branch and reads as NULL.
+		const { default_branch: _, ...row } = seedPull({
+			repository,
+			number,
+			head_ref: branches[number - 1],
+			head_sha: sha(number),
+			head_repository_id: id,
+			state: "merged",
+			merged_at: at,
+			closed_at: at,
+			base,
+		});
+		return row;
+	};
+	const claims = () => rows(db, `SELECT quest FROM v_claims WHERE repository_id = ${id} ORDER BY quest`);
+	await insert(db, "pulls", [landed(1, "main"), landed(2, "release")]);
+	// No row of the repository records its default branch yet, so no landing frees a branch.
+	expect(await claims()).toEqual([
+		{ quest: "quest/m0/current.md" },
+		{ quest: "quest/m0/main.md" },
+		{ quest: "quest/m0/release.md" },
+	]);
+	// Once one does, the landing on it frees its branch, and the one on the release branch still holds.
+	await insert(db, "pulls", [
+		seedPull({
+			repository,
+			number: 3,
+			head_ref: "quest/m0/current",
+			head_sha: sha(3),
+			head_repository_id: id,
+			quest: "quest/m0/current.md",
+		}),
+	]);
 	expect(
 		await rows(db, `SELECT number, default_branch FROM pulls FINAL WHERE repository_id = ${id} ORDER BY number`),
 	).toEqual([
 		{ number: 1, default_branch: null },
-		{ number: 2, default_branch: "main" },
+		{ number: 2, default_branch: null },
+		{ number: 3, default_branch: "main" },
 	]);
-	expect(await rows(db, `SELECT quest, claim_url FROM v_claims WHERE repository_id = ${id}`)).toEqual([
-		{ quest: "quest/m0/new.md", claim_url: "quest/m0/new" },
-	]);
+	expect(await claims()).toEqual([{ quest: "quest/m0/current.md" }, { quest: "quest/m0/release.md" }]);
 });
 
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {

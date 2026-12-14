@@ -166,7 +166,7 @@ const pull = (number: number, merged: boolean, fields: Record<string, unknown> =
 	body: "Does a thing.\n\n## Models\n\n- Size: S\n",
 	user: { login: "kixelated" },
 	head: { ref: `quest/m0/p${number}`, sha: sha(number) },
-	base: { ref: "main" },
+	base: { ref: "main", repo: { default_branch: "main" } },
 	created_at: iso(T0),
 	updated_at: iso(T0 + 3_600_000),
 	closed_at: iso(T0 + 3_600_000),
@@ -1411,8 +1411,6 @@ test("a replayed PR merged into another base keeps its claim branch held, as a l
 	};
 	closed(50, "quest/m0/backport", { ref: "release", repo: { default_branch: "main" } });
 	closed(51, "quest/m0/fix", { ref: "main", repo: { default_branch: "main" } });
-	// A payload without its base repository is recorded as a legacy row, freeing its branch on any base.
-	closed(52, "quest/m0/legacy", { ref: "release" });
 	closed(53, "retire/quest/m0/backport", { ref: "main", repo: { default_branch: "main" } });
 	objects.set(`log/posts/${String(1795900000001).padStart(16, "0")}.json`, {
 		kind: "records",
@@ -1430,7 +1428,6 @@ test("a replayed PR merged into another base keeps its claim branch held, as a l
 			[
 				[50, "quest/m0/backport"],
 				[51, "quest/m0/fix"],
-				[52, "quest/m0/legacy"],
 			] as const
 		).map(([number, head_ref]) => ({
 			repository: "kixel-ai/quest",
@@ -1445,7 +1442,6 @@ test("a replayed PR merged into another base keeps its claim branch held, as a l
 	expect(await select("SELECT number, default_branch, quest FROM pulls FINAL ORDER BY number")).toEqual([
 		{ number: 50, default_branch: "main", quest: "quest/m0/backport.md" },
 		{ number: 51, default_branch: "main", quest: "quest/m0/fix.md" },
-		{ number: 52, default_branch: null, quest: "quest/m0/legacy.md" },
 		{ number: 53, default_branch: "main", quest: "quest/m0/backport.md" },
 	]);
 	expect(await select(`SELECT quest, claim_url FROM v_claims WHERE repository_id = ${QUEST}`)).toEqual([

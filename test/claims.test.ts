@@ -423,7 +423,14 @@ test("held keeps a quest whose merged release branch GitHub deleted while its re
 	expect((await read([])).claims).toEqual([]);
 });
 
-test("retirement names what a PR's landing needs first, which only quest merge provides and a web tap refuses", () => {
+test("retirement holds every quest branch's PR for quest merge when the default branch is unknown", () => {
+	// Kixel Quest's queue reads the default branch from its own store; without it, no claim's PR lands on its own.
+	expect(retirement("quest/m0/fix", "main", null)).toEqual({ kind: "backport", branch: "quest/m0/fix" });
+	expect(retirement("retire/quest/m0/fix", "main", null)).toEqual({ kind: "retirement", branch: "quest/m0/fix" });
+	expect(retirement("feature", "main", null)).toEqual({ kind: "none" });
+});
+
+test("retirement names what a PR's landing needs first, which only quest merge provides and a web tap or queue pick refuses", () => {
 	expect(retirement("quest/m0/fix", "release", "main")).toEqual({ kind: "backport", branch: "quest/m0/fix" });
 	expect(retirement("retire/quest/m0/fix", "main", "main")).toEqual({ kind: "retirement", branch: "quest/m0/fix" });
 	// A retirement PR aimed elsewhere still waits, so quest merge can refuse it rather than a tap landing it.

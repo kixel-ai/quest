@@ -204,8 +204,11 @@ export type Retirement =
 	/** A retirement PR: its claim's PR must have merged first. */
 	| { kind: "retirement"; branch: string };
 
-/** What landing a PR from `branch` into `base` needs first, on a repository whose default branch is `trunk`. */
-export function retirement(branch: string, base: string, trunk: string): Retirement {
+/**
+ * What landing a PR from `branch` into `base` needs first, on a repository whose default branch is `trunk`; a `null`
+ * (unknown) trunk takes every quest branch's PR for a backport, so nothing lands it unchecked.
+ */
+export function retirement(branch: string, base: string, trunk: string | null): Retirement {
 	const claimed = claimBranch(branch);
 	if (claimed === null) return { kind: "none" };
 	if (claimed !== branch) return { kind: "retirement", branch: claimed };

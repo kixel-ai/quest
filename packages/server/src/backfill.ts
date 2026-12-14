@@ -441,7 +441,7 @@ interface GitHubPull {
 	body: string | null;
 	user: { login: string } | null;
 	head: { ref: string; sha: string; repo?: { full_name: string } | null };
-	base: { ref: string; repo?: { default_branch: string } | null };
+	base: { ref: string; repo: { default_branch: string } };
 	created_at: string;
 	updated_at: string;
 	closed_at: string | null;
@@ -475,9 +475,8 @@ function closedPull(p: GitHubPull): Record<string, unknown> {
 		head_ref: p.head.ref,
 		head_sha: p.head.sha,
 		base: p.base.ref,
-		// As `pullRow` records it, so `v_claims` frees a claim branch only for a merge into the default branch; a payload
-		// without its base repository stays NULL, which frees one on any base, as rows before 0051 do.
-		default_branch: p.base.repo?.default_branch ?? null,
+		// As `pullRow` records it, so `v_claims` frees a claim branch only for a merge into the default branch.
+		default_branch: p.base.repo.default_branch,
 		author: p.user?.login ?? "",
 		quest: claimed === null ? null : branchQuest(claimed),
 		size: modelsSize(body),
