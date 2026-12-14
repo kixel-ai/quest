@@ -25,6 +25,8 @@ export {
 	entries,
 	has,
 	holds,
+	ARCH,
+	type Arch,
 	HOST,
 	type Host,
 	hosts,

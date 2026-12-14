@@ -31,7 +31,7 @@ Current decisions or implementation guidance.
 
 ## Hosts
 
-- macos - OS constraint (linux, macos, or windows)
+- macos - why
 
 ## Waiting
 
@@ -62,7 +62,7 @@ Current decisions or implementation guidance.
 - `Goal` is required; all other sections are optional. Use these exact headings and run `quest check` after edits.
 - Size `[XS]`-`[XL]` by agent effort including judgment (bulk edits stay small, high-judgment prose costs more). Size only the epic’s own final task when planning it, even with children. Leave groups without one, milestones and the root unsized. With the last child, delete only an empty group README. Keep sized, milestone and root READMEs.
 - `Role` picks the model list (`code` default, or `advice` for thinking, planning, or audit work).
-- `Hosts` constrains OS (`quest unblocked --json` reads it); omit if OS-independent.
+- `Hosts`: one per bullet, optional ` - why`. Match any listed OS (linux/macos/windows) and arch (x86_64/aarch64), plus `nix` if listed. Omit unrestricted dimensions.
 - `Waiting` items start with `Maintainer:`, `Maintainer (action):`, `Maintainer (PC):` (needs one of the maintainer's computers), or `<outside-party>:`. Decision items use a nested bullet list (`label` or `label - description`) with exactly one `(Recommended)` (omit "Explain it first" and free-text options; clients add them). Make each item self-contained; delete it once cleared.
 - `Scheduled` blocks the quest or subtree until that local date and clears automatically.
 - `Required` must be acyclic, never link to a later milestone (use `quest mv` or drop it), and an epic never lists its own children. Delete the heading when empty.
