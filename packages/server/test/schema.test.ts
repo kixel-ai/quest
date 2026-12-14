@@ -1658,7 +1658,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 	expect(rates[1]!.reviewer_win_high_pct as number).toBeCloseTo(79.35, 2);
 });
 
-test("v_dispute_rulings follows a handed-back finding into the rounds that carried it, and counts only acceptances that stored their status", async () => {
+test("v_dispute_rulings follows an upheld finding into the rounds that carried it, and counts only acceptances that stored their status", async () => {
 	const repository = "rule/c";
 	await admit(db, repository);
 	const id = repositoryId(repository);
@@ -1681,7 +1681,7 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 	]);
 	const pr1 = [
 		// Carried into round 2 as its finding 2, then into round 3 as its finding 1, which the acceptance defers.
-		dispute("codex:rc-a:1", "src/carried.ts", { closed: false }),
+		dispute("codex:rc-a:1", "src/carried.ts", { verdict: "uphold", closed: false }),
 		// Dropped by a later round, so nothing carried it to the acceptance.
 		dispute("codex:rc-a:1", "src/dropped.ts", { verdict: "uphold", irreversible: true, closed: false }, 2),
 	];
@@ -1857,7 +1857,7 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 			seat: "pick",
 		},
 	]);
-	// A fresh hand-back in the middle of the same chain takes the single acceptance.
+	// A fresh uphold in the middle of the same chain takes the single acceptance.
 	await insert(db, "review_findings", [finding({ ...key(1, "rc-a", 2, 2), severity: "high" })]);
 	await insert(db, "review_runs", [
 		reviewRun({
@@ -1872,12 +1872,78 @@ test("v_dispute_rulings follows a handed-back finding into the rounds that carri
 		}),
 	]);
 	expect(
-		await read(`SELECT round_number, ruled_by, sided_with FROM v_dispute_rulings
+		await read(`SELECT round_number, ruled_by, sided_with, ruled_at FROM v_dispute_rulings
 		WHERE repository = '${repository}' AND path = 'src/carried.ts' ORDER BY round_number`),
 	).toEqual([
-		{ round_number: 1, ruled_by: "handed-back", sided_with: null },
-		{ round_number: 2, ruled_by: "maintainer", sided_with: "refuter" },
+		{ round_number: 1, ruled_by: "superseded", sided_with: null, ruled_at: null },
+		{ round_number: 2, ruled_by: "maintainer", sided_with: "refuter", ruled_at: time(5) },
 	]);
+	expect(
+		await read(
+			"SELECT rulings, reviewer_wins, maintainer_rulings FROM v_dispute_win_rates WHERE raising_model = 'rule-c'",
+		),
+	).toEqual([{ rulings: 2, reviewer_wins: 1, maintainer_rulings: 1 }]);
+});
+
+test("v_dispute_rulings counts only the last dispute even without a deferral", async () => {
+	const repository = "rule/repeated";
+	await admit(db, repository);
+	const seat = { repository, number: 1, harness: "codex", session: "repeated", model: "repeated", seat: "pick" };
+	await insert(
+		db,
+		"review_rounds",
+		[1, 2, 3].map((n) => round({ ...seat, round: n, findings: 2 })),
+	);
+	const uphold = { verdict: "uphold", closed: false } as const;
+	await insert(
+		db,
+		"review_runs",
+		[1, 3].map((n) => {
+			const run = `codex:repeated:${n}`;
+			return reviewRun({
+				repository,
+				number: 1,
+				run,
+				head: sha(n),
+				outcome: "findings open",
+				disputes: JSON.stringify([
+					dispute(run, "a", uphold),
+					dispute(run, "b", n === 1 ? uphold : { closed: true }, 2),
+				]),
+			});
+		}),
+	);
+	await insert(
+		db,
+		"finding_supersessions",
+		[1, 2].flatMap((round) =>
+			[1, 2].map((finding) => ({
+				repository,
+				number: 1,
+				harness: seat.harness,
+				session: seat.session,
+				round,
+				finding,
+				reason: "",
+				carried_round: `codex:repeated:${round + 1}`,
+				carried_finding: finding,
+			})),
+		),
+	);
+	expect(
+		await read(`SELECT round_number, finding, ruled_by, sided_with, isNull(ruled_at) AS no_time
+		FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY round_number, finding`),
+	).toEqual([
+		{ round_number: 1, finding: 1, ruled_by: "superseded", sided_with: null, no_time: 1 },
+		{ round_number: 1, finding: 2, ruled_by: "superseded", sided_with: null, no_time: 1 },
+		{ round_number: 3, finding: 1, ruled_by: "tiebreaker", sided_with: "reviewer", no_time: 0 },
+		{ round_number: 3, finding: 2, ruled_by: "tiebreaker", sided_with: "refuter", no_time: 0 },
+	]);
+	expect(
+		await read(
+			"SELECT rulings, reviewer_wins, refuter_wins FROM v_dispute_win_rates WHERE raising_model = 'repeated'",
+		),
+	).toEqual([{ rulings: 2, reviewer_wins: 1, refuter_wins: 1 }]);
 });
 
 test("ui_rules_deltas counts each repository's merges, escapes, reviews, and spend by Quest build, blank and missing ones as unknown", async () => {

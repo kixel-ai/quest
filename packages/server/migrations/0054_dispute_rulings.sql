@@ -71,32 +71,35 @@ posted_rounds AS (
 carries AS (
 	SELECT DISTINCT r.id AS id, r.unresolved AS unresolved,
 		concat(s.harness, ':', s.session, ':', toString(s.round)) AS round_id, s.finding AS finding,
-		assumeNotNull(s.carried_round) AS to_round, assumeNotNull(s.carried_finding) AS to_finding
+		assumeNotNull(s.carried_round) AS to_round, assumeNotNull(s.carried_finding) AS to_finding,
+		(r.id, r.unresolved, to_round, to_finding) IN (SELECT id, unresolved, round_id, finding FROM disputes) AS disputed
 	FROM finding_supersessions AS s FINAL
 	INNER JOIN posted_rounds AS r ON (r.repository, r.number, r.harness, r.session, r.round)
 		= (s.repository, s.number, s.harness, s.session, s.round)
-	-- Stop at the nearest dispute. A fresh ruling on the carrier supersedes its predecessor.
-	WHERE s.carried_round IS NOT NULL AND (r.id, r.unresolved, to_round, to_finding) NOT IN (
-		SELECT id, unresolved, round_id, finding FROM disputes
-	)
+	WHERE s.carried_round IS NOT NULL
 ),
--- Walk backwards only from findings actually deferred. A session's round identity
--- survives a replacement PR, and a later acceptance need not repost the dispute.
-settled AS (
+-- Walk back from verified deferrals and from the predecessors of fresh disputes.
+-- Each walk stops at the nearest dispute, which starts its own walk for earlier links.
+events AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> x.1 <= named_at, aliases[repository]), 2)) AS id,
-		if(id = 0, repository, '') AS unresolved, named_at,
-		concat(harness, ':', session, ':', toString(round)) AS round_id, finding, [(round_id, finding)] AS trail
+		if(id = 0, repository, '') AS unresolved, toNullable(named_at) AS accepted_at,
+		concat(harness, ':', session, ':', toString(round)) AS round_id, finding
 	FROM finding_acceptances FINAL
 	UNION ALL
-	SELECT c.id, c.unresolved, c.named_at, e.round_id, e.finding, arrayPushBack(c.trail, (e.round_id, e.finding))
-	FROM settled AS c
+	SELECT id, unresolved, NULL, round_id, finding FROM carries WHERE disputed
+),
+traced AS (
+	SELECT *, [(round_id, finding)] AS trail FROM events
+	UNION ALL
+	SELECT c.id, c.unresolved, c.accepted_at, e.round_id, e.finding, arrayPushBack(c.trail, (e.round_id, e.finding))
+	FROM traced AS c
 	INNER JOIN carries AS e ON e.id = c.id AND e.unresolved = c.unresolved
 		AND e.to_round = c.round_id AND e.to_finding = c.finding
-	WHERE NOT has(c.trail, (e.round_id, e.finding))
+	WHERE NOT e.disputed AND NOT has(c.trail, (e.round_id, e.finding))
 ),
-deferred AS (
-	SELECT id, unresolved, round_id, finding, min(toNullable(named_at)) AS accepted_at
-	FROM settled GROUP BY id, unresolved, round_id, finding
+resolutions AS (
+	SELECT id, unresolved, round_id, finding, max(isNull(accepted_at)) AS superseded, min(accepted_at) AS deferred_at
+	FROM traced GROUP BY id, unresolved, round_id, finding
 ),
 -- The writer ui_writer_pulls names from per-model spend, so the routing and dispute views agree on a PR's writer.
 writers AS (
@@ -106,12 +109,12 @@ writers AS (
 SELECT multiIf(x.id = 0, x.posted, mapContains(names, x.id), names[x.id],
 		holders[x.posted] IN (0, x.id), x.posted, concat(x.posted, ' (id ', toString(x.id), ')')) AS repository,
 	x.id AS repository_id, x.number AS number, x.round_id AS round_id, x.finding AS finding, x.path AS path, x.title AS title,
-	multiIf(x.closed, 'tiebreaker',
-		a.accepted_at IS NOT NULL, 'maintainer',
+	multiIf(a.superseded, 'superseded', x.closed, 'tiebreaker',
+		a.deferred_at IS NOT NULL, 'maintainer',
 		x.verdict = 'uphold', 'tiebreaker',
 		'handed-back') AS ruled_by,
-	multiIf(ruled_by = 'handed-back', NULL, ruled_by = 'tiebreaker' AND x.verdict = 'uphold', 'reviewer', 'refuter') AS sided_with,
-	if(ruled_by = 'tiebreaker', x.tiebroken_at, a.accepted_at) AS ruled_at,
+	multiIf(ruled_by IN ('handed-back', 'superseded'), NULL, ruled_by = 'tiebreaker' AND x.verdict = 'uphold', 'reviewer', 'refuter') AS sided_with,
+	multiIf(ruled_by = 'tiebreaker', x.tiebroken_at, ruled_by = 'maintainer', a.deferred_at, NULL) AS ruled_at,
 	x.round_harness AS round_harness, x.round_session AS round_session, x.round_number AS round_number,
 	nullIf(rr.seat, '') AS seat, nullIf(rr.model, '') AS raising_model, nullIf(rr.effort, '') AS raising_effort,
 	x.peer_harness AS peer_harness, x.peer_model AS peer_model,
@@ -120,12 +123,12 @@ SELECT multiIf(x.id = 0, x.posted, mapContains(names, x.id), names[x.id],
 	nullIf(tupleElement(w.writer, 1), '') AS writer_harness, nullIf(tupleElement(w.writer, 2), '') AS writer_model,
 	nullIf(tupleElement(w.writer, 3), '') AS writer_effort
 FROM disputes AS x
-LEFT JOIN deferred AS a ON (a.id, a.unresolved, a.round_id, a.finding)
+LEFT JOIN resolutions AS a ON (a.id, a.unresolved, a.round_id, a.finding)
 	= (x.id, x.unresolved, x.round_id, x.finding)
 LEFT JOIN v_review_rounds AS rr ON rr.id = x.id AND rr.unresolved = x.unresolved AND rr.number = x.number
 	AND rr.harness = x.round_harness AND rr.session = x.round_session AND rr.round = x.round_number
 LEFT JOIN writers AS w ON w.id = x.id AND w.unresolved = x.unresolved AND w.number = x.number
-COMMENT 'Each tiebreaker-ruled dispute once: who settled it (tiebreaker, maintainer, or still handed-back), the side taken (reviewer, or refuter: the writer or peer), its round, seats and writer';
+COMMENT 'Each tiebreaker-ruled dispute once: who settled it (tiebreaker, maintainer, handed-back, or superseded), the side taken (reviewer, or refuter: the writer or peer), its round, seats and writer';
 
 -- Sum the counts before computing rates across seats or models.
 CREATE OR REPLACE VIEW v_dispute_win_rates AS
@@ -138,6 +141,6 @@ SELECT seat, raising_model, count() AS rulings, countIf(sided_with = 'reviewer')
 	100 * (p + z * z / (2 * rulings) - spread) / (1 + z * z / rulings) AS reviewer_win_low_pct,
 	100 * (p + z * z / (2 * rulings) + spread) / (1 + z * z / rulings) AS reviewer_win_high_pct
 FROM v_dispute_rulings
-WHERE ruled_by != 'handed-back'
+WHERE sided_with IS NOT NULL
 GROUP BY seat, raising_model
 COMMENT 'Lifetime settled dispute rulings per raising seat and model: how often the ruling sided with the raising reviewer, with its 95% Wilson interval';

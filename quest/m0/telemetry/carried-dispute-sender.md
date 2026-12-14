@@ -4,7 +4,7 @@
 
 `quest review` names, on each `superseded` outcome of a finding a later round carried forward, the finding that carries it (`FindingOutcome.carriedTo`), so `v_dispute_rulings` credits the maintainer's attested `--accept` of a handed-back dispute that a reviewer carried into a later round on the same diff, instead of leaving it `handed-back`.
 
-Non-goals: the core parser, the `finding_supersessions` carrier columns, and the view (`packages/server/migrations/0052_dispute_rulings.sql`), which already take and follow `carriedTo`.
+Non-goals: the core parser, the `finding_supersessions` carrier columns, and the view (`packages/server/migrations/0054_dispute_rulings.sql`), which already take and follow `carriedTo`.
 
 ## Plan
 
