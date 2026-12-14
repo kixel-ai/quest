@@ -46,8 +46,13 @@ import { version } from "./version";
 import type { Fork } from "./sessions";
 import { contains } from "./land";
 import { pullRequest, remoteRepository, requireRemote } from "./github";
-import { type ForgeDependencies, KixelQuest } from "./forge";
-import { ingestTarget, kixelUrl, requireToken, tokenFor } from "./tokens";
+import { coverage, ingestTarget, requireIngest } from "./tokens";
+type PostingDependencies = {
+	env: NodeJS.ProcessEnv;
+	fetch: typeof fetch;
+	now(): number;
+	sleep(milliseconds: number): Promise<unknown>;
+};
 import {
 	type Contributor,
 	type Finding,
@@ -775,46 +780,34 @@ export async function pullBody(
 			};
 }
 
-/** How long a non-writer's optional `/forge` probe waits before falling back to a local-only review. */
+/** Bound the optional probe for non-writers. */
 const OPTIONAL_PROBE_MS = 5_000;
 
-/**
- * Fail unless this host can record a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it
- * must be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it
- * does not. A fork's own PR needs only its GitHub status once `baseRef` is at the fork's base, and a caller who cannot
- * push to the repository skips recording and needs no Kixel Quest sign-in. A branch with no open PR needs only the
- * sign-in when the caller can push. Returns the PR, or null without one.
- */
+/** Check recording requirements before starting reviewers. Fork writers can attest on GitHub alone. */
 export async function requirePosting(
 	root: string,
 	baseRef: string,
 	branch: string,
 	baseSha: string,
-	deps: ReviewSource & Omit<ForgeDependencies, "warn">,
+	deps: ReviewSource & PostingDependencies,
 ): Promise<PostingCheck | null> {
-	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull) {
-		if (pull.canPush !== false) requireToken(url, deps.env);
+		if (pull.canPush !== false) requireIngest(deps.env);
 		return null;
 	}
 	const at = { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 	if (pull.canPush === false) {
-		const token = tokenFor(url, deps.env);
-		if (token === null) return { ...at, localOnly: true };
-		const [owner, repo] = pull.repository.split("/") as [string, string];
+		const target = ingestTarget(deps.env);
+		if (!target) return { ...at, localOnly: true };
 		try {
-			const served = await new KixelQuest(url, token, deps).serves(
-				{ owner, repo },
-				deps.now() + OPTIONAL_PROBE_MS,
-			);
+			const served = (await coverage(target, deps.fetch, OPTIONAL_PROBE_MS)()).has(pull.repository.toLowerCase());
 			return served ? at : { ...at, localOnly: true };
 		} catch {
 			return { ...at, localOnly: true };
 		}
 	}
-	const token = pull.location === "upstream" ? requireToken(url, deps.env) : null;
-	if (token === null) {
+	if (pull.location !== "upstream") {
 		// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may serve behind
 		// the fork, so the base this checkout reviewed against could be one the fork's land gate no longer reads.
 		const tip = pull.baseTip;
@@ -825,10 +818,10 @@ export async function requirePosting(
 		// A fork's own PR that Kixel Quest does not serve records its status alone.
 		return at;
 	}
-	const [owner, repo] = pull.repository.split("/") as [string, string];
-	if (!(await new KixelQuest(url, token, deps).serves({ owner, repo })))
+	const target = requireIngest(deps.env);
+	if (!(await coverage(target, deps.fetch)()).has(pull.repository.toLowerCase()))
 		throw new Error(
-			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
+			`${target.url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
 		);
 	return at;
 }
@@ -839,22 +832,20 @@ export async function requirePosting(
  * fails the run. The status goes first as a failure, which a passing run turns to success only once the post is stored,
  * so a post that fails leaves the head failing, never an earlier pass or a pending status the land gate would pass over.
  * A fork's own PR that Kixel Quest does not serve gets no post, so its status, set once as the run ends, records it.
- * A caller who cannot push to the repository skips recording when not signed in to Kixel Quest or when Kixel Quest does
- * not serve the repository to them (a signed-in member with a read-only GitHub token still posts non-governing runs).
+ * Non-writers can record only on covered repositories with a configured ingest token.
  */
 export async function recordRounds(
 	root: string,
 	reviewed: Reviewed,
-	deps: ReviewSource & Omit<ForgeDependencies, "warn">,
+	deps: ReviewSource & PostingDependencies,
 ): Promise<Recorded> {
 	// A clean lone retry cannot supersede a full review's status or settle its posted findings.
 	if (reviewed.partial && reviewed.rounds.every((round) => openFindings(round).length === 0))
 		return { skipped: "complete the review without --harness to record it" };
 	// Checked first, so a host that cannot post sets no status for a run it never records.
-	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
 	if ("skipped" in pull) {
-		if (pull.canPush !== false) requireToken(url, deps.env);
+		if (pull.canPush !== false) requireIngest(deps.env);
 		return { skipped: pull.skipped };
 	}
 	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
@@ -868,19 +859,18 @@ export async function recordRounds(
 		);
 	if (reviewed.localOnly !== undefined && pull.canPush === false)
 		return { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` };
-	const token =
-		pull.location === "upstream" && pull.canPush !== false ? requireToken(url, deps.env) : tokenFor(url, deps.env);
+	const target =
+		pull.location === "upstream" && pull.canPush !== false ? requireIngest(deps.env) : ingestTarget(deps.env);
+	const repositories = target && coverage(target, deps.fetch, pull.canPush === false ? OPTIONAL_PROBE_MS : undefined);
 	// A fork's own PR, and a run by someone who cannot push, post only where Kixel Quest serves the repository;
 	// elsewhere a fork's status alone records the run, and a non-writer skips both.
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	let unservedTarget = false;
-	if (token !== null && (pull.location !== "upstream" || pull.canPush === false)) {
+	if (repositories && (pull.location !== "upstream" || pull.canPush === false)) {
 		try {
-			const deadline = pull.canPush === false ? deps.now() + OPTIONAL_PROBE_MS : Infinity;
-			unservedTarget = !(await new KixelQuest(url, token, deps).serves({ owner, repo }, deadline));
+			unservedTarget = !(await repositories()).has(pull.repository.toLowerCase());
 		} catch (error) {
-			// A non-writer needs no Kixel Quest sign-in and cannot govern the merge gate, so a revoked token or
-			// unreachable Kixel Quest skips recording instead of failing the run.
+			// An optional probe failure leaves a non-writer local-only.
 			if (pull.canPush === false) unservedTarget = true;
 			else throw error;
 		}
@@ -925,12 +915,13 @@ export async function recordRounds(
 		...(pull.location !== "upstream" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
 	};
 	// With nothing to post, a non-writer skips recording altogether and a fork's status is set once, as it ends.
-	if (token === null || unservedTarget) {
+	if (!target || !repositories || unservedTarget) {
 		if (pull.canPush === false) {
 			return { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` };
 		}
-		const unposted =
-			token === null ? `this host is not signed in to ${url}` : `${url} does not serve ${pull.repository}`;
+		const unposted = !target
+			? "this host has no ingest configuration"
+			: `${target.url} does not serve ${pull.repository}`;
 		const status = unattested(await attest(outcome === "findings open" ? "failure" : "success"));
 		// A token that cannot push sets no status, which leaves nothing at all recording the run.
 		if (status !== null && "skipped" in status)
@@ -938,15 +929,15 @@ export async function recordRounds(
 		const post = { post: { skipped: unposted } };
 		return status === null ? { ...on, ...post } : { ...on, status, ...post };
 	}
-	// Resolved only for a run that posts, so a status-only one needs no ingest configuration.
-	const ingest = ingestTarget(deps.env);
-	const destination = ingest ? ingest.url + "/ingest" : url;
-	const kixel = new KixelQuest(url, token, deps);
 	// Ingest refuses an uncovered repository only once a status names the run, and the round's preflight checked only a
 	// PR it already had, so one opened during the round is checked here first.
-	if (ingest && pull.location === "upstream" && reviewed.pull === undefined && !(await kixel.serves({ owner, repo })))
+	if (
+		pull.location === "upstream" &&
+		reviewed.pull === undefined &&
+		!(await repositories()).has(pull.repository.toLowerCase())
+	)
 		throw new Error(
-			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
+			`${target.url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
 		);
 	const failed = await attest("failure", true);
 	const status = unattested(failed);
@@ -959,8 +950,7 @@ export async function recordRounds(
 	const unserved = new Set<string>();
 	for (const other of new Set(outcomes.map((each) => each.repository))) {
 		if (other === at.repository) continue;
-		const [owner, repo] = other.split("/") as [string, string];
-		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
+		if (!(await repositories()).has(other.toLowerCase())) unserved.add(other);
 	}
 	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
 	const run = reviewRun(reviewed, {
@@ -1011,10 +1001,10 @@ export async function recordRounds(
 	let sending: { superseded: string } | null;
 	for (;;) {
 		try {
-			sending = await sendReviews(destination, ingest?.token ?? token, deps, upload, superseded);
+			sending = await sendReviews(target.url + "/ingest", target.token, deps, upload, superseded);
 			break;
 		} catch (error) {
-			// Ingest refuses outcomes on rounds of repositories its App does not cover, even ones Kixel Quest still serves,
+			// Ingest refuses outcomes on rounds of repositories its App does not cover, including coverage lost since preflight,
 			// so those wait with the rest left out and the run posts again without them.
 			const refused = new Set(error instanceof PostFailure ? error.refused.map(outcomeKey) : []);
 			const kept = upload.outcomes.filter((each) => !refused.has(outcomeKey(each)));
@@ -1065,12 +1055,11 @@ export async function recordCarry(
 	root: string,
 	carry: Carry,
 	deps: ClaimDependencies &
-		Omit<ForgeDependencies, "warn"> & {
+		PostingDependencies & {
 			/** Reads what the reviewed head's status attests, as the land gate does. */
 			trust?: typeof carriedReview;
 		},
 ): Promise<CarryRecord> {
-	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, carry.baseRef, carry.branch, deps);
 	if ("skipped" in pull) throw new Error(`--carry records on the branch's open PR, but there is ${pull.skipped}`);
 	// A fork's own PR is gated by the fork's own writers, which a carry from upstream's reviews cannot speak for.
@@ -1086,11 +1075,10 @@ export async function recordCarry(
 		throw new Error(
 			`${author.login} cannot push to ${pull.repository}, so each of their heads needs its own review with a security pass`,
 		);
-	const token = requireToken(url, deps.env);
+	const target = requireIngest(deps.env);
 	const [owner, repo] = pull.repository.split("/") as [string, string];
-	const kixel = new KixelQuest(url, token, deps);
-	if (!(await kixel.serves({ owner, repo })))
-		throw new Error(`${url} does not serve ${pull.repository}, so it would store no carry of its review`);
+	if (!(await coverage(target, deps.fetch)()).has(pull.repository.toLowerCase()))
+		throw new Error(`${target.url} does not serve ${pull.repository}, so it would store no carry of its review`);
 	const trusted = await (deps.trust ?? carriedReview)(
 		pull.reader,
 		{ owner, repo, number: pull.number, base: pull.base },
@@ -1123,11 +1111,10 @@ export async function recordCarry(
 		status: failed.node,
 		carried: { from: carry.from, reason: carry.reason },
 	};
-	const ingest = ingestTarget(deps.env);
 	const superseded = async () => newerReview(carry.head, await pull.newest(carry.head, carry.mergeBase), failed.id);
 	const sending = await sendReviews(
-		ingest ? ingest.url + "/ingest" : url,
-		ingest?.token ?? token,
+		target.url + "/ingest",
+		target.token,
 		deps,
 		{ repositoryId: pull.repositoryId, runs: [run], outcomes: [] },
 		superseded,
@@ -1316,7 +1303,7 @@ class PostFailure extends Error {
 export async function sendReviews(
 	url: string,
 	token: string,
-	deps: Pick<ForgeDependencies, "fetch" | "now" | "sleep">,
+	deps: Pick<PostingDependencies, "fetch" | "now" | "sleep">,
 	upload: ReviewUpload,
 	superseded: () => Promise<string | null> = async () => null,
 ): Promise<{ superseded: string } | null> {
@@ -1354,12 +1341,10 @@ function retryAfter(header: string | null, now: number): number | null {
 async function postReviews(
 	url: string,
 	token: string,
-	deps: Pick<ForgeDependencies, "fetch" | "now">,
+	deps: Pick<PostingDependencies, "fetch" | "now">,
 	upload: ReviewUpload,
 ): Promise<void> {
 	const endpoint = `${url}/reviews`;
-	// The legacy Worker, whose URL is no ingest server's, predates repository IDs and refuses fields outside its format.
-	const { repositoryId: _repositoryId, ...worker } = upload;
 	let response: Response;
 	let text: string;
 	try {
@@ -1373,7 +1358,7 @@ async function postReviews(
 				"Content-Type": "application/json",
 				"User-Agent": "quest",
 			},
-			body: JSON.stringify(url.endsWith("/ingest") ? upload : worker),
+			body: JSON.stringify(upload),
 		});
 		text = await response.text();
 	} catch (error) {
@@ -1392,12 +1377,12 @@ async function postReviews(
 		const error = (body as { error?: unknown } | null)?.error;
 		if (typeof error === "string") why = error;
 	} catch {}
-	const refused = url.endsWith("/ingest") && response.status === 422 ? parseOutcomesRefused(body) : null;
+	const refused = response.status === 422 ? parseOutcomesRefused(body) : null;
 	const wait = retryAfter(response.headers.get("retry-after"), deps.now());
 	throw new PostFailure(
 		`${endpoint} answered HTTP ${response.status}: ${why}${wait === null ? "" : `; try again in ${Math.ceil(wait / 1000)} seconds`}`,
 		response.status,
-		response.status === 429 || response.status === 503 || (url.endsWith("/ingest") && response.status === 502),
+		response.status === 429 || response.status === 503 || response.status === 502,
 		wait,
 		refused?.outcomes,
 	);

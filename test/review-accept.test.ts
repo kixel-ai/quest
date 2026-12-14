@@ -39,7 +39,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	const writes = onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname === "/reviews"
+		new URL(input).pathname === "/ingest/reviews"
 			? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 			: github(input, init),
 	);
@@ -172,7 +172,7 @@ fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since 
 	onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname === "/forge"
+		new URL(input).pathname === "/ingest/repositories"
 			? new Response(JSON.stringify({ login: "agent", repositories: [] }))
 			: github(input, init),
 	);
@@ -197,7 +197,7 @@ fakes("a host not signed in to Kixel Quest runs no reviewer, since it could not 
 	stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(1);
-	expect(result.stderr).toContain(`this host is not signed in to ${KIXEL}; run \`quest login\``);
+	expect(result.stderr).toContain(`set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json`);
 	expect(s.calls()).toEqual([]);
 });
 

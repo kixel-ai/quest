@@ -1,4 +1,4 @@
-// Posting GitHub account headroom and this host's Quest requests per clock hour to Kixel Quest's `/quota`, once an hour.
+// Posting GitHub account headroom and this host's Quest requests per clock hour to Kixel Quest's `/ingest/quota`, once an hour.
 // `GET /rate_limit` costs no quota. Samples stay queued on disk until sent or a week old.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel
 import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { gitHubRequests, REQUEST_HOUR } from "./github-requests";
 import { refusal, refuse, stateDirectory, writeFailure } from "./send";
-import { telemetryUrl, telemetryToken, telemetryRecovery } from "./tokens";
+import { ingestTarget, telemetryToken, telemetryRecovery } from "./tokens";
 
 /** What sampling and posting need. */
 export interface QuotaDependencies {
@@ -25,8 +25,7 @@ export interface QuotaDependencies {
 const directory = (env: NodeJS.ProcessEnv, url: string) =>
 	join(stateDirectory(env), "quota", createHash("sha256").update(url).digest("hex").slice(0, 32));
 const lastPath = (env: NodeJS.ProcessEnv, url: string) => join(directory(env, url), "last");
-const nextPath = (env: NodeJS.ProcessEnv, url: string, method: "POST" | "PUT") =>
-	join(directory(env, url), method === "POST" ? "next" : "next-requests");
+const nextPath = (env: NodeJS.ProcessEnv, url: string) => join(directory(env, url), "next");
 
 /** The epoch ms in `path`, or null when it is missing or unreadable. */
 function readInstant(path: string): number | null {
@@ -74,15 +73,16 @@ function expire(deps: QuotaDependencies): string[] {
 
 /**
  * One pass: sample, and count each hour completed since the last sample, if an hour has passed, then post each queued upload, oldest first. A 503 or an outage keeps the
- * rest queued, a 403 or a body refused whole drops only that upload, and a 401 stops posting until `quest login`
- * signs in again, as for a refused record. Returns what happened, a line each, for the flush's log.
+ * rest queued. A 401 stops posting until the ingest token changes.
  */
 export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const { env } = deps;
+	const target = ingestTarget(env);
+	if (!target) return [];
+	const { token } = target;
+	const url = target.url + "/ingest";
 	const lines = expire(deps);
-	const url = telemetryUrl(env);
-	const token = telemetryToken(url, env);
-	if (token === null || existsSync(refusal(env, url, token))) return lines;
+	if (existsSync(refusal(env, url, token))) return lines;
 	const queue = join(directory(env, url), "pending");
 	mkdirSync(queue, { recursive: true, mode: 0o700 });
 	const last = readInstant(lastPath(env, url));
@@ -118,15 +118,11 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			lines.push(`quota not sampled: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
-	const deferred = new Set(
-		(["POST", "PUT"] as const).filter((method) => deps.now() < (readInstant(nextPath(env, url, method)) ?? 0)),
-	);
+	if (deps.now() < (readInstant(nextPath(env, url)) ?? 0)) return lines;
 	const files = readdirSync(queue)
 		.filter((name) => name.endsWith(".json"))
 		.sort((a, b) => Number.parseInt(a) - Number.parseInt(b) || a.localeCompare(b));
 	for (const name of files) {
-		const method = !url.endsWith("/ingest") && name.endsWith(".requests.json") ? "PUT" : "POST";
-		if (deferred.has(method)) continue;
 		const path = join(queue, name);
 		let upload: QuotaUpload;
 		try {
@@ -141,7 +137,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		let response: Response;
 		try {
 			response = await deps.fetch(`${url}/quota`, {
-				method,
+				method: "POST",
 				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 				body: JSON.stringify(upload),
 				// The token is Kixel Quest's alone, and a redirect that turns the POST into a GET could settle a sample it never took.
@@ -151,34 +147,24 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			lines.push(
 				`${url}/quota is unreachable, so quota samples stay queued: ${error instanceof Error ? error.message : String(error)}`,
 			);
-			deferred.add(method);
-			continue;
+			break;
 		}
 		if (response.ok) {
 			rmSync(path);
 			lines.push(`sent the quota of ${upload.host} at ${upload.at} to ${url}/quota`);
 		} else if (response.status === 401) {
-			// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
 			if (telemetryToken(url, env) !== token) break;
 			refuse(env, url, token);
 			rmSync(queue, { recursive: true, force: true });
-			const notice = `${url} refused this host's token (401), so it is sent no more quota or session records until ${telemetryRecovery(url)}`;
+			const notice = `${url} refused this host's token (401), so it is sent no more quota or session records until ${telemetryRecovery}`;
 			writeFailure(env, notice);
 			lines.push(notice);
 			break;
-		} else if (method === "PUT" && response.status === 404) {
-			// Workers deployed before count uploads were added only serve POST. Keep the count until cutover.
-			writeFileSync(
-				nextPath(env, url, method),
-				String((Math.floor(deps.now() / REQUEST_HOUR) + 1) * REQUEST_HOUR),
-			);
-			lines.push(`${url}/quota does not serve request counts yet, so they stay queued`);
-			deferred.add(method);
 		} else if (
 			response.status === 403 ||
 			response.status === 400 ||
 			response.status === 409 ||
-			(url.endsWith("/ingest") && response.status === 413)
+			response.status === 413
 		) {
 			// Only a change in the person's push access, or a different body, would clear these, so retrying cannot.
 			rmSync(path);
@@ -188,9 +174,9 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		} else {
 			const after = Number(response.headers.get("retry-after"));
 			if (Number.isFinite(after) && after > 0)
-				writeFileSync(nextPath(env, url, method), String(deps.now() + after * 1000));
+				writeFileSync(nextPath(env, url), String(deps.now() + after * 1000));
 			lines.push(`${url}/quota answered ${response.status}, so quota samples stay queued`);
-			deferred.add(method);
+			break;
 		}
 	}
 	return lines;

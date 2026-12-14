@@ -1,8 +1,6 @@
 // `quest review --carry`: a writer carries a passing review to a head whose edits since are too trivial to review again,
 // running no reviewer. The checks here read the checkout; recordCarry checks the forge and records it.
 import { protectedHits } from "@kixel-ai/quest-core/core";
-import type { ClaimDependencies } from "./claims";
-import type { ForgeDependencies } from "./forge";
 import { git } from "./git";
 import { ReviewInputError, fetchBase, parseBase, sessionBranch } from "./review";
 import { type CarryRecord, recordCarry } from "./review-record";
@@ -30,10 +28,7 @@ export interface Carried extends CarryRecord {
  * not descend from, a head the land gate does not hold since it changes no protected path, edits since `options.from`
  * to a protected path, and any refusal {@link recordCarry} names.
  */
-export async function carryReview(
-	options: CarryOptions,
-	deps: ClaimDependencies & Omit<ForgeDependencies, "warn"> & Pick<Parameters<typeof recordCarry>[2], "trust">,
-): Promise<Carried> {
+export async function carryReview(options: CarryOptions, deps: Parameters<typeof recordCarry>[2]): Promise<Carried> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
 	if (git(root, ["status", "--porcelain"]) !== "")
 		throw new ReviewInputError(

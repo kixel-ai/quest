@@ -5,7 +5,7 @@ import { collaborator } from "./collaborator";
 import { join } from "node:path";
 import { expect } from "bun:test";
 
-import { type WorkerReviewUpload, parseWorkerReviews } from "../packages/core/src/core";
+import { type ReviewUpload, parseReviews } from "../packages/core/src/core";
 import { gitRoutes } from "./git-history";
 import { KIXEL, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
@@ -67,7 +67,7 @@ export function onGitHub(
 	listing: ((count: number) => void) | undefined;
 	/** The repositories Kixel Quest serves. */
 	served: string[];
-	posts: WorkerReviewUpload[];
+	posts: ReviewUpload[];
 	/** Each login's permission on the repository, as GitHub answers its lookup; unnamed ones are refused. */
 	permissions: Record<string, string>;
 	/** Who GitHub's GraphQL names as having set every status. */
@@ -87,7 +87,7 @@ export function onGitHub(
 	const writes = Object.assign([] as { body: string }[], {
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
 		attestedIn: [] as string[],
-		posts: [] as WorkerReviewUpload[],
+		posts: [] as ReviewUpload[],
 		liveForkTip: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
@@ -121,17 +121,15 @@ export function onGitHub(
 			: {}),
 	});
 	stubEnv("GH_TOKEN", "token");
-	stubEnv("QUEST_FORGE", "github");
 	const objects = gitRoutes(repo, "acme/widget");
 	const baseTip = git(repo, "rev-parse", "origin/main");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
 		if (url.origin === KIXEL) {
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
-			// It serves the repository, whose reads QUEST_FORGE keeps on GitHub.
-			if (url.pathname === "/forge") return json({ login: "agent", repositories: writes.served });
-			if (url.pathname === "/reviews" && init?.method === "POST") {
-				const upload = parseWorkerReviews(JSON.parse(String(init.body)));
+			if (url.pathname === "/ingest/repositories") return json({ repositories: writes.served });
+			if (url.pathname === "/ingest/reviews" && init?.method === "POST") {
+				const upload = parseReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);
 				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
 			}

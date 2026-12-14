@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 
 import { claims, openDrafts, target } from "../packages/cli/src/claims";
 import { QUEUE_APP, landedComment } from "../packages/core/src/github/claims";
@@ -24,13 +24,11 @@ import { githubRepository, readRemote, remoteRepository } from "../packages/cli/
 import { type GitHubDependencies, type ObjectValue, reading } from "../packages/core/src/github/client";
 import { GitHubForge } from "../packages/core/src/github/forge";
 import { type Output, main } from "../packages/cli/src/main";
-import { Refusal, type Repository } from "../packages/core/src/core";
-import { forgeFor } from "../packages/cli/src/forge";
-import { pullModels } from "../packages/cli/src/review-record";
+import { Refusal } from "../packages/core/src/core";
 import { notUpstream, releaseQuest, startQuest } from "../packages/cli/src/start";
 import { ago } from "../packages/core/src/github/hold";
 import { EPIC_README, GIT_SETTINGS, TWO, Tree, configure, initRepository, template, tempDir } from "./fixture";
-import { FakeKixelQuest, KIXEL, kixelEnv } from "./kixel-fakes";
+import { KIXEL } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 const ONE = "quest/m0/epic/one.md";
@@ -1192,119 +1190,6 @@ describe("start on a remote at Kixel Quest", () => {
 		} finally {
 			unstubAllGlobals();
 		}
-	});
-});
-
-describe("start on GitHub, read through the Kixel Quest serving it", () => {
-	/** A clone of the GitHub repository, whose reads Kixel Quest serves, with each GitHub request recorded. */
-	function served(): { bare: string; work: string; kixel: FakeKixelQuest; github: FakeGitHub; asked: string[] } {
-		const kixel = new FakeKixelQuest();
-		kixel.served = ["example/project"];
-		const github = new FakeGitHub();
-		const asked: string[] = [];
-		for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
-		stubEnv("GH_TOKEN", "person");
-		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
-			const url = new URL(String(input));
-			if (url.origin === KIXEL) return kixel.fetch(input, init);
-			asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
-			return github.deps().fetch(input, init);
-		});
-		const bare = upstream();
-		return { bare, work: clone(UPSTREAM, { [UPSTREAM]: bare }), kixel, github, asked };
-	}
-	afterEach(() => {
-		unstubAllEnvs();
-		unstubAllGlobals();
-	});
-
-	test("claims and releases on open-PR lists from the forge, never a GitHub list or a minted token", async () => {
-		const { bare, work, kixel, github, asked } = served();
-		// The forge's list predates the new PR's webhook, so the claim stands without seeing its own PR there.
-		const first = await cli("--root", work, "start", ONE);
-		expect(first).toEqual({
-			code: 0,
-			stdout: `https://github.com/example/project/pull/1\n${worktreeOf(work)}\n`,
-			stderr: "",
-		});
-		expect(kixel.calls.map(({ call }) => call)).toEqual(["held", "pulls"]);
-
-		// Once the webhook lands, the forge lists it, and the release closes it on GitHub.
-		kixel.add({ branch: BRANCH, draft: true, title: "One" });
-		const released = await cli("--root", work, "start", "--release", ONE);
-		expect(released.code, released.stderr).toBe(0);
-		expect(tip(bare)).toBe("");
-		expect(github.pulls[0]!.state).toBe("closed");
-		expect(kixel.calls.map(({ call }) => call)).toEqual(["held", "pulls", "pulls"]);
-		expect(kixel.requests.filter((request) => !/ \/forge(\/\w+)?$/.test(request))).toEqual([]);
-		// The person's own token makes only the upstream lookups and the writes.
-		expect(asked.filter((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toEqual([]);
-		expect(asked).toContain("POST /repos/example/project/pulls");
-		expect(asked).toContain("POST /graphql");
-	});
-
-	test("an earlier PR only the list after the open sees keeps the claim, closing this one", async () => {
-		const { bare, work, kixel, github } = served();
-		// The racing claimer's PR is #1, so this one opens as #2.
-		github.closed("example/project", "older", "b".repeat(40), true);
-		const earlier = kixel.add({ branch: BRANCH, draft: true, created: 0 });
-		// Opened elsewhere after the held check, as a racing claimer's is.
-		kixel.pulls.pop();
-		github.onCreate = () => kixel.pulls.push(earlier);
-		const out = await cli("--root", work, "start", ONE);
-		expect(out.code, out.stderr).toBe(3);
-		expect(out.stderr).toContain(`${kixel.url(earlier.number)} claimed ${ONE} first`);
-		expect(github.pulls[1]!.state).toBe("closed");
-		expect(tip(bare)).toBe("");
-	});
-
-	test("a rate-limited list read takes the claim back and names when to retry", async () => {
-		const { bare, work, kixel, github } = served();
-		kixel.fail = { status: 429, error: "read budget spent", call: "pulls", retryAfter: "90" };
-		const out = await cli("--root", work, "start", ONE);
-		expect(out).toEqual({
-			code: 1,
-			stdout: "",
-			stderr: `quest: Kixel Quest (${KIXEL}) failed POST /forge/pulls: it is rate limiting your requests (HTTP 429, read budget spent); try again in 90 seconds; rerun this command with QUEST_FORGE=github; leave it unset otherwise, since it spends your GitHub quota\n`,
-		});
-		expect(github.pulls[0]!.state).toBe("closed");
-		expect(tip(bare)).toBe("");
-	});
-
-	test("a claim that cannot be taken back after a failed list read names both failures", async () => {
-		const { work, kixel } = served();
-		kixel.fail = { status: 429, error: "read budget spent", call: "pulls", retryAfter: "90" };
-		const served_ = globalThis.fetch;
-		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
-			String(init?.body).includes("closePullRequest")
-				? Response.json({ message: "Validation Failed" }, { status: 422 })
-				: served_(input, init),
-		);
-		const out = await cli("--root", work, "start", ONE);
-		expect(out.code).toBe(1);
-		expect(out.stderr).toContain("try again in 90 seconds");
-		expect(out.stderr).toContain("taking back the claim on https://github.com/example/project/pull/1 then failed");
-	});
-
-	test("quest review reads the branch and PR body directly from GitHub GraphQL", async () => {
-		const { work, kixel, github: fake, asked } = served();
-		// The forge's list predates the `## Models` record just written, which GitHub already has.
-		kixel.add({ branch: "feature", body: "Does it." });
-		fake.open("example/project", "feature", "example/project", { body: "Does it.\n\n## Models\n\n- Size: S\n" });
-		// Through the stubbed fetch, which records each GitHub request.
-		const github = () => ({ ...fake.deps(), fetch: globalThis.fetch });
-		const forge = {
-			env: process.env,
-			fetch: globalThis.fetch,
-			now: Date.now,
-			sleep: async () => {},
-			github,
-			warn: () => {},
-		};
-		const deps = { github, forge: (repository: Repository) => forgeFor(repository, forge), warn: () => {} };
-		expect(await pullModels(work, "origin/main", "feature", deps)).toEqual({ sizes: ["S"], implementers: [] });
-		expect(kixel.calls).toEqual([]);
-		expect(asked).toEqual(["POST /graphql", "POST /graphql", "POST /graphql"]);
 	});
 });
 

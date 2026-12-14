@@ -1,8 +1,5 @@
 import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
-import { declineTranscripts, kixelUrl, loginFor, updateLogin } from "./tokens";
-import { transcriptsRefused } from "./transcripts";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
 import { acquire, unlock, waiting } from "./state-io";
@@ -87,7 +84,7 @@ async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void | P
 
 /** Apply any explicit or first-run telemetry choices made at setup. */
 export async function setupTelemetry(
-	options: { decisions?: boolean; hostMetrics?: boolean; transcripts?: boolean; reconfigure?: boolean },
+	options: { decisions?: boolean; hostMetrics?: boolean; reconfigure?: boolean },
 	deps: {
 		env: NodeJS.ProcessEnv;
 		ask?: (question: string) => Promise<string | null>;
@@ -95,9 +92,6 @@ export async function setupTelemetry(
 	},
 ): Promise<void> {
 	const { env, ask, say } = deps;
-	// Explicit choices take effect before any prompt, each attempted even if the other fails, so a decline in one
-	// store never waits on the other. The origin resolves inside the transcript step, so a malformed URL cannot
-	// block the host-wide opt-out.
 	const failures: string[] = [];
 	const attempt = async (step: () => unknown) => {
 		try {
@@ -106,7 +100,7 @@ export async function setupTelemetry(
 			failures.push(error instanceof Error ? error.message : String(error));
 		}
 	};
-	const { hostMetrics, transcripts, decisions } = options;
+	const { hostMetrics, decisions } = options;
 	if (decisions !== undefined)
 		await attempt(() =>
 			holdingHostMetrics(env, () => {
@@ -116,13 +110,8 @@ export async function setupTelemetry(
 				writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, decisions } });
 			}),
 		);
-	if (transcripts !== undefined) await attempt(() => setTranscripts(kixelUrl(env), transcripts, deps));
 	if (hostMetrics !== undefined) await attempt(() => setHostMetrics(hostMetrics, env));
 	if (failures.length > 0) throw new Error(failures.join("; "));
-	const url = kixelUrl(env);
-	// Otherwise take the sign-ins lock once up front, so one held from another host fails before any prompt.
-	if (transcripts === undefined) await updateLogin(url, env, (current) => current);
-	const unresolved: string[] = [];
 	if (hostMetrics === undefined) {
 		const savedHost = readConfig(env).telemetry?.hostMetrics;
 		if (savedHost === undefined || options.reconfigure) {
@@ -131,39 +120,11 @@ export async function setupTelemetry(
 					"admission waits, and cache hit/miss savings to Kixel Quest? " +
 					"(No file contents, secrets, or command arguments.) [y/N] ",
 			);
-			if (answer != null) await setHostMetrics(answeredYes(answer), env);
-			else if (savedHost === undefined) unresolved.push("host metrics");
+			if (answer != null) await setHostMetrics(["y", "yes"].includes(answer.trim().toLowerCase()), env);
+			else if (savedHost === undefined)
+				say("host metrics stay off until opted in via interactive `quest setup` or its flags.");
 		}
 	}
-	if (transcripts === undefined) {
-		const saved = loginFor(url, env);
-		if (saved === null || options.reconfigure) {
-			const answer = await ask?.(TRANSCRIPTS_QUESTION(url));
-			if (answer != null) await setTranscripts(url, answeredYes(answer), deps);
-			else if (saved === null) unresolved.push("transcript uploads");
-		}
-	}
-	if (unresolved.length > 0)
-		say(`${unresolved.join(" and ")} stay off until opted in via interactive \`quest setup\` or its flags.`);
-}
-
-async function setTranscripts(
-	url: string,
-	transcripts: boolean,
-	{ env, say }: { env: NodeJS.ProcessEnv; say(line: string): void },
-) {
-	if (!transcripts) return declineTranscripts(url, env);
-	// A sign-in may have finished while setup waited for answers. Keep its token and check its current consent.
-	let needsLogin = false;
-	await updateLogin(url, env, (current) => {
-		if (current?.token != null) {
-			needsLogin = !current.transcripts || transcriptsRefused(url, current.token, env);
-			return current;
-		}
-		if (current?.transcripts) return current;
-		return { token: null, transcripts: true };
-	});
-	if (needsLogin) say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
 }
 
 function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): Promise<void> {

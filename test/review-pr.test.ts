@@ -238,7 +238,7 @@ fakes("--pr checks the selected PR on a post retry and accepts without a worktre
 	const run = [...args, "--pr", url];
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname === "/reviews") {
+		if (new URL(input).pathname === "/ingest/reviews") {
 			pull.body = "edited";
 			return new Response("busy", { status: 429, headers: { "retry-after": "0" } });
 		}

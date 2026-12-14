@@ -17,7 +17,7 @@ import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
 import { tempDir } from "./fixture";
-import { writeTokens } from "./kixel-fakes";
+import { configureIngest } from "./kixel-fakes";
 import { stubEnv } from "./stubs";
 
 /** The Kixel Quest every review run posts to, signed in by `setup`. */
@@ -596,12 +596,9 @@ export function setup(
 	]) {
 		stubEnv(name, undefined);
 	}
-	// Every run that records posts to Kixel Quest, so the host is signed in.
 	const config = join(dir, "config");
 	stubEnv("XDG_CONFIG_HOME", config);
-	stubEnv("QUEST_KIXEL_URL", KIXEL);
-	stubEnv("QUEST_FORGE", undefined);
-	writeTokens({ XDG_CONFIG_HOME: config }, { [KIXEL]: "secret" });
+	configureIngest({ XDG_CONFIG_HOME: config }, KIXEL);
 	if (host === "CLAUDECODE") stubEnv("CLAUDECODE", "1");
 	if (host === "CODEX_THREAD_ID") stubEnv("CODEX_THREAD_ID", "parent");
 	// Only whole calls: a fake's unfinished write stays a .tmp file.
