@@ -37,6 +37,7 @@ export type FakePull = {
 
 /** A PR comment or review as GitHub's REST API lists it, `created_at` for a comment and `submitted_at` for a review. */
 export type GitHubComment = {
+	author_association?: string;
 	body: string;
 	user: { login: string; type: string };
 	created_at?: string;
@@ -311,17 +312,17 @@ export function onGitHub(
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&
 			(init?.method ?? "GET") === "GET"
 		)
-			return json(writes.comments);
+			return json(writes.comments.map((row) => ({ author_association: "COLLABORATOR", ...row })));
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/pulls\/\d+\/reviews$/.test(url.pathname) &&
 			(init?.method ?? "GET") === "GET"
 		)
-			return json(writes.reviews);
+			return json(writes.reviews.map((row) => ({ author_association: "COLLABORATOR", ...row })));
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/pulls\/\d+\/comments$/.test(url.pathname) &&
 			(init?.method ?? "GET") === "GET"
 		)
-			return json(writes.inline);
+			return json(writes.inline.map((row) => ({ author_association: "COLLABORATOR", ...row })));
 		throw new Error(`unexpected ${init?.method ?? "GET"} ${url.pathname}`);
 	});
 	return writes;

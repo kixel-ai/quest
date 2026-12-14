@@ -180,7 +180,7 @@ export interface Status {
 	 */
 	securityPassExempt: boolean;
 	/**
-	 * Whether the counting `quest review` status attests decisions its reviewers flagged that no one has settled
+	 * Whether the counting review or an earlier trusted status on the open PR attests unsettled decisions
 	 * (`pending`) or none (`clear`); absent when no passing review counts, or from a Kixel Quest predating it. Only
 	 * `clear` permits automatic merge selection; `pending` never blocks a maintainer's pick.
 	 */

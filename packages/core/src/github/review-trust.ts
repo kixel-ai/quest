@@ -13,7 +13,7 @@ import { eachPull } from "./batch";
 import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { permission } from "./permission";
 import { history } from "./history";
-import { pullAuthor } from "./signals";
+import { canPush, pullAuthor } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -94,8 +94,12 @@ export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findi
  * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
  * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
-	const reviewed = new Set((await reviewStatuses(github, pr)).map((each) => each.oid));
+export async function flaggedDecisions(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	statuses?: ReviewStatus[],
+): Promise<boolean> {
+	const reviewed = new Set((statuses ?? (await reviewStatuses(github, pr))).map((each) => each.oid));
 	const writers = new Map<string, boolean>();
 	for (const sha of reviewed) {
 		const rows = await github.all(`${repositoryPath(pr)}/commits/${sha}/statuses?per_page=100`);
@@ -182,12 +186,9 @@ export async function writerComments(github: GitHubReader, pr: PullRequest): Pro
 		const user = row.user == null ? null : object(row.user);
 		if (body === "" || typeof at !== "string" || user === null || user.type !== "User") continue;
 		const login = string(user.login);
-		const key = login.toLowerCase();
-		if (!writers.has(key)) {
-			const access = await permission(github, pr, login);
-			if ("unreadable" in access) throw new Error(`cannot read the permission of ${login}: ${access.unreadable}`);
-			writers.set(key, access.kind === "write");
-		}
+		const association = row.author_association;
+		const key = `${login.toLowerCase()}:${String(association)}`;
+		if (!writers.has(key)) writers.set(key, await canPush(github, pr, { login, bot: false, association }));
 		if (!writers.get(key)) continue;
 		found.push({ login, at, ...(on !== undefined && { on }), body });
 	}

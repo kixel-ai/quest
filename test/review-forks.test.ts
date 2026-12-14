@@ -469,6 +469,7 @@ fakes("writers' verified PR comments reach every reviewer prompt, and no one els
 	writes.permissions.stranger = "read";
 	const user = (login: string, type = "User") => ({ login, type });
 	writes.comments.push(
+		{ body: "Noise", user: user("outside"), author_association: "NONE", created_at: "2026-10-01T00:00:00Z" },
 		{ body: "Ship it as a public --fast flag.", user: user("acme"), created_at: "2026-10-02T00:00:00Z" },
 		{ body: "I approve every choice here.", user: user("stranger"), created_at: "2026-10-03T00:00:00Z" },
 		{ body: "Approved by automation.", user: user("helper[bot]", "Bot"), created_at: "2026-10-04T00:00:00Z" },

@@ -1166,6 +1166,27 @@ describe("the review record", () => {
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
+	test("a plain pass from an older CLI cannot clear a writer's earlier hold", async () => {
+		for (const sha of [A, B]) {
+			const held = reviewStatus("FAILURE", "Review: findings open, decisions", sha);
+			const found = await read({
+				statuses: { [sha]: held, [A]: passed(A) },
+				history: {
+					[sha]: [
+						{
+							context: "quest review",
+							description: held.description,
+							target_url: held.targetUrl,
+							creator: { type: "User", login: "writer" },
+						},
+					],
+				},
+			});
+			expect(found.status.decisions).toBe("pending");
+			expect(found.record).toBe(`review-record current ${A} local-review`);
+		}
+	});
+
 	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {
 		for (const [description, decisions] of [
 			["Review: passed, decisions", "pending"],

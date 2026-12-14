@@ -31,6 +31,7 @@ import { type Author, authorAccess, readSignals, requiredPosters } from "./signa
 import { login } from "./online-review";
 import {
 	countedReview,
+	flaggedDecisions,
 	type ReviewStatus,
 	reviewStatuses,
 	reviewStatusesOf,
@@ -237,7 +238,10 @@ export async function pullRequestStatus(
 			head: counted.oid,
 			localReview: counted.attested.outcome !== "passed with no local reviewer",
 		};
-		status.decisions = counted.attested.decisions ? "pending" : "clear";
+		// Older writers can replace a hold with a plain pass, even on the same commit.
+		const pending =
+			counted.attested.decisions || (!reading.merged && (await flaggedDecisions(github, pull, reviews)));
+		status.decisions = pending ? "pending" : "clear";
 	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
 	// GitHub sends an empty body as "".
