@@ -10,11 +10,9 @@ import type { Connection as Database } from "./shared/clickhouse";
 
 const p = parser("host history");
 
-/** Validate the local project and inventory before reading any credential. */
-export function historyConfig(value: unknown) {
-	if (!p.isObject(value)) return p.fail("config");
-	p.exact(value, ["relay", "grant", "hosts", "cadenceMs"], "config");
-	const relay = new URL(p.text(value.relay, "relay"));
+/** Only project URLs on TLS or loopback can receive relay credentials. */
+export function hostRelay(address: unknown) {
+	const relay = new URL(p.text(address, "relay"));
 	if (
 		relay.username ||
 		relay.password ||
@@ -25,6 +23,14 @@ export function historyConfig(value: unknown) {
 	)
 		p.fail("relay");
 	const project = hostAlias(relay.pathname.slice(1));
+	return { relay, project };
+}
+
+/** Validate the local project and inventory before reading any credential. */
+export function historyConfig(value: unknown) {
+	if (!p.isObject(value)) return p.fail("config");
+	p.exact(value, ["relay", "grant", "hosts", "cadenceMs"], "config");
+	const { relay, project } = hostRelay(value.relay);
 	const grant = p.text(value.grant, "grant");
 	if (!isAbsolute(grant)) p.fail("grant");
 	if (!Array.isArray(value.hosts) || !value.hosts.length) return p.fail("hosts");

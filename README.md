@@ -1299,6 +1299,32 @@ waits for a valid grant. Change other settings by restarting.
   only within an epoch and with a positive denominator. An empty interval
   has unknown hit rate. Local hits can bypass this server entirely.
 
+### View private host broadcasts
+
+Set `QUEST_HOST_DASHBOARD` on the Access-protected server to JSON like this.
+
+```json
+{
+  "relay": "https://cdn.moq.pro/example",
+  "key": "/run/quest/viewers.jwk",
+  "viewers": { "viewer@example.org": ["build"] },
+  "intervalMs": 5000
+}
+```
+
+Use an owner-only moq.pro HS256 signing JWK with a key ID, limited to
+subscriptions on the listed host paths. Keep it separate from publisher and
+`QUEST_HOST_HISTORY` grants. Match the publisher interval. The verified Access
+email selects the permitted hosts, including for recorded snapshots. The page
+renews a five-minute grant and opens a WebSocket directly to the project
+while Overview or Performance → Fleet is visible.
+
+History shows the latest sample per minute from the past two hours plus
+recent live observations. Gaps and stale readings use three recording and
+publisher intervals respectively. Free space is the least free measured
+mount. Attention flags CPU or memory changes of 30 percentage points or more
+between adjacent readings. Hourly records and sender heartbeats are separate.
+
 ### Read one snapshot
 
 Give a separate reader a subscribe-only JWT for the same project and path.
@@ -2709,7 +2735,7 @@ later PR that reuses the branch's name from the base, or any PR after one whose 
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and is a usage error
-before it; `--accept` runs no diff and is exempt. Every level seats two
+before it, except when accepting the same head. Every level seats two
 reviewers of different families, Codex and Claude Code first, with Antigravity
 Neon as a backup when either primary seat cannot run (missing, logged out, or at
 its usage limit), the same for every repository:
@@ -2766,7 +2792,7 @@ size among the leaf quests it adds or whose title, `## Goal`, or `## Plan` it
 edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and epics count for
-nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
+nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
 them. Then, `--size` included, an XS or S change of more than 300 changed
 lines, or an M one of more than 800, is raised one size, since such changes
 caused fixes as often as the next size's PRs did, and the `size` line says
@@ -3143,7 +3169,7 @@ reviewer that keeps a finding, or at a `next decide`. It needs the
 `QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
 a usage error without it. It
 runs no reviewer: it repeats each reviewer's last round of
-the same head, base, and merge base, sets the `quest review` status to
+the last reviewed diff against this base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
@@ -3153,6 +3179,19 @@ round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
 level, which takes another review, or when no finding is open and no tiebreaker
 hand-back of the head awaits the maintainer. A lone `--harness` run cannot stand in for the level's first seat.
+
+After a base merge, `--accept` can attest the merged head directly. The
+rounds stay on the reviewed commit and the merged head records their reuse. The last
+rounds must meet the current review level, and each changed path must have
+the same mode and object ID on both sides of the diff as before. The base
+instructions and `REVIEW.md` must also match. Reviewers do not read a writer's
+PR body, so editing `## Waiting` or `## Validation` does not invalidate their
+rounds. A contributor's new head needs its own security pass on the current
+PR body. If these checks fail, nothing is
+accepted. Review the same target again, passing `--responses <file>` for
+open findings and prefixing the command with `QUEST_USER_ASKED=1` on a
+locked branch once the maintainer picks another round.
+
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
