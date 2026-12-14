@@ -108,7 +108,9 @@
           testTools = [
             pkgs.nodejs_24
             pkgs.time
-          ];
+          ]
+          # The node_modules hook's lock, which util-linux provides on Linux.
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.flock ];
           # ClickHouse resolves the local zone here on runners without /usr/share/zoneinfo.
           serverEnv.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
         in
@@ -143,14 +145,11 @@
             ];
             env = serverEnv;
           };
-          shell.packages =
-            testTools
-            ++ [
-              token-max.packages.${system}.default
-              pkgs.clickhouse
-            ]
-            # The node_modules hook's lock, which util-linux provides on Linux.
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.flock ];
+          shell.packages = testTools ++ [
+            # Export and price agent sessions.
+            token-max.packages.${system}.default
+            pkgs.clickhouse
+          ];
           shell.shellHook = builtins.readFile ./nix/node-modules-hook.sh;
           shell.env = serverEnv;
           checks = {
