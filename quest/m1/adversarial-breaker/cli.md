@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship the standalone `quest break` command and integrate `quest break --auto` into `/quest-review` for the deterministic 25% pilot on write-access `L`-`XL` PRs (taken-over contributor PRs stay excluded until kernel confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md)). `quest break` runs `gpt-6.2-sol` in an isolated disposable worktree with scrubbed credentials/HOME through `quest gate`, verifies any failing reproducer against the PR's stated contract/Goal/invariants, blocks `/quest-review` (including resumed reviews) on verified defects, keeps `quest review` strictly zero-execution, and uploads `"breaking"` telemetry to Kixel Quest (dropping the fields/enums from `Unsent` and `Unemitted`).
+Ship the standalone `quest break` command and integrate `quest break --auto` into `/quest-review` for the deterministic 25% pilot on write-access `L`-`XL` PRs (taken-over contributor PRs stay excluded until kernel confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md)). `quest break` uses the nominal Codex reviewer for the PR size in an isolated disposable worktree with scrubbed credentials/HOME through `quest gate`, verifies any failing reproducer against the PR's stated contract/Goal/invariants, blocks `/quest-review` (including resumed reviews) on verified defects, keeps `quest review` strictly zero-execution, and uploads `"breaking"` telemetry to Kixel Quest (dropping the fields/enums from `Unsent` and `Unemitted`).
 
 Non-goals: modifying `quest review`'s zero-execution sandbox; running contributor PRs before kernel OS confinement lands in [sandbox.md](/quest/m1/adversarial-breaker/sandbox.md); replacing Seat 2 (Opus).
 
@@ -12,7 +12,7 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
 
 - **Deterministic draw & effort (`packages/cli/src/models.ts`):**
   - Add `breakerPilot(key, size)` using `sha256("breaker:<owner/repo#number>")[0] < 64` (25%) for `size` in `["L", "XL"]`.
-  - Select `sol(effort)` using the nominal `REVIEWS[size]` Codex effort (`sol("xhigh")` across `L`/`XL`, unaffected by `reviewShift`, so breaker cost and catch rate stay independent of rung exploration).
+  - Take the Codex model and effort from `REVIEWS[size]` before `reviewShift`, as decided in the epic.
   - Support manual `quest break <pr>` (`--force` to bypass the 25% draw and cache) alongside `--auto` (used by `/quest-review`), where `--auto` exits cleanly as `skipped` when the PR is outside the 25% arm, below `L`, or already has a cached `clean` result for the current head SHA.
 - **Trust gate (`packages/cli/src/break.ts`):**
   - Read live PR author permissions, takeover state, and `security-pass` from GitHub (`QUEST_FORGE=github` semantics, matching `quest merge --land`).
@@ -29,7 +29,7 @@ The settled decisions and shared design are in the [epic README](/quest/m1/adver
   - If no verified reproducer is produced within the session budget, record `clean`.
 - **Resumed-review enforcement & `/quest-review` integration (`assets/skills/review.md`, `README.md`):** (This quest explicitly authorizes the required `assets/skills/review.md` edits per `AGENTS.md`.)
   - Cache `(head_sha, verdict, reproducer_summary)` locally.
-  - Run `quest break --auto --base <remote>/<base>` **after** prose review settles on the head (so every catch is strictly incremental over Sol + Opus) AND enforce the `--auto` check at the shared step-3/step-5 handoff before `quest ready`, so a resumed `/quest-review` whose prose review already counts cannot skip an unrun, errored, or cached `reproduced` breaker result.
+  - Run `quest break --auto --base <remote>/<base>` **after** prose review settles on the head (so every catch is strictly incremental over both prose reviewers) AND enforce the `--auto` check at the shared step-3/step-5 handoff before `quest ready`, so a resumed `/quest-review` whose prose review already counts cannot skip an unrun, errored, or cached `reproduced` breaker result.
   - On `reproduced`, evaluate the reproducer skeptically like a blocking finding: normally fix the root cause (keeping the reproducer as a permanent regression test when existing suites do not already cover that contract or race; on the next head, re-verify the prior reproducer passes first rather than blindly multiplying redundant tests) and return to step 3; if the reproducer falsely flags an intended behavior change or unpromised assumption, refute it with hard evidence via maintainer decision (`QUEST_USER_ASKED=1` acceptance) rather than reverting intended work.
   - On exit 3 (Codex outage), handle like a reviewer outage (keep draft, record under `## Waiting`).
 - **Telemetry emission & tests:**
