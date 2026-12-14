@@ -1,7 +1,9 @@
 -- Each disputed finding a tiebreaker ruled on, once, by the ruling that settled it. An upheld finding or a closed
 -- dismissal is the tiebreaker's ruling. A dismissal it could not close (a high finding or a redesign flag) is handed
--- back, and the maintainer rules on it only through an attested `quest review --accept`, whose `findings accepted` run
--- reposts the accepted rounds' disputes; the tiebreaker's ruling stays as context. Until then it is `handed-back`.
+-- back, and the maintainer rules on it only through an attested `quest review --accept` that defers that very finding:
+-- the acceptance reposts every dispute its first seat carried, even ones fixed since, so only the finding-level deferral
+-- says which it accepted. The tiebreaker's ruling stays as context. Until then it is `handed-back`. An acceptance
+-- reposting a run under its key replaces it, so a ruling no other copy still holds has an unknown (null) `ruled_at`.
 CREATE OR REPLACE VIEW v_dispute_rulings AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 copies AS (
@@ -33,29 +35,28 @@ disputes AS (
 		SELECT id, unresolved, number, round_id, finding,
 			argMin((posted, path, title, peer_harness, peer_model, tiebreaker_harness, tiebreaker_model, verdict, closed,
 				irreversible, reason), ingested_at) AS first,
-			minIf(ingested_at, outcome != 'findings accepted') AS tiebroken_at,
+			if(countIf(outcome != 'findings accepted') > 0, minIf(ingested_at, outcome != 'findings accepted'), NULL)
+				AS tiebroken_at,
 			minIf(ingested_at, outcome = 'findings accepted') AS accepted_at,
 			countIf(outcome = 'findings accepted') > 0 AS accepted
 		FROM copies GROUP BY id, unresolved, number, round_id, finding
 	)
 ),
-writing AS (
-	WITH (SELECT aliases FROM v_alias_lookup) AS aliases
-	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-		if(id = 0, repository, '') AS unresolved, number, harness, model, effort, sum(cost / length(pulls)) AS spent
-	FROM v_sessions ARRAY JOIN pulls AS number
-	WHERE role IN ('implementing', 'iterating')
-	GROUP BY id, unresolved, number, harness, model, effort
+deferred AS (
+	SELECT id, unresolved, number, concat(harness, ':', session, ':', toString(round)) AS round_id, finding
+	FROM v_finding_outcomes WHERE outcome = 'deferred'
 ),
--- The harness, model and effort most of the PR's writing spend ran on, as ui_writer_pulls names its writer.
+-- The writer ui_writer_pulls names from per-model spend, so the routing and dispute views agree on a PR's writer.
 writers AS (
-	SELECT id, unresolved, number, argMax((harness, model, effort), (spent, harness, model, effort)) AS writer
-	FROM writing GROUP BY id, unresolved, number
+	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, (harness, model, effort) AS writer
+	FROM ui_writer_pulls
 )
 SELECT multiIf(x.id = 0, x.posted, mapContains(names, x.id), names[x.id],
 		holders[x.posted] IN (0, x.id), x.posted, concat(x.posted, ' (id ', toString(x.id), ')')) AS repository,
 	x.id AS repository_id, x.number AS number, x.round_id AS round_id, x.finding AS finding, x.path AS path, x.title AS title,
-	multiIf(x.verdict = 'uphold' OR x.closed, 'tiebreaker', x.accepted, 'maintainer', 'handed-back') AS ruled_by,
+	multiIf(x.verdict = 'uphold' OR x.closed, 'tiebreaker',
+		x.accepted AND (x.id, x.unresolved, x.number, x.round_id, x.finding) IN (SELECT * FROM deferred), 'maintainer',
+		'handed-back') AS ruled_by,
 	multiIf(ruled_by = 'handed-back', NULL, x.verdict = 'uphold', 'reviewer', 'refuter') AS sided_with,
 	if(ruled_by = 'maintainer', x.accepted_at, x.tiebroken_at) AS ruled_at,
 	x.round_harness AS round_harness, x.round_session AS round_session, x.round_number AS round_number,

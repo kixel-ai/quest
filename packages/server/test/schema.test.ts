@@ -14,7 +14,20 @@ import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
+import {
+	DAY,
+	admit,
+	breakage,
+	finding,
+	iso,
+	pull,
+	repositoryId,
+	reviewRun,
+	round,
+	session,
+	sha,
+	snapshot,
+} from "./seed";
 
 const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
@@ -1343,12 +1356,26 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		dispute("claude:rl-b:1", "src/high.ts", { closed: false }),
 		// Only a writer refuted it, so no tiebreaker ruled.
 		{ ...dispute("claude:rl-b:1", "src/writer.ts", {}, 2), peer: null, ruling: null },
+		// Handed back, then fixed: the acceptance reposts it with the seat's history but defers only finding 1.
+		dispute("claude:rl-b:1", "src/fixed.ts", { closed: false }, 3),
 	];
+	// An acceptance reposts its head's first round under the same run key, as rows.ts derives it, replacing the run.
 	await insert(db, "review_runs", [
+		// An earlier head's run still holds the uphold, so its ruling time survives the replacement.
+		reviewRun({
+			repository,
+			number: 1,
+			head: sha(11),
+			run: "codex:rl-a:1",
+			outcome: "findings open",
+			disputes: JSON.stringify([pr1[0]]),
+			ingested_at: at(0),
+		}),
 		reviewRun({
 			repository,
 			number: 1,
 			head: sha(1),
+			run: "codex:rl-a:1",
 			outcome: "findings open",
 			disputes: JSON.stringify(pr1),
 			ingested_at: at(1),
@@ -1358,7 +1385,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			repository,
 			number: 1,
 			head: sha(1),
-			run: "accept",
+			run: "codex:rl-a:1",
 			outcome: "findings accepted",
 			disputes: JSON.stringify(pr1),
 			ingested_at: at(2),
@@ -1367,6 +1394,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			repository,
 			number: 2,
 			head: sha(2),
+			run: "claude:rl-b:1",
 			outcome: "findings open",
 			disputes: JSON.stringify(pr2),
 			ingested_at: at(3),
@@ -1375,7 +1403,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			repository,
 			number: 2,
 			head: sha(2),
-			run: "accept",
+			run: "claude:rl-b:1",
 			outcome: "findings accepted",
 			disputes: JSON.stringify(pr2),
 			ingested_at: at(4),
@@ -1390,9 +1418,68 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			ingested_at: at(5),
 		}),
 	]);
+	const id = repositoryId(repository);
+	await insert(db, "review_findings", [
+		finding({ repository, number: 2, harness: "claude", session: "rl-b", finding: 1 }),
+		finding({ repository, number: 2, harness: "claude", session: "rl-b", finding: 3 }),
+	]);
+	const outcome = (n: number, value: string) => ({
+		repository,
+		repository_id: id,
+		number: 2,
+		harness: "claude",
+		session: "rl-b",
+		round: 1,
+		finding: n,
+		outcome: value,
+		reason: "",
+	});
+	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
+	const spent = (model: string, cost: number) => ({
+		model,
+		effort: "high",
+		input: 0,
+		cache_write: 0,
+		cache_read: 0,
+		output: 0,
+		cost,
+		complete: true,
+	});
 	await insert(db, "sessions", [
-		session({ repository, session: "rl-w1", pulls: [1, 2], model: "writer-a", cost: 6 }),
-		session({ repository, session: "rl-w2", role: "iterating", pulls: [1], model: "writer-b", cost: 2 }),
+		session({
+			repository,
+			session: "rl-w1",
+			pulls: [1, 2],
+			model: "writer-a",
+			cost: 6,
+			models: [spent("writer-a", 6)],
+		}),
+		session({
+			repository,
+			session: "rl-w2",
+			role: "iterating",
+			pulls: [1],
+			model: "writer-b",
+			cost: 2,
+			models: [spent("writer-b", 2)],
+		}),
+		// The session's top-level model spent little: most of its cost fell back to another model, which outspends rl-w4.
+		session({
+			repository,
+			session: "rl-w3",
+			pulls: [3],
+			model: "writer-c",
+			cost: 10,
+			models: [spent("writer-c", 1), spent("writer-fallback", 9)],
+		}),
+		session({
+			repository,
+			session: "rl-w4",
+			pulls: [3],
+			model: "writer-d",
+			cost: 5,
+			models: [spent("writer-d", 5)],
+		}),
 		session({ repository, session: "rl-r", role: "reviewing", pulls: [1], model: "not-a-writer", cost: 50 }),
 	]);
 	expect(
@@ -1405,7 +1492,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			path: "src/up.ts",
 			ruled_by: "tiebreaker",
 			sided_with: "reviewer",
-			ruled_at: at(1).replace("T", " ").replace("Z", ""),
+			ruled_at: at(0).replace("T", " ").replace("Z", ""),
 			round_harness: "codex",
 			round_session: "rl-a",
 			round_number: 1,
@@ -1423,7 +1510,8 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			path: "src/closed.ts",
 			ruled_by: "tiebreaker",
 			sided_with: "refuter",
-			ruled_at: at(1).replace("T", " ").replace("Z", ""),
+			// The acceptance replaced the only run that held it, so its ruling time is unknown, never the epoch.
+			ruled_at: null,
 			round_harness: "codex",
 			round_session: "rl-a",
 			round_number: 1,
@@ -1455,6 +1543,24 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			writer_model: "writer-a",
 		},
 		{
+			number: 2,
+			path: "src/fixed.ts",
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: null,
+			round_harness: "claude",
+			round_session: "rl-b",
+			round_number: 1,
+			seat: "second",
+			raising_model: "rule-b",
+			peer_model: "peer-model",
+			tiebreaker_model: "tiebreak-model",
+			tiebreaker_verdict: "dismiss",
+			tiebreaker_closed: false,
+			irreversible: false,
+			writer_model: "writer-a",
+		},
+		{
 			number: 3,
 			path: "src/wait.ts",
 			ruled_by: "handed-back",
@@ -1470,8 +1576,16 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			tiebreaker_verdict: "dismiss",
 			tiebreaker_closed: false,
 			irreversible: true,
-			writer_model: null,
+			writer_model: "writer-fallback",
 		},
+	]);
+	// Both views name the same writer from per-model spend.
+	expect(
+		await read(`SELECT number, model FROM ui_writer_pulls WHERE repository = '${repository}' ORDER BY number`),
+	).toEqual([
+		{ number: 1, model: "writer-a" },
+		{ number: 2, model: "writer-a" },
+		{ number: 3, model: "writer-fallback" },
 	]);
 
 	const env = { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
