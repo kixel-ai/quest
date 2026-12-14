@@ -1113,7 +1113,8 @@ writes the commit on the original head and any merged base.
 
 Separate PRs that each finish one of an epic's last quests pass alone, but
 together they leave its unsized README with no child, which `quest check`
-rejects. A repository opts into removing such READMEs as the watcher merges:
+rejects. The `quest land` watcher supports this opt-in for removing such
+READMEs. The hosted queue does not read it.
 
 ```toml
 [land]

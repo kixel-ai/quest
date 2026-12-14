@@ -1,5 +1,7 @@
 // A base that opts in through `[land] prune_empty_epics` lands sibling PRs that each finish one of a grouping epic's
 // last quests without leaving its unsized README behind.
+import { mkdirSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { MergeWorktree, mergeBase } from "../src/land";
 import { commit, git, repository } from "../../../test/git-history";
@@ -112,6 +114,25 @@ describe("emptied grouping epics", () => {
 		expect(merges.map((merge) => merge.emptied)).toEqual([[], []]);
 		expect(show(root, tip, "quest/m0/group/README.md")).toBe(GROUP.trim());
 		expect(show(root, tip, "quest/m0/a.md")).toBe(A.trim());
+	});
+
+	test.skipIf(process.platform === "win32")("a linked milestone with an open prerequisite remains required", () => {
+		const requires = "# [S] Wait\n\n## Goal\n\nWait.\n\n## Required\n\n- [M1](/quest/m1/README.md)\n";
+		const { root } = history(
+			{
+				"quest.toml": OPT_IN,
+				"m1.md": "# M1\n\n## Goal\n\nWork.\n\n## Required\n\n- [B](/quest/m0/b.md)\n",
+				"quest/m2/README.md": "# M2\n\n## Goal\n\nLater.\n",
+				"quest/m2/wait.md": requires,
+			},
+			{},
+		);
+		mkdirSync(join(root, "quest/m1"));
+		symlinkSync("../../m1.md", join(root, "quest/m1/README.md"));
+		const base = commit(root, {});
+		const head = commit(root, FINISH.x);
+		const { tip } = candidate(root, base, [head]);
+		expect(show(root, tip, "quest/m2/wait.md")).toBe(requires.trim());
 	});
 
 	test("a nested cascade removes each emptied level up to the milestone", () => {

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { type Doc, type Source, comparePaths, isQuest, parse } from "@kixel-ai/quest-core/core";
+import { type Doc, type Source, comparePaths, isQuest, parse, permanent } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 
 /**
@@ -97,7 +97,7 @@ export interface CommittedSource extends Source {
 /**
  * Every quest document's source at `commit`, a commit or a tree, in tree order, read from git
  * objects alone, and whether a repository-relative path exists there. For symlinks, `paths`
- * supplies empty text so edits see a child but cannot edit the link. `follow` reads its target.
+ * includes only child paths with empty text so edits cannot change the link. `follow` reads its target.
  */
 export function committedSources(
 	root: string,
@@ -136,7 +136,9 @@ export function hasQuests(root: string, commit: string): boolean {
 
 /** A tree entry `committedSources` reads: a quest under `quest/`, optionally including symlinks. */
 function questDocument({ mode, type, path }: Entry, links: "skip" | "follow" | "paths"): boolean {
-	return type === "blob" && (links !== "skip" || mode !== "120000") && path.startsWith("quest/") && isQuest(path);
+	if (type !== "blob" || !path.startsWith("quest/") || !isQuest(path)) return false;
+	// A linked milestone may have prerequisites. Empty text would mark it finished and drop live links.
+	return mode !== "120000" || links === "follow" || (links === "paths" && !permanent(path));
 }
 
 /** The blobs and gitlinks under `commit`, recursively, limited to `paths` when it names any. */
