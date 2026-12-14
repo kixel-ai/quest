@@ -116,6 +116,8 @@ export interface LandingHead {
 	/** The GitHub repository for unqualified issue references and the issues the PR body closes. */
 	repository: string;
 	closing: ReadonlySet<string>;
+	/** Simulate deleting this repository-relative quest on the default branch before opening its PR. */
+	retire?: string;
 }
 
 /** Checks a head before `quest merge` queues it; resolves to its findings, empty when it may land. */
@@ -166,6 +168,15 @@ export function landingCheck(root: string): LandingCheck {
 				[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
 				[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
 			});
+			if (head.retire !== undefined) {
+				const path = branchQuest(head.branch);
+				const prefix = head.retire.slice(0, -path.length);
+				const tree = prefix ? run(["rev-parse", `${tip}:${prefix.slice(0, -1)}`]) : tip;
+				const known = new Set(treeCheck(dir, tree).map(({ key }) => key));
+				return treeCheck(dir, tree, path)
+					.filter(({ key }) => !known.has(key))
+					.map(({ finding }) => ({ ...finding, path: prefix + finding.path }));
+			}
 			const [based, headed] = [hasQuests(dir, base), hasQuests(dir, tip)];
 			if (!based && !headed) return [];
 			let fork: string;
@@ -344,8 +355,10 @@ interface Keyed {
 }
 
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */
-function treeCheck(dir: string, commit: string): Keyed[] {
-	const { sources, exists } = committedSources(dir, commit, null);
+function treeCheck(dir: string, commit: string, removed?: string): Keyed[] {
+	const tree = committedSources(dir, commit, null);
+	const sources = tree.sources.filter(({ path }) => path !== removed);
+	const exists = (path: string) => path !== removed && tree.exists(path);
 	const docs = sources.map((source) => parse(source.path, source.text));
 	const files = new Map(
 		sources.map((source, index) => [

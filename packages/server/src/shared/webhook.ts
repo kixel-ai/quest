@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
+import { branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
@@ -31,6 +31,7 @@ export interface Webhook {
 export function pullRow(repository: string, repositoryId: number, pull: ObjectValue) {
 	const head = object(pull.head);
 	const ref = string(head.ref);
+	const claimed = claimBranch(ref);
 	const body = pull.body == null ? "" : String(pull.body);
 	// A deleted fork leaves the head with no repository.
 	const headRepository = head.repo == null ? null : identity(head.repo);
@@ -47,7 +48,9 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 		head_repository_id: headRepository?.id ?? 0,
 		base: object(pull.base).ref,
 		author: object(pull.user).login,
-		quest: ref.startsWith("quest/") ? branchQuest(ref) : null,
+		// Recorded so `v_claims` frees a claim branch only for a merge into the default branch, as `held()` does.
+		default_branch: string(object(object(pull.base).repo).default_branch),
+		quest: claimed === null ? null : branchQuest(claimed),
 		size: recordedSize(body),
 		waits: handBackWaits(body).map((w) => w.text),
 		body,

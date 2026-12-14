@@ -179,6 +179,42 @@ export function branchQuest(branch: string): string {
 	return `${branch}.md`;
 }
 
+const RETIRE = "retire/";
+
+/**
+ * The branch of the deletion-only PR into the default branch that retires the quest claimed on `branch` once that
+ * claim's PR merges into another base, such as a release; its open PR holds the claim after the branch is deleted.
+ */
+export function retireBranch(branch: string): string {
+	return RETIRE + branch;
+}
+
+/** The quest branch whose claim a PR from `ref` holds: a `quest/*` branch itself or the one it retires, else `null`. */
+export function claimBranch(ref: string): string | null {
+	const branch = ref.startsWith(RETIRE) ? ref.slice(RETIRE.length) : ref;
+	return branch.startsWith("quest/") ? branch : null;
+}
+
+/** What landing a PR from `branch` into `base` needs first. */
+export type Retirement =
+	/** Nothing: a PR into the default branch, or one from no quest branch. */
+	| { kind: "none" }
+	/** A claim's PR into another base: its quest's retirement PR must be open first. */
+	| { kind: "backport"; branch: string }
+	/** A retirement PR: its claim's PR must have merged first. */
+	| { kind: "retirement"; branch: string };
+
+/**
+ * What landing a PR from `branch` into `base` needs first, on a repository whose default branch is `trunk`; a `null`
+ * (unknown) trunk takes every quest branch's PR for a backport, so nothing lands it unchecked.
+ */
+export function retirement(branch: string, base: string, trunk: string | null): Retirement {
+	const claimed = claimBranch(branch);
+	if (claimed === null) return { kind: "none" };
+	if (claimed !== branch) return { kind: "retirement", branch: claimed };
+	return base === trunk ? { kind: "none" } : { kind: "backport", branch };
+}
+
 /** Whether the document has this exact `## ` heading. */
 export function has(doc: Doc, heading: string): boolean {
 	return doc.headings.some((h) => h.text === heading);

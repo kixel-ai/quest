@@ -20,6 +20,7 @@ export interface Identity {
 	name: string;
 	/** When it was created, ISO 8601, if the payload says. */
 	created: string | null;
+	defaultBranch?: string | null;
 }
 
 /** The identity of a payload's or listing's repository object. */
@@ -32,7 +33,12 @@ export function identity(repository: unknown): Identity {
 			: typeof repo.created_at === "string"
 				? repo.created_at
 				: null;
-	return { id: id(repo.id), name: string(repo.full_name).toLowerCase(), created };
+	return {
+		id: id(repo.id),
+		name: string(repo.full_name).toLowerCase(),
+		created,
+		defaultBranch: repo.default_branch == null ? null : string(repo.default_branch),
+	};
 }
 
 /** A repository_names row: `repository`'s name at `at`, as `source` evidenced it. */
@@ -43,6 +49,7 @@ export function observation(repository: Identity, at: string, source: string) {
 		at,
 		source,
 		created_at: repository.created,
+		default_branch: repository.defaultBranch ?? null,
 	};
 }
 
@@ -119,7 +126,10 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 	const admitted = await rows<{ repository_id: number; installation: number }>(
 		db,
 		"SELECT repository_id, installation FROM app_repositories FINAL WHERE admitted AND at < {at:DateTime64(3, 'UTC')}",
-		{ param_at: began.replace("T", " ").replace("Z", ""), output_format_json_quote_64bit_integers: "0" },
+		{
+			param_at: began.replace("T", " ").replace("Z", ""),
+			output_format_json_quote_64bit_integers: "0",
+		},
 	);
 	const withdrawn = new Date(now()).toISOString();
 	for (const row of admitted)

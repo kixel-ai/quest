@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { destination } from "../packages/cli/src/claims";
 import { permission } from "../packages/core/src/github/permission";
 import { skipped } from "../packages/cli/src/start";
-import type { Claim, OpenPull } from "../packages/core/src/core";
+import { type Claim, type OpenPull, retirement } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
 import { QUEUE_APP, landedComment, landedHeads, landedMarker } from "../packages/core/src/github/claims";
 import { QUEUE_CHECK } from "../packages/core/src/github/land";
@@ -430,4 +430,44 @@ test("held keeps a branch whose PR merged only into another branch, such as a re
 	// The default branch still keeps a quest only a release landed, until a deletion-only PR retires it.
 	expect(found.claims.map((claim) => claim.branch)).toEqual(["quest/m0/released"]);
 	expect(found.landed).toEqual(new Map([["quest/m0/landed", "b".repeat(40)]]));
+});
+
+test("held keeps a quest whose merged release branch GitHub deleted while its retirement PR is open", async () => {
+	const retirement = { ...pull(5, "retire/quest/m0/released", "2026-10-21T12:00:00Z"), draft: false };
+	const backport = pull(4, "quest/m0/released", "2026-10-20T12:00:00Z");
+	const read = (open: object[]) =>
+		held(
+			github({ refs: {}, open: { "example/project": open }, closed: {} }).client,
+			{ upstream: { repository: upstream, tips: new Map() } },
+			["quest/m0/released", "quest/m0/other"],
+		);
+	// While the backport is open it holds the claim; once it merged and its branch is gone, the retirement PR does.
+	expect((await read([retirement, backport])).claims.map((claim) => [claim.branch, claim.url])).toEqual([
+		["quest/m0/released", backport.html_url],
+	]);
+	expect((await read([retirement])).claims.map((claim) => [claim.branch, claim.url])).toEqual([
+		["quest/m0/released", retirement.html_url],
+	]);
+	// Once the retirement PR merges, nothing holds the quest, which the default branch no longer has.
+	expect((await read([])).claims).toEqual([]);
+});
+
+test("retirement holds every quest branch's PR for quest merge when the default branch is unknown", () => {
+	// Kixel Quest's queue reads the default branch from its own store; without it, no claim's PR lands on its own.
+	expect(retirement("quest/m0/fix", "main", null)).toEqual({ kind: "backport", branch: "quest/m0/fix" });
+	expect(retirement("retire/quest/m0/fix", "main", null)).toEqual({ kind: "retirement", branch: "quest/m0/fix" });
+	expect(retirement("feature", "main", null)).toEqual({ kind: "none" });
+});
+
+test("retirement names what a PR's landing needs first, which only quest merge provides and a web tap or queue pick refuses", () => {
+	expect(retirement("quest/m0/fix", "release", "main")).toEqual({ kind: "backport", branch: "quest/m0/fix" });
+	expect(retirement("retire/quest/m0/fix", "main", "main")).toEqual({ kind: "retirement", branch: "quest/m0/fix" });
+	// A retirement PR aimed elsewhere still waits, so quest merge can refuse it rather than a tap landing it.
+	expect(retirement("retire/quest/m0/fix", "release", "main")).toEqual({
+		kind: "retirement",
+		branch: "quest/m0/fix",
+	});
+	expect(retirement("quest/m0/fix", "main", "main")).toEqual({ kind: "none" });
+	expect(retirement("feature", "release", "main")).toEqual({ kind: "none" });
+	expect(retirement("retire/feature", "main", "main")).toEqual({ kind: "none" });
 });
