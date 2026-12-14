@@ -2305,8 +2305,9 @@ Kixel Quest picks the cache from the token, and refuses every other run:
   create or move it;
 - a private repository's run writes only the private cache.
 
-A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
-`503`, is sent again at most twice; any other failure fails the push at once.
+Quest retries requests to Kixel Quest on `500` or `503` and uploads to R2 on
+`429`, `500` or `503`. It retries twice at most, after one and five seconds.
+Other failures stop the push immediately.
 
 ### Post CI results
 

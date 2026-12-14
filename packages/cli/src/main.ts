@@ -676,11 +676,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"refuses any other run, and quest reports its reason.\n\n" +
 				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
 				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
-				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
+				"to the R2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
 				"after the paths it references. A public CI cache push then names every path it reused, and Kixel Quest " +
 				"copies each one the CI cache holds onto itself when its NAR or narinfo is over 7 days old, keeping it at " +
 				"least another 23 days; a path the cache no longer holds fails the push. " +
-				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
+				"A request Kixel Quest answers 500 or 503, or an upload R2 answers 429, 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
 		)
 		.action((paths: string[]) => {

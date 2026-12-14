@@ -1,7 +1,7 @@
 // The shared Nix binary cache at nix.kixel.quest, served from private Cloudflare R2 buckets:
 //
 //   nix-public-release   public release closures, kept forever
-//   nix-public-ci        public CI closures, which a lifecycle rule hides 30 days after their last upload
+//   nix-public-ci        public CI closures, which a lifecycle rule expires 30 days after their last upload
 //   nix-private-<owner>  an account's private repositories' closures, kept forever
 //
 //   /nix-cache-info               the public cache: both public buckets, for anyone
@@ -786,7 +786,7 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>, now: numbe
 		}
 		if (res.status !== 404) throw new Error(`nix-public-ci answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
-		// A GET, as `serves` reads: no read key's HEAD is trusted to answer a miss with a 404.
+		// As in `serves`, keep the error body for diagnostics.
 		const copy = await release.reader.fetch(objectUrl(release, key));
 		if (copy.status !== 200 && copy.status !== 404) {
 			throw new Error(`nix-public-release answered ${await answer(copy)} to GET ${key}`);
@@ -853,7 +853,7 @@ async function missing(pusher: Pusher, body: Record<string, unknown>): Promise<R
 
 /**
  * Whether `cache` holds the narinfo of the path `hash` names and, in nix-public-ci, the NAR it names too: every write
- * stores or copies a NAR before its narinfo, so the lifecycle can hide the NAR a day before the narinfo, and a push
+ * stores or copies a NAR before its narinfo, so the lifecycle can expire the NAR a day before the narinfo, and a push
  * skipping that path would then fail its refresh until the narinfo expires too.
  */
 async function serves(cache: Bucket, hash: string): Promise<"whole" | "narinfo" | "absent"> {
