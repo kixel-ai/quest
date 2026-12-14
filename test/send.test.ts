@@ -3060,10 +3060,25 @@ test.each([
 		const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
 		renameSync(join(dir, pinned!), join(dir, first));
 		renameSync(join(dir, unpinned!), join(dir, last));
+		// Whichever queue is merged second must still check its child's original destination.
+		const second = first === "a.json" ? { ...env, QUEST_KIXEL_URL: worker } : hooks;
+		queue({ ...stopped(root), harness: "codex", session: "private" }, second);
+		const child = pending(env).find((name) => name !== first && name !== last)!;
+		renameSync(join(dir, child), join(dir, "zz.json"));
 		env.QUEST_INGEST_URL = ingest;
 		env.QUEST_INGEST_TOKEN = "static";
 		const pr = opened(8, "fix/y", "2026-11-06T11:30:00Z");
-		const { deps } = sender(env, 200, [session("rev", "kix-review/1")], () => {}, [pr]);
+		const { deps } = sender(
+			env,
+			200,
+			[
+				session("rev", "kix-review/1"),
+				session("private", "fix/y", { harness: "codex", recorded: true, repositories: ["me/proj"] }),
+			],
+			() => {},
+			[pr],
+		);
+		forkOfAcme(deps, { fork: true, parent: false });
 		// Both queues post to the one ingest, so they upload once from its earliest cutoff after one token-max export.
 		const exported: string[] = [];
 		const sessions = deps.sessions;

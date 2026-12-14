@@ -388,8 +388,7 @@ async function noteGroup(
 	repository: string,
 	client?: GitHub,
 ) {
-	const safe: QueuedStop[] = [];
-	const deferred = new Set<QueuedStop>();
+	const safe: PreparedStop[] = [];
 	for (const q of group) {
 		const { origin, pushed, harness, session } = q.pending;
 		const start = readStarted(env, harness, session);
@@ -402,17 +401,16 @@ async function noteGroup(
 			forget(env, groupId(q.pending), q.pending);
 			continue;
 		}
-		safe.push(q);
 		// Codex queues children directly, even when only their transcript can identify a deleted fork.
-		if (harness === "codex" && start === null) deferred.add(q);
+		safe.push({ ...q, deferred: harness === "codex" && start === null });
 	}
 	noteStops(
 		env,
 		url,
 		repository,
-		safe.filter((q) => !deferred.has(q)),
+		safe.filter((q) => !q.deferred),
 	);
-	return { group: safe, deferred };
+	return safe;
 }
 
 function noteStops(env: NodeJS.ProcessEnv, url: string, repository: string, safe: QueuedStop[]): void {
@@ -646,12 +644,14 @@ function ownerRepo(name: string): Repository {
 	return { owner, repo };
 }
 
+type PreparedStop = QueuedStop & { deferred: boolean };
+
 interface Prepared {
 	url: string;
 	token: string;
 	client: GitHub;
 	/** Each group's repository, with the GitHub ID its name resolved to when its sessions' PR was found or now. */
-	groups: Map<string, { repository: Repository; id: number; group: QueuedStop[]; deferred: Set<QueuedStop> }>;
+	groups: Map<string, { repository: Repository; id: number; group: PreparedStop[] }>;
 	since: number;
 	failed(id: string, origin: string, error: unknown): void;
 	refuseAll(status: number, at: string, repository: string, records: number): void;
@@ -784,7 +784,7 @@ async function prepare(
 				// Named as soon as its repository is known served, before anything can fail to build or send its
 				// record, so a host whose records stop reaching the store still names what it saw end.
 				const safe = await noteGroup(deps.env, url, group, key(repository), client);
-				if (safe.group.length) resolved.set(id, { repository, id: repositoryId, ...safe });
+				if (safe.length) resolved.set(id, { repository, id: repositoryId, group: safe });
 				else clearBackoff(deps.env, id);
 				continue;
 			}
@@ -830,7 +830,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		);
 	const current = currentNamer(client, groups.values());
 	const waits = deps.waits(since);
-	for (const [id, { repository, id: repositoryId, group: queued, deferred }] of groups) {
+	for (const [id, { repository, id: repositoryId, group: queued }] of groups) {
 		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
 		const { origin, pushed } = queued[0]!.pending;
 		try {
@@ -856,7 +856,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const group: QueuedStop[] = [];
 			const verified: QueuedStop[] = [];
 			for (const q of queued) {
-				const session = deferred.has(q) && byId.get(`${q.pending.harness}\0${q.pending.session}`);
+				const session = q.deferred && byId.get(`${q.pending.harness}\0${q.pending.session}`);
 				if (session) {
 					if (await elsewhere(destinations(session))) {
 						settle(q);
