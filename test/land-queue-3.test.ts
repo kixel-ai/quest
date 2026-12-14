@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { GitHub } from "../packages/core/src/github/client";
@@ -232,6 +233,42 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		forge.repo.commitRuns![tip]!.push({ name: "lint", conclusion: "SUCCESS", url: "https://ci.test/lint" });
 		expect(await pass()).toEqual(["landed 1", "landed 3"]);
 		expect(two.closed).toBeFalsy();
+	});
+
+	for (const conclusion of ["SKIPPED", "NEUTRAL"] as const)
+		test(`a required check that concluded ${conclusion.toLowerCase()} on the candidate drops the pick, leaving the base`, async () => {
+			const { forge, queue, pass } = queueSetup();
+			const pull = forge.pull("Skip it", { "skip.txt": "s\n" });
+			// A skipped required check passes on the pick's own head, where PR-only placeholders skip.
+			pull.runs = [{ name: "test", conclusion, url: "https://ci.test/pr" }];
+			const base = forge.main();
+			expect(await pass()).toEqual(["building 1"]);
+			report(forge, conclusion);
+			expect(await pass()).toEqual(["removed 1"]);
+			const removal = readRemoval(queue.state, 1)!;
+			expect(removal.reason).toBe("failed_checks");
+			// The author and the land fixer learn which check failed, though no job did.
+			const named = `test (${conclusion.toLowerCase()}, not success)`;
+			expect(readFileSync(removal.log!, "utf8")).toContain(named);
+			expect(pull.comments?.at(-1)?.body).toContain(named);
+			expect(forge.main()).toBe(base);
+			expect(pull.closed).toBeFalsy();
+		});
+
+	test("a skipped rerun of a required check fails the candidate though an earlier run succeeded", async () => {
+		const { forge, pass } = queueSetup();
+		forge.pull("Rerun", { "rerun.txt": "r\n" });
+		const base = forge.main();
+		await pass();
+		report(forge, "SUCCESS");
+		// The rerun is the check's latest run, so it alone counts.
+		forge.repo.commitRuns![queued(forge)!]!.push({
+			name: "test",
+			conclusion: "SKIPPED",
+			url: "https://ci.test/rerun",
+		});
+		expect(await pass()).toEqual(["removed 1"]);
+		expect(forge.main()).toBe(base);
 	});
 
 	test("a title's CI-skip marker is unbracketed, so the queue workflow still builds the candidate", async () => {

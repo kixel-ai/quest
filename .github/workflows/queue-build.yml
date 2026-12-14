@@ -107,9 +107,8 @@ jobs:
         run: |
           # Each pick at its own commit against the one before it, so a later
           # pick's edit to an earlier one's quest cannot pass it. The base's
-          # skills would reject a PR that adds, removes, or changes a skill's
-          # stub. The PR's own binary checks the stubs against the PR's skills
-          # in `just gate` below, in this same job.
+          # binary would flag a removed skill's stub as missing. The PR's own
+          # binary checks the stubs in `just gate` below.
           while read -r commit parent head_ref; do
             git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$commit"
             ./quest-base/bin/quest --root "$GITHUB_WORKSPACE" check --no-stubs --base "$parent" --branch "$head_ref"

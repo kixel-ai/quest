@@ -57,6 +57,10 @@ import {
 	saveFlaky,
 	writeKnownFlaky,
 } from "../packages/cli/src/land-watch-flaky";
+import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../packages/cli/src/land-watch-red";
+import { parseQuestManifest } from "../packages/core/src/core/manifest";
+import { check as checkDocs, parse as parseDoc } from "../packages/core/src/core";
+import { committedSources } from "../packages/cli/src/tree";
 import { FLAKY_INPUT, type KnownFlaky } from "../packages/cli/src/land-fix";
 import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "./fixture";
 import { track } from "./fixers";
@@ -134,7 +138,9 @@ interface Run {
 	created_at: string;
 	conclusion: string | null;
 	status?: string;
-	event?: "push" | "merge_group";
+	event?: "push" | "merge_group" | "schedule";
+	html_url?: string;
+	run_attempt?: number;
 	head_repository?: { full_name: string };
 	workflow_id?: number;
 	jobs: Job[];
@@ -169,6 +175,8 @@ interface World {
 	onLandingState?: (pull: Pull) => void;
 	/** The `quest review` statuses set on each commit, oldest first; GitHub's listing keeps only each commit's newest. */
 	reviews?: Record<string, Record<string, unknown>[]>;
+	/** An HTTP status GitHub answers each listing of workflow runs with, as an outage. */
+	runsStatus?: number;
 }
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 1, 12, minutes)).toISOString().replace(".000", "");
@@ -438,6 +446,7 @@ function deps(world: World): GitHubDependencies {
 										number: pull.number,
 										url: `https://github.com/upstream/project/pull/${pull.number}`,
 										title: `PR ${pull.number}`,
+										body: pull.body ?? "",
 										headRefOid: headOf(world, pull),
 										headRefName: branchOf(pull),
 										maintainerCanModify: false,
@@ -458,6 +467,7 @@ function deps(world: World): GitHubDependencies {
 				throw new Error(`unexpected query: ${query}`);
 			}
 			if (path === "/repos/upstream/project/actions/runs") {
+				if (world.runsStatus !== undefined) return new Response("unavailable", { status: world.runsStatus });
 				const event = url.searchParams.get("event");
 				const sha = url.searchParams.get("head_sha");
 				const branch = url.searchParams.get("branch");
@@ -969,6 +979,48 @@ test("an armed pick GitHub never queued is enqueued once ready, only at the head
 	// Queued now: nothing more to do.
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
 	expect(github.mutations).toHaveLength(2);
+});
+
+test("a queued or armed pick whose description holds an unsettled AFK (unsure) decision leaves the queue, once", async () => {
+	const state = tempDir();
+	const body = "Fix.\n\n## Decisions\n\n- AFK (unsure): kept the old flag - the new one breaks callers\n";
+	const github = world([
+		{
+			number: 40,
+			head: HEAD,
+			enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+			removals: [],
+			armed: at(2),
+			queued: at(2),
+			body,
+		},
+		{ number: 41, head: HEAD, enqueues: [], removals: [], armed: at(2), mergeState: "BLOCKED", body },
+		// Settled: /quest-back rewrote the line.
+		{
+			number: 42,
+			head: HEAD,
+			enqueues: [{ createdAt: at(2), actor: "maintainer" }],
+			removals: [],
+			armed: at(2),
+			queued: at(2),
+			body: body.replace("AFK (unsure):", "Maintainer:"),
+		},
+	]);
+	github.now = Date.parse(at(4));
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+		`dequeued 40 ${HEAD} afk-unsure`,
+		`disarmed 41 ${HEAD} afk-unsure`,
+	]);
+	expect(github.mutations).toEqual(["dequeuePullRequest 40", "disablePullRequestAutoMerge 41"]);
+	expect(github.comments[40]).toHaveLength(1);
+	expect(github.comments[40][0].body).toContain(
+		"since its `## Decisions` holds an unsettled `AFK (unsure)` decision. Settle it with /quest-back, then land it again.",
+	);
+	expect(github.comments[40][0].body).toContain("<!-- quest land: afk_unsure -->");
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.mutations).toHaveLength(2);
+	expect(github.comments[41]).toHaveLength(1);
+	expect(github.comments[42]).toBeUndefined();
 });
 
 test("a queued or armed pick that draws a required reviewer's finding leaves the queue, once, and is not enqueued again, unless retargeted", async () => {
@@ -1508,8 +1560,8 @@ function upstream() {
 		hub,
 		origin,
 		main,
-		/** Open PR `number` on main as it is now. Returns its head. */
-		pull(number: number, files: Record<string, string>): string {
+		/** Open PR `number` on main as it is now, deleting each file given as null. Returns its head. */
+		pull(number: number, files: Record<string, string | null>): string {
 			// The base may have moved on in the origin alone.
 			git(work, "fetch", "--quiet", origin, "refs/heads/main");
 			git(work, "checkout", "--quiet", "-B", `branch-${number}`, main());
@@ -3510,7 +3562,7 @@ git commit -qm 'disable render_timeout'`;
 		fix.round(8, flakyScript);
 		// Each hold the watcher sees ends the pick, and its comment is best-effort: GitHub refuses 5's here,
 		// and 7's below, and neither is retried once the hold clears.
-		github.refuse = ["Another session holds"];
+		github.refuse = ["A hold keeps this pull request"];
 		// Three fixer slots: 9 waits.
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
 			expect.stringMatching(/^quest land watch: hold comment on 5 not posted: /),
@@ -3544,7 +3596,7 @@ git commit -qm 'disable render_timeout'`;
 		};
 		pulls[3].labels = ["quest:active"];
 		pulls[4].labels = ["quest:active"];
-		github.refuse = ["#7 quest land watch: Another session holds"];
+		github.refuse = ["#7 quest land watch: A hold keeps this pull request"];
 		github.now = Date.parse(at(7));
 		expect((await watchPass(REPOSITORY, { state }, deps(github), context)).sort()).toEqual([
 			"dropped 6 held",
@@ -4224,5 +4276,296 @@ describe("adaptive active-build polling", () => {
 		expect(activeFixes(state, now + 5_000)).toBe(false);
 		expect(readyFixes(state, now + IDLE_DELAY)).toBe(true);
 		expect(activeFixes(state, now + IDLE_DELAY)).toBe(true);
+	});
+});
+
+/** `quest check`'s findings on the quest tree at `commit`. */
+function findings(root: string, commit: string): string[] {
+	const read = committedSources(root, commit, null);
+	return checkDocs(
+		read.sources.map((source) => parseDoc(source.path, source.text)),
+		read.exists,
+	).map((finding) => finding.message);
+}
+
+const RED_MANIFEST = `[tests.unit]
+tier = "gate"
+run = "true"
+
+[tests.lint]
+tier = "gate"
+run = "true"
+
+[tests.bench]
+tier = "nightly"
+release_gate = false
+run = "true"
+
+[tests.soak]
+tier = "weekly"
+run = "true"
+`;
+
+test("a red job's log names its release-gating suites by failed unit and test, and leaves out signal-only ones", () => {
+	const parsed = parseQuestManifest(RED_MANIFEST);
+	if (!parsed.ok) throw new Error(parsed.problems.join("\n"));
+	const log = [
+		"quest: unit (packages/core, packages/cli) started",
+		// A workspace task's batch prefixes its output with the task's name.
+		"unit | (fail) queue > drops a stale head [3.00ms]",
+		"bench | (fail) a signal-only benchmark [1ms]",
+		'quest: unit:packages/core failed: junit.xml records failed testcases: "queue > keeps \\"order\\""',
+		"quest: unit:packages/cli passed",
+		"quest: bench failed",
+		"quest: soak failed",
+		"quest: gone failed",
+		"quest: ran unit:packages/web (miss, failed)",
+		"quest: 1 failed",
+	].join("\n");
+	expect(redSuites(log, parsed.manifest)).toEqual({
+		suites: new Map([
+			["unit", ["queue > drops a stale head", "queue > keeps order", "unit:packages/core", "unit:packages/web"]],
+		]),
+		units: 5,
+		unknown: ["gone"],
+	});
+	// A quest lists them back as it wrote them, and an update changes nothing else a coordinator wrote.
+	const seen = ["- [Nightly run 1 attempt 1](https://github.com/o/r/actions/runs/1) at `abc`"];
+	const text = redQuest("unit", "main", ["a `b`", "c"], seen);
+	expect(parseRedQuest(text)).toEqual({ failures: ["a b", "c"], seen });
+	expect(text).toStartWith("# [S] Make the release-gating suite unit pass on main\n\n## Goal\n");
+	const edited = text.replace("# [S]", "# [L]").replace("## Plan\n", "## Plan\n\nBisected to the queue rewrite.\n");
+	const more = [...seen, "- [Nightly run 2 attempt 1](https://github.com/o/r/actions/runs/2) at `def`"];
+	const updated = updateRedQuest(edited, ["a b", "c", "d"], more);
+	expect(parseRedQuest(updated)).toEqual({ failures: ["a b", "c", "d"], seen: more });
+	expect(updated).toBe(edited.replace("- `c`\n", "- `c`\n- `d`\n").replace(`${seen[0]}\n`, `${more.join("\n")}\n`));
+	// A quest rewritten out of that form lists nothing to update.
+	expect(parseRedQuest("# [S] Unit\n\n## Goal\n\nFix it.\n")).toBeNull();
+});
+
+describe.skipIf(process.platform === "win32")("the watcher's red suites", () => {
+	function setup(files: Record<string, string | null> = {}) {
+		const repo = upstream();
+		const state = tempDir();
+		const root = privateRepository(state);
+		configure(root, { [`url.${repo.hub}/.insteadOf`]: "https://github.com/", ...GIT_SETTINGS });
+		const context: FixContext = {
+			root,
+			fixer: fixer().wrapper,
+			jobs: 1,
+			effort: "high",
+			tags: [],
+			branches: [],
+			timeout: 60,
+			token: async () => "token",
+			read: readRemote,
+		};
+		const land = (head: string) => git(repo.origin, "update-ref", "refs/heads/main", head);
+		land(repo.pull(1, { "quest.toml": RED_MANIFEST, ...files }));
+		// An open PR on main, so the first filing is numbered after it.
+		const github = {
+			...world([{ number: 1, head: repo.main(), branch: "main", removals: [], enqueues: [] }]),
+			origin: repo.origin,
+		};
+		github.now = Date.parse(at(30));
+		return { repo, state, context, github, land };
+	}
+
+	/** A scheduled run of workflow 1 on main's tip, each job failing with its log, or passing with none. */
+	const scheduled = (id: number, sha: string, logs: Record<string, string | null>, attempt = 1): Run => ({
+		id,
+		name: "Nightly",
+		event: "schedule",
+		head_branch: "main",
+		head_sha: sha,
+		html_url: `https://github.com/upstream/project/actions/runs/${id}`,
+		run_attempt: attempt,
+		workflow_id: 1,
+		created_at: at(id),
+		conclusion: Object.values(logs).some((log) => log !== null) ? "failure" : "success",
+		jobs: Object.entries(logs).map(([name, log], index) => ({
+			id: id * 10 + index,
+			name,
+			status: "completed",
+			conclusion: log === null ? "success" : "failure",
+			log: log ?? "fine",
+		})),
+	});
+	const red = (...tests: string[]) =>
+		[...tests.map((test) => `unit | (fail) ${test} [1ms]`), "quest: unit:packages/core failed"].join("\n");
+
+	test("a red release-gating suite is filed once in the first milestone, and updated only by a new failure", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		// Both matrix legs fail the same test, alongside a signal-only and a weekly suite.
+		github.runs.push(
+			scheduled(10, base, {
+				"windows / x64": `${red("render")}\nquest: bench failed`,
+				"windows / arm64": `${red("render")}\nquest: soak failed`,
+				lint: null,
+			}),
+		);
+		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const pull = github.pulls.find((item) => item.number === 2)!;
+		expect(pull.branch).toMatch(/^quest-land\/red-unit-[0-9a-f]{12}$/);
+		const head = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);
+		expect(first).toEqual([`red file unit ${head}: render, unit:packages/core`, "red filed unit 2"]);
+		expect(git(repo.origin, "rev-parse", `${head}^`)).toBe(base);
+		expect(git(repo.origin, "diff", "--name-only", base, head).split("\n")).toEqual([
+			"quest/m0/red/README.md",
+			"quest/m0/red/unit.md",
+		]);
+		const quest = git(repo.origin, "show", `${head}:quest/m0/red/unit.md`);
+		expect(quest).toContain("- `render`\n- `unit:packages/core`");
+		expect(quest).toContain(
+			`- [Nightly run 10 attempt 1](https://github.com/upstream/project/actions/runs/10) at \`${base}\`: [windows / x64](https://github.com/upstream/project/actions/runs/10/job/100), [windows / arm64](https://github.com/upstream/project/actions/runs/10/job/101)`,
+		);
+		expect(pull.title).toBe("quest land: file the red suite unit");
+		expect(github.mutations).toEqual([`enqueuePullRequest 2 ${head}`]);
+		// The filing adds no `quest check` finding.
+		expect(findings(repo.origin, head)).toEqual(findings(repo.origin, base));
+
+		// A restart reads nothing again, and a later run, or a rerun, failing the same files nothing.
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.runs.push(scheduled(11, base, { "windows / x64": red("render") }));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		// GitHub lists a run once, as its latest attempt.
+		github.runs[github.runs.length - 1] = scheduled(11, base, { "windows / arm64": red("render") }, 2);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(github.pulls).toHaveLength(2);
+
+		// A new failing test updates the open filing's pull request in place, which a push takes out of the queue.
+		pull.queued = undefined;
+		github.runs.push(scheduled(12, base, { "windows / x64": red("render", "resize") }));
+		const updated = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const next = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);
+		expect(updated).toEqual([`red update unit ${next}: resize`, "red filed unit 2"]);
+		expect(git(repo.origin, "rev-parse", `${next}^`)).toBe(base);
+		expect(git(repo.origin, "show", `${next}:quest/m0/red/unit.md`)).toContain(
+			"- `render`\n- `resize`\n- `unit:packages/core`",
+		);
+		expect(github.pulls).toHaveLength(2);
+		expect(github.mutations).toEqual([`enqueuePullRequest 2 ${head}`, `enqueuePullRequest 2 ${next}`]);
+	});
+
+	test("a landed red quest is updated by a new filing, a green run deletes nothing, and a deleted one is not refiled from a handled attempt", async () => {
+		const { repo, state, context, github, land } = setup();
+		const base = repo.main();
+		github.runs.push(scheduled(10, base, { test: red("render") }));
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		const filing = github.pulls.find((item) => item.number === 2)!;
+		const filed = git(repo.origin, "rev-parse", `refs/heads/${filing.branch}`);
+		// It lands, and the filing ends with it.
+		land(filed);
+		filing.state = "MERGED";
+		filing.queued = undefined;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(readRed(state).filings).toEqual([]);
+
+		// A green run deletes nothing.
+		github.runs.push(scheduled(11, filed, { test: null }));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(git(repo.origin, "cat-file", "-t", "refs/heads/main:quest/m0/red/unit.md")).toBe("blob");
+
+		// A coordinator resizes the landed quest and notes what they found, which an update keeps.
+		const resized = git(repo.origin, "show", `${filed}:quest/m0/red/unit.md`)
+			.replace("# [S]", "# [L]")
+			.replace("## Plan\n", "## Plan\n\nBisected to the queue rewrite.\n");
+		land(repo.pull(15, { "quest/m0/red/unit.md": `${resized}\n` }));
+		const edited = repo.main();
+		// A new failing test on the landed quest opens one filing that updates it.
+		github.runs.push(scheduled(12, edited, { test: red("resize") }));
+		const update = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const second = github.pulls.find((item) => item.number === 3)!;
+		const head = git(repo.origin, "rev-parse", `refs/heads/${second.branch}`);
+		expect(update).toEqual([`red update unit ${head}: resize`, "red filed unit 3"]);
+		expect(git(repo.origin, "diff", "--name-only", edited, head)).toBe("quest/m0/red/unit.md");
+		const updated = git(repo.origin, "show", `${head}:quest/m0/red/unit.md`);
+		expect(updated).toContain("- `render`\n- `resize`\n- `unit:packages/core`");
+		expect(updated).toStartWith("# [L] ");
+		expect(updated).toContain("## Plan\n\nBisected to the queue rewrite.\n");
+		// While it is open, a coordinator edits the landed quest again, and a newer failure rebuilds the filing on
+		// that text with both runs' failures.
+		land(repo.pull(16, { "quest/m0/red/unit.md": `${resized.replace("# [L]", "# [XL]")}\n` }));
+		second.queued = undefined;
+		github.runs.push(scheduled(13, repo.main(), { test: red("scroll") }));
+		const rebuilt = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const third = git(repo.origin, "rev-parse", `refs/heads/${second.branch}`);
+		expect(rebuilt).toEqual([`red update unit ${third}: scroll`, "red filed unit 3"]);
+		const merged = git(repo.origin, "show", `${third}:quest/m0/red/unit.md`);
+		expect(merged).toStartWith("# [XL] ");
+		expect(merged).toContain("- `render`\n- `resize`\n- `scroll`\n- `unit:packages/core`");
+		expect(merged).toContain("runs/12)");
+		// A maintainer closes it and deletes the quest; a rescan of the handled attempt files nothing.
+		second.state = "CLOSED";
+		second.queued = undefined;
+		land(repo.pull(20, { "quest/m0/red/unit.md": null, "quest/m0/red/README.md": null }));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(readRed(state).filings).toEqual([]);
+		// A rerun's failed attempt files it anew.
+		github.runs[github.runs.length - 1] = scheduled(13, repo.main(), { test: red("resize") }, 2);
+		const refiled = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(refiled).toEqual([
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: resize, unit:packages\/core$/),
+			"red filed unit 4",
+		]);
+	});
+
+	test("a red quest goes in the first milestone in path order, and a signal-only, weekly, or unattributable failure files nothing", async () => {
+		const { repo, state, context, github } = setup({
+			"quest/0.22.x/README.md": "# 0.22.x\n\n## Goal\n\nA release.\n",
+		});
+		const base = repo.main();
+		github.runs.push(
+			scheduled(10, base, {
+				bench: "quest: bench failed",
+				soak: "quest: soak failed",
+				setup: "npm ERR! offline",
+			}),
+		);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"red unattributed https://github.com/upstream/project/actions/runs/10: the job setup",
+		]);
+		expect(github.pulls).toHaveLength(1);
+		// Two suites failing in one run each cite only the job that failed them.
+		github.runs.push(scheduled(11, base, { test: red("render"), lint: "quest: lint failed" }));
+		const filed = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(filed).toEqual([
+			expect.stringMatching(/^red file unit /),
+			expect.stringMatching(/^red file lint /),
+			"red filed unit 2",
+			"red filed lint 3",
+		]);
+		const head = git(repo.origin, "rev-parse", `refs/heads/${github.pulls[1]!.branch}`);
+		expect(git(repo.origin, "diff", "--name-only", base, head).split("\n")).toEqual([
+			"quest/0.22.x/red/README.md",
+			"quest/0.22.x/red/unit.md",
+		]);
+		expect(git(repo.origin, "show", `${head}:quest/0.22.x/red/unit.md`)).toEndWith(
+			"at `" + base + "`: [test](https://github.com/upstream/project/actions/runs/11/job/110)",
+		);
+		const lint = git(repo.origin, "rev-parse", `refs/heads/${github.pulls[2]!.branch}`);
+		expect(git(repo.origin, "show", `${lint}:quest/0.22.x/red/lint.md`)).toEndWith(
+			"at `" + base + "`: [lint](https://github.com/upstream/project/actions/runs/11/job/111)",
+		);
+	});
+
+	test("unreadable run history or membership fails loud and files nothing", async () => {
+		const { repo, state, context, github, land } = setup();
+		github.runsStatus = 403;
+		const unread = await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(unread).toEqual([expect.stringMatching(/^red unread: /)]);
+		github.runsStatus = undefined;
+		// A revision whose quest.toml does not parse names no suite.
+		const broken = repo.pull(5, { "quest.toml": "[tests.unit]\ntier = 7\n" });
+		land(broken);
+		github.runs.push(scheduled(10, broken, { test: red("render") }));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			expect.stringMatching(
+				/^red unfiled https:\/\/github\.com\/upstream\/project\/actions\/runs\/10: [0-9a-f]{40}'s quest\.toml does not parse/,
+			),
+		]);
+		expect(github.pulls).toHaveLength(1);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
 });

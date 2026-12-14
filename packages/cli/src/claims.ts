@@ -7,6 +7,7 @@ import {
 	type GitHubDependencies,
 	GitHub,
 	METADATA_TTL,
+	RENAME_TTL,
 	object,
 	repositoryPath,
 	string,
@@ -91,15 +92,10 @@ export interface Upstream {
  * stops the walk. An ancestor is reached with the same URL scheme as the
  * remote. Off GitHub, the remote is its own upstream. The head repository is where the
  * remote pushes, which may be a fork even when it fetches from upstream. Repository metadata may be up to
- * {@link METADATA_TTL} old unless `fresh`, which a caller acting on push permission asks for.
+ * {@link METADATA_TTL} old.
  */
-export async function upstream(
-	root: string,
-	remote: Remote,
-	deps: ClaimDependencies,
-	{ fresh = false }: { fresh?: boolean } = {},
-): Promise<Upstream> {
-	const ttl = fresh ? undefined : METADATA_TTL;
+export async function upstream(root: string, remote: Remote, deps: ClaimDependencies): Promise<Upstream> {
+	const ttl = METADATA_TTL;
 	const source = remoteRepository(remote);
 	if (source.repository === null) {
 		return {
@@ -171,14 +167,20 @@ async function base(client: GitHub, self: Info, prefix: string, ttl: number | un
 /**
  * The repository a checkout of `repository`, whose tree sits at `prefix`, opens its PRs on, as `upstream` finds it,
  * with its GitHub ID, and whether it is `fixed`: only a repository that is no fork opens its PRs on itself whatever its
- * parents adopt, where a fork's moves to its upstream once that keeps the quest tree. It reads fresh, since a sender
- * drops records for a name Kixel Quest does not serve.
+ * parents adopt, where a fork's moves to its upstream once that keeps the quest tree. Only reuse a fixed destination Kixel Quest still
+ * serves. Read fresh before dropping records or following a fork's parent.
  */
 export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
+	served?: Repository,
 ): Promise<{ repository: Repository; id: number; fixed: boolean }> {
+	if (served) {
+		const cached = await repositoryInfo(client, repository, RENAME_TTL);
+		if (cached.parent === null && same(cached.repository, served))
+			return { repository: cached.repository, id: cached.id, fixed: true };
+	}
 	const self = await repositoryInfo(client, repository, undefined);
 	const up = await base(client, self, prefix, undefined);
 	return { repository: up.repository, id: up.id, fixed: self.parent === null };
@@ -228,7 +230,7 @@ async function repositoryInfo(
 }
 
 /** Whether `repository`'s default branch has `path`. Only a 404 says no; any other failure throws. */
-async function has(client: GitHub, repository: Repository, path: string): Promise<boolean> {
+export async function has(client: GitHub, repository: Repository, path: string): Promise<boolean> {
 	const encoded = path.split("/").map(encodeURIComponent).join("/");
 	const response = await client.request(`${repositoryPath(repository)}/contents/${encoded}`, { allow: [404] });
 	return response.status !== 404;

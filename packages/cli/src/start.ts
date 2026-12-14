@@ -46,6 +46,10 @@ export function notUpstream(path: string): Refusal {
 	return new Refusal(`${path} is not on the upstream default branch; update your checkout`);
 }
 
+function conflicts(branch: string, name: string): boolean {
+	return branch.startsWith(`${name}/`) || name.startsWith(`${branch}/`);
+}
+
 /**
  * Claim `path`, a quest ready in the target's upstream tree. Throws `Refusal`
  * when someone else holds it or the upstream tree lacks it. A branch left by
@@ -67,6 +71,13 @@ export async function startQuest(
 	const parent = onto?.tip ?? base;
 	const into = onto?.branch ?? null;
 	// Decided before the push, so a refusal leaves no claim behind.
+	const conflict = git(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/quest"])
+		.split("\n")
+		.find((name) => conflicts(branch, name));
+	if (conflict)
+		throw new Refusal(
+			`local branch ${conflict} conflicts with ${branch}; stop and report this without deleting or renaming it`,
+		);
 	const stale = await staleLocal(root, up, parent, into, branch);
 	const holder = checkedOut(root).get(`refs/heads/${branch}`);
 	if (holder !== undefined && !existsSync(holder))
@@ -243,7 +254,7 @@ async function obstructed(
 			return { tip, name: ref.replace(/^refs\/heads\//, "") };
 		})
 		// ls-remote matches patterns against the end of a ref, so keep only the exact ancestors and descendants.
-		.filter(({ name }) => branch.startsWith(`${name}/`) || name.startsWith(`${branch}/`));
+		.filter(({ name }) => conflicts(branch, name));
 	if (found.length === 0) return null;
 	const github = up.github;
 	const states = await Promise.all(
