@@ -1,0 +1,87 @@
+-- Each disputed finding a tiebreaker ruled on, once, by the ruling that settled it. An upheld finding or a closed
+-- dismissal is the tiebreaker's ruling. A dismissal it could not close (a high finding or a redesign flag) is handed
+-- back, and the maintainer rules on it only through an attested `quest review --accept`, whose `findings accepted` run
+-- reposts the accepted rounds' disputes; the tiebreaker's ruling stays as context. Until then it is `handed-back`.
+CREATE OR REPLACE VIEW v_dispute_rulings AS
+WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
+copies AS (
+	SELECT id, unresolved, repository AS posted, number, outcome, ingested_at,
+		JSONExtractString(d, 'roundId') AS round_id, toUInt16(JSONExtractUInt(d, 'finding')) AS finding,
+		JSONExtractString(d, 'path') AS path, JSONExtractString(d, 'title') AS title,
+		nullIf(JSONExtractString(d, 'peer', 'harness'), '') AS peer_harness,
+		nullIf(JSONExtractString(d, 'peer', 'model'), '') AS peer_model,
+		JSONExtractString(d, 'ruling', 'harness') AS tiebreaker_harness,
+		JSONExtractString(d, 'ruling', 'model') AS tiebreaker_model,
+		JSONExtractString(d, 'ruling', 'verdict') AS verdict,
+		JSONExtractBool(d, 'ruling', 'closed') AS closed,
+		JSONExtractBool(d, 'ruling', 'irreversible') AS irreversible,
+		JSONExtractString(d, 'ruling', 'reason') AS reason
+	FROM v_review_runs ARRAY JOIN JSONExtractArrayRaw(disputes) AS d
+	WHERE disputes != '[]' AND verdict IN ('dismiss', 'uphold')
+),
+-- Every copy of a dispute carries the same ruling, so the first posted one stands for them all.
+disputes AS (
+	SELECT id, unresolved, number, round_id, finding, tiebroken_at, accepted_at, accepted,
+		tupleElement(first, 1) AS posted, tupleElement(first, 2) AS path, tupleElement(first, 3) AS title,
+		tupleElement(first, 4) AS peer_harness, tupleElement(first, 5) AS peer_model,
+		tupleElement(first, 6) AS tiebreaker_harness, tupleElement(first, 7) AS tiebreaker_model,
+		tupleElement(first, 8) AS verdict, tupleElement(first, 9) AS closed, tupleElement(first, 10) AS irreversible,
+		tupleElement(first, 11) AS reason,
+		extract(round_id, '^([^:]*):') AS round_harness, extract(round_id, '^[^:]*:(.*):[0-9]+$') AS round_session,
+		toUInt16OrZero(extract(round_id, ':([0-9]+)$')) AS round_number
+	FROM (
+		SELECT id, unresolved, number, round_id, finding,
+			argMin((posted, path, title, peer_harness, peer_model, tiebreaker_harness, tiebreaker_model, verdict, closed,
+				irreversible, reason), ingested_at) AS first,
+			minIf(ingested_at, outcome != 'findings accepted') AS tiebroken_at,
+			minIf(ingested_at, outcome = 'findings accepted') AS accepted_at,
+			countIf(outcome = 'findings accepted') > 0 AS accepted
+		FROM copies GROUP BY id, unresolved, number, round_id, finding
+	)
+),
+writing AS (
+	WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+		if(id = 0, repository, '') AS unresolved, number, harness, model, effort, sum(cost / length(pulls)) AS spent
+	FROM v_sessions ARRAY JOIN pulls AS number
+	WHERE role IN ('implementing', 'iterating')
+	GROUP BY id, unresolved, number, harness, model, effort
+),
+-- The harness, model and effort most of the PR's writing spend ran on, as ui_writer_pulls names its writer.
+writers AS (
+	SELECT id, unresolved, number, argMax((harness, model, effort), (spent, harness, model, effort)) AS writer
+	FROM writing GROUP BY id, unresolved, number
+)
+SELECT multiIf(x.id = 0, x.posted, mapContains(names, x.id), names[x.id],
+		holders[x.posted] IN (0, x.id), x.posted, concat(x.posted, ' (id ', toString(x.id), ')')) AS repository,
+	x.id AS repository_id, x.number AS number, x.round_id AS round_id, x.finding AS finding, x.path AS path, x.title AS title,
+	multiIf(x.verdict = 'uphold' OR x.closed, 'tiebreaker', x.accepted, 'maintainer', 'handed-back') AS ruled_by,
+	multiIf(ruled_by = 'handed-back', NULL, x.verdict = 'uphold', 'reviewer', 'refuter') AS sided_with,
+	if(ruled_by = 'maintainer', x.accepted_at, x.tiebroken_at) AS ruled_at,
+	x.round_harness AS round_harness, x.round_session AS round_session, x.round_number AS round_number,
+	nullIf(rr.seat, '') AS seat, nullIf(rr.model, '') AS raising_model, nullIf(rr.effort, '') AS raising_effort,
+	x.peer_harness AS peer_harness, x.peer_model AS peer_model,
+	x.tiebreaker_harness AS tiebreaker_harness, x.tiebreaker_model AS tiebreaker_model, x.verdict AS tiebreaker_verdict,
+	toBool(x.closed) AS tiebreaker_closed, toBool(x.irreversible) AS irreversible, x.reason AS tiebreaker_reason,
+	nullIf(tupleElement(w.writer, 1), '') AS writer_harness, nullIf(tupleElement(w.writer, 2), '') AS writer_model,
+	nullIf(tupleElement(w.writer, 3), '') AS writer_effort
+FROM disputes AS x
+LEFT JOIN v_review_rounds AS rr ON rr.id = x.id AND rr.unresolved = x.unresolved AND rr.number = x.number
+	AND rr.harness = x.round_harness AND rr.session = x.round_session AND rr.round = x.round_number
+LEFT JOIN writers AS w ON w.id = x.id AND w.unresolved = x.unresolved AND w.number = x.number
+COMMENT 'Each tiebreaker-ruled dispute once: who settled it (tiebreaker, maintainer, or still handed-back), the side taken (reviewer, or refuter: the writer or peer), its round, seats and writer';
+
+-- Sum the counts before computing rates across seats or models.
+CREATE OR REPLACE VIEW v_dispute_win_rates AS
+WITH 1.96 AS z, reviewer_wins / rulings AS p,
+	z * sqrt(p * (1 - p) / rulings + z * z / (4 * rulings * rulings)) AS spread
+SELECT seat, raising_model, count() AS rulings, countIf(sided_with = 'reviewer') AS reviewer_wins,
+	countIf(sided_with = 'refuter') AS refuter_wins,
+	countIf(ruled_by = 'tiebreaker') AS tiebreaker_rulings, countIf(ruled_by = 'maintainer') AS maintainer_rulings,
+	100 * p AS reviewer_win_pct,
+	100 * (p + z * z / (2 * rulings) - spread) / (1 + z * z / rulings) AS reviewer_win_low_pct,
+	100 * (p + z * z / (2 * rulings) + spread) / (1 + z * z / rulings) AS reviewer_win_high_pct
+FROM v_dispute_rulings
+WHERE ruled_by != 'handed-back'
+GROUP BY seat, raising_model
+COMMENT 'Lifetime settled dispute rulings per raising seat and model: how often the ruling sided with the raising reviewer, with its 95% Wilson interval';

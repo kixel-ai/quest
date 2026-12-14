@@ -30,5 +30,5 @@ What to measure and report:
 
 ## Related
 
-- [Dispute ruling telemetry](/quest/m0/telemetry/dispute-rulings.md) - aggregate per-seat dispute win rates in `quest query`
+- ClickHouse `v_dispute_win_rates` (over `v_dispute_rulings`) - aggregate per-seat dispute win rates in `quest query`
 - [Mistake audit](/quest/m1/mistake-audit.md) - weekly escape attribution across repositories
