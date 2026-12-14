@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
-import { queueReporter } from "../../cli/src/land-events";
+import { queueReporter } from "../../land/src/land-events";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
 import { sendReviews } from "../../cli/src/review-record";
 import { postIngest } from "../../cli/src/send";

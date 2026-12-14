@@ -3,7 +3,7 @@
 // worker process, one test at a time, so test/budget.ts's per-process CPU stays exact.
 //
 // Bun has no global setup, so this runner marks the run and sweeps what tests leak: the scopes of
-// test/scopes.ts, the land fixers of test/fixers.ts, and the temporary directories of test/temp.ts, including when
+// test/scopes.ts and the temporary directories of test/temp.ts, including when
 // it is signalled.
 //
 // `test/live` runs the real agent CLIs on the user's logins, so it runs only with QUEST_LIVE=1, and alone
@@ -12,7 +12,6 @@
 import { spawn } from "node:child_process";
 import { availableParallelism } from "node:os";
 
-import fixers from "../test/fixers";
 import scopes from "../test/scopes";
 import temp from "../test/temp";
 
@@ -44,7 +43,7 @@ const args = live
 			...given,
 		];
 
-const teardowns = [...(live ? [] : [await scopes(), fixers()]), temp()];
+const teardowns = [...(live ? [] : [await scopes()]), temp()];
 let code = 1;
 try {
 	const child = spawn(process.execPath, ["test", ...args], { stdio: "inherit" });
