@@ -1337,7 +1337,7 @@ test("a nested gate can own its descendants without admitting them again", () =>
 	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, gated).run);
 	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, child).run);
 	// An unadmitted call runs beside the enclosing scope, not inside it, in a scope the gate names.
-	const beside = owner({}, ci);
+	const beside = owner({}, gated);
 	expect([direct, inside]).not.toContain(beside.run);
 	expect(beside.unit).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
 	expect(beside.group).toBe(beside.unit);
