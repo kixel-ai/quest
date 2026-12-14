@@ -345,7 +345,10 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		title,
 		body: "why",
 	});
+	const checkpoint = { round: 2, locked: true, remaining: 0, afkUnlocked: true, scores: { pick: 6 } };
 	const run = {
+		checkpoint,
+		status: "SC_test",
 		repository: "kixel-ai/quest",
 		number: 7,
 		head: sha(7),
@@ -392,11 +395,15 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		},
 	});
 	expect(
-		await select("SELECT repository_id, run, tier, classified, level, risk_file, host FROM review_runs FINAL"),
+		await select(
+			"SELECT repository_id, run, tier, classified, level, risk_file, host, checkpoint, review_status FROM review_runs FINAL",
+		),
 	).toEqual([
 		{
 			repository_id: QUEST_ID,
 			run: "codex:r1:2",
+			checkpoint: JSON.stringify(checkpoint),
+			review_status: "SC_test",
 			tier: "medium",
 			classified: "low",
 			level: "M",

@@ -204,6 +204,8 @@ export {
 	type CarriedRun,
 	type FindingOutcome,
 	type PostedCarry,
+	type PostedCheckpoint,
+	parseCheckpoint,
 	type PostedDispute,
 	type PostedModel,
 	type PostedRuling,

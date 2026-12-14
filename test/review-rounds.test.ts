@@ -541,7 +541,7 @@ fakes("a level L seat that cannot run, without the backup, is an outage that sto
 		stubEnv("FAKE_FAILS", "claude-opus-5-5");
 		const pid = join(s.bin, "..", "sol.pid");
 		const ready = join(s.bin, "..", "sol-ready");
-		execFileSync("mkfifo", [ready, `${ready}.waiting`]);
+		execFileSync("mkfifo", [ready]);
 		stubEnv("FAKE_HANG", pid);
 		stubEnv("FAKE_HANG_CODEX", ready);
 		const opus = await quest("--root", s.repo, "review", "--size", "L", "--new");
