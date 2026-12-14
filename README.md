@@ -173,16 +173,21 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
+section names as `{os, arch, nix}`, the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
 `cohort`, the ranked `models` that run it, and the optional `advise` draw, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
+In `## Hosts`, put one token per bullet with an optional reason, such as
+`- linux - needs namespaces`. Match any listed OS (`linux`, `macos`, `windows`)
+and any listed architecture (`x86_64`, `aarch64`). Empty arrays allow any.
+Add `- nix` to require Nix. Duplicate tokens and Windows-only with Nix are
+invalid. Omit the section for portable work.
 Invalid trees fail with diagnostics and no ranking.
 `quest-run` uses the ranking unless you explicitly select work in another order.
 
@@ -276,7 +281,8 @@ waits, whether the quest is otherwise ready or still blocked, its path or the dr
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
 from your computers, and `--json` prints `{path, pr, dependents, ready, gates, waits,
-problems}` objects, `gates` being `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
+problems}` objects. Quest entries also carry `hosts` as in `unblocked --json`.
+The `gates` field is `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
 `{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,
 and an action adds `pc`. A draft's item that names no party is the
@@ -3868,6 +3874,14 @@ hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
 `--arm` and `--cohort`. For starts, pass `--plan-advice advised` for `advise: true` or
 `--plan-advice control` for `false`. Omit it when the draw is absent.
 
+`quest gate admit --probe` prints a read-only JSON snapshot without reserving a
+slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
+`pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
+`need` and `headroom` equal to available minus pending reservations). The
+`cpu` object includes `budget`, command counts `running` and `queued`, their
+charges `runningCpu` and `queuedCpu`, and `backlog`. A busy probe still exits
+zero with `ready: false` and `reason` of `memory` or `queue` (null when ready).
+
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while
 other work continues. Each success admits one dispatch for five minutes. Admission waits for the gate queue backlog to drain. The host needs one command's memory budget, min(4 GiB, RAM/4),
@@ -3906,7 +3920,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions including `AFK (unsure)`, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS constraints, each host's models, host capacity/placement rules, and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS, architecture and Nix constraints, available models, placement rules and `quest gate admit --probe` capacity, and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
 | `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |

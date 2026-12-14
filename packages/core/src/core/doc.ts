@@ -196,17 +196,23 @@ export const HOSTS = "Hosts";
 export const HOST = ["linux", "macos", "windows"] as const;
 export type Host = (typeof HOST)[number];
 
-/** The host a `## Hosts` item names, as `macos` or `macos - why`, or `null` if it names none. */
-export function hostOf(entry: Entry): Host | null {
-	const match = /^(\S+)(?: - .+)?$/.exec(entry.text);
-	const host = match?.[1];
-	return HOST.find((h) => h === host) ?? null;
+/** Architectures recognized in `## Hosts`. */
+export const ARCH = ["x86_64", "aarch64"] as const;
+export type Arch = (typeof ARCH)[number];
+
+/** All valid tokens in a host constraint. */
+export const HOST_TOKENS = [...HOST, ...ARCH, "nix"] as const;
+
+/** The constraint named by one bullet, optionally followed by a reason. */
+export function hostOf(entry: Entry) {
+	const token = /^(\S+)(?: - .+)?$/.exec(entry.text)?.[1];
+	return HOST_TOKENS.find((h) => h === token) ?? null;
 }
 
-/** The hosts a quest must run on, sorted and deduplicated; empty means any. */
-export function hosts(doc: Doc): Host[] {
+/** Hosts must match every dimension. Empty lists allow any value. */
+export function hosts(doc: Doc): { os: Host[]; arch: Arch[]; nix: boolean } {
 	const named = new Set(entries(doc, HOSTS).map(hostOf));
-	return HOST.filter((h) => named.has(h));
+	return { os: HOST.filter((h) => named.has(h)), arch: ARCH.filter((a) => named.has(a)), nix: named.has("nix") };
 }
 
 /** The section naming the model role a quest uses. */

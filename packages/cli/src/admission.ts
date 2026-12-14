@@ -13,7 +13,7 @@ import {
 	LEDGER_VERSION,
 	type Limits,
 	type Waited,
-	backlogged,
+	gateSnapshot,
 	claimDirectory,
 	commandMemory,
 	entryHost,
@@ -45,7 +45,7 @@ const NOTICES: Record<keyof Waited, string> = {
 export interface AdmissionDependencies {
 	/** The memory one more agent's work needs (see `commandMemory`). */
 	need: number;
-	/** The gate's host: its available memory, whether the first agent waits for it, and its ledger (see `backlogged`). */
+	/** The gate's host: its available memory, whether the first agent waits for it, and its ledger (see `gateSnapshot`). */
 	gate: Host;
 	/** The gate's limits, whose CPU budget bounds its queue's backlog. */
 	limits: Limits;
@@ -63,12 +63,33 @@ export interface AdmissionOptions {
 	tryOnly?: boolean;
 }
 
+/** Read current capacity without claiming a slot or repairing ledger timestamps. */
+export function probe(deps: AdmissionDependencies) {
+	return capacity(deps, pendingAgents(deps.agents).length);
+}
+
+function capacity(deps: AdmissionDependencies, pending: number) {
+	return evaluate(deps, pending, deps.gate.memory(), gateSnapshot(deps.limits, deps.gate));
+}
+
+function evaluate(
+	{ gate: { idleFloor }, limits: { memory: total }, need }: AdmissionDependencies,
+	pending: number,
+	available: number,
+	cpu: ReturnType<typeof gateSnapshot>,
+) {
+	const headroom = available - pending * need;
+	const memory = (!idleFloor && pending === 0) || headroom >= need;
+	const reason = !memory ? "memory" : cpu.backlog ? "queue" : null;
+	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
+}
+
 /**
  * Claim a slot and return true. On a busy host, return false with `tryOnly`, otherwise wait.
  * The host has room while its available memory leaves
  * one agent's `need` after taking that much for each agent admitted in the last PENDING_MS whose launcher, if it has
  * one, still runs. With none pending, the memory check passes where `gate.idleFloor` is false, as on macOS. With
- * memory to spare, the agent also waits while the gate's queue is `backlogged`, so builds already queued drain first.
+ * memory to spare, the agent also waits while the gate's queue has a CPU backlog, so builds already queued drain first.
  *
  * `held` is the process that runs the agent; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
@@ -97,10 +118,7 @@ export async function admit(
 				continue;
 			}
 			const pending = pendingAgents(deps.agents, ledger, now);
-			const memory =
-				(pending.length === 0 && !deps.gate.idleFloor) ||
-				deps.gate.memory() - pending.length * deps.need >= deps.need;
-			const reason = !memory ? "memory" : backlogged(deps.limits, deps.gate) ? "queue" : null;
+			const { reason } = capacity(deps, pending.length);
 			if (reason === null) {
 				const entry: Entry = { id: randomUUID(), at: now, ...holder };
 				if (deps.agents.publish(ledger, [...pending, entry])) return true;
