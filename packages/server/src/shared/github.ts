@@ -78,8 +78,7 @@ export async function github(id: number, pem: string) {
 		}
 		return read;
 	}
-	// REST and ordinary PR deliveries omit native queue membership. Read by immutable node ID,
-	// including on edits and reviews, so an unrelated update cannot clear a queued PR.
+	// The REST listing omits native membership. Seed the exact candidates by immutable node ID.
 	async function queued(pulls: ObjectValue[], installation: number) {
 		const members = new Set<number>();
 		const eligible = pulls.filter((p) => p.state === "open" && !p.draft);

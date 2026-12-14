@@ -12,17 +12,17 @@ export function classifyPulls(pulls, events, polls, fresh) {
 		const newer = event && (!poll || event.x > poll.x) && fresh(event.x);
 		const pos = poll?.members.indexOf(p.n) ?? -1;
 		const github = p.merge_queue ? "GitHub queue" : p.auto_merge ? "Auto-merge" : null;
-		const inferred = !p.d && !github && !!newer && ["queued", "testing"].includes(event.s);
+		const active = !p.d && !!newer && ["queued", "testing"].includes(event.s);
 		let last = null;
 		if (!p.d) {
-			if (github) last = { s: github };
-			else if (inferred) last = event;
+			if (active) last = event;
 			else if (!newer && pos >= 0) last = { s: poll.testing[pos] ? "testing" : "queued", x: poll.x };
+			else if (github) last = { s: github };
 		}
 		return {
 			...p,
 			last,
-			inferred,
+			inferred: active && !github,
 			dropped: !last && event?.s === "dropped",
 			s: p.d ? "draft" : last ? "merging" : "pr",
 		};

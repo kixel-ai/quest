@@ -3876,8 +3876,8 @@ The browser never needs a SQL token. Keep the Access policy separate from machin
 Overview compares complete UTC days and shows current repository status. Select a count for details,
 or open Quest log for milestones. Watch shows PR waits and recent session records. Overview and Pipeline count drafts first. Merging includes
 GitHub auto-merge, GitHub's native queue and queued or testing Quest candidates. Ready covers the remaining
-open PRs. An asterisk marks inferred or partial totals and a dash means unknown coverage. Signed PR and
-review deliveries refresh native membership by GraphQL for open, non-draft PRs. Models shows cost and quality by role, size and effort.
+open PRs. An asterisk marks inferred or partial totals and a dash means unknown coverage. After the initial GraphQL
+seed, signed enqueue and dequeue deliveries update native membership without API calls. Models shows cost and quality by role, size and effort.
 Performance separates host samples, sender heartbeats, GitHub limits and cache sources. Sources lists
 ingestion times and the searchable ClickHouse catalog. Detailed reports run on demand.
 

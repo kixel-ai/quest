@@ -33,6 +33,8 @@ test("GitHub membership survives an empty Quest poll, but draft always wins", ()
 		const result = classifyPulls([open, { ...open, d: true }], [{ ...event, s: "dropped" }], [empty], fresh);
 		expect(result.map((p) => p.s)).toEqual(["merging", "draft"]);
 		expect(result[0].dropped).toBe(false);
+		expect(classifyPulls([open], [event], [{ ...poll, testing: [true] }], fresh)[0].last.s).toBe("testing");
+		expect(classifyPulls([open], [event], [], fresh)[0]).toMatchObject({ last: event, inferred: false });
 		expect(queueCovered(result, [empty], fresh)).toBe(true);
 	}
 });
