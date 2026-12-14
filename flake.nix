@@ -24,15 +24,6 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # A reviewed quest for the dev shell's merge driver, so local merges resolve
-    # link lists without running the checkout's own, possibly unreviewed, code.
-    # Only its source is pinned, so the lock never chains older pins. Dependabot's
-    # weekly nix update bumps it in its own PR, without the cooldown; bump it by
-    # hand with `nix flake update quest-pinned`.
-    quest-pinned = {
-      url = "github:kixel-ai/quest";
-      flake = false;
-    };
     # token-max, which reads and prices agent sessions; the lock pins it so its JSON stays what the
     # parser reads. Its own quest input follows this flake, so the lock never chains older quest pins.
     token-max = {
@@ -51,7 +42,6 @@
       flake-utils,
       treefmt-nix,
       rust-overlay,
-      quest-pinned,
       token-max,
       ...
     }:
@@ -72,9 +62,7 @@
       inherit self nixpkgs;
       overlays = [
         (_: prev: { inherit (nixpkgs-bun.legacyPackages.${prev.stdenv.hostPlatform.system}) bun; })
-        # bun.lock's packages, parsed once for every derivation that reads them. Named apart from the packages'
-        # `questLock` argument, which the flake passes explicitly, so `callPackage` never hands it to the pinned quest,
-        # whose own source tree it does not describe.
+        # bun.lock's packages, parsed once for every derivation that reads them.
         (final: _: { questBunLock = final.callPackage ./nix/lock.nix { }; })
       ];
       fmt =
@@ -112,20 +100,12 @@
           };
           # The kixel.quest visibility server, which the host configuration runs.
           server = pkgs.callPackage ./nix/server.nix { questLock = pkgs.questBunLock; };
-          # A pin from before builds took `rev` reads its version from package.json instead.
-          pinnedPackage = "${quest-pinned}/nix/package.nix";
-          questPinned = pkgs.callPackage pinnedPackage (
-            pkgs.lib.optionalAttrs (pkgs.lib.functionArgs (import pinnedPackage) ? rev) {
-              rev = quest-pinned.shortRev;
-            }
-          );
           manifest = pkgs.lib.importJSON ./package.json;
           # package.json's packageManager pins Bun for CI runners without Nix.
           bunVersion = pkgs.lib.removePrefix "bun@" manifest.packageManager;
         in
         {
-          # The dev shell's: `quest resolve` for the merge driver; `just` and `bun run quest` run the checkout.
-          quest = questPinned;
+          inherit quest;
           packages = {
             inherit quest server;
             quest-land = pkgs.callPackage ./nix/land.nix {
@@ -169,11 +149,6 @@
             server = pkgs.callPackage ./nix/server-check.nix { inherit server; };
           }
           // {
-            # The checkout's build checks the tree, since its rules may be newer than the pinned quest's.
-            quest = pkgs.runCommand "quest-check" { nativeBuildInputs = [ quest ]; } ''
-              quest --root ${self} check
-              touch "$out"
-            '';
             bun-version = pkgs.runCommand "bun-version" { } ''
               if [ "${pkgs.bun.version}" != "${bunVersion}" ]; then
                 echo "package.json pins bun@${bunVersion}, but the flake provides Bun ${pkgs.bun.version}" >&2
@@ -181,7 +156,7 @@
               fi
               touch "$out"
             '';
-            # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell carries quest and
+            # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell excludes quest, carries
             # treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
             # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
@@ -242,7 +217,10 @@
                     };
                   }).devShells.${system}.default.nativeBuildInputs;
               in
-              assert fixture.checks.${system} ? quest;
+              assert builtins.elem pkgs.hello fixture.checks.${system}.quest.nativeBuildInputs;
+              assert pkgs.lib.all (s: !(builtins.elem pkgs.hello s.nativeBuildInputs)) (
+                builtins.attrValues fixture.devShells.${system}
+              );
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
               assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
               # Even in a mixed repository, JS passes survive Rust and interactive CLI upgrades.
@@ -273,7 +251,6 @@
               assert builtins.elem "pyright" pyNames;
               assert builtins.elem pinnedJust pinnedInputs && !(builtins.elem pkgs.just pinnedInputs);
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
-                hello --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
                 # Treefmt's Biome wrapper must configure Biome without --config-path and preserve defaults when a repo customizes one field.

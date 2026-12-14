@@ -16,8 +16,8 @@ Releases from v0.3.0 on ship the Windows ZIPs; v0.1.0 does not. See the
 
 ## Install
 
-If your repository uses mise, pin a release with
-`mise use github:kixel-ai/quest@<tag>` and confirm `quest --version`.
+Install once for your Windows account with
+`mise use -g github:kixel-ai/quest@latest` and confirm `quest --version`.
 [The GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html)
 selects the matching release asset. Its Windows install is checked separately
 from the manual archive path after publishing.
@@ -62,8 +62,7 @@ quest --version
 
 The PATH change above lasts for this terminal only. Add the selected directory
 to your user PATH through Windows Settings if you want future terminals to find
-Quest. The archive install does not pin a repository's tool version; prefer its
-existing tool manager when a shared pin is required.
+Quest.
 
 From the repository root, follow [the setup instructions](../SETUP.md), or run
 `quest init` to install the stubs and reference line, then `quest check`.
@@ -119,8 +118,8 @@ upgrading run `quest records uninstall` with that release, or delete the task wi
 `Unregister-ScheduledTask -TaskName 'Quest Records <SID>'`, giving the user's
 SID.
 
-For mise, update or remove the Quest entry where you installed it, in the
-repository or in the global mise config. For a ZIP install, run `quest upgrade --check`
+For mise, update globally with `mise upgrade github:kixel-ai/quest`.
+For a ZIP install, run `quest upgrade --check`
 to see the latest release. Run `quest upgrade` to install it or
 `quest upgrade --version <tag>` to select a release. Quest verifies the ZIP
 against `SHA256SUMS`, extracts it with Windows’ `tar.exe`, and moves the
@@ -131,8 +130,10 @@ For older versions without this command, repeat the verified ZIP installation.
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)
 to export active quests if requested and run `quest uninstall`. It removes
 unmodified Quest stubs and its reference line, while retaining edited stubs,
-custom skills, extra files, and all quest plans. Then delete only your installed
-`quest.exe` and any user PATH entry you added. Delete `quest/` only when you
+custom skills, extra files, and all quest plans. Keep Quest while other repositories
+use it. Otherwise run `quest setup --remove`, then `mise unuse -g github:kixel-ai/quest`
+or delete your ZIP installation’s `quest.exe` and any PATH entry you added.
+Delete `quest/` only when you
 explicitly choose to discard it.
 
 ## Build and verify from source
