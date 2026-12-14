@@ -35,6 +35,7 @@ import {
 	CI_TEST_LIMIT,
 	type CiTest,
 	branchQuest,
+	claimBranch,
 	parseCi,
 	parseDecisions,
 	parseHeartbeat,
@@ -440,7 +441,7 @@ interface GitHubPull {
 	body: string | null;
 	user: { login: string } | null;
 	head: { ref: string; sha: string; repo?: { full_name: string } | null };
-	base: { ref: string };
+	base: { ref: string; repo?: { default_branch: string } | null };
 	created_at: string;
 	updated_at: string;
 	closed_at: string | null;
@@ -464,6 +465,7 @@ export function modelsSize(body: string): string | null {
 /** A closed PR's `pulls` row. A closed PR waits on nothing, so it lists no `## Waiting` items. */
 function closedPull(p: GitHubPull): Record<string, unknown> {
 	const body = p.body ?? "";
+	const claimed = claimBranch(p.head.ref);
 	return {
 		number: p.number,
 		title: p.title,
@@ -473,8 +475,11 @@ function closedPull(p: GitHubPull): Record<string, unknown> {
 		head_ref: p.head.ref,
 		head_sha: p.head.sha,
 		base: p.base.ref,
+		// As `pullRow` records it, so `v_claims` frees a claim branch only for a merge into the default branch; a payload
+		// without its base repository stays NULL, which frees one on any base, as rows before 0051 do.
+		default_branch: p.base.repo?.default_branch ?? null,
 		author: p.user?.login ?? "",
-		quest: p.head.ref.startsWith("quest/") ? branchQuest(p.head.ref) : null,
+		quest: claimed === null ? null : branchQuest(claimed),
 		size: modelsSize(body),
 		waits: [],
 		body,

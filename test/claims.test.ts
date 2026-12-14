@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { destination } from "../packages/cli/src/claims";
 import { skipped } from "../packages/cli/src/start";
-import type { Claim, OpenPull } from "../packages/core/src/core";
+import { type Claim, type OpenPull, retirement } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
 import { QUEUE_APP, landedComment, landedHeads, landedMarker } from "../packages/core/src/github/claims";
 import { QUEUE_CHECK } from "../packages/core/src/github/land";
@@ -421,4 +421,17 @@ test("held keeps a quest whose merged release branch GitHub deleted while its re
 	]);
 	// Once the retirement PR merges, nothing holds the quest, which the default branch no longer has.
 	expect((await read([])).claims).toEqual([]);
+});
+
+test("retirement names what a PR's landing needs first, which only quest merge provides and a web tap refuses", () => {
+	expect(retirement("quest/m0/fix", "release", "main")).toEqual({ kind: "backport", branch: "quest/m0/fix" });
+	expect(retirement("retire/quest/m0/fix", "main", "main")).toEqual({ kind: "retirement", branch: "quest/m0/fix" });
+	// A retirement PR aimed elsewhere still waits, so quest merge can refuse it rather than a tap landing it.
+	expect(retirement("retire/quest/m0/fix", "release", "main")).toEqual({
+		kind: "retirement",
+		branch: "quest/m0/fix",
+	});
+	expect(retirement("quest/m0/fix", "main", "main")).toEqual({ kind: "none" });
+	expect(retirement("feature", "release", "main")).toEqual({ kind: "none" });
+	expect(retirement("retire/feature", "main", "main")).toEqual({ kind: "none" });
 });

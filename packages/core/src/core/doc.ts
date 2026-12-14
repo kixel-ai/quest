@@ -195,6 +195,23 @@ export function claimBranch(ref: string): string | null {
 	return branch.startsWith("quest/") ? branch : null;
 }
 
+/** What landing a PR from `branch` into `base` needs first. */
+export type Retirement =
+	/** Nothing: a PR into the default branch, or one from no quest branch. */
+	| { kind: "none" }
+	/** A claim's PR into another base: its quest's retirement PR must be open first. */
+	| { kind: "backport"; branch: string }
+	/** A retirement PR: its claim's PR must have merged first. */
+	| { kind: "retirement"; branch: string };
+
+/** What landing a PR from `branch` into `base` needs first, on a repository whose default branch is `trunk`. */
+export function retirement(branch: string, base: string, trunk: string): Retirement {
+	const claimed = claimBranch(branch);
+	if (claimed === null) return { kind: "none" };
+	if (claimed !== branch) return { kind: "retirement", branch: claimed };
+	return base === trunk ? { kind: "none" } : { kind: "backport", branch };
+}
+
 /** Whether the document has this exact `## ` heading. */
 export function has(doc: Doc, heading: string): boolean {
 	return doc.headings.some((h) => h.text === heading);

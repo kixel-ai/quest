@@ -19,6 +19,8 @@ export {
 	branchQuest,
 	claimBranch,
 	retireBranch,
+	retirement,
+	type Retirement,
 	children,
 	entries,
 	has,

@@ -12,6 +12,7 @@ import {
 	parse,
 	questBranch,
 	refused,
+	retirement,
 	type Status,
 	waits,
 } from "@kixel-ai/quest-core/core";
@@ -1546,6 +1547,12 @@ export class Repository extends DurableObject<Env> {
 			const card = await cards.find(this.env, this.#db, info.id, number, "waiting");
 			if (!card || card.head !== head || card.base !== tap.base) return "gone";
 			if (cards.shown(card) !== shown) return { refused: "the card changed since it was shown; look again" };
+			// Only `quest merge` opens a `--base` claim's retirement PR before the claim's PR lands and holds that PR until
+			// it has, which keeps the quest held once GitHub deletes the claim branch; a tap would skip both.
+			if (retirement(card.branch, card.base, info.defaultBranch).kind !== "none")
+				return {
+					refused: `${card.branch} holds a quest claim that its retirement PR must keep held; land it with quest merge`,
+				};
 			// The row's review can be stale: a new run may have changed its tier or taken it away since, so a tap picks only
 			// a review that counts now, as the card showed it.
 			const client = await this.#client(info, now);

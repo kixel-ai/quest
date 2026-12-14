@@ -1,7 +1,7 @@
 // The deletion-only PR that retires a quest claimed with `quest start --base`: `quest merge` opens it into the default
 // branch before that claim's PR lands on its base, so its open PR holds the quest once GitHub deletes the claim
 // branch, and lands it only after that PR merged there.
-import { type PullRequest, Refusal, branchQuest, claimBranch, retireBranch } from "@kixel-ai/quest-core/core";
+import { type PullRequest, Refusal, branchQuest, retireBranch, retirement } from "@kixel-ai/quest-core/core";
 import { landedHeads } from "@kixel-ai/quest-core/github/claims";
 import { type GitHub, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
 
@@ -28,25 +28,32 @@ async function deletesOnly(github: GitHub, path: string, trunk: string, head: st
 	return files.length === 1 && files[0]!.filename === quest && files[0]!.status === "removed";
 }
 
-/** What landing a PR from `branch` into `base` needs first. */
-export type Retirement =
-	/** Nothing: a PR into the default branch, or one from no quest branch. */
-	| { kind: "none" }
-	/** A claim's PR into another base: its quest's retirement PR must be open first. */
-	| { kind: "backport"; branch: string }
-	/** A retirement PR: its claim's PR must have merged first. */
-	| { kind: "retirement"; branch: string };
-
-/** What landing a PR from `branch` into `base` needs first, on a repository whose default branch is `trunk`. */
-export function retirement(branch: string, base: string, trunk: string): Retirement {
-	const claimed = claimBranch(branch);
-	if (claimed === null) return { kind: "none" };
-	if (claimed !== branch) return { kind: "retirement", branch: claimed };
-	return base === trunk ? { kind: "none" } : { kind: "backport", branch };
+/**
+ * Where the quest claimed on `branch` sits in the repository at commit `sha`: `quest/<path>.md` in the quest tree at
+ * the root or in one below it, as `quest start` from a nested tree names its branch without the tree's directory, or
+ * `null` when no tree there has it. A tree is a directory holding `quest/README.md`.
+ */
+async function located(github: GitHub, path: string, sha: string, branch: string): Promise<string | null> {
+	const quest = branchQuest(branch);
+	const listed = object(await (await github.request(`${path}/git/trees/${sha}?recursive=1`)).json());
+	if (listed.truncated === true)
+		throw new Refusal(`${quest}: GitHub truncated the tree of ${sha}, so the quest's directory cannot be found`);
+	const blobs = new Set(
+		(listed.tree as ObjectValue[]).filter((entry) => entry.type === "blob").map((entry) => string(entry.path)),
+	);
+	const found = [...blobs].filter(
+		(file) =>
+			(file === quest || file.endsWith(`/${quest}`)) &&
+			blobs.has(`${file.slice(0, file.length - quest.length)}quest/README.md`),
+	);
+	if (found.length > 1)
+		throw new Refusal(`${branch} claims a quest in more than one quest tree at ${sha}: ${found.join(", ")}`);
+	return found[0] ?? null;
 }
 
 /**
- * Refuse to land `pull` until what its {@link retirement} needs holds. A claim's PR into another base gets its quest's
+ * Refuse to land `pull` until what its {@link retirement} needs holds, for the quest {@link located} on `trunk`'s tip.
+ * A claim's PR into another base gets its quest's
  * retirement PR into `trunk` first: the open one from {@link retireBranch} when there is one and it only deletes the
  * quest, since a retry reuses it, else one built on `trunk`'s tip that only deletes the quest. It lands only once that
  * PR is open, so the quest stays held after GitHub deletes the claim branch. A retirement PR lands only into `trunk`,
@@ -74,7 +81,11 @@ async function prepare(
 	trunk: string,
 ): Promise<void> {
 	const path = repositoryPath(pull);
-	const quest = branchQuest(branch);
+	const tip = object(await (await github.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json());
+	const sha = string(tip.sha);
+	const quest = await located(github, path, sha, branch);
+	// Already retired: no quest is left on the default branch for anyone to claim.
+	if (quest === null) return;
 	const head = retireBranch(branch);
 	const body = retirementBody(
 		`https://github.com/${pull.owner}/${pull.repo}/blob/${trunk}/${quest}`,
@@ -116,11 +127,6 @@ async function prepare(
 					`delete or fix the branch, then land it again`,
 			);
 	} else {
-		const tip = object(await (await github.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json());
-		const sha = string(tip.sha);
-		const present = await github.request(`${path}/contents/${quest}?ref=${sha}`, { allow: [404] });
-		// Already retired: no quest is left on the default branch for anyone to claim.
-		if (!present.ok) return;
 		const tree = object(
 			await (
 				await github.request(`${path}/git/trees`, {
@@ -166,7 +172,10 @@ async function merged(
 			`${url} retires ${quest} but names no PR of ${branch} that must merge into another base first`,
 		);
 	const path = repositoryPath(pull);
-	if (!(await deletesOnly(github, path, trunk, sha, quest)))
+	const tip = string(object(await (await github.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json()).sha);
+	const file = await located(github, path, tip, branch);
+	if (file === null) throw new Refusal(`${url} retires ${quest}, but ${trunk} has no such quest left to delete`);
+	if (!(await deletesOnly(github, path, trunk, sha, file)))
 		throw new Refusal(`${url} retires ${quest} only by deleting it, but head ${sha} changes more than that`);
 	const row = object(await (await github.request(`${path}/pulls/${target.number}`)).json());
 	const into = string(object(row.base).ref);

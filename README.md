@@ -940,10 +940,11 @@ It also refuses while a [signal](#signals-that-hold-a-head) holds the head,
 naming each. Before a PR from a quest's branch lands on another base, such as
 one `quest start --base` opened, it opens that quest's retirement PR from
 `retire/<quest branch>` into the default branch, built on its tip and only
-deleting the quest, or reuses the open one, and lands only once that PR is
-listed open, since it holds the claim after GitHub deletes the quest's branch.
-It refuses a retirement PR until the PR its body names merges into another
-base. A head is protected when its change from its merge base with the
+deleting the quest in whichever quest tree on that tip holds it, or reuses the
+open one, and lands only once that PR is listed open, since it holds the claim
+after GitHub deletes the quest's branch. It refuses a retirement PR until the
+PR its body names merges into another base. Kixel Quest's merge tap refuses
+both kinds of PR, leaving them to `quest merge`. A head is protected when its change from its merge base with the
 base touches a [protected path](#protected-paths) or reaches GitHub's 300-file
 compare limit. A protected head lands only once the newest `quest review`
 status, by when it was set, that a user with write access set on that head or on

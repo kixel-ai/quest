@@ -1375,6 +1375,10 @@ class Retirements {
 	refs = new Map<string, string>();
 	/** Whether the default branch still has the quest. */
 	present = true;
+	/** The quest's path in the repository, which a quest tree below the root prefixes with its directory. */
+	quest = Retirements.QUEST;
+	/** The rest of the default branch's tree, as `git/trees?recursive=1` lists it. */
+	others = ["quest/README.md", "src/a.ts"];
 	/** The files `main...retire/quest/m0/example`, and so its open PR, changes. */
 	files: ObjectValue[] = [{ filename: Retirements.QUEST, status: "removed" }];
 	/** Other PRs by number, as REST returns them. */
@@ -1424,8 +1428,14 @@ class Retirements {
 			return Response.json({ files: this.files });
 		if (path === "/commits/main")
 			return Response.json({ sha: Retirements.TRUNK, commit: { tree: { sha: "2".repeat(40) } } });
-		if (path === `/contents/${Retirements.QUEST}`)
-			return this.present ? Response.json({ path: Retirements.QUEST }) : Response.json({}, { status: 404 });
+		if (path === `/git/trees/${Retirements.TRUNK}` && url.searchParams.get("recursive") === "1") {
+			const files = [...this.others, ...(this.present ? [this.quest] : [])];
+			return Response.json({
+				sha: "2".repeat(40),
+				tree: files.map((file) => ({ path: file, type: "blob" })),
+				truncated: false,
+			});
+		}
 		if (path === "/git/trees") {
 			writes.push(`tree ${JSON.stringify(body)}`);
 			return Response.json({ sha: "3".repeat(40) }, { status: 201 });
@@ -1638,6 +1648,77 @@ describe("merge --land of a --base claim", () => {
 		pull.removed.add(Retirements.QUEST);
 		await merge(pull);
 		expect(pull.writes).toEqual([ARM]);
+	});
+
+	test("a release PR from a quest tree below the root retires the quest in that tree", async () => {
+		const pull = new FakePull();
+		pull.baseRef = "release";
+		const github = new Retirements(pull);
+		const nested = "packages/app/quest/m0/example.md";
+		github.quest = nested;
+		// A file at the same relative path outside any quest tree is no quest.
+		github.others = ["packages/app/quest/README.md", "docs/quest/m0/example.md"];
+		github.files = [{ filename: nested, status: "removed" }];
+		await merge(pull);
+		expect(pull.writes[0]).toBe(
+			`tree ${JSON.stringify({ base_tree: "2".repeat(40), tree: [{ path: nested, mode: "100644", type: "blob", sha: null }] })}`,
+		);
+		expect(pull.writes.slice(2)).toEqual([
+			`ref refs/heads/${Retirements.BRANCH} ${"4".repeat(40)}`,
+			`open ${Retirements.BRANCH} into main`,
+			ARM,
+		]);
+		expect(github.open[0]!.body).toBe(
+			retirementBody(`https://github.com/example/project/blob/main/${nested}`, nested, URL_, "release"),
+		);
+		// A retry reuses that PR only while it deletes the nested quest, not one at the root's path.
+		github.files = [{ filename: Retirements.QUEST, status: "removed" }];
+		pull.autoMerge = null;
+		pull.writes.length = 0;
+		expect(await refused(merge(pull))).toContain(`its open PR #8 changes more than deleting it`);
+		// Two trees with the quest leave which one it claims unknown.
+		github.others = ["quest/README.md", Retirements.QUEST, "packages/app/quest/README.md"];
+		expect(await refused(merge(pull))).toContain(`claims a quest in more than one quest tree`);
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("a retirement PR from a quest tree below the root lands only by deleting the quest in that tree", async () => {
+		const pull = new FakePull();
+		pull.branch = Retirements.BRANCH;
+		const nested = "packages/app/quest/m0/example.md";
+		const backport = "https://github.com/example/project/pull/4";
+		pull.body = retirementBody(
+			`https://github.com/example/project/blob/main/${nested}`,
+			nested,
+			backport,
+			"release",
+		);
+		const github = new Retirements(pull);
+		github.quest = nested;
+		github.others = ["packages/app/quest/README.md"];
+		github.pulls[4] = {
+			number: 4,
+			html_url: backport,
+			state: "closed",
+			merged_at: "2026-10-21T00:00:00Z",
+			merge_commit_sha: "7".repeat(40),
+			head: { ref: "quest/m0/example", sha: "6".repeat(40) },
+			base: { ref: "release" },
+		};
+		// Deleting a file at the root's relative path leaves the claimed quest on main.
+		pull.files = [Retirements.QUEST];
+		pull.removed.add(Retirements.QUEST);
+		expect(await refused(merge(pull))).toContain(`only by deleting it, but head ${HEAD} changes more than that`);
+		expect(pull.writes).toEqual([]);
+		pull.files = [nested];
+		pull.removed.add(nested);
+		await merge(pull);
+		expect(pull.writes).toEqual([ARM]);
+		// Once main no longer has it, there is nothing left to retire.
+		github.present = false;
+		pull.autoMerge = null;
+		pull.writes.length = 0;
+		expect(await refused(merge(pull))).toContain("main has no such quest left to delete");
 	});
 
 	test("a retirement PR lands only on main", async () => {

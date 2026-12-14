@@ -1408,8 +1408,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. " +
 				"Before a PR from a quest's branch lands on another base, such as one quest start --base opened, it opens that " +
 				"quest's retirement PR from retire/<quest branch> into the default branch, built on its tip and only deleting " +
-				"the quest, or reuses the open one, and lands only once that PR is listed open, since it holds the claim after " +
-				"GitHub deletes the quest's branch. It refuses a retirement PR until the PR its body names merges into another base. " +
+				"the quest in whichever quest tree on that tip holds it, or reuses the open one, and lands only once that PR is " +
+				"listed open, since it holds the claim after GitHub deletes the quest's branch. It refuses a retirement PR until " +
+				"the PR its body names merges into another base. Kixel Quest's merge tap refuses both kinds of PR, leaving them " +
+				"to quest merge. " +
 				"It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
