@@ -28,10 +28,6 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold review revocation into Wor
 
 - Host configuration: `packages/server` serves `GET /ingest/repositories` and enforces repository eligibility on `POST /ingest/records` and `POST /ingest/reviews`, `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), all hosts use the static bearer tokens, and scheduled ClickHouse backups to Backblaze B2 are running (since retirement stops R2 writes and ClickHouse becomes the only durable archive).
 
-## Required
-
-- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - PR and quest-tree webhooks moved off Cloudflare
-
 ## Closes
 
 - [#1285](https://github.com/kixel-ai/quest/issues/1285)
