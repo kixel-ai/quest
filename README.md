@@ -3137,6 +3137,32 @@ and Codex counts the first 429 it gives up on as the limit for a gateway set by
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
+### Run a breaker after review
+
+```sh
+quest break --auto --base origin/main 42
+quest break 42 --force
+```
+
+After prose review settles, `/quest-review` runs `quest break --auto` even on
+resume. It checks the pushed head of the current branch when no PR is given.
+An independent quarter of L and XL PRs draw the nominal Codex reviewer before
+effort shifts. `--force` bypasses selection and cache. Only authors with live
+GitHub write access qualify. Other authors are skipped automatically and
+refused manually, even after takeover.
+
+The model reads a clean export. A separate runner applies its proposed test
+and runs generated commands through `quest gate` in disposable worktrees with
+an isolated home and a minimal environment. **There is no OS sandbox for the
+runner.** `quest review` itself still executes no project code.
+
+Regressions must pass on the merge base. The tiebreaker checks failures
+against the goal and documented guarantees. An upheld violation exits 1
+and blocks readiness. A dismissal needs no acceptance. Clean and skipped
+checks exit 0, incomplete checks exit 3. The clone keeps evidence and rulings
+for the head and merge base. Only actual breaker sessions report a verdict.
+Their transcripts and the advisor's evidence stay local.
+
 ### Review a commit range offline
 
 A reviewer host, such as a mesh node that claims reviews by harness, model, and

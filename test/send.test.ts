@@ -444,6 +444,36 @@ function transcriptFile(text: string): string {
 	return path;
 }
 
+test("breaker outcomes survive a Worker flush without sharing evidence, even with transcript consent", async () => {
+	const env = home();
+	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));
+	const root = checkout();
+	const stopped = {
+		harness: "claude",
+		cwd: root,
+		start: Date.parse("2026-11-06T10:00:00Z"),
+		pull: "https://github.com/acme/proj/pull/7",
+		branch: "quest/m0/a",
+		privateEvidence: true as const,
+	};
+	queue({ ...stopped, session: "breaker", role: "breaking", breakerVerdict: "reproduced" }, env);
+	queue({ ...stopped, session: "ruling", role: "advising" }, env);
+	const { deps, transcripts, uploads } = sender(
+		env,
+		200,
+		["breaker", "ruling"].map((id) => session(id, "quest/m0/a", { files: [transcriptFile("local evidence\n")] })),
+	);
+	await sendPass(deps);
+	const records = parseWorkerUpload(uploads[0]!.body).records;
+	expect(records.find((r) => r.session === "breaker")).toMatchObject({
+		role: "breaking",
+		breakerVerdict: "reproduced",
+		pulls: [7],
+	});
+	expect(records.find((r) => r.session === "ruling")).not.toHaveProperty("breakerVerdict");
+	expect(transcripts).toEqual([]);
+});
+
 test("an opted-in session's transcript is uploaded, sub-agents' too, once until it changes", async () => {
 	const env = home();
 	await updateLogin(URL_, env, () => ({ token: "secret", transcripts: true }));

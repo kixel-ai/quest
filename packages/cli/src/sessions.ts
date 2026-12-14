@@ -497,7 +497,10 @@ export interface Reviewed {
 	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
 	base?: Fork;
 	branch: string;
-	role?: "reviewing" | "advising";
+	role?: "reviewing" | "advising" | "breaking";
+	breakerVerdict?: SessionRecord["breakerVerdict"];
+	/** The breaker and its advisor keep all evidence local. */
+	privateEvidence?: true;
 }
 
 /** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */

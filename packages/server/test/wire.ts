@@ -15,11 +15,10 @@ import type { Body, Endpoint } from "../src/wire";
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
-// `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
 // `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
-	records: "breakerVerdict" | "planAdvice";
+	records: "planAdvice";
 	reviews: "risk" | "checkpoint";
 	decisions: "outcome" | "disputes";
 };
@@ -32,9 +31,9 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
-	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
+	// The breaker emits sessions only, never decisions.
 	// quest reads no culprit's tier.
-	records: "records.role=breaking" | `records.breakerVerdict=${string}` | `breakages.culprit.tier=${string}`;
+	records: `breakages.culprit.tier=${string}`;
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
 		| "runs.rounds.notes.severity=medium"
@@ -193,6 +192,7 @@ export const CANONICAL = {
 					quest: "quest/m0/a.md",
 					pulls: [7],
 					role: "implementing",
+					breakerVerdict: null,
 					models: [
 						{
 							model: seat.model,
@@ -762,6 +762,7 @@ export const CANONICAL = {
 
 const [records, unfound] = CANONICAL.records;
 const [record] = records.records;
+const breaking: Body<"records"> = { ...records, records: [{ ...record, role: "breaking", routing: null }] };
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
 const [metrics] = CANONICAL["host-metrics"];
@@ -802,7 +803,8 @@ const gemini = quota({ provider: "antigravity", pool: "gemini" });
 /** Each endpoint's variants; tsc fails here until each enum value a sender emits has one. */
 const ENUMS = {
 	records: {
-		"records.role": ROLES,
+		"records.role": { ...ROLES, breaking: null },
+		"records.breakerVerdict": { clean: breaking, reproduced: breaking, outage: breaking },
 		"records.routing.arm": { A: null, B: null },
 		"records.routing.passed.reason": { limited: null, "logged-out": null, missing: null },
 		"records.routing.size": SIZES,

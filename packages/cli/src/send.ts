@@ -235,6 +235,8 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 			pull: stopped.pull,
 			branch: stopped.branch,
 			...(stopped.role && { role: stopped.role }),
+			...(stopped.breakerVerdict && { breakerVerdict: stopped.breakerVerdict }),
+			...(stopped.privateEvidence && { privateEvidence: true }),
 			...(stopped.base && { base: stopped.base }),
 		};
 	} else {
@@ -1017,13 +1019,18 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const ingest = url.endsWith("/ingest");
 			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
 			const consent = () => (ingest ? decisionsEnabled(deps.env) : transcriptsAllowed(url, token, deps.env));
+			const shareable = new Map(
+				[...records].filter(
+					([s, record]) => record.role !== "breaking" && !pins.get(`${s.harness}\0${s.id}`)?.privateEvidence,
+				),
+			);
 			const decisions = await groupDecisions({
 				consented: consent(),
 				env: deps.env,
 				now: deps.now(),
 				repository,
 				client,
-				records,
+				records: shareable,
 				pulls,
 				notes,
 				started,
@@ -1071,7 +1078,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 						token,
 						repository: key(repository),
 						state: dir,
-						sessions: records.keys(),
+						sessions: shareable.keys(),
 						acknowledged: response,
 					})),
 				);
@@ -1141,15 +1148,15 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 }
 
 /**
- * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, or breaker outcome,
+ * `record` as the Worker's `/records` takes it: its record format has no `turns` or `rulesVersion`,
  * which it refuses.
  */
 const legacy = ({
 	turns: _turns,
 	rulesVersion: _rulesVersion,
-	breakerVerdict: _breakerVerdict,
+
 	...record
-}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion" | "breakerVerdict"> => record;
+}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion"> => record;
 
 /** Map each affected session to an incomplete transcript it brings into the upload. */
 function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Session, Session> {

@@ -50,6 +50,7 @@ import {
 	type CiStatus,
 } from "@kixel-ai/quest-core/core";
 import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { breakPull, BreakRefusal } from "./break";
 import { cancelled, interrupts } from "./interrupt";
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
@@ -2176,6 +2177,43 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		warn(error instanceof Error ? error.message : String(error));
 		return 1;
 	};
+	const enqueue = (session: Parameters<typeof queue>[0]) => {
+		// Only the dashboard loses a session that is not queued, so it never fails the call.
+		try {
+			const queued = queue(session, process.env);
+			for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+			if (queued.queued) flushRecords();
+		} catch (error) {
+			warn(`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	};
+	program
+		.command("break")
+		.summary("Check a writer PR with a gated reproducer after read-only review")
+		.description(
+			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 3 for an incomplete check.",
+		)
+		.argument("[pr]", PR_ARGUMENT)
+		.option("--base <remote/branch>", "Check the PR against this base")
+		.addOption(new Option("--auto", "Check the current head, skipping non-writers").conflicts("force"))
+		.option("--force", "Bypass pilot selection and the local cache")
+		.action((pr: string | undefined, options: { auto?: boolean; force?: boolean; base?: string }) => {
+			const cancel = interrupts();
+			pending = breakPull({ ...options, pr, root: root() }, claimDependencies(cancel.signal), {
+				signal: cancel.signal,
+				entry: out.entry ?? [process.argv[1], process.execPath],
+				queue: enqueue,
+			})
+				.then((result) => {
+					print(result.verdict + " " + result.summary);
+					return result.verdict === "reproduced" ? 1 : 0;
+				})
+				.catch((error) => {
+					warn(error.message);
+					return error instanceof BreakRefusal ? 1 : 3;
+				})
+				.finally(() => cancel.close());
+		});
 	program
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
@@ -2772,18 +2810,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const stop = () => interrupted.abort(new Error("quest advise was interrupted"));
 				for (const name of signals) process.on(name, stop);
 				const github = claimDependencies(interrupted.signal);
-				const enqueue = (session: Parameters<typeof queue>[0]) => {
-					// Only the dashboard loses a session that is not queued, so it never fails the call.
-					try {
-						const queued = queue(session, process.env);
-						for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
-						if (queued.queued) flushRecords();
-					} catch (error) {
-						warn(
-							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
-						);
-					}
-				};
 				const run =
 					options.quest !== undefined
 						? (() => {

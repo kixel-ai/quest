@@ -107,6 +107,10 @@ export const reviewShift = (key: string): Shift => {
 	return byte < EXPLORED ? -1 : byte < 2 * EXPLORED ? 1 : 0;
 };
 
+/** Independent quarter of L and XL PRs for the additive breaker pass. */
+export const breakerPilot = (key: string, size: Size): boolean =>
+	(size === "L" || size === "XL") && createHash("sha256").update(`breaker:${key}`).digest()[0]! < 64;
+
 /** `level` moved `shift` rungs, held within XS..XL. */
 export const shifted = (level: Size, shift: Shift): Size =>
 	SIZES[Math.min(Math.max(SIZES.indexOf(level) + shift, 0), SIZES.length - 1)]!;
