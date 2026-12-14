@@ -1716,6 +1716,32 @@ waits for a valid grant. Change other settings by restarting.
   only within an epoch and with a positive denominator. An empty interval
   has unknown hit rate. Local hits can bypass this server entirely.
 
+### View private host broadcasts
+
+Set `QUEST_HOST_DASHBOARD` on the Access-protected server to JSON like this.
+
+```json
+{
+  "relay": "https://cdn.moq.pro/example",
+  "key": "/run/quest/viewers.jwk",
+  "viewers": { "viewer@example.org": ["build"] },
+  "intervalMs": 5000
+}
+```
+
+Use an owner-only moq.pro HS256 signing JWK with a key ID, limited to
+subscriptions on the listed host paths. Keep it separate from publisher and
+`QUEST_HOST_HISTORY` grants. Match the publisher interval. The verified Access
+email selects the permitted hosts, including for recorded snapshots. The page
+renews a five-minute grant and opens a WebSocket directly to the project
+while Overview or Performance → Fleet is visible.
+
+History shows the latest sample per minute from the past two hours plus
+recent live observations. Gaps and stale readings use three recording and
+publisher intervals respectively. Free space is the least free measured
+mount. Attention flags CPU or memory changes of 30 percentage points or more
+between adjacent readings. Hourly records and sender heartbeats are separate.
+
 ### Read one snapshot
 
 Give a separate reader a subscribe-only JWT for the same project and path.

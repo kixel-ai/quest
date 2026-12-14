@@ -1,3 +1,4 @@
+import { dashboardHosts, historySQL } from "./hosts";
 import { readFileSync } from "node:fs";
 import type { Verify } from "../src/access";
 import { GAPS, type HealthConfig, QUEUE_STALL_MINUTES, STREAM_STATUSES, classify, streamPolicy } from "../src/health";
@@ -19,7 +20,13 @@ const assets = new Map(
 		([path, mime, file]) => [path, { mime, body: readFileSync(new URL(file, import.meta.url), "utf8") }] as const,
 	),
 );
-const headers = {
+let bundle: Promise<string> | undefined;
+async function browser() {
+	const build = await Bun.build({ entrypoints: [import.meta.dir + "/ui/live.ts"], target: "browser", minify: true });
+	if (!build.success) throw new Error("dashboard bundle failed");
+	return build.outputs[0].text();
+}
+const defaultsHeaders = {
 	"Cache-Control": "private, no-store",
 	"Content-Security-Policy":
 		"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -50,8 +57,16 @@ async function read(db: Connection, sql: string, params: Record<string, string> 
 }
 
 /** Serve only Access-authenticated GETs. Share even in-flight reads between open dashboards. */
-export function dashboard(verify: Verify, db: Connection, health: HealthConfig, now = Date.now) {
-	const cache = new Map<Page, { at: number; result: Promise<unknown> }>();
+export function dashboard(verify: Verify, db: Connection, health: HealthConfig, now = Date.now, setting?: string) {
+	const live = setting ? dashboardHosts(setting) : null;
+	const headers = {
+		...defaultsHeaders,
+		"Content-Security-Policy": defaultsHeaders["Content-Security-Policy"].replace(
+			"connect-src 'self'",
+			live ? "connect-src 'self' " + live.origin : "connect-src 'self'",
+		),
+	};
+	const cache = new Map<Page, { at: number; result: ReturnType<typeof load> }>();
 	async function load(page: Page, at: number) {
 		const entries = Object.entries(pages[page]);
 		const data: Record<string, unknown> = {};
@@ -101,10 +116,22 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 		const page = pathname.slice("/dashboard/".length) as Page;
 		const report = pathname.slice("/reports/".length) as QueryId;
 		const dataset = pathname.startsWith("/dashboard/") && Object.hasOwn(pages, page);
-		if (!asset && !dataset && !(pathname.startsWith("/reports/") && Object.hasOwn(queries, report)))
+		const grant = pathname === "/dashboard/grant";
+		const script = pathname === "/live.js";
+		const history = pathname === "/dashboard/hosts";
+		if (
+			!grant &&
+			!script &&
+			!history &&
+			!asset &&
+			!dataset &&
+			!(pathname.startsWith("/reports/") && Object.hasOwn(queries, report))
+		)
 			return text(404, "not found");
+		let email;
 		try {
-			if (!(await verify(request))) return text(401, "sign in through Cloudflare Access", headers);
+			email = await verify(request);
+			if (!email) return text(401, "sign in through Cloudflare Access", headers);
 		} catch {
 			return text(503, "Access verification unavailable", headers);
 		}
@@ -114,6 +141,35 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				headers: { ...headers, "Content-Type": asset.mime + "; charset=utf-8" },
 			});
 		try {
+			if (script)
+				return new Response(await (bundle ??= browser()), {
+					headers: { ...headers, "Content-Type": "text/javascript" },
+				});
+			const hosts = live?.viewers.get(email) ?? [];
+			if (grant) {
+				const requested = searchParams.getAll("host");
+				if (
+					!live ||
+					!requested.length ||
+					new Set(requested).size !== requested.length ||
+					!requested.every((h) => hosts.includes(h))
+				)
+					return text(403, "not authorized", headers);
+				try {
+					return json(200, await live.issue(requested, now()), headers);
+				} catch {
+					return text(503, "grant unavailable", headers);
+				}
+			}
+			if (history) {
+				const frames = hosts.length
+					? await read(db, historySQL, {
+							param_hosts: "[" + hosts.map((h) => "'" + h + "'").join(",") + "]",
+							output_format_json_quote_64bit_integers: "0",
+						})
+					: [];
+				return json(200, frames, headers);
+			}
 			if (dataset) {
 				const at = now();
 				let item = cache.get(page);
@@ -125,7 +181,12 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 					item = { at, result };
 					cache.set(page, item);
 				}
-				return json(200, await item.result, headers);
+				const result = await item.result;
+				return json(
+					200,
+					page === "overview" ? { ...result, hosts, interval: live?.interval } : result,
+					headers,
+				);
 			}
 			if (!["1", "7", "30"].includes(searchParams.get("days") ?? defaults.days))
 				return text(400, "invalid window");
