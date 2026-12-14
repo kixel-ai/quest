@@ -108,6 +108,8 @@ export function session(
 		output_tokens: total((m) => m.output, "output tokens"),
 		cost: r.cost,
 		complete: r.complete,
+		unpriced_codes: [...new Set(r.models.flatMap((m) => m.unpricedCodes ?? []))],
+		catalog_revision: r.catalogRevision ?? null,
 		start: instant(r.start, "a session's start"),
 		end: instant(r.end, "a session's end"),
 		waits: (r.waits ?? []).map((w) => ({
