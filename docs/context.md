@@ -7,7 +7,7 @@ Hooks inject this context and the repository's primary language packs; `quest co
 
 - Before editing a file, read every `AGENTS.md` on its path from the root. Read `CONTRIBUTING.md` before a PR, and `quest context review` plus `REVIEW.md` before a review.
 - Reproduce bugs first and fix the root cause, flaky tests included; mock time or await events in unit tests (reserve host-clock waits for real sockets, devices, or processes), and never mask flakes with retries, sleeps, timeouts, or looser assertions. **Attack the premise**: when two fixes fail alike, test their shared assumption.
-- Fail loud: error on invalid or unsupported input, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
+- Fail loud: error on invalid or unsupported input instead of warning and skipping, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, seeded simulation, measurement, or a model or proof run against the code itself rather than a standalone spec that drifts). **Test behavior, not implementation**; see each new check fail on a broken variant. Keep non-core work minimal.
 - Make repo-wide refactors with AST codemods (such as `ast-grep`), not text find-and-replace.

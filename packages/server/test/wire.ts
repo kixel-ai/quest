@@ -17,10 +17,9 @@ import type { Body, Endpoint } from "../src/wire";
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
 // `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
-// `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 // `quest review` names a carried finding's carrier once this server has deployed (quest/m0/telemetry/carried-dispute-sender.md).
 type Unsent = {
-	records: "breakerVerdict" | "planAdvice";
+	records: "breakerVerdict";
 	reviews: "risk" | "checkpoint" | "carriedTo";
 	decisions: "outcome" | "disputes";
 };
@@ -242,6 +241,7 @@ export const CANONICAL = {
 						picked: seat,
 						arm: "A",
 						cohort: "m-writer-effort",
+						planAdvice: true,
 						passed: [{ harness: "codex", model: "gpt-6.2-astra", effort: "high", reason: "limited" }],
 					},
 					rulesVersion: "v0.37.0",

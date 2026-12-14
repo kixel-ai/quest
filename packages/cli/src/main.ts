@@ -27,7 +27,6 @@ import {
 	renderBlocker,
 	FINDERS,
 	type Finder,
-	questRole,
 	size,
 	gating,
 	unblocked,
@@ -93,7 +92,7 @@ import {
 	type ModelRole,
 	REVIEWS,
 	WRITERS,
-	preStartAdvice,
+	questAdvice,
 	questWriters,
 	ADVICE,
 } from "./models";
@@ -676,11 +675,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"refuses any other run, and quest reports its reason.\n\n" +
 				"It asks Kixel Quest which paths the cache lacks (a release only its own bucket), dumps each with nix " +
 				"store dump-path, checking its size and hash against Nix's record, compresses it with zstd, uploads it " +
-				"to the B2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
+				"to the R2 URL Kixel Quest presigns for it, and has Kixel Quest sign and store its narinfo, each path " +
 				"after the paths it references. A public CI cache push then names every path it reused, and Kixel Quest " +
 				"copies each one the CI cache holds onto itself when its NAR or narinfo is over 7 days old, keeping it at " +
 				"least another 23 days; a path the cache no longer holds fails the push. " +
-				"A request Kixel Quest answers 500 or 503, or an upload B2 answers 500 or 503, is sent again at most twice, " +
+				"A request Kixel Quest answers 500 or 503, or an upload R2 answers 429, 500 or 503, is sent again at most twice, " +
 				"after 1 and 5 seconds; any other failure fails the push at once.",
 		)
 		.action((paths: string[]) => {
@@ -884,10 +883,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), recorded by quest records route, and advise is true when " +
-				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL, 0% of XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
+				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
-				"records the arm and cohort with quest records route.\n\n" +
+				"records the arm and cohort with quest records route. Independently, pass --plan-advice advised or control when advise is present.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
 				"branch whose tip is a merged PR's head holds nothing, as quest start --help counts merged; any other closed, " +
@@ -1003,7 +1002,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects (with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -1068,14 +1067,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								found.map((entry) => {
 									if (entry.pr !== null || entry.path === null) return entry;
 									const doc = byPath.get(entry.path);
-									const sized = doc === undefined ? null : size(doc);
-									return {
-										...entry,
-										advise:
-											doc !== undefined &&
-											sized !== null &&
-											preStartAdvice(doc.path, sized, questRole(doc)),
-									};
+									return { ...entry, advise: doc && questAdvice(doc) };
 								}),
 							),
 						);

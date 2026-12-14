@@ -40,9 +40,9 @@ for (const [path, limit, handle] of [
 
 // The lookup order is independent of the order in which token hashes are configured.
 const PRIVATE_BUCKETS = [
-	["kixel-ai", "NIX_B2_PRIVATE_KIXEL_AI", "NIX_SIGNING_KEY_PRIVATE_KIXEL_AI"],
-	["kixelated", "NIX_B2_PRIVATE_KIXELATED", "NIX_SIGNING_KEY_PRIVATE_KIXELATED"],
-	["moq-dev", "NIX_B2_PRIVATE_MOQ_DEV", "NIX_SIGNING_KEY_PRIVATE_MOQ_DEV"],
+	["kixel-ai", "NIX_R2_PRIVATE_KIXEL_AI", "NIX_SIGNING_KEY_PRIVATE_KIXEL_AI"],
+	["kixelated", "NIX_R2_PRIVATE_KIXELATED", "NIX_SIGNING_KEY_PRIVATE_KIXELATED"],
+	["moq-dev", "NIX_R2_PRIVATE_MOQ_DEV", "NIX_SIGNING_KEY_PRIVATE_MOQ_DEV"],
 ] as const;
 
 function privateBucket(env: Env, [owner, prefix, key]: (typeof PRIVATE_BUCKETS)[number]): nix.Bucket {

@@ -13,6 +13,9 @@ import {
 	codexFlags,
 	nextStep,
 	parseState,
+	repairPrompt,
+	reportPrompt,
+	reviewPrompt,
 	savedReview,
 	sessionFile,
 	tallied,
@@ -233,7 +236,9 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	expect(repairs()).toHaveLength(1);
 	for (const { stdin } of repairs()) {
 		expect(stdin).toContain("is not JSON");
-		expect(stdin).toContain("Set `reviewed` to true only if you actually read and reviewed");
+		expect(stdin).toContain(
+			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
+		);
 		expect(stdin).toContain('"required"');
 		expect(stdin).not.toContain("by its `finding` number");
 	}
@@ -810,4 +815,34 @@ test("quest merge refuses from any directory when the running source holds the P
 	expect(own.stderr).toContain("rerun with an installed quest");
 	expect(runsFromHead(head, [join(s.bin, "codex")])).toBe(false);
 	expect(runsFromHead("a".repeat(40), [join(s.repo, "src/lib.ts")])).toBe(false);
+});
+
+test("report and repair prompts confirm the prior review turn instead of contradicting Read no files", () => {
+	const head = "a".repeat(40);
+	const base = "b".repeat(40);
+	const report = reportPrompt(head);
+	const repair = repairPrompt("is not JSON", { type: "object" }, 0);
+	for (const prompt of [report, repair]) {
+		expect(prompt).toContain("Read no files");
+		expect(prompt).toContain(
+			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
+		);
+		expect(prompt).toContain(
+			"If that prior turn could not complete the review, including after an error or refusal, set `reviewed` to false",
+		);
+		expect(prompt).not.toContain("Set `reviewed` to true only if you actually read and reviewed");
+	}
+	const direct = reviewPrompt(
+		{
+			base: "origin/main",
+			mergeBase: base,
+			head,
+			empty: "c".repeat(40),
+			diff: "/tmp/change.patch",
+			rules: null,
+			earlier: [],
+		},
+		"schema",
+	);
+	expect(direct).toContain("Set `reviewed` to true only if you actually read and reviewed");
 });

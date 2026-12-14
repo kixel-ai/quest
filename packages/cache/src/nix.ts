@@ -1,8 +1,7 @@
-// The shared Nix binary cache at nix.kixel.quest, served from private Backblaze B2 buckets, whose egress to
-// Cloudflare is free:
+// The shared Nix binary cache at nix.kixel.quest, served from private Cloudflare R2 buckets:
 //
 //   nix-public-release   public release closures, kept forever
-//   nix-public-ci        public CI closures, which a lifecycle rule hides 30 days after their last upload
+//   nix-public-ci        public CI closures, which a lifecycle rule expires 30 days after their last upload
 //   nix-private-<owner>  an account's private repositories' closures, kept forever
 //
 //   /nix-cache-info               the public cache: both public buckets, for anyone
@@ -14,22 +13,26 @@
 // says; it never keeps a private answer, nor a 206 answering a single byte Range, which is sliced from the whole copy.
 //
 // CI writes with its GitHub Actions OIDC token instead of a stored key (src/oidc.ts): `POST /push/upload` presigns a
-// B2 `PUT` for each NAR, bound to the hash its key names, which the job uploads directly, since a Worker request body caps at 100 MB, then
+// R2 `PUT` for each NAR, bound to the hash its key names, which the job uploads directly, since a Worker request body caps at 100 MB, then
 // `POST /push/narinfo` has the Worker sign each path's metadata with the cache's key and store it, so no job ever
-// holds a B2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
+// holds an R2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
 // closure uploads nothing. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
-// copying a path's NAR and narinfo onto themselves once either was uploaded over a week ago, which B2 stores as new
+// copying a path's NAR and narinfo onto themselves once either was uploaded over a week ago, which R2 stores as new
 // uploads. Public tags write the release bucket, public branches write the CI bucket,
 // and private or internal repositories write their owner's bucket.
 
 import type { AwsClient } from "aws4fetch";
-import { amzDate, answer, client, discard, ENDPOINT, each, errorCode, resend, retrying } from "./b2";
+import { client, endpoint, resend, retrying } from "./r2";
+import { amzDate, answer, discard, each, errorCode } from "./s3";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
 import { json, logError } from "./response";
 
-type BucketKeys<Prefix extends string> = Record<`${Prefix}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
-type Env = BucketKeys<"NIX_B2_PUBLIC_RELEASE" | "NIX_B2_PUBLIC_CI"> & { NIX_SIGNING_KEY_PUBLIC: string };
+type BucketKeys<Prefix extends string> = Record<
+	"NIX_R2_ENDPOINT" | `${Prefix}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`,
+	string
+>;
+type Env = BucketKeys<"NIX_R2_PUBLIC_RELEASE" | "NIX_R2_PUBLIC_CI"> & { NIX_SIGNING_KEY_PUBLIC: string };
 
 /** Admission and reporting are supplied by the Worker that serves the cache. */
 export interface Access {
@@ -46,6 +49,7 @@ type Cache = "public-release" | "public-ci" | "private";
 /** A storage destination with bucket-scoped credentials and its Nix signing key. */
 export interface Bucket {
 	kind: Cache;
+	endpoint: string;
 	name: string;
 	reader: AwsClient;
 	writer: AwsClient;
@@ -68,7 +72,7 @@ extra-trusted-public-keys = nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMt
 /** How long a presigned upload stays valid: long enough to start a large closure's NARs one after another. */
 const UPLOAD_AGE = 60 * 60;
 
-/** The largest push request: a list of keys or narinfos, never a NAR, which goes straight to B2. */
+/** The largest push request: a list of keys or narinfos, never a NAR, which goes straight to R2. */
 const PUSH_LIMIT = 1024 * 1024;
 
 /** The most store path hashes one refresh or missing query names. */
@@ -90,13 +94,14 @@ export function bucket<Prefix extends string>(
 	return {
 		kind,
 		name,
+		endpoint: endpoint(env.NIX_R2_ENDPOINT),
 		reader: client(env[`${prefix}_READ_KEY_ID`], env[`${prefix}_READ_KEY`]),
 		writer: client(env[`${prefix}_WRITE_KEY_ID`], env[`${prefix}_WRITE_KEY`]),
 		signingKey,
 	};
 }
 
-const objectUrl = (bucket: Bucket, key: string) => `${ENDPOINT}/${bucket.name}/${key}`;
+const objectUrl = (bucket: Bucket, key: string) => `${bucket.endpoint}/${bucket.name}/${key}`;
 
 /** Answers a request to {@link HOST}; `ctx` fills the edge cache once a public read is answered. */
 export async function serve(request: Request, env: Env, ctx: ExecutionContext, access: Access): Promise<Response> {
@@ -104,8 +109,8 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 	const path = new URL(request.url).pathname;
 	// Releases take priority because they never expire.
 	const publicBuckets: PublicBuckets = [
-		bucket(env, "NIX_B2_PUBLIC_RELEASE", "public-release", "nix-public-release", env.NIX_SIGNING_KEY_PUBLIC),
-		bucket(env, "NIX_B2_PUBLIC_CI", "public-ci", "nix-public-ci", env.NIX_SIGNING_KEY_PUBLIC),
+		bucket(env, "NIX_R2_PUBLIC_RELEASE", "public-release", "nix-public-release", env.NIX_SIGNING_KEY_PUBLIC),
+		bucket(env, "NIX_R2_PUBLIC_CI", "public-ci", "nix-public-ci", env.NIX_SIGNING_KEY_PUBLIC),
 	];
 	if (request.method === "POST") {
 		if (path === "/push/upload") return push(request, publicBuckets, access, now, upload);
@@ -150,7 +155,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 	}
 
 	// Public objects are kept in the data center's cache under their public URL, so a closure many hosts substitute is
-	// read from B2 once per data center. The private cache never reads or writes it: nothing it serves may reach a
+	// read from R2 once per data center. The private cache never reads or writes it: nothing it serves may reach a
 	// caller another admission did not pass.
 	const edge = isPrivate ? null : new Request(`https://${HOST}/${key}`);
 	if (edge !== null) {
@@ -163,20 +168,19 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 
 	let failed = false;
 	for (const source of sources) {
-		const b2 = source.reader;
+		const r2 = source.reader;
 		const url = objectUrl(source, key);
 		let response: Response;
 		try {
-			// A GET even for a HEAD, whose body is dropped: B2 answers a read key's HEAD of a missing NAR with a 403. Only this
-			// first read resends B2's brief refusals, which would otherwise answer Nix a 503 that soon disables the cache:
+			// Only the first read resends R2's brief refusals, which would otherwise answer Nix a 503 that soon disables the cache:
 			// an edge fill has no one waiting, and a broken body has its own resumes.
-			response = await resend(`GET ${url}`, () => b2.fetch(url));
+			response = await resend(request.method, url, () => r2.fetch(url, { method: request.method }));
 		} catch (error) {
 			logError(`Nix cache read unavailable: ${source.name}/${key}`, error);
 			failed = true;
 			continue;
 		}
-		// A rejected signature or key is a deploy error; the account sets no download cap, so B2 has no other reason.
+		// A rejected signature or key is a deploy error.
 		if (response.status === 401 || response.status === 403) {
 			await discard(response);
 			throw new Error(`${source.name} rejected the read of ${key}: ${response.status}`);
@@ -212,7 +216,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 			return new Response(null, { headers });
 		}
 		// The edge keeps the whole object even when a range was asked, never a 206.
-		if (edge !== null && size <= EDGE_LIMIT) ctx.waitUntil(keep(b2, url, edge, etag, headers));
+		if (edge !== null && size <= EDGE_LIMIT) ctx.waitUntil(keep(r2, url, edge, etag, headers));
 		const span = range(request, etag, size);
 		if (span === "unsatisfiable") {
 			await discard(response);
@@ -225,7 +229,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 		// it, and errors, rather than ends, if the resumed bytes don't add up. A failed pipe already errored `readable`.
 		const { readable, writable } = new FixedLengthStream(end - start + 1);
 		const body = span === null ? response.body : null;
-		resume(b2, url, key, { body, start, end, etag, lost: access.lost })
+		resume(r2, url, key, { body, start, end, etag, lost: access.lost })
 			.pipeTo(writable)
 			.catch(() => {});
 		return span === null ? new Response(readable, { headers }) : partial(readable, headers, span, size);
@@ -245,7 +249,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 }
 
 /**
- * Answers `request` from the edge's `hit`, or null to read B2 instead: for an entry kept before entries carried an
+ * Answers `request` from the edge's `hit`, or null to read R2 instead: for an entry kept before entries carried an
  * ETag, which ranges need, or when the Cache API does not answer the exact slice asked.
  */
 async function served(request: Request, edge: Request, hit: Response): Promise<Response | null> {
@@ -330,7 +334,7 @@ function unsatisfiable(headers: HeadersInit, size: number): Response {
 	return new Response(null, { status: 416, headers: refused });
 }
 
-/** The largest object the Cache API keeps; a larger NAR is read from B2 every time. */
+/** The largest object the Cache API keeps; a larger NAR is read from R2 every time. */
 const EDGE_LIMIT = 512 * 1000 * 1000;
 
 /**
@@ -338,24 +342,24 @@ const EDGE_LIMIT = 512 * 1000 * 1000;
  * the object again rather than tee the answer, which would hold whatever the slower of Nix and the cache has not read
  * yet, up to a whole NAR, in the isolate's memory. Only the object answered, with `etag`, is kept.
  */
-async function keep(b2: AwsClient, url: string, edge: Request, etag: string, headers: HeadersInit): Promise<void> {
+async function keep(r2: AwsClient, url: string, edge: Request, etag: string, headers: HeadersInit): Promise<void> {
 	try {
 		// Compared rather than sent as If-Match: aws4fetch signs every conditional header, and Cloudflare may drop one
-		// from a subrequest, which B2 then refuses as a bad signature.
-		const response = await b2.fetch(url);
+		// from a subrequest, which R2 then refuses as a bad signature.
+		const response = await r2.fetch(url);
 		if (response.status !== 200 || !response.body || response.headers.get("ETag") !== etag) {
 			await discard(response);
-			throw new Error(`B2 answered ${response.status}, etag ${response.headers.get("ETag")} for ${etag}`);
+			throw new Error(`R2 answered ${response.status}, etag ${response.headers.get("ETag")} for ${etag}`);
 		}
 		await caches.default.put(edge, new Response(response.body, { headers }));
 	} catch (error) {
-		// Nothing waits on it: the read was answered, and the next one reads B2 again.
+		// Nothing waits on it: the read was answered, and the next one reads R2 again.
 		logError(`Nix cache edge fill failed: ${edge.url}`, error);
 	}
 }
 
 /**
- * How many times one response resumes a body B2 fails to finish. The response already sent its status and length, so
+ * How many times one response resumes a body R2 fails to finish. The response already sent its status and length, so
  * the only other outcome is a reset connection, which Nix answers by disabling the whole cache for a minute.
  */
 const RESUMES = 5;
@@ -365,7 +369,7 @@ const RESUMES = 5;
  * ranged read, resumed from where it broke with another ranged read, up to {@link RESUMES} times.
  */
 function resume(
-	b2: AwsClient,
+	r2: AwsClient,
 	url: string,
 	key: string,
 	from: {
@@ -417,7 +421,7 @@ function resume(
 				// object's bytes. It is compared rather than sent as If-Match, which aws4fetch would sign and Cloudflare may
 				// drop from a subrequest (Range it leaves unsigned).
 				try {
-					const next = await b2.fetch(url, { headers: { Range: `bytes=${at}-${from.end}` } });
+					const next = await r2.fetch(url, { headers: { Range: `bytes=${at}-${from.end}` } });
 					// The ETag first, so a replaced object of another size ends the stream rather than spending resumes.
 					if (next.status === 206 && next.headers.get("ETag") !== from.etag) {
 						await discard(next);
@@ -492,7 +496,7 @@ async function push(
 	}
 	const allowed = await access.push(claims);
 	if (allowed instanceof Response) return allowed;
-	// A push fails whole on one failed B2 call, so it rides out B2's brief bursts of 5xx answers that reads fall back from.
+	// A push fails whole on one failed R2 call, so it rides out R2's brief bursts of 5xx answers that reads fall back from.
 	const retried = (bucket: Bucket): Bucket => ({
 		...bucket,
 		reader: retrying(bucket.reader),
@@ -567,7 +571,7 @@ function target(pusher: Pusher, body: Record<string, unknown>): Bucket | Respons
 
 /**
  * `{cache, nars: ["nar/<filehash>.nar.<ext>", ...]}`: a presigned `PUT`, valid {@link UPLOAD_AGE}, for each, bound to
- * the SHA-256 its key names and to no content encoding, so B2 refuses any other bytes and no URL can overwrite a stored
+ * the SHA-256 its key names and to no content encoding, so R2 refuses any other bytes and no URL can overwrite a stored
  * NAR with others.
  */
 async function upload(pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
@@ -577,15 +581,15 @@ async function upload(pusher: Pusher, body: Record<string, unknown>, now: number
 	if (!Array.isArray(nars) || !nars.every((nar) => typeof nar === "string" && NAR.test(nar))) {
 		return json({ error: 'Expected "nars": a list of "nar/<filehash>.nar.<ext>" keys.' }, 400);
 	}
-	const b2 = cache.writer;
+	const r2 = cache.writer;
 	const datetime = amzDate(now);
 	const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
 	for (const nar of new Set(nars as string[])) {
-		// Signed too, so an upload can't store an encoding that B2 would then serve and the Worker's reads would decode.
+		// Signed too, so an upload can't store an encoding that R2 would then serve and the Worker's reads would decode.
 		const headers = { "Content-Encoding": "identity", "x-amz-checksum-sha256": narChecksum(nar) };
 		const url = new URL(objectUrl(cache, nar));
 		url.searchParams.set("X-Amz-Expires", String(UPLOAD_AGE));
-		const signed = await b2.sign(url, {
+		const signed = await r2.sign(url, {
 			method: "PUT",
 			headers,
 			aws: { signQuery: true, allHeaders: true, datetime },
@@ -632,19 +636,19 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 		named.set(info.hash, signed);
 	}
 
-	const b2 = cache.writer;
+	const r2 = cache.writer;
 	// NARs the lifecycle counts from long ago, which are copied onto themselves before any narinfo names them.
 	const stale = new Set<string>();
 	const missing = (
 		await each(infos, async (info) => {
-			const res = await b2.fetch(objectUrl(cache, info.url), {
+			const res = await r2.fetch(objectUrl(cache, info.url), {
 				method: "HEAD",
 				headers: { "x-amz-checksum-mode": "ENABLED" },
 			});
 			await discard(res);
 			if (res.status !== 200 && res.status !== 404) {
-				// A HEAD answer carries no body, so the same request as a one-byte GET asks again for B2's reason and whether the object is there.
-				const again = await b2
+				// A HEAD answer carries no body, so the same request as a one-byte GET asks again for R2's reason and whether the object is there.
+				const again = await r2
 					.fetch(objectUrl(cache, info.url), {
 						headers: { "x-amz-checksum-mode": "ENABLED", Range: "bytes=0-0" },
 					})
@@ -653,7 +657,7 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 					`${cache.name} answered ${res.status} to HEAD ${info.url}, then ${again} to a ranged GET`,
 				);
 			}
-			// The checksum B2 verified on upload, which a copy keeps: the bytes are the ones the key names.
+			// The checksum R2 verified on upload, which a copy keeps: the bytes are the ones the key names.
 			const whole =
 				res.status === 200 &&
 				Number(res.headers.get("Content-Length")) === info.fileSize &&
@@ -699,7 +703,7 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 		return json({ error: "The cache already serves other contents for these paths; drop them.", conflicts }, 409);
 	}
 
-	const gone = (await each([...stale], async (nar) => ((await touch(b2, cache, nar)) ? null : nar))).filter(
+	const gone = (await each([...stale], async (nar) => ((await touch(r2, cache, nar)) ? null : nar))).filter(
 		(nar) => nar !== null,
 	);
 	if (gone.length > 0) {
@@ -707,7 +711,7 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 	}
 
 	await each(infos, async (info) => {
-		const res = await b2.fetch(objectUrl(cache, `${info.hash}.narinfo`), {
+		const res = await r2.fetch(objectUrl(cache, `${info.hash}.narinfo`), {
 			method: "PUT",
 			headers: { "Content-Type": "text/x-nix-narinfo" },
 			body: await signNarInfo(info, cache.signingKey, kept.get(info.hash)),
@@ -720,12 +724,12 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 }
 
 /**
- * Copies `key` onto itself. B2 stores the copy as a new upload, so nix-public-ci's lifecycle counts its 30 days from
- * now, and deletes the old copy a day later. False when no object is there.
+ * Copies `key` onto itself. R2 stores the copy as a new upload, so nix-public-ci's lifecycle counts its 30 days from
+ * now. False when no object is there.
  */
-async function touch(b2: AwsClient, cache: Bucket, key: string): Promise<boolean> {
-	// Keys match NAR or NARINFO, so the source needs no escaping. B2, unlike S3, copies an object onto itself unchanged.
-	const res = await b2.fetch(objectUrl(cache, key), {
+async function touch(r2: AwsClient, cache: Bucket, key: string): Promise<boolean> {
+	// Keys match NAR or NARINFO, so the source needs no escaping.
+	const res = await r2.fetch(objectUrl(cache, key), {
 		method: "PUT",
 		headers: { "x-amz-copy-source": `/${cache.name}/${key}` },
 	});
@@ -758,37 +762,34 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>, now: numbe
 	}
 	const hashes = storeHashes(body);
 	if (hashes instanceof Response) return hashes;
-	const b2 = ci.writer;
+	const r2 = ci.writer;
+	// Keep completed copies too, since later workers can encounter the same NAR.
+	const copies = new Map<string, Promise<boolean>>();
 	const outcomes = await each(hashes, async (hash) => {
 		const key = `${hash}.narinfo`;
-		const res = await b2.fetch(objectUrl(ci, key));
+		const res = await r2.fetch(objectUrl(ci, key));
 		if (res.status === 200) {
 			const narinfoFresh = fresh(res, now);
 			const { url } = parseNarInfo(await res.text());
-			// Copying every reused path on every push overran B2's 100 s copy timeout, so a recent pair is left as is.
+			// Skip copies while both objects have at least 23 days left.
 			if (narinfoFresh) {
-				// A one-byte GET, not a HEAD, whose refusal carries no body saying why.
-				const nar = await b2.fetch(objectUrl(ci, url), { headers: { Range: "bytes=0-0" } });
-				if (nar.status !== 200 && nar.status !== 206 && nar.status !== 404) {
-					throw new Error(`nix-public-ci answered ${await answer(nar)} to a ranged GET of ${url}`);
-				}
-				await discard(nar);
-				if (nar.status === 404) return [hash, "missing"] as const;
+				const nar = await probe(ci, r2, url);
+				if (!nar) return [hash, "missing"] as const;
 				if (fresh(nar, now)) return [hash, "refreshed"] as const;
 			}
 			// The NAR first, so a narinfo never outlives the NAR it names.
-			const held = (await touch(b2, ci, url)) && (await touch(b2, ci, key));
+			let copy = copies.get(url);
+			if (!copy) {
+				copy = touch(r2, ci, url);
+				copies.set(url, copy);
+			}
+			const held = (await copy) && (await touch(r2, ci, key));
 			return [hash, held ? "refreshed" : "missing"] as const;
 		}
 		if (res.status !== 404) throw new Error(`nix-public-ci answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
-		// A GET, as `serves` reads: no read key's HEAD is trusted to answer a miss with a 404.
-		const copy = await release.reader.fetch(objectUrl(release, key));
-		if (copy.status !== 200 && copy.status !== 404) {
-			throw new Error(`nix-public-release answered ${await answer(copy)} to GET ${key}`);
-		}
-		await discard(copy);
-		return [hash, copy.status === 200 ? "release" : "missing"] as const;
+		const copy = await probe(release, release.reader, key);
+		return [hash, copy ? "release" : "missing"] as const;
 	});
 	const missing = outcomes.filter(([, outcome]) => outcome === "missing").map(([hash]) => hash);
 	if (missing.length > 0) {
@@ -847,29 +848,33 @@ async function missing(pusher: Pusher, body: Record<string, unknown>): Promise<R
 	return json({ missing: hashes.filter((_, i) => !held[i]) });
 }
 
+/** Metadata for a push probe. Only a confirmed miss lets the caller try another bucket. */
+async function probe(cache: Bucket, r2: AwsClient, key: string): Promise<Response | null> {
+	const res = await r2.fetch(objectUrl(cache, key), { method: "HEAD" });
+	await discard(res);
+	if (res.status === 404) return null;
+	if (res.status !== 200) {
+		const id = res.headers.get("x-amz-request-id") ?? res.headers.get("cf-ray");
+		throw new Error(`${cache.name} answered ${res.status} to HEAD ${key}${id ? ` (request ${id})` : ""}`);
+	}
+	return res;
+}
+
 /**
  * Whether `cache` holds the narinfo of the path `hash` names and, in nix-public-ci, the NAR it names too: every write
- * stores or copies a NAR before its narinfo, so the lifecycle can hide the NAR a day before the narinfo, and a push
+ * stores or copies a NAR before its narinfo, so the lifecycle can expire the NAR a day before the narinfo, and a push
  * skipping that path would then fail its refresh until the narinfo expires too.
  */
 async function serves(cache: Bucket, hash: string): Promise<"whole" | "narinfo" | "absent"> {
-	// GETs, whose bodies are dropped unread: B2 answers a read key's HEAD of a missing NAR with a 403, not a 404.
-	const b2 = cache.reader;
+	const r2 = cache.reader;
 	const key = `${hash}.narinfo`;
-	const res = await b2.fetch(objectUrl(cache, key));
+	if (cache.kind !== "public-ci") return (await probe(cache, r2, key)) ? "whole" : "absent";
+	const res = await r2.fetch(objectUrl(cache, key));
 	if (res.status !== 200) {
 		if (res.status !== 404) throw new Error(`${cache.name} answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
 		return "absent";
 	}
-	if (cache.kind !== "public-ci") {
-		await discard(res);
-		return "whole";
-	}
 	const { url } = parseNarInfo(await res.text());
-	const nar = await b2.fetch(objectUrl(cache, url));
-	if (nar.status !== 200 && nar.status !== 404)
-		throw new Error(`${cache.name} answered ${await answer(nar)} to GET ${url}`);
-	await discard(nar);
-	return nar.status === 200 ? "whole" : "narinfo";
+	return (await probe(cache, r2, url)) ? "whole" : "narinfo";
 }

@@ -2699,7 +2699,9 @@ test.each([
 		],
 	},
 	{ flags: ["--arm", "B", "--cohort", "m-writer-effort"], arm: "B", cohort: "m-writer-effort", passed: [] },
-] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed">)[])(
+	{ flags: ["--plan-advice", "advised"], arm: null, cohort: null, passed: [], planAdvice: true },
+	{ flags: ["--plan-advice", "control"], arm: null, cohort: null, passed: [], planAdvice: false },
+] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed" | "planAdvice">)[])(
 	"a delegated child records its brief's routing and the sender attaches it to that child's record",
 	async ({ flags, ...assignment }) => {
 		const env = home();
@@ -2746,7 +2748,13 @@ test.each([
 		]);
 		await sendPass(deps);
 		const records = parseWorkerUpload(uploads[0]!.body).records;
-		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: routing });
+		const { planAdvice: _draw, ...legacy } = routing;
+		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: legacy });
+		const ingest = { ...ingestHome(), XDG_STATE_HOME: env.XDG_STATE_HOME };
+		queue(stopped(cwd), ingest);
+		const pass = store(ingest, [session("s1", "quest/m0/a"), session("sub", "quest/m0/a", { parent: "s1" })], []);
+		await sendPass(pass.deps);
+		expect(pass.bodies[0]!.records.find((r) => r.session === "sub")?.routing).toEqual(routing);
 	},
 );
 

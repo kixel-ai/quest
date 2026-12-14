@@ -62,7 +62,7 @@ describe("where a PR lives", () => {
 
 describe("GitHub's writes", () => {
 	/** A GitHub answering `graphql` by the mutation or query it names, recording each request. */
-	function github(node: unknown) {
+	function github(node: unknown, lost = false) {
 		const requests: { path: string; body: any }[] = [];
 		const deps: GitHubDependencies = {
 			fetch: async (input, init) => {
@@ -71,6 +71,25 @@ describe("GitHub's writes", () => {
 				requests.push({ path: `${init?.method ?? "GET"} ${url.pathname}`, body });
 				if (url.pathname === "/graphql") {
 					const query = String(body.query);
+					if (query.includes("WriteTarget"))
+						return Response.json({ data: { repository: { pullRequest: { id: "PR" } } } });
+					if (query.includes("comments(last:"))
+						return Response.json({ data: { node: { comments: { pageInfo: { endCursor: "previous" } } } } });
+					const comment = { body: "Hi", url: "https://github.com/example/project/pull/3#issuecomment-1" };
+					if (query.includes("comments(first:"))
+						return Response.json({
+							data: {
+								node: {
+									comments: {
+										nodes: body.variables.after === "previous" ? [comment] : [],
+										pageInfo: { hasNextPage: false },
+									},
+								},
+							},
+						});
+					if (lost && query.startsWith("mutation")) return new Response("", { status: 502 });
+					if (query.includes("addComment("))
+						return Response.json({ data: { addComment: { commentEdge: { node: comment } } } });
 					if (query.includes("node(id")) return Response.json({ data: { node } });
 					if (query.includes("addPullRequestReviewThreadReply"))
 						return Response.json({
@@ -78,10 +97,6 @@ describe("GitHub's writes", () => {
 						});
 					return Response.json({ data: { resolveReviewThread: { thread: { id: "T" } } } });
 				}
-				// The client lists the comments already there, to tell its own from a repeat's.
-				if (url.pathname.endsWith("/comments") && init?.method === undefined) return Response.json([]);
-				if (url.pathname.endsWith("/comments"))
-					return Response.json({ html_url: "https://github.com/example/project/pull/3#issuecomment-1" });
 				return Response.json({});
 			},
 			now: () => 0,
@@ -105,16 +120,24 @@ describe("GitHub's writes", () => {
 		expect(await writes.comment(pull(), { body: "Fixed", thread: "T" })).toBe("https://github.com/c/1");
 		await writes.resolve(pull(), "T");
 		await writes.edit(pull(), { title: null, body: "New" });
-		expect(requests.map(({ path }) => path)).toEqual([
-			"GET /repos/example/project/issues/3/comments",
-			"POST /repos/example/project/issues/3/comments",
-			"POST /graphql",
-			"POST /graphql",
-			"POST /graphql",
-			"POST /graphql",
-			"PATCH /repos/example/project/pulls/3",
+		await writes.close(pull());
+		expect(requests.every(({ path }) => path === "POST /graphql")).toBe(true);
+		const mutations = requests.filter((r) => r.body.query.startsWith("mutation"));
+		expect(mutations.map((r) => r.body.variables)).toEqual([
+			{ id: "PR", body: "Hi" },
+			{ id: "T", body: "Fixed" },
+			{ id: "T" },
+			{ id: "PR", body: "New" },
+			{ id: "PR" },
 		]);
-		expect(requests.at(-1)!.body).toEqual({ body: "New" });
+		expect(mutations.at(-1)!.body.query).toContain("closePullRequest");
+	});
+	test("confirms dropped comment, edit and close replies without writing twice", async () => {
+		const { writes, requests } = github({ title: "New", body: "", closed: true }, true);
+		expect(await writes.comment(pull(), { body: "Hi", thread: null })).toEndWith("#issuecomment-1");
+		await writes.edit(pull(), { title: "New", body: "" });
+		await writes.close(pull());
+		expect(requests.filter((r) => r.body.query.startsWith("mutation"))).toHaveLength(3);
 	});
 
 	test.each([
