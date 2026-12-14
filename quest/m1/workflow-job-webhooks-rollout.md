@@ -10,6 +10,8 @@ Decided 2026-12-13 (maintainer, `/quest-import` for [#2044](https://github.com/k
 
 - ✅ Split the GitHub App rollout and parity verification into this follow-on quest after server ingestion so the server code lands without an active `## Waiting` item, and keep `#2044` open until live ClickHouse data passes parity (matching downstream `kixel-ai/dotfiles`'s `quest/m1/runner-waits-clickhouse.md` wait condition).
 
+Decided 2026-12-13 (afk, `/quest-afk`): count workflow streams as expected only after subscription.
+
 Once the wait clears:
 
 - Include `workflow_jobs` and `workflow_runs` in Overview gap counts and the health endpoint once subscribed. Check `v_workflow_ingestion_coverage` for missing repositories and `v_workflow_jobs` for missing run metadata.
