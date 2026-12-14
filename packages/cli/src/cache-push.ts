@@ -1,6 +1,6 @@
 // `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists, or take the store paths a job built,
-// and publish the store paths Kixel Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no B2 key and no signing key.
-// The job's GitHub Actions OIDC token authorizes each request, each NAR goes straight to B2 through a presigned URL,
+// and publish the store paths Kixel Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no R2 key and no signing key.
+// The job's GitHub Actions OIDC token authorizes each request, each NAR goes straight to R2 through a presigned URL,
 // and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused at least another 23 days.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -61,13 +61,13 @@ export interface PushIO {
 export const RESEND_DELAYS = [1000, 5000];
 
 /**
- * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to four B2 calls per path (each
- * resent up to twice after a B2 `429`, `500`, or `503`), six at a time and about a second each, so without resends a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
+ * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to four R2 calls per path (each
+ * resent up to twice after an R2 `429`, `500`, or `503`), six at a time and about a second each, so without resends a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
  * timeout, where its bound of 1000 took longer.
  */
 const HASH_BATCH = 100;
 
-/** Hash batches in flight at once, each a separate Worker request with its own six B2 connections. */
+/** Hash batches in flight at once, each a separate Worker request with its own six R2 connections. */
 const QUERIES = 6;
 
 /** Paths per round of dumps, presigned uploads, and narinfos, each round ending well inside an upload URL's hour. */
@@ -373,7 +373,7 @@ async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]):
 	await each(keys, UPLOADS, async (key, signal) => {
 		const target = uploads?.[key];
 		if (target === undefined) throw new Error(`Kixel Quest presigned no upload for ${key}`);
-		// B2 answers 500 or 503 when it asks for the same request again.
+		// The first delay covers R2's one-second same-key write window.
 		const response = await resend(
 			io,
 			async () =>
@@ -383,11 +383,11 @@ async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]):
 					body: await openAsBlob(files.get(key) as string),
 					signal,
 				}),
-			(status) => status === 500 || status === 503,
+			(status) => status === 429 || status === 500 || status === 503,
 			signal,
 		);
 		const text = await response.text();
-		if (!response.ok) throw new Error(`B2 answered ${response.status} to the upload of ${key}: ${text.trim()}`);
+		if (!response.ok) throw new Error(`R2 answered ${response.status} to the upload of ${key}: ${text.trim()}`);
 	});
 }
 

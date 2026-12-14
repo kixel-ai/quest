@@ -640,15 +640,14 @@ test("parsePlanAdvice validates every required field and enum", () => {
 	);
 });
 
-test("preStartAdvice draws 75% on M/L/XL and 0% on XS/S and advice quests", () => {
+test("preStartAdvice draws 75% on M/L/XL and excludes XS/S and advice quests", () => {
 	const paths = Array.from({ length: 400 }, (_, i) => `quest/m1/item-${i}.md`);
-	expect(paths.some((p) => preStartAdvice(p, "XS", "code"))).toBe(false);
-	expect(paths.some((p) => preStartAdvice(p, "S", "code"))).toBe(false);
-	expect(paths.some((p) => preStartAdvice(p, "M", "advice"))).toBe(false);
-	expect(paths.some((p) => preStartAdvice(p, "L", "advice"))).toBe(false);
-	expect(paths.some((p) => preStartAdvice(p, "XL", "advice"))).toBe(false);
+	for (const size of ["XS", "S"] as const) expect(preStartAdvice(paths[0]!, size, "code")).toBeUndefined();
 	for (const size of ["M", "L", "XL"] as const) {
-		const rate = paths.filter((p) => preStartAdvice(p, size, "code")).length / paths.length;
+		expect(preStartAdvice(paths[0]!, size, "advice")).toBeUndefined();
+		const draws = paths.map((p) => preStartAdvice(p, size, "code"));
+		expect(new Set(draws)).toEqual(new Set([true, false]));
+		const rate = draws.filter(Boolean).length / paths.length;
 		expect(rate).toBeGreaterThan(0.65);
 		expect(rate).toBeLessThan(0.85);
 	}

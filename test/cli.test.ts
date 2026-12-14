@@ -66,7 +66,6 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 			ready: false,
 			gates: { alone: 0, jointly: 0 },
 			problems: [],
-			advise: false,
 			waits: [
 				{
 					line: expect.any(Number),
@@ -201,7 +200,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${astraMedium},${opusMedium},${neonMedium}],"advise":false}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${astraMedium},${opusMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");

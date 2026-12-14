@@ -1,3 +1,4 @@
+import { collaborator } from "./collaborator";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
@@ -81,12 +82,14 @@ class FakePull {
 	autoMerge: ObjectValue | null = null;
 	pushes: ObjectValue[] = [];
 	queueEntry: ObjectValue | null = null;
+	labelId: string | null = "L";
 	labels: string[] = [];
 	events: Event[] = [];
 	/** Mutations and label writes, in order. */
 	readonly writes: string[] = [];
 	beforeAutoMerge?: () => string | undefined;
 	afterAutoMerge?: () => void;
+	dropLabelReply = false;
 	dropLandingReply = false;
 	confirmations = 0;
 	/** The error GitHub answers `enqueuePullRequest` with, if any. */
@@ -144,7 +147,27 @@ class FakePull {
 			});
 		if (url.pathname === "/graphql") {
 			const query = String(body.query);
+			if (query.includes("collaborators(")) {
+				const login = String((body.variables as ObjectValue).login);
+				return collaborator(login, this.forbidden.has(login) ? 403 : login === "maintainer" ? "write" : 404);
+			}
+			if (query.includes("labels(first:100)"))
+				return json(200, {
+					data: {
+						node: {
+							labels: {
+								nodes: this.labels.map(() => ({ id: this.labelId })),
+								pageInfo: { hasNextPage: false },
+							},
+						},
+					},
+				});
 			const result = this.graphql(query, body.variables as ObjectValue);
+			if (
+				(this.dropLabelReply && query.includes("LabelsFromLabelable")) ||
+				(this.dropLabelReply && query.includes("addLabelsToLabelable"))
+			)
+				return json(502, {});
 			if (
 				this.dropLandingReply &&
 				result.data &&
@@ -154,23 +177,6 @@ class FakePull {
 				return json(502, {});
 			}
 			return json(200, result);
-		}
-		if (url.pathname === "/repos/example/project/issues/7/labels" && method === "POST") {
-			if (!this.viewerCanLabel) return json(403, { message: "Must have triage access" });
-			for (const name of body.labels as string[]) this.label(name);
-			this.writes.push(`add ${(body.labels as string[]).join(",")}`);
-			return json(
-				200,
-				this.labels.map((name) => ({ name })),
-			);
-		}
-		const removed = /^\/repos\/example\/project\/issues\/7\/labels\/(.+)$/.exec(url.pathname);
-		if (removed && method === "DELETE") {
-			const name = decodeURIComponent(removed[1]);
-			this.writes.push(`remove ${name}`);
-			if (!this.labels.includes(name)) return json(404, { message: "Label does not exist" });
-			this.labels = this.labels.filter((label) => label !== name);
-			return json(200, []);
 		}
 		if (/^\/repos\/example\/project\/branches\/[\w-]+$/.test(url.pathname)) return json(200, { protection: {} });
 		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
@@ -202,10 +208,6 @@ class FakePull {
 				files,
 			});
 		}
-		const asked = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(url.pathname)?.[1];
-		if (asked && this.forbidden.has(asked)) return json(403, { message: "Must have push access" });
-		if (url.pathname === "/repos/example/project/collaborators/maintainer/permission")
-			return json(200, { permission: "write" });
 		if (/^\/repos\/example\/project\/rules\/branches\/[\w-]+$/.test(url.pathname)) {
 			const checks = this.required.map((context) => ({ context }));
 			return json(200, [
@@ -224,18 +226,34 @@ class FakePull {
 				base: { ref: this.baseRef, repo: { id: 1 } },
 				head: { sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
 			});
-		if (url.pathname === "/repos/example/project/pulls/7" && method === "PATCH") {
-			this.body = String(body.body);
-			this.writes.push("edit body");
-			return json(200, {});
-		}
 		return json(404, { message: `no route for ${method} ${url.pathname}` });
 	}
 
 	private graphql(query: string, variables: ObjectValue): ObjectValue {
 		if (query.startsWith("mutation")) {
 			const name = /\{\s*(\w+)\(/.exec(query)![1];
+			if (name === "createLabel") {
+				expect(variables.repository).toBe("R");
+				expect(variables.name).toBe("quest:active");
+				this.labelId = "created";
+				return { data: { createLabel: { label: { id: this.labelId } } } };
+			}
 			if (variables.id !== "PR_7") throw new Error("mutation on the wrong PR");
+			if (name === "updatePullRequest") {
+				this.body = String(variables.body);
+				this.writes.push("edit body");
+				return { data: {} };
+			}
+			if (name === "addLabelsToLabelable" || name === "removeLabelsFromLabelable") {
+				if (!this.viewerCanLabel)
+					return { errors: [{ type: "FORBIDDEN", message: "Must have triage access" }] };
+				expect(variables.label).toBe(this.labelId);
+				const add = name === "addLabelsToLabelable";
+				if (add) this.label("quest:active");
+				else this.labels = this.labels.filter((label) => label !== "quest:active");
+				this.writes.push((add ? "add" : "remove") + " quest:active");
+				return { data: {} };
+			}
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
 			const body = variables.body ? ` ${String(variables.body)}` : "";
 			this.writes.push([name, variables.sha, method].filter(Boolean).join(" ") + body);
@@ -325,6 +343,8 @@ class FakePull {
 		return {
 			data: {
 				repository: {
+					id: "R",
+					label: this.labelId ? { id: this.labelId } : null,
 					pullRequest: {
 						id: "PR_7",
 						url: URL_,
@@ -439,6 +459,19 @@ describe("taking a PR", () => {
 		await expect(take(PR, null, pull.deps())).rejects.toThrow("Must have triage access");
 	});
 
+	test("confirms dropped label replies without repeating either mutation", async () => {
+		const pull = new FakePull();
+		pull.dropLabelReply = true;
+		const hold = await take(PR, null, pull.deps());
+		await release(PR, hold!.token, pull.deps());
+		expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
+	});
+	test("creates a missing repository label before taking the hold", async () => {
+		const pull = new FakePull();
+		pull.labelId = null;
+		expect(await take(PR, null, pull.deps())).toEqual({ label: "quest:active", token: "LabeledEvent_1" });
+		expect(pull.labelId).toBe("created");
+	});
 	test("labels it quest:active and prints the event that added the label as the token", async () => {
 		const pull = new FakePull();
 		const hold = await take(PR, null, pull.deps());

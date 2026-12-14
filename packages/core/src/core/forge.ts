@@ -6,6 +6,7 @@ import { SIZES, storedSize } from "./doc";
 import {
 	type CarriedRun,
 	type FindingOutcome,
+	parseCheckpoint,
 	type PostedCarry,
 	type PostedDispute,
 	type PostedRuling,
@@ -851,6 +852,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 		}),
 	),
 	level: maybe((value, at, strict) => oneOf(SIZES)(storedSize(value), at, strict)),
+	checkpoint: maybe((value, _at, strict) => parseCheckpoint(value, strict)),
 	disputes: maybe(
 		list(
 			shape<PostedDispute>({
@@ -896,10 +898,16 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 const reviewRun: Parse<ReviewRun> = (value, at, strict) => {
 	const { carried, ...run } = listedRun(value, at, strict);
 	if (carried === undefined) return run;
-	const { rounds, level, disputes, outcome, ...fields } = run;
+	const { rounds, level, disputes, checkpoint, outcome, ...fields } = run;
 	// A carried run repeats an earlier head's pass, so it holds nothing of a review of its own.
-	if (rounds.length > 0 || level !== undefined || disputes !== undefined || outcome === "findings open")
-		return fail(at, "a carried run with no rounds, level, disputes, or open findings");
+	if (
+		rounds.length > 0 ||
+		level !== undefined ||
+		disputes !== undefined ||
+		checkpoint !== undefined ||
+		outcome === "findings open"
+	)
+		return fail(at, "a carried run with no rounds, level, disputes, checkpoint, or open findings");
 	return { ...fields, outcome, rounds: [], carried } satisfies CarriedRun;
 };
 

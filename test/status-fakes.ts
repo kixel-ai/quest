@@ -1,3 +1,4 @@
+import { collaborator } from "./collaborator";
 // A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
 
@@ -190,16 +191,6 @@ export function setup(
 					: Response.json({ protection: { enabled: false } });
 			if (path.pathname === "/repos/example/project/rules/branches/main")
 				return Response.json(options.rules ?? []);
-			const permission = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(path.pathname);
-			if (permission) {
-				const login = decodeURIComponent(permission[1]!);
-				permissionRequests.push(login);
-				const value = (options.permissions ?? { maintainer: "admin" })[login];
-				if (value === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
-				return typeof value === "number"
-					? Response.json({ message: "Must have push access" }, { status: value })
-					: Response.json({ permission: value, user: { login } });
-			}
 			if (path.pathname === "/repos/example/project/actions/runs") {
 				if (!options.runs) throw new Error("unexpected workflow run request");
 				return Response.json({ total_count: options.runs.length, workflow_runs: options.runs });
@@ -227,6 +218,11 @@ export function setup(
 				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
 			}
 			const request = JSON.parse(String(init?.body));
+			if (request.query.includes("collaborators(")) {
+				const { login } = request.variables;
+				permissionRequests.push(login);
+				return collaborator(login, (options.permissions ?? { maintainer: "admin" })[login]);
+			}
 			// A batch reads every PR's first page of state at once, as the next state read would.
 			if (request.query.includes("query PullStates(")) {
 				queries.push(request.variables);
@@ -297,7 +293,9 @@ export function setup(
 					),
 				);
 				const read = { ...row, timelineItems: { nodes: events }, ...options.holdFields };
-				return Response.json({ data: { repository: holds ? { p1: read } : { pullRequest: read } } });
+				return Response.json({
+					data: { repository: holds ? { p1: read } : { id: "R", label: null, pullRequest: read } },
+				});
 			}
 			queries.push(request.variables);
 			texts.push(request.query);

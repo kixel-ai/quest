@@ -12,10 +12,8 @@ import {
 	retireBranch,
 } from "../core";
 import { METADATA_TTL, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import { permission } from "./permission";
 import { QUEUE_CHECK } from "./land";
-
-/** The permissions that can push. */
-const WRITE = ["admin", "maintain", "write"];
 
 /** Every open PR in `repository`, from any head repository. */
 export async function openPullRequests(github: GitHubReader, repository: Repository): Promise<OpenPull[]> {
@@ -94,13 +92,14 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 	]);
 	const pulls = rows.map(({ pull }) => pull);
 	const authors = new Map(rows.map(({ pull, author }) => [pull.url, author]));
-	const access = new Map<string, Promise<boolean | null>>();
+	const access = new Map<string, ReturnType<typeof permission>>();
 	const contributor = async (pull: OpenPull): Promise<string | null> => {
 		const author = authors.get(pull.url) ?? null;
 		if (author === null) return null;
 		let writes = access.get(author);
-		if (writes === undefined) access.set(author, (writes = canPush(github, upstream.repository, author)));
-		return (await writes) === false ? author : null;
+		if (writes === undefined) access.set(author, (writes = permission(github, upstream.repository, author)));
+		const result = await writes;
+		return "kind" in result && result.kind === "no-write" ? author : null;
 	};
 	const pushTo = all[all.length - 1];
 	const landed = new Map<string, string>();
@@ -130,21 +129,6 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 async function defaultBranchOf(github: GitHubReader, repository: Repository): Promise<string> {
 	const response = await github.request(repositoryPath(repository), { ttl: METADATA_TTL });
 	return string(object(await response.json()).default_branch);
-}
-
-/**
- * Whether `login` can push to `repository`, or `null` when the reader may not see collaborator permissions, as
- * GitHub answers someone who cannot push themselves.
- */
-async function canPush(github: GitHubReader, repository: Repository, login: string): Promise<boolean | null> {
-	const response = await github.request(
-		`${repositoryPath(repository)}/collaborators/${encodeURIComponent(login)}/permission`,
-		{ allow: [403, 404] },
-	);
-	if (response.status === 403) return null;
-	// Someone who is no collaborator, a bot or a deleted account included, cannot push.
-	if (response.status === 404) return false;
-	return WRITE.includes(string(object(await response.json()).permission));
 }
 
 /** The head commit, URL, and base branch of each PR from `head`'s `branch` that landed in `repository`, once per head it landed at ({@link landedHeads}). */

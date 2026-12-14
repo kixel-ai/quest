@@ -1,5 +1,7 @@
+import { collaborator } from "./collaborator";
 import { expect, test } from "bun:test";
 import { destination } from "../packages/cli/src/claims";
+import { permission } from "../packages/core/src/github/permission";
 import { skipped } from "../packages/cli/src/start";
 import { type Claim, type OpenPull, retirement } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
@@ -110,6 +112,35 @@ test("held reads no branches the caller already passed", async () => {
 	expect(requested.some((path) => path.includes("matching-refs"))).toBe(false);
 });
 
+test("only a truncated collaborator search without an exact login uses REST", async () => {
+	const paths: string[] = [];
+	const github = new GitHub({
+		token: "token",
+		quota: "fail",
+		now: () => 0,
+		sleep: async () => {},
+		warn: () => {},
+		fetch: async (input, init) => {
+			const path = new URL(String(input)).pathname;
+			paths.push(path);
+			if (path !== "/graphql") return Response.json({ permission: "read" });
+			const { login } = JSON.parse(String(init?.body)).variables;
+			const edges = [{ node: { login: "WRITER" }, permission: "MAINTAIN" }];
+			return Response.json({
+				data: { repository: { collaborators: { edges, pageInfo: { hasNextPage: login !== "write" } } } },
+			});
+		},
+	});
+	expect(await permission(github, upstream, "writer")).toEqual({ kind: "write" });
+	expect(await permission(github, upstream, "write")).toEqual({ kind: "no-write", role: "no" });
+	expect(await permission(github, upstream, "other")).toEqual({ kind: "no-write", role: "read" });
+	expect(paths).toEqual([
+		"/graphql",
+		"/graphql",
+		"/graphql",
+		"/repos/example/project/collaborators/other/permission",
+	]);
+});
 test("held names a claim's author as a contributor only when GitHub says they cannot push", async () => {
 	const permission: Record<string, number | string> = { writer: "write", reader: "read", gone: 404, hidden: 403 };
 	const requested: string[] = [];
@@ -119,16 +150,14 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 		now: () => 0,
 		sleep: async () => undefined,
 		warn: () => undefined,
-		fetch: async (input) => {
+		fetch: async (input, init) => {
 			const url = new URL(String(input));
 			requested.push(url.pathname);
 			if (url.pathname.endsWith("/git/matching-refs/heads/quest/")) return Response.json([]);
-			const asked = /\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
-			if (asked) {
-				const found = permission[asked[1]!]!;
-				return typeof found === "number"
-					? Response.json({ message: "no" }, { status: found })
-					: Response.json({ permission: found });
+			if (url.pathname === "/graphql") {
+				const { login } = JSON.parse(String(init?.body)).variables;
+				requested.push(login);
+				return collaborator(login, permission[login]);
 			}
 			if (url.searchParams.get("state") === "open")
 				return Response.json(
@@ -152,7 +181,7 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 	// in the listing is not named.
 	expect(found.claims.map((claim) => claim.contributor)).toEqual([null, "reader", "reader", "gone", null, null]);
 	// Each author's permission is read once.
-	expect(requested.filter((path) => path.endsWith("/collaborators/reader/permission"))).toHaveLength(1);
+	expect(requested.filter((path) => path === "reader")).toHaveLength(1);
 });
 
 test("skipped lists writers' claims alone, then each contributor's quests under one line with their newest activity", () => {

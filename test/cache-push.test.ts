@@ -1,5 +1,5 @@
 // quest cache push: building quest.toml's cache outputs, or taking the store paths given, and publishing the paths Kixel Quest's Nix cache lacks
-// through its push exchange, against a fake Kixel Quest and B2 and a fake Nix.
+// through its push exchange, against a fake Kixel Quest and R2 and a fake Nix.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -155,7 +155,7 @@ function fakeNix(log: string[], corrupt = false): Nix {
 	};
 }
 
-/** A fake Kixel Quest and B2, holding each bucket's narinfos by path hash and the NARs uploaded. */
+/** A fake Kixel Quest and R2, holding each bucket's narinfos by path hash and the NARs uploaded. */
 interface Fake {
 	held: Record<Cache, Set<string>>;
 	nars: Map<string, Buffer>;
@@ -202,14 +202,14 @@ function setup(options: { manifest?: string; claims?: Record<string, unknown>; c
 			fake.requests.push("GET token");
 			return Response.json({ value: oidc(options.claims) });
 		}
-		if (url.startsWith("https://b2.example/")) {
+		if (url.startsWith("https://r2.example/")) {
 			const key = new URL(url).pathname.slice(1);
 			fake.requests.push(`PUT ${key}`);
 			const status = failing("PUT");
 			if (status !== undefined) return new Response("<Error/>", { status });
 			const bytes = Buffer.from(await new Response(init.body).arrayBuffer());
 			const headers = init.headers as Record<string, string>;
-			// B2 refuses bytes other than the checksum the URL is bound to.
+			// R2 refuses bytes other than the checksum the URL is bound to.
 			if (headers["x-amz-checksum-sha256"] !== sha256(bytes).toString("base64"))
 				return new Response(null, { status: 400 });
 			fake.nars.set(key, bytes);
@@ -245,7 +245,7 @@ function setup(options: { manifest?: string; claims?: Record<string, unknown>; c
 					return [
 						nar,
 						{
-							url: `https://b2.example/${nar}`,
+							url: `https://r2.example/${nar}`,
 							headers: { "Content-Encoding": "identity", "x-amz-checksum-sha256": checksum },
 						},
 					];
@@ -439,15 +439,16 @@ test("a NAR other than the one Nix recorded fails the push before any upload", a
 	expect(fake.requests.filter((r) => r.startsWith("PUT") || r.includes("upload"))).toEqual([]);
 });
 
-test("a 500 from Kixel Quest and a B2 500 or 503 are sent again at most twice, nothing else", async () => {
+test("a 500 from Kixel Quest and an R2 429, 500 or 503 are sent again at most twice, nothing else", async () => {
 	const ok = setup();
 	// Only A is uploaded, so one upload takes both failures.
 	for (const path of [PATHS.b, PATHS.c, PATHS.shell]) ok.fake.held["public-ci"].add(hashOf(path));
-	ok.fake.fail.set("PUT", [503, 500]);
+	ok.fake.fail.set("PUT", [429, 500]);
 	ok.fake.fail.set("POST /push/narinfo", [500]);
 	await push(ok.dir, ok.io);
 	expect(ok.fake.sleeps).toEqual([RESEND_DELAYS[0], RESEND_DELAYS[1], RESEND_DELAYS[0]]);
 	expect(ok.fake.held["public-ci"].size).toBe(4);
+	expect(ok.fake.sleeps[0]).toBeGreaterThanOrEqual(1000);
 
 	const down = setup();
 	down.fake.fail.set("POST /push/missing", [500, 500, 500]);
@@ -461,13 +462,13 @@ test("a 500 from Kixel Quest and a B2 500 or 503 are sent again at most twice, n
 	await expect(push(bad.dir, bad.io)).rejects.toThrow("Kixel Quest answered 400 to POST /push/missing");
 	expect(bad.fake.sleeps).toEqual([]);
 
-	const b2 = setup();
-	for (const path of [PATHS.b, PATHS.c, PATHS.shell]) b2.fake.held["public-ci"].add(hashOf(path));
-	b2.fake.fail.set("PUT", [503, 503, 503]);
-	await expect(push(b2.dir, b2.io)).rejects.toThrow(/^B2 answered 503 to the upload of nar\//);
+	const r2 = setup();
+	for (const path of [PATHS.b, PATHS.c, PATHS.shell]) r2.fake.held["public-ci"].add(hashOf(path));
+	r2.fake.fail.set("PUT", [503, 503, 503]);
+	await expect(push(r2.dir, r2.io)).rejects.toThrow(/^R2 answered 503 to the upload of nar\//);
 	const forbidden = setup();
 	forbidden.fake.fail.set("PUT", [403]);
-	await expect(push(forbidden.dir, forbidden.io)).rejects.toThrow(/^B2 answered 403/);
+	await expect(push(forbidden.dir, forbidden.io)).rejects.toThrow(/^R2 answered 403/);
 	expect(forbidden.fake.sleeps).toEqual([]);
 });
 
