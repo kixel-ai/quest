@@ -13,11 +13,10 @@ import {
 	string,
 } from "@kixel-ai/quest-core/github/client";
 import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/core";
-import { mergedHolds, questBranches } from "@kixel-ai/quest-core/github/claims";
+import { questBranches } from "@kixel-ai/quest-core/github/claims";
 import { landingCheck } from "./landed";
 import { GitHubWrites } from "./writes";
 import { type Snapshot, snapshot } from "./tree";
-import type { Merged } from "./worktree";
 
 export interface ClaimDependencies {
 	/** Called only when the remote is on GitHub, so other forges need no token. */
@@ -25,19 +24,6 @@ export interface ClaimDependencies {
 	/** The forge answering reads of a repository on GitHub, such as its claims and open PRs. */
 	forge(repository: Repository): Promise<Forge>;
 	warn(message: string): void;
-}
-
-/**
- * Whether the GitHub upstream holding a repository's origin claims merged a PR whose head is or descends from a
- * commit. Only a commit no local ref reaches asks, so other removals need no token.
- */
-export function forgeMerged(deps: ClaimDependencies): Merged {
-	return async (repository, commit) => {
-		const origin = readRemote(repository, "origin");
-		if (origin === null) return false; // No forge to ask.
-		const up = await upstream(repository, origin, deps);
-		return up.github !== null && mergedHolds(up.github.client, up.github.repository, commit);
-	};
 }
 
 /** The GitHub repository an upstream's PRs and claims live on. */

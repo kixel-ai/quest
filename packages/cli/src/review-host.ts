@@ -4,7 +4,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { SIZES } from "@kixel-ai/quest-core/core";
-import { REVIEW_HARNESSES, type ReviewHarness } from "./agent";
+import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { git } from "./git";
 import { REVIEWS, type ReviewModel } from "./models";
 import {
