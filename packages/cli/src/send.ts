@@ -35,7 +35,7 @@ import {
 	unsent,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
-import { destination, isolated } from "./claims";
+import { destination, isolatedFrom } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
@@ -386,7 +386,7 @@ async function noteGroup(
 	url: string,
 	group: QueuedStop[],
 	repository: string,
-	client?: GitHub,
+	resolved?: { client: GitHub; id: number },
 ) {
 	const safe: PreparedStop[] = [];
 	for (const q of group) {
@@ -395,8 +395,8 @@ async function noteGroup(
 		const other =
 			start?.repositories.filter((name) => name !== origin && name !== pushed && name !== repository) ?? [];
 		// During backoff defer ambiguous stops until the next attempt, without contacting GitHub.
-		if (other.length && !client) continue;
-		if (client && (await separate(client, other))) {
+		if (other.length && !resolved) continue;
+		if (resolved && (await separate(resolved.client, resolved.id, other))) {
 			settle(q);
 			forget(env, groupId(q.pending), q.pending);
 			continue;
@@ -427,8 +427,8 @@ function noteStops(env: NodeJS.ProcessEnv, url: string, repository: string, safe
 	);
 }
 
-async function separate(client: GitHub, names: string[]): Promise<boolean> {
-	for (const name of names) if (await isolated(client, ownerRepo(name))) return true;
+async function separate(client: GitHub, destinationId: number, names: string[]): Promise<boolean> {
+	for (const name of names) if (await isolatedFrom(client, ownerRepo(name), destinationId)) return true;
 	return false;
 }
 
@@ -783,7 +783,10 @@ async function prepare(
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
 				// record, so a host whose records stop reaching the store still names what it saw end.
-				const safe = await noteGroup(deps.env, url, group, key(repository), client);
+				const safe = await noteGroup(deps.env, url, group, key(repository), {
+					client,
+					id: repositoryId,
+				});
 				if (safe.length) resolved.set(id, { repository, id: repositoryId, group: safe });
 				else clearBackoff(deps.env, id);
 				continue;
@@ -828,10 +831,30 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
+	// A resumed review can acquire a push remote. Only reunite its copies after both routes have
+	// resolved to the same repository, keeping unrelated stops under their own cursor and backoff.
+	const duplicateKey = (id: number, p: Pending) =>
+		JSON.stringify([id, p.origin, p.prefix, p.reviewed?.base, p.harness, p.session]);
+	const pinnedGroups = new Map<string, { group: PreparedStop[] }>();
+	for (const found of groups.values())
+		for (const { pending } of found.group)
+			if (recorded(pending)) pinnedGroups.set(duplicateKey(found.id, pending), found);
+	for (const found of groups.values()) {
+		found.group = found.group.filter((stop) => {
+			const pinned = pinnedGroups.get(duplicateKey(found.id, stop.pending));
+			if (!pinned || pinned === found) return true;
+			pinned.group.push(stop);
+			return false;
+		});
+	}
 	const current = currentNamer(client, groups.values());
 	const waits = deps.waits(since);
 	for (const [id, { repository, id: repositoryId, group: queued }] of groups) {
 		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
+		if (!queued.length) {
+			clearBackoff(deps.env, id);
+			continue;
+		}
 		const { origin, pushed } = queued[0]!.pending;
 		try {
 			// Looked up here, so a repository GitHub fails to answer for holds back only the groups it fails for.
@@ -842,11 +865,11 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const repositories = new Set([here, key(repository)]);
 			// A sub-agent's checkout pushing to a private fork of a public repository, other than where this group's
 			// pushes, never joins it, since its work belongs to that fork alone.
-			const pushes = new Set([...repositories, ...(pushed === undefined ? [] : [pushed])]);
-			const elsewhere = (named: string[]) =>
+			const elsewhere = (named: string[], push: string | undefined) =>
 				separate(
 					client,
-					named.filter((name) => !pushes.has(name)),
+					repositoryId,
+					named.filter((name) => !repositories.has(name) && name !== push),
 				);
 			const started = await currentStarts(current, exported, (harness, session) =>
 				readStarted(deps.env, harness, session),
@@ -858,7 +881,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			for (const q of queued) {
 				const session = q.deferred && byId.get(`${q.pending.harness}\0${q.pending.session}`);
 				if (session) {
-					if (await elsewhere(destinations(session))) {
+					if (await elsewhere(destinations(session), q.pending.pushed)) {
 						settle(q);
 						forget(deps.env, id, q.pending);
 						continue;
@@ -940,7 +963,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				if (own !== null && !own.some((r) => repositories.has(r))) return false;
 				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
 				// A deleted nested checkout can now resolve to its enclosing public checkout.
-				if (await elsewhere(destinations(s))) return false;
+				if (await elsewhere(destinations(s), pushed)) return false;
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;
@@ -951,7 +974,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 					return (
 						named !== null &&
 						(await current(key(named))) === here &&
-						(push === null || !(await elsewhere([key(push)])))
+						(push === null || !(await elsewhere([key(push)], pushed)))
 					);
 				}
 				// Its own start names the origin it fetched from, as a live checkout's does, or none off GitHub.

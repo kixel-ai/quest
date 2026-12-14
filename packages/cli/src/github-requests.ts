@@ -167,10 +167,17 @@ export function countGitHubRequests(
 			async (response) => {
 				// A repository's own metadata is what shows it private with a public parent.
 				const metadata = method === "GET" && response.ok && repositoryMetadata(url);
-				record(
-					await charge(response, cost),
-					sensitive(url, isolation, metadata ? await response.clone().text() : undefined),
-				);
+				const outcome = await charge(response, cost);
+				let body: string | undefined;
+				if (metadata) {
+					try {
+						body = await response.clone().text();
+					} catch (error) {
+						record("error", true);
+						throw error;
+					}
+				}
+				record(outcome, sensitive(url, isolation, body));
 				return response;
 			},
 			(error: unknown) => {

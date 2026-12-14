@@ -756,7 +756,7 @@ function forkOfAcme(deps: SendDependencies, visibility = { fork: false, parent: 
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(String(input));
 			asked.push(url.pathname);
-			if (url.pathname === "/repos/me/proj")
+			if (url.pathname === "/repos/me/proj" || url.pathname === "/repos/former/proj")
 				return new Response(
 					JSON.stringify({
 						id: 2001,
@@ -776,6 +776,32 @@ function forkOfAcme(deps: SendDependencies, visibility = { fork: false, parent: 
 	});
 	return asked;
 }
+
+test("a saved private fork follows its rename to the same served destination", async () => {
+	const env = home();
+	const root = checkout();
+	saveStarted(env, "claude", "s1", {
+		origin: "former/proj",
+		repositories: ["former/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
+	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	queue(stopped(root), env);
+	const pass = sender(env, 200, [session("s1", "fix/x", { repositories: ["me/proj"] })], undefined, [], ["me/proj"]);
+	forkOfAcme(pass.deps, { fork: true, parent: false });
+	const github = pass.deps.github;
+	pass.deps.github = () => ({
+		...github(),
+		fetch: (async (input, init) =>
+			new URL(String(input)).pathname === "/repos/me/proj/pulls"
+				? Response.json([])
+				: github().fetch(input, init)) as typeof fetch,
+	});
+	expect(await sendPass(pass.deps)).toMatchObject([{ repository: "me/proj", records: 1 }]);
+	await heartbeat(pass.deps);
+	expect(pass.beats[0]!.body.ended).toEqual([{ repository: "me/proj", harness: "claude", session: "s1" }]);
+});
 
 test("a private fork of a public repository sends nothing under its parent, while one of a private repository does", async () => {
 	for (const [parent, split] of [
@@ -3031,11 +3057,13 @@ test("a migrated stop retried for its unfinished transcript waits, as the cutove
 });
 
 test.each([
-	["after", "a.json", "z.json"],
-	["before", "z.json", "a.json"],
+	["after", "a.json", "z.json", ""],
+	["before", "z.json", "a.json", ""],
+	["after", "a.json", "z.json", "acme/other"],
+	["before", "z.json", "a.json", "acme/other"],
 ])(
-	"a session queued to both the production Worker and ingest keeps the PR either copy recorded, uploaded %s the pinned copy",
-	async (_order, first, last) => {
+	"a session queued to both the production Worker and ingest keeps the PR either copy recorded, uploaded %s the pinned copy (%s, %s, push %s)",
+	async (_order, first, last, push) => {
 		const worker = "https://kixel.quest";
 		const ingest = "https://ingest.example";
 		const endpoint = `${ingest}/ingest/records`;
@@ -3051,6 +3079,16 @@ test.each([
 		const [unpinned] = pending(env);
 		const hooks = { ...env, QUEST_INGEST_URL: ingest, QUEST_INGEST_TOKEN: "static" };
 		// Resumed later, so the ingest queue's own cutoff is later than the backlog's.
+		if (push)
+			execFileSync("git", [
+				"-C",
+				root,
+				"remote",
+				"set-url",
+				"--push",
+				"origin",
+				`https://github.com/${push}.git`,
+			]);
 		const resumed = { ...reviewed, start: start + 30 * 60_000 };
 		expect(queue({ ...resumed, pull: "https://github.com/acme/proj/pull/8", branch: "fix/y" }, hooks).queued).toBe(
 			true,

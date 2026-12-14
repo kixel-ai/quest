@@ -208,9 +208,14 @@ export async function destination(
 }
 
 /** An unreadable target cannot be ruled out as a private fork, so its sessions also stay separate. */
-export async function isolated(client: GitHub, repository: Repository): Promise<boolean> {
-	const response = await client.request(repositoryPath(repository), { allow: [403, 404, 451], ttl: METADATA_TTL });
-	return !response.ok || parseRepository(repository, await response.json()).isolated;
+export async function isolatedFrom(client: GitHub, repository: Repository, destinationId: number): Promise<boolean> {
+	const response = await client.request(repositoryPath(repository), {
+		allow: [403, 404, 451],
+		ttl: METADATA_TTL,
+	});
+	if (!response.ok) return true;
+	const target = parseRepository(repository, await response.json());
+	return target.isolated && target.id !== destinationId;
 }
 
 /** `repository` as GitHub names it now, following a rename or transfer, with its ID. */

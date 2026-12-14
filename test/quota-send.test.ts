@@ -433,6 +433,17 @@ test("ingest receives both count and sample as POST with the host token", async 
 	expect(posts.map((p) => p.samples.length).sort()).toEqual([0, 2]);
 });
 
+test("a failed metadata body read leaves a redacted route and propagates the failure", async () => {
+	const h = host();
+	const response = Response.json({});
+	await response.text();
+	const count = countGitHubRequests((async () => response) as typeof fetch, h.env, h.deps.now, () => {});
+	await expect(count("https://api.github.com/repos/me/secret")).rejects.toThrow();
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(readFileSync(hour, "utf8")).toBe(".");
+	expect(readFileSync(`${hour}.routes`, "utf8")).toBe("-\tGET :private\terror\n");
+});
+
 test("a security advisory or a private fork of a public repository is counted without naming it", async () => {
 	const h = host();
 	const answers = [
