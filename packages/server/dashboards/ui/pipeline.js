@@ -11,12 +11,14 @@ export function classifyPulls(pulls, events, polls, fresh) {
 		const poll = polls.find((x) => x.r === p.r && x.base === p.base && fresh(x.x));
 		const newer = event && (!poll || event.x > poll.x) && fresh(event.x);
 		const pos = poll?.members.indexOf(p.n) ?? -1;
-		const inferred = !p.d && !!newer && ["queued", "testing"].includes(event.s);
-		const last = inferred
-			? event
-			: !p.d && !newer && pos >= 0
-				? { s: poll.testing[pos] ? "testing" : "queued", x: poll.x }
-				: null;
+		const github = p.merge_queue ? "GitHub queue" : p.auto_merge ? "Auto-merge" : null;
+		const inferred = !p.d && !github && !!newer && ["queued", "testing"].includes(event.s);
+		let last = null;
+		if (!p.d) {
+			if (github) last = { s: github };
+			else if (inferred) last = event;
+			else if (!newer && pos >= 0) last = { s: poll.testing[pos] ? "testing" : "queued", x: poll.x };
+		}
 		return {
 			...p,
 			last,
@@ -36,6 +38,11 @@ export function queueCovered(pulls, polls, fresh) {
 				fresh(x.x) &&
 				x.members.every((n) => pulls.some((y) => y.n === n && y.base === x.base && y.s === "merging")),
 		) &&
-		pulls.every((y) => !y.inferred && polls.some((x) => x.base === y.base))
+		pulls.every(
+			(y) =>
+				!y.inferred &&
+				(y.d || (y.merge_queue != null && y.auto_merge != null)) &&
+				polls.some((x) => x.base === y.base),
+		)
 	);
 }

@@ -217,3 +217,19 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 	expect(events[9]!.detail).toContain("conflict");
 	expect(new Set(events.map((x) => x.at)).size).toBe(events.length);
 });
+
+test("the Overview reads issues and GitHub merge flags under the current repository name", async () => {
+	const old = "backlog/before";
+	const r = "backlog/after";
+	const repository_id = repositoryId(old);
+	await admit(db, old);
+	await seedIssues(db, repository_id, iso(at), [{ number: 11, title: "Import me", labels: [] }]);
+	await insert(db, "pulls", [pull({ repository: old, number: 12, auto_merge: false, merge_queue: true })]);
+	await insert(db, "repository_names", [{ repository_id, name: r, at: iso(at), source: "repository.renamed" }]);
+	at += 60_000;
+	const { data } = await get("/dashboard/overview");
+	expect(data.issues).toContainEqual(expect.objectContaining({ r, n: 11, imported: false }));
+	expect(data.prs).toContainEqual(
+		expect.objectContaining({ r, n: 12, d: false, auto_merge: false, merge_queue: true }),
+	);
+});

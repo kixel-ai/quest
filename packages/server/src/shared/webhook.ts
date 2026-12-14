@@ -14,6 +14,7 @@ export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
 export interface Webhook {
 	secret: string;
 	db: Connection;
+	queued: (pulls: ObjectValue[], installation: number) => Promise<Set<number>>;
 	tagCommit: (repository: number, tag: string, installation: number) => Promise<string>;
 	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
 	/** Seed the App's repositories from its own listing, as a membership delivery says they changed. */
@@ -27,8 +28,8 @@ export interface Webhook {
 	culprits: () => void;
 }
 
-/** The PR row used by both the initial seed and payload-only updates, in the repository with ID `repositoryId`. */
-export function pullRow(repository: string, repositoryId: number, pull: ObjectValue) {
+/** The PR row used by both the initial seed and signed updates, in the repository with ID `repositoryId`. */
+export function pullRow(repository: string, repositoryId: number, pull: ObjectValue, queued: Set<number>) {
 	const head = object(pull.head);
 	const ref = string(head.ref);
 	const claimed = claimBranch(ref);
@@ -42,6 +43,8 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 		title: pull.title,
 		state: pull.merged_at ? "merged" : pull.state,
 		draft: pull.draft,
+		auto_merge: pull.auto_merge != null,
+		merge_queue: queued.has(id(pull.number)),
 		head_ref: ref,
 		head_sha: head.sha,
 		head_repository: headRepository?.name ?? "",
@@ -61,10 +64,11 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 	};
 }
 
-async function pullEvent(db: Connection, payload: ObjectValue, event: string, delivery: string) {
+async function pullEvent({ db, queued }: Webhook, payload: ObjectValue, event: string, delivery: string) {
 	const signed = identity(payload.repository);
 	const repository = signed.name;
-	const row = pullRow(repository, signed.id, object(payload.pull_request));
+	const pull = object(payload.pull_request);
+	const row = pullRow(repository, signed.id, pull, await queued([pull], id(object(payload.installation).id)));
 	const review = event === "pull_request_review" ? object(payload.review) : null;
 	// The delivery's repository is as GitHub sent it, so it held the name by the latest instant the payload dates: its
 	// PR's update, a review's submission, or the repository's own update, which a rename moves. v_repository_aliases drops
@@ -209,7 +213,7 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 			);
 		} else if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
 		else {
-			await pullEvent(config.db, payload, event, delivery);
+			await pullEvent(config, payload, event, delivery);
 			config.culprits();
 		}
 	} else if (event === "issues") {

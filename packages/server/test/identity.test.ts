@@ -77,6 +77,7 @@ beforeAll(async () => {
 				secret: "secret",
 				seed: tracker(db, listing, ["kq"], () => clock).seed,
 				resolve,
+				queued: async () => new Set<number>(),
 				tagCommit: async () => {
 					throw new Error("unexpected release");
 				},
@@ -162,6 +163,7 @@ async function installed(
 
 /** A merged fix's delivery, opened and merged at the instants given. */
 const merged = (repository: [number, string], number: number, body: string, opened: number, merged: number) => ({
+	installation: { id: 1 },
 	action: "closed",
 	pull_request: {
 		number,

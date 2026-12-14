@@ -19,6 +19,7 @@ let db: Connection;
 let reader: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let refWrite: Promise<void> | undefined;
+const nativeQueue = new Set<number>();
 let tagReads = 0;
 let seeds = 0;
 let seedFailure: Error | undefined;
@@ -57,6 +58,7 @@ beforeAll(async () => {
 				},
 				resolve: async () => null,
 				culprits: () => void culprits.schedule(),
+				queued: async () => nativeQueue,
 				tagCommit: async (id, tag, installation) => {
 					expect([id, tag, installation]).toEqual([repositoryId("other/lib"), "v2", 3]);
 					tagReads++;
@@ -311,6 +313,7 @@ const event = (pr: object, action: string, review?: object) =>
 	Buffer.from(
 		JSON.stringify({
 			action,
+			installation: { id: 1 },
 			pull_request: pr,
 			review,
 			repository: { id: repositoryId(repo), full_name: repo },
@@ -413,6 +416,7 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 		Buffer.from(
 			JSON.stringify({
 				action: "closed",
+				installation: { id: 1 },
 				pull_request: {
 					...fix,
 					number,
@@ -486,6 +490,7 @@ test("a reference admitted after its fix merged has its culprit read once, as th
 	const merged = Buffer.from(
 		JSON.stringify({
 			action: "closed",
+			installation: { id: 1 },
 			pull_request: {
 				...fix,
 				number: 80,
@@ -530,6 +535,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 		Buffer.from(
 			JSON.stringify({
 				action: "closed",
+				installation: { id: 1 },
 				pull_request: {
 					...fix,
 					number: 7,
@@ -694,6 +700,7 @@ test("an incident reads the same whether its fixes arrive by webhook or import, 
 					const bytes = Buffer.from(
 						JSON.stringify({
 							action: "closed",
+							installation: { id: 1 },
 							pull_request: github(number, k, incident),
 							repository: { id: QUEST, full_name: "kixel-ai/quest" },
 							sender: { login: "actor" },
@@ -788,6 +795,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 			Buffer.from(
 				JSON.stringify({
 					action,
+					installation: { id: 1 },
 					pull_request: p,
 					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
@@ -860,6 +868,7 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 			Buffer.from(
 				JSON.stringify({
 					action,
+					installation: { id: 1 },
 					pull_request: p,
 					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
@@ -951,6 +960,7 @@ test("a quest merged into another base stays claimed, by its branch and then its
 			Buffer.from(
 				JSON.stringify({
 					action,
+					installation: { id: 1 },
 					pull_request: p,
 					repository: { id, full_name: repository },
 					sender: { login: "actor" },
@@ -1089,11 +1099,14 @@ test("signed issue deliveries update seeded repositories through label changes a
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
 	await sendIssue("labeled", 2, { labels: [{ name: "Quest" }] });
 	expect(await open()).toEqual([{ number: 3, labels: ["quest"] }]);
-	await sendIssue("closed", 3, { state: "closed" });
+	await sendIssue("unlabeled", 3, { labels: [] });
+	await sendIssue("labeled", 2, { labels: [{ name: "Quest" }] });
+	expect(await open()).toEqual([{ number: 3, labels: [] }]);
+	await sendIssue("closed", 4, { state: "closed" });
 	expect(await open()).toEqual([]);
-	await sendIssue("reopened", 4);
+	await sendIssue("reopened", 5);
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
-	await sendIssue("transferred", 5, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
+	await sendIssue("transferred", 6, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
 	expect(await open()).toEqual([{ number: 7, labels: ["bug"] }]);
 });
 
@@ -1199,4 +1212,41 @@ test("lockfile edges select root inputs and reject missing nodes", () => {
 		{ input_name: "alias", upstream_repository: "org/lib", locked_rev: sha(1), locked_ref: "" },
 	]);
 	expect(() => pins(lock("missing"))).toThrow();
+});
+
+test("signed PR updates carry auto-merge and native membership through review and close", async () => {
+	const number = 106;
+	let tick = 0;
+	async function update(action: string, change: object = {}) {
+		const pull = {
+			...fix,
+			number,
+			draft: false,
+			updated_at: new Date(Date.parse(old) + ++tick * 1000).toISOString(),
+			...change,
+		};
+		const review = action === "submitted" ? { state: "APPROVED", submitted_at: pull.updated_at } : undefined;
+		expect(
+			(
+				await deliver(
+					review ? "pull_request_review" : "pull_request",
+					event(pull, action, review),
+					"state-" + tick,
+				)
+			).status,
+		).toBe(204);
+		return rows(db, "SELECT draft,auto_merge,merge_queue FROM v_open_prs WHERE number=106");
+	}
+	const ready = { draft: false, auto_merge: false, merge_queue: false };
+	expect(await update("opened", { draft: true })).toEqual([{ ...ready, draft: true }]);
+	expect(await update("ready_for_review")).toEqual([ready]);
+	expect(await update("auto_merge_enabled", { auto_merge: {} })).toEqual([{ ...ready, auto_merge: true }]);
+	expect(await update("auto_merge_disabled", { auto_merge: null })).toEqual([ready]);
+	nativeQueue.add(number);
+	expect(await update("enqueued")).toEqual([{ ...ready, merge_queue: true }]);
+	expect(await update("submitted")).toEqual([{ ...ready, merge_queue: true }]);
+	nativeQueue.delete(number);
+	expect(await update("dequeued")).toEqual([ready]);
+	expect(await update("closed", { state: "closed" })).toEqual([]);
+	await culprits.schedule();
 });

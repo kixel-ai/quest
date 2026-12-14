@@ -3862,8 +3862,9 @@ table's comment in `quest query --schema` shows.
 
 Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
-tree and root `flake.lock` pins, latest stable release, open issues, open PRs, and upstream claim refs that did
-not land. Enable Issues read permission and issue and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
+tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue
+membership), and upstream claim refs that did not land. Enable Issues and Pull requests read permissions and
+issue, pull request, review and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
 import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
 
 ### Engineering dashboard
@@ -3873,8 +3874,10 @@ dashboard is disabled. Cloudflare Access protects the page, assets and named rea
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
 
 Overview compares complete UTC days and shows current repository status. Select a count for details,
-or open Quest log for milestones. Watch shows PR waits and recent session records. Pipeline distinguishes
-fresh queue polls from inferred membership. Models shows cost and quality by role, size and effort.
+or open Quest log for milestones. Watch shows PR waits and recent session records. Overview and Pipeline count drafts first. Merging includes
+GitHub auto-merge, GitHub's native queue and queued or testing Quest candidates. Ready covers the remaining
+open PRs. An asterisk marks inferred or partial totals and a dash means unknown coverage. Signed PR and
+review deliveries refresh native membership by GraphQL for open, non-draft PRs. Models shows cost and quality by role, size and effort.
 Performance separates host samples, sender heartbeats, GitHub limits and cache sources. Sources lists
 ingestion times and the searchable ClickHouse catalog. Detailed reports run on demand.
 

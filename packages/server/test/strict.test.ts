@@ -58,6 +58,7 @@ beforeAll(async () => {
 				seed: async () => {},
 				resolve: async () => null,
 				culprits: () => {},
+				queued: async () => new Set<number>(),
 				tagCommit: async () => {
 					throw new Error("unexpected release");
 				},
@@ -125,6 +126,7 @@ test("a webhook delivery fails so GitHub redelivers it when a column its rows ca
 			action: "opened",
 			repository,
 			sender: { login: "actor" },
+			installation: { id: 1 },
 			pull_request: {
 				number: 1,
 				title: "t",
