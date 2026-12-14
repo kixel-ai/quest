@@ -412,8 +412,8 @@ interface Keyed {
 }
 
 /** `quest check`'s findings on `commit`, failing on a tree it cannot read, such as one with no quests. */
-function treeCheck(dir: string, commit: string, removed?: string): Keyed[] {
-	const tree = committedSources(dir, commit, null);
+export function treeCheck(dir: string, commit: string, removed?: string, links: "skip" | "follow" = "skip"): Keyed[] {
+	const tree = committedSources(dir, commit, null, links);
 	const sources = tree.sources.filter(({ path }) => path !== removed);
 	const exists = (path: string) => path !== removed && tree.exists(path);
 	const docs = sources.map((source) => parse(source.path, source.text));
@@ -423,18 +423,7 @@ function treeCheck(dir: string, commit: string, removed?: string): Keyed[] {
 			{ lines: source.text.split(/\r\n?|\n/), entries: docs[index].entries },
 		]),
 	);
-	// The repository's quest.toml and flake.nix, as `quest check` reads them from the working tree.
-	const blob = (path: string): RootFile => {
-		const entry = git(dir, ["ls-tree", commit, "--", path]);
-		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);
-		if (entry.stdout === "") return null;
-		// A link, as `quest check` reads it, is the link and not its target.
-		if (entry.stdout.startsWith("120000 ")) return { kind: "link" };
-		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`]);
-		if (read.status !== 0) throw new Error(`git cat-file ${commit}:${path}: ${read.stderr.trim()}`);
-		return { kind: "file", text: read.stdout };
-	};
-	const manifest = manifestProblems(blob).map((problem): Keyed => {
+	const manifest = manifestProblems(committedRoot(dir, commit)).map((problem): Keyed => {
 		const [, line, message] = /^[^:]+(?::(\d+):\d+)?: (.*)$/s.exec(problem)!;
 		const finding = { path: MANIFEST_FILE, line: line === undefined ? null : Number(line), message: message! };
 		return { finding, key: `${MANIFEST_FILE}\0${message}\0` };
@@ -448,6 +437,20 @@ function treeCheck(dir: string, commit: string, removed?: string): Keyed[] {
 		return { finding, key: `${finding.path}\0${finding.message}\0${text}` };
 	});
 	return [...quests, ...manifest];
+}
+
+/** How to read a file at the root of `commit`, a commit or a tree, as `quest check` reads the working tree's. */
+function committedRoot(dir: string, commit: string): (path: string) => RootFile {
+	return (path) => {
+		const entry = git(dir, ["ls-tree", commit, "--", path]);
+		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);
+		if (entry.stdout === "") return null;
+		// A link, as `quest check` reads it, is the link and not its target.
+		if (entry.stdout.startsWith("120000 ")) return { kind: "link" };
+		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`]);
+		if (read.status !== 0) throw new Error(`git cat-file ${commit}:${path}: ${read.stderr.trim()}`);
+		return { kind: "file", text: read.stdout };
+	};
 }
 
 /** `treeCheck` on a commit the head is screened against, where an unreadable tree screens nothing. */

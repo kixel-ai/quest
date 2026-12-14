@@ -15,8 +15,8 @@ import {
 	reviewSection,
 } from "@kixel-ai/quest-core/core";
 import { recorded } from "./models-record";
-import { type ClaimDependencies, has, same } from "./claims";
-import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
+import { type ClaimDependencies, ensure, same } from "./claims";
+import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-core/github/claims";
 import {
 	CLOCK_SKEW,
 	GitHub,
@@ -27,18 +27,21 @@ import {
 	repositoryPath,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { authorAccess, pullAuthor } from "@kixel-ai/quest-core/github/signals";
+import { authorAccess } from "@kixel-ai/quest-core/github/signals";
 import {
 	type Attested,
 	REVIEW_CONTEXT,
 	type Security,
+	type WriterComment,
 	attestation,
 	bodyDigest,
 	carriedReview,
+	flaggedDecisions,
 	reviewTarget,
 	securityFinding,
+	writerComments,
 } from "@kixel-ai/quest-core/github/review-trust";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { version } from "./version";
 import type { Fork } from "./sessions";
 import { contains } from "./land";
@@ -342,6 +345,10 @@ const PREFLIGHT = `query ReviewPreflight($owner: String!, $name: String!, $numbe
 	}
 }`;
 
+function notFound(error: unknown) {
+	return error instanceof GitHubGraphQLError && error.types.length === 1 && error.types[0] === "NOT_FOUND";
+}
+
 /** Resolve fresh permissions and the selected ref together, following only parents that keep quests. */
 async function reviewRemote(top: string, name: string, deps: ClaimDependencies, selection: number | string) {
 	const remote = requireRemote(top, name);
@@ -360,13 +367,7 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 			});
 		// A number on the upstream need not exist on the fork. GitHub rejects the entire query in that case.
 		const data = await query(pull).catch((error: unknown) => {
-			if (
-				pull &&
-				error instanceof GitHubGraphQLError &&
-				error.types.length === 1 &&
-				error.types[0] === "NOT_FOUND"
-			)
-				return query(false);
+			if (pull && notFound(error)) return query(false);
 			throw error;
 		});
 		const info = object(data.repository);
@@ -398,11 +399,55 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 	const self = await read(fetched);
 	const head = pushed && !same(pushed, self.repository) ? await read(pushed, false) : self;
 	let up = self;
-	while (up.parent && !up.isolated && (await has(client, up.parent, "quest/README.md"))) up = await read(up.parent);
-	return { client, fetched: self.repository, head, up };
+	while (up.parent && !up.isolated) {
+		const data = await client
+			.graphql(
+				`query QuestParent($owner:String!, $repo:String!) {
+			repository(owner:$owner,name:$repo) { object(expression:"HEAD:quest/README.md") { oid } }
+		}`,
+				{ ...up.parent },
+			)
+			.catch((error: unknown) => {
+				if (notFound(error)) return null;
+				throw error;
+			});
+		if (data === null || data.repository === null || object(data.repository).object === null) break;
+		up = await read(up.parent);
+	}
+	return { client, remote: name, fetched: self.repository, head, up };
 }
 
 type GitHubRemote = NonNullable<Awaited<ReturnType<typeof reviewRemote>>>;
+
+async function snapshot(client: GitHub, repository: Repository, number: number): Promise<ObjectValue> {
+	const data = await client.graphql(
+		`query ReviewPull($owner:String!, $repo:String!, $number:Int!) {
+		repository(owner:$owner, name:$repo) {
+			nameWithOwner
+			pullRequest(number:$number) {
+				number state body author { __typename login } authorAssociation
+				headRefOid baseRefName mergeCommit { oid }
+			}
+		}
+	}`,
+		{ ...repository, number },
+	);
+	const repo = object(data.repository);
+	const pull = object(repo.pullRequest);
+	const name = `${repository.owner}/${repository.repo}`;
+	if (pull.number !== number)
+		throw new Error(`GitHub returned a different PR for https://github.com/${name}/pull/${number}`);
+	return { ...pull, nameWithOwner: string(repo.nameWithOwner) };
+}
+
+function bodyOf(data: ObjectValue) {
+	return data.body === "" ? "" : string(data.body);
+}
+
+async function snapshotAuthor(client: GitHub, repository: Repository, data: ObjectValue) {
+	const access = await authorAccess(client, repository, data.author, data.authorAssociation);
+	return { login: access?.login ?? "ghost", writer: access?.access === "write", body: bodyOf(data) };
+}
 
 /** Resolve --pr from one GitHub snapshot, without looking for a branch the checkout holds. */
 export async function selectPull(root: string, value: string, baseRef: string | undefined, deps: ClaimDependencies) {
@@ -430,19 +475,6 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	const fork = !same(github.up.repository, repository);
 	if (fork && !same(github.head.repository, repository)) throw new ReviewInputError(`--base does not target ${name}`);
 	const url = `https://github.com/${name}/pull/${number}`;
-	const snapshot = async () => {
-		const data = object(
-			await (await github.client.request(`${repositoryPath(repository)}/pulls/${number}`)).json(),
-		);
-		if (data.state !== "open") throw new ReviewInputError(`${url} is not open`);
-		const target = object(data.base);
-		if (data.number !== number || string(object(target.repo).full_name).toLowerCase() !== name)
-			throw new Error(`GitHub returned a different PR for ${url}`);
-		const head = object(data.head);
-		const sha = string(head.sha);
-		if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`invalid head SHA for ${url}`);
-		return { data, head: sha, base: string(target.ref) };
-	};
 	const data = (fork ? github.head : github.up).pr;
 	if (!data || data.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 	if (data.number !== number) throw new Error(`GitHub returned a different PR for ${url}`);
@@ -454,13 +486,8 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	if (!/^[0-9a-f]{40}$/.test(selected.head)) throw new Error(`invalid head SHA for ${url}`);
 	if (parseBase(top, `${remote}/${selected.base}`).remote !== remote || (base && base.branch !== selected.base))
 		throw new ReviewInputError(`--base must target ${name}'s ${selected.base} branch`);
-	const access = await authorAccess(github.client, repository, data.author, data.authorAssociation);
-	const author = {
-		login: access?.login ?? "ghost",
-		writer: access?.access === "write",
-		body: typeof data.body === "string" ? data.body : "",
-	};
-	const pull = reviewPull(github, { url, number }, selected.base, fork);
+	const author = await snapshotAuthor(github.client, repository, data);
+	const pull = reviewPull(top, github, { url, number }, selected.base, fork);
 	return {
 		...pull,
 		ref: `${remote}/${selected.base}`,
@@ -469,10 +496,13 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 		author: async () => author,
 		body: async () => author.body,
 		async verify(body: string | undefined) {
-			const now = await snapshot();
-			if (now.head !== selected.head || now.base !== selected.base)
+			const now = await snapshot(github.client, repository, number);
+			if (string(now.nameWithOwner).toLowerCase() !== name)
+				throw new Error(`GitHub returned a different PR for ${url}`);
+			if (now.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
+			if (now.headRefOid !== selected.head || now.baseRefName !== selected.base)
 				throw new Error(`${url} changed head or base during review; review it again`);
-			if (body !== undefined && (now.data.body ?? "") !== body)
+			if (body !== undefined && now.body !== body)
 				throw new Error(`the PR body changed since this run read it, so ${url} needs a review that reads it`);
 		},
 	};
@@ -483,7 +513,7 @@ type ReviewSource = ClaimDependencies & { selected?: Awaited<ReturnType<typeof s
 /**
  * The open PR from `branch` into the base `<remote>/<branch>` names, or why there is none: the one from the repository
  * the base's remote pushes to, else the only one from any repository whose head `HEAD` contains, as a maintainer's
- * checkout of a contributor's fork PR finds it. The list comes from the forge, and the body from the PR itself.
+ * checkout of a contributor's fork PR finds it. Read the body afresh after selecting the PR.
  */
 async function openPull(
 	root: string,
@@ -506,7 +536,7 @@ async function openPull(
 			skipped: `for a PR into ${name}, pass a base on a remote that fetches from it`,
 			canPush: github.head.push,
 		};
-	const candidates = pullsFrom((await (await deps.forge(repository)).pulls(repository)).value, branch).filter(
+	const candidates = pullsFrom(await openPullRequests(github.client, repository), branch).filter(
 		(each) => each.base === base,
 	);
 	const own = candidates.find((each) => each.head?.toLowerCase() === name);
@@ -520,7 +550,7 @@ async function openPull(
 	// The base must be the fork's own branch, which the remote fetches only when it fetches from the fork itself.
 	const fetchesHead = same(github.fetched, head);
 	if (pull === undefined && held.length === 0 && !same(head, repository) && fetchesHead) {
-		pull = pullsFrom((await (await deps.forge(head)).pulls(head)).value, branch).find(
+		pull = pullsFrom(await openPullRequests(github.client, head), branch).find(
 			(each) => each.base === base && each.head?.toLowerCase() === name,
 		);
 		if (pull !== undefined) {
@@ -543,18 +573,44 @@ async function openPull(
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
 			canPush: github.up.push,
 		};
-	return reviewPull(github, pull, base, fork);
+	return reviewPull(top, github, pull, base, fork);
 }
 
 function reviewPull(
+	root: string,
 	github: GitHubRemote,
 	pull: { url: string; number: number },
 	base: string,
 	fork: boolean,
 ): ReviewPull {
 	const { repository, id, push, tip, isolated } = fork ? github.head : github.up;
-	// GitHub lists statuses newest first, across all contexts and diffs. Stop at the first matching status.
+	// StatusContext exposes only an opaque node ID. Our write supplies its numeric ordering ID.
+	let written: { id: number; node: string } | undefined;
 	const latest = async (sha: string, target?: string): Promise<ReviewStatus | null> => {
+		const data = await github.client.graphql(
+			`query LatestReview($owner:String!, $repo:String!, $sha:GitObjectID!) {
+			repository(owner:$owner, name:$repo) {
+				object(oid:$sha) { ... on Commit { status { context(name:"${REVIEW_CONTEXT}") {
+					id state description targetUrl createdAt
+				} } } }
+			}
+		}`,
+			{ ...repository, sha },
+		);
+		const status = object(object(data.repository).object).status;
+		if (status === null || object(status).context === null) return null;
+		const context = object(object(status).context);
+		if (written && context.id === written.node && (target === undefined || context.targetUrl === target))
+			return {
+				id: written.id,
+				node_id: written.node,
+				state: string(context.state).toLowerCase(),
+				description: context.description === null ? null : string(context.description),
+				target_url: context.targetUrl === null ? null : string(context.targetUrl),
+				created_at: string(context.createdAt),
+			};
+		// Another diff can hide ours. Another node can also be an older write still visible during replication.
+		// Only REST exposes history and numeric order, including two writes within the same second.
 		for (
 			let next: string | undefined = `${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`;
 			next;
@@ -577,21 +633,29 @@ function reviewPull(
 		location: fork ? "fork" : isolated ? "isolated" : "upstream",
 		canPush: push,
 		reader: github.client,
-		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
-		// GitHub the body comes fresh from the PR itself, on the person's token.
-		body: async () =>
-			(object(await (await github.client.request(`${repositoryPath(repository)}/pulls/${pull.number}`)).json())
-				.body as string | null) ?? "",
+		body: async () => bodyOf(await snapshot(github.client, repository, pull.number)),
 		baseTip: tip,
+		// GraphQL Comparison exposes no merge base. Use the fork's live tip, even when the fetch URL is a mirror.
 		mergeBase: async (sha) => {
-			const response = await github.client.request(
-				`${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}?per_page=1`,
-				{ allow: [404, 422] },
+			const data = await github.client.graphql(
+				`query ReviewBase($owner:String!, $repo:String!, $ref:String!) {
+				repository(owner:$owner, name:$repo) { ref(qualifiedName:$ref) { target { oid } } }
+			}`,
+				{ ...repository, ref: `refs/heads/${base}` },
 			);
-			if (!response.ok) return null;
-			return String(object(object(await response.json()).merge_base_commit).sha);
+			const ref = object(data.repository).ref;
+			if (ref === null) return null;
+			const oid = string(object(object(ref).target).oid);
+			ensure(root, github.remote, oid);
+			try {
+				return git(root, ["merge-base", oid, sha]);
+			} catch (error) {
+				if (error instanceof GitError && error.status === 1) return null;
+				throw error;
+			}
 		},
-		author: () => pullAuthor(github.client, repository, pull.number),
+		author: async () =>
+			snapshotAuthor(github.client, repository, await snapshot(github.client, repository, pull.number)),
 		// The status goes on the person's own token, which the land gate counts only when it can push.
 		attest: async ({ head: sha, from, state, description, resend, landed }) => {
 			const { client } = github;
@@ -612,8 +676,9 @@ function reviewPull(
 				...(resend && { resend }),
 			});
 			if (response.ok) {
-				const written = object(await response.json());
-				return { id: statusId(written.id), node: string(written.node_id) };
+				const result = object(await response.json());
+				written = { id: statusId(result.id), node: string(result.node_id) };
+				return written;
 			}
 			const message = String(object(await response.json()).message);
 			if (response.status === 422)
@@ -639,8 +704,8 @@ function reviewPull(
 export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
 	const [owner, repo] = pull.repository.split("/");
 	const github = new GitHub(deps.github());
-	const response = await github.request(`${repositoryPath({ owner, repo })}/pulls/${pull.number}`);
-	return (await landedHeads(github, { owner, repo }, object(await response.json()))).length > 0;
+	const data = await snapshot(github, { owner, repo }, pull.number);
+	return (await landedHeads(github, { owner, repo }, data)).length > 0;
 }
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
@@ -668,15 +733,24 @@ export async function pullOn(
 		: { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/** Read the author and PR body together so an acceptance can check the context of the last review. */
+/**
+ * Read the author and PR body together so an acceptance can check the context of the last review, with the comments,
+ * review bodies, and inline review comments writers left on the PR, oldest first, which a reviewer's sandbox cannot
+ * verify.
+ */
 export async function reviewAuthor(
 	root: string,
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
-): Promise<(Contributor & { writer: boolean }) | null> {
+): Promise<(Contributor & { writer: boolean; comments: WriterComment[] }) | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
-	return "skipped" in pull ? null : pull.author();
+	if ("skipped" in pull) return null;
+	const [owner, repo] = pull.repository.split("/") as [string, string];
+	const author = await pull.author();
+	const comments =
+		pull.canPush === false ? [] : await writerComments(pull.reader, { owner, repo, number: pull.number });
+	return { ...author, comments };
 }
 
 /**
@@ -816,13 +890,6 @@ export async function recordRounds(
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const security = await securityOf(reviewed);
-	const attest = (state: "success" | "failure", unrecorded = false) =>
-		pull.attest({
-			head: reviewed.head,
-			from: mergeBase,
-			state,
-			description: attestation(outcome, unrecorded, security),
-		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
 	if (pull.location !== "upstream") {
@@ -836,6 +903,21 @@ export async function recordRounds(
 				},
 			};
 	}
+	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them, including
+	// those a writer's earlier status on the PR attests that this checkout's state never saw, as from another clone. A
+	// token that cannot push sets no status that counts, so it reads none.
+	const decisions =
+		(reviewed.decisions?.length ?? 0) > 0 ||
+		(outcome !== "findings open" &&
+			pull.canPush !== false &&
+			(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base })));
+	const attest = (state: "success" | "failure", unrecorded = false) =>
+		pull.attest({
+			head: reviewed.head,
+			from: mergeBase,
+			state,
+			description: attestation(outcome, unrecorded, security, decisions),
+		});
 	const at = { repository: pull.repository, number: pull.number };
 	// Pin sessions to the PR repository so upload never walks from a private fork to its public parent.
 	const on = {
@@ -950,7 +1032,7 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description: attestation(outcome, false, security),
+			description: attestation(outcome, false, security, decisions),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
@@ -1018,11 +1100,16 @@ export async function recordCarry(
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
 	const outcome = attested.outcome;
+	// A trivial edit after the review cannot drop the decisions it flagged, nor those any other writer's status on the
+	// PR attests, as a pass of a later diff that flagged one, since the carried pass may predate them.
+	const decisions =
+		attested.decisions === true ||
+		(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base }));
 	const failed = await pull.attest({
 		head: carry.head,
 		from: carry.mergeBase,
 		state: "failure",
-		description: attestation(outcome, true, { carried: carry.from }),
+		description: attestation(outcome, true, { carried: carry.from }, decisions),
 	});
 	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
 	const run: CarriedRun = {
@@ -1050,7 +1137,7 @@ export async function recordCarry(
 		head: carry.head,
 		from: carry.mergeBase,
 		failure: failed.id,
-		description: attestation(outcome, false, { carried: carry.from }),
+		description: attestation(outcome, false, { carried: carry.from }, decisions),
 	});
 	return passed === null ? { url: pull.url, attested } : { url: pull.url, attested, status: passed };
 }

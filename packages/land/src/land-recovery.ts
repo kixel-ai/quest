@@ -1,7 +1,7 @@
 // Recover a dropped pick only from deterministic evidence. Persist the chosen head before a leased push.
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { check, DANGLING, type LandingReceipt, parse, Refusal } from "@kixel-ai/quest-core/core";
+import { DANGLING, type LandingReceipt, Refusal, UNSIZED } from "@kixel-ai/quest-core/core";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -14,7 +14,7 @@ import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-core/github/review-trust";
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import { UNREFUSED } from "../../cli/src/hold";
-import { committedSources } from "../../cli/src/tree";
+import { treeCheck } from "../../cli/src/landed";
 import { push, remoteHead } from "./land-head";
 import { readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
 import { tryGit, contains, enqueue, type RemoteRead } from "../../cli/src/land";
@@ -165,17 +165,20 @@ export function readRemoval(state: string, number: number): Removal | undefined 
 export function endPick(state: string, number: number, pick: string): void {
 	if (requeuedHeads(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
 }
-/** Whether every quest link in `tree` resolves, as `quest check` reads it. */
-function resolves(root: string, tree: string): boolean {
-	let read: ReturnType<typeof committedSources>;
+/** The watcher may know rules the repository's pin doesn't. Only unrelated base findings can stay. */
+function repaired(root: string, base: string, tree: string): boolean {
 	try {
-		read = committedSources(root, tree, null);
+		const known = new Set(treeCheck(root, base, undefined, "follow").map(({ key }) => key));
+		return treeCheck(root, tree, undefined, "follow").every(
+			({ finding, key }) =>
+				finding.message !== UNSIZED && !finding.message.startsWith(`${DANGLING}: `) && known.has(key),
+		);
 	} catch {
 		return false;
 	}
-	const docs = read.sources.map((source) => parse(source.path, source.text));
-	return !check(docs, read.exists).some((finding) => finding.message.startsWith(`${DANGLING}:`));
 }
+
+const unrepaired = (base: Base) => `merging ${base.ref} at ${base.sha} still leaves quest check findings`;
 
 const MERGER = "quest land watch";
 /** A job's status while it waits for a runner, which `failingJobs` reports as its conclusion. */
@@ -210,10 +213,15 @@ async function repair(
 		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };
 	}
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
-	const relink = !conflict && readFileSync(removal.log, "utf8").includes(`: ${DANGLING}: /`);
+	const log = conflict ? "" : readFileSync(removal.log, "utf8");
+	// A base that opts in removes an epic the merge empties, which `quest check` reports as unsized, link or not.
+	const relink = log.includes(`: ${DANGLING}: /`) || log.includes(`: ${UNSIZED}`);
 	if ((conflict || relink) && !contains(root, base.sha, head)) {
 		const merged = mergeBase(root, head, base.sha);
-		if ("head" in merged && (conflict || (merged.pruned.length > 0 && resolves(root, merged.tree))))
+		const edited = "head" in merged && merged.pruned.length + merged.emptied.length > 0;
+		// A generate pass would merge and prune the same tree again, so it must not publish a repair that failed here.
+		if (edited && !repaired(root, base.sha, merged.tree)) throw new Handback(unrepaired(base));
+		if ("head" in merged && (conflict || edited))
 			return {
 				kind: "merge",
 				head: merged.head,
@@ -223,6 +231,8 @@ async function repair(
 	if (!generatedBy(state, number, head) || !contains(root, base.sha, head)) {
 		const pass = generation(root, head, base.sha);
 		if ("merge" in pass) {
+			// Settling a generated-file conflict lets the merge prune, which the conflicted merge above never reached.
+			if (pass.emptied.length > 0 && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
 			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
 			if (context.running) return;
 			await refuseContributor(github, repository, entry, base.ref);
@@ -231,6 +241,10 @@ async function repair(
 				event: removal.event,
 				done: regenerate(root, state, number, pass, generator, conflict).then(
 					(next) => {
+						if (next && pass.emptied.length && !repaired(root, base.sha, next)) {
+							job.result = { error: new Handback(unrepaired(base)) };
+							return;
+						}
 						job.result = next
 							? {
 									repair: {

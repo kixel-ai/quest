@@ -17,9 +17,10 @@ import type { Body, Endpoint } from "../src/wire";
 // Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
 // `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
+// `quest review` names a carried finding's carrier once this server has deployed (quest/m0/telemetry/carried-dispute-sender.md).
 type Unsent = {
 	records: "breakerVerdict";
-	reviews: "risk" | "checkpoint";
+	reviews: "risk" | "checkpoint" | "carriedTo";
 	decisions: "outcome" | "disputes";
 };
 

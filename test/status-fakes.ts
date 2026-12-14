@@ -143,6 +143,8 @@ export function setup(
 		 * The latest `quest review` status on each commit of the PR, the later listed the later set; none by default.
 		 */
 		statuses?: Record<string, Node>;
+		history?: Record<string, Node[]>;
+		formerHeads?: Record<string, string[] | null>;
 		/** The status GitHub refuses every merge-base compare with, instead of naming `MERGE_BASE`. */
 		mergeBase?: number;
 		/** Each login's permission on the repository, or the status GitHub refuses it with; by default `maintainer` is an admin. */
@@ -195,6 +197,8 @@ export function setup(
 				if (!options.runs) throw new Error("unexpected workflow run request");
 				return Response.json({ total_count: options.runs.length, workflow_runs: options.runs });
 			}
+			const history = /^\/repos\/example\/project\/commits\/([0-9a-f]{40})\/statuses$/.exec(path.pathname);
+			if (history) return Response.json(options.history?.[history[1]!] ?? []);
 			const compare = /^\/repos\/example\/project\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(path.pathname);
 			if (compare && new Headers(init?.headers).get("Accept") !== "application/vnd.github.diff")
 				return options.mergeBase === undefined
@@ -262,6 +266,29 @@ export function setup(
 				}));
 				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
 				return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
+			}
+			if (request.query.includes("query ReviewRewrites(")) {
+				const nodes = Object.keys(options.formerHeads ?? {}).map((oid) => ({
+					beforeCommit: oid === "missing" ? null : { oid },
+				}));
+				const timelineItems = { nodes, pageInfo: { hasPreviousPage: false } };
+				return Response.json({
+					data: { repository: { pullRequest: { timelineItems } } },
+				});
+			}
+			if (request.query.includes("query FormerReviews(")) {
+				const nodes = options.formerHeads![request.variables.head]?.map((oid) => ({
+					oid,
+					status: { context: { id: oid } },
+				}));
+				const commits = { nodes, pageInfo: { hasPreviousPage: false } };
+				return Response.json({
+					data: {
+						repository: {
+							pullRequest: { baseRef: { compare: nodes ? { commits } : null } },
+						},
+					},
+				});
 			}
 			const tiers = request.query.includes("query ReviewStatusPages(");
 			if (tiers || request.query.includes("query ReviewStatuses(")) {

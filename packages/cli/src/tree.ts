@@ -96,39 +96,48 @@ export interface CommittedSource extends Source {
 
 /**
  * Every quest document's source at `commit`, a commit or a tree, in tree order, read from git
- * objects alone, as `snapshot` reads them, and whether a repository-relative path exists there.
+ * objects alone, and whether a repository-relative path exists there. For symlinks, `paths`
+ * includes paths with empty text so edits cannot change the link. `follow` reads its target.
  */
 export function committedSources(
 	root: string,
 	commit: string,
 	note: Note | null,
+	links: "skip" | "follow" | "paths" = "skip",
 ): { sources: CommittedSource[]; exists(path: string): boolean } {
 	const repo = { dir: root };
 	const tree = committed(repo, commit, note, "");
-	const quests = tree.entries.filter(questDocument);
+	const quests = tree.entries.filter((entry) => questDocument(entry, links));
 	if (quests.length === 0) throw new Error(`no quest documents found under ${under(root, "quest")} at ${commit}`);
 
 	// One `cat-file --batch` reads every document: `<oid> blob <size>\n<content>\n` each, in input order.
-	const batch = git(repo, ["cat-file", "--batch"], `${quests.map((quest) => quest.oid).join("\n")}\n`);
+	// Only Git resolves symbolic links, against this tree and never against the host.
+	const objects = quests.map(({ mode, path, oid }) =>
+		links === "follow" && mode === "120000" ? `${commit}:${path}` : oid,
+	);
+	const batch = git(repo, ["cat-file", "--batch", "--follow-symlinks", "-z"], `${objects.join("\0")}\0`);
 	let offset = 0;
 	const sources = quests.map(({ path, mode }) => {
 		const header = batch.indexOf(10, offset);
-		const size = Number(batch.toString("utf8", offset, header).split(" ")[2]);
+		const blob = /^([0-9a-f]+) blob (\d+)$/.exec(batch.toString("utf8", offset, header));
+		if (!blob) throw new Error(`cannot resolve ${path} at ${commit}`);
+		const size = Number(blob[2]);
 		const text = decode(batch.subarray(header + 1, header + 1 + size), path);
 		offset = header + size + 2;
-		return { path, mode, text };
+		return { path, mode, text: links === "paths" && mode === "120000" ? "" : text };
 	});
 	return { sources: sources.sort((a, b) => comparePaths(a.path, b.path)), exists: tree.exists };
 }
 
 /** Whether `commit`, a commit or a tree, holds any quest document `committedSources` would read. */
 export function hasQuests(root: string, commit: string): boolean {
-	return listTree({ dir: root }, commit, ["--", "quest"]).some(questDocument);
+	return listTree({ dir: root }, commit, ["--", "quest"]).some((entry) => questDocument(entry, "skip"));
 }
 
-/** A tree entry `committedSources` reads: a regular file under `quest/` that is a quest, not a symlink. */
-function questDocument({ mode, type, path }: Entry): boolean {
-	return type === "blob" && mode !== "120000" && path.startsWith("quest/") && isQuest(path);
+/** A tree entry `committedSources` reads: a quest under `quest/`, optionally including symlinks. */
+function questDocument({ mode, type, path }: Entry, links: "skip" | "follow" | "paths"): boolean {
+	if (type !== "blob" || !path.startsWith("quest/") || !isQuest(path)) return false;
+	return mode !== "120000" || links !== "skip";
 }
 
 /** The blobs and gitlinks under `commit`, recursively, limited to `paths` when it names any. */

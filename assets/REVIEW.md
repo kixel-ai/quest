@@ -19,6 +19,7 @@ Findings (high or medium) hold the head only when fixing them clearly beats ship
 - **Wrong direction or bloat**: patches a symptom of a design problem, will need replacing, or adds code, defensive machinery, abstractions, or unit tests whose maintenance and CI cost outweigh their value. Check recent `git log` on touched files: repeated patches mean the design is the finding.
 
 Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/compound-failure cases, setups the project doesn't have, or reviewer challenges to settled quest Plan decisions). If a fix would add more complexity or test code than the issue is worth, rate it low or drop it. Notes never hold the head and need no answer; report only the ones that matter most, each once.
+**Decisions** are not findings: consequential choices made unasked (a public API, wire format, or schema beyond the base quest's Plan, a pick between competing designs, or a policy or default shift) that neither that Plan nor a write-access comment settles. They hold only automatic merging for the maintainer's pick. Never list minor local choices; Quest drift stays a finding.
 For quest plans and docs, block only on Quest value, contradictions with shipped code or settled decisions, or a broken architecture; leave runtime edge-case detail to implementation PRs.
 For agent-instruction changes, a blocking bug is a rule an agent will misread or misapply (name the case); prefer deleting rules to adding them, and brief generic wording to incident-specific detail.
 

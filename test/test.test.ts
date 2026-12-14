@@ -39,7 +39,7 @@ import { reportProblem } from "../packages/cli/src/reports";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../packages/cli/src/task-cache";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
 import { writeObject } from "../packages/cli/src/user-config";
-import { initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
+import { CACHED_FLAKE, initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
 import { waitFor } from "./stubs";
 
@@ -859,9 +859,6 @@ test.if(posix)("a scoped quest test fails when a producer changes the input a do
 
 /** The public key of Kixel Quest's cache. */
 const KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
-
-/** A flake.nix that substitutes from Kixel Quest's cache. */
-const CACHED_FLAKE = `{\n  nixConfig = {\n    extra-substituters = [ "https://nix.kixel.quest" ];\n    extra-trusted-public-keys = [ "${KEY}" ];\n  };\n  outputs = _: { };\n}\n`;
 
 test("a repository with quest.toml and flake.nix substitutes from Kixel Quest's cache in nixConfig", () => {
 	const problems = (flake: string | null) =>

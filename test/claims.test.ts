@@ -10,6 +10,8 @@ import { QUEUE_CHECK } from "../packages/core/src/github/land";
 import type { ObjectValue } from "../packages/core/src/github/client";
 
 const upstream = { owner: "example", repo: "project" };
+const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+const result = (repository: object) => Response.json({ data: { repository } });
 const fork = { owner: "someone", repo: "project" };
 
 /** A GitHub whose repositories hold `refs` and `pulls`, keyed by `owner/repo`, recording each path it serves. */
@@ -25,9 +27,20 @@ function github(world: {
 		now: () => 0,
 		sleep: async () => undefined,
 		warn: () => undefined,
-		fetch: async (input) => {
+		fetch: async (input, init) => {
 			const url = new URL(String(input));
 			requested.push(url.pathname + url.search);
+			if (url.pathname === "/graphql") {
+				const {
+					variables: { owner, repo, branch },
+				} = JSON.parse(String(init?.body));
+				const name = `${owner}/${repo}`;
+				const nodes =
+					branch === undefined
+						? world.open[name]
+						: world.closed[name]?.filter((row) => (row as ObjectValue).headRefName === branch);
+				return result({ pullRequests: page(nodes ?? []) });
+			}
 			const [, , owner, repo, ...rest] = url.pathname.split("/");
 			const name = `${owner}/${repo}`;
 			if (rest.length === 0) return Response.json({ default_branch: "main" });
@@ -35,14 +48,6 @@ function github(world: {
 				return Response.json(
 					Object.entries(world.refs[name] ?? {}).map(([ref, sha]) => ({ ref, object: { sha } })),
 				);
-			if (rest.join("/") === "pulls") {
-				const state = url.searchParams.get("state");
-				if (state === "open") return Response.json(world.open[name] ?? []);
-				const head = url.searchParams.get("head");
-				return Response.json(
-					(world.closed[name] ?? []).filter((pull) => (pull as { label: string }).label === head),
-				);
-			}
 			return new Response("not found", { status: 404 });
 		},
 	};
@@ -51,13 +56,15 @@ function github(world: {
 
 const pull = (n: number, ref: string, created: string) => ({
 	number: n,
-	head: { ref, repo: { full_name: "someone/project" } },
-	base: { ref: "main" },
-	draft: true,
-	body: null,
-	created_at: created,
-	updated_at: created,
-	html_url: `https://github.com/example/project/pull/${n}`,
+	headRefName: ref,
+	headRepository: { nameWithOwner: "someone/project" },
+	headRefOid: "a".repeat(40),
+	baseRefName: "main",
+	isDraft: true,
+	body: "",
+	createdAt: created,
+	updatedAt: created,
+	url: `https://github.com/example/project/pull/${n}`,
 });
 
 test("held reads both sources' quest branches through GitHub when the caller passes no tips", async () => {
@@ -76,12 +83,13 @@ test("held reads both sources' quest branches through GitHub when the caller pas
 		closed: {
 			"example/project": [
 				{
-					label: "example:quest/m0/landed",
-					head: { sha: "b".repeat(40) },
-					base: { ref: "main" },
-					merged_at: "2026-10-20T00:00:00Z",
-					merge_commit_sha: "c".repeat(40),
-					html_url: "https://github.com/example/project/pull/3",
+					headRefName: "quest/m0/landed",
+					headRepository: { nameWithOwner: "example/project" },
+					headRefOid: "b".repeat(40),
+					baseRefName: "main",
+					state: "MERGED",
+					mergeCommit: { oid: "c".repeat(40) },
+					url: "https://github.com/example/project/pull/3",
 				},
 			],
 		},
@@ -156,16 +164,18 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 			if (url.pathname.endsWith("/git/matching-refs/heads/quest/")) return Response.json([]);
 			if (url.pathname === "/graphql") {
 				const { login } = JSON.parse(String(init?.body)).variables;
+				if (login === undefined)
+					return result({
+						pullRequests: page(
+							["writer", "reader", "reader", "gone", "hidden", null].map((name, n) => ({
+								...pull(n + 1, `quest/m0/q${n + 1}`, "2026-10-21T12:00:00Z"),
+								author: name === null ? null : { login: name },
+							})),
+						),
+					});
 				requested.push(login);
 				return collaborator(login, permission[login]);
 			}
-			if (url.searchParams.get("state") === "open")
-				return Response.json(
-					["writer", "reader", "reader", "gone", "hidden", null].map((login, n) => ({
-						...pull(n + 1, `quest/m0/q${n + 1}`, "2026-10-21T12:00:00Z"),
-						user: login === null ? null : { login },
-					})),
-				);
 			return Response.json([]);
 		},
 	};
@@ -231,37 +241,44 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	const comments: object[] = [];
 	const onBase = new Set([`${commit}...main`]);
 	/** The Apps that posted a queue check on the tested head. */
-	const queueChecks: number[] = [];
+	const queueChecks: string[] = [];
 	const client = new GitHub({
 		token: "test-token",
-		quota: "wait",
+		quota: "fail",
 		now: () => 0,
-		sleep: async () => undefined,
-		warn: () => undefined,
-		fetch: async (input) => {
-			const path = new URL(String(input)).pathname;
-			if (path === "/repos/example/project/issues/4/comments") return Response.json(comments);
-			if (path === `/repos/example/project/commits/${tested}/check-runs`) {
-				const url = new URL(String(input));
-				const found = url.searchParams.get("check_name") === QUEUE_CHECK ? queueChecks : [];
-				const app = url.searchParams.get("app_id");
-				const runs = found.filter((id) => app === null || String(id) === app).map((id) => ({ app: { id } }));
-				return Response.json({ total_count: runs.length, check_runs: runs });
-			}
-			const compared = /\/compare\/(.+)$/.exec(path)?.[1];
-			if (compared !== undefined)
-				return onBase.has(compared)
-					? Response.json({ status: "ahead" })
-					: Response.json({ message: "Not Found" }, { status: 404 });
-			return new Response("not found", { status: 404 });
+		sleep: async () => {},
+		warn: () => {},
+		fetch: async (input, init) => {
+			expect(new URL(String(input)).pathname).toBe("/graphql");
+			const { query, variables } = JSON.parse(String(init?.body));
+			if (query.includes("LandingComments") && variables.number === 4)
+				return result({ pullRequest: { comments: page(comments) } });
+			if (query.includes("QueueChecks") && variables.oid === tested)
+				return result({
+					object: {
+						statusCheckRollup: {
+							contexts: page(
+								queueChecks.map((slug) => ({ name: QUEUE_CHECK, checkSuite: { app: { slug } } })),
+							),
+						},
+					},
+				});
+			if (query.includes("LandingBase") && variables.base === "refs/heads/main")
+				return result({
+					ref: {
+						compare: onBase.has(variables.commit + "...main")
+							? { status: "BEHIND", headTarget: { oid: commit } }
+							: null,
+					},
+				});
+			throw Error(query);
 		},
 	});
-	const row = (head: string, merged_at: string | null = null) => ({
+	const row = (headRefOid: string, mergedAt: string | null = null) => ({
 		number: 4,
-		state: "closed",
-		merged_at,
-		head: { sha: head },
-		base: { ref: "main" },
+		state: mergedAt ? "MERGED" : "CLOSED",
+		headRefOid,
+		baseRefName: "main",
 	});
 	const marker = landedComment("main", commit, tested, "https://example");
 	const at = "2026-11-30T00:00:00Z";
@@ -272,30 +289,29 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	expect(await landed(row(tested))).toBe(false);
 	// Anyone else's copy of the marker, a writer's included, is not the queue's.
 	comments.push(
-		{ user: { login: "kixelated" }, body: marker, created_at: at, updated_at: at },
-		{ user: { login: "kixel-quest" }, body: marker, created_at: at, updated_at: at },
+		{ author: { __typename: "User", login: QUEUE_APP }, body: marker, lastEditedAt: null },
+		{ author: { __typename: "User", login: "kixel-quest" }, body: marker, lastEditedAt: null },
 	);
 	expect(await landed(row(tested))).toBe(false);
 	// The queue's own comment counts only unedited, and only as its whole landing comment, not a line inside another.
 	comments.push(
-		{ user: { login: QUEUE_APP }, body: marker, created_at: at, updated_at: "2026-11-30T01:00:00Z" },
+		{ author: { __typename: "Bot", login: "kixel-quest" }, body: marker, lastEditedAt: "2026-11-30T01:00:00Z" },
 		{
-			user: { login: QUEUE_APP },
+			author: { __typename: "Bot", login: "kixel-quest" },
 			body: `Removed: check\n${landedMarker(commit, tested)}`,
-			created_at: at,
-			updated_at: at,
+			lastEditedAt: null,
 		},
 	);
 	expect(await landed(row(tested))).toBe(false);
 	// Another App's receipt counts once that App's own queue checked the head it names, as a watcher's queue does.
-	const watcher = { user: { login: "gate[bot]" }, performed_via_github_app: { id: 9 }, body: marker };
-	comments.push({ ...watcher, created_at: at, updated_at: at });
-	queueChecks.push(8);
+	const watcher = { author: { __typename: "Bot", login: "gate" }, body: marker };
+	comments.push({ ...watcher, lastEditedAt: null });
+	queueChecks.push("other");
 	expect(await landed(row(tested))).toBe(false);
-	queueChecks.push(9);
+	queueChecks.push("gate");
 	expect(await landed(row(tested))).toBe(true);
 	comments.pop();
-	comments.push({ user: { login: QUEUE_APP }, body: marker, created_at: at, updated_at: at });
+	comments.push({ author: { __typename: "Bot", login: "kixel-quest" }, body: marker, lastEditedAt: null });
 	// Both the tested head and the landed commit landed, so a local branch at either has nothing left.
 	expect(await landedHeads(client, upstream, row(tested))).toEqual([tested, commit]);
 	// The queue may move the head to the commit before GitHub refuses to mark it merged.
@@ -307,12 +323,12 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 	expect(await landed(row(tested))).toBe(false);
 	// An open PR has not landed, whatever its comments say.
 	onBase.add(`${commit}...main`);
-	expect(await landed({ ...row(tested), state: "open" })).toBe(false);
+	expect(await landed({ ...row(tested), state: "OPEN" })).toBe(false);
 	// The queue moved the branch to the commit that landed, which GitHub then marked merged: the tested head landed too.
-	const marked = { ...row(commit, at), merge_commit_sha: commit };
+	const marked = { ...row(commit, at), mergeCommit: { oid: commit } };
 	expect(await landedHeads(client, upstream, marked)).toEqual([tested, commit]);
 	// A merge GitHub made itself names no queue's tested head, and reads no comments.
-	expect(await landedHeads(client, upstream, { ...marked, merge_commit_sha: "e".repeat(40) })).toEqual([commit]);
+	expect(await landedHeads(client, upstream, { ...marked, mergeCommit: { oid: "e".repeat(40) } })).toEqual([commit]);
 });
 
 /** A GitHub where `someone/project` forks `example/project`, which keeps the quest tree, each with the given visibility. */
@@ -402,12 +418,13 @@ test("a repository GitHub names no visibility for, or whose parent's it omits, f
 
 test("held keeps a branch whose PR merged only into another branch, such as a release", async () => {
 	const merged = (ref: string, sha: string, into: string, n: number) => ({
-		label: `example:${ref}`,
-		head: { sha },
-		base: { ref: into },
-		merged_at: "2026-10-20T00:00:00Z",
-		merge_commit_sha: "f".repeat(40),
-		html_url: `https://github.com/example/project/pull/${n}`,
+		headRefName: ref,
+		headRefOid: sha,
+		headRepository: { nameWithOwner: "example/project" },
+		baseRefName: into,
+		state: "MERGED",
+		mergeCommit: { oid: "f".repeat(40) },
+		url: `https://github.com/example/project/pull/${n}`,
 	});
 	const { client } = github({
 		refs: {},
@@ -415,6 +432,10 @@ test("held keeps a branch whose PR merged only into another branch, such as a re
 		closed: {
 			"example/project": [
 				merged("quest/m0/released", "a".repeat(40), "release", 1),
+				{
+					...merged("quest/m0/released", "a".repeat(40), "main", 3),
+					headRepository: { nameWithOwner: "someone/project" },
+				},
 				merged("quest/m0/landed", "b".repeat(40), "main", 2),
 			],
 		},
@@ -433,7 +454,7 @@ test("held keeps a branch whose PR merged only into another branch, such as a re
 });
 
 test("held keeps a quest whose merged release branch GitHub deleted while its retirement PR is open", async () => {
-	const retirement = { ...pull(5, "retire/quest/m0/released", "2026-10-21T12:00:00Z"), draft: false };
+	const retirement = { ...pull(5, "retire/quest/m0/released", "2026-10-21T12:00:00Z"), isDraft: false };
 	const backport = pull(4, "quest/m0/released", "2026-10-20T12:00:00Z");
 	const read = (open: object[]) =>
 		held(
@@ -443,10 +464,10 @@ test("held keeps a quest whose merged release branch GitHub deleted while its re
 		);
 	// While the backport is open it holds the claim; once it merged and its branch is gone, the retirement PR does.
 	expect((await read([retirement, backport])).claims.map((claim) => [claim.branch, claim.url])).toEqual([
-		["quest/m0/released", backport.html_url],
+		["quest/m0/released", backport.url],
 	]);
 	expect((await read([retirement])).claims.map((claim) => [claim.branch, claim.url])).toEqual([
-		["quest/m0/released", retirement.html_url],
+		["quest/m0/released", retirement.url],
 	]);
 	// Once the retirement PR merges, nothing holds the quest, which the default branch no longer has.
 	expect((await read([])).claims).toEqual([]);

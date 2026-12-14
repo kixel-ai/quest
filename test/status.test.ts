@@ -7,7 +7,13 @@ import { statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
 import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
-import { attestation, bodyDigest, reviewTarget, unrecordedOutcome } from "../packages/core/src/github/review-trust";
+import {
+	attestation,
+	bodyDigest,
+	flaggedDecisions,
+	reviewTarget,
+	unrecordedOutcome,
+} from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,
@@ -1166,6 +1172,74 @@ describe("the review record", () => {
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
+	test("status uses the counted pass alone, but the next publication recovers a masked hold", async () => {
+		const options = {
+			statuses: { [A]: passed(A) },
+			history: { [A]: [held(A)] },
+		};
+		const found = await read(options);
+		expect(found.status.decisions).toBe("clear");
+		expect(found.fixture.permissionRequests).toEqual(["maintainer"]);
+		expect(await recover(options)).toBe(true);
+	});
+
+	function recover(options: Parameters<typeof setup>[1]) {
+		return flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), { ...pr, base: "main" });
+	}
+
+	function held(sha: string) {
+		return {
+			context: "quest review",
+			description: "Review: passed, decisions",
+			creator: { type: "User", login: "writer" },
+			target_url: passed(sha).targetUrl,
+		};
+	}
+
+	test("a force push preserves a writer hold even on an ancestor of the removed head, only for its base", async () => {
+		const readWith = (row: Node) => recover({ formerHeads: { [C]: [B] }, history: { [B]: [row] } });
+		expect(await readWith(held(B))).toBe(true);
+		expect(await readWith({ ...held(B), target_url: passed(A).targetUrl })).toBe(false);
+		expect(await readWith({ ...held(B), creator: { type: "User", login: "alice" } })).toBe(false);
+	});
+
+	test("unavailable comparisons cannot establish a hold on this base", async () => {
+		for (const mergeBase of [404, 422])
+			expect(
+				await recover({
+					formerHeads: { [C]: [B] },
+					history: { [B]: [held(B)] },
+					mergeBase,
+				}),
+			).toBe(false);
+	});
+
+	test("unavailable force-push events do not prevent recovery", async () => {
+		const formerHeads = { missing: null, [A]: null, [C]: [C, B] };
+		const git = async (url: URL) =>
+			url.pathname.endsWith(`/${C}/statuses`) ? new Response(null, { status: 404 }) : undefined;
+		expect(await recover({ formerHeads, git })).toBe(false);
+		expect(await recover({ formerHeads, git, history: { [B]: [held(B)] } })).toBe(true);
+	});
+
+	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {
+		for (const [description, decisions] of [
+			["Review: passed, decisions", "pending"],
+			[`Review: findings accepted, carried from ${B.slice(0, 12)}, decisions`, "pending"],
+			["Review: passed", "clear"],
+		] as const) {
+			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
+			expect(found.status.decisions, description).toBe(decisions);
+			const lines = statusLines(found.status);
+			expect(lines[lines.indexOf(found.record!) + 1], description).toBe(`decisions ${decisions}`);
+			expect(JSON.parse(JSON.stringify(found.status)).decisions, description).toBe(decisions);
+		}
+		// With no review that counts, the field is absent and no line prints, which reads as unknown.
+		const unreviewed = await read();
+		expect(unreviewed.status).not.toHaveProperty("decisions");
+		expect(statusLines(unreviewed.status).some((line) => line.startsWith("decisions "))).toBe(false);
+	});
+
 	test("counts an older quest's status that names a risk tier and file, whatever the base holds", async () => {
 		for (const description of [
 			`Risk low, risk file ${"0".repeat(12)}: passed`,
@@ -1465,12 +1539,17 @@ describe("security pass", () => {
 	});
 
 	test("the longest description stays within GitHub's 140 characters and parses back", async () => {
-		const longest = attestation("passed with no local reviewer", true, {
-			body: await bodyDigest("x"),
-			pass: "failed",
-		});
-		expect(longest.length).toBeLessThanOrEqual(140);
+		const longest = attestation(
+			"passed with no local reviewer",
+			true,
+			{ body: await bodyDigest("x"), pass: "failed" },
+			true,
+		);
+		expect(longest.length).toBe(106);
 		expect(unrecordedOutcome(longest)).toBe("passed with no local reviewer");
+		const carried = attestation("passed with no local reviewer", true, { carried: "a".repeat(40) }, true);
+		expect(carried.length).toBeLessThanOrEqual(106);
+		expect(unrecordedOutcome(carried)).toBe("passed with no local reviewer");
 		expect(await bodyDigest("x")).toMatch(/^[A-Za-z0-9_-]{22}$/);
 	});
 });
