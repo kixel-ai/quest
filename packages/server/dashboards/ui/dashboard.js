@@ -1,4 +1,3 @@
-import { measurements, mergeFrames, subscribe } from "/live.js";
 import { classifyPulls, queueCovered } from "/pipeline.js";
 import {
 	$,
@@ -65,7 +64,7 @@ const fresh = (x, minutes) => x != null && now - utc(x) <= minutes * 60000 && ut
 const hardware = (h) => (h.points ? h.latest : D.work.findLast((x) => x.h === h.h));
 const freshHardware = (h) => h.state === "Live";
 const fleet = new Map();
-let watching, tick;
+let watching, tick, live;
 function observationAge(at) {
 	return at == null ? "—" : `<span data-observed="${at}">${duration((Date.now() - at) / 1000)}</span>`;
 }
@@ -80,7 +79,11 @@ function updateFleet() {
 			h.label = "Opted out" + (record ? " · hourly " + age(record.x) + " ago" : "");
 			continue;
 		}
-		const points = measurements(entry.history, entry.live, D.interval, Date.now());
+		if (!live) {
+			h.label = entry.status;
+			continue;
+		}
+		const points = live.measurements(entry.history, entry.live, D.interval, Date.now());
 		const last = points.at(-1);
 		if (entry.status === "Renewing" && Date.now() - entry.renewed > 3 * D.interval) entry.status = "Disconnected";
 		h.points = points;
@@ -139,13 +142,26 @@ function stopFleet() {
 	clearInterval(tick);
 	for (const entry of fleet.values()) entry.status = "Paused";
 }
-function watchFleet() {
+async function watchFleet() {
 	if (document.hidden || !D || !D.live.length || !(page === "home" || (page === "perf" && perf === "Fleet")))
 		return stopFleet();
 	if (watching) return;
-	watching = new AbortController();
+	const controller = new AbortController();
+	watching = controller;
+	try {
+		live ??= await import("/live.js");
+	} catch (error) {
+		if (controller.signal.aborted) return;
+		console.error("Live dashboard failed to load", error);
+		for (const entry of fleet.values()) entry.status = "Live unavailable · Reload to retry";
+		dirty = true;
+		repaint();
+		return;
+	}
+	if (controller.signal.aborted) return;
+	dirty = true;
 	tick = setInterval(repaint, 1000);
-	void subscribe(
+	void live.subscribe(
 		D.live,
 		D.interval,
 		(name, status, frame) => {
@@ -157,9 +173,9 @@ function watchFleet() {
 			}
 			dirty = true;
 			entry.status = status === "Missing" && entry.live.length ? "Disconnected" : status;
-			if (frame) entry.live = mergeFrames(entry.live, [frame]).slice(-3);
+			if (frame) entry.live = live.mergeFrames(entry.live, [frame]).slice(-3);
 		},
-		watching.signal,
+		controller.signal,
 	);
 }
 window.addEventListener("pagehide", stopFleet);
@@ -2019,12 +2035,12 @@ async function refresh(force = false, jump) {
 		}
 		D = { ...base.data, ...extra?.data, live: base.hosts, interval: base.interval };
 		for (const name of D.live) {
-			const entry = fleet.get(name) ?? { history: [], live: [], status: "Missing" };
+			const entry = fleet.get(name) ?? { history: [], live: [], status: "Connecting" };
 			if (recorded !== undefined) entry.historyFailed = !recorded;
 			if (recorded) entry.history = recorded.filter((r) => r.host === name);
 			fleet.set(name, entry);
 		}
-		watchFleet();
+		void watchFleet();
 		if (D.catalog) D.schema = Object.fromEntries(D.catalog.map((x) => [x.name, x.fields]));
 		asOf = Math.min(base.at, extra?.at ?? Infinity);
 		now = Date.now();
@@ -2064,7 +2080,7 @@ document.addEventListener("visibilitychange", () => {
 		clearTimeout(timer);
 		stopFleet();
 	} else {
-		watchFleet();
+		void watchFleet();
 		void refresh(true);
 	}
 });

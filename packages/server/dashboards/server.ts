@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { dashboardHosts, historySQL } from "./hosts";
 import { readFileSync } from "node:fs";
 import type { Verify } from "../src/access";
@@ -20,7 +21,9 @@ const assets = new Map(
 		([path, mime, file]) => [path, { mime, body: readFileSync(new URL(file, import.meta.url), "utf8") }] as const,
 	),
 );
-let bundle: Promise<string> | undefined;
+const bootstrap = assets.get("/")?.body.match(/<script>([^]*?)<\/script>/)?.[1];
+if (!bootstrap) throw new Error("missing dashboard bootstrap");
+const hash = createHash("sha256").update(bootstrap.replaceAll("\r\n", "\n")).digest("base64");
 async function browser() {
 	const build = await Bun.build({ entrypoints: [import.meta.dir + "/ui/live.ts"], target: "browser", minify: true });
 	if (!build.success) throw new Error("dashboard bundle failed");
@@ -28,8 +31,7 @@ async function browser() {
 }
 const defaultsHeaders = {
 	"Cache-Control": "private, no-store",
-	"Content-Security-Policy":
-		"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+	"Content-Security-Policy": `default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
 	"X-Content-Type-Options": "nosniff",
 	"Referrer-Policy": "no-referrer",
 };
@@ -58,6 +60,7 @@ async function read(db: Connection, sql: string, params: Record<string, string> 
 
 /** Serve only Access-authenticated GETs. Share even in-flight reads between open dashboards. */
 export function dashboard(verify: Verify, db: Connection, health: HealthConfig, now = Date.now, setting?: string) {
+	let bundle: Promise<string> | undefined;
 	const live = setting ? dashboardHosts(setting) : null;
 	const headers = {
 		...defaultsHeaders,
@@ -143,10 +146,18 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				headers: { ...headers, "Content-Type": asset.mime + "; charset=utf-8" },
 			});
 		try {
-			if (script)
-				return new Response(await (bundle ??= browser()), {
-					headers: { ...headers, "Content-Type": "text/javascript" },
+			if (script) {
+				bundle ??= browser().catch((error: unknown) => {
+					bundle = undefined;
+					throw error;
 				});
+				return new Response(await bundle, {
+					headers: {
+						...headers,
+						"Content-Type": "text/javascript; charset=utf-8",
+					},
+				});
+			}
 			const hosts = live?.viewers.get(email) ?? [];
 			if (grant) {
 				const requested = searchParams.getAll("host");

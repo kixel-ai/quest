@@ -6,17 +6,35 @@
 		<title>Quest · Engineering overview</title>
 		<link rel="icon" href="/logo.svg" />
 		<link rel="stylesheet" href="/dashboard.css" />
-		<script type="module" src="/dashboard.js"></script>
 	</head>
 	<body>
 		<div id="status" role="status"></div>
 		<div id="app">
 			<main class="shell">
 				<h1>Quest</h1>
-				<p>Loading engineering status…</p>
+				<p id="loading">Loading engineering status…</p>
+				<p id="fallback" role="alert" hidden>
+					Dashboard failed to load. <a href="/">Retry</a> and sign in again through Cloudflare Access if
+					prompted.
+				</p>
 			</main>
 		</div>
 		<div id="drawer"></div>
 		<div class="tip" id="tooltip" hidden></div>
+		<script>
+			const loading = document.getElementById("loading");
+			const fallback = document.getElementById("fallback");
+			function failed() {
+				loading.hidden = true;
+				fallback.hidden = false;
+			}
+			const watchdog = setTimeout(failed, 15000);
+			import("/dashboard.js")
+				.then(() => {
+					loading.hidden = false;
+					fallback.hidden = true;
+				}, failed)
+				.finally(() => clearTimeout(watchdog));
+		</script>
 	</body>
 </html>
