@@ -2170,3 +2170,112 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	expect(cache[0]!.estimated_savings_usd).toBeCloseTo(7.6, 2);
 	expect(Number(cache[0]!.unpriced_cache_read_tokens)).toBe(0);
 });
+
+test("weekly outcomes resolve renames, exclude unanswered prompts and split model spend across ended PRs", async () => {
+	const repository = "weekly/old";
+	const current = "weekly/current";
+	const repository_id = repositoryId(repository);
+	const at = iso(Date.now() - 3600000);
+	await admit(db, repository);
+	await insert(db, "repository_names", [
+		{
+			repository_id,
+			name: current,
+			at: iso(Date.now() - 1800000),
+			source: "seed",
+		},
+	]);
+	await insert(
+		db,
+		"decisions",
+		["agreed", "agreed", "other-option", "override", null, null].map((answer, ordinal) => ({
+			repository,
+			at,
+			ordinal,
+			answer,
+			surfaced: ordinal !== 5,
+			category: ordinal === 5 ? "local-choice" : "scope",
+			role: "planning",
+			harness: "codex",
+			session: "weekly",
+			model: "astra",
+			effort: "medium",
+			rules_version: "v1",
+		})),
+	);
+	const filter = "repo=" + current + "&days=7";
+	const decisions = (await data("decisions", filter)).rows;
+	expect(decisions.find((x) => x.category === "scope")).toMatchObject({
+		surfaced: 5,
+		answered: 4,
+		agreement_pct: 50,
+		alternate_pct: 25,
+		override_pct: 25,
+	});
+	const total = decisions.find((x) => x.all_categories);
+	expect(total?.unasked_pct).toBeCloseTo(100 / 6);
+	expect(decisions.find((x) => x.category === "local-choice")?.agreement_pct).toBeNull();
+
+	await insert(
+		db,
+		"pulls",
+		[1, 2, 3, 4].map((number) =>
+			pull({
+				repository,
+				number,
+				state: number === 4 ? "open" : "closed",
+				updated_at: at,
+			}),
+		),
+	);
+	await insert(db, "queue_landings", [
+		{
+			repository,
+			repository_id,
+			number: 1,
+			base: "main",
+			candidate: sha(1),
+			at,
+		},
+	]);
+	const part = {
+		effort: "high",
+		input: 1,
+		cache_write: 0,
+		cache_read: 0,
+		output: 0,
+		complete: true,
+	};
+	await insert(db, "sessions", [
+		session({
+			repository,
+			session: "weekly",
+			role: "planning",
+			pulls: [1, 2],
+			cost: 116.01,
+			models: [
+				{ ...part, model: "claude-opus-5-5", cost: 66.07 },
+				{ ...part, model: "gpt-6.3-astra", cost: 45.94 },
+			],
+		}),
+	]);
+	const spend = (await data("wasted", filter)).rows;
+	expect(spend).toHaveLength(4);
+	const all = spend.find((x) => x.all_models);
+	expect(all).toMatchObject({
+		closed_prs: 2,
+		merged_prs: 1,
+		wasted_complete: false,
+		merged_complete: true,
+		sub_merged_complete: false,
+	});
+	expect(all?.wasted_usd).toBeCloseTo(58.005, 3);
+	expect(all?.merged_per_pr_usd).toBeCloseTo(58.005, 3);
+	expect(all?.sub_wasted_usd).toBeCloseTo(1);
+	expect(spend.find((x) => x.model === "gpt-6.3-astra")).toMatchObject({
+		wasted_usd: 22.97,
+		sub_merged_per_pr_usd: 0.5,
+		sub_wasted_complete: true,
+	});
+	expect(spend.find((x) => !x.all_models && x.model === null)?.sub_wasted_usd).toBeNull();
+});
