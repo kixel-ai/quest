@@ -2755,7 +2755,9 @@ match its branch too. Quest pins the verified head at `refs/quest/pr/<number>`
 and removes the worktree after review. Use Git object reads such as
 `git show <sha>:<path>` for feedback. On takeover, check out only the SHA that
 live `QUEST_FORGE=github quest status <pr>` shows as `security-pass clear` or
-`exempt`. A new head or body needs a fresh check.
+`exempt`. A new head or body needs a fresh check. Open a writer-owned replacement
+PR from that SHA and link it from the original. Leave the contributor's branch
+untouched.
 
 `--pr` excludes `--branch` and `--carry`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.
@@ -3006,8 +3008,8 @@ or keeps more open than it reports, fails like any malformed reply. A first
 round's schema has no such list. Each reviewer settles only its own findings,
 and gets `--responses` only when it has some, so on the same head only a
 reviewer with findings runs. Each reviewer's state is kept per PR in the
-clone's common Git directory, so a checkout after takeover continues its
-`--pr` rounds. Before a PR opens, checkout reviews use the branch name.
+clone's common Git directory, so a checkout of the same PR continues its
+`--pr` rounds. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
 A direct `--pr` review never inherits a same-named local branch's state.
 `--new` starts new review sessions, but continues each reviewer's tally of its findings
 on the branch, less those it drops unsettled, unless the saved state is one this

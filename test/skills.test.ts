@@ -84,6 +84,21 @@ test("import loops independently and keeps triage read-only for delegates", () =
 	expect(skill("run")!.body).toContain("Never triage or list GitHub issues");
 });
 
+test("contributor takeover moves work to a writer PR only from the live cleared head", () => {
+	for (const name of ["iterate", "review"]) {
+		const { body, instructions } = skill(name)!;
+		expect(body).toMatch(/takeover.*replacement PR/i);
+		expect(instructions).toContain("Maintainer decision: takeover");
+		expect(instructions).toMatch(
+			/QUEST_FORGE=github quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/,
+		);
+		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
+		expect(instructions).toContain("leave the original open with a comment linking the replacement");
+		expect(instructions).toContain("Never push to the contributor's branch");
+		expect(instructions).toContain("normal writer review");
+	}
+});
+
 test("only import can waive the planning branch exclusion under the shared merge rules", () => {
 	const rules = guideSections(["Merge picks"]);
 	expect(rules).toContain("unless `CONTRIBUTING.md` opts out");
@@ -111,7 +126,7 @@ test("reviewer-flagged decisions hold /quest-run's auto-merge, reach the pick, a
 	);
 	const review = skill("review")!.body;
 	expect(review).toMatch(/each decision `quest review` flagged, with its seats, under `## Review` on a writer PR/);
-	expect(review).toMatch(/contributor PR, even after takeover, put them in the review comment or handoff summary/);
+	expect(review).toMatch(/contributor PR, put them in the review comment or handoff summary/);
 	// A pass whose list stayed in another checkout's state skips no round, so the pick can still ask each decision.
 	expect(review).toMatch(
 		/\*\*Review\*\*[^\n]*`decisions` is `clear` or you hold the flagged list[^\n]*skip to step 5/,
