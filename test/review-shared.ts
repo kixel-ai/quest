@@ -146,10 +146,15 @@ export function onGitHub(
 			const { query, variables } = JSON.parse(String(init?.body));
 			const { owner: at, number, sha } = variables;
 			const pulls = at === owner ? upstreamPulls : forkPulls;
+			const listed = (): FakePull[] => [
+				...pulls,
+				{ number: 90, body: "other", branch: "other" },
+				{ number: 91, body: "other", base: "release" },
+			];
 			const result = (repository: object) => json({ data: { repository } });
 			if (query.includes("reviewThreads(first:")) {
 				const number = Number(/p(\d+): pullRequest/.exec(query)![1]);
-				const headRefOid = pulls.find((p) => p.number === number)!.sha ?? baseTip;
+				const headRefOid = listed().find((p) => p.number === number)!.sha ?? "0".repeat(40);
 				const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });
 				const comment = (row: GitHubComment) => ({
 					body: row.body,
@@ -235,11 +240,7 @@ export function onGitHub(
 				return result({
 					pullRequests: {
 						pageInfo: { hasNextPage: false },
-						nodes: [
-							...pulls.map(row),
-							row({ number: 90, body: "other", branch: "other" }),
-							row({ number: 91, body: "other", base: "release" }),
-						],
+						nodes: listed().map(row),
 					},
 				});
 			}
