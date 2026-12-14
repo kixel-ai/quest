@@ -8,11 +8,13 @@ WITH landed AS (
  WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
  GROUP BY l.id,l.number
 )
-SELECT toMonday(r.ingested_at) AS week, r.seat AS seat, r.model AS model, r.effort AS effort,
+SELECT toMonday(if(s.session = '', r.named_at, s.start)) AS week, r.seat AS seat, r.model AS model, r.effort AS effort,
  r.score AS score, count() AS rounds,
  uniqExactIf((r.id,r.number),m.id!=0) AS mature_prs,
  uniqExactIf((r.id,r.number),m.escaped) AS escaped_prs_7d
-FROM v_review_rounds r LEFT JOIN mature m ON r.id=m.id AND r.number=m.number
+FROM v_review_rounds r LEFT JOIN (SELECT harness, session, start FROM v_sessions) s
+ ON s.harness=r.harness AND s.session=r.session
+LEFT JOIN mature m ON r.id=m.id AND r.number=m.number
 WHERE r.seat!='shadow' AND r.score IS NOT NULL
 GROUP BY week,seat,model,effort,score
 ORDER BY week,seat,model,effort,score

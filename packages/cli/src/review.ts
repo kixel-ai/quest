@@ -912,7 +912,7 @@ interface State {
 
 const CHECKPOINT: Checkpoint = {
 	round: 0,
-	lockedAtRound: null,
+	lockedTurns: [],
 	unlockedUntilRound: null,
 	scores: {},
 	seen: [],
@@ -3631,7 +3631,8 @@ export function parseState(value: unknown): State {
 		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
-				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
+				Array.isArray(state.checkpoint.lockedTurns) &&
+				state.checkpoint.lockedTurns.every((id) => typeof id === "string") &&
 				(state.checkpoint.unlockedUntilRound === null ||
 					Number.isInteger(state.checkpoint.unlockedUntilRound)) &&
 				Array.isArray(state.checkpoint.seen) &&
@@ -3983,7 +3984,7 @@ async function reviewHead(
 	const gated = prior ?? (unclaimed ? saved : undefined);
 	const posted = checked && !options.own ? await deps.progress?.(checked) : undefined;
 	const { gate: earlier, floor: remoteFloor } = recover(gated?.checkpoint ?? CHECKPOINT, posted ?? []);
-	const held = options.own ? null : earlier.lockedAtRound;
+	const held = options.own || !earlier.lockedTurns.length ? null : earlier.round;
 	const afkSpent = earlier.afkUnlocked === true;
 	if (held !== null && !asked && (!afk || afkSpent))
 		throw new ReviewInputError(
@@ -3997,7 +3998,7 @@ async function reviewHead(
 	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
 	// slides the next checkpoint.
 	const { afkUnlocked: _, ...reached } =
-		held !== null ? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 } : earlier;
+		held !== null ? { ...earlier, lockedTurns: [], unlockedUntilRound: held + 2 } : earlier;
 	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
 	const checkpoint: Checkpoint = {
 		...reached,
@@ -4437,19 +4438,21 @@ async function reviewHead(
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	const gate = advance(checkpoint, {
-		level,
-		seats: rounds
-			.filter((r) => !r.unchanged)
-			.map((r) => ({
-				id: `${r.reviewer}:${r.session}:${r.round}`,
-				seat: r.seat ?? "pick",
-				score: r.score,
-				open: openFindings(r).length > 0,
-			})),
-		disputed: tiebreak?.rulings.some((r) => !r.closed) ?? false,
-		handBack: tiebreak?.decide === true,
-	});
+	const gate =
+		!reviewed && holding?.decide
+			? { ...checkpoint, lockedTurns: earlier.lockedTurns, unlockedUntilRound: null }
+			: advance(checkpoint, {
+					level,
+					seats: rounds
+						.filter((r) => !r.unchanged)
+						.map((r) => ({
+							id: `${r.reviewer}:${r.session}:${r.round}`,
+							seat: r.seat ?? "pick",
+							score: r.score,
+							open: openFindings(r).length > 0,
+						})),
+					handBack: holding?.decide === true,
+				});
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
 		saveState(
@@ -4474,7 +4477,7 @@ async function reviewHead(
 		head,
 		base,
 		sized,
-		checkpoint: gate.lockedAtRound !== null,
+		checkpoint: gate.lockedTurns.length > 0,
 		progress: snapshot(gate),
 		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),

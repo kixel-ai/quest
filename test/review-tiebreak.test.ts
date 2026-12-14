@@ -317,6 +317,9 @@ for (const reason of ["--new", "unchanged body", "refuted", "code", "redesign"] 
 			rounds: [{ unchanged: true }, { unchanged: true }],
 			next: expect.stringMatching(/^next decide/),
 		});
+		expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round: 2, locked: true, remaining: 0 } });
+		stubEnv("QUEST_USER_ASKED", undefined);
+		expect((await run("--new")).stderr).toContain("locked at its Round 2");
 	});
 }
 
@@ -358,6 +361,18 @@ for (const carried of [false, true]) {
 	);
 }
 
+fakes("an upheld reversible medium needs a fix without a checkpoint", async () => {
+	const s = setup();
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
+	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
+	stubEnv("FAKE_TIEBREAK", JSON.stringify({ verdict: "uphold" }));
+	const first = await quest("--root", s.repo, "review", "--size", "M", "--json");
+	expect(first.code, first.stderr).toBe(0);
+	const out = JSON.parse(first.stdout);
+	expect(out.tiebreak.rulings).toMatchObject([{ closed: false }, { closed: false }]);
+	expect(out.next).toStartWith("next respond");
+});
+
 agyFakes("a redesign blocks passing and a same-head rerun keeps the unaccepted hand-back", async () => {
 	const { s, github, second, responses } = await twoRounds(MEDIUM, {
 		FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
@@ -377,6 +392,10 @@ agyFakes("a redesign blocks passing and a same-head rerun keeps the unaccepted h
 	expect(crossChecks(s.calls())).toHaveLength(4);
 	expect(out.tiebreak).toMatchObject({ decide: true, redesign: { needed: true } });
 	expect(out.next).toContain("redesign: Rounding belongs in the caller.");
+	expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round: 2, locked: true, remaining: 0 } });
+	stubEnv("QUEST_USER_ASKED", undefined);
+	const blocked = await quest("--root", s.repo, "review", "--size", "M", "--new");
+	expect(blocked.stderr).toContain("locked at its Round 2");
 	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
 	expect(github.statuses.at(-1)).not.toMatchObject({ state: "success" });
 });

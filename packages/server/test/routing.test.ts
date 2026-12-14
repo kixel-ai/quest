@@ -148,7 +148,15 @@ beforeAll(async () => {
 		writer("w9", 9, 1, { rules_version: "2885eff", start: iso(NOW) }),
 		session({ repository: REPOSITORY, session: "rv1", harness: "codex", role: "reviewing", pulls: [1], cost: 3 }),
 		session({ repository: REPOSITORY, session: "rv2", role: "reviewing", pulls: [1], cost: 5 }),
-		session({ repository: REPOSITORY, session: "rv3", harness: "codex", role: "reviewing", pulls: [3], cost: 1 }),
+		session({
+			repository: REPOSITORY,
+			session: "rv3",
+			start: iso(NOW - DAY),
+			harness: "codex",
+			role: "reviewing",
+			pulls: [3],
+			cost: 1,
+		}),
 		// The pick restarted on PR 3 in a fresh session, whose rounds number from 1 again.
 		session({
 			repository: REPOSITORY,
@@ -156,7 +164,7 @@ beforeAll(async () => {
 			harness: "codex",
 			role: "reviewing",
 			pulls: [3],
-			start: iso(NOW - DAY / 2),
+			start: iso(NOW - DAY + 1),
 		}),
 	]);
 	// PR 2 fixed PR 1 ten days after it landed; PR 3 broke two days after landing; PR 4 a day after, too young to judge.
@@ -580,6 +588,21 @@ test("review progress and weekly scores read gating seats and count mature PRs o
 	).toMatchObject([
 		{ checkpoint, status: "SC_1", carries: [[sha(3), sha(13)]], outcome: "findings accepted", turn: "codex:rv1:1" },
 	]);
+	await insert(db, "sessions", [
+		session({ repository: REPOSITORY, harness: "codex", session: "late", start: "2025-02-05T00:00:00Z" }),
+	]);
+	await insert(
+		db,
+		"review_rounds",
+		["late", "missing"].map((session) =>
+			round({
+				repository: REPOSITORY,
+				session,
+				named_at: "2025-03-04T00:00:00Z",
+				score: 6,
+			}),
+		),
+	);
 	const sql = await Bun.file(new URL("../scripts/review-scores.sql", import.meta.url)).text();
 	const scores = await rows(
 		reader,
@@ -587,6 +610,8 @@ test("review progress and weekly scores read gating seats and count mature PRs o
 		{ output_format_json_quote_64bit_integers: "0" },
 	);
 	expect(scores).toMatchObject([
+		{ week: "2025-02-03", score: 6, rounds: 1 },
+		{ week: "2025-03-03", score: 6, rounds: 1 },
 		{ seat: "pick", score: 2, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
 		{ seat: "pick", score: 8, rounds: 2, mature_prs: 1, escaped_prs_7d: 1 },
 		{ seat: "second", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },

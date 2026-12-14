@@ -19,7 +19,6 @@ type Seat = "pick" | "second" | "third";
 export interface Attempt {
 	level: Size | null;
 	seats: { id: string; seat: Seat; score: number | null; open: boolean }[];
-	disputed: boolean;
 	handBack: boolean;
 	snapshot?: PostedCheckpoint;
 	accepted?: true;
@@ -28,7 +27,7 @@ export interface Attempt {
 /** PR-wide progress survives changes of model, session, base and head. */
 export interface Checkpoint {
 	round: number;
-	lockedAtRound: number | null;
+	lockedTurns: string[];
 	unlockedUntilRound: number | null;
 	afkUnlocked?: true;
 	scores: Partial<Record<Seat, number>>;
@@ -39,9 +38,9 @@ export interface Checkpoint {
 export function snapshot(gate: Checkpoint): PostedCheckpoint {
 	return {
 		round: gate.round,
-		locked: gate.lockedAtRound !== null,
+		locked: gate.lockedTurns.length > 0,
 		remaining:
-			gate.lockedAtRound !== null || gate.unlockedUntilRound === null ? 0 : gate.unlockedUntilRound - gate.round,
+			gate.lockedTurns.length > 0 || gate.unlockedUntilRound === null ? 0 : gate.unlockedUntilRound - gate.round,
 		afkUnlocked: gate.afkUnlocked === true,
 		scores: gate.scores,
 	};
@@ -57,7 +56,8 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 	const seen = new Set(local.seen);
 	let scores = { ...local.scores };
 	let afk = local.afkUnlocked;
-	let { round, lockedAtRound, unlockedUntilRound } = local;
+	let { round, unlockedUntilRound } = local;
+	const locked = new Set(local.lockedTurns);
 	let floor: Size = SIZES[0];
 	// A delayed post from before the last local turn cannot grant an unlock.
 	const latest = local.seen.at(-1);
@@ -66,41 +66,55 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 		if (run.level) floor = higher(floor, run.level);
 		if (run.snapshot) {
 			const state = run.snapshot;
+			const turns = run.seats.map((s) => s.id);
+			const fresh = turns.filter((id) => !seen.has(id));
+			for (const id of turns) seen.add(id);
+			if (state.round < round) continue;
 			const answered = run.accepted && state.locked;
-			// Accepting or replaying unchanged seats can answer a lock without spending a round.
-			// A delayed snapshot must never relock an already answered turn.
-			if (
-				state.round > round ||
-				(state.round === round &&
-					(answered || state.remaining === 2) &&
-					lockedAtRound === round &&
-					run.seats.some((s) => seen.has(s.id)))
-			) {
-				round = state.round;
-				lockedAtRound = state.locked && !answered ? round : null;
-				unlockedUntilRound = answered ? round + 2 : state.remaining ? round + state.remaining : null;
-				afk = !answered && state.afkUnlocked ? true : undefined;
-				scores = { ...state.scores };
+			const locking = state.locked && !answered;
+			// Independent hosts can reach the same round. Release only the answered
+			// turns, and ignore delayed copies of turns already answered here.
+			if (state.round > round) {
+				locked.clear();
+				afk = undefined;
+			} else if (locking) {
+				if (!fresh.length) continue;
+			} else {
+				if (!(answered || state.remaining === 2) || !turns.some((id) => locked.has(id))) continue;
+				for (const id of turns) locked.delete(id);
+				if (locked.size) continue;
 			}
-			for (const seat of run.seats) seen.add(seat.id);
+			if (locking) for (const id of state.round > round ? turns : fresh) locked.add(id);
+			round = state.round;
+			unlockedUntilRound = answered ? round + 2 : state.remaining ? round + state.remaining : null;
+			afk = (locking && afk) || (!answered && state.afkUnlocked) || undefined;
+			scores = { ...state.scores };
 			continue;
 		}
-		if (index < overlap || (local.lockedAtRound !== null && overlap < 0)) continue;
+		if (index < overlap || (local.lockedTurns.length > 0 && overlap < 0)) continue;
 		const seats = run.seats.filter((s) => !seen.has(s.id));
 		if (!seats.length) continue;
 		// A subsequent recorded review has already passed the prior checkpoint.
-		if (lockedAtRound !== null) unlockedUntilRound = round + 2;
+		if (locked.size) unlockedUntilRound = round + 2;
+		locked.clear();
 		round++;
 		if (unlockedUntilRound !== null && round >= unlockedUntilRound) unlockedUntilRound = null;
 		const stalled = seats.some((s) => s.open && s.score !== null && s.score <= (scores[s.seat] ?? -1));
-		lockedAtRound = run.handBack || (unlockedUntilRound === null && (stalled || run.disputed)) ? round : null;
+		if (run.handBack || (unlockedUntilRound === null && stalled)) for (const seat of seats) locked.add(seat.id);
 		for (const seat of seats) {
 			seen.add(seat.id);
 			if (seat.score !== null) scores[seat.seat] = seat.score;
 		}
 	}
 	return {
-		gate: { ...(afk && { afkUnlocked: afk }), round, lockedAtRound, unlockedUntilRound, scores, seen: [...seen] },
+		gate: {
+			...(afk && { afkUnlocked: afk }),
+			round,
+			lockedTurns: [...locked],
+			unlockedUntilRound,
+			scores,
+			seen: [...seen],
+		},
 		floor,
 	};
 }
@@ -216,7 +230,6 @@ export async function postedProgress(
 		const run: Attempt = runs.get(row.run) ?? {
 			level: level as Size | null,
 			seats: [],
-			disputed: false,
 			handBack: false,
 		};
 		if (row.checkpoint != null && !run.snapshot) {
@@ -236,7 +249,6 @@ export async function postedProgress(
 				throw new Error("invalid posted review ruling");
 			if (ruling.closed === true) closed.add(finding);
 			else if (row.outcome === "findings open") {
-				run.disputed = true;
 				if (ruling.irreversible || row.high.includes(finding)) run.handBack = true;
 			}
 		}

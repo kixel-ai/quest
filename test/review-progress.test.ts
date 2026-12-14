@@ -25,7 +25,7 @@ test("only notes may accompany a score of nine or higher", () => {
 
 const start: Checkpoint = {
 	round: 0,
-	lockedAtRound: null,
+	lockedTurns: [],
 	unlockedUntilRound: null,
 	scores: {},
 	seen: [],
@@ -33,7 +33,6 @@ const start: Checkpoint = {
 const turn = (id: string, score: number, open = true): Attempt => ({
 	level: "L",
 	seats: [{ id, seat: "pick", score, open }],
-	disputed: false,
 	handBack: false,
 });
 
@@ -46,14 +45,13 @@ test("progress merges local and posted turns exactly once, with an independent l
 	expect(gate.round).toBe(2);
 	for (const score of [6, 7]) {
 		const third = turn("c", score);
-		expect(advance(gate, third).lockedAtRound).toBe(3);
-		expect(recover(start, [first, second, third]).gate.lockedAtRound).toBe(3);
+		expect(advance(gate, third).lockedTurns).toEqual(["c"]);
+		expect(recover(start, [first, second, third]).gate.lockedTurns).toEqual(["c"]);
 	}
 	const third = advance(gate, turn("c", 8));
-	expect(third.lockedAtRound).toBeNull();
-	expect(advance(third, turn("d", 7, false)).lockedAtRound).toBeNull();
-	expect(advance(third, { ...turn("d", 7, false), handBack: true }).lockedAtRound).toBe(4);
-	expect(advance(gate, { ...turn("c", 8), disputed: true }).lockedAtRound).toBe(3);
+	expect(third.lockedTurns).toBeEmpty();
+	expect(advance(third, turn("d", 7, false)).lockedTurns).toBeEmpty();
+	expect(advance(third, { ...turn("d", 7, false), handBack: true }).lockedTurns).toEqual(["d"]);
 });
 
 test("delayed history cannot authorize an unposted lock, and a replayed unlock grants two attempts", () => {
@@ -64,10 +62,10 @@ test("delayed history cannot authorize an unposted lock, and a replayed unlock g
 	const locked = recover(start, [a, b]).gate;
 	expect(recover(locked, [turn("old", 6), a]).gate).toEqual(locked);
 	const once = recover(locked, [a, b, c]).gate;
-	expect(once.lockedAtRound).toBeNull();
+	expect(once.lockedTurns).toBeEmpty();
 	expect(once.unlockedUntilRound).toBe(4);
-	expect(recover(once, [a, b, c, d]).gate.lockedAtRound).toBe(4);
-	expect(recover(start, [a, b, { ...c, handBack: true }]).gate.lockedAtRound).toBe(3);
+	expect(recover(once, [a, b, c, d]).gate.lockedTurns).toEqual(["d"]);
+	expect(recover(start, [a, b, { ...c, handBack: true }]).gate.lockedTurns).toEqual(["c"]);
 });
 
 test("posted snapshots retain an AFK window, immediate redesign lock and attested acceptance across hosts", () => {
@@ -81,14 +79,14 @@ test("posted snapshots retain an AFK window, immediate redesign lock and atteste
 	const once = recover(start, [a, b, resumed]).gate;
 	expect(once.afkUnlocked).toBe(true);
 	expect(once.unlockedUntilRound).toBe(4);
-	expect(advance(once, d).lockedAtRound).toBe(4);
+	expect(advance(once, d).lockedTurns).toEqual(["d"]);
 	const redesign = { ...c, snapshot: { ...snapshot, locked: true, remaining: 0 } };
 	const held = recover(locked, [a, b, redesign]).gate;
-	expect(held.lockedAtRound).toBe(3);
-	expect(recover(start, [redesign]).gate.lockedAtRound).toBe(3);
+	expect(held.lockedTurns).toEqual(["c"]);
+	expect(recover(start, [redesign]).gate.lockedTurns).toEqual(["c"]);
 	const replay = { ...c, snapshot: { ...snapshot, remaining: 2 } };
 	expect(recover(held, [replay]).gate).toMatchObject({
-		lockedAtRound: null,
+		lockedTurns: [],
 		unlockedUntilRound: 5,
 		afkUnlocked: true,
 	});
@@ -96,9 +94,30 @@ test("posted snapshots retain an AFK window, immediate redesign lock and atteste
 	for (const local of [start, held]) {
 		const restored = recover(local, [accepted]).gate;
 		expect(restored.round).toBe(3);
-		expect(restored.lockedAtRound).toBeNull();
+		expect(restored.lockedTurns).toBeEmpty();
 		expect(restored.afkUnlocked).toBeUndefined();
 		expect(restored.unlockedUntilRound).toBe(5);
 		expect(recover(restored, [redesign]).gate).toEqual(restored);
+	}
+});
+
+test("equal round locks follow their own turns even when answers arrive out of order", () => {
+	const snapshot = { round: 1, locked: true, remaining: 0, afkUnlocked: false, scores: { pick: 5 } };
+	const a = { ...turn("a", 5), snapshot };
+	const b = { ...turn("b", 5), snapshot };
+	const answer = { ...a, accepted: true as const };
+	const local = advance(start, turn("local", 8));
+	for (const from of [start, local]) {
+		for (const posted of [
+			[answer, b],
+			[a, b, answer],
+			[b, answer, a],
+		]) {
+			const held = recover(from, posted).gate;
+			expect(held.lockedTurns).toEqual(["b"]);
+			const resumed = recover(held, [{ ...b, accepted: true }]).gate;
+			expect(resumed.unlockedUntilRound).toBe(3);
+			expect(recover(resumed, [a, b]).gate).toEqual(resumed);
+		}
 	}
 });
