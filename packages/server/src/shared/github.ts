@@ -7,7 +7,7 @@ import { isQuest } from "@kixel-ai/quest-core/core";
 import { array, link, object, string } from "@kixel-ai/quest-core/github/client";
 import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
-import { identity } from "./repositories";
+import { id as githubId, identity } from "./repositories";
 
 const run = promisify(execFile);
 
@@ -16,6 +16,14 @@ const SCOPE = {
 	// Checks read lets claim reads verify a landing receipt by its watcher App's queue check runs.
 	permissions: { contents: "read", pull_requests: "read", checks: "read" },
 } as const;
+
+/** An authenticated review uploader and the admitted installation serving its repository. */
+export interface PushCheck {
+	installation: number;
+	repository: number;
+	sender: number;
+	now: number;
+}
 
 /** GitHub calls authenticated as the App or its installation, pinned to api.github.com. */
 export async function github(id: number, pem: string) {
@@ -29,6 +37,30 @@ export async function github(id: number, pem: string) {
 		const response = await request(path, "GET", credential);
 		if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
 		return object(await response.json());
+	}
+	// Like the Worker's review grants, cache only positive answers for 15 minutes.
+	// Keys come from admitted installations and configured token holders, never posted names.
+	const grants = new Map<string, number>();
+	async function canPush({ installation, repository, sender, now }: PushCheck) {
+		const key = `${installation}:${repository}:${sender}`;
+		const at = grants.get(key);
+		if (at !== undefined && at <= now && at > now - 15 * 60_000) return true;
+		grants.delete(key);
+		const credential = await token(installation);
+		// A login can change hands. Resolve the configured ID, then check it again on the grant.
+		const account = await get(`/user/${githubId(sender)}`, credential);
+		if (account.id !== sender || !account.login) throw new Error("GitHub did not confirm the uploader's ID");
+		const login = encodeURIComponent(string(account.login));
+		const { permission, user } = await get(
+			`/repositories/${repository}/collaborators/${login}/permission`,
+			credential,
+		);
+		if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
+		if (permission === "none" || permission === "read") return false;
+		if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
+			throw new Error("GitHub did not confirm a repository permission");
+		grants.set(key, now);
+		return true;
 	}
 	/**
 	 * Every page of a list, each with when its response returned (epoch ms), read from `key` of an object page when
@@ -122,7 +154,7 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`latest release: HTTP ${response.status}`);
 		return object(await response.json());
 	}
-	return { tagCommit, latestRelease, app, token, get, list, tip, pull, resolve, listing, openIssues };
+	return { canPush, tagCommit, latestRelease, app, token, get, list, tip, pull, resolve, listing, openIssues };
 }
 
 /** Read the root lockfile and regular quest documents in a shallow sparse checkout of the pushed SHA. */

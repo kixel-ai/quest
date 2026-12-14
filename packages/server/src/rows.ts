@@ -202,7 +202,14 @@ export function reviews(
 	upload: WorkerReviewUpload,
 	sender: Sender,
 	namedAt: string,
-	ids: Readonly<Record<string, number>> = {},
+	{
+		repositories: ids,
+		writers,
+	}: {
+		repositories: Readonly<Record<string, number>>;
+		/** Absent for legacy posts, empty for verified non-writers. */
+		writers?: ReadonlySet<number>;
+	},
 ): Rows {
 	const rows: Rows = {
 		review_runs: [],
@@ -227,6 +234,9 @@ export function reviews(
 		round,
 	}: Pick<FindingOutcome, "repository" | "number" | "harness" | "session" | "round">) =>
 		JSON.stringify([repository, number, harness, session, round]);
+	const refuted = new Set(
+		upload.outcomes.filter((o) => o.outcome === "refuted").map((o) => `${roundKey(o)}:${o.finding}`),
+	);
 	for (const r of upload.runs) {
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
@@ -234,7 +244,14 @@ export function reviews(
 		const classifier = r.risk?.classifier ?? null;
 		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
 		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
-		rows.review_runs!.push({
+		const verified =
+			named.repository_id > 0 &&
+			sender.githubId !== null &&
+			Number.isSafeInteger(sender.githubId) &&
+			sender.githubId > 0
+				? (writers?.has(named.repository_id) ?? null)
+				: null;
+		const attempt = {
 			repository: r.repository,
 			...named,
 			number,
@@ -243,6 +260,16 @@ export function reviews(
 			base_ref: r.base.ref,
 			base_sha: r.base.sha,
 			level: reviewed?.level ?? null,
+			outcome: r.outcome,
+			rules_version: r.rulesVersion ?? null,
+			disputes: JSON.stringify(reviewed?.disputes ?? []),
+			checkpoint: reviewed?.checkpoint ? JSON.stringify(reviewed.checkpoint) : null,
+			review_status: r.status ?? null,
+			carried_from: carried?.from ?? null,
+		};
+		rows.review_runs!.push({
+			...attempt,
+			push_verified: verified,
 			// A run with no tier leaves these empty, which the views read as null.
 			tier: r.risk?.tier ?? "",
 			classified: r.risk?.classified ?? "",
@@ -252,15 +279,36 @@ export function reviews(
 			classifier_model: classifier?.model ?? null,
 			classifier_effort: classifier?.effort ?? null,
 			classifier_session: classifier?.session ?? null,
-			outcome: r.outcome,
-			rules_version: r.rulesVersion ?? null,
-			disputes: JSON.stringify(reviewed?.disputes ?? []),
-			checkpoint: reviewed?.checkpoint ? JSON.stringify(reviewed.checkpoint) : null,
-			review_status: r.status ?? null,
-			carried_from: carried?.from ?? null,
 			carry_reason: carried?.reason ?? null,
 			host: sender.host,
 		});
+		// A later upload may replace any telemetry row, including a seat, finding or order.
+		// Capture the gating facts together while they still belong to this verified attempt.
+		if (verified) {
+			const seats = r.rounds
+				.filter((round) => round.seat !== "shadow")
+				.map(({ seat, harness, session, round, score, findings }) => {
+					const turn = roundKey({ repository: r.repository, number, harness, session, round });
+					const open = findings.flatMap((f, i) =>
+						f.severity === "low" || refuted.has(`${turn}:${i + 1}`) ? [] : [i + 1],
+					);
+					return {
+						seat,
+						harness,
+						session,
+						round,
+						score,
+						open_findings: open,
+						open_high_findings: open.filter((n) => findings[n - 1]!.severity === "high"),
+					};
+				});
+			(rows.verified_review_runs ??= []).push({
+				...attempt,
+				sender: sender.githubId,
+				seats,
+				review_order: r.outcome === "findings accepted" ? null : (r.order ?? null),
+			});
+		}
 		for (const round of r.rounds) {
 			const key = {
 				repository: r.repository,

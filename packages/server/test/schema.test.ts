@@ -75,8 +75,13 @@ beforeAll(async () => {
 		await insert(db, "host_gate_runs", [
 			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
 		]);
+		const authority = list.findIndex((migration) => migration.name === "review_authority");
+		expect(await migrate(server.admin, PASSWORD, list.slice(0, authority))).toEqual({
+			applied: list.slice(freshness, authority).map((m) => m.version),
+		});
+		await insert(db, "review_runs", [reviewRun({ repository: "legacy/unverified", review_status: "SC_legacy" })]);
 		expect(await migrate(server.admin, PASSWORD)).toEqual({
-			applied: list.slice(freshness).map((m) => m.version),
+			applied: list.slice(authority).map((m) => m.version),
 		});
 	});
 	await insert(db, "sessions", [
@@ -107,6 +112,13 @@ afterAll(async () => {
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
 const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
+
+test("upgrading leaves historical runs without proof out of checkpoint recovery", async () => {
+	expect(await read("SELECT push_verified FROM v_review_runs WHERE repository = 'legacy/unverified'")).toEqual([
+		{ push_verified: null },
+	]);
+	expect(await read("SELECT number FROM verified_review_runs WHERE repository = 'legacy/unverified'")).toEqual([]);
+});
 
 test("rows from before arrival times were recorded arrive at their observation, and new rows on receipt", async () => {
 	const arrivals = () =>
@@ -1772,7 +1784,7 @@ test("v_dispute_rulings follows an upheld finding into the rounds that carried i
 			},
 			{ person: "dev", host: "test", githubId: 1 },
 			at(5),
-			{ [repository]: id },
+			{ repositories: { [repository]: id } },
 		),
 		reviews(
 			{
@@ -1781,7 +1793,7 @@ test("v_dispute_rulings follows an upheld finding into the rounds that carried i
 			},
 			{ person: "dev", host: "test", githubId: 1 },
 			at(5),
-			{ [repository]: id },
+			{ repositories: { [repository]: id } },
 		),
 	];
 	for (const upload of uploads)

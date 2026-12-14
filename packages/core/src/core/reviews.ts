@@ -152,6 +152,8 @@ export interface PostedCheckpoint {
 	locked: boolean;
 	remaining: number;
 	afkUnlocked: boolean;
+	/** Prior turns explicitly answered, independent of any acceptance pending on this run. */
+	answered?: string[];
 	scores: Partial<Record<Exclude<SeatRole, "shadow">, number>>;
 }
 
@@ -160,7 +162,7 @@ export function parseCheckpoint(value: unknown, strict = true): PostedCheckpoint
 	const { fail, isObject, exact, flag, whole, score } = review;
 	if (!isObject(value) || !isObject(value.scores)) return fail("a checkpoint");
 	if (strict) {
-		exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores"], "a checkpoint");
+		exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores", "answered"], "a checkpoint");
 		exact(value.scores, ["pick", "second", "third"], "checkpoint scores");
 	}
 	const locked = flag(value.locked, "checkpoint lock");
@@ -169,12 +171,26 @@ export function parseCheckpoint(value: unknown, strict = true): PostedCheckpoint
 	for (const seat of ["pick", "second", "third"] as const) {
 		if (value.scores[seat] !== undefined) scores[seat] = score(value.scores[seat], "checkpoint score");
 	}
+	// Concurrent hosts may answer more than one panel. The review body bounds the list,
+	// and each turn must fit review_rounds.round (UInt16), even when read back from storage.
+	let answered: string[] | undefined;
+	if (value.answered !== undefined) {
+		if (!Array.isArray(value.answered)) return fail("checkpoint answered turns");
+		answered = value.answered.map((item) => {
+			const turn = review.roundId(item, "checkpoint answered turn");
+			if (/[\s\p{Cc}]/u.test(turn)) fail("checkpoint answered turn");
+			whole(Number(turn.slice(turn.lastIndexOf(":") + 1)), "checkpoint answered round", 0xffff, 1);
+			return turn;
+		});
+		if (new Set(answered).size !== answered.length) fail("checkpoint answers a turn twice");
+	}
 	return {
 		round: whole(value.round, "checkpoint round", Number.MAX_SAFE_INTEGER - 2, 1),
 		locked,
 		remaining,
 		afkUnlocked: flag(value.afkUnlocked, "checkpoint AFK unlock"),
 		scores,
+		...(answered && { answered }),
 	};
 }
 
@@ -445,6 +461,12 @@ function reviewRun(value: unknown): ReviewRun {
 			fail("an acceptance checkpoint needs its interim status");
 		if (run.outcome === "passed with no local reviewer") fail("a run without reviewers holds a checkpoint");
 		run.checkpoint = parseCheckpoint(value.checkpoint);
+		// A retry can reuse a seat. An acceptance, however, must await its own status.
+		if (run.outcome === "findings accepted" && run.checkpoint.answered) {
+			const answered = new Set(run.checkpoint.answered);
+			if (run.rounds.some((r) => answered.has(`${r.harness}:${r.session}:${r.round}`)))
+				fail("an acceptance checkpoint cannot answer its own turns");
+		}
 	}
 	if (value.level !== undefined) run.level = oneOf(storedSize(value.level), SIZES, "a run's level");
 	if (value.disputes !== undefined) {
