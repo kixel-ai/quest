@@ -37,7 +37,7 @@ export const pages = {
     FROM ui_merges
     WHERE days=30 AND day>=toDate(now(), 'UTC')-14
     ORDER BY day`,
-		prices: `SELECT repository r, day x,sum(spend) a, sumOrNull(sub_spend) c, sum(incomplete_count) i, round(sumIf(spend, isNull(sub_spend)),4) un
+		prices: `SELECT repository r, day x,sum(spend) a, sumOrNull(sub_spend) c, sum(incomplete_count) i, sumMap(incomplete_reasons) reasons, round(sumIf(spend, isNull(sub_spend)),4) un
     FROM ui_spend
     WHERE days=30 AND day>=toDate(now(), 'UTC')-14
     GROUP BY repository,day

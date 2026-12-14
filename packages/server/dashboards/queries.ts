@@ -78,7 +78,7 @@ export const queries = {
 			"The window's spend on sessions naming a PR or quest, the unclaimed rest, and sessions whose spend is a lower bound.",
 		sql: `SELECT 100 * sum(attributed_spend) / nullIf(sum(spend), 0) AS attributed_pct,
 			sum(attributed_spend) AS attributed_usd, sum(spend) - attributed_usd AS unclaimed_usd,
-			sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
+			sum(incomplete_count) AS incomplete_sessions, sumMap(incomplete_reasons) AS incomplete_reasons FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
 	},
 	ingestion: {
 		title: "Stream freshness",
@@ -137,7 +137,8 @@ export const queries = {
 		description:
 			"Attributed sessions name a quest or PR. Other sessions count toward unclaimed spend. A day with incomplete sessions is a lower bound.",
 		sql: `SELECT day, sum(attributed_spend) AS attributed_usd,
-			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions
+			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions,
+			sumMap(incomplete_reasons) AS incomplete_reasons
 			FROM ui_spend WHERE ${WINDOW} AND ${REPO} GROUP BY day ${FILL}`,
 	},
 	breakdown: {
