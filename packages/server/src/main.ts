@@ -24,10 +24,13 @@
 //   host_gate_runs, cache_savings) this deployment never receives; `/api/health` and the dashboard report them disabled,
 //   and a disabled queue_snapshots never degrades it. queue_snapshots is disabled without a QUEST_QUEUE_SENDER, since
 //   only a queue sender may post one
+// - QUEST_HOST_HISTORY: optional JSON {"relay":"https://relay.example/project","hosts":["build"],
+//   "grant":"/run/secrets/subscribe.jwt","cadenceMs":60000}. Rotate the owner-only JWT before exp.
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
+import { recordHosts } from "./host-subscription";
 import { github } from "./shared/github";
 import { lookups } from "./culprits";
 import { type Recovery, recovery } from "./redelivery";
@@ -201,6 +204,19 @@ if (import.meta.main) {
 		redelivery.start();
 		repositories.start();
 		culprits.start();
+	}
+	if (process.env.QUEST_HOST_HISTORY) {
+		const shutdown = new AbortController();
+		const recording = recordHosts(db, process.env.QUEST_HOST_HISTORY, shutdown.signal).catch(() => {
+			console.warn("Host history disabled. Check QUEST_HOST_HISTORY.");
+		});
+		async function stop() {
+			shutdown.abort();
+			await Promise.all([server.stop(), recording]);
+			process.exit(0);
+		}
+		process.once("SIGINT", () => void stop());
+		process.once("SIGTERM", () => void stop());
 	}
 	console.log(`listening on ${server.url}`);
 }

@@ -21,7 +21,7 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest` sends a writing session's plan-advice draw once this server has deployed (quest/m1/insight/plan-advice-draw.md).
 type Unsent = {
 	records: "breakerVerdict" | "planAdvice";
-	reviews: "risk" | "closed";
+	reviews: "risk";
 	decisions: "outcome" | "disputes" | "dialogId";
 };
 
@@ -350,7 +350,14 @@ export const CANONICAL = {
 							body: "Details.",
 							writer: { refutation: "Not a bug.", reviewerReply: "It is." },
 							peer: { ...seat, session: "p1", refutation: "Agreed, not a bug." },
-							ruling: { ...seat, session: "t1", verdict: "uphold", irreversible: false, reason: "Real." },
+							ruling: {
+								...seat,
+								session: "t1",
+								verdict: "uphold",
+								irreversible: false,
+								closed: false,
+								reason: "Real.",
+							},
 						},
 					],
 					rulesVersion: "v0.37.0",
