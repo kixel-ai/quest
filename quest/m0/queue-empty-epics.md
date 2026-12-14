@@ -21,4 +21,4 @@ Reproduce with two sibling PRs that pass separately. Test both orders, a nested 
 
 ## Waiting
 
-- Maintainer (action): Before shipping automatic deletion, verify every repository served by the shared watcher has adopted sizing for final tasks. Check nested READMEs on each queued base for unsized work in prose and record which revisions were checked. The watcher applies across repositories independently of their pinned CLI.
+- Host configuration: [Verify sizing on all watched bases](https://github.com/kixel-ai/dotfiles/issues/1125) before shipping automatic deletion. Confirm the planning instructions in use reflect the sizing rule and the recorded revisions cover all queued bases, including release branches.
