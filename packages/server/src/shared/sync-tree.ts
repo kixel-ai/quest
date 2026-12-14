@@ -72,7 +72,8 @@ export async function syncTree(repository: string) {
 	if (meta.size === 0 && !(await gh.list(`${path}/branches?per_page=100`, token)).length) return;
 	const latest = await gh.latestRelease(self.id, token);
 	if (latest) await releaseEvent(db, self, "published", latest, (tag) => gh.tagCommit(self.id, tag, installationId));
-	const branch = string(meta.default_branch).split("/").map(encodeURIComponent).join("/");
+	const trunk = string(meta.default_branch);
+	const branch = trunk.split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);
 	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
@@ -80,8 +81,8 @@ export async function syncTree(repository: string) {
 	);
 	if (pulls.length) await insert(db, "pulls", pulls);
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
-	// A branch left behind by a PR that merged or the queue landed holds no claim; the seed has no such PRs to say so.
-	// Like `v_claims`, any base counts until quest/m1/base-claim-retention.md settles release landings.
+	// A branch left behind by a PR that merged or the queue landed on the default branch holds no claim; the seed has no
+	// such PRs to say so. Like `held()` and `v_claims`, a merge into another base, such as a release, frees nothing.
 	const reader = new GitHubReader({
 		fetch,
 		now: Date.now,
@@ -95,7 +96,7 @@ export async function syncTree(repository: string) {
 	for (const r of refs) {
 		const head_ref = string(r.ref).slice("refs/heads/".length);
 		const head_sha = string(object(r.object).sha);
-		if ((await mergedPull(reader, { owner, repo }, { owner, repo }, head_ref, head_sha, null)) !== null) continue;
+		if ((await mergedPull(reader, { owner, repo }, { owner, repo }, head_ref, head_sha, trunk)) !== null) continue;
 		branches.push({
 			repository: self.name,
 			repository_id: self.id,
