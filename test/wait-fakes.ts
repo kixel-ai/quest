@@ -189,6 +189,8 @@ export function setup(
 	const deps: GitHubReadDependencies = {
 		readToken: "test-token",
 		quota: "wait",
+		// Conditional polling fixtures return 304s for this known public repository.
+		isolation: new Map([["example/project", false]]),
 		cache: { get: async (key) => stored.get(key), set: async (key, entry) => void stored.set(key, entry) },
 		now: () => now,
 		sleep: async (ms) => {
