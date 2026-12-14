@@ -126,9 +126,12 @@ function parseRuling(value: unknown): Ruling | null {
 async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, args: string[], failure?: string) {
 	runtime.signal.throwIfAborted();
 	const [exe, ...prefix] = questExecutable(runtime.entry);
-	const child = spawn(exe, [...prefix, "gate", "--", ...args], {
+	// Only systemd-run needs the user bus. Keep the host runtime directory out of the probe.
+	const linux = process.platform === "linux";
+	const command = linux ? ["env", "-u", "XDG_RUNTIME_DIR", "--", ...args] : args;
+	const child = spawn(exe, [...prefix, "gate", "--", ...command], {
 		cwd,
-		env,
+		env: linux ? { ...env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : env,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	let tail = "";

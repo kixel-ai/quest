@@ -136,7 +136,7 @@ fakes("gated worktrees discard credentials, private home and failed setups", asy
 			build: [
 				"sh",
 				"-c",
-				"env | grep -E '^(GH_TOKEN|AWS_PROFILE|GITHUB_TOKEN|OPENAI_API_KEY|BWS_ACCESS_TOKEN|SSH_AUTH_SOCK|HOME|TMPDIR|XDG_CONFIG_HOME|QUEST_GATE_ADMITTED)='; exit 2",
+				"env | grep -E '^(GH_TOKEN|AWS_PROFILE|GITHUB_TOKEN|OPENAI_API_KEY|BWS_ACCESS_TOKEN|SSH_AUTH_SOCK|XDG_RUNTIME_DIR|HOME|TMPDIR|XDG_CONFIG_HOME|QUEST_GATE_ADMITTED)='; exit 2",
 			],
 		},
 		runtime,
@@ -144,6 +144,7 @@ fakes("gated worktrees discard credentials, private home and failed setups", asy
 	expect(result).toMatchObject({ stage: "build", code: 2 });
 	expect(result.tail).toContain("QUEST_GATE_ADMITTED=1");
 	expect(result.tail).not.toContain("never-expose");
+	expect(result.tail).not.toContain("XDG_RUNTIME_DIR=");
 	for (const name of ["HOME", "TMPDIR", "XDG_CONFIG_HOME"])
 		expect(result.tail).toContain(name + "=" + root + "/.worktrees/break-");
 	expect(git(root, "worktree", "list", "--porcelain")).toBe(before);
