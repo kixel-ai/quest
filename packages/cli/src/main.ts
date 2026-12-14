@@ -155,7 +155,7 @@ import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, u
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
 import { logWait, pullWaitKind, readWaits } from "./waits";
 import { BACKOFF_START, background, flushRequest, parseInstant, queue, reportIncident } from "./send";
-import { RECORDS_INTERVAL, flush, startFlush } from "./flush";
+import { type FlushDependencies, RECORDS_INTERVAL, flush, startFlush } from "./flush";
 import { lockFile } from "./lock";
 import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
@@ -171,7 +171,7 @@ import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
 import { implementerLine, invokingSession, sessionWriter } from "./implementer";
-import { type Fork, runTokenMax } from "./sessions";
+import { type Fork, runTokenMax, tokenMaxVersion } from "./sessions";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
@@ -2346,8 +2346,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.description(
 			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest advise, and agent turns start " +
-				"in the background after queuing a record. Passes start at least " +
-				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One flush runs per user at a time; one that finds another running exits at once, and ` +
+				"in the background after queuing a record. Scheduled passes start at least " +
+				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
 				"without another trigger; a failing group is not waited for, but tried again by the first flush after its backoff. Hosts that should report while no agent runs, such as always-on servers, run it " +
 				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
@@ -2356,7 +2356,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the token quest login stored for its URL as a bearer token, one upload per repository. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, " +
 				"it posts to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
 				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
-				"Each pass runs token-max at most once per queued destination. A record is built " +
+				"Queued sending scans transcripts at most once per destination. Manual backfill scans separately. A record is built " +
 				"from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
 				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
@@ -2380,29 +2380,52 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
 				"queued through an outage, a 404, or a 5xx for up to a week and dropping them on a 401 until the token " +
 				"changes. With host metrics off it removes what it queued. This command samples no OS or cache-server metrics. " +
-				"Run quest host-metrics separately for live snapshots.\n\nUses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
+				"Run quest host-metrics separately for live snapshots.\n\n" +
+				"A sent session whose record, or a sub-agent's, token-max priced incompletely, as when it lacked a model's rates, is sent again, " +
+				"rebuilt from its stop, once after each token-max version change for up to 90 days from session start while its transcript remains. Use --reprice-incomplete for older sessions. " +
+				"--reprice-incomplete skips the interval and asks the ingest server's /api/query, with " +
+				"QUEST_QUERY_TOKEN or query.json as quest query reads them, for every incomplete session record it stores, since --since's local " +
+				"date if given, and sends each whose transcript token-max lists on this host again as stored, read just before, with only its " +
+				"models, cost, and completeness priced afresh, when they changed. It needs the query and ingest servers to be one; a record it " +
+				"cannot read, or the store refuses, is left as stored, and the pass still runs. The caller waits only for an active pass, " +
+				"runs the backfill with its own settings, then flushes even if the backfill failed.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
 		)
-		.action(() => {
+		.option(
+			"--reprice-incomplete",
+			"First price again the incomplete records the ingest server stores for this host's transcripts",
+		)
+		.option(
+			"--since <date>",
+			"With --reprice-incomplete, the first local date to price again, as YYYY-MM-DD (default: all)",
+			(value) => {
+				if (parseInstant(`${value}T00:00:00Z`) === null)
+					throw new InvalidArgumentError("a date must be YYYY-MM-DD");
+				return new Date(`${value}T00:00:00`).getTime();
+			},
+		)
+		.action((options: { repriceIncomplete?: boolean; since?: number }) => {
+			if (options.since !== undefined && !options.repriceIncomplete)
+				throw new UsageError("--since only applies with --reprice-incomplete");
 			background();
 			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
-			settle(
-				flush(
-					{
-						env: process.env,
-						github: () => gitHubDependencies(warn),
-						sessions: runTokenMax,
-						waits: (since) => readWaits(since),
-						fetch: globalThis.fetch,
-						now: Date.now,
-						interval: BACKOFF_START,
-						host: hostname(),
-						lock: lockFile,
-						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-					},
-					log,
-				),
-				(ok) => (ok ? 0 : 1),
-			);
+			const deps: FlushDependencies = {
+				env: process.env,
+				github: () => gitHubDependencies(warn),
+				sessions: runTokenMax,
+				tokenMaxVersion,
+				waits: (since) => readWaits(since),
+				fetch: globalThis.fetch,
+				now: Date.now,
+				interval: BACKOFF_START,
+				host: hostname(),
+				lock: lockFile,
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+			};
+			const reprice = options.repriceIncomplete
+				? { since: options.since ?? null, followUp: flushRecords }
+				: undefined;
+			settle(flush(deps, log, reprice), (ok) => (ok ? 0 : 1));
 		});
 	recordsCommand
 		.command("install")
