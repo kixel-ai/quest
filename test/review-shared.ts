@@ -133,9 +133,9 @@ export function onGitHub(
 			if (query.includes("query ReviewBase("))
 				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
 			if (query.includes("query LatestReview(")) {
-				const i = writes.statuses
-					.slice(0, writes.statuses.length - writes.lagging)
-					.findLastIndex((s) => s.sha === sha && s.context === "quest review");
+				let i = writes.statuses.length - writes.lagging - 1;
+				while (i >= 0 && (writes.statuses[i]!.sha !== sha || writes.statuses[i]!.context !== "quest review"))
+					i--;
 				const item = writes.statuses[i];
 				return result({
 					object: {
