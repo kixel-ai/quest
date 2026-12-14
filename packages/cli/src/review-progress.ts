@@ -199,7 +199,8 @@ async function attested(
 					unrecordedOutcome(status.description) === "findings accepted" &&
 					newer?.state === "success" &&
 					newer.target_url === target &&
-					status.description === newer.description + ", unrecorded"
+					typeof status.description === "string" &&
+					status.description.replace(", unrecorded", "") === newer.description
 				);
 			}
 			newer = status;

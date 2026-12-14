@@ -1137,6 +1137,14 @@ for (const moved of [false, true])
 		const responses = join(repo, ".tmp", "responses.md");
 		write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
 		stubEnv("FAKE_DISPOSITION", "open");
+		// Exercise the interim and final descriptions with and without the decisions suffix.
+		if (moved) {
+			const decision = { file: "src/lib.ts", line: 1, title: "New flag", body: "The Plan names no flag." };
+			stubEnv(
+				"FAKE_REPLY",
+				JSON.stringify({ score: 8, rationale: "Fix first.", findings: [FINDING], decisions: [decision] }),
+			);
+		}
 		try {
 			for (const args of [[], ["--responses", responses]])
 				expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
@@ -1174,6 +1182,9 @@ for (const moved of [false, true])
 			expect(failed).toMatchObject({ checkpoint: { round: 2, locked: true } });
 			const success = await asked("--root", repo, "review", "--accept", "Fine.");
 			expect(success.code, success.stderr).toBe(0);
+			expect(github.statuses.at(-1)!.description).toBe(
+				moved ? "Review: findings accepted, decisions" : "Review: findings accepted",
+			);
 			const accepted = github.posts.at(-1)!.runs.at(-1)!;
 			const carry = moved ? github.posts.at(-1)!.runs[0]! : undefined;
 			if (carry) {

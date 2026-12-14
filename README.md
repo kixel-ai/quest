@@ -3842,7 +3842,7 @@ first.
 ```sh
 $ quest query "SELECT number, title, total_cost FROM v_pr_cost WHERE repository = 'kixel-ai/quest' ORDER BY total_cost DESC LIMIT 5"
 $ quest query --schema --format markdown
-# Weekly score histograms by seat, model and effort with mature PRs and 7-day escapes
+# From the Quest checkout, weekly scores by seat, model and effort with mature PRs and 7-day escapes
 $ quest query - < packages/server/scripts/review-scores.sql
 ```
 
