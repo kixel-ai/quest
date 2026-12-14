@@ -119,7 +119,7 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 		return fetch(input, init);
 	});
 	expect(await pullMerged({ repository: "upstream/widget", number: 7 }, deps)).toBe(true);
-	await expect(selected.verify(undefined)).rejects.toThrow("different PR");
+	await expect((await select()).verify(undefined)).rejects.toThrow("different PR");
 
 	// A private push target cannot change the repository an explicit --pr fetches from.
 	git(repo, "remote", "set-url", "--push", "upstream", "https://github.com/acme/widget.git");
