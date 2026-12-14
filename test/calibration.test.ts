@@ -396,6 +396,8 @@ test("review checkpoint snapshots are strict and older posts remain readable", (
 		{ scores: { pick: 11 } },
 		{ unknown: 1 },
 	])
-		expect(() => parseReviews(upload([run({ checkpoint: { ...checkpoint, ...extra } })]))).toThrow("checkpoint");
+		expect(() => parseReviews(upload([run({ checkpoint: { ...checkpoint, ...extra } as never })]))).toThrow(
+			"checkpoint",
+		);
 	expect(() => parseReviews(upload([run({ checkpoint, outcome: "findings accepted" })]))).toThrow("status");
 });
