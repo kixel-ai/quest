@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
+import { localHistory } from "../packages/cli/src/local-history";
 import { BaseMerges, merge, render } from "../packages/core/src/core";
 import { GitHubReader } from "../packages/core/src/github/client";
 import { history } from "../packages/core/src/github/history";
@@ -266,19 +267,59 @@ describe("a review does not carry", () => {
 });
 
 describe("GitHub's merge base", () => {
-	const github = (dir: string) => {
+	const github = (dir: string, checkout?: string, calls: string[] = []) => {
 		const routes = gitRoutes(dir);
 		return new GitHubReader({
 			readToken: "token",
+			localHistory: checkout === undefined ? undefined : localHistory(checkout),
 			quota: "wait",
 			now: () => 0,
 			sleep: async () => {},
 			warn: () => {},
-			fetch: async (url, init) =>
-				(await routes(new URL(String(url)), init)) ?? Response.json({ message: "Not Found" }, { status: 404 }),
+			fetch: async (url, init) => {
+				calls.push(new URL(String(url)).pathname);
+				return (
+					(await routes(new URL(String(url)), init)) ??
+					Response.json({ message: "Not Found" }, { status: 404 })
+				);
+			},
 		});
 	};
 	const pr = { owner: "example", repo: "project", number: 1, base: "main" };
+
+	test("reads local objects byte for byte and asks GitHub for misses and a stale base", async () => {
+		const dir = repository();
+		const head = commit(dir, {
+			"d/a": "a",
+			bytes: new Uint8Array([0, 255, 10]),
+		});
+		const calls: string[] = [];
+		const read = history(github(dir, dir, calls), { ...pr, baseSha: head });
+		const expected = gitHistory(dir);
+		const { tree } = await expected.commit(head);
+		const entries = await expected.tree(tree);
+		const blob = entries.get("bytes")!.oid;
+		expect(await read.commit(head)).toEqual(await expected.commit(head));
+		expect(await read.tree(tree)).toEqual(entries);
+		expect(await read.blob(blob)).toEqual(await expected.blob(blob));
+		expect(await read.onBase(head)).toBe(true);
+		expect(calls).toEqual([]);
+		const remote = history(github(dir, repository(), calls), pr);
+		expect(await remote.commit(head)).toEqual(await expected.commit(head));
+		expect(await remote.tree(tree)).toEqual(entries);
+		expect(await remote.blob(blob)).toEqual(await expected.blob(blob));
+		expect(await remote.mergeBase(head, head)).toBe(head);
+		const tip = commit(dir, {});
+		git(dir, "branch", "stale", head);
+		expect(
+			await history(github(dir, dir, calls), {
+				...pr,
+				base: "stale",
+				baseSha: tip,
+			}).onBase(tip),
+		).toBe(false);
+		expect(calls).toHaveLength(5);
+	});
 
 	test("is one GitHub names when it is the only one, and none when the parents have several", async () => {
 		const dir = repository();
@@ -298,13 +339,15 @@ describe("GitHub's merge base", () => {
 		expect(git(dir, "merge-base", "--all", crossed, other).split("\n")).toHaveLength(2);
 		expect(await reader.mergeBase(crossed, other)).toBeNull();
 		expect(await reader.mergeBase(other, crossed)).toBeNull();
-		// The local history the other tests read answers as git does, without asking it.
-		const local = gitHistory(dir);
+		// The checkout alone also distinguishes one merge base from several.
+		const calls: string[] = [];
+		const local = history(github(dir, dir, calls), { ...pr, baseSha: root });
 		expect(await local.mergeBase(left, right)).toBe(root);
 		expect(await local.mergeBase(crossed, left)).toBe(left);
 		expect(await local.mergeBase(crossed, other)).toBeNull();
 		expect(await local.onBase(root)).toBe(true);
 		expect(await local.onBase(right)).toBe(false);
+		expect(calls).toEqual([]);
 	});
 });
 

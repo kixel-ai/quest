@@ -240,6 +240,11 @@ class FakeGitHub {
 				? json(200, { state: pull.state, closed_at: null, pull_request: { merged_at: pull.merged_at ?? null } })
 				: json(404, { message: "Not Found" });
 		}
+		if (url.pathname === "/graphql" && /^query ReviewPreflight\b/.test(String(body.query))) {
+			const { owner, name } = body.variables as { owner: string; name: string };
+			const repo = this.repos.get(`${owner}/${name}`)!;
+			return json(200, { data: { repository: { owner: repo.owner, name, databaseId: repo.id, ref: null } } });
+		}
 		if (url.pathname === "/graphql" && /^query WaitReferences\b/.test(String(body.query))) {
 			const { owner, repo } = body.variables as { owner: string; repo: string };
 			const repository: ObjectValue = {};
@@ -769,6 +774,21 @@ describe("start on GitHub", () => {
 		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
 	});
 
+	for (const conflict of ["quest/m0/epic", `${BRANCH}/child`]) {
+		test(`local branch ${conflict} blocks the claim before publication`, async () => {
+			const bare = upstream();
+			const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+			const github = new FakeGitHub();
+			git(work, "branch", conflict);
+			const before = git(work, "rev-parse", conflict);
+
+			await expect(start(work, github)).rejects.toThrow(`local branch ${conflict} conflicts with ${BRANCH}`);
+			expect(git(work, "rev-parse", conflict)).toBe(before);
+			expect(tip(bare)).toBe("");
+			expect(github.pulls).toEqual([]);
+		});
+	}
+
 	test("a local branch with commits past its merged PR is refused before any claim is pushed", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
@@ -1192,6 +1212,8 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		expect(await pullModels(work, "origin/main", "feature", deps)).toEqual({ sizes: ["S"], implementers: [] });
 		expect(kixel.calls.map(({ call }) => call)).toEqual(["pulls"]);
 		expect(asked.filter((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toEqual([]);
+		expect(asked).toContain("POST /graphql");
+		expect(asked).not.toContain("GET /repos/example/project");
 		expect(asked).toContain("GET /repos/example/project/pulls/1");
 	});
 });

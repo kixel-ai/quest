@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { DEFAULT_TIMEOUT } from "./gate-lifetime";
 
 /** How many of a command's latest runs it keeps and charges by; it is light only once it has this many. */
 export const RECENT_RUNS = 8;
@@ -27,9 +28,13 @@ export interface Charge {
 	memory: number;
 }
 
-/** One finished run: how long it took in milliseconds, and what it held. */
+/** The longest deadline a command's recent successes can earn it without `--timeout`. */
+export const MAX_DEFAULT_TIMEOUT = 4 * 60 * 60_000;
+
+/** One finished run: how long it took in milliseconds, what it held, and whether it succeeded uncancelled. */
 export interface Usage extends Charge {
 	ms: number;
+	ok: boolean;
 }
 
 interface Run extends Usage {
@@ -96,11 +101,18 @@ function readRuns(file: string, now: number): Run[] {
 		!Array.isArray(value) ||
 		!value.every(
 			(run: Partial<Run>) =>
-				Number.isFinite(run?.at) && measure(run?.ms) && measure(run?.cpu) && measure(run?.memory),
+				Number.isFinite(run?.at) &&
+				measure(run?.ms) &&
+				measure(run?.cpu) &&
+				measure(run?.memory) &&
+				(run?.ok === undefined || typeof run.ok === "boolean"),
 		)
 	)
 		return [];
-	return (value as Run[]).filter((run) => run.at > now - RUN_AGE_MS && run.at <= now);
+	// A run recorded before outcomes were kept still charges its use, but proves no success.
+	return (value as Run[])
+		.filter((run) => run.at > now - RUN_AGE_MS && run.at <= now)
+		.map((run) => ({ ...run, ok: run.ok ?? false }));
 }
 
 /** One user's recorded command runs. */
@@ -115,12 +127,17 @@ export interface Runs {
 export function fileRuns(directory = runsDirectory(), now = Date.now): Runs {
 	return {
 		read(work) {
-			return readRuns(runFile(directory, work), now()).map(({ ms, cpu, memory }) => ({ ms, cpu, memory }));
+			return readRuns(runFile(directory, work), now()).map(({ ms, cpu, memory, ok }) => ({
+				ms,
+				cpu,
+				memory,
+				ok,
+			}));
 		},
-		record(work, { ms, cpu, memory }) {
+		record(work, { ms, cpu, memory, ok }) {
 			const file = runFile(directory, work);
 			const at = now();
-			const runs = [...readRuns(file, at), { at, ms, cpu, memory }].slice(-RECENT_RUNS);
+			const runs = [...readRuns(file, at), { at, ms, cpu, memory, ok }].slice(-RECENT_RUNS);
 			mkdirSync(directory, { recursive: true });
 			const draft = `${file}.${randomUUID()}.tmp`;
 			writeFileSync(draft, JSON.stringify(runs));
@@ -148,4 +165,13 @@ export function light(runs: Usage[]): boolean {
 		runs.length >= RECENT_RUNS &&
 		runs.every(({ ms, cpu, memory }) => ms < LIGHT_MS && cpu <= LIGHT_CPU && memory <= LIGHT_MEMORY)
 	);
+}
+
+/**
+ * The deadline a command gets without `--timeout`: twice its longest recent success, at least DEFAULT_TIMEOUT and at
+ * most MAX_DEFAULT_TIMEOUT. Failures and cancellations never lengthen it, so a hung run cannot teach a longer one.
+ */
+export function deadline(runs: Usage[]): number {
+	const longest = Math.max(0, ...runs.filter(({ ok }) => ok).map(({ ms }) => ms));
+	return Math.max(DEFAULT_TIMEOUT, Math.min(MAX_DEFAULT_TIMEOUT, Math.ceil(2 * longest)));
 }

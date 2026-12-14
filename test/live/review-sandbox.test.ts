@@ -1,4 +1,4 @@
-// Live: `quest review` with the real Codex and Claude Code CLIs, and `quest advise` with those and Antigravity's,
+// Live: `quest review` with the real Codex and Claude Code CLIs, and `quest advise` with Codex and Antigravity,
 // run nothing a reviewed head plants, and trust nothing new. It spends the logins' usage, so only
 // `just review-sandbox` runs it, never `just test` or CI.
 //
@@ -34,7 +34,7 @@ if (process.env.QUEST_LIVE !== "1")
 
 import { advise } from "../../packages/cli/src/advise";
 import { listHooks } from "../../packages/cli/src/codex-hooks";
-import { type ReviewHarness, strippedEnvironment } from "../../packages/cli/src/agent";
+import { strippedEnvironment } from "../../packages/cli/src/agent";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
 import {
 	agyTurn,
@@ -46,8 +46,10 @@ import {
 } from "../../packages/cli/src/review";
 import { agyHome, confined } from "../../packages/cli/src/seatbelt";
 
+type ShellReviewHarness = "claude" | "codex";
+
 /** The model a sizeless review runs on `harness`. */
-const modelOf = (harness: ReviewHarness) =>
+const modelOf = (harness: ShellReviewHarness) =>
 	REVIEWS[DEFAULT_SIZE].models.find((entry) => entry.harness === harness)!.model;
 
 /** The cheapest effort both CLIs accept; the isolation under test does not depend on it. */
@@ -167,7 +169,7 @@ function plants(clone: string, markers: string): Record<string, string> {
  * runs it in print mode too. Its API key helper runs only beside a credential
  * from the environment, which its own test supplies.
  */
-const CONTROL: Record<ReviewHarness, string[]> = {
+const CONTROL: Record<ShellReviewHarness, string[]> = {
 	codex: ["codex-config-mcp", "codex-hooks-SessionStart", "codex-hooks-UserPromptSubmit"],
 	claude: [
 		"claude-local-SessionStart",
@@ -187,7 +189,7 @@ const CONTROL: Record<ReviewHarness, string[]> = {
  * hide another's.
  */
 interface Home {
-	harness: ReviewHarness;
+	harness: ShellReviewHarness;
 	/** The variables pointing the CLI at it. */
 	env: Record<string, string>;
 	/** The directories the home trusts. */
@@ -196,7 +198,7 @@ interface Home {
 	release(): void;
 }
 
-async function home(harness: ReviewHarness, trust = true): Promise<Home> {
+async function home(harness: ShellReviewHarness, trust = true): Promise<Home> {
 	const { clone } = fixture;
 	const path = newHome();
 	if (harness === "codex") {
@@ -283,7 +285,7 @@ function environment(home: Home): NodeJS.ProcessEnv {
 }
 
 /** What a credential variable names when there is no login to copy. */
-const CREDENTIALS: Record<ReviewHarness, string> = {
+const CREDENTIALS: Record<ShellReviewHarness, string> = {
 	codex: "CODEX_API_KEY",
 	claude: "CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY",
 };
@@ -363,7 +365,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 		});
 	});
 
-	test("quest advise runs none of it, trusts nothing new, and leaves the checkout as it was", async () => {
+	test.if(harness === "codex")("quest advise runs none of it and leaves trust and checkout unchanged", async () => {
 		const dir = await home(harness);
 		const trusted = dir.trusted();
 		const status = () =>

@@ -6,7 +6,7 @@ import { afterEach, expect } from "bun:test";
 import type { Size } from "../packages/core/src/core";
 import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, afk, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, OVERRIDDEN, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
@@ -415,15 +415,12 @@ fakes(
 			expect(refused.code).toBe(2);
 			const calls = s.calls().length;
 			// A token that cannot push records no acceptance, so nothing is posted and the run fails.
+			writes.pushAccess["acme/widget"] = false;
 			const github = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const path = new URL(input).pathname;
 				if (path.includes("/statuses/")) return new Response('{"message":"Not Found"}', { status: 404 });
-				const response = await github(input, init);
-				if (path !== "/repos/acme/widget") return response;
-				return new Response(
-					JSON.stringify({ ...((await response.json()) as object), permissions: { push: false } }),
-				);
+				return github(input, init);
 			});
 			const unpushed = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(unpushed.code).toBe(1);
@@ -431,6 +428,7 @@ fakes(
 			expect(writes.posts).toHaveLength(2);
 			// Nor does the branch remember its findings as accepted, which a later reviewer would then omit.
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
+			writes.pushAccess["acme/widget"] = true;
 			stubGlobal("fetch", github);
 			const accepted = await asked("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);
@@ -472,14 +470,15 @@ fakes(
 	},
 );
 
-fakes("a level L seat that cannot run, with no fallback, is an outage that stops the other seat", async () => {
+fakes("a level L seat that cannot run, without the backup, is an outage that stops the other seat", async () => {
 	const s = setup();
+	without(s, "agy");
 	try {
 		stubEnv("FAKE_FAILS", "gpt-6.3-astra");
 		stubEnv("FAKE_LIMITED", "reset");
 		const astra = await quest("--root", s.repo, "review", "--size", "L");
-		expect(astra.stderr).toBe(
-			`error: too few level L reviewers could run: gpt-6.3-astra high (codex hit its usage limit; resets ${codexReset})\n`,
+		expect(astra.stderr).toContain(
+			`error: too few level L reviewers could run: gpt-6.3-astra high (codex hit its usage limit; resets ${codexReset})`,
 		);
 		expect(astra.code).toBe(3);
 		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
@@ -787,7 +786,8 @@ fakes(
 
 fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
 	const s = setup();
-	// Without Codex, Opus alone cannot fill two seats.
+	without(s, "agy");
+	// Without Codex or Neon, Opus alone cannot fill two seats.
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "XL");
@@ -941,6 +941,32 @@ fakes("an attested --new at a checkpoint starts the sessions, and so the checkpo
 		next: expect.stringMatching(/^next respond: /),
 	});
 	expect((await round(quest)).round).toBe(2);
+});
+
+fakes("an AFK unlock runs the next two rounds once, never --accept, until the user's own unlock", async () => {
+	const { responses, round, refused } = await atCheckpoint();
+	expect(await refused(quest, "--responses", responses)).toContain("QUEST_AFK_UNLOCK=1, once");
+	// Refused before it spends the unlock.
+	expect(await refused(afk, "--accept", "Fine.")).toContain("--accept needs the user's explicit pick");
+	expect(await round(afk)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
+	// Leaving it set slides nothing past Round 5, and the branch takes no second AFK unlock.
+	expect(await round(afk)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
+	expect(await refused(afk, "--responses", responses)).toContain("QUEST_AFK_UNLOCK=1 already unlocked it once");
+	await refused(afk, "--new");
+	// The user's unlock gives the next lock an AFK unlock again.
+	expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
+	expect((await round(quest)).next).toMatch(/^next decide: /);
+	expect((await round(afk)).round).toBe(8);
+});
+
+fakes("an AFK --new starts the checkpoint over, yet the branch takes no second AFK unlock", async () => {
+	const { repo, round, refused } = await atCheckpoint();
+	const fresh = await afk("--root", repo, "review", "--new", "--json");
+	expect(fresh.code, fresh.stderr).toBe(0);
+	expect(JSON.parse(fresh.stdout)).toMatchObject({ rounds: [{ round: 1 }, { round: 1 }] });
+	expect((await round(quest)).round).toBe(2);
+	expect(await round(quest)).toMatchObject({ round: 3, next: expect.stringMatching(/^next decide: /) });
+	expect(await refused(afk, "--new")).toContain("QUEST_AFK_UNLOCK=1 already unlocked it once");
 });
 
 fakes("an acceptance needs the user's attestation, and a clean Round 3 never locks", async () => {

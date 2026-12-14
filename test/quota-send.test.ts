@@ -152,9 +152,18 @@ test("each attempt records the command that made it, its route without IDs, and 
 		),
 	];
 	const transport = (async () => answers.shift() ?? Response.json({})) as typeof fetch;
-	const count = countGitHubRequests(transport, h.env, h.deps.now, (warning) => {
-		throw new Error(warning);
-	});
+	const count = countGitHubRequests(
+		transport,
+		h.env,
+		h.deps.now,
+		(warning) => {
+			throw new Error(warning);
+		},
+		new Map([
+			["kixel-ai/quest", false],
+			["acme/compare", false],
+		]),
+	);
 	attributeGitHubRequests("pr view");
 	await count(`https://api.github.com/repos/kixel-ai/quest/commits/${"a1".repeat(20)}/check-runs?per_page=100`);
 	attributeGitHubRequests("wait");
@@ -426,6 +435,7 @@ test("ingest receives both count and sample as POST with the host token", async 
 test("a security advisory or a private fork of a public repository is counted without naming it", async () => {
 	const h = host();
 	const answers = [
+		Response.json({}, { headers: { "x-ratelimit-resource": "core" } }),
 		Response.json([], { headers: { "x-ratelimit-resource": "core" } }),
 		Response.json(
 			{ full_name: "me/quest-ghsa-xxxx", private: true, fork: true, parent: { private: false } },
@@ -451,6 +461,7 @@ test("a security advisory or a private fork of a public repository is counted wi
 		},
 	);
 	attributeGitHubRequests("advisories");
+	await count("https://api.github.com/repos/me/unknown/pulls/1");
 	await count("https://api.github.com/repos/kixel-ai/quest/security-advisories?state=draft");
 	const metadata = await count("https://api.github.com/repos/me/quest-ghsa-xxxx");
 	// The caller still reads the whole answer.
@@ -462,8 +473,8 @@ test("a security advisory or a private fork of a public repository is counted wi
 	await count("https://api.github.com/repos/me/private");
 	attributeGitHubRequests("-");
 	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
-	expect(readFileSync(hour, "utf8")).toBe("......");
+	expect(readFileSync(hour, "utf8")).toBe(".......");
 	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
-		"advisories\tGET :private\t200 core\n".repeat(5) + "advisories\tGET /repos/me/private\t200 core\n",
+		"advisories\tGET :private\t200 core\n".repeat(6) + "advisories\tGET /repos/me/private\t200 core\n",
 	);
 });

@@ -1,7 +1,7 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -23,7 +23,6 @@ import {
 	WORKTREE_COMMAND,
 	WORKTREE_HOOKS,
 	agyHook,
-	PIN_COMMANDS,
 	hook,
 	settingsPath,
 	setup,
@@ -516,18 +515,11 @@ function sampled() {
 	return { env };
 }
 
-/** The check Claude's Bash hook runs inside Bash before a bare quest call, for a hook run as `/opt/bun /opt/quest`. */
-const ENTRY = ["/opt/quest", "/opt/bun"];
-const guard = (name: string) =>
-	`/opt/bun --no-env-file /opt/quest hook --pin ${name.includes(" ") ? `'${name}'` : name} && `;
-
 test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # inside'", "~/.nix-profile/bin/quest"])(
 	"Claude's Bash hook supplies the native child's session ID for %s records route",
 	(executable) => {
 		const cwd = checkout(`${REFERENCE_LINE}\n`);
-		const deps = { ...sampled(), entry: ENTRY };
-		// Only a bare quest resolves on Bash's PATH, which the hook cannot see.
-		const check = executable === "quest" || executable.startsWith("quest ") ? guard("records route") : "";
+		const deps = sampled();
 		const command = `${executable} records route --size M --harness claude --model claude-opus-5-5 --effort high`;
 		const call = {
 			hook_event_name: "PreToolUse",
@@ -538,8 +530,11 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 			tool_input: { command, description: "Record routing" },
 		};
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records flush" } }, deps)).toBe("");
-		expect(hook({ ...call, agent_id: "child", tool_input: { command: `cd repo && ${command}` } }, deps)).toBe("");
-		expect(hook({ ...call, agent_id: "child", tool_input: { command: `bash -c "${command}"` } }, deps)).toBe("");
+		for (const wrapped of [`cd repo && ${command}`, `bash -c "${command}"`])
+			expect(
+				JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: wrapped } }, deps))
+					.hookSpecificOutput.permissionDecision,
+			).toBe("deny");
 		for (const agent of [undefined, "child"]) {
 			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
 				const original = { ...call.tool_input, command: `${command}${suffix}` };
@@ -548,7 +543,7 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 						hookEventName: "PreToolUse",
 						updatedInput: {
 							...original,
-							command: `${check}${command} --claude-session '${agent ?? "parent"}'${suffix}`,
+							command: `${command} --claude-session '${agent ?? "parent"}'${suffix}`,
 						},
 					},
 				});
@@ -559,98 +554,77 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 
 test("Claude's Bash hook names each concurrent child to quest implementer and quest review", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const deps = { ...sampled(), entry: ENTRY };
+	const deps = sampled();
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", tool_use_id: "t1", tool_name: "Bash" };
-	for (const [command, name] of [
-		["quest implementer", "implementer"],
-		["quest review --base origin/main", "review"],
-		["quest --root . review", "review"],
-	] as const)
+	for (const command of ["quest implementer", "quest review --base origin/main", "quest --root . review"])
 		for (const agent of ["a1", "a2"])
 			expect(
 				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput
 					.updatedInput.command,
-			).toBe(`${guard(name)}${command} --claude-session '${agent}'`);
+			).toBe(`${command} --claude-session '${agent}'`);
 	expect(hook({ ...call, tool_input: { command: "quest status 7" } }, deps)).not.toContain("updatedInput");
 	// A review of a checkout run from a directory outside any, as for a contributor's PR, is named too.
 	const outside = { ...call, cwd: tempDir(), agent_id: "a1", tool_input: { command: `quest --root ${cwd} review` } };
 	expect(JSON.parse(hook(outside, deps)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
-		updatedInput: { command: `${guard("review")}quest --root ${cwd} review --claude-session 'a1'` },
+		updatedInput: { command: `quest --root ${cwd} review --claude-session 'a1'` },
 	});
 	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
 });
 
-test.skipIf(process.platform === "win32")("quest hook --pin checks the quest Bash resolves, per command", () => {
-	const bin = tempDir();
-	const pin = join(bin, "quest");
-	const shebang = "#!/nix/store/example-bun/bin/bun --no-env-file\n";
-	const old = 'program.command("review").action(review);program.command("implementer").action(implementer);';
-	const option = '.addOption(new Option("--claude-session <id>"))';
-	// Bash's PATH, which the hook never sees, holds the pin.
-	const check = (command: string) => {
-		const result = spawnSync(
-			process.execPath,
-			["--no-env-file", "packages/cli/src/bin.ts", "hook", "--pin", command],
-			{ env: { PATH: bin }, encoding: "utf8" },
-		);
-		return { status: result.status, stderr: result.stderr };
-	};
-	const allowed = { status: 0, stderr: "" };
-	const denied = (command: string) => {
-		const result = check(command);
-		expect(result.status).toBe(1);
-		for (const text of [
-			pin,
-			"--claude-session",
-			`quest ${command}`,
-			"~/.nix-profile/bin/quest",
-			"nix flake update quest",
-		])
-			expect(result.stderr).toContain(text);
-	};
-	// Without a quest on PATH, Bash fails on its own.
-	expect(check("review")).toEqual(allowed);
-	writeFileSync(pin, shebang + old, { mode: 0o755 });
-	for (const command of PIN_COMMANDS) denied(command);
-	// Some pins accept the hidden option only on records route.
-	writeFileSync(pin, shebang + old + `routeCommand(records.command("route"))${option}.action(route);\n`);
-	denied("review");
-	denied("implementer");
-	expect(check("records route")).toEqual(allowed);
-	writeFileSync(pin, shebang + `program.command("review")\n${option}.action(review);\n`);
-	expect(check("review")).toEqual(allowed);
-	denied("implementer");
-	// Shims and native binaries are not inspected, and the running quest knows its own commands through a symlink.
-	writeFileSync(pin, "#!/bin/sh\n" + old);
-	expect(check("review")).toEqual(allowed);
-	rmSync(pin);
-	symlinkSync(join(process.cwd(), "packages/cli/src/bin.ts"), pin);
-	expect(check("review")).toEqual(allowed);
-});
-
-test("Claude's Bash hook guards only a bare quest, whose program its PATH may not select", () => {
+test("Claude's Bash hook denies a session-naming quest call it cannot name, and never allows one", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const deps = { ...sampled(), entry: ENTRY };
+	const deps = sampled();
 	const call = { hook_event_name: "PreToolUse", cwd, session_id: "parent", agent_id: "child", tool_name: "Bash" };
-	const route = (command: string) =>
-		JSON.parse(hook({ ...call, tool_input: { command } }, deps)).hookSpecificOutput.updatedInput.command;
+	const output = (command: string, at = cwd) => hook({ ...call, cwd: at, tool_input: { command } }, deps);
+	for (const [command, name] of [
+		["quest implementer | head -5", "implementer"],
+		["quest implementer 2>&1 | tail -1", "implementer"],
+		["cd repo && quest review --base origin/main", "review"],
+		[`${USER_ASKED} quest review; echo done`, "review"],
+		["echo $(quest implementer)", "implementer"],
+		["sh -c 'quest records route --size S'", "records route"],
+		["bun run --silent quest records route --size S | cat", "records route"],
+		["quest review -- --help | cat", "review"],
+		["~/.nix-profile/bin/quest review 2>&1 | tail -5", "review"],
+		['"$HOME/.nix-profile/bin/quest" implementer | cat', "implementer"],
+	] as const) {
+		const { permissionDecision, permissionDecisionReason } = JSON.parse(output(command)).hookSpecificOutput;
+		expect(permissionDecision).toBe("deny");
+		expect(permissionDecisionReason).toContain(`\`quest ${name} ...\` as its own Bash command`);
+		// Denied from outside any checkout too, where no repository rule runs.
+		expect(JSON.parse(output(command, tempDir())).hookSpecificOutput.permissionDecision).toBe("deny");
+	}
+	// Help, other quest commands, and mere mentions run as before.
 	for (const command of [
-		"quest review --base origin/main",
+		"quest review --help | head",
+		"quest status 7 | head",
+		"quest records flush && echo ok",
+		"echo quest review | cat",
+		"grep -n 'quest implementer' README.md",
+		// A carry, an acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
+		"quest review --carry abc --reason 'docs only' --json | jq .",
+		`${USER_ASKED} quest review --accept ok && echo ok`,
+		"quest review --exclude-model=x | tail",
+		"quest review --reviewers --json | jq .harnesses",
+		"quest review --head abc123 --json | jq .",
+	])
+		expect(output(command)).toBe("");
+	// Standalone calls, with inline assignments, env, and redirects, are routed without granting permission.
+	for (const command of [
+		"quest implementer",
 		`${USER_ASKED} quest review --new`,
-		"command quest review",
-	])
-		expect(route(command)).toBe(`${guard("review")}${command} --claude-session 'child'`);
-	expect(route(`quest --root ${cwd} implementer`)).toBe(
-		`${guard("implementer")}quest --root ${cwd} implementer --claude-session 'child'`,
-	);
-	// An explicit program or PATH selects its own quest.
-	for (const command of [
-		"~/.nix-profile/bin/quest review",
-		"env PATH=~/.nix-profile/bin:$PATH quest review",
-		"bun run --silent quest implementer",
-	])
-		expect(route(command)).toBe(`${command} --claude-session 'child'`);
+		"QUEST_GATE_STAGE=finish quest review",
+		`env ${USER_ASKED} quest implementer`,
+		"quest implementer 2>&1",
+		"quest review > review.txt",
+		"(quest review)",
+		"quest.exe review",
+	]) {
+		const result = JSON.parse(output(command)).hookSpecificOutput;
+		expect(result.updatedInput.command).toContain("--claude-session 'child'");
+		expect(result).not.toHaveProperty("permissionDecision");
+	}
 });
 
 test("Codex's trusted hook saves only a literal route for the calling session", () => {
@@ -770,6 +744,42 @@ const agyDenial = (output: string) => {
 	expect(parsed.decision).toBe("deny");
 	return parsed.reason as string;
 };
+
+test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const blocked = [
+		"gh run view --repo owner/repo --job 123 --log",
+		'for id in 1 2; do gh run view --log-failed -j "$id"; done',
+		'while read id; do (command gh run view --job="$id" --log); done',
+		"sh -c 'gh -R owner/repo run view -j123 --log'",
+		"env gh run view -vj123 --log=true",
+		"gh run --job 123 view --log",
+	];
+	const allowed = [
+		"gh run view 123 --log-failed",
+		"gh run view --job 123",
+		"gh run view --job 123 --log --help",
+		"gh run view --job 123 --log=false",
+		"gh run view --job 123 && gh run view 456 --log",
+		`${USER_ASKED} sh -c 'gh run view -j 123 --log'`,
+	];
+	for (const command of [...blocked, ...allowed]) {
+		const expected = blocked.includes(command) ? RULES.ghJobLogs : "";
+		const call = {
+			hook_event_name: "PreToolUse",
+			cwd,
+			tool_name: "Bash",
+			tool_input: { command },
+		};
+		for (const codex of [false, true]) {
+			const result = hook(call, { ...deps, codex });
+			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
+		}
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		expect(agy && agyDenial(agy), command).toBe(expected);
+	}
+});
 
 test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming the same rules", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);

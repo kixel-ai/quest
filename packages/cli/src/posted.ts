@@ -7,7 +7,7 @@
 import { basename } from "node:path";
 
 import { type SimpleCommand, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
-import { eachLine, parseLine } from "./messages";
+import { eachLine, parseLine } from "./transcript-parse";
 
 /** One post of a PR body by the session, and the `Agent:` entries it introduced, in the order it wrote them. */
 export interface Posted {

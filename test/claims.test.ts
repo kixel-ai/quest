@@ -336,7 +336,7 @@ test.each([
 		expect(found).toEqual({
 			repository: { owner: to, repo: "project" },
 			id: to === "example" ? 1 : 2,
-			fixed: isolated,
+			fixed: false,
 			isolated,
 		});
 		expect(requested.includes("/repos/example/project/contents/quest/README.md")).toBe(!isolated);
@@ -352,10 +352,10 @@ test.each([
 	"a checkout fetching the parent (private: $parent) and pushing to a fork (private: $fork) opens its PRs on $to",
 	async ({ fork: hidden, parent, to, isolated }) => {
 		const { client } = forkChain({ fork: hidden, parent });
-		expect(await destination(client, upstream, "", fork)).toEqual({
+		expect(await destination(client, upstream, "", { pushed: fork })).toEqual({
 			repository: { owner: to, repo: "project" },
 			id: to === "example" ? 1 : 2,
-			fixed: true,
+			fixed: false,
 			isolated,
 		});
 	},

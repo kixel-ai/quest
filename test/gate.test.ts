@@ -65,8 +65,16 @@ import {
 	passwdDir,
 	spawnedHome,
 } from "../packages/cli/src/gate";
-import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
-import { fileRuns, LIGHT_CPU, LIGHT_MEMORY, LIGHT_MS, RECENT_RUNS } from "../packages/cli/src/gate-runs";
+import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
+import {
+	deadline,
+	fileRuns,
+	LIGHT_CPU,
+	LIGHT_MEMORY,
+	LIGHT_MS,
+	RECENT_RUNS,
+	type Runs,
+} from "../packages/cli/src/gate-runs";
 import { withPeak } from "../packages/cli/src/job";
 import {
 	type GroupProbe,
@@ -806,11 +814,16 @@ test("cancelling a waiting caller rejects admission and leaves the queue", async
 		...file,
 		memory: () => Infinity,
 		pressure: () => 0,
-		sleep: async () => controller.abort(new Error("cancelled")),
+		sleep: async () => {
+			busy.now = () => 41;
+			controller.abort(new Error("cancelled"));
+		},
 	};
-	await expect(admit({ cpu: 1, memory: GiB }, busy, controller.signal, { charge: unit })).rejects.toThrow(
+	const waited = { queue: 0, memory: 0 };
+	await expect(admit({ cpu: 1, memory: GiB }, busy, controller.signal, { charge: unit, waited })).rejects.toThrow(
 		"cancelled",
 	);
+	expect(waited).toEqual({ queue: 41, memory: 0 });
 	expect(file.ledger().admissions.map(({ id }) => id)).toEqual(["build"]);
 });
 
@@ -834,7 +847,7 @@ test("a command whose last runs were all short and light backfills, until one ru
 	const runs = fileRuns(join(tempDir(), "runs"));
 	const command = [process.execPath, "-e", ""];
 	const work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
-	const short = { ms: 1000, cpu: 0.5, memory: 64 * 2 ** 20 };
+	const short = { ms: 1000, cpu: 0.5, memory: 64 * 2 ** 20, ok: true };
 	// With fewer than RECENT_RUNS short runs, it waits in the queue.
 	for (let run = 1; run < RECENT_RUNS; run++) runs.record(work, short);
 	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
@@ -872,8 +885,57 @@ test("only a success or a run of at least LIGHT_MS teaches the next run", async 
 	const passing = [process.execPath, "-e", ""];
 	expect(await gate(passing, { host, runs })).toBe(0);
 	expect(runs.read({ command: passing, cwd: process.cwd(), units: process.env.QUEST_UNITS })).toEqual([
-		{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number) },
+		{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number), ok: true },
 	]);
+});
+
+test("a long failure still charges its use but never lengthens the default deadline", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	const runs = fileRuns(join(tempDir(), "runs"));
+	// Each reading of the monotonic clock steps LIGHT_MS, so the quick failure counts as long enough to teach its use.
+	let clock = 0;
+	const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += LIGHT_MS));
+	const failing = [process.execPath, "-e", "process.exit(3)"];
+	try {
+		expect(await gate(failing, { host, runs })).toBe(3);
+	} finally {
+		now.mockRestore();
+	}
+	const recent = runs.read({ command: failing, cwd: process.cwd(), units: process.env.QUEST_UNITS });
+	expect(recent).toEqual([
+		{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number), ok: false },
+	]);
+	expect(deadline(recent)).toBe(DEFAULT_TIMEOUT);
+});
+
+test("an outermost gate takes its learned deadline unless given --timeout", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity, pressure: () => 0 };
+	const hour = 60 * 60_000;
+	// One success of 90 minutes, as under --timeout 2h, earns 3 hours.
+	const runs: Runs = { read: () => [{ ms: 1.5 * hour, cpu: 0, memory: 0, ok: true }], record() {} };
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	const timers = vi.spyOn(globalThis, "setTimeout");
+	const deadlines = () => timers.mock.calls.map(([, ms]) => ms).filter((ms) => ms !== undefined && ms >= hour / 2);
+	try {
+		expect(await gate([process.execPath, "-e", ""], { host, runs })).toBe(0);
+		expect(deadlines()).toEqual([3 * hour]);
+		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("deadline 180 minutes"));
+		// An explicit --timeout wins whether shorter or longer, and announces nothing.
+		for (const timeout of [hour, 4 * hour + 1]) {
+			stderr.mockClear();
+			timers.mockClear();
+			expect(await gate([process.execPath, "-e", ""], { host, runs, timeout })).toBe(0);
+			expect(deadlines()).toEqual([timeout]);
+			expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("deadline"));
+		}
+	} finally {
+		stderr.mockRestore();
+		timers.mockRestore();
+	}
 });
 
 test("an outermost gate releases its charge as soon as its command ends", async () => {
@@ -1277,6 +1339,10 @@ test("a nested gate can own its descendants without admitting them again", () =>
 	const beside = owner({}, worktree);
 	expect([direct, inside]).not.toContain(beside.run);
 	expect(beside.unit).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
+	expect(beside.group).toBe(beside.unit);
+	// Beside a CI stage, the scope runs in the stage's slice, where others read its tmpfs.
+	const stage = owner({}, cgroup("quest-ci-0f18849e-1c60.scope"));
+	expect(stage.group).toBe(`background-questci0f18849e1c60.slice/${stage.unit}`);
 });
 
 /** Gone, or a zombie its new parent has not reaped yet: either way it runs no code. */
@@ -2369,6 +2435,53 @@ function hostMetricsConfig(enabled: boolean) {
 	return { home, logs: join(home, "quest", "host-runs") };
 }
 
+test.each([true, false])(
+	"gate logs continuous admission intervals in both logs, interrupted=%s",
+	async (interrupted) => {
+		const { logs } = hostMetricsConfig(true);
+		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+		const state = { now: 0, memory: 0 };
+		const host = testHost(tempDir(), state);
+		host.publish(host.ledger(), [{ id: "build", at: 0, ...me, ...unit, cpu: hostLimits().cpu }]);
+		host.sleep = async (ms, signal) => {
+			// On Windows hold() also sleeps here, until the command exits.
+			if (ms !== POLL_MS)
+				return new Promise<void>((_, reject) =>
+					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+				);
+			if (state.now === 0) {
+				state.now = 10;
+				release(host, "build");
+				return;
+			}
+			state.now = 30;
+			if (interrupted) throw new Error("interrupted");
+			state.memory = Infinity;
+		};
+		// The first attempt to publish the admission loses a race after the last poll.
+		const publish = host.publish;
+		host.publish = (base, entries) => {
+			if (state.now === 30) {
+				state.now += 7;
+				return false;
+			}
+			return publish(base, entries);
+		};
+		const result = gate([process.execPath, "-e", "process.exit(0)"], {
+			host,
+			runs: fileRuns(tempDir()),
+		});
+		if (interrupted) await expect(result).rejects.toThrow("interrupted");
+		else expect(await result).toBe(0);
+		const waited = { load: 0, queue: 10, memory: interrupted ? 20 : 27 };
+		expect(readWaits(0)).toMatchObject([{ kind: "gate", waited }]);
+		expect(JSON.parse(readFileSync(join(logs, readdirSync(logs)[0]!), "utf8"))).toMatchObject({
+			waitReason: "queue",
+			waited,
+		});
+	},
+);
+
 test.each([true, false])("outer gates record manual command resources only with hostMetrics=%s", async (enabled) => {
 	const { home, logs } = hostMetricsConfig(enabled);
 	const output = join(home, "unit.json");
@@ -2391,6 +2504,7 @@ test.each([true, false])("outer gates record manual command resources only with 
 			exit: 7,
 			cancelled: false,
 			waitReason: null,
+			waited: { load: 0, queue: 0, memory: 0 },
 			recipe: null,
 			task: null,
 			crate: null,

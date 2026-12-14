@@ -107,12 +107,11 @@ export function countGitHubRequests(
 	env: NodeJS.ProcessEnv,
 	now: () => number,
 	warn: (message: string) => void,
+	isolation: Isolation = new Map(),
 ): typeof globalThis.fetch {
 	const dir = directory(env);
 	let lastHour: number | undefined;
 	let warned = false;
-	// Which repositories this process read are isolated, classified by their metadata as it passes.
-	const isolation: Isolation = new Map();
 	const failed = (error: unknown) => {
 		if (!warned) warn(`could not count GitHub requests: ${error instanceof Error ? error.message : String(error)}`);
 		warned = true;

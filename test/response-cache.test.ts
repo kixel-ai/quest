@@ -16,6 +16,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "../packages/core/src/github/client";
+import { history } from "../packages/core/src/github/history";
 import { canPush } from "../packages/core/src/github/signals";
 
 const repo = "/repos/example/project";
@@ -47,9 +48,8 @@ function client(cache: ResponseCache, replies: Response[], token = "token", now 
 		sleep: async () => {},
 		warn: () => {},
 		cache,
-		fetch: (async (input, init) => {
-			// A public repository's metadata, which a reader reads once before keeping any answer under it.
-			if (new URL(String(input)).pathname === repo) return json({ full_name: "example/project", private: false });
+		isolation: new Map([["example/project", false]]),
+		fetch: (async (_input, init) => {
 			sent.push(new Headers(init?.headers).get("If-None-Match"));
 			const reply = replies.shift();
 			if (!reply) throw new Error("unexpected request");
@@ -58,6 +58,32 @@ function client(cache: ResponseCache, replies: Response[], token = "token", now 
 	});
 	return { github, sent };
 }
+
+test("immutable history skips revalidation across readers while branch comparisons revalidate", async () => {
+	const cache = diskResponseCache(directory());
+	const a = "a".repeat(40),
+		b = "b".repeat(40);
+	const pr = { owner: "example", repo: "project", base: "main" };
+	const replies = [
+		{ tree: { sha: b }, parents: [] },
+		{ truncated: false, tree: [] },
+		{ encoding: "base64", content: "YQ==" },
+		{ merge_base_commit: { sha: a } },
+		{ status: "behind" },
+	].map((body) => json(body, { etag: '"v"' }));
+	const first = client(cache, replies);
+	const second = client(cache, [notModified()], "token", () => 1e12);
+	for (const { github } of [first, second]) {
+		const read = history(github, pr);
+		await read.commit(a);
+		await read.tree(b);
+		await read.blob(a);
+		expect(await read.mergeBase(a, b)).toBe(a);
+		expect(await read.onBase(a)).toBe(true);
+	}
+	expect(first.sent).toHaveLength(5);
+	expect(second.sent).toEqual(['"v"']);
+});
 
 describe("ETag revalidation", () => {
 	test("a second identical GET sends If-None-Match and serves the cached body on 304", async () => {
@@ -186,9 +212,7 @@ describe("ETag revalidation", () => {
 			sleep: async () => {},
 			warn: (text) => warnings.push(text),
 			cache: broken,
-			fetch: (async (input, init) => {
-				if (new URL(String(input)).pathname === repo)
-					return json({ full_name: "example/project", private: false });
+			fetch: (async (_input, init) => {
 				sent.push(new Headers(init?.headers).get("If-None-Match"));
 				return json({ id: 1 }, { etag: '"a"' });
 			}) as typeof fetch,
@@ -206,36 +230,67 @@ describe("ETag revalidation", () => {
 });
 
 describe("TTL", () => {
+	test("rename reads ignore push ETag changes across clients until 24 hours, then follow a transfer", async () => {
+		const cache = diskResponseCache(directory());
+		let clock = 0;
+		const repository = { owner: "example", repo: "project" };
+		const first = client(cache, [
+			json({ owner: { login: "Example" }, name: "Project", private: false }, { etag: '"a"' }),
+		]);
+		expect(await first.github.currentName(repository)).toBe("example/project");
+		const { github, sent } = client(
+			cache,
+			[json({ owner: { login: "New" }, name: "Project", private: false }, { etag: '"b"' }), notModified()],
+			"token",
+			() => clock,
+		);
+		const day = 24 * 60 * 60_000;
+		for (clock of [METADATA_TTL, day - 1]) expect(await github.currentName(repository)).toBe("example/project");
+		expect(sent).toEqual([]);
+		clock = day;
+		expect(await github.currentName(repository)).toBe("new/project");
+		clock += day;
+		expect(await github.currentName(repository)).toBe("new/project");
+		clock += day - 1;
+		expect(await github.currentName(repository)).toBe("new/project");
+		expect(sent).toEqual(['"a"', '"b"']);
+	});
+
 	test("repository metadata serves unasked within the TTL, then revalidates, and a 304 restarts it", async () => {
 		const cache = diskResponseCache(directory());
 		let clock = 1_000;
 		const { github, sent } = client(
 			cache,
-			[json({ owner: { login: "Example" }, name: "Project" }, { etag: '"m"' }), notModified({ etag: '"m"' })],
+			[json({ default_branch: "main", private: false }, { etag: '"m"' }), notModified({ etag: '"m"' })],
 			"token",
 			() => clock,
 		);
-		const name = () => github.currentName({ owner: "example", repo: "meta" });
-		expect(await name()).toBe("example/project");
+		const metadata = async () => (await github.request(repo, { ttl: METADATA_TTL })).json();
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		expect(sent).toEqual([null]);
 		clock += 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		expect(sent).toEqual([null, '"m"']);
 		// The 304 confirmed it, so the window starts again from there.
 		clock += METADATA_TTL - 1;
-		expect(await name()).toBe("example/project");
+		expect(await metadata()).toEqual({ default_branch: "main", private: false });
 		expect(sent).toEqual([null, '"m"']);
 	});
 
 	test("an entry from a clock set back is revalidated, not trusted", async () => {
 		const cache = diskResponseCache(directory());
 		let clock = 10_000;
-		const { github, sent } = client(cache, [json({ v: 1 }, { etag: '"c"' }), notModified()], "token", () => clock);
-		await github.request("/repos/example/meta", { ttl: METADATA_TTL });
+		const { github, sent } = client(
+			cache,
+			[json({ v: 1, private: false }, { etag: '"c"' }), notModified()],
+			"token",
+			() => clock,
+		);
+		await github.request(repo, { ttl: METADATA_TTL });
 		clock = 0;
-		expect(await (await github.request("/repos/example/meta", { ttl: METADATA_TTL })).json()).toEqual({ v: 1 });
+		expect(await (await github.request(repo, { ttl: METADATA_TTL })).json()).toEqual({ v: 1, private: false });
 		expect(sent).toEqual([null, '"c"']);
 	});
 
@@ -370,21 +425,19 @@ describe("sensitive reads", () => {
 		expect(kept(path)).toBe(0);
 	});
 
-	test("a new process rereads a repository's metadata before keeping any answer under it", async () => {
+	test("only previously cached metadata enables a new process to cache repository reads", async () => {
 		const path = directory();
 		// A process that read the fork's PR first, before anything told it the fork is private.
-		const first = client(diskResponseCache(path), [
-			json(metadata("me/first-ghsa", { private: true, parent: false }), { etag: '"m"' }),
-			json({ number: 1 }, { etag: '"p"' }),
-		]);
+		const first = client(diskResponseCache(path), [json({ number: 1 }, { etag: '"p"' })]);
 		await first.github.request("/repos/me/first-ghsa/pulls/1");
-		expect(first.sent).toEqual([null, null]);
+		expect(first.sent).toEqual([null]);
 		expect(kept(path)).toBe(0);
 		// A public repository's metadata is kept, so the next process classifies it without asking GitHub again.
 		const second = client(diskResponseCache(path), [
 			json(metadata("me/public-of-public", { private: false, parent: false }), { etag: '"m"' }),
 			json({ number: 1 }, { etag: '"p"' }),
 		]);
+		await second.github.request("/repos/me/public-of-public");
 		await second.github.request("/repos/me/public-of-public/pulls/1");
 		const third = client(diskResponseCache(path), [notModified({ etag: '"p"' })]);
 		await third.github.request("/repos/me/public-of-public/pulls/1");
