@@ -30,6 +30,41 @@ export interface Experiment {
 /** The A/Bs `quest` runs now, so an ended cohort's arms leave the table. */
 export const EXPERIMENTS: readonly Experiment[] = [
 	{
+		cohort: "xs-astra-low",
+		control: "A",
+		arms: { A: 192, B: 64 },
+		sizes: ["XS"],
+		start: "2026-12-15",
+	},
+	{
+		cohort: "s-neon-writer",
+		control: "A",
+		arms: { A: 192, B: 64 },
+		sizes: ["S"],
+		start: "2026-12-15",
+	},
+	{
+		cohort: "m-neon-writer",
+		control: "A",
+		arms: { A: 192, B: 64 },
+		sizes: ["M"],
+		start: "2026-12-15",
+	},
+	{
+		cohort: "l-astra-medium",
+		control: "A",
+		arms: { A: 192, B: 64 },
+		sizes: ["L"],
+		start: "2026-12-15",
+	},
+	{
+		cohort: "xl-astra-high",
+		control: "A",
+		arms: { A: 192, B: 64 },
+		sizes: ["XL"],
+		start: "2026-12-15",
+	},
+	{
 		cohort: "plan-advice-M",
 		control: "control",
 		arms: { advised: 192, control: 64 },

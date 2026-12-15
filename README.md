@@ -2620,7 +2620,7 @@ leads every code size, followed by Claude Code and then Antigravity's Neon.
 
 | Size | Writers, in order |
 |---|---|
-| XS | Codex `gpt-6.3-astra` medium, then Claude Code `claude-sonnet-5-5` high, then Antigravity (`agy`) `gemini-4-neon` medium |
+| XS | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | S | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | M | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
@@ -2635,9 +2635,14 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-No writer A/B is running. New quests have `null` for `arm` and `cohort`.
-PRs enrolled in `m-backup-writer` retain their recorded arms for attribution.
-Iterates on either arm now use the current size's ladder.
+Running writer A/B cohorts split each size's code quests 75/25 by path hash
+between arm A (the size's first entry) and arm B: `xs-astra-low` (`XS`: B Codex
+`gpt-6.3-astra` low), `s-neon-writer` (`S`: B Antigravity `gemini-4-neon`
+medium), `m-neon-writer` (`M`: B Antigravity `gemini-4-neon` high),
+`l-astra-medium` (`L`: B Codex `gpt-6.3-astra` medium), and `xl-astra-high`
+(`XL`: B Codex `gpt-6.3-astra` high). PRs enrolled in ended cohorts such as
+`m-backup-writer` retain their recorded arms for attribution, while iterates on
+them use the current size's ladder.
 
 Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for the remaining 25%). The field is absent for `XS`/`S` and `advice` quests.
 
@@ -2651,7 +2656,7 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 ```console
 $ quest models XS
 codex	gpt-6.3-astra	medium
-claude	claude-sonnet-5-5	high
+claude	claude-opus-5-5	medium
 agy	gemini-4-neon	medium
 
 $ quest models M --role advice
