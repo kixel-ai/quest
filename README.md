@@ -547,7 +547,17 @@ required CI result:
 quest wait 101
 quest wait https://github.com/kixel-ai/quest/pull/101 --since 2026-10-07T12:00:00Z --timeout 1800
 quest wait 101 --since abcdef0123456789abcdef0123456789abcdef01
+quest wait --land 101 102
 ```
+
+Pass `--land` to watch one or more queued or auto-merging PRs in batched GraphQL
+queries (every 2 minutes) until any PR merges, closes, leaves both the merge
+queue and auto-merge (`unqueued`), keeps auto-merge on a moved head
+(`auto-merge:moved`, naming the head it was enabled on), or — for an unpinned
+auto-merge PR not yet in the merge queue — hits a merge conflict
+(`merge_conflict`) or failing required check (`checks:failed`); `--land` prints
+one line per settled or stopped PR without a resume cursor (nothing on timeout)
+and cannot be combined with `--since`.
 
 A number uses the repository's `origin`, so it needs a checkout or `--root`
 naming one; a URL works from any directory.
@@ -643,10 +653,11 @@ call. It honors GitHub's rate-limit headers, retries a 5xx or a dropped
 connection a few times, and fails loudly on invalid responses.
 There is no deadline unless `--timeout <seconds>` is supplied. Activity exits 0,
 timeout exits 3, invalid arguments exit 2, and other failures exit 1; interrupt
-with Ctrl-C to stop waiting. A timeout prints a resume point as its only line:
-a cursor, or the given `--since` (else the head SHA) if setup had not finished.
-Retry with it, not the original command, so activity that landed during the
-first wait is still reported.
+with Ctrl-C to stop waiting. On timeout, an activity wait prints a resume point
+as its only line: a cursor, or the given `--since` (else the head SHA) if setup
+had not finished (`--land` prints nothing on timeout). Retry with it, not the
+original command, so activity that landed during the first wait is still
+reported.
 
 ## Read a pull request's state
 
@@ -3370,8 +3381,9 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   came before the PR opened, else iterating.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait` with the first activity it
-  printed as `until` (null on timeout), `merge-queue` for a `quest wait` that
-  ended on `merged` or `removed_from_merge_queue`, and `person` from a blocking
+  printed as `until` (null on timeout), `merge-queue` for `quest wait --land`
+  and any `quest wait` that ended on `merged`, `removed_from_merge_queue`,
+  `auto_merge_disabled`, or `auto-merge:moved`, and `person` from a blocking
   question, such as `AskUserQuestion` or `request_user_input`, to its answer.
   `quest gate` and `quest wait` log theirs under
   `$XDG_STATE_HOME/quest/waits` (`~/.local/state`), one file per day kept 90

@@ -448,6 +448,8 @@ export interface Forge {
 	held(sources: ClaimSources, branches: string[]): Promise<Answer<Holdings>>;
 	/** Polls of a PR's activity, starting from `options.since`. */
 	watch(pull: PullRequest, options: WatchOptions): Watch;
+	/** Polls of queued PRs' landing state until any merges, closes, leaves the queue, or moves its pinned head. */
+	watchLanding(pulls: PullRequest[], options: { deadline: number }): Watch;
 	/** A PR's title, body, comments, reviews, and review threads. */
 	view(pull: PullRequest): Promise<Answer<PullView>>;
 }

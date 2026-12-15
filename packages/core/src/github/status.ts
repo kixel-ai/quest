@@ -38,6 +38,14 @@ import {
 	securityPass,
 } from "./review-trust";
 
+/** Timeline items that end landing: merge-queue removals, disabled auto-merge, and `quest-land` ejection comments. */
+export const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
+		__typename
+		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
+		... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
+		... on IssueComment { createdAt body authorAssociation author { __typename login } }
+	} }`;
+
 /**
  * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
  * read in full is skipped; otherwise each reads its first page.
@@ -50,12 +58,7 @@ function stateOf(number: string, paged: boolean): string {
 	headRepository { id nameWithOwner }
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
 	mergeQueueEntry { state position enqueuedAt }
-	timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
-		__typename
-		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
-		... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
-		... on IssueComment { createdAt body authorAssociation author { __typename login } }
-	} }
+	${LANDING_TIMELINE}
 	reactions(last: 100) { nodes { ...reaction } }
 	commits(last: 1) { nodes { commit { oid statusCheckRollup { __typename
 		contexts(first: 100${page("checks", "moreChecks")} {
@@ -455,16 +458,6 @@ function summarize(
 
 	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
 	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
-	const last = array(object(pull.timelineItems).nodes)
-		.filter((node) => node.__typename !== "IssueComment" || ejection(node) !== null)
-		.at(-1);
-	// Entering the merge queue or auto-merge at or after the latest exit supersedes it. `quest land`'s
-	// enqueue disables auto-merge just before enabling it again, often within the same second.
-	const entered = [autoMerge?.enabledAt, queue?.enqueuedAt].flatMap((at) =>
-		at == null ? [] : [Date.parse(string(at))],
-	);
-	const stopped =
-		last !== undefined && !entered.some((at) => at >= Date.parse(string(last.createdAt))) ? last : undefined;
 	return {
 		url,
 		author: null,
@@ -487,14 +480,7 @@ function summarize(
 			queue === null
 				? null
 				: { state: lower(queue.state), position: Number(queue.position), enqueuedAt: string(queue.enqueuedAt) },
-		landingStopped:
-			stopped === undefined
-				? null
-				: {
-						reason: ejection(stopped) ?? lower(stopped.reason ?? stopped.reasonCode),
-						actor: actor(stopped.actor ?? stopped.author),
-						at: string(stopped.createdAt),
-					},
+		landingStopped: landingStoppedOf(pull),
 		checks,
 		reviews: [...latest.values()],
 		checkpoints: checkpoints(head, submitted),
@@ -544,6 +530,32 @@ function checkpoints(head: string, submitted: ObjectValue[]): Status["checkpoint
 		if (round % 3 === 0) due.push({ reviewer, round, url: string(last.url) });
 	}
 	return due;
+}
+
+/**
+ * The latest exit from the merge queue, auto-merge, or `quest land`'s queue on `pull` (selecting {@link LANDING_TIMELINE}),
+ * or null while the PR has entered the queue or auto-merge at or after it.
+ */
+export function landingStoppedOf(pull: ObjectValue): Status["landingStopped"] {
+	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
+	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
+	const last = array(object(pull.timelineItems).nodes)
+		.filter((node) => node.__typename !== "IssueComment" || ejection(node) !== null)
+		.at(-1);
+	// Entering the merge queue or auto-merge at or after the latest exit supersedes it. `quest land`'s
+	// enqueue disables auto-merge just before enabling it again, often within the same second.
+	const entered = [autoMerge?.enabledAt, queue?.enqueuedAt].flatMap((at) =>
+		at == null ? [] : [Date.parse(string(at))],
+	);
+	const stopped =
+		last !== undefined && !entered.some((at) => at >= Date.parse(string(last.createdAt))) ? last : undefined;
+	return stopped === undefined
+		? null
+		: {
+				reason: ejection(stopped) ?? lower(stopped.reason ?? stopped.reasonCode),
+				actor: actor(stopped.actor ?? stopped.author),
+				at: string(stopped.createdAt),
+			};
 }
 
 /**

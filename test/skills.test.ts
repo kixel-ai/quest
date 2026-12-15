@@ -215,3 +215,10 @@ test("yolo filters before ranking and reserves only at dispatch", () => {
 	expect(body).toContain("unknown");
 	expect(body).toContain("1 active");
 });
+
+test("coordinators wait on queued PRs with quest wait --land before exiting", () => {
+	for (const name of ["run", "finish", "import", "back"]) {
+		expect(skill(name)!.body).toContain("quest wait --land");
+	}
+	expect(skill("finish")!.body).not.toContain("never the merge queue");
+});

@@ -156,7 +156,7 @@ import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree"
 import { pullFileLines, statusLines, viewLines } from "./status";
 import { implementerLine, invokingSession, sessionWriter } from "./implementer";
 import { type Fork, runTokenMax, tokenMaxVersion } from "./sessions";
-import { waitForActivity, WaitTimeout } from "./wait";
+import { waitForActivity, waitForLanding, WaitTimeout } from "./wait";
 import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
@@ -1205,11 +1205,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("wait")
-		.summary("Wait for pull request activity on GitHub")
+		.summary("Wait for pull request activity or landing on GitHub")
 		.description(
 			"Wait for a review, comment or comment edit, review-thread reply, reaction to the PR or a review, push, merge, close, " +
 				"merge-queue removal, disabled auto-merge or auto-merge left on a moved head, label change, or CI result. Polls every 5 minutes, and once more 30 seconds before the timeout; rate limits and longer GitHub poll intervals delay requests. No timeout by default.\n\n" +
-				"Prints one plain line per event: timestamp (or commit SHA), type, actor, URL; the last line adds a resume cursor. " +
+				"With --land, watch one or more queued or auto-merging PRs in batched GraphQL queries (every 2 minutes) until any PR " +
+				"merges, closes, leaves both the merge queue and auto-merge (unqueued), keeps auto-merge on a moved head " +
+				"(auto-merge:moved), or — for an unpinned auto-merge PR not yet in the merge queue — hits a merge conflict " +
+				"(merge_conflict) or failing required check (checks:failed). --land prints one line per settled or stopped PR with no " +
+				"resume cursor (nothing on timeout) and ignores comments, reactions, and unrelated activity while the PR remains queued.\n\n" +
+				"Prints one plain line per event: timestamp (or commit SHA), type, actor, URL; the last line adds a resume cursor (omitted with --land). " +
 				"Reactions print as reacted:<content>, such as reacted:thumbs_up, and label changes as labeled:<name> or unlabeled:<name>. " +
 				"The head's first failing required check prints as checks:failed, and every required check passing as checks:passed, " +
 				"each once per head, with the required check's name as the actor and its details URL. " +
@@ -1219,8 +1224,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"When auto-merge stays enabled on a head other than the current one, which GitHub allows across a writer's push, " +
 				"auto-merge:moved prints once per head, with the account that enabled it as the actor and a URL naming the head it " +
 				"was enabled on, which it reads as quest status does. " +
-				"Pass the final field of the last line to --since to resume without replaying events. " +
-				"On timeout, the only line is a resume point for --since (a cursor, or the given --since, else the head SHA, if setup did not finish), so a retry with it still reports activity from the first wait.\n\n" +
+				"Pass the final field of the last line to --since to resume an activity wait without replaying events. " +
+				"On timeout, an activity wait prints a resume point for --since (a cursor, or the given --since, else the head SHA, if setup did not finish), so a retry with it still reports activity from the first wait (--land prints nothing on timeout).\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Label changes, replies, and reactions by that account are ignored. " +
 				"Exits 0 for activity, 3 on timeout, 2 for invalid arguments, and 1 for other failures. " +
 				"Issue-comment edits print as edited, including updates to older bot status comments. The account's own edits are ignored.\n\n" +
@@ -1228,16 +1233,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"$XDG_STATE_HOME/quest/waits for the session's record, named by the first activity's type, or by none on " +
 				"timeout; a log it cannot write exits 1 after printing the activity.",
 		)
-		.argument("<pr>", PR_ARGUMENT)
+		.argument("<pr...>", PR_ARGUMENT)
+		.option("--land", "Wait for queued or auto-merging PRs to merge, close, or stop landing (batched)")
 		.option("--since <point>", "ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)")
 		.option("--timeout <seconds>", "Maximum wait in seconds", positiveSeconds)
-		.action((value: string, options: { since?: string; timeout?: number }) => {
-			const pr = pullRequest(value, root());
+		.action((values: string[], options: { land?: boolean; since?: string; timeout?: number }) => {
+			if (!options.land && values.length > 1)
+				throw new UsageError("pass --land to wait on multiple pull requests");
+			if (options.land && options.since !== undefined)
+				throw new UsageError("--since cannot be combined with --land");
+			const prs = values.map((value) => pullRequest(value, root()));
 			const started = new Date().toISOString();
 			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
 			const logged = (until: string | null): boolean => {
 				try {
-					logWait({ kind: pullWaitKind(until), start: started, end: new Date().toISOString(), until });
+					logWait({
+						kind: options.land ? "merge-queue" : pullWaitKind(until),
+						start: started,
+						end: new Date().toISOString(),
+						until,
+					});
 					return true;
 				} catch (error) {
 					warn(error instanceof Error ? error.message : String(error));
@@ -1247,7 +1262,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const choice = {
 				choose: async () => forge("wait"),
 			};
-			pending = waitForActivity(pr, options, choice, { now: Date.now, sleep }).then(
+			const work = options.land
+				? waitForLanding(prs, options, choice, { now: Date.now, sleep })
+				: waitForActivity(prs[0]!, options, choice, { now: Date.now, sleep });
+			pending = work.then(
 				(lines) => {
 					for (const line of lines) print(line);
 					return logged(lines[0]?.split(" ")[1] ?? null) ? 0 : 1;

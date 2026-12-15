@@ -385,6 +385,8 @@ describe("wait log", () => {
 	test("a quest wait that ends on a merge or a dequeue waited on the merge queue", () => {
 		expect(pullWaitKind("merged")).toBe("merge-queue");
 		expect(pullWaitKind("removed_from_merge_queue")).toBe("merge-queue");
+		expect(pullWaitKind("auto_merge_disabled")).toBe("merge-queue");
+		expect(pullWaitKind("auto-merge:moved")).toBe("merge-queue");
 		expect(pullWaitKind("checks:passed")).toBe("pull");
 		expect(pullWaitKind(null)).toBe("pull");
 	});

@@ -14,7 +14,7 @@ Require base repository write access. Each round (start and agent reports), refr
 - For a nonempty batch with no triage or writer running, delegate one read-only `/quest-import` via `delegate_task` at fetched base on `quest models M --role advice`. Fall back to inline triage if unavailable or limited.
 - Settle the report. For keepers needing PRs, dispatch one worktree `/quest-import` writer on `quest models <size> --role advice` with keepers, Goals, explicit picks and settled decisions. Have it report PRs as they open for labeling.
 - Advance only this run's PRs via `quest status <pr>...`. Respect holds and queues. Ask open decisions and review stops, dispatch `/quest-iterate` for fixes or settled answers. Apply Merge picks inline, including to `Fix` PRs. Waive only the `quest-import/*` branch exclusion when the maintainer explicitly picked every keeper and there are no open or `Agent:` decisions. For other planning PRs ask for the normal pick. If deleted, remove orphaned labels and ask to close its unpicked issues.
-- When idle, use `quest wait` for pending checks and queued PRs. Recheck for new issues after work settles. Stop when idle with all issues and own PRs settled, skipped or externally waiting. Report remaining issues by URL.
+- When idle, use `quest wait --land <pr...>` for queued PRs and `quest wait` for pending checks. Recheck for new issues after work settles. Stop when idle with no own queued PRs still landing and all issues and own PRs settled, skipped or externally waiting. Report remaining issues by URL.
 
 ## Triage
 

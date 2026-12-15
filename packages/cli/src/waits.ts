@@ -171,7 +171,12 @@ function parseLogged(line: string): LoggedWait | null {
 		: null;
 }
 
-/** The kind of a `quest wait` that ended on `event`: the merge queue's when the PR merged or left the queue. */
+/** The kind of a `quest wait` that ended on `event`: the merge queue's when the PR merged, left the queue, or changed auto-merge. */
 export function pullWaitKind(event: string | null): SessionWait["kind"] {
-	return event === "merged" || event === "removed_from_merge_queue" ? "merge-queue" : "pull";
+	return event === "merged" ||
+		event === "removed_from_merge_queue" ||
+		event === "auto_merge_disabled" ||
+		event === "auto-merge:moved"
+		? "merge-queue"
+		: "pull";
 }
