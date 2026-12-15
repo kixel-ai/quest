@@ -217,7 +217,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		...(shared ??= gitHubDependencies(warn)),
 		quota,
 	});
-	const postingDeps = { env: process.env, fetch: globalThis.fetch, now: Date.now, sleep };
+	const postingDeps = { env: process.env, fetch: globalThis.fetch, now: Date.now };
 	const forge = (quota?: GitHubDependencies["quota"], signal?: AbortSignal) =>
 		new GitHubForge(reading({ ...cancellable(github(quota), signal), localHistory: localHistory(root()) }));
 	/** `deps` with its waits and requests ended by `signal`, so an interrupt stops a lookup backing off at once. */
@@ -2264,7 +2264,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A passing outcome on a branch with flagged decisions, its own or those any writer's earlier quest review status on the PR bound to the PR's current base attests, as from another clone, ends in `, decisions`, while open findings keep the unsuffixed failure format. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR was replaced after the round was sized, as by one opening upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
-				"the upload checks repository coverage before sending. It prints `record <url>` and queues the run for quest records flush: the head, base and merge base, this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
+				"an unserved fork records only its GitHub status. It prints `record <url>` and queues the run for quest records flush: the head, base and merge base, this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
 				"The status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass publishing flagged choices sends them and their seats before returning and warns if they remain queued. " +
 				"quest status reads the review from its quest review commit status; the PR body is left as is. " +

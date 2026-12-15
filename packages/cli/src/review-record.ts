@@ -13,6 +13,7 @@ import { recorded } from "./models-record";
 import { type ClaimDependencies, ensure, same } from "./claims";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-core/github/claims";
 import {
+	CLOCK_SKEW,
 	GitHub,
 	GitHubGraphQLError,
 	type ObjectValue,
@@ -588,10 +589,23 @@ function reviewPull(
 		// The status goes on the person's own token, which the land gate counts only when it can push.
 		attest: async ({ head: sha, from, state, description }) => {
 			const { client } = github;
+			const target = reviewTarget(repository, from, sha);
 			const response = await client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
-				body: { state, context: REVIEW_CONTEXT, description, target_url: reviewTarget(repository, from, sha) },
+				body: { state, context: REVIEW_CONTEXT, description, target_url: target },
 				allow: [403, 404, 422],
-				repeat: false,
+				// A lost response can hide a successful write. Never retry over a different new verdict.
+				repeat: async (started) => {
+					const { rows } = await client.list(
+						`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`,
+					);
+					const latest = rows.find((row) => row.context === REVIEW_CONTEXT);
+					if (!latest || Date.parse(string(latest.created_at)) < started - CLOCK_SKEW) return undefined;
+					if (latest.state === state && latest.description === description && latest.target_url === target)
+						return Response.json(latest, { status: 201 });
+					throw new Error(
+						`another quest review status may have landed on ${sha}; check quest status before reviewing again`,
+					);
+				},
 			});
 			if (response.ok) {
 				const result = object(await response.json());

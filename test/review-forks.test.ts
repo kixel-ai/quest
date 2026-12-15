@@ -7,7 +7,7 @@ import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
 import { WRITER_COMMENT_BUDGET, boundComments } from "../packages/core/src/github/review-trust";
 import { configureIngest } from "./kixel-fakes";
-import { FINDING, KIXEL, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, at, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -95,7 +95,7 @@ fakes(
 					return new Response(JSON.stringify({ error: "revoked" }), { status: 401 });
 				return baseFetch(input, init);
 			});
-			const revoked = await quest("--root", s.repo, "review", "--new");
+			const revoked = await questFrom(undefined, "--root", s.repo, "review", "--new");
 			expect(revoked.code, revoked.stderr).toBe(0);
 			expect(revoked.stdout).toContain(
 				"status skipped: you cannot push to upstream/widget, so only a maintainer's round counts",
@@ -1453,7 +1453,7 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 		expect(writes.posts).toHaveLength(2);
 		expect(writes.posts[1]!.outcomes.filter((each) => each.repository === "acme/widget")).toEqual([]);
 		writes.served.push("acme/widget");
-		await flushReviews({ env: process.env, fetch, now: Date.now, sleep: async () => {} });
+		await flushReviews({ env: process.env, fetch, now: Date.now });
 		expect(writes.posts.slice(2).flatMap((p) => p.outcomes)).toContainEqual(
 			expect.objectContaining({ repository: "acme/widget", number: 5, outcome: "fixed" }),
 		);
@@ -1502,7 +1502,7 @@ fakes("outcomes ingest refuses alone wait for a later post while the run posts a
 		expect(refused.length).toBeGreaterThan(0);
 		expect(posts[1]!.outcomes).toEqual([]);
 		const attempts = posts.length;
-		await flushReviews({ env: process.env, fetch, now: Date.now, sleep: async () => {} });
+		await flushReviews({ env: process.env, fetch, now: Date.now });
 		expect(posts[attempts]?.outcomes).toEqual(refused);
 	} finally {
 		unstubAllGlobals();
@@ -1532,9 +1532,16 @@ fakes(
 					? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 					: github(input, init),
 			);
-			const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+			const failed = await questFrom(
+				undefined,
+				"--root",
+				s.repo,
+				"review",
+				"--responses",
+				join(s.repo, ".tmp", "responses.md"),
+			);
 			expect(failed.code, failed.stderr).toBe(0);
-			expect(failed).toHaveProperty("flushError");
+			await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 503");
 			stubGlobal("fetch", github);
 			const calls = s.calls().length;
 			// The PR was replaced since the first round was posted, so the outcome still goes to the one holding it.
@@ -1584,9 +1591,16 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 				? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 				: github(input, init),
 		);
-		const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		const failed = await questFrom(
+			undefined,
+			"--root",
+			s.repo,
+			"review",
+			"--responses",
+			join(s.repo, ".tmp", "responses.md"),
+		);
 		expect(failed.code, failed.stderr).toBe(0);
-		expect(failed).toHaveProperty("flushError");
+		await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 503");
 		stubGlobal("fetch", github);
 		// --new drops the sessions, but the queued round still holds its outcomes.
 		const fresh = await quest("--root", s.repo, "review", "--new");

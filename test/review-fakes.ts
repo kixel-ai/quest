@@ -650,11 +650,7 @@ export const quest = async (...args: string[]) => {
 		process.env.XDG_STATE_HOME &&
 		process.env.XDG_STATE_HOME === process.env.XDG_CONFIG_HOME
 	)
-		try {
-			await flushReviews({ env: process.env, fetch, now: Date.now, sleep: async () => {} });
-		} catch (flushError) {
-			return { ...result, flushError };
-		}
+		await flushReviews({ env: process.env, fetch, now: Date.now });
 	return result;
 };
 

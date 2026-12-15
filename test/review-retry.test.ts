@@ -1,10 +1,10 @@
 // Review attestation is independent of retries by the records queue.
 
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect } from "bun:test";
 
 import { parseReviews } from "../packages/core/src/core";
-import { RETRY_DEFAULT_MS, sendReviews, flushReviews } from "../packages/cli/src/review-queue";
-import { KIXEL, fakes, quest, questFrom, setup } from "./review-fakes";
+import { flushReviews } from "../packages/cli/src/review-queue";
+import { FINDING, KIXEL, fakes, quest, questFrom, setup } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -37,41 +37,6 @@ function refusing(refusals: (Response | (() => Response | null))[]): { attempts:
 
 const PASS = JSON.stringify({ score: 9, rationale: "Lands.", recommendation: null, findings: [] });
 
-test("a temporary refusal waits its Retry-After, once, and fails past it or past the limit", async () => {
-	const upload = { repositoryId: 7, runs: [], outcomes: [] };
-	const answers = [busy(429, "30"), new Response("{}")];
-	const slept: number[] = [];
-	const deps = {
-		fetch: (async () => answers.shift()!) as unknown as typeof fetch,
-		now: () => Date.UTC(2026, 10, 30),
-		sleep: async (ms: number) => slept.push(ms),
-	};
-	await sendReviews(KIXEL, "secret", deps, upload);
-	expect(slept).toEqual([30_000]);
-
-	// No Retry-After, as a dropped connection gives, waits the default.
-	answers.push(busy(503, null), busy(503, null));
-	await expect(sendReviews(KIXEL, "secret", deps, upload)).rejects.toThrow("answered HTTP 503: Try later.");
-	expect(slept).toEqual([30_000, RETRY_DEFAULT_MS]);
-
-	// A wait past the limit, as an HTTP date names it too, is not taken in the run.
-	answers.push(busy(429, new Date(Date.UTC(2026, 10, 30, 0, 5)).toUTCString()));
-	await expect(sendReviews(KIXEL, "secret", deps, upload)).rejects.toThrow("answered HTTP 429: Try later.");
-	expect(slept).toHaveLength(2);
-	expect(answers).toEqual([]);
-});
-
-fakes("a 429 followed by success sends once more in the same run", async () => {
-	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	const seen = refusing([busy(429)]);
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	expect(seen.attempts).toBe(2);
-	expect(writes.posts).toHaveLength(1);
-	expect(result.stdout).toContain("\nrecord https://github.com/acme/widget/pull/7\n");
-});
-
 fakes(
 	"review retries a temporary ingest refusal using only the host token for the post, naming the repository's ID",
 	async () => {
@@ -93,8 +58,10 @@ fakes(
 			posts.push(parseReviews(JSON.parse(String(init?.body))));
 			return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
 		});
-		const result = await quest("--root", s.repo, "review");
+		const result = await questFrom(undefined, "--root", s.repo, "review");
 		expect(result.code, result.stderr).toBe(0);
+		await expect(flush()).rejects.toThrow("HTTP 502");
+		await flush();
 		expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
 		expect(posts).toHaveLength(2);
 		for (const post of posts)
@@ -134,7 +101,7 @@ fakes(
 	},
 );
 
-const flush = () => flushReviews({ env: process.env, fetch, now: Date.now, sleep: async () => {} });
+const flush = () => flushReviews({ env: process.env, fetch, now: Date.now });
 fakes("a pass never contacts ingest, and a refused flush retries without changing GitHub", async () => {
 	const { repo } = setup();
 	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
@@ -186,4 +153,62 @@ fakes("a decision hold uploads the choices and seats before returning and surviv
 	]);
 	await flush();
 	expect(writes.posts[1]?.runs[0]?.decisions).toEqual(writes.posts[0]?.runs[0]?.decisions);
+});
+
+fakes("a flagged acceptance drains the open round first, even inside the scheduler interval", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			score: 7,
+			rationale: "Fix.",
+			findings: [FINDING],
+			decisions: [{ file: "src/lib.ts", line: 1, title: "Flag", body: "Choose." }],
+		}),
+	);
+	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
+	expect((await run()).code).toBe(0);
+	expect(writes.posts).toHaveLength(0);
+	stubEnv("QUEST_USER_ASKED", "1");
+	const accepted = await run("--accept", "Fine.");
+	expect(accepted.code, accepted.stderr).toBe(0);
+	expect(writes.posts.map((post) => post.runs[0]?.outcome)).toEqual(["findings open", "findings accepted"]);
+	await flush();
+	expect(writes.posts).toHaveLength(2);
+});
+
+fakes("a lost GitHub response recovers the stored verdict without a second write", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const result = await github(input, init);
+		return new URL(input).pathname.includes("/statuses/") && init?.method === "POST" ? busy(502) : result;
+	});
+	const result = await quest("--root", repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	expect(writes.statuses).toHaveLength(1);
+	expect(writes.posts[0]?.runs[0]?.status).toBe("SC_1");
+});
+
+fakes("uncovered and permanently refused runs do not poison later passes", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const run = () => questFrom(undefined, "--root", repo, "review");
+	await run();
+	writes.served = [];
+	expect((await flush()).join(" ")).toContain("does not serve");
+	writes.served = ["acme/widget"];
+	await run();
+	const seen = refusing([busy(422)]);
+	expect((await flush()).join(" ")).toContain("HTTP 422");
+	expect(await flush()).toEqual([]);
+	expect(seen.attempts).toBe(1);
+	stubEnv("QUEST_INGEST_URL", KIXEL);
+	stubEnv("QUEST_INGEST_TOKEN", undefined);
+	expect((await run()).stdout).toContain("post skipped");
+	expect(await flush()).toEqual([]);
 });

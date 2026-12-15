@@ -9,14 +9,14 @@ import {
 	parseReviews,
 } from "@kixel-ai/quest-core/core";
 import { requestFlush, stateDirectory, writeFailure } from "./send";
-import { coverage, INGEST_URL, ingestPath, requireIngest } from "./tokens";
-import { digest, httpsOrigin, isObject, readPrivateJson, writeObject } from "./user-config";
+import { lockFile } from "./lock";
+import { coverage, INGEST_URL, INGEST_TOKEN, ingestPath, ingestTarget } from "./tokens";
+import { type Target, digest, httpsOrigin, isObject, readPrivateJson, writeObject } from "./user-config";
 
 type PostingDependencies = {
 	env: NodeJS.ProcessEnv;
 	fetch: typeof fetch;
 	now(): number;
-	sleep(milliseconds: number): Promise<unknown>;
 };
 
 const directory = (env: NodeJS.ProcessEnv, url: string) => join(stateDirectory(env), "reviews", digest(url));
@@ -29,7 +29,10 @@ export async function queueReview(
 ): Promise<string | null> {
 	const { env, warn } = deps;
 	try {
-		const configured = env[INGEST_URL]?.trim() || readPrivateJson(ingestPath(env));
+		const named = env[INGEST_URL]?.trim();
+		const hasToken = !!env[INGEST_TOKEN]?.trim();
+		if (hasToken && !named) throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
+		const configured = named ? (hasToken ? named : undefined) : readPrivateJson(ingestPath(env));
 		if (configured === undefined) {
 			if (hold) warn("flagged decisions could not be stored: this host has no ingest configuration");
 			return "this host has no ingest configuration";
@@ -38,21 +41,23 @@ export async function queueReview(
 		if (typeof origin !== "string") throw new Error("invalid ingest destination");
 		const url = httpsOrigin(INGEST_URL, origin);
 		parseReviews(upload);
+		const group = upload.repositoryId + "-" + upload.runs[0]!.number;
+		const dir = directory(env, url);
+		const path = join(dir, `${deps.now()}-${group}-${randomUUID()}.json`);
+		writeObject(path, upload);
 		if (hold) {
-			// A lost checkout must not lose the list behind the hold. Never clear the GitHub marker on failure.
+			// Drain earlier rounds before an acceptance can replace them under the same server key.
 			try {
-				const target = requireIngest(env);
-				if (target.url !== url) throw new Error("ingest destination changed");
-				const served = await coverage(target, deps.fetch)();
-				upload = await deliver(upload, target, served, deps);
-				if (!upload.outcomes.length) return null;
+				const warnings = await flushReviews(deps, group);
+				for (const line of warnings) warn(line);
+				if (!existsSync(path)) return null;
+				warn("flagged decisions may be incomplete on Kixel Quest; review still queued");
 			} catch (error) {
 				warn(
-					`flagged decisions may be incomplete on Kixel Quest; queuing for quest records flush: ${String(error)}`,
+					`flagged decisions may be incomplete on Kixel Quest; queued for quest records flush: ${String(error)}`,
 				);
 			}
 		}
-		writeObject(join(directory(env, url), deps.now() + "-" + randomUUID() + ".json"), upload);
 	} catch (error) {
 		const reason = `cannot queue review: ${String(error)}`;
 		warn(reason);
@@ -68,32 +73,48 @@ export async function queueReview(
 	return null;
 }
 
-/** Drain this destination under the records pass lock, preserving failed uploads across checkout removal. */
-export async function flushReviews(deps: PostingDependencies): Promise<string[]> {
+/** Drain each PR in order, including when a decision hold races the scheduled pass. */
+export async function flushReviews(deps: PostingDependencies, only?: string): Promise<string[]> {
 	if (!existsSync(join(stateDirectory(deps.env), "reviews"))) return [];
+	const target = ingestTarget(deps.env);
+	if (!target) return [];
+	const dir = directory(deps.env, target.url);
+	if (!existsSync(dir)) return [];
+	const groups = new Map<string, string[]>();
+	for (const name of readdirSync(dir).sort()) {
+		if (!name.endsWith(".json")) continue;
+		const group = name.split("-").slice(1, 3).join("-");
+		if (only && group !== only) continue;
+		const paths = groups.get(group) ?? [];
+		paths.push(join(dir, name));
+		groups.set(group, paths);
+	}
+	const repositories = coverage(target, deps.fetch, 5000);
+	const warnings: string[] = [];
 	try {
-		const target = requireIngest(deps.env);
-		const dir = directory(deps.env, target.url);
-		if (!existsSync(dir)) return [];
-		const files = readdirSync(dir)
-			.filter((name) => name.endsWith(".json"))
-			.sort();
-		if (!files.length) return [];
-		const served = await coverage(target, deps.fetch)();
-		const errors: string[] = [];
-		for (const name of files) {
-			const path = join(dir, name);
+		for (const [group, paths] of groups) {
+			const release = await lockFile(join(dir, group + ".lock"));
+			if (!release) continue;
 			try {
-				const upload = parseReviews(readPrivateJson(path));
-				const left = await deliver(upload, target, served, deps);
-				if (left.outcomes.length) writeObject(path, left);
-				else rmSync(path);
-			} catch (error) {
-				errors.push(String(error));
+				for (const path of paths) {
+					if (!existsSync(path)) continue;
+					const upload = parseReviews(readPrivateJson(path));
+					try {
+						const left = await deliver(upload, target, await repositories(), deps);
+						if (left.outcomes.length) writeObject(path, left);
+						else rmSync(path);
+					} catch (error) {
+						if (!(error instanceof PostFailure) || !error.permanent) throw error;
+						warnings.push(`review upload skipped: ${error.message}`);
+						rmSync(path);
+					}
+				}
+			} finally {
+				await release();
 			}
 		}
-		if (errors.length) throw new Error(errors.join("\n"));
-		return [`processed ${files.length} queued review uploads`];
+		if (warnings.length) writeFailure(deps.env, warnings.join("\n"));
+		return warnings;
 	} catch (error) {
 		const message = `review uploads await quest records flush: ${String(error)}`;
 		writeFailure(deps.env, message);
@@ -104,13 +125,13 @@ export async function flushReviews(deps: PostingDependencies): Promise<string[]>
 // A fork losing coverage cannot block posting an upstream round that settled one of its findings.
 async function deliver(
 	upload: ReviewUpload,
-	target: { url: string; token: string },
+	target: Target,
 	served: Set<string>,
 	deps: PostingDependencies,
 ): Promise<ReviewUpload> {
 	for (const run of upload.runs)
 		if (!served.has(run.repository.toLowerCase()))
-			throw new Error(`${target.url} does not serve ${run.repository}`);
+			throw new PostFailure(`${target.url} does not serve ${run.repository}`, true);
 	const left = upload.outcomes.filter((each) => !served.has(each.repository.toLowerCase()));
 	let outcomes = upload.outcomes.filter((each) => served.has(each.repository.toLowerCase()));
 	while (upload.runs.length || outcomes.length) {
@@ -129,97 +150,39 @@ async function deliver(
 	return { repositoryId: upload.repositoryId, runs: [], outcomes: left };
 }
 
-/** The longest `Retry-After` a run waits out to send its post again; a longer one fails the run. */
-export const RETRY_LIMIT_MS = 60_000;
-/** How long a run waits to send again when the refusal names no `Retry-After`, as a dropped connection does not. */
-export const RETRY_DEFAULT_MS = 5_000;
-
-/** Kixel Quest's refusal of a post, and whether it is one a later send may get past: a 429, a 503, or no answer. */
 class PostFailure extends Error {
 	constructor(
 		message: string,
-		/** The HTTP status, null where no answer came. */
-		readonly status: number | null,
-		readonly temporary: boolean,
-		/** How long the answer asked to wait, null where it named nothing. */
-		readonly retryAfter: number | null,
-		/** The outcomes an ingest server refused alone, for a post without them; empty where it refused the whole post. */
+		readonly permanent: boolean,
 		readonly refused: FindingOutcome[] = [],
 	) {
 		super(message);
 	}
 }
 
-/**
- * Send `upload` to Kixel Quest at `url` with `token`, once more after the `Retry-After` of a temporary refusal, unless
- * that is past {@link RETRY_LIMIT_MS}.
- */
+/** Make one upload attempt. Transient failures wait for the next records pass. */
 export async function sendReviews(
 	url: string,
 	token: string,
-	deps: Pick<PostingDependencies, "fetch" | "now" | "sleep">,
+	deps: { fetch: typeof fetch },
 	upload: ReviewUpload,
 ): Promise<void> {
-	try {
-		parseReviews(upload);
-	} catch (error) {
-		throw new Error(`this quest built a review post its own parseReviews refuses: ${(error as Error).message}`);
-	}
-	let retried = false;
-	for (;;) {
-		try {
-			await postReviews(url, token, deps, upload);
-			return;
-		} catch (error) {
-			if (!(error instanceof PostFailure) || !error.temporary) throw error;
-			const wait = error.retryAfter ?? RETRY_DEFAULT_MS;
-			if (retried || wait > RETRY_LIMIT_MS) throw error;
-			retried = true;
-			await deps.sleep(wait);
-		}
-	}
-}
-
-/** The wait a `Retry-After` header names, as seconds or an HTTP date, in milliseconds; null where it names none. */
-function retryAfter(header: string | null, now: number): number | null {
-	if (header === null) return null;
-	if (/^\d+$/.test(header.trim())) return Number(header.trim()) * 1000;
-	const at = Date.parse(header);
-	return Number.isNaN(at) ? null : Math.max(0, at - now);
-}
-
-/** POST `upload` to Kixel Quest at `url` with `token`, throwing a {@link PostFailure} unless it is stored. */
-async function postReviews(
-	url: string,
-	token: string,
-	deps: Pick<PostingDependencies, "fetch" | "now">,
-	upload: ReviewUpload,
-): Promise<void> {
+	parseReviews(upload);
 	const endpoint = `${url}/reviews`;
-	let response: Response;
-	let text: string;
-	try {
-		response = await deps.fetch(endpoint, {
-			method: "POST",
-			// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
-			redirect: "error",
-			headers: {
-				Authorization: `Bearer ${token}`,
-				Accept: "application/json",
-				"Content-Type": "application/json",
-				"User-Agent": "quest",
-			},
-			body: JSON.stringify(upload),
-		});
-		text = await response.text();
-	} catch (error) {
-		throw new PostFailure(
-			`posting the run to ${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`,
-			null,
-			true,
-			null,
-		);
-	}
+	const response = await deps.fetch(endpoint, {
+		signal: AbortSignal.timeout(5000),
+		method: "POST",
+		// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
+		redirect: "error",
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: "application/json",
+			"Content-Type": "application/json",
+			"User-Agent": "quest",
+		},
+		body: JSON.stringify(upload),
+	});
+	const text = await response.text();
 	if (response.ok) return;
 	let why = text.slice(0, 500);
 	let body: unknown = null;
@@ -229,12 +192,9 @@ async function postReviews(
 		if (typeof error === "string") why = error;
 	} catch {}
 	const refused = response.status === 422 ? parseOutcomesRefused(body) : null;
-	const wait = retryAfter(response.headers.get("retry-after"), deps.now());
 	throw new PostFailure(
-		`${endpoint} answered HTTP ${response.status}: ${why}${wait === null ? "" : `; try again in ${Math.ceil(wait / 1000)} seconds`}`,
-		response.status,
-		response.status === 429 || response.status === 503 || response.status === 502,
-		wait,
+		`${endpoint} answered HTTP ${response.status}: ${why}`,
+		[400, 409, 413, 422].includes(response.status),
 		refused?.outcomes,
 	);
 }

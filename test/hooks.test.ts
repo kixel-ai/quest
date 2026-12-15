@@ -581,7 +581,7 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		"quest records flush && echo ok",
 		"echo quest review | cat",
 		"grep -n 'quest implementer' README.md",
-		// A carry, an acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
+		// An acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
 		`${USER_ASKED} quest review --accept ok && echo ok`,
 		"quest review --exclude-model=x | tail",
 		"quest review --reviewers --json | jq .harnesses",

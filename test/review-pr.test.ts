@@ -1,3 +1,4 @@
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
@@ -236,8 +237,9 @@ fakes("--pr checks the selected PR on acceptance and accepts without a worktree"
 		}
 		return github(input, init);
 	});
-	const first = await quest(...run);
+	const first = await questFrom(undefined, ...run);
 	expect(first.code, first.stderr).toBe(0);
+	await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 429");
 	expect(writes.upstreamLists).toBe(0);
 	stubGlobal("fetch", github);
 	expect((await asked(...run, "--accept", "Fine.")).stderr).toContain("body changed");

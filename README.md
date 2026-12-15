@@ -3080,9 +3080,9 @@ raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. Each outcome includes its reason,
 names the earlier round's session and number and the finding's place in it,
 and goes to the PR that held the finding, even after a replacement PR took
-the branch. The queue retains failed uploads across checkout removal. A
-temporary refusal waits for one retry within a minute. Further failures
-warn through the records log and wait for another `quest records flush`.
+the branch. The queue retains failed uploads across checkout removal. Temporary
+failures warn through the records log and wait for another `quest records flush`.
+Unserved repositories and permanent refusals are reported and skipped.
 No retry writes a GitHub status. A fork's own PR records against the fork
 and uploads only when the destination serves it. Without a destination,
 the status alone records the run. Without an open PR, Quest prints

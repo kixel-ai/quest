@@ -1,3 +1,4 @@
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +45,8 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 			: github(input, init),
 	);
 	try {
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		expect((await questFrom(undefined, "--root", s.repo, "review")).code).toBe(0);
+		await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 503");
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
