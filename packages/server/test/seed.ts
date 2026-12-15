@@ -221,3 +221,22 @@ export async function admit(db: Connection, ...names: string[]): Promise<void> {
 	await insert(db, "repository_names", rows.repository_names as Record<string, unknown>[]);
 	await insert(db, "app_repositories", rows.app_repositories as Record<string, unknown>[]);
 }
+
+/** All token-max 0.2.0 pricing gaps and one future code. */
+export const pricingCodes = [
+	"missing_catalog_rate",
+	"unsupported_catalog_tiers",
+	"unsupported_service_tier",
+	"unsupported_speed",
+	"unsupported_region",
+	"unknown_write_billing_rules",
+	"unsupported_server_tool",
+	"unknown_iteration_kind",
+	"unknown_model_provider",
+	"missing_usage",
+	"missing_input_for_tier",
+	"unknown_cache_lifetime",
+	"unverified_cumulative_delta",
+	"missing_server_tool_coverage",
+	"future_code",
+];

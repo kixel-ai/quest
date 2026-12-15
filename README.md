@@ -693,7 +693,7 @@ comes last, and a missing value prints as `-`:
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. The review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it. |
 | `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds only automatic merge selection under `/quest-run`; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
-| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
+| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but still awaits its post or success status: the commit it is on and `unknown` because GitHub cannot tell whether the post was stored; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
@@ -750,7 +750,7 @@ Quest reads pull requests, claims, and activity directly from GitHub using
 `quest review` posts to `/ingest/reviews` with the host's ingest token and the repository's GitHub ID,
 `{"repositoryId", "runs", "outcomes"}`, as `parseReviews` reads it. A run's
 `order`, when present, must be the id of a `quest review` status its sender set
-on its head, which Kixel Quest checks with GitHub; the newest ordered session a
+on its head. The newest ordered session a
 person posts in a seat supersedes the open findings of their older ones there,
 whichever arrives first, while a run with no order supersedes nothing beyond
 its explicit outcomes. An explicit outcome always outranks a supersession. A
@@ -3078,9 +3078,7 @@ with its harness, model, effort, seat (`pick` for the first, then `second` on
 two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
 each with its file, line, severity, title, and body. Disputes record writer
 responses and reviewer replies, peer refutations and tiebreaker rulings,
-including the models and whether the ruling closed the finding. The interim status's node ID lets
-`quest status` identify the stored post. Kixel Quest checks the status's numeric
-ID and uses it to order one person's reviewer sessions in a seat across hosts.
+including the models and whether the ruling closed the finding. The interim status's numeric ID orders one person's reviewer sessions in a seat across hosts.
 Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. A reviewer names the
@@ -3137,6 +3135,42 @@ and Codex counts the first 429 it gives up on as the limit for a gateway set by
 `OPENAI_BASE_URL` or `openai_base_url`, or a custom `model_provider`, ending the
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
+
+### Run a breaker after review
+
+```sh
+quest break --auto --base origin/main 42
+quest break 42 --force
+```
+
+After prose review settles, `/quest-review` runs `quest break --auto` even on
+resume. It checks the pushed head of the current branch when no PR is given.
+An independent quarter of L and XL PRs draw the nominal Codex reviewer before
+effort shifts. `--force` bypasses selection and cache. Only authors with live
+GitHub write access qualify. Other authors are skipped automatically and
+refused manually, even after takeover.
+
+The model reads a clean export. A separate runner applies its proposed test
+and runs generated commands through `quest gate` in disposable worktrees with
+an isolated home and a minimal environment. **There is no OS sandbox for the
+runner.** `quest review` itself still executes no project code.
+
+Regressions must pass on the merge base. The tiebreaker checks failures
+against the goal and documented guarantees. An upheld violation exits 1
+and blocks readiness. A dismissal needs no acceptance. Clean and skipped
+checks exit 0, invalid input exits 2 and incomplete checks exit 3. The clone keeps evidence and rulings
+for the head and merge base. Only actual breaker sessions report a verdict.
+The breaker and advisor send no transcripts or decisions. Output defaults to
+a summary, including on cache hits and replay. `quest break 42 --evidence`
+shows an upheld test only after excluding a lone, hook-recorded Codex caller
+from transcript and decision uploads. Ambiguous or unknown callers still get
+the verdict. If evidence is withheld, open a hook-recorded Codex session in the same clone and run the evidence command there. Session metrics continue. Never copy raw evidence into a handoff.
+
+After one correction, passing tests, matching regression failures on both
+revisions and demonstrably malformed tests can be discarded. Ambiguous
+failures stay incomplete. Outstanding defects are replayed even outside the
+pilot. A stale test on a new head needs a targeted replacement that the
+advisor verifies against the original defect.
 
 ### Review a commit range offline
 
@@ -3385,7 +3419,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   stored, with only these three fields priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
-  Codex marks it a review, advising when `quest advise` ran it, else the one the first role-bearing quest skill it ran gives: planning
+  Codex marks it a review, breaking for a `quest break` probe, advising for its advisor or `quest advise`, else the one the first role-bearing quest skill it ran gives: planning
   (`/quest-plan`, `/quest-recurring`, `/quest-import`,
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
@@ -3523,7 +3557,7 @@ next stop.
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record,
-`quest review`, and `quest advise` start `quest records flush`
+`quest review`, `quest break`, and `quest advise` start `quest records flush`
 in the background at low priority. Scheduled passes start at least 15 minutes apart, since
 a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
 until when. Queued sending scans transcripts at most once per destination,
@@ -3641,7 +3675,7 @@ pass so the next upload can replace the partial record. A fully read transcript 
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 or 403 stops uploads
 using that credential until it changes. A flush drops stops for a refused
-credential only if it is still current. It drops batches refused with 400 or 413.
+credential only if it is still current. It drops batches refused with 400 or 413 and the repository group on 422.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first flush after its backoff, which starts
 at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.
@@ -3753,8 +3787,9 @@ table's comment in `quest query --schema` shows.
 
 Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
-tree and root `flake.lock` pins, latest stable release, open issues, open PRs, and upstream claim refs that did
-not land. Enable Issues read permission and issue and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
+tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue
+membership), and upstream claim refs that did not land. Enable Issues and Pull requests read permissions and
+issue, pull request, review and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
 import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
 
 ### Engineering dashboard
@@ -3764,8 +3799,10 @@ dashboard is disabled. Cloudflare Access protects the page, assets and named rea
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
 
 Overview compares complete UTC days and shows current repository status. Select a count for details,
-or open Quest log for milestones. Watch shows PR waits and recent session records. Pipeline distinguishes
-fresh queue polls from inferred membership. Models shows cost and quality by role, size and effort.
+or open Quest log for milestones. Watch shows PR waits and recent session records. Overview and Pipeline count drafts first. Merging includes
+GitHub auto-merge, GitHub's native queue and queued or testing Quest candidates. Ready covers the remaining
+open PRs. An asterisk marks inferred or partial totals and a dash means unknown coverage. After the initial GraphQL
+seed, signed enqueue and dequeue deliveries update native membership without API calls. Models shows cost and quality by role, size and effort.
 Performance separates host samples, sender heartbeats, GitHub limits and cache sources. Sources lists
 ingestion times and the searchable ClickHouse catalog. Detailed reports run on demand.
 

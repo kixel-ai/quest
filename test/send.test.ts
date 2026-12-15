@@ -42,7 +42,7 @@ import {
 	writeFailure,
 } from "../packages/cli/src/send";
 import { repriceIncomplete } from "../packages/cli/src/reprice";
-import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
+import { ROUTING_AGE, protectCaller, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/sessions";
 import { run, tempDir } from "./fixture";
@@ -394,6 +394,36 @@ function transcriptFile(text: string): string {
 	writeFileSync(path, text);
 	return path;
 }
+
+test("breaker outcomes survive an ingest flush without sharing evidence, even with decision consent", async () => {
+	const env = home();
+	await setupTelemetry({ decisions: true }, { env, say: () => {} });
+	const root = checkout();
+	const stopped = {
+		harness: "claude",
+		cwd: root,
+		start: Date.parse("2026-11-06T10:00:00Z"),
+		pull: "https://github.com/acme/proj/pull/3",
+		branch: "quest/m0/a",
+		privateEvidence: true as const,
+	};
+	queue({ ...stopped, session: "breaker", role: "breaking", breakerVerdict: "reproduced" }, env);
+	queue({ ...stopped, session: "ruling", role: "advising" }, env);
+	const { deps, uploads } = sender(
+		env,
+		200,
+		["breaker", "ruling"].map((id) => session(id, "quest/m0/a", { files: [askedTranscript()] })),
+	);
+	await sendPass(deps);
+	const records = parseUpload(uploads[0]!.body).records;
+	expect(records.find((r) => r.session === "breaker")).toMatchObject({
+		role: "breaking",
+		breakerVerdict: "reproduced",
+		pulls: [3],
+	});
+	expect(records.find((r) => r.session === "ruling")).not.toHaveProperty("breakerVerdict");
+	expect(uploads).toHaveLength(1);
+});
 
 test("a session `quest review` queued is sent on the PR it recorded on, as the role it played", async () => {
 	const env = home();
@@ -3262,4 +3292,26 @@ test("--reprice-incomplete fails before reading anything without an ingest serve
 	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
 		"the query server https://other.example is not the ingest server",
 	);
+});
+
+test("a protected breaker caller still sends metrics after opting in", async () => {
+	const env = home();
+	env.CODEX_THREAD_ID = "caller";
+	const root = checkout();
+	const file = transcriptFile('{"timestamp":"2026-11-06T10:00:00Z"}\n');
+	expect(protectCaller(env)).toBe(false);
+	saveStarted(env, "codex", "caller", {
+		origin: "acme/proj",
+		repositories: ["acme/proj"],
+		branch: "quest/m0/a",
+		transcript: file,
+	});
+	expect(protectCaller({ ...env, CLAUDE_CODE_SESSION_ID: "parent" })).toBe(false);
+	expect(protectCaller(env)).toBe(true);
+	await setupTelemetry({ decisions: true }, { env, say: () => {} });
+	queue({ cwd: root, harness: "codex", session: "caller", transcript: file }, env);
+	const { deps, uploads } = sender(env, 200, [session("caller", "quest/m0/a", { harness: "codex", files: [file] })]);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records[0]?.session).toBe("caller");
+	expect(uploads).toHaveLength(1);
 });

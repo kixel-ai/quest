@@ -3,7 +3,7 @@ import { GitHubReader, object, string } from "@kixel-ai/quest-core/github/client
 import { type Connection, exec, rows, insert } from "./clickhouse";
 import { fetchTree, github } from "./github";
 import { writeTree } from "./tree";
-import { type Identity, identity, observation } from "./repositories";
+import { type Identity, id, identity, observation } from "./repositories";
 import { seedIssues } from "./issues";
 import { releaseEvent, writePins } from "./releases";
 import { pullRow } from "./webhook";
@@ -76,9 +76,9 @@ export async function syncTree(repository: string) {
 	const branch = trunk.split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);
-	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
-		pullRow(self.name, self.id, p),
-	);
+	const open = await gh.list(`${path}/pulls?state=open&per_page=100`, token);
+	const queued = await gh.queued(open, installationId);
+	const pulls = open.map((p) => pullRow(self.name, self.id, p, queued.has(id(p.number))));
 	if (pulls.length) await insert(db, "pulls", pulls);
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
 	// A branch left behind by a PR that merged or the queue landed on the default branch holds no claim; the seed has no

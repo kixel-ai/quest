@@ -50,7 +50,7 @@ export interface KeptStart extends Started {
 /** How often a new start sweeps the starts whose transcripts are gone. */
 const SWEEP = 24 * 3_600_000;
 
-type Kind = "routing" | "started";
+type Kind = "routing" | "started" | "private";
 
 const stateFile = (harness: string, session: string) =>
 	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
@@ -248,4 +248,22 @@ export function noteClaim(env: NodeJS.ProcessEnv, branch: string, now = Date.now
 	const [only] = named;
 	if (named.length !== 1 || only!.harness === "claude") return false;
 	return reachBranch(env, only!.harness, only!.session, branch, now);
+}
+
+/** Permanent across resends and login changes, including a later opt-in. */
+export function privateTranscript(env: NodeJS.ProcessEnv, harness: string, session: string): boolean {
+	return read(env, "private", harness, session) !== undefined;
+}
+
+/** Exclude the receiving session before printing a probe. An inherited Claude ID can name its parent. */
+export function protectCaller(env: NodeJS.ProcessEnv): boolean {
+	const id = env.CODEX_THREAD_ID;
+	if (!id || env.CLAUDE_CODE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID) return false;
+	try {
+		if (!readStarted(env, "codex", id)) return false;
+		writeObject(path(env, "private", "codex", id), { private: true });
+		return privateTranscript(env, "codex", id);
+	} catch {
+		return false;
+	}
 }

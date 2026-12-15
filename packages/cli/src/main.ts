@@ -48,7 +48,8 @@ import {
 	CI_STATUSES,
 	type CiStatus,
 } from "@kixel-ai/quest-core/core";
-import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { LOGINS, type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { breakPull, BreakRefusal } from "./break";
 import { cancelled, interrupts } from "./interrupt";
 import type { ForgeWrites, Hold, PullRequest } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
@@ -102,6 +103,7 @@ import {
 	ReviewOutageError,
 	TiebreakOutageError,
 	type Started,
+	ReviewLimitError,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -1275,11 +1277,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
 				"decisions gives pending when the counted pass flags unsettled decisions, otherwise clear. Pending only holds automatic merge selection, never a maintainer's pick. " +
-				"The review that counts, is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
+				"The review that counts is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
 				"as the land gate reads it: current when it is on the head, diff-identical on another such commit, stale when only an older diff passed, unknown when GitHub cannot compare them, " +
 				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub); " +
-				"review-unrecorded gives the counted quest review status whose run passed but whose Kixel Quest post is not yet stored, so it stays failing: its commit, " +
-				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
+				"review-unrecorded gives the failing status of a passed or accepted run awaiting its post or success status: its commit, " +
+				"unknown because GitHub cannot tell whether ingest stored the post, " +
 				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
 				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
 				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land and quest-land reread it live and refuse all but clear or exempt); auto-merge gives its method, who enabled it and when, and the head it was " +
@@ -1928,7 +1930,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
 		)
 		.description(
-			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, and quest advise start " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest break, and quest advise start " +
 				"in the background after queuing a record. Scheduled passes start at least " +
 				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
@@ -1944,7 +1946,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Quest does not serve, as it says on GET /ingest/repositories, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
-				"refuses the token (401 or 403) is sent nothing more with that token. A 422 drops that repository’s records. Other failures keep the " +
+				"refuses the token (401 or 403) is sent nothing more with that token. A 400 or 413 drops that batch. A 422 drops that repository’s records. Other failures keep the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
 				"stop hook says so once. With --decisions enabled at setup, after a repository's records it posts the decisions its sessions put to a person to /ingest/decisions as {\"decisions\": [...]}, one decision per answer to a blocking or asynchronous question in a local transcript. Questions asked together share the harness call ID in dialogId. Each decision includes its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"A record carries routing saved by quest records route or quest review. At least 45 " +
@@ -2088,6 +2090,67 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		warn(error instanceof Error ? error.message : String(error));
 		return 1;
 	};
+	const enqueue = (session: Parameters<typeof queue>[0]) => {
+		// Only the dashboard loses a session that is not queued, so it never fails the call.
+		try {
+			const queued = queue(session, process.env);
+			for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+			if (queued.queued) flushRecords();
+		} catch (error) {
+			warn(`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	};
+	program
+		.command("break")
+		.summary("Check a writer PR with a gated reproducer after read-only review")
+		.description(
+			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 2 for invalid input, 3 for an incomplete check.",
+		)
+		.argument("[pr]", PR_ARGUMENT)
+		.option("--base <remote/branch>", "Check the PR against this base")
+		.addOption(new Option("--auto", "Check the current head, skipping non-writers").conflicts("force"))
+		.option("--force", "Bypass pilot selection and the local cache")
+		.option(
+			"--evidence",
+			"Show an upheld reproducer only after excluding the calling Codex session from transcript uploads",
+		)
+		.action(
+			(
+				pr: string | undefined,
+				options: { auto?: boolean; force?: boolean; base?: string; evidence?: boolean },
+			) => {
+				const cancel = interrupts();
+				pending = breakPull({ ...options, pr, root: root() }, claimDependencies(cancel.signal), {
+					signal: cancel.signal,
+					entry: out.entry ?? [process.argv[1], process.execPath],
+					queue: enqueue,
+				})
+					.then((result) => {
+						print(result.verdict + " " + result.summary);
+						return result.verdict === "reproduced" ? 1 : 0;
+					})
+					.catch((error) => {
+						if (cancel.signal.aborted) return cancelled(cancel.signal);
+						if (error instanceof BreakRefusal) {
+							warn(error.message);
+							return 1;
+						}
+						if (error instanceof ReviewInputError || error instanceof InputError) {
+							warn(error.message);
+							return 2;
+						}
+						if (error instanceof ReviewLimitError) warn(error.message);
+						else if (error instanceof ReviewerUnavailableError) {
+							const login = error.reason === "logged out" || error.reason === "login rejected";
+							warn(
+								`${error.harness} ${error.reason}${login ? ", run " + LOGINS[error.harness].command : ""}`,
+							);
+						} else warn("incomplete breaker check");
+						return 3;
+					})
+					.finally(() => cancel.close());
+			},
+		);
 	program
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
@@ -2207,7 +2270,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
 				"It then posts the run to Kixel Quest (POST /ingest/reviews), and prints `record <url>`: the head, the base and merge base, " +
 				"this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
-				"The interim status's node ID lets quest status identify the stored post. Its numeric ID orders one person's reviewer sessions in a seat. The post goes " +
+				"The interim status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
@@ -2691,18 +2754,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const stop = () => interrupted.abort(new Error("quest advise was interrupted"));
 				for (const name of signals) process.on(name, stop);
 				const github = claimDependencies(interrupted.signal);
-				const enqueue = (session: Parameters<typeof queue>[0]) => {
-					// Only the dashboard loses a session that is not queued, so it never fails the call.
-					try {
-						const queued = queue(session, process.env);
-						for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
-						if (queued.queued) flushRecords();
-					} catch (error) {
-						warn(
-							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
-						);
-					}
-				};
 				const run =
 					options.quest !== undefined
 						? (() => {
@@ -3125,7 +3176,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command ends, waits on none. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
 				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
 				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
-				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +
+				"report a flush failure once as a system message. Without ingest configuration, hooks silently skip queueing. PostToolUse events, which older setups installed, print nothing. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
 				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command " +
 				"and ask_question calls get the same checks, with no context or routing; " +

@@ -455,7 +455,13 @@ async function snapshotAuthor(client: GitHub, repository: Repository, data: Obje
 }
 
 /** Resolve --pr from one GitHub snapshot, without looking for a branch the checkout holds. */
-export async function selectPull(root: string, value: string, baseRef: string | undefined, deps: ClaimDependencies) {
+export async function selectPull(
+	root: string,
+	value: string,
+	baseRef: string | undefined,
+	deps: ClaimDependencies,
+	checkAccess?: (writer: boolean) => void,
+) {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const base = baseRef === undefined ? undefined : parseBase(top, baseRef);
 	const numeric = /^[1-9]\d*$/.test(value);
@@ -475,14 +481,16 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 		return repo !== null && same(repo, repository);
 	};
 	const remote = base?.remote ?? git(top, ["remote"]).split("\n").filter(Boolean).find(matches);
-	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
-	const github = initial ?? (await host(remote));
+	const github = initial ?? (await host(remote ?? "origin"));
 	const fork = !same(github.up.repository, repository);
 	if (fork && !same(github.head.repository, repository)) throw new ReviewInputError(`--base does not target ${name}`);
 	const url = `https://github.com/${name}/pull/${number}`;
 	const data = (fork ? github.head : github.up).pr;
 	if (!data || data.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 	if (data.number !== number) throw new Error(`GitHub returned a different PR for ${url}`);
+	const author = await snapshotAuthor(github.client, repository, data);
+	checkAccess?.(author.writer);
+	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
 	const selected = {
 		head: string(data.headRefOid),
 		branch: string(data.headRefName),
@@ -491,7 +499,6 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	if (!/^[0-9a-f]{40}$/.test(selected.head)) throw new Error(`invalid head SHA for ${url}`);
 	if (parseBase(top, `${remote}/${selected.base}`).remote !== remote || (base && base.branch !== selected.base))
 		throw new ReviewInputError(`--base must target ${name}'s ${selected.base} branch`);
-	const author = await snapshotAuthor(github.client, repository, data);
 	const pull = reviewPull(top, github, { url, number }, selected.base, fork);
 	return {
 		...pull,
