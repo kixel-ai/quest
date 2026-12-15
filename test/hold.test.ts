@@ -336,6 +336,16 @@ class FakePull {
 			if (query.includes("headRefOid merged")) this.confirmations++;
 			return { data: { node: this.landing() } };
 		}
+		if (query.includes("query RequiredPostersBatch(")) {
+			const rollup = {
+				statusCheckRollup: {
+					contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: this.checks },
+				},
+			};
+			const entries: Record<string, unknown> = {};
+			for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o\d+\)/g)) entries[match[1]!] = rollup;
+			return { data: { repository: entries } };
+		}
 		if (query.includes("statusCheckRollup"))
 			return {
 				data: {

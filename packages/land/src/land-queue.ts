@@ -1050,9 +1050,12 @@ export async function ownPass(
 	base: string,
 	queue: OwnQueue,
 	deps: GitHubDependencies,
+	cache?: { app?: string },
 ): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
-	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	const app =
+		cache?.app ?? account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	if (cache) cache.app = app;
 	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
 	let again = false;

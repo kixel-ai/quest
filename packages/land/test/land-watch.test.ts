@@ -25,10 +25,8 @@ import {
 	type RateLimit,
 	recordRateLimit,
 } from "../src/land-daemon";
-import { createWatchIteration, SETTLE, watchPass as runWatchPass, watchPermissions } from "../src/land-watch";
+import { createWatchIteration, SETTLE, SIGNAL_CACHE_TTL, watchPass, watchPermissions } from "../src/land-watch";
 import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
-
-const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
 import { runnerFailure, clip } from "../src/land-watch-flaky";
 import { readRemoval, type Recovery } from "../src/land-recovery";
 import { CACHED_FLAKE, configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
@@ -73,6 +71,8 @@ interface Pull {
 	base?: string;
 	/** When it joined the merge queue, while it is in it. */
 	queued?: string;
+	/** Its `mergeQueueEntry.state` while queued (`QUEUED` by default). */
+	queueState?: string;
 	/** When auto-merge was armed, while it is. */
 	armed?: string;
 	body?: string;
@@ -88,6 +88,8 @@ interface Pull {
 	author?: { login: string; association: string; bot?: boolean };
 	/** Its reviews, threads, and comments as the signal reader reads them; none by default. */
 	activity?: Record<string, unknown>;
+	/** Its `updatedAt` timestamp in OPEN, when testing signal caching across passes. */
+	updatedAt?: string;
 	/** The accounts that post a commit status its base requires, by commit; none by default. */
 	requiredBy?: Record<string, string[]>;
 }
@@ -263,6 +265,28 @@ function deps(world: World): GitHubDependencies {
 						},
 					});
 				}
+				if (query.includes("query RequiredPostersBatch(")) {
+					const entries: Record<string, unknown> = {};
+					for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o(\d+)\)/g)) {
+						const alias = match[1]!;
+						const index = match[2]!;
+						const pull = world.pulls.find((item) => item.number === variables[`n${index}`])!;
+						const oid = String(variables[`o${index}`]);
+						const nodes = (pull.requiredBy?.[oid] ?? []).map((login) => ({
+							__typename: "StatusContext",
+							isRequired: true,
+							creator: login.endsWith("[bot]")
+								? { __typename: "Bot", login: login.slice(0, -5) }
+								: { __typename: "User", login },
+						}));
+						entries[alias] = {
+							statusCheckRollup: {
+								contexts: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+							},
+						};
+					}
+					return Response.json({ data: { repository: entries } });
+				}
 				if (query.includes("query RequiredPosters(")) {
 					const pull = world.pulls.find((item) => item.number === variables.number)!;
 					const nodes = (pull.requiredBy?.[String(variables.oid)] ?? []).map((login) => ({
@@ -417,13 +441,20 @@ function deps(world: World): GitHubDependencies {
 										url: `https://github.com/upstream/project/pull/${pull.number}`,
 										title: `PR ${pull.number}`,
 										body: pull.body ?? "",
+										...(pull.updatedAt ? { updatedAt: pull.updatedAt } : {}),
 										headRefOid: headOf(world, pull),
 										headRefName: branchOf(pull),
 										maintainerCanModify: false,
 										headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
 										mergeStateStatus: pull.mergeState ?? "CLEAN",
 										reviewDecision: pull.reviewDecision ?? null,
-										mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
+										mergeQueueEntry: pull.queued
+											? {
+													id: `MQE_${pull.number}`,
+													state: pull.queueState ?? "QUEUED",
+													enqueuedAt: pull.queued,
+												}
+											: null,
 										autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
 										labels: labelsOf(pull),
 										removals: removalPage(pull, variables.since, null),
@@ -1440,17 +1471,148 @@ function upstream() {
 }
 
 describe("adaptive active-build polling", () => {
-	test("watchPass reports active while a PR is in GitHub's merge queue, and idle when clear", async () => {
+	test("GitHub merge-queue watcher keeps idle cadence, bypasses cache for front PRs, and caches deep queued PRs", async () => {
 		const state = tempDir();
-		const github = world([{ number: 1, head: HEAD, removals: [], enqueues: [], queued: at(0) }]);
-		const active = await runWatchPass(REPOSITORY, { state }, deps(github));
-		expect(active.state).toBe("active");
-		expect(active.inQueue).toBe(true);
+		const activeFront: Pull = {
+			number: 1,
+			head: HEAD,
+			updatedAt: at(0),
+			removals: [],
+			enqueues: [],
+			queued: at(0),
+			queueState: "AWAITING_CHECKS",
+			// Optional bot finding on pass 1: becomes required on pass 2 without bumping PR.updatedAt.
+			activity: {
+				reviews: {
+					pageInfo: { hasNextPage: false, endCursor: null },
+					nodes: [
+						{
+							id: "r1",
+							url: "https://github.com/upstream/project/pull/1#pullrequestreview-1",
+							state: "COMMENTED",
+							author: { __typename: "Bot", login: "rabbit" },
+							authorAssociation: "NONE",
+							body: "[P1] Late required check finding",
+							submittedAt: at(0),
+							commit: { oid: HEAD },
+						},
+					],
+				},
+			},
+			requiredBy: { [HEAD]: [] },
+		};
+		const nextInLine: Pull = {
+			number: 2,
+			head: HEAD,
+			updatedAt: at(1),
+			removals: [],
+			enqueues: [],
+			queued: at(1),
+			queueState: "QUEUED",
+		};
+		const deepQueued: Pull = {
+			number: 3,
+			head: HEAD,
+			updatedAt: at(2),
+			removals: [],
+			enqueues: [],
+			queued: at(2),
+			queueState: "QUEUED",
+		};
+		const github = world([activeFront, nextInLine, deepQueued]);
+		let rules: Record<string, unknown>[] = [{ type: "merge_queue" }];
+		const queries: string[] = [];
+		const baseDeps = deps(github);
+		const tracked: GitHubDependencies = {
+			...baseDeps,
+			fetch: (async (input, init) => {
+				const url = new URL(String(input));
+				if (url.pathname.includes("/rules/branches/")) return Response.json(rules);
+				if (url.pathname === "/graphql") {
+					queries.push(String(JSON.parse(String(init?.body)).query));
+				}
+				return baseDeps.fetch(input, init);
+			}) as typeof fetch,
+		};
+		const iteration = createWatchIteration({
+			repository: REPOSITORY,
+			base: "main",
+			state,
+			probe: tracked,
+			deps: tracked,
+			ownDeps: tracked,
+			queue: {
+				root: privateRepository(state),
+				state,
+				method: "squash",
+				batch: 1,
+				timeout: 60,
+				token: async () => "fake",
+				read: async () => "",
+			},
+			warn: () => {},
+		});
 
-		github.pulls = [];
-		const idle = await runWatchPass(REPOSITORY, { state }, deps(github));
-		expect(idle.state).toBe("idle");
-		expect(idle.inQueue).toBe(false);
+		const count = (fragment: string) => queries.filter((q) => q.includes(fragment)).length;
+
+		// Pass 1: reads viewer once and reads activity for all 3 PRs; returns idle cadence.
+		expect(await iteration()).toBe("idle");
+		expect(count("viewer")).toBe(1);
+		expect(count("pullRequest(number: 1)")).toBe(1);
+		expect(count("pullRequest(number: 2)")).toBe(1);
+		expect(count("pullRequest(number: 3)")).toBe(1);
+		expect(github.mutations).toEqual([]);
+
+		// Pass 2 (steady state, no comments posted): viewer is cached (1 query total), front PRs (#1, #2) are
+		// always re-read, and deep #3 stays cached.
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("viewer")).toBe(1);
+		expect(count("pullRequest(number: 1)")).toBe(2);
+		expect(count("pullRequest(number: 2)")).toBe(2);
+		expect(count("pullRequest(number: 3)")).toBe(1);
+
+		// Pass 3: rabbit posts its required check on #1 without bumping #1's updatedAt.
+		// Front PR #1 bypasses cache and catches it immediately; deep #3 stays cached.
+		activeFront.requiredBy = { [HEAD]: ["rabbit[bot]"] };
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("pullRequest(number: 1)")).toBe(3);
+		expect(count("pullRequest(number: 2)")).toBe(3);
+		expect(count("pullRequest(number: 3)")).toBe(1);
+		expect(github.mutations).toContain("dequeuePullRequest 1");
+
+		// Pass 4 (rules change): invalidates deep #3's cached clean entry and re-reads it.
+		rules = [{ type: "merge_queue" }, { type: "required_status_checks" }];
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("pullRequest(number: 3)")).toBe(2);
+
+		// Pass 5 (past SIGNAL_CACHE_TTL): revalidates deep #3 even without updatedAt or rule changes.
+		github.now += SIGNAL_CACHE_TTL + 1000;
+		expect(await iteration()).toBe("idle");
+		expect(count("pullRequest(number: 3)")).toBe(3);
+
+		// Pass 6 (deep #3 updatedAt advances with a maintainer decision): immediately re-reads and dequeues #3.
+		deepQueued.updatedAt = at(20);
+		deepQueued.activity = {
+			comments: {
+				pageInfo: { hasNextPage: false, endCursor: null },
+				nodes: [
+					{
+						author: { __typename: "User", login: "maintainer" },
+						authorAssociation: "OWNER",
+						body: "Maintainer decision: hold this PR.",
+						createdAt: at(20),
+						url: "https://github.com/upstream/project/pull/3#issuecomment-1",
+					},
+				],
+			},
+		};
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("pullRequest(number: 3)")).toBe(4);
+		expect(github.mutations).toContain("dequeuePullRequest 3");
 	});
 
 	test("own-queue daemonLoop polls active builds every 5s with conditional 304s, wakes immediately on check completion, and respects rate-limit and error backoff", async () => {
