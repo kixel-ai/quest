@@ -139,6 +139,15 @@ fakes(
 	},
 );
 
+fakes("a declined offline review is an incomplete verdict, not a harness outage", async () => {
+	const { bare } = mirror("claude");
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Declined." }));
+	const run = await quest("--root", bare, "review", "--head", "feature", "--base", "main", ...REVIEWER, "--json");
+	expect(run.code).toBe(1);
+	expect(run.stdout).toBe("");
+	expect(run.stderr).toContain("reviewed=false");
+});
+
 fakes("a range reviewer at its usage limit prints its reset as a field", async () => {
 	const { bare, home } = mirror("claude");
 	const before = files(home);

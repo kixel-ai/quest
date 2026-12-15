@@ -2895,7 +2895,7 @@ the diff for the dependents left on the old one. `codex exec --output-schema`
 reads the change and reports the verdict in the same turn. Claude Code runs
 `/code-review <effort> <merge-base>...HEAD`, then reports in the same session
 without reading the change again. Both must confirm they reviewed this head.
-Quest rejects empty output and JSON verdicts with missing or invalid
+Quest rejects empty output and JSON verdicts with missing, invalid or negative
 confirmation or a zero score without findings. Only an explicit `reviewed=false`
 lets the backup take over for an incomplete verdict. The local `skipped` line
 and `--json` skip detail include the refusal rationale when supplied. Nonempty prose and

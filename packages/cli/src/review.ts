@@ -5091,6 +5091,8 @@ async function runSeats(
 			reviewWith({ ...shared, signal, ready }, seat, responses).catch((error: unknown) => {
 				// The seats it stops may reject with this same error, which must keep naming the seat that failed.
 				if (controller.signal.aborted) throw error;
+				if (error instanceof UnreviewedError && error.reason === "reviewed=false")
+					error = new ReviewDeclinedError(seat.reviewer.harness, error.message, error.rationale);
 				if (error instanceof ReviewerUnavailableError) error.seat = seat.seat;
 				controller.abort(error);
 				throw error;
@@ -5352,11 +5354,8 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 			}
 		}
 	} catch (error) {
-		if (error instanceof UnreviewedError) {
-			const message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
-			if (error.reason === "reviewed=false") throw new ReviewDeclinedError(harness, message, error.rationale);
-			throw new Error(message);
-		}
+		if (error instanceof UnreviewedError)
+			error.message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
 		throw error;
 	} finally {
 		if (context.isolatedDir?.path !== undefined) rmSync(context.isolatedDir.path, { recursive: true, force: true });
