@@ -115,8 +115,8 @@ export class UnansweredError extends ReviewInputError {
 
 /**
  * A model cannot run, as its CLI or provider reported before it saved any finding: the CLI is not installed or
- * logged out, which rules out every model of `harness`, or, as a {@link ReviewLimitError}, one model hit its usage
- * limit. `reason` is the short form the review record names it by.
+ * logged out, which rules out every model of `harness`, or one model hit its usage limit or declined the review.
+ * `reason` is the short form the review record names it by.
  */
 export class ReviewerUnavailableError extends Error {
 	/** The seat whose reviewer could not run, when it is not the pick. */
@@ -128,6 +128,17 @@ export class ReviewerUnavailableError extends Error {
 		message: string,
 	) {
 		super(message);
+	}
+}
+
+/** Only the model that explicitly declined is out for this run. */
+class ReviewDeclinedError extends ReviewerUnavailableError {
+	constructor(
+		harness: HarnessName,
+		message: string,
+		readonly detail: string,
+	) {
+		super(harness, "reviewed=false", message);
 	}
 }
 
@@ -176,7 +187,7 @@ function passedReason(error: ReviewerUnavailableError | undefined): PassedReason
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Model {
 	reason: string;
-	/** What timed out, for a status check that never answered. */
+	/** The status timeout or the declining reviewer’s rationale. */
 	detail?: string;
 }
 
@@ -184,11 +195,12 @@ export interface Skip extends Model {
 export const skipLine = (skip: Skip) =>
 	`${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}${skip.detail === undefined ? "" : ` (${skip.detail})`}`;
 
-/** A skip for `error`, keeping what timed out when it was a status check. */
+/** A skip for `error`, keeping diagnostics local to the run. */
 const skipFor = (entry: Model, error: ReviewerUnavailableError): Skip => ({
 	...entry,
 	reason: error.reason,
 	...(error instanceof StatusTimeoutError && { detail: error.message }),
+	...(error instanceof ReviewDeclinedError && error.detail && { detail: error.detail }),
 });
 
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
@@ -2746,14 +2758,17 @@ const UNREVIEWED_RATIONALE = 500;
  * reply's rationale, flattened and cut to {@link UNREVIEWED_RATIONALE} characters, since that usually names the cause.
  */
 export class UnreviewedError extends Error {
+	readonly rationale: string;
+
 	constructor(
-		reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings",
+		readonly reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings",
 		rationale: unknown,
 	) {
 		const said = typeof rationale === "string" ? flat(rationale) : "";
 		const quoted =
 			said.length > UNREVIEWED_RATIONALE ? `${said.slice(0, UNREVIEWED_RATIONALE - 1).trimEnd()}…` : said;
 		super(`no completed verdict (${reason})${quoted ? `: ${quoted}` : ""}`);
+		this.rationale = quoted;
 	}
 }
 
@@ -4018,8 +4033,7 @@ function unanswered(
 /**
  * Review the checkout's committed branch: one round of each of its level's seats on the same head, or only
  * `--harness`'s, each resuming its session on the branch unless `fresh`. Every reviewer runs at once, and the first to
- * fail stops the others and fails the whole, saving no round. A seat whose model cannot run, logged out, not installed,
- * or at its usage limit, is an outage, since no level has a fallback.
+ * fail stops the others, saving no round. An unavailable or declining reviewer gives way to the next eligible model.
  *
  * The level is the head's size moved by the PR's draw, and never lower than the branch's earlier runs
  * reviewed at.
@@ -4476,7 +4490,11 @@ async function reviewHead(
 		skipped.splice(0, skipped.length, ...passed.map((each) => each.skip));
 		messages.splice(0, messages.length, ...passed.map((each) => each.message));
 		// A run that names its reviewer never measures another in its place.
-		if (lineup.named !== undefined && seated[0] !== lineup.named) throw failed(lineup.named)!;
+		if (lineup.named !== undefined && seated[0] !== lineup.named) {
+			const error = failed(lineup.named)!;
+			if (error instanceof ReviewDeclinedError) throw new Error(error.message);
+			throw error;
+		}
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
@@ -4500,8 +4518,8 @@ async function reviewHead(
 			break;
 		} catch (error) {
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
-			// A usage limit rules out the model; anything else, its whole CLI.
-			if (!(error instanceof ReviewLimitError)) down.set(error.harness, error);
+			if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
+				down.set(error.harness, error);
 			passedOver.set(
 				canonicalModel(planned.seats.find((each) => each.seat === error.seat)!.reviewer.model),
 				error,
@@ -5334,8 +5352,11 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 			}
 		}
 	} catch (error) {
-		if (error instanceof UnreviewedError)
-			throw new Error(`${harness} ${context.model} ${phase} turn: ${error.message}`);
+		if (error instanceof UnreviewedError) {
+			const message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
+			if (error.reason === "reviewed=false") throw new ReviewDeclinedError(harness, message, error.rationale);
+			throw new Error(message);
+		}
 		throw error;
 	} finally {
 		if (context.isolatedDir?.path !== undefined) rmSync(context.isolatedDir.path, { recursive: true, force: true });
