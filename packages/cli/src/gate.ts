@@ -1444,7 +1444,7 @@ export function owner(
 	if (enclosing && env[ADMITTED] === "1") {
 		return {
 			run: async (command, env, cancel, report) => {
-				const { status } = await subgroup(enclosing.group, process.cwd(), command, {
+				const nested = await subgroup(enclosing.group, process.cwd(), command, {
 					env,
 					cancel,
 					resources:
@@ -1452,7 +1452,7 @@ export function owner(
 						((group, peakMemBytes) =>
 							report({ ...cgroupMetrics(group), ...(peakMemBytes !== undefined && { peakMemBytes }) })),
 				});
-				return status;
+				return nested?.status ?? direct(command, env, cancel);
 			},
 		};
 	}

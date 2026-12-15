@@ -1,9 +1,10 @@
 // Only the runner sees a writable checkout. Both models read the same pristine export and diff.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { BreakerVerdict, Size } from "@kixel-ai/quest-core/core";
+import { sandbox, SandboxError, tools } from "./break-sandbox";
 import { questText, untracked } from "./advise";
 import type { ClaimDependencies } from "./claims";
 import { git, GitError } from "./git";
@@ -130,9 +131,23 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 	const [exe, ...prefix] = questExecutable(runtime.entry);
 	// Only systemd-run needs the user bus. Keep the host runtime directory out of the probe.
 	const linux = process.platform === "linux";
-	const command = linux ? ["env", "-u", "XDG_RUNTIME_DIR", "--", ...args] : args;
+	const marker = randomUUID();
+	const windows = process.platform === "win32";
+	let started = windows;
+	const command = windows
+		? args
+		: sandbox(runtime.entry, cwd, env, [
+				"/bin/sh",
+				"-ec",
+				'cd "$1"; if ( : < "$2" ) 2>/dev/null; then exit 125; fi; echo "$3" >&2; shift 3; exec "$@"',
+				"break",
+				cwd,
+				join(dirname(cwd), "private"),
+				marker,
+				...args,
+			]);
 	const child = spawn(exe, [...prefix, "gate", "--", ...command], {
-		cwd,
+		cwd: windows ? cwd : dirname(cwd),
 		env: linux ? { ...env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : env,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -142,8 +157,14 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 		let overlap = "";
 		pipe.setEncoding("utf8");
 		pipe.on("data", (chunk: string) => {
+			if (!started && pipe === child.stderr) {
+				const output = overlap + chunk;
+				started = output.includes(marker + "\n");
+				overlap = started ? "" : output.slice(-marker.length);
+				if (started) chunk = output.split(marker + "\n")[1]!;
+			}
 			tail = (tail + chunk).slice(-8192);
-			if (failure && !matched) {
+			if (failure && !matched && (started || pipe === child.stdout)) {
 				const window = overlap + chunk;
 				matched = window.includes(failure);
 				overlap = window.slice(Math.max(0, window.length - failure.length + 1));
@@ -160,6 +181,7 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 			child.once("close", resolve);
 		});
 		runtime.signal.throwIfAborted();
+		if (!started) throw new SandboxError(tail.trim() || "setup failed");
 		if (code === null) throw new Error("gate terminated");
 		return { args, code, tail, matched };
 	} finally {
@@ -169,29 +191,9 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 
 /** Execute a proposed test on one pristine commit with no inherited login or credential environment. */
 export async function reproduce(root: string, sha: string, probe: Probe, runtime: Runtime) {
-	const parent = join(root, ".worktrees");
-	mkdirSync(parent, { recursive: true });
-	if (!lstatSync(parent).isDirectory()) throw new Error("expected a real .worktrees directory");
-	const dir = mkdtempSync(join(parent, "break-"));
-	const cwd = join(dir, "tree");
-	const home = join(dir, "home");
-	try {
-		mkdirSync(home);
-		const env = {
-			PATH: process.env.PATH,
-			SystemRoot: process.env.SystemRoot,
-			HOME: home,
-			USERPROFILE: home,
-			TMP: home,
-			TEMP: home,
-			TMPDIR: home,
-			XDG_CONFIG_HOME: home,
-			XDG_STATE_HOME: home,
-			XDG_CACHE_HOME: home,
-			QUEST_GATE_STAGE: "finish",
-		};
-		// Borrow objects only. Tests can edit refs, config and worktree metadata without touching the source.
-		git(root, ["clone", "--shared", "--no-checkout", "--", root, cwd], undefined, env);
+	return disposable(root, async (cwd, env) => {
+		git(root, ["init", "--", cwd], undefined, env);
+		git(cwd, ["fetch", "--depth=1", "--no-tags", "--", root, sha], undefined, env);
 		git(cwd, ["checkout", "--detach", sha], undefined, env);
 		if (probe.patch)
 			try {
@@ -212,6 +214,33 @@ export async function reproduce(root: string, sha: string, probe: Probe, runtime
 			stage: "test" as const,
 			...(await command(runtime, cwd, env, probe.test, probe.failure)),
 		};
+	});
+}
+
+async function disposable<T>(root: string, run: (cwd: string, env: NodeJS.ProcessEnv) => Promise<T>) {
+	const parent = join(root, ".worktrees");
+	mkdirSync(parent, { recursive: true });
+	if (!lstatSync(parent).isDirectory()) throw new Error("expected a real .worktrees directory");
+	const dir = mkdtempSync(join(parent, "break-"));
+	const cwd = join(dir, "tree");
+	const home = join(dir, "home");
+	try {
+		mkdirSync(home);
+		const env = {
+			PATH: tools(root),
+			SystemRoot: process.env.SystemRoot,
+			HOME: home,
+			USERPROFILE: home,
+			TMP: home,
+			TEMP: home,
+			TMPDIR: home,
+			XDG_CONFIG_HOME: home,
+			XDG_STATE_HOME: home,
+			XDG_CACHE_HOME: home,
+			QUEST_GATE_STAGE: "finish",
+		};
+		writeFileSync(join(dir, "private"), "sandbox canary");
+		return await run(cwd, env);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -324,7 +353,7 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 				`Independently adjudicate this failing test. Explain with contract evidence. Uphold only a genuine violation, with successful compilation and a real test failure. Existing behavior must pass on base and remain promised. New APIs need explicit documented guarantees. Classify a dismissal as intended change or unsupported assumption. Return incomplete for setup errors, invalid evidence or uncertainty. ${target} ${original ? (passed ? "Return confirmed fix only if this passing replacement really exercises and resolves the original defect. Otherwise return incomplete." : "Uphold only the original defect. Return incomplete for an unrelated test.") : ""} ${unresolved ? "Earlier ambiguous claim: " + unresolved + ". Rule only if the correction tests the same claim and resolves the ambiguity. Otherwise return incomplete." : ""} Observations: ${evidence}`,
 				parseRuling,
 			).catch((error) => {
-				if (error instanceof ReviewerUnavailableError) throw error;
+				if (error instanceof ReviewerUnavailableError || error instanceof SandboxError) throw error;
 				throw new Error("incomplete breaker ruling");
 			});
 			if (!decision) throw new Error("incomplete breaker ruling");
@@ -426,6 +455,12 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 		}
 		// A failed forced rerun must not revive a stale clean pass.
 		if (prior?.verdict === "clean" && same) rmSync(path);
+		if (process.platform !== "win32")
+			await disposable(root, async (cwd, env) => {
+				mkdirSync(cwd);
+				const result = await command(runtime, cwd, env, ["/bin/sh", "-c", "git --version"]);
+				if (result.code !== 0) throw new SandboxError(result.tail);
+			});
 		// Force can rerun the probe, but a new model answer cannot erase a verified defect.
 		let stale;
 		if (prior?.verdict === "reproduced") {
@@ -520,7 +555,7 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 		{ ...runtime, evidence: options.evidence },
 		options.force,
 	).catch((error) => {
-		if (error instanceof ReviewerUnavailableError) throw error;
+		if (error instanceof ReviewerUnavailableError || error instanceof SandboxError) throw error;
 		throw new Error("incomplete breaker check");
 	});
 }

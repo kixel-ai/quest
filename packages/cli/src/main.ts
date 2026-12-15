@@ -50,6 +50,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { LOGINS, type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { breakPull, BreakRefusal } from "./break";
+import { SandboxError } from "./break-sandbox";
 import { cancelled, interrupts } from "./interrupt";
 import type { ForgeWrites, Hold, PullRequest } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
@@ -2145,7 +2146,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							warn(
 								`${error.harness} ${error.reason}${login ? ", run " + LOGINS[error.harness].command : ""}`,
 							);
-						} else warn("incomplete breaker check");
+						} else if (error instanceof SandboxError) warn(error.message);
+						else warn("incomplete breaker check");
 						return 3;
 					})
 					.finally(() => cancel.close());

@@ -354,9 +354,20 @@ export const systemdScopes = {
 };
 
 /** Own a nested command without moving any of its resource use out of the admitted cgroup. */
-export async function subgroup(parent: string, cwd: string, command: string[], options: RunOptions): Promise<Measured> {
+export async function subgroup(
+	parent: string,
+	cwd: string,
+	command: string[],
+	options: RunOptions,
+): Promise<Measured | undefined> {
 	const group = join(parent, `${NESTED_GATE}${randomUUID()}`);
-	mkdirSync(group);
+	try {
+		mkdirSync(group);
+	} catch (error) {
+		// A sandbox may deny creating subgroups. The admitted outer scope still owns all descendants.
+		if (["EACCES", "EROFS", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+		throw error;
+	}
 	try {
 		// A child cgroup has no memory controller while its parent also holds processes.
 		const peak = options.resources !== undefined;

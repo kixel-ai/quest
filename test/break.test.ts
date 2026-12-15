@@ -2,13 +2,17 @@ import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { breakerPilot, reviewShift } from "../packages/cli/src/models";
 
-import { readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { userInfo } from "node:os";
+import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach } from "bun:test";
 import { checkBreaker, reproduce } from "../packages/cli/src/break";
 import { privateTranscript, saveStarted } from "../packages/cli/src/routing";
 import type { Stopped } from "../packages/cli/src/send";
-import { fakes, git, quest, setup, write } from "./review-fakes";
+import { fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllGlobals, unstubAllEnvs } from "./stubs";
 
@@ -111,6 +115,8 @@ fakes("live write permission gates even forced runs, before fetching the PR", as
 		code: 0,
 		stdout: expect.stringContaining("outside breaker pilot"),
 	});
+	const outage = await questFrom(["missing-gate", process.execPath], ...args, "--force");
+	expect(outage).toMatchObject({ code: 3, stderr: expect.stringContaining("breaker sandbox unavailable") });
 	expect(calls()).toEqual([]);
 });
 fakes("gated worktrees discard credentials, private home and failed setups", async () => {
@@ -345,4 +351,78 @@ fakes("corrupt hunk counts are invalid proposals", async () => {
 	const { target, runtime } = fixture();
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, patch: probe.patch.replace("+1 @@", "+1,2 @@") }));
 	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
+});
+
+fakes("generated commands can build and nest gates but cannot reach host files, processes or sockets", async () => {
+	const {
+		target: { root, head },
+		runtime,
+	} = fixture();
+	const dir = mkdtempSync(join(userInfo().homedir, ".quest-test-"));
+	const servers = [];
+	try {
+		write(dir, ".ssh/config", "private");
+		write(dir, "bin/tool", "#!/bin/sh\necho canonical");
+		chmodSync(join(dir, "bin/tool"), 0o755);
+		symlinkSync(join(dir, "bin"), join(dir, "profile"));
+		execFileSync(process.execPath, [
+			"build",
+			runtime.entry[0]!,
+			"--target=bun",
+			"--outfile",
+			join(dir, "bin/quest.js"),
+		]);
+		stubEnv("PATH", dir + "/profile:" + dir + "/.ssh:" + process.env.PATH);
+		const sockets = [join(dir, "agent")];
+		const run = "/run/user/" + process.getuid!();
+		if (process.platform === "linux" && existsSync(run)) sockets.push(join(run, "quest-test-" + process.pid));
+		for (const path of sockets) {
+			const server = createServer((socket) => socket.destroy());
+			servers.push(server);
+			server.listen(path);
+			await once(server, "listening");
+		}
+		const result = await reproduce(
+			root,
+			head,
+			{
+				...probe,
+				build: [
+					"sh",
+					"-ec",
+					'git show HEAD:src/lib.ts >built; test "$(git rev-list --count HEAD)" = 1; test ! -e .git/objects/info/alternates; test "$(tool)" = canonical; bun "$1/bin/quest.js" gate -- cmp built src/lib.ts',
+					"build",
+					dir,
+				],
+				test: [
+					"bun",
+					"-e",
+					`
+				const fs = require("node:fs");
+				for (const file of ${JSON.stringify([join(root, ".git/config"), join(dir, ".ssh/config")])}) {
+
+					try { fs.readFileSync(file); throw Error("read host file"); } catch(e) { if (!["ENOENT","EACCES","EPERM"].includes(e.code)) throw e; }
+				}
+				try { fs.writeFileSync(${JSON.stringify(join(dir, "outside"))},""); throw Error("wrote sibling"); } catch(e) { if (!["ENOENT","EACCES","EPERM"].includes(e.code)) throw e; }
+				if (process.platform === "linux" && fs.existsSync("/proc/${process.pid}/environ")) throw Error("host proc visible");
+				if (process.platform === "darwin") {
+					try {
+						const ps = Bun.spawnSync(["/bin/ps","eww","-p","${process.pid}"]);
+						if (ps.stdout.toString().includes("PATH=")) throw Error("host environment readable");
+					} catch(e) { if (e.code !== "EPERM") throw e; }
+				}
+				for (const path of ${JSON.stringify(sockets)}) {
+					await new Promise((resolve,reject)=>require("node:net").connect(path).once("connect",()=>reject(Error("host socket reachable"))).once("error",resolve));
+				}
+				console.log("confined");
+			`,
+				],
+			},
+			runtime,
+		);
+		expect(result).toMatchObject({ stage: "test", code: 0, tail: expect.stringContaining("confined") });
+	} finally {
+		for (const server of servers) server.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

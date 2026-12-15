@@ -3152,8 +3152,12 @@ refused manually, even after takeover.
 
 The model reads a clean export. A separate runner applies its proposed test
 and runs generated commands through `quest gate` in disposable worktrees with
-an isolated home and a minimal environment. **There is no OS sandbox for the
-runner.** `quest review` itself still executes no project code.
+an isolated home and a minimal environment. Linux requires Landlock and
+unprivileged user, PID and mount namespaces. macOS requires Seatbelt.
+The runner checks confinement before asking for a test and exits 3 if setup
+fails. Builds retain network access and can read system and PATH tools.
+Windows uses only environment and home isolation. `quest review` itself
+still executes no project code.
 
 Regressions must pass on the merge base. The tiebreaker checks failures
 against the goal and documented guarantees. An upheld violation exits 1

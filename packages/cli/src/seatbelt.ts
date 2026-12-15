@@ -52,14 +52,14 @@ export function agyHome(user: string, home: string): void {
 }
 
 /** `path` resolved past symlinks where it exists, else its resolved parent's, since Seatbelt matches resolved paths. */
-function resolved(path: string): string {
+export function resolved(path: string): string {
 	if (existsSync(path)) return realpathSync(path);
 	const parent = dirname(path);
 	return parent === path ? path : join(resolved(parent), basename(path));
 }
 
 /** `path` as an SBPL string. */
-function quote(path: string): string {
+export function quote(path: string): string {
 	// SBPL strings take Scheme escapes, so a control character, which no real path in these needs, is refused.
 	if (/[\u0000-\u001f\u007f]/.test(path))
 		throw new Error(`cannot confine agy: ${JSON.stringify(path)} holds a control character`);
