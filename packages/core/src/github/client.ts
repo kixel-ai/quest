@@ -669,7 +669,7 @@ export class GitHubReader {
 			const body = object(await response.json());
 			if (body.errors === undefined) return object(body.data);
 			const errors = array(body.errors);
-			if (!errors.some((error) => error.type === "RATE_LIMITED"))
+			if (!errors.some(isGraphQLRateLimit))
 				throw new GitHubGraphQLError(
 					errors.map((error) => (typeof error.type === "string" ? error.type : undefined)),
 					errors.map((error) => String(error.message)),
@@ -977,8 +977,13 @@ export async function uncharged(res: Response): Promise<boolean> {
 	const body = (await res
 		.clone()
 		.json()
-		.catch(() => null)) as { errors?: { type?: string }[] } | null;
-	return body?.errors?.some((e) => e.type === "RATE_LIMITED") ?? false;
+		.catch(() => null)) as { errors?: ObjectValue[] } | null;
+	return body?.errors?.some(isGraphQLRateLimit) ?? false;
+}
+
+/** Whether a GraphQL error reports a primary, secondary, or installation rate limit. */
+function isGraphQLRateLimit(error: ObjectValue): boolean {
+	return error.type === "RATE_LIMITED" || error.type === "RATE_LIMIT" || error.code === "graphql_rate_limit";
 }
 /** The REST path of a repository. */
 export function repositoryPath(repository: Repository): string {

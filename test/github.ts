@@ -350,6 +350,26 @@ function graphql(repo: Repo, query: string, variables: Record<string, unknown>) 
 			},
 		};
 	}
+	if (query.includes("query RequiredPostersBatch(")) {
+		const entries: Record<string, unknown> = {};
+		for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o(\d+)\)/g)) {
+			const alias = match[1]!;
+			const index = match[2]!;
+			const oid = variables[`o${index}`] as string;
+			const runs = repo.commitRuns?.[oid];
+			if (runs) {
+				entries[alias] = { statusCheckRollup: { contexts: contextPage(repo, { runs }, null) } };
+				continue;
+			}
+			const pull = repo.pulls.find(
+				(p) => headOf(repo, p) === oid || p.autoMerge?.commitBody === `Quest-Land-Head: ${oid}`,
+			);
+			entries[alias] = pull
+				? { statusCheckRollup: pull.checks && { contexts: contextPage(repo, pull, null) } }
+				: null;
+		}
+		return { data: { repository: entries } };
+	}
 	if (query.includes("object(oid: $oid)")) {
 		const runs = repo.commitRuns?.[variables.oid as string];
 		if (runs)

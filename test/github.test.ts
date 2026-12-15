@@ -8,6 +8,7 @@ import {
 	type GitHubDependencies,
 	GitHubGraphQLError,
 	GitHubReader,
+	uncharged,
 } from "../packages/core/src/github/client";
 import { CHUNK, eachPull } from "../packages/core/src/github/batch";
 import { reviewStatusesOf } from "../packages/core/src/github/review-trust";
@@ -398,6 +399,38 @@ describe("GraphQL", () => {
 		const reset = Date.parse("2026-10-31T12:05:00Z") / 1000;
 		const { github, calls, sleeps, warnings } = fixture([
 			limited({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": `${reset}` }),
+			json({ data: { viewer: { login: "bot" } } }),
+		]);
+		expect(await github.graphql("query { viewer { login } }", {})).toEqual({ viewer: { login: "bot" } });
+		expect(calls).toHaveLength(2);
+		expect(sleeps).toEqual([300_000]);
+		expect(warnings).toEqual(["GitHub rate limited this request; waiting 300 seconds"]);
+	});
+
+	test("an installation RATE_LIMIT / graphql_rate_limit 200 is waited out and treated as uncharged", async () => {
+		const reset = Date.parse("2026-10-31T12:05:00Z") / 1000;
+		const headers = {
+			"x-ratelimit-resource": "graphql",
+			"x-ratelimit-remaining": "0",
+			"x-ratelimit-reset": `${reset}`,
+		};
+		const installationLimit = () =>
+			json(
+				{
+					errors: [
+						{
+							type: "RATE_LIMIT",
+							code: "graphql_rate_limit",
+							message: "API rate limit already exceeded for installation ID 99327030.",
+						},
+					],
+				},
+				200,
+				headers,
+			);
+		expect(await uncharged(installationLimit())).toBe(true);
+		const { github, calls, sleeps, warnings } = fixture([
+			installationLimit(),
 			json({ data: { viewer: { login: "bot" } } }),
 		]);
 		expect(await github.graphql("query { viewer { login } }", {})).toEqual({ viewer: { login: "bot" } });

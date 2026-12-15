@@ -35,10 +35,10 @@ const FIELDS = {
 } as const;
 type Connection = keyof typeof FIELDS;
 const connections: Connection[] = ["reviews", "reviewThreads", "comments"];
-const page = (name: Connection, after: string) =>
-	`${name}(first: ${name === "reviewThreads" ? 50 : 100}${after}) { pageInfo { hasNextPage endCursor } nodes { ${FIELDS[name]} } }`;
+const page = (name: Connection, after: string, threads = 50) =>
+	`${name}(first: ${name === "reviewThreads" ? threads : 100}${after}) { pageInfo { hasNextPage endCursor } nodes { ${FIELDS[name]} } }`;
 
-/** PRs read per query; each brings at most 100 reviews, 50 threads of 100 comments, and 100 comments. */
+/** PRs read per query; each brings at most 100 reviews, 10 threads of 100 comments (paging for more), and 100 comments. */
 const BATCH = 10;
 
 /**
@@ -61,7 +61,7 @@ export async function readActivity(
 	const more: { number: number; cursors: Partial<Record<Connection, string>> }[] = [];
 	for (let start = 0; start < numbers.length; start += BATCH) {
 		const batch = numbers.slice(start, start + BATCH);
-		const fields = `headRefOid commits(last: 1) { nodes { commit { oid committedDate } } } ${connections.map((name) => page(name, "")).join(" ")}`;
+		const fields = `headRefOid commits(last: 1) { nodes { commit { oid committedDate } } } ${connections.map((name) => page(name, "", 10)).join(" ")}`;
 		const data = await client.graphql(
 			`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${batch
 				.map((number) => `p${number}: pullRequest(number: ${number}) { ${fields} }`)

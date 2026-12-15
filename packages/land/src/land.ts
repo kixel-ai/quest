@@ -1,4 +1,5 @@
 import { ALLOWS, METHOD_NAMES, CONTEXTS, contexts, git, tryGit } from "../../cli/src/land";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
@@ -13,6 +14,7 @@ import {
 	refused,
 	remove,
 	type Repository,
+	type Signal,
 } from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-core/github/land";
 import {
@@ -153,7 +155,7 @@ const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified
 		queue:pullRequests(states: OPEN, baseRefName: $base, first: 100, after: $after) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
-				id number url title isDraft headRefOid headRefName reviewDecision
+				id number url title isDraft updatedAt headRefOid headRefName reviewDecision
 				headRepository { nameWithOwner }
 				maintainerCanModify
 				autoMergeRequest { enabledAt commitBody }
@@ -255,10 +257,105 @@ function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carri
 	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? string(request.enabledAt) };
 }
 
+/** Cached clean signal check for one picked PR, invalidated on any PR, carried-head, or ruleset change. */
+export interface CleanSignalEntry {
+	head: string;
+	updatedAt: string;
+	carried: string;
+	rules: string;
+	checkedAt: number;
+}
+
+export type SignalCache = Map<number, CleanSignalEntry>;
+
+/** Revalidate clean cached signal entries periodically even when `updatedAt` and rules are unchanged. */
+export const SIGNAL_CACHE_TTL = 15 * 60_000;
+
+/** Deterministic SHA-256 digest of a base branch's active rules, for signal cache invalidation. */
+export function rulesDigest(rules: ObjectValue[]): string {
+	return createHash("sha256").update(JSON.stringify(rules)).digest("hex");
+}
+
+const carriedKey = (carried: Carried | undefined) =>
+	carried ? JSON.stringify({ picked: carried.picked, heads: carried.heads }) : "";
+
+/**
+ * Read signals for `pulls`, reusing clean cached results when a PR's head, `updatedAt`, carried heads, and base rules
+ * are unchanged within {@link SIGNAL_CACHE_TTL}. Any PR omitting `updatedAt` is always read from GitHub.
+ */
+export async function readCachedSignals(
+	github: GitHub,
+	repository: Repository,
+	pulls: ObjectValue[],
+	carried: ReadonlyMap<number, Carried>,
+	cache: SignalCache | undefined,
+	rules: string | undefined,
+	now: number,
+): Promise<Map<number, { head: string; signals: Signal[] }>> {
+	const picked = new Set(pulls.map((pull) => Number(pull.number)));
+	if (cache) for (const number of cache.keys()) if (!picked.has(number)) cache.delete(number);
+	const uncached: ObjectValue[] = [];
+	const result = new Map<number, { head: string; signals: Signal[] }>();
+	for (const pull of pulls) {
+		const number = Number(pull.number);
+		const head = string(pull.headRefOid);
+		const updatedAt = typeof pull.updatedAt === "string" ? pull.updatedAt : undefined;
+		const entry = cache && rules !== undefined && updatedAt !== undefined ? cache.get(number) : undefined;
+		if (
+			entry &&
+			entry.head === head &&
+			entry.updatedAt === updatedAt &&
+			entry.carried === carriedKey(carried.get(number)) &&
+			entry.rules === rules &&
+			now - entry.checkedAt >= 0 &&
+			now - entry.checkedAt < SIGNAL_CACHE_TTL
+		) {
+			result.set(number, { head, signals: [] });
+		} else {
+			uncached.push(pull);
+		}
+	}
+	if (uncached.length === 0) return result;
+	const uncachedCarried = new Map<number, Carried>();
+	for (const pull of uncached) {
+		const number = Number(pull.number);
+		const carry = carried.get(number);
+		if (carry) uncachedCarried.set(number, carry);
+	}
+	const read = await readSignals(
+		github,
+		repository,
+		uncached.map((pull) => Number(pull.number)),
+		uncachedCarried,
+	);
+	for (const pull of uncached) {
+		const number = Number(pull.number);
+		const head = string(pull.headRefOid);
+		const found = read.get(number);
+		if (found) result.set(number, found);
+		if (!cache || rules === undefined) continue;
+		const updatedAt = typeof pull.updatedAt === "string" ? pull.updatedAt : undefined;
+		if (updatedAt !== undefined && found !== undefined && found.head === head && found.signals.length === 0) {
+			cache.set(number, {
+				head,
+				updatedAt,
+				carried: carriedKey(carried.get(number)),
+				rules,
+				checkedAt: now,
+			});
+		} else {
+			cache.delete(number);
+		}
+	}
+	return result;
+}
+
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
 export interface QueueOptions {
 	/** What PR `number`'s `head` carries from a pick the watcher replaced. */
 	carried?: (number: number, head: string) => Carried | undefined;
+	/** Process-local cache of clean signal reads across daemon passes. */
+	signals?: SignalCache;
 }
 
 /**
@@ -275,7 +372,7 @@ export async function resolveQueue(
 	deps: GitHubDependencies,
 	options: QueueOptions = {},
 ): Promise<Plan> {
-	const { carried } = options;
+	const { carried, signals: signalCache } = options;
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const settings = object(await (await github.request(repositoryPath(repository))).json());
@@ -352,16 +449,19 @@ export async function resolveQueue(
 	const landing = nodes.filter((node) => node.autoMergeRequest !== null && node.isDraft !== true);
 	const order = (node: ObjectValue) => string(object(node.autoMergeRequest).enabledAt);
 	landing.sort((a, b) => order(a).localeCompare(order(b)) || Number(a.number) - Number(b.number));
-	const held = await readSignals(
+	const held = await readCachedSignals(
 		github,
 		repository,
-		landing.map((node) => Number(node.number)),
+		landing,
 		new Map(
 			landing.flatMap((node) => {
 				const carry = carriedFrom(node, carried);
 				return carry ? [[Number(node.number), carry] as const] : [];
 			}),
 		),
+		signalCache,
+		rulesDigest(needs.rules),
+		deps.now(),
 	);
 	for (const node of landing) {
 		const request = object(node.autoMergeRequest);

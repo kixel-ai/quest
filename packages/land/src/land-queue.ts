@@ -35,6 +35,7 @@ import {
 	requiredChecks,
 	resolveQueue,
 	SETTLE_RETRIES,
+	type SignalCache,
 	unclearedPick,
 } from "./land";
 
@@ -1050,9 +1051,12 @@ export async function ownPass(
 	base: string,
 	queue: OwnQueue,
 	deps: GitHubDependencies,
+	cache?: { app?: string; signals?: SignalCache },
 ): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
-	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	const app =
+		cache?.app ?? account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	if (cache) cache.app = app;
 	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
 	let again = false;
@@ -1077,6 +1081,7 @@ export async function ownPass(
 		);
 	const plan = await resolveQueue(repository, { base, method: queue.method }, deps, {
 		carried: (number, head) => carriedBy(state, number, head),
+		signals: cache?.signals,
 	});
 	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.

@@ -16,7 +16,16 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { afkUnsure, type Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import {
+	type Entry,
+	isHeld,
+	type LandMethod,
+	type Plan,
+	readCachedSignals,
+	readPull,
+	rulesDigest,
+	type SignalCache,
+} from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
@@ -53,7 +62,7 @@ import { queueReporter, type QueueReporter } from "./land-events";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import { pruneLogs } from "./land-prune";
 import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
-import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
+import { describe } from "@kixel-ai/quest-core/github/signals";
 
 export interface WatchOptions {
 	base?: string;
@@ -188,7 +197,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 		pullRequests(states: OPEN, baseRefName: $base, first: 50, after: $after) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
-				id number url title body headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
+				id number url title body updatedAt headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
 				mergeQueueEntry { id state enqueuedAt }
@@ -373,6 +382,13 @@ const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "strin
  * arrives before the merge ends the pick until a writer fixes or answers it and picks the PR again. A pull is read
  * again just before, so a head pushed since is left for the next pass.
  */
+/** Process-local daemon cache across watcher passes: resolved App login, clean signal checks, and current rules digest. */
+export interface WatchCache {
+	app?: string;
+	signals?: SignalCache;
+	rules?: string;
+}
+
 async function dequeueSignaled(
 	github: GitHub,
 	repository: Repository,
@@ -382,15 +398,19 @@ async function dequeueSignaled(
 	saveProgress: () => void,
 	state: string,
 	now: () => number,
+	cache?: WatchCache,
 ): Promise<{ lines: string[]; numbers: Set<number> }> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
 	const numbers = new Set<number>();
-	const read = await readSignals(
+	const read = await readCachedSignals(
 		github,
 		repository,
-		picked.map((pull) => Number(pull.number)),
+		picked,
 		carriedOf(state, picked),
+		cache?.signals,
+		cache?.rules,
+		now(),
 	);
 	for (const pull of picked) {
 		const number = Number(pull.number);
@@ -832,6 +852,7 @@ export async function watchPass(
 	deps: GitHubDependencies,
 	recovery?: Recovery,
 	observe?: (pulls: ObjectValue[], github: GitHub) => void,
+	cache?: WatchCache,
 ): Promise<WatchPassResult> {
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
@@ -842,7 +863,9 @@ export async function watchPass(
 		: { since: started, handled: {} };
 	const since = new Date(Date.parse(progress.since) - SETTLE).toISOString();
 	const ref = options.base ?? (await defaultBranch(github, repository));
-	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	const app =
+		cache?.app ?? account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	if (cache) cache.app = app;
 
 	const pulls: ObjectValue[] = [];
 	let sha: string | undefined;
@@ -905,6 +928,7 @@ export async function watchPass(
 		() => save(path, progress),
 		options.state,
 		() => deps.now(),
+		cache,
 	);
 	output.push(...dequeued.lines);
 	const enqueued = await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text));
@@ -925,7 +949,8 @@ export async function watchPass(
 		pulls.some((pull) => pull.mergeQueueEntry != null && !dequeued.numbers.has(Number(pull.number))) ||
 		enqueued.queued ||
 		fixed.some((line) => line.startsWith("requeued "));
-	const passState: PassState = inQueue ? "active" : "idle";
+	// GitHub's merge queue runs CI itself and has no zero-quota ETag probe; keep full GraphQL scans on the minute cadence.
+	const passState: PassState = "idle";
 	return { lines: output, state: passState, inQueue };
 }
 
@@ -985,13 +1010,25 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 	};
 }
 
+async function branchRulesSnapshot(
+	github: GitHub,
+	repository: Repository,
+	base: string,
+): Promise<{ isOwn: boolean; rules: string }> {
+	const path = `/repos/${repository.owner}/${repository.repo}/rules/branches/${encodeURIComponent(base)}?per_page=100`;
+	const rules = await github.all(path);
+	return {
+		isOwn: !rules.some((rule) => rule.type === "merge_queue"),
+		rules: rulesDigest(rules),
+	};
+}
+
 /**
  * Whether `base` lands through the watcher's own queue, since its rules have no `merge_queue` rule.
  * Rules GitHub does not answer with fail the pass, which then does nothing.
  */
 export async function ownQueue(github: GitHub, repository: Repository, base: string): Promise<boolean> {
-	const path = `/repos/${repository.owner}/${repository.repo}/rules/branches/${encodeURIComponent(base)}?per_page=100`;
-	return !(await github.all(path)).some((rule) => rule.type === "merge_queue");
+	return (await branchRulesSnapshot(github, repository, base)).isOwn;
 }
 
 type Permissions = Record<string, "read" | "write">;
@@ -1055,6 +1092,7 @@ export interface WatchIterationContext {
 export function createWatchIteration(ctx: WatchIterationContext): () => Promise<PassState> {
 	let lastFullPassAt = -Infinity;
 	let pendingBuild: ActiveBuild | undefined;
+	const cache: WatchCache = { signals: new Map() };
 	return async () => {
 		const now = ctx.deps.now();
 		const since = now - lastFullPassAt;
@@ -1068,10 +1106,11 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 		pendingBuild = undefined;
 		pruneLogs(ctx.state, now, ctx.deps.warn);
 		const api = new GitHub(ctx.probe);
-		const isOwn = await ownQueue(api, ctx.repository, ctx.base);
+		const { isOwn, rules } = await branchRulesSnapshot(api, ctx.repository, ctx.base);
+		cache.rules = rules;
 		let passState: PassState;
 		if (isOwn) {
-			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps);
+			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps, cache);
 			for (const line of pass.lines) ctx.warn(line);
 			pendingBuild = pass.activeBuild;
 			passState = pass.state;
@@ -1083,6 +1122,7 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 				ctx.deps,
 				ctx.queue,
 				ctx.observe,
+				cache,
 			);
 			for (const line of pass.lines) ctx.warn(line);
 			passState = pass.state;

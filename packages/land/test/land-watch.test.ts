@@ -26,6 +26,7 @@ import {
 	recordRateLimit,
 } from "../src/land-daemon";
 import { createWatchIteration, SETTLE, watchPass as runWatchPass, watchPermissions } from "../src/land-watch";
+import { SIGNAL_CACHE_TTL } from "../src/land";
 import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
 
 const watchPass = async (...args: Parameters<typeof runWatchPass>) => (await runWatchPass(...args)).lines;
@@ -88,6 +89,8 @@ interface Pull {
 	author?: { login: string; association: string; bot?: boolean };
 	/** Its reviews, threads, and comments as the signal reader reads them; none by default. */
 	activity?: Record<string, unknown>;
+	/** Its `updatedAt` timestamp in OPEN, when testing signal caching across passes. */
+	updatedAt?: string;
 	/** The accounts that post a commit status its base requires, by commit; none by default. */
 	requiredBy?: Record<string, string[]>;
 }
@@ -263,6 +266,28 @@ function deps(world: World): GitHubDependencies {
 						},
 					});
 				}
+				if (query.includes("query RequiredPostersBatch(")) {
+					const entries: Record<string, unknown> = {};
+					for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o(\d+)\)/g)) {
+						const alias = match[1]!;
+						const index = match[2]!;
+						const pull = world.pulls.find((item) => item.number === variables[`n${index}`])!;
+						const oid = String(variables[`o${index}`]);
+						const nodes = (pull.requiredBy?.[oid] ?? []).map((login) => ({
+							__typename: "StatusContext",
+							isRequired: true,
+							creator: login.endsWith("[bot]")
+								? { __typename: "Bot", login: login.slice(0, -5) }
+								: { __typename: "User", login },
+						}));
+						entries[alias] = {
+							statusCheckRollup: {
+								contexts: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+							},
+						};
+					}
+					return Response.json({ data: { repository: entries } });
+				}
 				if (query.includes("query RequiredPosters(")) {
 					const pull = world.pulls.find((item) => item.number === variables.number)!;
 					const nodes = (pull.requiredBy?.[String(variables.oid)] ?? []).map((login) => ({
@@ -417,6 +442,7 @@ function deps(world: World): GitHubDependencies {
 										url: `https://github.com/upstream/project/pull/${pull.number}`,
 										title: `PR ${pull.number}`,
 										body: pull.body ?? "",
+										...(pull.updatedAt ? { updatedAt: pull.updatedAt } : {}),
 										headRefOid: headOf(world, pull),
 										headRefName: branchOf(pull),
 										maintainerCanModify: false,
@@ -1440,17 +1466,108 @@ function upstream() {
 }
 
 describe("adaptive active-build polling", () => {
-	test("watchPass reports active while a PR is in GitHub's merge queue, and idle when clear", async () => {
+	test("watchPass keeps GitHub merge-queue scans on the idle cadence while reporting inQueue accurately", async () => {
 		const state = tempDir();
 		const github = world([{ number: 1, head: HEAD, removals: [], enqueues: [], queued: at(0) }]);
 		const active = await runWatchPass(REPOSITORY, { state }, deps(github));
-		expect(active.state).toBe("active");
+		expect(active.state).toBe("idle");
 		expect(active.inQueue).toBe(true);
 
 		github.pulls = [];
 		const idle = await runWatchPass(REPOSITORY, { state }, deps(github));
 		expect(idle.state).toBe("idle");
 		expect(idle.inQueue).toBe(false);
+	});
+
+	test("GitHub merge-queue watcher caches viewer and clean signal reads until updatedAt, rules, or TTL changes", async () => {
+		const state = tempDir();
+		const pull: Pull = {
+			number: 1,
+			head: HEAD,
+			updatedAt: at(0),
+			removals: [],
+			enqueues: [],
+			queued: at(0),
+		};
+		const github = world([pull]);
+		let rules: Record<string, unknown>[] = [{ type: "merge_queue" }];
+		const queries: string[] = [];
+		const baseDeps = deps(github);
+		const tracked: GitHubDependencies = {
+			...baseDeps,
+			fetch: (async (input, init) => {
+				const url = new URL(String(input));
+				if (url.pathname.includes("/rules/branches/")) return Response.json(rules);
+				if (url.pathname === "/graphql") {
+					queries.push(String(JSON.parse(String(init?.body)).query));
+				}
+				return baseDeps.fetch(input, init);
+			}) as typeof fetch,
+		};
+		const iteration = createWatchIteration({
+			repository: REPOSITORY,
+			base: "main",
+			state,
+			probe: tracked,
+			deps: tracked,
+			ownDeps: tracked,
+			queue: {
+				root: privateRepository(state),
+				state,
+				method: "squash",
+				batch: 1,
+				timeout: 60,
+				token: async () => "fake",
+				read: async () => "",
+			},
+			warn: () => {},
+		});
+
+		const count = (fragment: string) => queries.filter((q) => q.includes(fragment)).length;
+
+		// Pass 1: reads viewer once and reads activity for PR #1 once.
+		expect(await iteration()).toBe("idle");
+		expect(count("viewer")).toBe(1);
+		expect(count("pullRequest(number: 1)")).toBe(1);
+
+		// Pass 2 (unchanged updatedAt & rules): skips both viewer and signal read.
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("viewer")).toBe(1);
+		expect(count("pullRequest(number: 1)")).toBe(1);
+
+		// Pass 3 (rules change): invalidates cached clean signal check and re-reads.
+		rules = [{ type: "merge_queue" }, { type: "required_status_checks" }];
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("viewer")).toBe(1);
+		expect(count("pullRequest(number: 1)")).toBe(2);
+
+		// Pass 4 (past SIGNAL_CACHE_TTL): revalidates even without updatedAt or rule changes.
+		github.now += SIGNAL_CACHE_TTL + 1000;
+		expect(await iteration()).toBe("idle");
+		expect(count("pullRequest(number: 1)")).toBe(3);
+
+		// Pass 5 (PR updatedAt advances with a new maintainer decision): immediately re-reads and dequeues.
+		pull.updatedAt = at(20);
+		pull.activity = {
+			comments: {
+				pageInfo: { hasNextPage: false, endCursor: null },
+				nodes: [
+					{
+						author: { __typename: "User", login: "maintainer" },
+						authorAssociation: "OWNER",
+						body: "Maintainer decision: hold this PR.",
+						createdAt: at(20),
+						url: "https://github.com/upstream/project/pull/1#issuecomment-1",
+					},
+				],
+			},
+		};
+		github.now += IDLE_DELAY;
+		expect(await iteration()).toBe("idle");
+		expect(count("pullRequest(number: 1)")).toBe(4);
+		expect(github.mutations).toContain("dequeuePullRequest 1");
 	});
 
 	test("own-queue daemonLoop polls active builds every 5s with conditional 304s, wakes immediately on check completion, and respects rate-limit and error backoff", async () => {
