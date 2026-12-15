@@ -666,7 +666,6 @@ merge-state dirty
 review-decision -
 review-record diff-identical 5f1c2e9a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e local-review
 decisions clear
-review-unrecorded -
 auto-merge -
 merge-queue -
 landing-stopped -
@@ -693,7 +692,6 @@ comes last, and a missing value prints as `-`:
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. The review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it. |
 | `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds only automatic merge selection under `/quest-run`; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
-| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but still awaits its post or success status: the commit it is on and `unknown` because GitHub cannot tell whether the post was stored; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
@@ -753,9 +751,9 @@ Quest reads pull requests, claims, and activity directly from GitHub using
 on its head. The newest ordered session a
 person posts in a seat supersedes the open findings of their older ones there,
 whichever arrives first, while a run with no order supersedes nothing beyond
-its explicit outcomes. An explicit outcome always outranks a supersession. A
-run `quest review --carry` posts has `carried`, `{"from", "reason"}`, naming
-the reviewed head whose pass it carries, no rounds, and that review's outcome.
+its explicit outcomes. An explicit outcome always outranks a supersession.
+An acceptance after a base merge can include a `carried` run naming the
+original head and reason alongside the rounds on the reviewed commit.
 
 ### Work on pull requests with `quest pr`
 
@@ -2726,7 +2724,7 @@ PR from that SHA, copy flagged decisions and their reviewer seats into its
 `## Review`, and link it from the original. Leave the contributor's branch
 untouched.
 
-`--pr` excludes `--branch` and `--carry`. With `--accept` it verifies the PR
+`--pr` excludes `--branch`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.
 
 `quest review` has a model no weaker than the PR's writers review the checkout's
@@ -3041,84 +3039,56 @@ branch's rounds, `skipped`,
 `tiebreak`, the cross-check and rulings or null, `decisions`, the branch's flagged decisions, `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
-A fork's own PR can record with a GitHub status alone. A caller without push
-access reviews locally if ingest is unconfigured or the five-second coverage
-probe fails or excludes the repository. Upstream writers need an ingest token.
-Before starting reviewers, Quest checks the open PR's repository against
-`GET /ingest/repositories`.
+Only GitHub validation is required for attestation. The records uploader
+checks the host's ingest token and `GET /ingest/repositories` before posting.
+A pass publishing flagged choices sends the list and reviewer seats before
+returning. If that upload fails, the hold stays in place and Quest warns
+that the list may be incomplete and queues it for retry.
 Without `--pr`, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes
 to, else the only one from another repository whose pushed head the
 checked-out `HEAD` contains, as in a maintainer's checkout of a contributor's
 fork PR. On GitHub it first sets the `quest review` commit status on the head,
 on the GitHub token (`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so push
-the head first: `failure`, which a run with no finding open sets to `success`
-only once the post below is stored. Its description names the outcome, as in
-`Review: passed`. A pass or acceptance awaiting its post and success status
-ends with `, unrecorded`, as in `Review: passed, unrecorded`. A passing outcome on a
+the head first. It sets `failure` for open findings or `success` for a pass
+or acceptance in one write. A passing outcome on a
 branch with flagged decisions, its own or those any writer's earlier
 `quest review` status on the PR bound to the PR's current base attests (as
 from another clone), ends with `, decisions`, as in
 `Review: passed, decisions`, which `quest status` prints as `decisions pending`
-and the land gate accepts as a pass. Only publication of a pass or carry
+and the land gate accepts as a pass. Only publication of a pass
 checks history, including commits removed by force pushes. Missing former
 commits and comparisons cannot establish a hold against the current base. An older writer's
 plain pass can mask a hold until a current writer publishes again.
 Open findings keep the unsuffixed failure
-format. Choices first flagged in a failed round remain local until a pass. The land gate still
+format. Choices first flagged in a failed round mark the next pass. The land gate still
 reads the `Risk <tier>` descriptions an older `quest` set.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
 someone who can push, and a failing one blocks `quest merge --land` as any
 failed check does. A token that cannot push sets none, printing `; status
 skipped: <why>` after the record's URL.
 
-It then posts the run to Kixel Quest's `POST /ingest/reviews` and prints `record
+It queues the run for `quest records flush` and prints `record
 <url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
 two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
 each with its file, line, severity, title, and body. Disputes record writer
 responses and reviewer replies, peer refutations and tiebreaker rulings,
-including the models and whether the ruling closed the finding. The interim status's numeric ID orders one person's reviewer sessions in a seat across hosts.
+including the models and whether the ruling closed the finding. The status's numeric ID orders one person's reviewer sessions in a seat across hosts.
 Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
-A carried or dropped finding is marked `superseded`. A reviewer names the
-earlier finding each one it keeps open carries, so a round that is not posted,
-as on a fork's PR Kixel Quest does not serve, leaves the posted copy unsettled
-until a posted round replaces or settles it. Each outcome includes its reason,
+A carried or dropped finding is marked `superseded`. Each outcome includes its reason,
 names the earlier round's session and number and the finding's place in it,
 and goes to the PR that held the finding, even after a replacement PR took
-the branch. A round whose post failed, or that an older
-`quest` recorded in the PR body, was never stored, so the next run sends no
-outcome for its findings; the outcomes a failed post carried are kept for
-the branch, and its next post sends them, after `--new` too. Kixel Quest counts a run toward merging only when its poster
-can push, so a contributor's own runs are recorded but a maintainer's review
-decides, and `quest status` reads the review from its `quest review` commit status; the PR body is left
-as written. A fork whose upstream keeps the quest tree records on its
-upstream's PR, or, with none there, on the fork's own open PR from the branch
-into the same base, which posts only where Kixel Quest serves the fork; else it
-prints `; post skipped: <why>` after the record's URL and the status alone
-records the run, or, for a token that cannot push, nothing does and it prints
-`record skipped: <why>`. With no such PR, or a remote off GitHub, it
-posts nothing and prints `record skipped: <why>`. A branch whose open PR was replaced
-after the round was sized, as by one opening upstream mid-round, records nothing
-and fails. A post Kixel Quest refuses for now (HTTP 429 or 503, or no
-answer) is sent once more after the `Retry-After` it names, unless that is
-over a minute. If it still is not stored, the run fails, keeping its rounds in
-their sessions and its outcomes for the branch's next post. A PR replaced, or
-a contributor's PR body edited, during a retry's wait stops the send. Before
-each send, a run that set a failing status checks that GitHub lists no `quest
-review` status of its diff (matched by its target URL) set after it, by
-GitHub's ascending status ids, and never overturns a newer one: one found
-before a send fails it unsent, keeping its outcomes. GitHub's listing can lag
-a write, so a read that does not yet list the run's own status is not itself a
-newer one; only a listed status with a higher id is. A passing run sets
-success once stored only while GitHub lists no `quest review` status on the head
-for any diff set after its failing one, checking again before GitHub is asked
-again after a rate limit. Otherwise it leaves the status as it is, prints `;
-status superseded: <why>` and `next stop: a newer quest review of this head
-governs it; run quest status`, and exits 1. Any other refusal of a
-post, or a status GitHub refuses, fails the command after the round's report,
-with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
+the branch. The queue retains failed uploads across checkout removal. A
+temporary refusal waits for one retry within a minute. Further failures
+warn through the records log and wait for another `quest records flush`.
+No retry writes a GitHub status. A fork's own PR records against the fork
+and uploads only when the destination serves it. Without a destination,
+the status alone records the run. Without an open PR, Quest prints
+`record skipped: <why>`. If the PR changes during review, recording fails.
+GitHub refusing the status prints `; status refused: <why>` and exits 1.
+The command exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
 seats or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
@@ -3230,10 +3200,8 @@ reviewer that keeps a finding, or at a `next decide`. It needs the
 a usage error without it. It
 runs no reviewer: it repeats each reviewer's last round of
 the last reviewed diff against this base, sets the `quest review` status to
-`failure`, described `findings accepted, unrecorded`, posts the rounds again as
-accepted, each open finding deferred for the maintainer's reason on the PR it
-posts to and on a since-replaced PR its round was posted on, and only once the
-post is stored sets the status to `success`, described `findings accepted`. It is a usage error when no round
+`success` with `findings accepted`, and queues the rounds with each finding
+deferred for the given reason on every PR holding it. It is a usage error when no round
 reviewed that diff, when a level lacks its second reviewer's
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
@@ -3255,30 +3223,6 @@ locked branch once the maintainer picks another round.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
-
-`--carry <reviewed-sha> --reason <why>` carries a passing review of a
-protected head to a later head whose commits since are trivial, such as
-formatting, typos, comment wording, a one-line mechanical fix, or
-`quest check --fix`, running no reviewer:
-
-```console
-$ quest review --carry 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a --reason "fix a typo in a comment"
-carried 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a to 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f: fix a typo in a comment
-outcome passed
-record https://github.com/acme/widget/pull/7
-next done: 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f carries the passed review of 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a
-```
-
-The reviewed commit must be an ancestor of `HEAD` whose diff a writer's passing
-`quest review` status covers, as the land gate counts it. Only a writer carries,
-on a PR into the base repository whose author can push too, so a contributor's
-head always gets its own security pass. It refuses a head whose diff touches no
-[protected path](#protected-paths), since the land gate holds none of its heads,
-and one where a protected path changed since the reviewed commit, since such an
-edit is never trivial. It sets the head's `quest review` status with the
-reviewed outcome and `, carried from <12 characters of reviewed-sha>`, keeping
-any `, decisions` so a trivial edit cannot drop the hold, failing and unrecorded until Kixel Quest stores a run with no rounds naming the carried
-head and reason, then success.
 
 ## Ask for advice
 
@@ -3503,7 +3447,7 @@ With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
 naming the server and token, a flush posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
-with the ingest token, and uploads no transcripts; `quest review` posts its
+with the ingest token, and uploads no transcripts. It posts queued review
 runs to `/ingest/reviews`, and `quest-land` posts queue transitions and
 snapshots to `/ingest/queue` asynchronously. Each post carries the repository's
 GitHub ID and events. The server accepts snapshots only from a sender in
@@ -3535,7 +3479,7 @@ own repository is outside that coverage or its name and ID disagree, the 422
 refuses it whole. The sender drops the refused group, reports it once, and
 continues with other repositories. When only some review outcomes are on rounds of
 uncovered repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
-and `quest review` keeps them for the branch's next post and posts the run
+and `quest records flush` keeps them queued for retry and posts the run
 again without them.
 
 A timer reads its own environment, so give it

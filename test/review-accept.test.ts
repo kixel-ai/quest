@@ -25,7 +25,7 @@ import {
 import { parseRouting } from "../packages/core/src/core";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
@@ -44,26 +44,18 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 			: github(input, init),
 	);
 	try {
-		expect((await quest("--root", s.repo, "review")).code).toBe(1);
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
-		expect(writes.posts).toHaveLength(1);
-		expect(writes.posts[0]!.runs).toMatchObject([
-			{
-				number: 8,
-				outcome: "findings accepted",
-				status: "SC_2",
-				rounds: [{ round: 1 }, { round: 1, seat: "second" }],
-			},
-		]);
-		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
-		expect(writes.posts[0]!.outcomes).toMatchObject([
-			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
-			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
-		]);
+		expect(writes.posts).toHaveLength(2);
+		expect(writes.posts[0]!.runs[0]?.number).toBe(7);
+		expect(writes.posts[1]!.runs[0]).toMatchObject({ number: 8, outcome: "findings accepted", status: "SC_2" });
+		expect(writes.posts[1]!.runs[0]).not.toHaveProperty("order");
+		expect(writes.posts[1]!.outcomes.map((o) => o.number).sort()).toEqual([7, 7, 8, 8]);
+		expect(writes.posts[1]!.outcomes.every((o) => o.outcome === "deferred" && o.reason === "Fine.")).toBe(true);
 	} finally {
 		unstubAllGlobals();
 	}
@@ -166,7 +158,7 @@ for (const scenario of [
 	});
 }
 
-fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since it would store no round", async () => {
+fakes("a repository Kixel Quest does not serve can still run a review", async () => {
 	const s = setup();
 	const pulls: FakePull[] = [];
 	onGitHub(s.repo, pulls);
@@ -183,22 +175,20 @@ fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since 
 		expect(local.stdout).toContain("record skipped: no open PR from feature into main");
 		const calls = s.calls().length;
 		pulls.push({ number: 7, body: "" });
-		const result = await quest("--root", s.repo, "review");
-		expect(result.code).toBe(1);
-		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
-		expect(s.calls()).toHaveLength(calls);
+		const result = await quest("--root", s.repo, "review", "--new");
+		expect(result.code, result.stderr).toBe(0);
+		expect(s.calls().length).toBeGreaterThan(calls);
 	} finally {
 		unstubAllGlobals();
 	}
 });
 
-fakes("a host not signed in to Kixel Quest runs no reviewer, since it could not post the round", async () => {
+fakes("a host not signed in to Kixel Quest can review locally", async () => {
 	const s = setup();
 	stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
 	const result = await quest("--root", s.repo, "review");
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain(`set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json`);
-	expect(s.calls()).toEqual([]);
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(0);
 });
 
 fakes("a reply that does not match the schema fails rather than reads as clean", async () => {

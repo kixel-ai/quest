@@ -97,7 +97,7 @@ fakes("Codex attests in the turn that sees the diff and an unread replacement ca
 		expect(JSON.stringify(writes)).not.toContain("Private reply.");
 		expect(readFileSync(file, "utf8")).toBe(saved);
 		expect(writes.posts).toHaveLength(1);
-		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["success"]);
 		expect(s.calls().some(({ argv }) => argv[1] === "resume")).toBe(false);
 	} finally {
 		unstubAllGlobals();
@@ -142,7 +142,7 @@ fakes("a clean lone seat cannot certify a contributor's head", async () => {
 		expect(full.code, full.stderr).toBe(0);
 		const retry = await quest("--root", repo, "review", "--size", "M", "--harness", "claude");
 		expect(retry.code, retry.stderr).toBe(0);
-		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["success"]);
 		expect(writes.statuses.at(-1)?.description).toContain("security clear");
 	} finally {
 		unstubAllGlobals();
@@ -340,7 +340,7 @@ fakes(
 							disputes: [],
 							head,
 							outcome: "findings open",
-							// Both GitHub IDs refer to the interim status the run set before posting.
+							// Both GitHub IDs refer to the status the run set before posting.
 							order: 1,
 							status: "SC_1",
 							rounds: [
@@ -1104,8 +1104,7 @@ fakes("an acceptance no status attests leaves the checkpoint locked", async () =
 		const before = github.posts.length;
 		const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
 		expect(unattested.code).toBe(1);
-		// The post stored the accepted rounds before GitHub refused the success status.
-		expect(github.posts.length).toBe(before + 1);
+		expect(github.posts.length).toBe(before);
 		stubGlobal("fetch", fetching);
 		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
 	} finally {

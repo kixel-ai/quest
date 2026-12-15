@@ -26,7 +26,6 @@ function statusRecords(status: Status): string[] {
 			? "review-record -"
 			: `review-record ${status.reviewRecord.state} ${status.reviewRecord.head} ${status.reviewRecord.localReview ? "local-review" : "no-local-review"}`,
 		...(status.decisions === undefined ? [] : [`decisions ${status.decisions}`]),
-		unrecordedLine(status.unrecorded),
 		...(status.author?.access === "write"
 			? []
 			: [`security-pass ${status.securityPassExempt ? "exempt" : (status.securityPass ?? "missing")}`]),
@@ -65,28 +64,6 @@ function statusRecords(status: Status): string[] {
 				]
 			: []),
 	];
-}
-
-/** The review command that can finish recording an unrecorded review. */
-export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
-	const review = "quest review --base <remote>/<base>";
-	if (outcome === "findings accepted") {
-		return `in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 ${review} --accept <reason> if the saved review still applies to the current diff. Otherwise run ${review} for a fresh review`;
-	}
-	return `rerun ${review} in the checkout that reviewed it`;
-}
-
-/** The `review-unrecorded` line: the commit, whether its post is stored, then free text: the outcome and the fix. */
-function unrecordedLine(unrecorded: Status["unrecorded"]): string {
-	if (unrecorded === null) return "review-unrecorded -";
-	const { oid, outcome, stored } = unrecorded;
-	const [state, fix] =
-		stored === true
-			? ["recorded", "recorded, success status not set"]
-			: stored === false
-				? ["awaiting-record", "awaiting its record"]
-				: ["unknown", "awaiting its record or its success status"];
-	return `review-unrecorded ${oid} ${state} ${outcome}, ${fix}; ${rerunUnrecorded(outcome)}`;
 }
 
 /**

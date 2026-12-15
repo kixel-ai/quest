@@ -122,7 +122,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
-import { carryReview } from "./review-carry";
+import { queueReview } from "./review-queue";
 import { AdviseBusyError, advise, adviseQuest, adviceLines, planAdviceLines } from "./advise";
 import {
 	AGY_HOOKS,
@@ -1272,7 +1272,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"order, each starting at its url line (with --json, one object per line), batching the reads they share, so one " +
 				"call costs far less quota than a call per PR; any failed read fails the whole call.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, decisions (only with a counting review), review-unrecorded, security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, decisions (only with a counting review), security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
@@ -1280,10 +1280,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The review that counts is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
 				"as the land gate reads it: current when it is on the head, diff-identical on another such commit, stale when only an older diff passed, unknown when GitHub cannot compare them, " +
 				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub); " +
-				"review-unrecorded gives the failing status of a passed or accepted run awaiting its post or success status: its commit, " +
-				"unknown because GitHub cannot tell whether ingest stored the post, " +
-				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
-				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
+				"security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
 				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land and quest-land reread it live and refuse all but clear or exempt); auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
@@ -1927,7 +1924,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	recordsCommand
 		.command("flush")
 		.summary(
-			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
+			"Send queued reviews, session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
 		)
 		.description(
 			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest break, and quest advise start " +
@@ -1936,7 +1933,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
 				"without another trigger; a failing group is not waited for, but tried again by the first flush after its backoff. Hosts that should report while no agent runs, such as always-on servers, run it " +
 				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
-				"Each pass sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
+				"Each pass checks repository coverage and sends queued runs and outcomes to /ingest/reviews, keeping failures for a later flush. It sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
 				"the server's /ingest/records using QUEST_INGEST_URL and QUEST_INGEST_TOKEN or ingest.json. Queues for other ingest destinations wait. " +
 				"Queued sending scans transcripts at most once per destination. Manual backfill scans separately. A record is built " +
 				"from token-max's sessions on this host since the earliest eligible session start for that destination and " +
@@ -2155,7 +2152,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
-			"Review the checkout's committed branch or --pr <number|url> against its base. --pr fetches an open GitHub PR into a private detached worktree, leaving the caller's checkout untouched, even with uncommitted changes. A number uses the upstream of origin or --base's remote. --base must match the PR's repository and branch. --pr excludes --branch and --carry, and with --accept creates no worktree. " +
+			"Review the checkout's committed branch or --pr <number|url> against its base. --pr fetches an open GitHub PR into a private detached worktree, leaving the caller's checkout untouched, even with uncommitted changes. A number uses the upstream of origin or --base's remote. --base must match the PR's repository and branch. --pr excludes --branch, and with --accept creates no worktree. " +
 				"Reviewers are picked by review level, never one " +
 				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, Codex and Claude first, with Antigravity Neon as backup when either cannot run (harness, model, effort): ${reviewers}. ` +
 				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except when accepting the same head. When fewer than two reviewers can run, as a CLI or provider reports before any " +
@@ -2260,29 +2257,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `decisions`, the branch's flagged decisions, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), or under --pr from a checkout containing the PR head, the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
-				"A fork’s own PR can record with a GitHub status alone. Non-writers can review locally. Upstream writers need ingest configuration and repository coverage before any reviewer runs. " +
+				"A fork’s own PR can record with a GitHub status alone. Non-writers can review locally. Only GitHub validation gates recording. " +
 				"Without --pr it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
-				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
+				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: success for a pass or acceptance, failure for open findings, " +
 				"its description `Review`, a contributor PR's security pass, and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
-				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description, and a passing outcome on a branch with flagged decisions, its own or those any writer's earlier quest review status on the PR bound to the PR's current base attests, as from another clone, ends in `, decisions`, while open findings keep the unsuffixed failure format. " +
+				"A passing outcome on a branch with flagged decisions, its own or those any writer's earlier quest review status on the PR bound to the PR's current base attests, as from another clone, ends in `, decisions`, while open findings keep the unsuffixed failure format. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR was replaced after the round was sized, as by one opening upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
-				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
-				"It then posts the run to Kixel Quest (POST /ingest/reviews), and prints `record <url>`: the head, the base and merge base, " +
-				"this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
-				"The interim status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
-				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. " +
-				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
+				"the upload checks repository coverage before sending. It prints `record <url>` and queues the run for quest records flush: the head, base and merge base, this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
+				"The status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
+				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass publishing flagged choices sends them and their seats before returning and warns if they remain queued. " +
+				"quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
-				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets the status to failure " +
-				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
-				"and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
+				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets success described `findings accepted`, queues the rounds with their findings deferred for that reason, and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
-				"--carry <reviewed-sha> with --reason carries a passing review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer and taking none of the flags that run, reset, or settle a round. " +
-				"Only a head whose diff from its merge base changes a protected path (.github/workflows/ or .github/actions/, either side of a rename) needs one, since the land gate holds no other head for a review of its own, and none of those paths may differ between <reviewed-sha> and HEAD. " +
-				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, the ingest server covers it, and the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff. " +
-				"It sets the quest review status on HEAD with that review's outcome and `, carried from <12 characters of reviewed-sha>` and any `, decisions` it attests, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
-				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, an `outcome <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `outcome`, `record`, and `next`.\n\n" +
 				"--head <commit> with --base <commit> and the reviewer --harness, --model, and --effort name reviews that range offline, as a reviewer host does: the change from the merge base of the two commits, which the repository at --root, bare or not, must already hold, to the head, " +
 				"run once by that reviewer in a new session, with no fetch, PR lookup, ingest configuration, size, level, cross-check, status, or post; it saves no review session and leaves no record or checkout behind. " +
 				"The reviewer reads a temporary copy of the head in a scratch repository that borrows the repository's objects, written reading no Git configuration, attributes, or hooks, where the reviewer's own git runs no hook or fsmonitor, in the same read-only sandbox and with the base commit's instructions and REVIEW.md as a branch's round. A commit the repository lacks, or a head the base already holds, is a usage error. " +
@@ -2291,14 +2279,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--reviewers runs no reviewer: it prints every harness, model, and effort a level seats, one `reviewer` line each, and for each harness a `harness <name> <state>` line saying, with no model call, whether its CLI is installed, logged in, and confinable on this host, as a round checks before its first turn: `ready`, or a state above with its error; --json prints `{reviewers, harnesses}`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats or no tiebreaker could rule on a disputed finding, each not installed, logged " +
-				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
-				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
-				"if it still is not stored, the run fails, keeping its rounds in their sessions and its outcomes for the branch's next post. " +
-				"A PR replaced, or a contributor's PR body edited, during a retry's wait stops the send. " +
-				"Before each send, a run that set a failing status checks that GitHub lists no quest review status of its diff (matched by its target URL) set after it, by GitHub's ascending status ids, and never overturns a newer one: " +
-				"one found before a send fails it unsent, keeping its outcomes. GitHub's listing can lag a write, so a read that does not yet list the run's own status is not itself a newer one; only a listed status with a higher id is. " +
-				"A passing run sets success once stored only while GitHub lists no quest review status on the head for any diff set after its failing one, checking again before GitHub is asked again after a rate limit; " +
-				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` Size line the round reads, such as one naming no size, is a usage error, unless --size replaces it. A reviewer " +
+				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show or a status GitHub refuses. A malformed `## Models` Size line the round reads, such as one naming no size, is a usage error, unless --size replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
 				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
@@ -2307,7 +2288,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(
 			new Option("--pr <number|url>", "Review an open GitHub PR without checking it out here").conflicts([
 				"branch",
-				"carry",
 			]),
 		)
 		.option(
@@ -2343,14 +2323,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
 		)
-		.option("--reason <text>", "Why the edits --carry passes over are trivial, which --carry requires")
 		.option(
 			"--accept <reason>",
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
-		)
-		.option(
-			"--carry <reviewed-sha>",
-			"Carry the passing review of an ancestor of HEAD to HEAD for --reason, running no reviewer, when the edits since are trivial",
 		)
 		.option(
 			"--head <commit>",
@@ -2369,8 +2344,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				pr?: string;
 				base?: string;
 				branch?: string;
-				reason?: string;
-				carry?: string;
 				harness?: ReviewHarness;
 				model?: string;
 				effort?: string;
@@ -2435,67 +2408,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					);
 					return;
 				}
-				if (options.carry !== undefined) {
-					// Carrying repeats a pass, so it takes nothing that would run, reset, or settle a round.
-					if (
-						(options.responses ??
-							options.harness ??
-							options.model ??
-							options.effort ??
-							options.excludeModel ??
-							options.size ??
-							options.new ??
-							options.accept) !== undefined
-					)
-						throw new UsageError(
-							"--carry runs no reviewer, so it takes no --responses, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
-						);
-					const why = options.reason?.replace(/\s+/g, " ").trim();
-					if (!why) throw new UsageError("--carry needs --reason saying why the edits since are trivial");
-					// A PR's own build never records its own review, so it carries none either.
-					if (runsFromCheckout(root(), out.entry))
-						throw new UsageError(`--carry records a status, but ${OWN_REVIEW}`);
-					pending = carryReview(
-						{ root: root(), base: options.base, branch: options.branch, from: options.carry, reason: why },
-						{ ...postingDeps, ...claimDependencies() },
-					).then(
-						(carried) => {
-							const { status } = carried;
-							const next =
-								status === undefined
-									? `next done: ${carried.head} carries the ${carried.attested.outcome} review of ${carried.from}`
-									: "superseded" in status
-										? "next stop: a newer quest review of this head governs it; run quest status"
-										: "next stop: the carry counts only once a writer's token sets the quest review status on the pushed head";
-							const unset =
-								status === undefined
-									? ""
-									: "skipped" in status
-										? `; status skipped: ${status.skipped}`
-										: "superseded" in status
-											? `; status superseded: ${status.superseded}`
-											: `; status refused: ${status.refused}`;
-							if (options.json)
-								print(
-									JSON.stringify({
-										carried: { from: carried.from, head: carried.head, reason: why },
-										outcome: carried.attested.outcome,
-										record: { url: carried.url, ...(status !== undefined && { status }) },
-										next,
-									}),
-								);
-							else {
-								print(`carried ${carried.from} to ${carried.head}: ${why}`);
-								print(`outcome ${carried.attested.outcome}`);
-								print(`record ${carried.url}${unset}`);
-								print(next);
-							}
-							return status === undefined ? 0 : 1;
-						},
-						(error) => reviewFailure(error),
-					);
-					return;
-				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
@@ -2511,12 +2423,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					options.responses === undefined
 						? undefined
 						: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
-				if (options.reason !== undefined) throw new UsageError("--reason goes with --carry");
 				// Queued once the round's record names its sessions, so a flush never reads one as ordinary work.
 				const started: Started[] = [];
+				let queuedReview = false;
 				// Each carries the PR the round recorded on, so a flush never credits a stranger fork's PR on the same branch name.
 				const queueStarted = (pull: string | null, fork?: Fork): void => {
-					let any = false;
+					let any = queuedReview;
 					for (const session of started.splice(0)) {
 						// Only the dashboard loses a session that is not queued, so it never fails the round.
 						try {
@@ -2544,7 +2456,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					const posting = own
 						? undefined
 						: (dir: string, base: string, branch: string, baseSha: string) =>
-								requirePosting(dir, base, branch, baseSha, { ...postingDeps, ...github });
+								requirePosting(dir, base, branch, baseSha, github);
 					const reviewed = await review(
 						{
 							...options,
@@ -2593,7 +2505,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						try {
 							record = own
 								? { skipped: OWN_REVIEW }
-								: await recordRounds(root(), reviewed, { ...postingDeps, ...github });
+								: await recordRounds(root(), reviewed, {
+										...github,
+										enqueue: (upload, hold) =>
+											queueReview(upload, hold, {
+												...postingDeps,
+												warn,
+												queued: () => {
+													queuedReview = true;
+												},
+											}),
+									});
 						} catch (error) {
 							failure = error;
 						}
@@ -2605,11 +2527,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						// An acceptance is the status alone, so one no status records has not happened.
 						const accepting = reviewed.accepted !== undefined;
 						const attested = failure === undefined && record !== undefined && "url" in record && !status;
-						if (accepting && attested)
-							reviewed.remember?.(
-								record !== undefined && "url" in record && record.post !== undefined,
-								record !== undefined && "url" in record ? (record.left ?? []) : [],
-							);
 						const step = nextStep(
 							rounds,
 							reviewed.checkpoint,
@@ -2617,20 +2534,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							reviewed.tiebreak,
 							reviewed.decisions?.length,
 						);
-						const next =
-							status !== undefined && "superseded" in status
-								? "next stop: a newer quest review of this head governs it; run quest status"
-								: !accepting
-									? reviewed.partial && step.startsWith("next done")
-										? "next stop: run quest review without --harness to complete the level's seats"
-										: own && step.startsWith("next done")
-											? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-											: step
-									: attested
-										? "next done: the maintainer accepted the findings left open on this head"
-										: failure !== undefined
-											? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
+						const next = !accepting
+							? reviewed.partial && step.startsWith("next done")
+								? "next stop: run quest review without --harness to complete the level's seats"
+								: own && step.startsWith("next done")
+									? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+									: step
+							: attested
+								? "next done: the maintainer accepted the findings left open on this head"
+								: failure !== undefined
+									? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
+									: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
 						if (options.json)
 							print(
 								JSON.stringify({
@@ -2651,16 +2565,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							if (record !== undefined)
 								print(
 									"url" in record
-										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : "superseded" in status ? `; status superseded: ${status.superseded}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
+										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
 										: `record skipped: ${record.skipped}`,
 								);
 							print(next);
 						}
 						if (failure === undefined)
-							return (status !== undefined && ("refused" in status || "superseded" in status)) ||
-								(accepting && !attested)
-								? 1
-								: 0;
+							return (status !== undefined && "refused" in status) || (accepting && !attested) ? 1 : 0;
 						warn(
 							`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
 						);

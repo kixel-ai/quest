@@ -83,22 +83,13 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 	expect(requests).toEqual(["/graphql"]);
 	pull.body = "edited";
 	await expect(selected.verify("PR body for security review")).rejects.toThrow("body changed");
-	await selected.latest(head);
-	await selected.newest(head, git(repo, "rev-parse", "main"));
-	expect(requests.slice(1)).toEqual(["/graphql", "/graphql", "/graphql"]);
+	expect(requests.slice(1)).toEqual(["/graphql"]);
 	pull.sha = "e".repeat(40);
 	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
 	pull.sha = head;
 	pull.base = "release";
 	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
 	pull.base = "main";
-
-	// An intervening review of another diff must not hide this PR's latest status.
-	const from = git(repo, "rev-parse", "main");
-	await selected.attest({ head, from, state: "failure", description: "first" });
-	await selected.attest({ head, from: "f".repeat(40), state: "failure", description: "second" });
-	expect(await selected.newest(head, from)).toBe(1);
-	expect((await selected.latest(head))?.id).toBe(2);
 
 	// Only historical lookups may follow a renamed repository.
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
@@ -177,7 +168,7 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 		state: "success",
 		description: `Review, body ${await bodyDigest(pull.body!)}, security clear: passed`,
 	});
-	expect(writes.attestedIn).toEqual(["upstream/widget", "upstream/widget"]);
+	expect(writes.attestedIn).toEqual(["upstream/widget"]);
 	const prompt = calls()
 		.map((c) => [c.stdin, c.instructions, ...c.argv].join("\n"))
 		.join("\n");
@@ -196,7 +187,8 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 
 fakes("--pr rejects conflicting flags, closed PRs, wrong bases and raced pull refs before review", async () => {
 	const { repo, args, pull, writes, calls } = fixture();
-	for (const flag of ["--branch", "--carry"]) expect((await quest(...args, "--pr", "7", flag, "main")).code).toBe(2);
+	for (const flag of ["--branch", "--carry", "--reason"])
+		expect((await quest(...args, "--pr", "7", flag, "main")).code).toBe(2);
 	expect((await quest(...args, "--pr", "8")).stderr).toContain("not open");
 	for (const base of ["origin/main", "upstream/other"])
 		expect((await quest(...args, "--pr", url, "--base", base)).stderr).toContain("--base");
@@ -233,7 +225,7 @@ fakes("--pr rounds and refutations follow the PR through takeover without lockin
 	for (const cmd of [checkout, run]) expect((await quest(...cmd, "--new")).stderr).toContain("locked at its Round 3");
 });
 
-fakes("--pr checks the selected PR on a post retry and accepts without a worktree", async () => {
+fakes("--pr checks the selected PR on acceptance and accepts without a worktree", async () => {
 	const { repo, args, pull, writes, calls } = fixture();
 	const run = [...args, "--pr", url];
 	const github = globalThis.fetch;
@@ -245,7 +237,7 @@ fakes("--pr checks the selected PR on a post retry and accepts without a worktre
 		return github(input, init);
 	});
 	const first = await quest(...run);
-	expect(first.stderr).toContain("body changed");
+	expect(first.code, first.stderr).toBe(0);
 	expect(writes.upstreamLists).toBe(0);
 	stubGlobal("fetch", github);
 	expect((await asked(...run, "--accept", "Fine.")).stderr).toContain("body changed");
@@ -255,7 +247,7 @@ fakes("--pr checks the selected PR on a post retry and accepts without a worktre
 	const accepted = await asked(...run, "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(calls()).toHaveLength(count);
-	expect(writes.posts[0]?.runs[0]?.outcome).toBe("findings accepted");
+	expect(writes.posts.at(-1)?.runs[0]?.outcome).toBe("findings accepted");
 });
 
 fakes("--pr never records from a build containing the head in another checkout", async () => {

@@ -29,6 +29,7 @@ import { TomlError, parse as parseToml } from "smol-toml";
 import {
 	SIZES,
 	type Size,
+	type SeatRole,
 	storedSize,
 	type FindingOutcome,
 	type PostedDispute,
@@ -231,7 +232,7 @@ export type Decision = Pick<Finding, "file" | "line" | "title" | "body">;
 
 /** A decision the branch's reviewers flagged, with each seat that flagged it, the pick's as `pick`. */
 export interface Flagged extends Decision {
-	seats: string[];
+	seats: SeatRole[];
 }
 
 /** A finding of the last round, with what became of it by this one. */
@@ -663,7 +664,7 @@ export interface ReviewDependencies {
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
 	 */
-	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<PostingCheck | null>;
+	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<IdentifiedPull | null>;
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
 	identify?: (root: string, base: string, branch: string) => Promise<IdentifiedPull | null>;
 	/**
@@ -752,8 +753,6 @@ export interface Reviewed {
 	sized: { size: Size; from: string };
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
-	/** Set when preflight decided this run is local-only: the caller cannot push and Kixel Quest records nothing of theirs. */
-	localOnly?: true;
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
 	/** The branch's review round after this run and the last one open findings could reach without locking it. */
@@ -762,7 +761,7 @@ export interface Reviewed {
 	tiebreak?: Tiebreak;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */
 	decisions?: Flagged[];
-	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
+	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
 	/** The original diff of an acceptance applied to a new head. */
 	moved?: { head: string; mergeBase: string };
@@ -772,17 +771,8 @@ export interface Reviewed {
 	 * acceptance posts its rounds to; and those a failed post left for a later one.
 	 */
 	outcomes: (at: PostedOn) => FindingOutcome[];
-	/**
-	 * Keeps the accepted findings among those the branch settled; for the caller to run once the acceptance is attested.
-	 * `unposted` says nothing was posted where it was attested, so the outcomes are kept for a later post; else `left`, the
-	 * outcomes the post left out, are.
-	 */
-	remember?: (unposted: boolean, left: FindingOutcome[]) => void;
-	/**
-	 * Marks the run's rounds as posted on PR `at`, so the next run settles their findings there, keeping `left`, the
-	 * outcomes the post left out, for a later one; for the caller to run once they are.
-	 */
-	posted?: (at: PostedOn, left: FindingOutcome[]) => void;
+	/** Save a queued round, or an attested acceptance even when no upload was queued. */
+	recorded?: (at: PostedOn | null) => void;
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */
@@ -799,9 +789,6 @@ export interface PostedOn {
 
 /** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */
 export type IdentifiedPull = PostedOn & { repositoryId: number };
-
-/** What preflight `posting` returns: the open PR, with `localOnly` when recording skips Kixel Quest. */
-export type PostingCheck = IdentifiedPull & { localOnly?: true };
 
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
@@ -4080,9 +4067,8 @@ async function reviewHead(
 	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = options.selected?.branch ?? sessionBranch(root, options.branch, baseBranch);
-	const checked: PostingCheck | undefined =
+	const checked: IdentifiedPull | undefined =
 		(await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
-	const localOnly = checked?.localOnly;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round.
@@ -4409,11 +4395,6 @@ async function reviewHead(
 		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
 		// holds them too.
 		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
-		let stored: PostedOn | undefined;
-		const storedSessions = () =>
-			stored === undefined
-				? sessions
-				: sessions.map((each) => (last.includes(each.last) ? storedOn(each, stored!) : each));
 		const copies = (round: Round) => {
 			const session = sessions.find((each) => each.last === round)!;
 			return openFindings(round).map((_, i) => copyOf(session, i));
@@ -4460,28 +4441,20 @@ async function reviewHead(
 			base,
 			sized: acceptSized,
 			...(pull && { pull }),
-			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
 			...(flagged.length > 0 && { decisions: flagged }),
 			...(original && { moved: original }),
 			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
 			...(contributor && { body: contributor.body }),
 			outcomes,
-			// The post stores the accepted rounds whether or not GitHub then attests them, so their findings stand for
-			// themselves from here; only the acceptance's history waits for the attestation.
-			posted: (at, left) => {
-				stored = at;
-				// Only an attested acceptance answers a locked checkpoint, so until then the lock holds.
-				saveState(state(storedSessions(), tallies, past, left, earlier));
-			},
-			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
-			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
-			// round was posted, on the PR it was posted on, which may be the one attested if it was served then. A posted
-			// one stores its rounds, whose findings then stand for themselves.
-			remember: (unposted, left) => {
+			recorded: (at) => {
+				const stored =
+					at === null
+						? sessions
+						: sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
 				for (const each of handBacks) each.accepted = options.accept!;
-				saveState(state(storedSessions(), tallies, kept, unposted ? unsent() : left));
+				saveState(state(stored, tallies, kept, at === null ? unsent() : []));
 			},
 		};
 	}
@@ -4627,13 +4600,13 @@ async function reviewHead(
 	};
 	flagged = flaggedUnion(flagged, rounds);
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
+	const store = (at: PostedOn | null) =>
 		saveState(
 			state(
 				[...done.map(({ session }) => (at === null ? session : storedOn(session, at))), ...kept],
 				after,
 				history,
-				at === null ? outcomes : left,
+				at === null ? outcomes : [],
 				gate,
 			),
 		);
@@ -4654,12 +4627,10 @@ async function reviewHead(
 		...(flagged.length > 0 && { decisions: flagged }),
 		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
-		...(localOnly !== undefined && { localOnly }),
 		...(contributor && { body: contributor.body }),
 		// Each finding the tiebreaker closed is refuted in the same post as its round, which lets that round pass.
 		outcomes: (at) => mergeOutcomes(posting, closedOutcomes(rounds, at)),
-		// The post carries the outcomes, so the branch keeps only those it left out.
-		posted: (at, left) => store(at, left),
+		recorded: store,
 	};
 }
 
