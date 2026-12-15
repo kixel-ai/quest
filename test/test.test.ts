@@ -2761,11 +2761,7 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 test.if(posix)("a pass survives a mid-run opt-out and re-enable", async () => {
 	const { state, entry, env } = optedIn();
 	// The task gets no HOME of the test's: Quest carries only the env runIn passes, which names none.
-	const setup = [
-		`HOME=${quote(join(state, "home"))}`,
-		quote(join(realQuest(), "quest")),
-		"setup --no-transcripts",
-	].join(" ");
+	const setup = [`HOME=${quote(join(state, "home"))}`, quote(join(realQuest(), "quest")), "setup"].join(" ");
 	const commands = [`${setup} --no-host-metrics`, `${setup} --host-metrics`];
 	const dir = repository({
 		"flake.nix": "{}",

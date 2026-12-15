@@ -27,7 +27,7 @@ function refusing(refusals: (Response | (() => Response | null))[]): { attempts:
 	const github = globalThis.fetch;
 	const seen = { attempts: 0 };
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname !== "/reviews") return github(input, init);
+		if (new URL(input).pathname !== "/ingest/reviews") return github(input, init);
 		seen.attempts++;
 		const next = refusals.shift();
 		return (typeof next === "function" ? next() : next) ?? github(input, init);
@@ -82,7 +82,7 @@ fakes("a 403 fails at once", async () => {
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(1);
 	expect(seen.attempts).toBe(1);
-	expect(result.stderr).toContain(`recording it failed: ${KIXEL}/reviews answered HTTP 403: No.`);
+	expect(result.stderr).toContain(`recording it failed: ${KIXEL}/ingest/reviews answered HTTP 403: No.`);
 });
 
 fakes("a passing run refused past its retry fails, and a rerun on its head posts its kept round", async () => {
@@ -92,7 +92,7 @@ fakes("a passing run refused past its retry fails, and a rerun on its head posts
 	const seen = refusing([busy(503), busy(503)]);
 	const first = await quest("--root", s.repo, "review");
 	expect(first.code).toBe(1);
-	expect(first.stderr).toContain(`recording it failed: ${KIXEL}/reviews answered HTTP 503: Try later.`);
+	expect(first.stderr).toContain(`recording it failed: ${KIXEL}/ingest/reviews answered HTTP 503: Try later.`);
 	expect(seen.attempts).toBe(2);
 	expect(writes.posts).toHaveLength(0);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
@@ -324,6 +324,10 @@ fakes(
 		const attempts: string[] = [];
 		const posts: ReturnType<typeof parseReviews>[] = [];
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (String(input) === "https://visibility.example/ingest/repositories") {
+				expect(new Headers(init?.headers).get("authorization")).toBe("Bearer host-token");
+				return Response.json({ repositories: writes.served });
+			}
 			if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
 			attempts.push(new Headers(init?.headers).get("authorization") ?? "");
 			posts.push(parseReviews(JSON.parse(String(init?.body))));
@@ -359,12 +363,16 @@ fakes(
 		const ingested: string[] = [];
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			if (new URL(input).origin !== "https://visibility.example") return worker(input, init);
+			if (new URL(input).pathname === "/ingest/repositories")
+				return Response.json({ repositories: writes.served });
 			ingested.push(String(input));
 			return Response.json({ rows: {} });
 		});
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code).toBe(1);
-		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
+		expect(result.stderr).toContain(
+			`https://visibility.example does not serve acme/widget, so it would store no review of it`,
+		);
 		expect(ingested).toEqual([]);
 		// Checked before the run's failing status, so a refused run leaves the head's status alone.
 		expect(writes.statuses).toEqual([]);

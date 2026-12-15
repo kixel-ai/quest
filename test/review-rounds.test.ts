@@ -333,6 +333,7 @@ fakes(
 			};
 			expect(writes.posts).toEqual([
 				{
+					repositoryId: 3001,
 					runs: [
 						{
 							...run(),
@@ -430,6 +431,7 @@ fakes(
 				ruling: null,
 			}));
 			expect(writes.posts[1]).toEqual({
+				repositoryId: 3001,
 				runs: [
 					{
 						...run(),
@@ -488,6 +490,7 @@ fakes(
 			});
 			// The accepted round is posted again as the run's, its finding left to later work for the maintainer's reason.
 			expect(writes.posts[2]).toEqual({
+				repositoryId: 3001,
 				runs: [
 					{
 						...run(),

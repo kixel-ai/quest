@@ -11,7 +11,7 @@ import { type RecordUpload, type SessionRecord, INGEST, parseRecord } from "@kix
 import { query, queryTarget } from "./query";
 import { priced, spendOf } from "./records";
 import { type SendDependencies, postIngest, refusal, refuse } from "./send";
-import { ingestTarget, telemetryUrl } from "./tokens";
+import { ingestTarget } from "./tokens";
 import { type Session, fold } from "./sessions";
 
 /** What the backfill did, for the flush to log. */
@@ -71,7 +71,7 @@ function repriceTarget(env: NodeJS.ProcessEnv) {
 		throw new Error(
 			"--reprice-incomplete resends to an ingest server, and none is configured; set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json",
 		);
-	const url = telemetryUrl(env, target);
+	const url = target.url + "/ingest";
 	if (existsSync(refusal(env, url, target.token)))
 		throw new Error(`${url} refused this host's ingest token, so nothing is sent until it changes`);
 	const queried = queryTarget(env).url;

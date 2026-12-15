@@ -2,7 +2,7 @@
 
 ## Goal
 
-Once the stateless B2 cache Worker (`packages/cache`) serves `nix.kixel.quest`, `/mbx/credentials`, and `/tasks/*`, hosts have upgraded past [cli-cutover-off-forge.md](/quest/m0/visibility/cli-cutover-off-forge.md) so nothing calls `GET /forge`, and the self-hosted ClickHouse visibility server serves `https://kixel.quest` with the final frozen backfill, remove the legacy Cloudflare D1/DO monolith (`packages/web` Worker, 68 D1 migrations, Durable Objects, R2 log replay, DO RPC skew deploy scripts) and its repository configuration.
+Once the stateless B2 cache Worker (`packages/cache`) serves `nix.kixel.quest`, `/mbx/credentials`, and `/tasks/*`, hosts have upgraded past the CLI ingest cutover so nothing calls `GET /forge`, and the self-hosted ClickHouse visibility server serves `https://kixel.quest` with the final frozen backfill, remove the legacy Cloudflare D1/DO monolith (`packages/web` Worker, 68 D1 migrations, Durable Objects, R2 log replay, DO RPC skew deploy scripts) and its repository configuration.
 
 Non-goals: deleting the frozen R2 `kixel-quest-raw` bucket (keep cold until explicitly retired) or breaking `packages/cache` routes.
 
@@ -10,7 +10,7 @@ Non-goals: deleting the frozen R2 `kixel-quest-raw` bucket (keep cold until expl
 
 Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ retire the legacy Cloudflare D1/DO `kixel.quest` Worker cleanly after cutover.
 
-Decided 2026-12-14 (maintainer, `/quest-run` from pre-start `quest advise`): ✅ split CLI/core cutover into [cli-cutover-off-forge.md](/quest/m0/visibility/cli-cutover-off-forge.md) ahead of Worker deletion and relax the server backlog view from `## Required` to `## Related` (rejected: keeping all three dependents `## Required` on Phase 2; keeping a single quest).
+Decided 2026-12-14 (maintainer, `/quest-run` from pre-start `quest advise`): ✅ split out the CLI ingest cutover ahead of Worker deletion and relax the server backlog view from `## Required` to `## Related` (rejected: keeping all three dependents `## Required` on Phase 2; keeping a single quest).
 
 Already completed prerequisites:
 - Server-side `GET /ingest/repositories` and repository/outcome eligibility enforcement (`packages/server/src/ingest.ts`, `packages/cli/src/review-record.ts` `422` retry) and removal of `packages/web`'s `vitest-pool-workers` suite have landed.
@@ -29,13 +29,9 @@ Remaining retirement work:
 
 Tests: `just check` and `just test` pass with zero references to `packages/web`, D1, or Durable Objects remaining.
 
-## Required
-
-- [Cut over quest CLI and core off /forge and login.json](/quest/m0/visibility/cli-cutover-off-forge.md) - removes all CLI calls to `GET /forge` before decommissioning the legacy Worker
-
 ## Waiting
 
-- Maintainer (action): release `quest` containing [cli-cutover-off-forge.md](/quest/m0/visibility/cli-cutover-off-forge.md) and upgrade hosts so zero hosts still call `GET https://kixel.quest/forge` before decommissioning the legacy Worker (recheck the `quest_backfill` access window before starting the final frozen R2 import; verified ready through 2026-12-28 00:33:52 UTC).
+- Maintainer (action): release `quest` containing the CLI ingest cutover and upgrade hosts so zero hosts still call `GET https://kixel.quest/forge` before decommissioning the legacy Worker (recheck the `quest_backfill` access window before starting the final frozen R2 import; verified ready through 2026-12-28 00:33:52 UTC).
 
 ## Closes
 

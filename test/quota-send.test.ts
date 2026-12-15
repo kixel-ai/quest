@@ -11,7 +11,7 @@ import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
 import { stateDirectory } from "../packages/cli/src/send";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
-import { writeTokens } from "./kixel-fakes";
+import { configureIngest } from "./kixel-fakes";
 
 const URL_ = "https://kixel.example";
 const HOUR = 3_600_000;
@@ -20,8 +20,8 @@ const digest = (url: string) => createHash("sha256").update(url).digest("hex").s
 
 /** A host signed in to `URL_` whose clock the test moves, with GitHub answering and Kixel Quest answering `answers`. */
 function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[], observed = true) {
-	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), QUEST_KIXEL_URL: URL_ };
-	writeTokens(env, { [URL_]: "secret" });
+	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir() };
+	configureIngest(env, URL_);
 	const clock = { now: Date.parse("2026-11-30T12:00:00Z"), github: true };
 	// Counting began before the previous hour, so it is whole.
 	if (observed) gitHubRequests(env, 0, clock.now - HOUR);
@@ -52,9 +52,9 @@ function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[
 					},
 				});
 			}
-			expect(url).toBe(`${URL_}/quota`);
-			if (init?.method === "PUT") {
-				counts.push(parseQuota(JSON.parse(String(init.body)), clock.now));
+			expect(url).toBe(`${URL_}/ingest/quota`);
+			if (JSON.parse(String(init?.body)).samples.length === 0) {
+				counts.push(parseQuota(JSON.parse(String(init?.body)), clock.now));
 				if (countAnswers === undefined) return ok();
 				const answer = countAnswers.shift();
 				if (answer === undefined) throw new Error("offline");
@@ -73,7 +73,7 @@ function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[
 		host: "fedora",
 	};
 	const pending = () => {
-		const dir = join(stateDirectory(env), "quota", digest(URL_), "pending");
+		const dir = join(stateDirectory(env), "quota", digest(URL_ + "/ingest"), "pending");
 		return existsSync(dir) ? readdirSync(dir).sort() : [];
 	};
 	return {
@@ -282,8 +282,8 @@ test("a sample queued through an outage posts later with its original at, oldest
 	const back = h.deps.fetch;
 	h.deps.fetch = ((input: string | URL | Request, init?: RequestInit) => {
 		if (!String(input).endsWith("/quota")) return back(input, init);
-		if (init?.method === "PUT") {
-			h.counts.push(parseQuota(JSON.parse(String(init.body)), h.clock.now));
+		if (JSON.parse(String(init?.body)).samples.length === 0) {
+			h.counts.push(parseQuota(JSON.parse(String(init?.body)), h.clock.now));
 			return Promise.resolve(ok());
 		}
 		h.posted.push({
@@ -301,21 +301,6 @@ test("a sample queued through an outage posts later with its original at, oldest
 		[first + 3600, 0],
 	]);
 	expect(h.queued()).toEqual([]);
-	expect(h.queuedCounts()).toEqual([]);
-});
-
-test("an older Worker takes headroom while counts wait for the reader", async () => {
-	const h = host([ok, ok], [status(404), ok, ok]);
-	const first = h.clock.now / 1000;
-	expect((await quotaPass(h.deps)).join()).toContain("does not serve request counts yet");
-	expect(h.queued()).toEqual([]);
-	expect(h.queuedCounts()).toEqual([`${first}.requests.json`]);
-	h.clock.now += MINUTE;
-	await quotaPass(h.deps);
-	expect(h.counts).toHaveLength(1);
-	h.clock.now += HOUR - MINUTE;
-	await quotaPass(h.deps);
-	expect(h.counts.slice(1).map((p) => p.at)).toEqual([first, first + 3600]);
 	expect(h.queuedCounts()).toEqual([]);
 });
 
@@ -355,16 +340,16 @@ test("a 403 drops that upload, and a refused body does too", async () => {
 	expect(h.queued()).toEqual([]);
 });
 
-test("a 401 drops the queue and posts nothing more until quest login signs in again", async () => {
+test("a 401 drops the queue and posts nothing more until the ingest token changes", async () => {
 	const h = host([status(401)]);
 	const lines = await quotaPass(h.deps);
-	expect(lines.join()).toContain("quest login");
+	expect(lines.join()).toContain("ingest token");
 	expect(h.queued()).toEqual([]);
 	h.clock.now += HOUR;
 	expect(await quotaPass(h.deps)).toEqual([]);
 	expect(h.posted).toHaveLength(1);
 	// A new sign-in clears the refusal.
-	writeTokens(h.env, { [URL_]: "fresh" });
+	configureIngest(h.env, URL_, "fresh");
 	await quotaPass(h.deps);
 	expect(h.posted).toHaveLength(2);
 	expect(h.posted[1]!.token).toBe("Bearer fresh");
@@ -381,7 +366,7 @@ test("a GitHub outage skips headroom for that hour and still posts the request c
 
 test("a host without a token samples nothing", async () => {
 	const h = host();
-	writeTokens(h.env, {});
+	configureIngest(h.env);
 	expect(await quotaPass(h.deps)).toEqual([]);
 	expect(h.lookups).toEqual([]);
 });
@@ -391,14 +376,11 @@ test("a sample queued for one Kixel Quest is never posted to another", async () 
 	await quotaPass(h.deps);
 	expect(h.queued()).toHaveLength(1);
 	const other = "https://production.example";
-	writeTokens(h.env, { [URL_]: "secret", [other]: "prod" });
-	h.env.QUEST_KIXEL_URL = other;
+	configureIngest(h.env, other, "prod");
 	const back = h.deps.fetch;
 	h.deps.fetch = ((input: string | URL | Request, init?: RequestInit) => {
-		if (String(input).startsWith(`${other}/quota`)) {
-			expect((JSON.parse(String(init?.body)) as { samples: unknown[] }).samples).toHaveLength(
-				init?.method === "PUT" ? 0 : 2,
-			);
+		if (String(input).startsWith(`${other}/ingest/quota`)) {
+			expect(init?.method).toBe("POST");
 			return Promise.resolve(ok());
 		}
 		return String(input).endsWith("/quota") ? Promise.reject(new Error("wrong server")) : back(input, init);
@@ -410,10 +392,10 @@ test("a sample queued for one Kixel Quest is never posted to another", async () 
 test("a sample older than a week is dropped from every destination's queue", async () => {
 	const h = host();
 	await quotaPass(h.deps);
-	h.env.QUEST_KIXEL_URL = "https://other.example";
+	configureIngest(h.env, "https://other.example");
 	h.clock.now += QUOTA_AGE + 1000;
 	expect((await quotaPass(h.deps)).join()).toContain("older than a week");
-	h.env.QUEST_KIXEL_URL = URL_;
+	configureIngest(h.env, URL_);
 	expect(h.queued()).toEqual([]);
 });
 

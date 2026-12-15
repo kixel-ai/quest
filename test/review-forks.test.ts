@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
 import { WRITER_COMMENT_BUDGET, boundComments } from "../packages/core/src/github/review-trust";
-import { writeTokens } from "./kixel-fakes";
+import { configureIngest } from "./kixel-fakes";
 import { FINDING, KIXEL, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -49,7 +49,7 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 });
 
 fakes(
-	"an external contributor without push access reviews a fork PR locally without quest login or repo coverage",
+	"an external contributor without push access reviews a fork PR locally without ingest configuration or repo coverage",
 	async () => {
 		const s = setup();
 		const pulls: FakePull[] = [{ number: 11, body: "Body.", author: { login: "acme", association: "NONE" } }];
@@ -65,8 +65,8 @@ fakes(
 		});
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
-			// Signed out: review runs locally and skips recording instead of asking for `quest login`.
-			writeTokens(process.env, {});
+			// Signed out: review runs locally and skips recording instead of asking for `ingest configuration`.
+			configureIngest(process.env);
 			const signedOut = await quest("--root", s.repo, "review");
 			expect(signedOut.code, signedOut.stderr).toBe(0);
 			expect(signedOut.stdout).toContain(
@@ -76,8 +76,8 @@ fakes(
 			expect(writes.posts).toHaveLength(0);
 			expect(writes.statuses).toHaveLength(0);
 
-			// Signed in as an external contributor (`GET /forge` returns `repositories: []`): still skips cleanly.
-			writeTokens(process.env, { [KIXEL]: "secret" });
+			// Signed in as an external contributor (`GET /ingest/repositories` returns `repositories: []`): still skips cleanly.
+			configureIngest(process.env, KIXEL);
 			const signedIn = await quest("--root", s.repo, "review", "--new");
 			expect(signedIn.code, signedIn.stderr).toBe(0);
 			expect(signedIn.stdout).toContain(
@@ -86,11 +86,11 @@ fakes(
 			expect(writes.posts).toHaveLength(0);
 			expect(writes.statuses).toHaveLength(0);
 
-			// Revoked Kixel Quest token (401 from `/forge`): still skips cleanly instead of exiting 1.
+			// Revoked Kixel Quest token (401 from `/ingest/repositories`): still skips cleanly instead of exiting 1.
 			const baseFetch = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const url = new URL(input);
-				if (url.origin === KIXEL && url.pathname === "/forge")
+				if (url.origin === KIXEL && url.pathname === "/ingest/repositories")
 					return new Response(JSON.stringify({ error: "revoked" }), { status: 401 });
 				return baseFetch(input, init);
 			});
@@ -104,12 +104,12 @@ fakes(
 			stubGlobal("fetch", baseFetch);
 
 			writes.served = ["upstream/widget"];
-			// When `/forge` fails temporarily (503), the optional probe is bounded by an AbortSignal and the local review
+			// When `/ingest/repositories` fails temporarily (503), the optional probe is bounded by an AbortSignal and the local review
 			// proceeds.
 			let probeSignal: AbortSignal | null | undefined;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const url = new URL(input);
-				if (url.origin === KIXEL && url.pathname === "/forge") {
+				if (url.origin === KIXEL && url.pathname === "/ingest/repositories") {
 					probeSignal = init?.signal;
 					return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
 				}
@@ -123,9 +123,9 @@ fakes(
 			expect(probeSignal).toBeDefined();
 			stubGlobal("fetch", baseFetch);
 
-			// Before opening a PR, still runs locally without requiring `quest login`.
+			// Before opening a PR, still runs locally without requiring `ingest configuration`.
 			pulls.length = 0;
-			writeTokens(process.env, {});
+			configureIngest(process.env);
 			const noPr = await quest("--root", s.repo, "review", "--new");
 			expect(noPr.code, noPr.stderr).toBe(0);
 			expect(noPr.stdout).toContain(
@@ -143,7 +143,7 @@ fakes("an external contributor without push access cannot --accept findings", as
 	const writes = onGitHub(s.repo, [pull], true);
 	writes.pushAccess = { "upstream/widget": false, "acme/widget": true };
 	writes.served = [];
-	writeTokens(process.env, {});
+	configureIngest(process.env);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
 	try {
 		const first = await quest("--root", s.repo, "review");
@@ -163,13 +163,13 @@ fakes("an external contributor without push access cannot --accept findings", as
 fakes("a fork's own PR records its review without a Worker login", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [], true, [{ number: 5, body: "Own." }]);
-	writeTokens(process.env, {});
+	configureIngest(process.env);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	try {
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code, result.stderr).toBe(0);
 		expect(result.stdout).toContain(
-			`record https://github.com/acme/widget/pull/5; post skipped: this host is not signed in to ${KIXEL}\n`,
+			`record https://github.com/acme/widget/pull/5; post skipped: this host has no ingest configuration\n`,
 		);
 		expect(writes.posts).toHaveLength(0);
 		expect(writes.statuses.map(({ state }) => state)).toEqual(["success"]);
@@ -762,6 +762,7 @@ fakes(
 		const asked: string[] = [];
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			const url = new URL(input);
+			if (url.pathname.startsWith("/ingest/")) return github(new URL(url.pathname, KIXEL), init);
 			if (url.origin !== QUERY) return github(input, init);
 			expect(url.pathname).toBe("/api/query");
 			if (new Headers(init?.headers).get("authorization") !== "Bearer reader")
@@ -785,6 +786,7 @@ fakes(
 			expect((await quest(...sonnet)).code).toBe(0);
 			expect(asked).toEqual([]);
 
+			stubEnv("QUEST_INGEST_TOKEN", "secret");
 			stubEnv("QUEST_INGEST_URL", QUERY);
 			stubEnv("QUEST_QUERY_TOKEN", "reader");
 			// A default review seats no model a writer can outrank, so it reads no writers at all.
@@ -858,9 +860,12 @@ fakes("a review uses the PR's Implementer models when the writer query is unavai
 	onGitHub(s.repo, [pull]);
 	const github = globalThis.fetch;
 	const query = "https://query.test";
+	stubEnv("QUEST_INGEST_TOKEN", "secret");
 	stubEnv("QUEST_INGEST_URL", query);
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname.startsWith("/ingest/"))
+			return github(new URL(new URL(input).pathname, KIXEL), init);
 		if (new URL(input).origin !== query) return github(input, init);
 		return new Response("temporarily unavailable", { status: 530 });
 	});
@@ -1285,7 +1290,7 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 	const writes = onGitHub(s.repo, [{ number: 9, body: "" }]);
 	const fetch = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname === "/reviews"
+		new URL(input).pathname === "/ingest/reviews"
 			? new Response('{"error":"Posted by another person, so only they may replace it."}', { status: 409 })
 			: fetch(input, init),
 	);
@@ -1294,7 +1299,7 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 		expect(result.code).toBe(1);
 		expect(result.stdout).toContain("findings 1\n");
 		expect(result.stderr).toContain(
-			`the round finished, but recording it failed: ${KIXEL}/reviews answered HTTP 409: Posted by another person, so only they may replace it.`,
+			`the round finished, but recording it failed: ${KIXEL}/ingest/reviews answered HTTP 409: Posted by another person, so only they may replace it.`,
 		);
 		// The status went first, so the failed head is attested as such.
 		expect(writes.statuses).toMatchObject([{ state: "failure" }]);
@@ -1522,6 +1527,10 @@ fakes("outcomes ingest refuses alone wait for a later post while the run posts a
 		const worker = globalThis.fetch;
 		const posts: { outcomes: { repository: string }[] }[] = [];
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (String(input) === "https://visibility.example/ingest/repositories") {
+				expect(new Headers(init?.headers).get("authorization")).toBe("Bearer host-token");
+				return Response.json({ repositories: writes.served });
+			}
 			if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
 			const post = JSON.parse(String(init?.body)) as (typeof posts)[number];
 			posts.push(post);
@@ -1568,7 +1577,7 @@ fakes(
 			);
 			const github = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-				new URL(input).pathname === "/reviews"
+				new URL(input).pathname === "/ingest/reviews"
 					? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 					: github(input, init),
 			);
@@ -1619,7 +1628,7 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
 		const github = globalThis.fetch;
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-			new URL(input).pathname === "/reviews"
+			new URL(input).pathname === "/ingest/reviews"
 				? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 				: github(input, init),
 		);

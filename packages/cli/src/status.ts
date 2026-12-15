@@ -5,11 +5,11 @@ import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/ques
  * Stable plain lines: a record type, then space-separated fields, with any free text last. A line break inside a value,
  * which GitHub's check names and texts may hold, prints as `\n`, so every record stays one line.
  */
-export function statusLines(status: Status, shortUrl?: string): string[] {
-	return statusRecords(status, shortUrl).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
+export function statusLines(status: Status): string[] {
+	return statusRecords(status).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
 }
 
-function statusRecords(status: Status, shortUrl?: string): string[] {
+function statusRecords(status: Status): string[] {
 	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
@@ -64,7 +64,6 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 					`starter-hold ${status.starterHold.lastActive} ${status.starterHold.url} last active ${status.starterHold.age}`,
 				]
 			: []),
-		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 	];
 }
 
@@ -94,7 +93,7 @@ function unrecordedLine(unrecorded: Status["unrecorded"]): string {
  * A PR's title, body, and discussion as plain text: `field value` lines, then the body, then each comment and review
  * by time and each review thread with its comments, every post after a `--` line and a header line.
  */
-export function viewLines(view: PullView, shortUrl?: string): string[] {
+export function viewLines(view: PullView): string[] {
 	const post = (header: string, body: string) => ["--", header, ...(body === "" ? [] : [body])];
 	const comment = (c: Comment) => post(`comment ${c.author} ${c.createdAt} ${c.url}`, c.body);
 	const dated = [
@@ -110,7 +109,6 @@ export function viewLines(view: PullView, shortUrl?: string): string[] {
 		`draft ${view.draft}`,
 		`author ${view.author}`,
 		`title ${view.title}`,
-		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 		...post("body", view.body),
 		...dated.flatMap((item) => item.lines),
 		...view.threads.flatMap((t) => [

@@ -1,5 +1,3 @@
-// `quest pr list`: each open PR's changed paths, read through a fake Kixel Quest, from GitHub's GraphQL and REST
-// answers, and the wire they travel in.
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
 import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
@@ -8,16 +6,12 @@ import { type Output, main } from "../packages/cli/src/main";
 import type { GitHub } from "../packages/core/src/github/client";
 import { openPullFiles } from "../packages/core/src/github/files";
 import { configure, initRepository, tempDir } from "./fixture";
-import { FakeKixelQuest, KIXEL, REPOSITORY, kixelEnv } from "./kixel-fakes";
+import { KIXEL, REPOSITORY } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
-let kixel: FakeKixelQuest;
 beforeEach(() => {
-	kixel = new FakeKixelQuest();
-	for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
 	stubEnv("GH_TOKEN", "");
 	stubEnv("GITHUB_TOKEN", "");
-	stubGlobal("fetch", kixel.fetch);
 });
 afterEach(() => {
 	unstubAllEnvs();
@@ -49,7 +43,6 @@ beforeAll(() => {
 describe("quest pr list off GitHub", () => {
 	test("outside a checkout fails", async () => {
 		expect((await cli("--root", tempDir(), "pr", "list")).code).toBe(1);
-		expect(kixel.requests).toEqual([]);
 	});
 
 	test.each(["https://example.com/example/project.git", `${KIXEL}/example/project.git`])(
@@ -60,7 +53,6 @@ describe("quest pr list off GitHub", () => {
 				stdout: "",
 				stderr: "quest: origin does not name a github.com repository\n",
 			});
-			expect(kixel.requests).toEqual([]);
 		},
 	);
 });
@@ -90,8 +82,6 @@ describe("quest pr list in a fork on GitHub", () => {
 		const asked: string[] = [];
 		stubGlobal("fetch", async (input: URL | string, init?: RequestInit & { body?: string }) => {
 			const url = new URL(input);
-			// Kixel Quest does not serve this repository, so the person's own token reads it.
-			if (url.origin === KIXEL) return kixel.fetch(input, init);
 			asked.push(url.pathname);
 			if (url.pathname === "/repos/me/project")
 				return json(info("me/project", { fork: true, parent: info("example/project") }));
@@ -142,7 +132,6 @@ describe("quest pr list in a fork on GitHub", () => {
 		});
 		expect(asked).toContain("graphql example/project");
 		expect(asked).not.toContain("graphql me/project");
-		expect(kixel.requests).toEqual(["GET /forge"]);
 	});
 
 	test("lists the parent's PRs with their triage state as JSON", async () => {
@@ -172,30 +161,6 @@ describe("quest pr list in a fork on GitHub", () => {
 				files: ["quest/m0/a.md"],
 			},
 		]);
-	});
-
-	test("reads files through the Kixel Quest serving the upstream, never GitHub's lists or a minted token", async () => {
-		stubEnv("GH_TOKEN", "token");
-		kixel.served = ["example/project"];
-		const pull = kixel.add({ branch: "quest/m0/a", files: ["quest/m0/a.md"] });
-		const asked: string[] = [];
-		stubGlobal("fetch", async (input: URL | string, init?: RequestInit) => {
-			const url = new URL(input);
-			if (url.origin === KIXEL) return kixel.fetch(input, init);
-			asked.push(url.pathname);
-			if (url.pathname === "/repos/example/project") return json(info("example/project"));
-			if (url.pathname === "/repos/example/project/contents/quest/README.md") return json({});
-			throw new Error(`unexpected request ${url.pathname}`);
-		});
-		const work = checkout("https://github.com/example/project.git");
-
-		expect(await cli("--root", work, "pr", "list")).toEqual({
-			code: 0,
-			stdout: `file ${kixel.url(pull.number)} quest/m0/a.md\n`,
-			stderr: "",
-		});
-		expect(kixel.requests).toEqual(["GET /forge", "POST /forge/files"]);
-		expect(asked).toEqual(["/repos/example/project"]);
 	});
 });
 
