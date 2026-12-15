@@ -134,7 +134,7 @@ export interface Removal {
 /** A dropped PR's failure for the watcher. The merge queue applies its own method, so its plan names none. */
 interface QueueFailure {
 	/** The dropped head as the pick's one entry, on the base it was built on. */
-	plan: Omit<Plan, "method">;
+	plan: Omit<Plan, "method" | "required">;
 	reason: Reason;
 }
 

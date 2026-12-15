@@ -550,7 +550,55 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			expect(await pass()).toEqual(["waiting 1"]);
 			expect(queued(forge)).toBeNull();
 			expect(shown(forge)[1]).toBe("queued Waiting");
-			expect(warnings.some((line) => line.includes("is ambiguous"))).toBe(true);
+			expect(warnings.filter((line) => line.includes("is ambiguous"))).toHaveLength(1);
+			// Unchanged misconfigurations do not repeat the same warning every pass.
+			expect(await pass()).toEqual([]);
+			expect(warnings.filter((line) => line.includes("is ambiguous"))).toHaveLength(1);
+		});
+
+		test("admission and candidate verification share one requirements snapshot per pass", async () => {
+			const { forge, pass, intercept } = queueSetup({ candidateChecks: [parseCandidateCheck("Queue")] });
+			forge.repo.required = ["quest land"];
+			forge.repo.rules = [
+				{
+					type: "required_status_checks",
+					ruleset_id: 2,
+					parameters: { required_status_checks: [{ context: "lint", integration_id: 99 }] },
+				},
+			];
+			const pull = forge.pull(
+				"Race",
+				{ "race.txt": "r\n" },
+				{ pull: { runs: [{ name: "lint", conclusion: "SUCCESS", url: "https://ci.test/lint", app: 99 }] } },
+			);
+			const base = forge.main();
+			let ruleReads = 0;
+			intercept.push((url, real) => {
+				if (url.includes("/rules/branches/main")) ruleReads++;
+				return real();
+			});
+			expect(await pass()).toEqual(["building 1"]);
+			expect(ruleReads).toBe(1);
+			const tip = queued(forge)!;
+
+			// Active candidate passes lint; maintainer then adds candidate-only Queue to the ruleset before the next pass.
+			reportContext(forge, { name: "lint", conclusion: "SUCCESS", url: "https://ci.test/lint-ok", app: 99 }, tip);
+			requireQueue(forge, [{ context: "lint", integration_id: 99 }]);
+			ruleReads = 0;
+			expect(await pass()).toEqual([]);
+			// One ruleset snapshot fed both admission (which waived Queue on the PR head) and candidate verification (which refused advance).
+			expect(ruleReads).toBe(1);
+			expect(queued(forge)).toBe(tip);
+			expect(forge.main()).toBe(base);
+
+			reportContext(
+				forge,
+				{ name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/q-ok", app: ACTIONS_APP },
+				tip,
+			);
+			expect(await pass()).toEqual(["landed 1"]);
+			expect(forge.main()).toBe(tip);
+			expect(pull.merged).toBe(true);
 		});
 	});
 

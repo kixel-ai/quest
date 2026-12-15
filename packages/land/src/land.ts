@@ -126,6 +126,8 @@ export interface Plan {
 	/** How the gate lands each PR. */
 	method: LandMethod;
 	base: { ref: string; sha: string };
+	/** All checks required on the base besides `quest land`, from the same ruleset snapshot that judged admission. */
+	required: RequiredCheck[];
 	/** Queued PRs in enqueue order. */
 	queue: Entry[];
 	eject: Ejection[];
@@ -293,50 +295,43 @@ export function parseCandidateCheck(value: string): CandidateCheck {
 }
 
 /**
- * Resolve explicit candidate-only declarations against the watched base's required checks (excluding `quest land`).
- * Only unambiguous matches against `baseChecks` are classified as candidate-only; unknown or ambiguous declarations
- * waive nothing and are reported so affected picks keep waiting.
+ * Filter `baseChecks` (the watched base's required checks excluding `quest land`) for own-queue PR-head admission
+ * using explicit candidate-only declarations. Only unambiguous matches are omitted from `admission`; unknown,
+ * app-mismatched, or ambiguous declarations waive nothing and return distinct operator warnings so affected picks
+ * keep waiting.
  */
-export function resolveCandidateChecks(
+export function admissionChecks(
 	baseChecks: readonly RequiredCheck[],
 	declared: readonly CandidateCheck[],
-): { candidateOnly: RequiredCheck[]; unknown: CandidateCheck[]; ambiguous: CandidateCheck[] } {
+	target: string,
+): { admission: RequiredCheck[]; warnings: string[] } {
+	const matched = new Set<RequiredCheck>();
 	const ambiguousNames = new Set<string>();
-	const unknown: CandidateCheck[] = [];
-	const ambiguous: CandidateCheck[] = [];
-	const matched: RequiredCheck[] = [];
+	const warnings = new Set<string>();
 	for (const item of declared) {
-		if (item.name.trim() === "" || item.name === LAND_CHECK) {
-			unknown.push(item);
-			continue;
-		}
+		const label = formatCandidateCheck(item);
+		const byName = baseChecks.filter((check) => check.name === item.name);
 		if (item.source === "unique") {
-			const found = baseChecks.filter((check) => check.name === item.name);
-			if (found.length === 0) unknown.push(item);
-			else if (found.length > 1) {
+			if (byName.length === 1) matched.add(byName[0]!);
+			else if (byName.length > 1) {
 				ambiguousNames.add(item.name);
-				ambiguous.push(item);
-			} else matched.push(found[0]!);
-		} else if (item.app !== null && (!Number.isSafeInteger(item.app) || item.app <= 0)) {
-			unknown.push(item);
+				warnings.add(
+					`quest land: candidate-only check ${label} is ambiguous on ${target}; pin it with "(from app <id|any>)"`,
+				);
+			} else warnings.add(`quest land: candidate-only check ${label} is not required on ${target}`);
 		} else {
-			const found = baseChecks.filter((check) => check.name === item.name && check.app === item.app);
-			if (found.length === 1) matched.push(found[0]!);
-			else unknown.push(item);
+			const exact = byName.find((check) => check.app === item.app);
+			if (exact) matched.add(exact);
+			else if (byName.length > 0) {
+				const sources = byName.map((check) => (check.app === null ? "any" : String(check.app))).join(", ");
+				warnings.add(
+					`quest land: candidate-only check ${label} does not match ${target}, which requires ${item.name} from app ${sources}`,
+				);
+			} else warnings.add(`quest land: candidate-only check ${label} is not required on ${target}`);
 		}
 	}
-	// If any declaration for a context name was ambiguous, waive none of that name's checks.
-	const candidateOnly = matched.filter(
-		(check, index) =>
-			!ambiguousNames.has(check.name) &&
-			matched.findIndex((other) => other.name === check.name && other.app === check.app) === index,
-	);
-	const dedupe = (items: CandidateCheck[]) =>
-		items.filter(
-			(item, index) =>
-				items.findIndex((other) => formatCandidateCheck(other) === formatCandidateCheck(item)) === index,
-		);
-	return { candidateOnly, unknown: dedupe(unknown), ambiguous: dedupe(ambiguous) };
+	const admission = baseChecks.filter((check) => !matched.has(check) || ambiguousNames.has(check.name));
+	return { admission, warnings: [...warnings] };
 }
 
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
@@ -405,19 +400,9 @@ export async function resolveQueue(
 			object(rule.parameters).required_review_thread_resolution === true,
 	);
 	const baseChecks = needs.checks.filter((check) => check.name !== LAND_CHECK);
-	const resolved = resolveCandidateChecks(baseChecks, candidateChecks ?? []);
-	for (const item of resolved.unknown)
-		deps.warn(`quest land: candidate-only check ${formatCandidateCheck(item)} is not required on ${name}'s ${ref}`);
-	for (const item of resolved.ambiguous)
-		deps.warn(
-			`quest land: candidate-only check ${formatCandidateCheck(item)} is ambiguous on ${name}'s ${ref}; pin it with "(from app <id|any>)"`,
-		);
-	const required: Needs = {
-		checks: baseChecks.filter(
-			(check) => !resolved.candidateOnly.some((waived) => waived.name === check.name && waived.app === check.app),
-		),
-		workflows: needs.workflows,
-	};
+	const { admission, warnings } = admissionChecks(baseChecks, candidateChecks ?? [], `${name}'s ${ref}`);
+	for (const warning of warnings) deps.warn(warning);
+	const required: Needs = { checks: admission, workflows: needs.workflows };
 
 	let sha: string | undefined;
 	const nodes: ObjectValue[] = [];
@@ -444,6 +429,7 @@ export async function resolveQueue(
 		repository: name,
 		method: target.method,
 		base: { ref, sha: sha! },
+		required: baseChecks,
 		queue: [],
 		eject: [],
 		waiting: [],

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { ACTIONS_APP, type Pull } from "../../../test/github";
 import { commandEnvironment } from "../../cli/src/land";
-import { UPHELD, mergeBase, parseCandidateCheck, resolveCandidateChecks, resolveQueue } from "../src/land";
+import { UPHELD, admissionChecks, mergeBase, parseCandidateCheck, resolveQueue } from "../src/land";
 
 import { pin } from "../../core/src/github/land";
 import { GitHub, requirements } from "../../core/src/github/client";
@@ -615,11 +615,15 @@ describe("quest land", () => {
 		expect(mixedAmbiguous.plan.queue).toEqual([]);
 		expect(mixedAmbiguous.plan.waiting).toHaveLength(2);
 
-		// Unknown context name or wrong app ID -> waives nothing -> keeps waiting.
+		// Unknown context name or wrong app ID -> waives nothing -> keeps waiting, with distinct mismatch diagnostics.
 		const unknown = await run(["Other", "Queue (from app 777)", "Queue (from app any)"]);
 		expect(unknown.plan.queue).toEqual([]);
 		expect(unknown.plan.waiting).toHaveLength(2);
-		expect(unknown.warnings).toHaveLength(3);
+		expect(unknown.warnings).toEqual([
+			"quest land: candidate-only check Other is not required on upstream/project's main",
+			`quest land: candidate-only check Queue (from app 777) does not match upstream/project's main, which requires Queue from app ${ACTIONS_APP}, 99`,
+			`quest land: candidate-only check Queue (from app any) does not match upstream/project's main, which requires Queue from app ${ACTIONS_APP}, 99`,
+		]);
 
 		// Pinning the exact App disambiguates: waives only ACTIONS_APP while still requiring app 99 on the PR head.
 		const pinned = await run([`Queue (from app ${ACTIONS_APP})`]);
@@ -628,19 +632,22 @@ describe("quest land", () => {
 		expect(pinned.plan.waiting?.map(({ entry, pending }) => [entry.number, pending])).toEqual([
 			[1, ["Queue (from app 99)"]],
 		]);
+		expect(pinned.plan.required).toEqual([
+			{ name: "Queue", app: ACTIONS_APP },
+			{ name: "Queue", app: 99 },
+		]);
 
-		// Programmatic invalid entries (empty, quest land, non-positive app) also waive nothing.
+		// Case mismatch waives nothing.
 		expect(
-			resolveCandidateChecks(
+			admissionChecks(
 				[{ name: "Queue", app: ACTIONS_APP }],
-				[
-					{ name: "", source: "unique" },
-					{ name: "quest land", source: "unique" },
-					{ name: "Queue", source: "pinned", app: 0 },
-					{ name: "queue", source: "unique" },
-				],
+				[{ name: "queue", source: "unique" }],
+				"repo's main",
 			),
-		).toMatchObject({ candidateOnly: [], ambiguous: [] });
+		).toEqual({
+			admission: [{ name: "Queue", app: ACTIONS_APP }],
+			warnings: ["quest land: candidate-only check queue is not required on repo's main"],
+		});
 	});
 });
 

@@ -97,6 +97,8 @@ export interface OwnQueue extends Recovery {
 	pruned?: boolean;
 	/** Each waiting pick's `head base` this process last checked against the base, so it checks and logs once per pair. */
 	triaged?: Map<number, string>;
+	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
+	warnedChecks?: Set<string>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -1076,15 +1078,31 @@ export async function ownPass(
 		again = true;
 	}
 
-	const required = (await requirements(github, repository, base)).checks.filter((check) => check.name !== LAND_CHECK);
+	const seenWarnings = new Set<string>();
+	const plan = await resolveQueue(
+		repository,
+		{ base, method: queue.method },
+		{
+			...deps,
+			warn: (message) => {
+				if (message.startsWith("quest land: candidate-only check ")) {
+					seenWarnings.add(message);
+					if (queue.warnedChecks?.has(message)) return;
+				}
+				deps.warn(message);
+			},
+		},
+		{
+			carried: (number, head) => carriedBy(state, number, head),
+			candidateChecks: queue.candidateChecks,
+		},
+	);
+	queue.warnedChecks = seenWarnings;
+	const required = plan.required;
 	if (required.length === 0)
 		throw new Error(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
-	const plan = await resolveQueue(repository, { base, method: queue.method }, deps, {
-		carried: (number, head) => carriedBy(state, number, head),
-		candidateChecks: queue.candidateChecks,
-	});
 	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.
 		const paused = requeuedHeads(state, item.number);
