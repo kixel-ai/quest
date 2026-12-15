@@ -1,4 +1,5 @@
 // Only the runner sees a writable checkout. Both models read the same pristine export and diff.
+import type { Readable } from "node:stream";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -125,7 +126,40 @@ function parseRuling(value: unknown): Ruling | null {
 	return { verdict: r.verdict, reason: r.reason };
 }
 
-// Drain both pipes even after the diagnostic window fills, so noisy builds cannot block or exhaust the parent.
+/** Collect the command output separately from sandbox startup diagnostics. */
+export function diagnostics(stdout: Readable, stderr: Readable, marker?: string, failure?: string) {
+	let setup = marker === undefined ? undefined : "";
+	let tail = "";
+	let matched = false;
+	for (const pipe of [stdout, stderr]) {
+		let overlap = "";
+		pipe.setEncoding("utf8");
+		pipe.on("data", (chunk: string) => {
+			if (setup !== undefined && pipe === stderr) {
+				const output = setup + chunk;
+				const boundary = marker + "\n";
+				const index = output.indexOf(boundary);
+				if (index < 0) {
+					setup = output.slice(-8192);
+					return;
+				}
+				setup = undefined;
+				chunk = output.slice(index + boundary.length);
+			}
+			tail = (tail + chunk).slice(-8192);
+			if (failure && !matched) {
+				const window = overlap + chunk;
+				matched = window.includes(failure);
+				overlap = window.slice(Math.max(0, window.length - failure.length + 1));
+			}
+		});
+	}
+	return () => {
+		if (setup !== undefined) throw new SandboxError(setup.trim() || "setup failed");
+		return { tail, matched };
+	};
+}
+
 async function command(
 	runtime: Runtime,
 	cwd: string,
@@ -139,7 +173,6 @@ async function command(
 	const linux = process.platform === "linux";
 	const marker = randomUUID();
 	const windows = process.platform === "win32";
-	let started = windows;
 	const command = windows
 		? args
 		: sandbox(runtime.entry, cwd, { ...env, QUEST_GATE_ADMITTED: "1" }, libraries, [
@@ -148,7 +181,7 @@ async function command(
 				'cd "$1"; if ( : < "$2" ) 2>/dev/null; then exit 125; fi; echo "$3" >&2; shift 3; ' +
 					// Linux namespace init must handle signals and reap the command instead of becoming it.
 					(linux
-						? `trap 'exit 143' TERM; trap 'exit 130' INT; rc=0; "$@" || rc=$?; exit "$rc"`
+						? `trap 'kill -TERM "$pid" || :; exit 143' TERM; trap 'kill -INT "$pid" || :; exit 130' INT; "$@" & pid=$!; wait "$pid"`
 						: 'exec "$@"'),
 				"break",
 				cwd,
@@ -161,29 +194,7 @@ async function command(
 		env: windows ? env : { ...process.env, QUEST_GATE_STAGE: "finish" },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	let tail = "";
-	let matched = false;
-	for (const pipe of [child.stdout, child.stderr]) {
-		let overlap = "";
-		pipe.setEncoding("utf8");
-		pipe.on("data", (chunk: string) => {
-			if (!started && pipe === child.stderr) {
-				const output = overlap + chunk;
-				started = output.includes(marker + "\n");
-				overlap = started ? "" : output.slice(-marker.length);
-				if (started) {
-					tail = "";
-					chunk = output.split(marker + "\n")[1]!;
-				}
-			}
-			tail = (tail + chunk).slice(-8192);
-			if (failure && !matched && (started || pipe === child.stdout)) {
-				const window = overlap + chunk;
-				matched = window.includes(failure);
-				overlap = window.slice(Math.max(0, window.length - failure.length + 1));
-			}
-		});
-	}
+	const finish = diagnostics(child.stdout, child.stderr, windows ? undefined : marker, failure);
 	const stop = () => {
 		child.kill("SIGTERM");
 	};
@@ -194,9 +205,9 @@ async function command(
 			child.once("close", resolve);
 		});
 		runtime.signal.throwIfAborted();
-		if (!started) throw new SandboxError(tail.trim() || "setup failed");
+		const output = finish();
 		if (code === null) throw new Error("gate terminated");
-		return { args, code, tail, matched };
+		return { args, code, ...output };
 	} finally {
 		runtime.signal.removeEventListener("abort", stop);
 	}

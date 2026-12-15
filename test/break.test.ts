@@ -9,7 +9,8 @@ import { userInfo } from "node:os";
 import { cpSync, chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach } from "bun:test";
-import { checkBreaker, reproduce } from "../packages/cli/src/break";
+import { PassThrough } from "node:stream";
+import { checkBreaker, diagnostics, reproduce } from "../packages/cli/src/break";
 import { privateTranscript, saveStarted } from "../packages/cli/src/routing";
 import type { Stopped } from "../packages/cli/src/send";
 import { fakes, git, quest, questFrom, setup, write } from "./review-fakes";
@@ -364,6 +365,35 @@ fakes("corrupt hunk counts are invalid proposals", async () => {
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, patch: probe.patch.replace("+1 @@", "+1,2 @@") }));
 	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
 });
+
+test("stdout survives a split startup marker on stderr", () => {
+	const stdout = new PassThrough();
+	const stderr = new PassThrough();
+	const finish = diagnostics(stdout, stderr, "ready", "wrong x");
+	stderr.write("setup\nrea");
+	stdout.write("wrong ");
+	stderr.end("dy\n");
+	stdout.end("x");
+	expect(finish()).toEqual({ tail: "wrong x", matched: true });
+});
+
+test.skipIf(process.platform !== "linux")(
+	"namespace init handles TERM while its command is running",
+	async () => {
+		const { target, runtime } = fixture();
+		const result = await reproduce(
+			target.root,
+			target.head,
+			{
+				...probe,
+				build: ["sh", "-ec", 'test "$PPID" = 1; kill -TERM "$PPID"; exec sleep 60'],
+			},
+			{ ...runtime, signal: AbortSignal.timeout(5000) },
+		);
+		expect(result).toMatchObject({ stage: "build", code: 143 });
+	},
+	15000,
+);
 
 fakes("generated commands can build and nest gates but cannot reach host files, processes or sockets", async () => {
 	const {
