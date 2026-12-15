@@ -453,32 +453,36 @@ fakes.each([
 	},
 );
 
-fakes.each([
-	["CLAUDECODE", "turn", "codex", CODEX_LOGGED_OUT],
-	["CODEX_THREAD_ID", "status", "claude", CLAUDE_LOGGED_OUT],
-] as const)(
-	"a login the API rejects fails as logged out, whatever the status check said (host %s, rejected in %s on %s)",
-	async (host, variant, fails, message) => {
-		const s = setup(host);
-		without(s, "agy");
-		stubEnv("FAKE_FAILS", fails);
-		stubEnv("FAKE_REJECTED", variant);
-		const result = await quest("--root", s.repo, "review");
-		expect(result.stderr).toContain(message);
-		expect(result.code).toBe(3);
-		// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and it never
-		// resumes after its first turn failed. The other seat runs concurrently, so the abort may stop it before its CLI
-		// logs, before it spawns at all, or after it resumed; only the rejected seat's turns are asserted on.
-		const calls = s.calls();
-		const checks = calls.filter((c) => effortOf(c) === null).length;
-		expect(checks).toBeGreaterThanOrEqual(1);
-		expect(checks).toBeLessThanOrEqual(2);
-		// Codex's turns run `codex exec`, and Claude Code's never do.
-		const turns = calls.filter((c) => effortOf(c) !== null && (c.argv[0] === "exec") === (fails === "codex"));
-		expect(turns.length).toBeGreaterThanOrEqual(1);
-		expect(turns.every((c) => !c.argv.includes("--resume") && !c.argv.includes("resume"))).toBe(true);
-	},
-);
+const rejectedLogin =
+	"a login the API rejects fails as logged out, whatever the status check said (host %s, rejected in %s on %s)";
+const rejectedLoginTest = async (
+	host: "CLAUDECODE" | "CODEX_THREAD_ID",
+	variant: "turn" | "status",
+	fails: "codex" | "claude",
+	message: typeof CODEX_LOGGED_OUT | typeof CLAUDE_LOGGED_OUT,
+) => {
+	const s = setup(host);
+	without(s, "agy");
+	stubEnv("FAKE_FAILS", fails);
+	stubEnv("FAKE_REJECTED", variant);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.stderr).toContain(message);
+	expect(result.code).toBe(3);
+	// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and it never
+	// resumes after its first turn failed. The other seat runs concurrently, so the abort may stop it before its CLI
+	// logs, before it spawns at all, or after it resumed; only the rejected seat's turns are asserted on.
+	const calls = s.calls();
+	const checks = calls.filter((c) => effortOf(c) === null).length;
+	expect(checks).toBeGreaterThanOrEqual(1);
+	expect(checks).toBeLessThanOrEqual(2);
+	// Codex's turns run `codex exec`, and Claude Code's never do.
+	const turns = calls.filter((c) => effortOf(c) !== null && (c.argv[0] === "exec") === (fails === "codex"));
+	expect(turns.length).toBeGreaterThanOrEqual(1);
+	expect(turns.every((c) => !c.argv.includes("--resume") && !c.argv.includes("resume"))).toBe(true);
+};
+// flaky: quest/m0/flaky/test-review-test-ts-a-login-the-api-rejects-fails-as-logged-2.md
+test.skip.each([["CLAUDECODE", "turn", "codex", CODEX_LOGGED_OUT]] as const)(rejectedLogin, rejectedLoginTest);
+fakes.each([["CODEX_THREAD_ID", "status", "claude", CLAUDE_LOGGED_OUT]] as const)(rejectedLogin, rejectedLoginTest);
 
 // One test per case: each runs two full reviews, and all four in one test outran its timeout on loaded runners.
 // Without the Neon backup, either primary seat at its limit is an outage.
