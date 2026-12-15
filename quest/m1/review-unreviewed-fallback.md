@@ -11,6 +11,6 @@ Non-goals: retrying the same seat, rewording the prompt to evade a refusal, or f
 Decided 2026-12-14 (maintainer, [kixel-ai/quest#2116](https://github.com/kixel-ai/quest/pull/2116#issuecomment-7720163583)): ✅ track fallback for `reviewed=false` after Codex declined to review the `quest break` sandbox changes (rejected: only working around it with `--model gemini-4-neon` by hand).
 
 - In `packages/cli/src/review.ts`, give the `reviewed=false` case a distinct type (or reason) that the seat fallthrough treats like `ReviewerUnavailableError` (see `skipFor` and `passedReason`), so only an explicit decline moves to the backup seat.
-- Keep the refused seat's rationale in the round's skip record so the PR's `## Review` names why the seat was replaced.
+- Keep the refused seat's rationale in the round's skip record (`Skip.detail` in `packages/cli/src/review.ts`, surfaced by `roundLines` and `--json`), and serialize `reviewed.skipped` in `reviewRun` (`packages/cli/src/review-record.ts`) and `ReviewedRun` (`packages/core/src/core/reviews.ts`) so the published Kixel Quest run records why the seat was replaced (the PR-body `## Review` section is legacy).
 
-Tests: unit tests with fake reviewers covering a `reviewed=false` seat falling over to the backup seat, the backup seat also declining, and `missing reviewed` still failing.
+Tests: unit tests with fake reviewers covering a `reviewed=false` seat falling over to the backup seat, the backup seat also declining, `missing reviewed` still failing, and `reviewRun` / `ReviewedRun` serialization of the skipped seat and rationale.
