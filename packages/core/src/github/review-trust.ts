@@ -24,7 +24,7 @@ import {
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { history } from "./history";
-import { canPush, pullAuthor } from "./signals";
+import { pullAuthor, writersOf } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -234,19 +234,36 @@ export async function writerComments(github: GitHubReader, pr: PullRequest): Pro
 		const on = typeof thread.line === "number" ? `${path}:${thread.line}` : path;
 		for (const row of array(object(thread.comments).nodes)) rows.push({ row, at: row.createdAt, on });
 	}
-	const writers = new Map<string, boolean>();
-	const found: WriterComment[] = [];
+	const eligible: {
+		login: string;
+		at: string;
+		on?: string;
+		body: string;
+		actor: ObjectValue;
+		association: unknown;
+	}[] = [];
 	for (const { row, at, on } of rows) {
 		const body = typeof row.body === "string" ? row.body.trim() : "";
 		const user = row.author == null ? null : object(row.author);
 		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
-		const login = string(user.login);
-		const association = row.authorAssociation;
-		const key = `${login.toLowerCase()}:${String(association)}`;
-		if (!writers.has(key)) writers.set(key, await canPush(github, pr, { login, bot: false, association }));
-		if (!writers.get(key)) continue;
-		found.push({ login, at, ...(on !== undefined && { on }), body });
+		eligible.push({
+			login: string(user.login),
+			at,
+			...(on !== undefined && { on }),
+			body,
+			actor: user,
+			association: row.authorAssociation,
+		});
 	}
+	const writers = await writersOf(
+		github,
+		pr,
+		eligible.map(({ actor, association }) => ({ actor, association })),
+		"contributor",
+	);
+	const found = eligible
+		.filter(({ login }) => writers.has(login))
+		.map(({ login, at, on, body }) => ({ login, at, ...(on !== undefined && { on }), body }));
 	return boundComments(found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)));
 }
 

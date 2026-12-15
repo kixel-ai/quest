@@ -161,16 +161,35 @@ export interface Account {
 }
 
 /**
- * Whether `account` can push to `repository`. An author association of OWNER can; MEMBER and COLLABORATOR may only
- * read, so their permission is read; any other association, and any bot, cannot. A failed read throws, so no failure
- * makes an account a writer.
+ * How {@link canPush} handles an unreadable collaborator lookup (such as HTTP 403 from a token without push access):
+ * `"throw"` (the default, used by landing gates) always throws; `"contributor"` fails closed to false for associations
+ * other than MEMBER and COLLABORATOR so read-only contributor commands keep working, while still throwing for MEMBER
+ * and COLLABORATOR.
  */
-export async function canPush(client: GitHubReader, repository: Repository, account: Account): Promise<boolean> {
-	if (account.bot) return false;
+export type UnreadableAccess = "throw" | "contributor";
+
+/**
+ * Whether `account` can push to `repository`. Bots and deleted (`ghost`) accounts never can; an author association of
+ * OWNER always can. Every other association — including MEMBER, COLLABORATOR, CONTRIBUTOR, and NONE — queries
+ * {@link permission}, because repo-scoped GitHub App tokens without org `members: read` mask org owners and team
+ * members as CONTRIBUTOR or NONE on repositories where they are not direct collaborators, while MEMBER and
+ * COLLABORATOR may only hold read access. Server and transport errors always throw; unreadable lookups follow
+ * `unreadable`, defaulting to `"throw"` so no failure silently drops a writer on landing gates.
+ */
+export async function canPush(
+	client: GitHubReader,
+	repository: Repository,
+	account: Account,
+	unreadable: UnreadableAccess = "throw",
+): Promise<boolean> {
+	if (account.bot || !account.login || account.login.toLowerCase() === "ghost") return false;
 	if (account.association === "OWNER") return true;
-	if (account.association !== "MEMBER" && account.association !== "COLLABORATOR") return false;
 	const result = await permission(client, repository, account.login);
-	if ("unreadable" in result) throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
+	if ("unreadable" in result) {
+		if (unreadable === "contributor" && account.association !== "MEMBER" && account.association !== "COLLABORATOR")
+			return false;
+		throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
+	}
 	return result.kind === "write";
 }
 
@@ -180,33 +199,63 @@ export interface Author {
 	access: "write" | "read";
 }
 
-/** The access of a PR's GraphQL `author`, or null when GitHub shows none, as for a deleted account. */
+/**
+ * The access of a PR's GraphQL `author`, or null when GitHub shows none, as for a deleted account. Defaults to
+ * `unreadable = "contributor"` so contributor-facing reads fail closed to `"read"` for non-MEMBER/COLLABORATOR authors
+ * when the token cannot read collaborators.
+ */
 export async function authorAccess(
 	client: GitHubReader,
 	repository: Repository,
 	author: unknown,
 	association: unknown,
+	unreadable: UnreadableAccess = "contributor",
 ): Promise<Author | null> {
 	const name = login(author);
 	if (name === null) return null;
-	const writer = await canPush(client, repository, { login: name, bot: isBot(author), association });
+	const writer = await canPush(client, repository, { login: name, bot: isBot(author), association }, unreadable);
 	return { login: name, access: writer ? "write" : "read" };
 }
 
-/** Which of `actors` can push to `repository`. */
-async function writersOf(
+const associationRank = (association: unknown): number => {
+	if (association === "OWNER") return 2;
+	if (association === "MEMBER" || association === "COLLABORATOR") return 1;
+	return 0;
+};
+
+/**
+ * Which of `actors` can push to `repository`. Bots never can; human logins are deduplicated case-insensitively,
+ * keeping the strongest association seen (`OWNER` > `MEMBER`/`COLLABORATOR` > other) so a weaker entry never hides an
+ * OWNER short-circuit or a MEMBER/COLLABORATOR unreadable-permission failure.
+ */
+export async function writersOf(
 	client: GitHubReader,
 	repository: Repository,
 	actors: { actor: unknown; association: unknown }[],
+	unreadable: UnreadableAccess = "throw",
 ): Promise<Set<string>> {
 	const writers = new Set<string>();
-	const asked = new Set<string>();
+	const byLogin = new Map<string, { names: Set<string>; association: unknown; rank: number }>();
 	for (const { actor, association } of actors) {
 		const name = login(actor);
-		const key = `${name}\0${String(association)}`;
-		if (name === null || asked.has(key)) continue;
-		asked.add(key);
-		if (await canPush(client, repository, { login: name, bot: isBot(actor), association })) writers.add(name);
+		if (name === null || isBot(actor)) continue;
+		const key = name.toLowerCase();
+		const rank = associationRank(association);
+		const prior = byLogin.get(key);
+		if (!prior) {
+			byLogin.set(key, { names: new Set([name]), association, rank });
+		} else {
+			prior.names.add(name);
+			if (rank > prior.rank) {
+				prior.association = association;
+				prior.rank = rank;
+			}
+		}
+	}
+	for (const { names, association } of byLogin.values()) {
+		const canonical = names.values().next().value!;
+		if (await canPush(client, repository, { login: canonical, bot: false, association }, unreadable))
+			for (const name of names) writers.add(name);
 	}
 	return writers;
 }
@@ -325,6 +374,7 @@ export async function readSignals(
 	repository: Repository,
 	numbers: number[],
 	carried?: ReadonlyMap<number, Carried>,
+	options?: { unreadable?: UnreadableAccess },
 ): Promise<Map<number, { head: string; signals: Signal[] }>> {
 	const pulls = await readActivity(client, repository, numbers);
 	for (const [number, pull] of pulls)
@@ -339,7 +389,7 @@ export async function readSignals(
 			})),
 		),
 	]);
-	const writers = await writersOf(client, repository, actors);
+	const writers = await writersOf(client, repository, actors, options?.unreadable);
 	const read = new Map<number, { head: string; signals: Signal[] }>();
 	const byPull = new Map<number, { pull: Activity; found: Found[] }>();
 	const needed = new Map<string, { key: string; number: number; commit: string }>();

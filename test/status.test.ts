@@ -1370,30 +1370,64 @@ describe("author", () => {
 	};
 	const user = (login: string) => ({ __typename: "User", login });
 
-	test("names an owner a writer, and an outsider or a bot a reader, without asking the permission API", async () => {
+	test("names an owner a writer, and a bot or ghost a reader, without asking the permission API", async () => {
 		expect(await read({ author: user("kixelated"), authorAssociation: "OWNER" })).toEqual({
 			line: "author kixelated write",
-			asked: [],
-		});
-		expect(await read({ author: user("stranger"), authorAssociation: "NONE" })).toEqual({
-			line: "author stranger read",
 			asked: [],
 		});
 		expect(await read({ author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE" })).toEqual({
 			line: "author dependabot[bot] read",
 			asked: [],
 		});
+		expect(await read({ author: user("ghost"), authorAssociation: "NONE" })).toEqual({
+			line: "author ghost read",
+			asked: [],
+		});
 	});
 
-	test("reads a member's permission, so a member who can only read is a reader", async () => {
+	test("reads every non-owner human's permission, even when authorAssociation hides org membership", async () => {
 		const member = { author: user("writer"), authorAssociation: "MEMBER" };
 		expect(await read(member, { writer: "write" })).toEqual({ line: "author writer write", asked: ["writer"] });
 		expect(await read(member, { writer: "read" })).toEqual({ line: "author writer read", asked: ["writer"] });
 		expect(await read(member, {})).toEqual({ line: "author writer read", asked: ["writer"] });
+		// Repo-scoped App tokens without org `members: read` report org owners/members as CONTRIBUTOR or NONE.
+		expect(
+			await read({ author: user("kixelated"), authorAssociation: "CONTRIBUTOR" }, { kixelated: "admin" }),
+		).toEqual({
+			line: "author kixelated write",
+			asked: ["kixelated"],
+		});
+		expect(await read({ author: user("kixelated"), authorAssociation: "NONE" }, { kixelated: "write" })).toEqual({
+			line: "author kixelated write",
+			asked: ["kixelated"],
+		});
+		expect(
+			await read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: "read" }),
+		).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
+		expect(await read({ author: user("stranger"), authorAssociation: "NONE" }, {})).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
 	});
 
-	test("fails where the permission cannot be read, never naming the author a writer", async () => {
+	test("fails where the permission cannot be read for a member or on server error, and fails closed for a contributor token", async () => {
 		await expect(read({ author: user("writer"), authorAssociation: "MEMBER" }, { writer: 500 })).rejects.toThrow();
+		await expect(read({ author: user("writer"), authorAssociation: "MEMBER" }, { writer: 403 })).rejects.toThrow();
+		await expect(
+			read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: 500 }),
+		).rejects.toThrow();
+		// A contributor whose token cannot read collaborators (403) still gets read access for NONE/CONTRIBUTOR.
+		expect(await read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: 403 })).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
+		expect(await read({ author: user("stranger"), authorAssociation: "NONE" }, { stranger: 403 })).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
 	});
 
 	test("prints - for a deleted account", async () => {

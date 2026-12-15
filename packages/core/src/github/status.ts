@@ -249,7 +249,7 @@ export async function pullRequestStatus(
 	const signaled =
 		known.signals?.head === first!.headRefOid
 			? known.signals
-			: (await readSignals(github, pr, [pr.number])).get(pr.number)!;
+			: (await readSignals(github, pr, [pr.number], undefined, { unreadable: "contributor" })).get(pr.number)!;
 	if (signaled.head !== first!.headRefOid)
 		throw new Error("the PR head changed while reading its signals; rerun quest status");
 	status.signals = signaled.signals;
@@ -285,7 +285,10 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 		const numbers = pulls
 			.filter((each) => `${each.owner}/${each.repo}`.toLowerCase() === key)
 			.map((each) => each.number);
-		signals.set(key, await readSignals(github, pull, [...new Set(numbers)]));
+		signals.set(
+			key,
+			await readSignals(github, pull, [...new Set(numbers)], undefined, { unreadable: "contributor" }),
+		);
 	}
 	const required = new Map<string, Promise<Needs>>();
 	const access = new Map<string, Promise<Author | null>>();

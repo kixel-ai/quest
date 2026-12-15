@@ -81,10 +81,16 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 		head,
 	});
 	expect(await selected.body()).toBe(pull.body!);
-	expect(requests).toEqual(["/graphql"]);
+	// One ReviewPreflight GraphQL request plus collaborator permission check for the non-OWNER author.
+	expect(requests).toEqual(["/graphql", "/graphql"]);
 	pull.body = "edited";
 	await expect(selected.verify("PR body for security review")).rejects.toThrow("body changed");
-	expect(requests.slice(1)).toEqual(["/graphql"]);
+	expect(requests.slice(2)).toEqual(["/graphql"]);
+	pull.author = { login: "upstream", association: "OWNER" };
+	requests.length = 0;
+	await select();
+	expect(requests).toEqual(["/graphql"]);
+	pull.author = { login: "stranger", association: "NONE" };
 	pull.sha = "e".repeat(40);
 	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
 	pull.sha = head;
