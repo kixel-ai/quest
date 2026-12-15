@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { runInNewContext, SyntheticModule } from "node:vm";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
 import { dashboard } from "../dashboards/server";
@@ -135,6 +137,83 @@ test("only packaged assets and named reads are exposed", async () => {
 		expect((await get(path)).status).toBe(404);
 	expect((await get("/dashboard/overview", token, { method: "POST" })).status).toBe(405);
 	expect((await get("/reports/pulse?days=-1")).status).toBe(400);
+});
+
+test("the CSP admits the bootstrap and failed or stalled imports show recovery actions", async () => {
+	const response = await get("/");
+	const html = await response.text();
+	const script = html.match(/<script>([^]*?)<\/script>/)?.[1];
+	if (!script) throw new Error("missing bootstrap");
+	const hash = createHash("sha256").update(script).digest("base64");
+	expect(response.headers.get("content-security-policy")).toContain(`script-src 'self' 'sha256-${hash}'`);
+	expect(html).toContain('href="/">Retry');
+	expect(html).toContain("sign in again");
+	for (const failure of ["stall", "error", "none"]) {
+		const loading = { hidden: false };
+		const fallback = { hidden: true };
+		let alarm: (() => void) | undefined;
+		const ready = Promise.withResolvers<SyntheticModule>();
+		const boot = runInNewContext(
+			script,
+			{
+				document: {
+					getElementById: (id: string) => ({ loading, fallback })[id],
+				},
+				setTimeout: (fn: () => void) => {
+					alarm = fn;
+				},
+				clearTimeout: () => {
+					alarm = undefined;
+				},
+			},
+			{
+				importModuleDynamically: async (path) => {
+					expect(path).toBe("/dashboard.js");
+					return ready.promise;
+				},
+			},
+		);
+		if (failure === "stall") {
+			expect(fallback.hidden).toBe(true);
+			alarm?.();
+			expect(fallback.hidden).toBe(false);
+		}
+		if (failure === "error") ready.reject(new Error("missing module"));
+		else ready.resolve(new SyntheticModule([], () => {}));
+		await boot;
+		expect(alarm).toBeUndefined();
+		expect(loading.hidden).toBe(failure === "error");
+		expect(fallback.hidden).toBe(failure !== "error");
+	}
+});
+
+test("a failed live build can be retried without restarting the dashboard", async () => {
+	const build = spyOn(Bun, "build").mockRejectedValueOnce(new Error("build failed"));
+	try {
+		expect((await get("/live.js")).status).toBe(503);
+		const retry = await get("/live.js");
+		expect(retry.status).toBe(200);
+		expect(retry.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+		await retry.body?.cancel();
+	} finally {
+		build.mockRestore();
+	}
+});
+
+test("the dashboard module graph defers the live bundle", async () => {
+	const parser = new Bun.Transpiler({ loader: "js" });
+	const paths = new Set(["/dashboard.js"]);
+	const lazy = [];
+	for (const path of paths) {
+		const response = await get(path);
+		expect(response.status).toBe(200);
+		for (const dependency of parser.scanImports(await response.text())) {
+			if (dependency.kind === "dynamic-import") lazy.push(dependency.path);
+			else paths.add(dependency.path);
+		}
+	}
+	expect(paths.has("/live.js")).toBe(false);
+	expect(lazy).toContain("/live.js");
 });
 
 test("split views require Access and GET, and reject invalid selectors", async () => {
