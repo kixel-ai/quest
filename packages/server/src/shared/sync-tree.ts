@@ -8,14 +8,14 @@ import { seedIssues } from "./issues";
 import { releaseEvent, writePins } from "./releases";
 import { pullRow } from "./webhook";
 
-/** Snapshot a pushed SHA, retaining claim state as observed on its first successful delivery. */
+/** Snapshot a pushed SHA, preserving the first delivery unless a seed refreshes the tree. */
 export async function snapshot(
 	db: Connection,
 	repository: Identity,
 	sha: string,
 	at: string,
 	credential: string,
-	read = fetchTree,
+	{ read = fetchTree, force = false }: { read?: typeof fetchTree; force?: boolean } = {},
 ) {
 	const stored = (
 		await rows<{ tree: number; pins: number }>(
@@ -28,10 +28,11 @@ export async function snapshot(
 			{ param_id: String(repository.id), param_sha: sha, param_at: at },
 		)
 	)[0]!;
-	if (stored.tree && stored.pins) return;
+	const refresh = force || !stored.tree;
+	if (!refresh && stored.pins) return;
 	const files = await read(repository.name, sha, credential);
 	if (!stored.pins) await writePins(db, repository, sha, at, files.get("flake.lock"));
-	if (stored.tree) return;
+	if (!refresh) return;
 	const result = await exec(
 		db,
 		"SELECT quest, claim_url FROM v_claims WHERE repository_id={id:UInt64} FORMAT JSONEachRow",
@@ -108,5 +109,5 @@ export async function syncTree(repository: string) {
 		});
 	}
 	if (branches.length) await insert(db, "claim_branches", branches);
-	await snapshot(db, self, sha, string(meta.pushed_at), token);
+	await snapshot(db, self, sha, string(meta.pushed_at), token, { force: true });
 }

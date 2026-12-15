@@ -1,5 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afkUnsure, handBackWaits, onMaintainer, parse, waits } from "@kixel-ai/quest-core/core";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { type Lookups, lookups } from "../src/culprits";
@@ -11,9 +12,10 @@ import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { pins } from "../src/shared/releases";
 import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
+import { pullRow } from "../src/shared/webhook";
 import { ingestTokens } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, pull as seedPull, repositoryId, session, sha } from "./seed";
+import { admit, snapshot as seedSnapshot, pull as seedPull, repositoryId, session, sha } from "./seed";
 
 let db: Connection;
 let reader: Connection;
@@ -1153,7 +1155,7 @@ test("signed releases and complete pin snapshots track the latest stable tag", a
 			sha(n),
 			`2025-02-0${n}T00:00:00Z`,
 			"test",
-			async () => files,
+			{ read: async () => files },
 		);
 	};
 	const read = () =>
@@ -1249,4 +1251,79 @@ test("signed PR updates carry auto-merge and native membership through review an
 	expect(await update("dequeued")).toEqual([ready]);
 	expect(await update("closed", { state: "closed" })).toEqual([]);
 	await culprits.schedule();
+});
+
+const waitingBody = `# [S] Choose a target
+
+## Waiting
+
+- Maintainer: Which branch?
+  - Main (Recommended) - ships first
+  - Stable
+- Maintainer: What should we call it?
+- Maintainer (action): approve
+- Maintainer (PC): connect the device
+- org/lib: publish
+
+## Decisions
+
+- AFK (unsure): first
+- AFK (unsure): second`;
+
+test("PR rows serialize structured waits and store AFK uncertainty as a flag", () => {
+	const row = pullRow(repo, repositoryId(repo), { ...fix, body: waitingBody }, null);
+	expect(row.waits).toEqual([]);
+	expect(row.afk_unsure).toBe(true);
+	expect(row.wait_items).toEqual([
+		{
+			party: "Maintainer",
+			kind: "decision",
+			pc: false,
+			text: "Which branch?",
+			choices: JSON.stringify([
+				{ label: "Main", description: "ships first", recommended: true },
+				{ label: "Stable", description: null, recommended: false },
+			]),
+		},
+		{ party: "Maintainer", kind: "prose", pc: false, text: "What should we call it?", choices: "[]" },
+		{ party: "Maintainer", kind: "action", pc: false, text: "approve", choices: "[]" },
+		{ party: "Maintainer", kind: "action", pc: true, text: "connect the device", choices: "[]" },
+		{ party: "org/lib", kind: "prose", pc: false, text: "publish", choices: "[]" },
+	]);
+});
+
+test("structured waits refresh open PRs and a previously stored tree at the same SHA", async () => {
+	const name = "org/waits";
+	const self = { name, id: repositoryId(name), created: null };
+	const path = "quest/m0/a.md";
+	const legacy = seedSnapshot(name, 1, Date.parse(old), [{ path, waits: ["legacy"] }]);
+	await insert(db, "quest_trees", [legacy.tree]);
+	await insert(db, "quest_snapshots", legacy.quests);
+	const read = async () => new Map([[path, waitingBody]]);
+	const args = [db, self, sha(1), old, "test"] as const;
+	await syncSnapshot(...args, { read });
+	expect(await rows(db, "SELECT waits FROM v_quests WHERE repository='org/waits'")).toEqual([{ waits: ["legacy"] }]);
+	await syncSnapshot(...args, { read, force: true });
+	const pr = pullRow(name, self.id, { ...fix, body: waitingBody }, false);
+	await insert(db, "pulls", [{ ...pr, wait_items: [], waits: ["legacy"], afk_unsure: false }]);
+	await insert(db, "pulls", [pr]);
+	for (const view of ["v_pulls", "v_open_prs", "v_quests"]) {
+		const quest = view === "v_quests";
+		const items = quest ? waits(parse(path, waitingBody)) : handBackWaits(waitingBody);
+		expect(
+			await rows(
+				db,
+				`SELECT waits, waiting, wait_items, maintainer_waiting${quest ? "" : ", afk_unsure"}
+			FROM ${view} WHERE repository='org/waits'`,
+			),
+		).toEqual([
+			{
+				waits: items.map((w) => w.text),
+				waiting: items.length,
+				wait_items: pr.wait_items,
+				maintainer_waiting: items.filter(onMaintainer).length,
+				...(quest ? {} : { afk_unsure: afkUnsure(waitingBody) > 0 }),
+			},
+		]);
+	}
 });
