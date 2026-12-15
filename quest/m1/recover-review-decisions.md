@@ -10,6 +10,10 @@ Decided 2026-12-14 (maintainer, `/quest-run` after [kixel-ai/quest#2109](https:/
 
 Preserve the writer PR's `## Review` handoff and the contributor review comment or summary. Align the persisted payload with [the server expansion](https://github.com/kixel-ai/quest/pull/2112)'s structured `ReviewRun.decisions` wire shape (observing `server-skew` expand-before-contract rollout), and ensure flagged-decision records persist synchronously before `quest review` returns when publishing a decision hold—even after [slim-review-and-status.md](/quest/m1/slim-quest/slim-review-and-status.md) moves routine review uploads async. Keep the hold when recovery fails and report an incomplete list explicitly. Test checkout loss between attestation and handoff with different choices across rounds, including a carry. Never automatically post a public comment for each list.
 
+## Waiting
+
+- Host configuration: deploy `packages/server` with migration `0058_merge_outcomes.sql` from [kixel-ai/quest#2112](https://github.com/kixel-ai/quest/pull/2112) and verify via `quest query "DESCRIBE TABLE verified_review_runs"` that the `decisions` column exists before releasing CLI senders that emit or query `ReviewRun.decisions`.
+
 ## Related
 
 - [Slim quest review status attestation, move ingest preflight async, and delete --carry](/quest/m1/slim-quest/slim-review-and-status.md) - async review upload must still persist flagged decisions before returning on a decision hold
