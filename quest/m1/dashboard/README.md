@@ -18,7 +18,6 @@ Decided 2026-12-14 (maintainer, `/quest-plan`):
 
 ## Related
 
-- [Fix authenticated Chrome dashboard load stall and bootstrap errors](/quest/m0/visibility/dashboard-chrome-load.md) - touches `dashboard.js` and `server.ts`; redesign preserves its bootstrap watchdog and lazy `/live.js` import
 - [Deploy the self-hosted kixel.quest and verify it end to end](/quest/m0/visibility/verify.md) - cutover verification and downstream deployment tracking
 - [Contract the host-metrics wire to gate runs and cache savings once every sender has upgraded](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - retires legacy hourly host rollups
 - [Live host metrics over MoQ](/quest/m1/live-hosts/README.md) - opt-in live hardware stream consumed by the dashboard

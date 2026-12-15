@@ -16,7 +16,7 @@ Implementation details:
 - **Shell, routing, and drawers (`dashboard.js`, `dashboard.css`, `display.js`)**:
   - Make `location.hash` the single source of navigation state (`#attention`, `#projects`, `#projects/<owner>/<repo>/<tab>`, `#models/<tab>`, `#system/<tab>`), using ordinary `<a href="#...">` links and a single route parser on initial load and `hashchange` so clicks, refresh, bookmarks, and browser Back/Forward follow one path without synchronizing duplicate `page`/`selected`/`perf`/`analysis` variables.
   - **Eliminate the layout-shifting `"Updating…"` top bar**: remove `status.innerHTML = note("Updating…")` on navigation so clicking a tab never injects a sticky banner above the header that pushes the page down. Switch the active nav state and view immediately on click (rendering cached data right away while refreshing quietly in the background, showing a compact in-place loading placeholder inside `<main>` only when the target view has no cached data yet, and indicating background refresh subtly on the header clock button without shifting layout). Reserve `#status` strictly for error notices.
-  - Preserve the bootstrap error watchdog and lazy `/live.js` import from [dashboard-chrome-load.md](/quest/m0/visibility/dashboard-chrome-load.md).
+  - Preserve the bootstrap error watchdog and lazy `/live.js` import.
   - Fix `#drawer .sheet` CSS clipping (`display: flex; flex-direction: column;` with `> * { flex-shrink: 0; }` instead of `display: grid; height: 100%` squashing `.surface { overflow: hidden }` panels).
   - Fix PR drawer hierarchy: render **Status & structured waits** (separating Maintainer decisions with choices/recommended pick, Maintainer free-form prose questions, Maintainer actions/PC steps, and outside/agent waits) at the top, omit blank `—` lifecycle rows, format raw `>=1000 ms` durations in timeline details (e.g., `3h 2m`), and link directly to GitHub PR / quest / Actions.
   - Fix Quest drawer: proper singular/plural (`1 requirement`, `1 wait`), link non-quest dependency paths (such as epic `README.md`s) to GitHub `/blob/HEAD/...`.
@@ -32,7 +32,3 @@ Implementation details:
     - **PRs & Queue**: wrapped `Queue polls` PR chips (testing PRs pinned first in green, collapsed past 12 with `+N more`), queue wait/build charts, PR search + `Dropped`/`Waiting`/`Merging`/`Ready`/`Draft` filters paginated to 25 rows, and `Queue history` reachable without scrolling past hundreds of PRs.
     - **CI & Trends**: 14-day merges/escapes/spend chart and the repository's 7-day CI job health with Actions links.
 - Add unit tests in `packages/server/test/display.test.js` for formatting helpers (`bytes`, `plural`, `formatMsText`, `sortMilestones`, hash route parsing/serialization) and verify all dashboard pages render cleanly with `just check` and `just test`.
-
-## Required
-
-- [Fix authenticated Chrome dashboard load stall and bootstrap errors](/quest/m0/visibility/dashboard-chrome-load.md) - lands the bootstrap error watchdog and lazy `/live.js` import on `dashboard.js` and `index.html` first so this rewrite preserves them cleanly
