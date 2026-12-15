@@ -369,7 +369,7 @@ export const queries = {
 			decision_wait_ms, person_wait_ms, queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
 	},
 	prBugs: {
-		title: "Culprits and fixes",
+		title: "PR culprits and fixes",
 		description: "Breakages this PR caused or fixed, across its lifetime.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
 			FROM ui_bugs WHERE days = 0 AND (

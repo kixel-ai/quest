@@ -36,4 +36,3 @@ Implementation details:
 ## Required
 
 - [Fix authenticated Chrome dashboard load stall and bootstrap errors](/quest/m0/visibility/dashboard-chrome-load.md) - lands the bootstrap error watchdog and lazy `/live.js` import on `dashboard.js` and `index.html` first so this rewrite preserves them cleanly
-- [Split dashboard API endpoints by view and repository](/quest/m1/dashboard/split-endpoints.md) - provides `/dashboard/attention`, `/dashboard/projects`, and `/dashboard/project`
