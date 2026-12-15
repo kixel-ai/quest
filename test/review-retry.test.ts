@@ -212,3 +212,20 @@ fakes("uncovered and permanently refused runs do not poison later passes", async
 	expect((await run()).stdout).toContain("post skipped");
 	expect(await flush()).toEqual([]);
 });
+
+fakes("a temporary refusal holds only that PR's later rounds", async () => {
+	const { repo } = setup();
+	const pull = { number: 7, body: "" };
+	const writes = onGitHub(repo, [pull]);
+	stubEnv("FAKE_REPLY", PASS);
+	for (const number of [7, 7, 8]) {
+		pull.number = number;
+		const result = await questFrom(undefined, "--root", repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+	}
+	refusing([busy(503)]);
+	await expect(flush()).rejects.toThrow("HTTP 503");
+	expect(writes.posts.map((p) => p.runs[0]!.number)).toEqual([8]);
+	await flush();
+	expect(writes.posts.map((p) => p.runs[0]!.status)).toEqual(["SC_3", "SC_1", "SC_2"]);
+});

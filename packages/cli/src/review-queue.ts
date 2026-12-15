@@ -91,6 +91,7 @@ export async function flushReviews(deps: PostingDependencies, only?: string): Pr
 	}
 	const repositories = coverage(target, deps.fetch, 5000);
 	const warnings: string[] = [];
+	const failures: string[] = [];
 	try {
 		for (const [group, paths] of groups) {
 			const release = await lockFile(join(dir, group + ".lock"));
@@ -109,10 +110,14 @@ export async function flushReviews(deps: PostingDependencies, only?: string): Pr
 						rmSync(path);
 					}
 				}
+			} catch (error) {
+				// A later round of this PR must not overtake the failed one. Other PRs are independent.
+				failures.push(`${group}: ${String(error)}`);
 			} finally {
 				await release();
 			}
 		}
+		if (failures.length) throw new Error([...warnings, ...failures].join("\n"));
 		if (warnings.length) writeFailure(deps.env, warnings.join("\n"));
 		return warnings;
 	} catch (error) {
