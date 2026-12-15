@@ -2105,7 +2105,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("break")
 		.summary("Check a writer PR with a gated reproducer after read-only review")
 		.description(
-			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 2 for invalid input, 3 for an incomplete check.",
+			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. Linux requires Landlock and unprivileged user, PID and mount namespaces. macOS requires Seatbelt. Setup failure exits 3. Windows retains v1 environment and home isolation only. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 2 for invalid input, 3 for an incomplete check.",
 		)
 		.argument("[pr]", PR_ARGUMENT)
 		.option("--base <remote/branch>", "Check the PR against this base")

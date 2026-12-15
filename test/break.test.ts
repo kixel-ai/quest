@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { userInfo } from "node:os";
-import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach } from "bun:test";
 import { checkBreaker, reproduce } from "../packages/cli/src/break";
@@ -90,7 +90,7 @@ function fixture() {
 	return { target, runtime, calls, queued };
 }
 fakes("live write permission gates even forced runs, before fetching the PR", async () => {
-	const { repo, calls } = setup();
+	const { repo, bin, calls } = setup();
 	const { permissions } = onGitHub(repo, [
 		{
 			number: 7,
@@ -117,6 +117,12 @@ fakes("live write permission gates even forced runs, before fetching the PR", as
 	});
 	const outage = await questFrom(["missing-gate", process.execPath], ...args, "--force");
 	expect(outage).toMatchObject({ code: 3, stderr: expect.stringContaining("breaker sandbox unavailable") });
+	if (process.platform === "linux") {
+		write(bin, "mount", "#!/bin/sh\necho mount-denied >&2\nexit 1");
+		chmodSync(join(bin, "mount"), 0o755);
+		const failed = await questFrom([resolve("packages/cli/src/bin.ts"), process.execPath], ...args, "--force");
+		expect(failed).toMatchObject({ code: 3, stderr: expect.stringContaining("mount-denied") });
+	}
 	expect(calls()).toEqual([]);
 });
 fakes("gated worktrees discard credentials, private home and failed setups", async () => {
@@ -125,6 +131,9 @@ fakes("gated worktrees discard credentials, private home and failed setups", asy
 		runtime,
 	} = fixture();
 	const before = git(root, "worktree", "list", "--porcelain");
+	const tree = join(root, "outer-group");
+	write(tree, "open", "");
+	stubEnv("QUEST_GATE_GROUP_TREE", tree);
 	for (const name of [
 		"GH_TOKEN",
 		"AWS_PROFILE",
@@ -142,7 +151,10 @@ fakes("gated worktrees discard credentials, private home and failed setups", asy
 			build: [
 				"sh",
 				"-c",
-				"env | grep -E '^(GH_TOKEN|AWS_PROFILE|GITHUB_TOKEN|OPENAI_API_KEY|BWS_ACCESS_TOKEN|SSH_AUTH_SOCK|XDG_RUNTIME_DIR|HOME|TMPDIR|XDG_CONFIG_HOME|QUEST_GATE_ADMITTED)='; exit 2",
+				'test -z "${QUEST_GATE_GROUP_TREE+x}" && ! cat "$1/open" 2>/dev/null || exit 1; ' +
+					"env | grep -E '^(GH_TOKEN|AWS_PROFILE|GITHUB_TOKEN|OPENAI_API_KEY|BWS_ACCESS_TOKEN|SSH_AUTH_SOCK|XDG_RUNTIME_DIR|HOME|TMPDIR|XDG_CONFIG_HOME|QUEST_GATE_ADMITTED)='; exit 2",
+				"probe",
+				tree,
 			],
 		},
 		runtime,
@@ -355,24 +367,30 @@ fakes("corrupt hunk counts are invalid proposals", async () => {
 
 fakes("generated commands can build and nest gates but cannot reach host files, processes or sockets", async () => {
 	const {
-		target: { root, head },
+		target: { root: source, head },
 		runtime,
 	} = fixture();
 	const dir = mkdtempSync(join(userInfo().homedir, ".quest-test-"));
 	const servers = [];
 	try {
+		// Exercise the private /tmp with no host directories rebound under it.
+		const root = join(dir, "repo");
+		cpSync(source, root, { recursive: true });
 		write(dir, ".ssh/config", "private");
-		write(dir, "bin/tool", "#!/bin/sh\necho canonical");
-		chmodSync(join(dir, "bin/tool"), 0o755);
-		symlinkSync(join(dir, "bin"), join(dir, "profile"));
+		write(dir, "toolchain/lib/value", "canonical");
+		write(dir, "toolchain/bin/tool", '#!/bin/sh\ncat "$(dirname "$0")/../lib/value"');
+		write(root, "bin/private", "private");
+		chmodSync(join(dir, "toolchain/bin/tool"), 0o755);
+		symlinkSync(join(dir, "toolchain/bin"), join(dir, "profile"));
 		execFileSync(process.execPath, [
 			"build",
 			runtime.entry[0]!,
 			"--target=bun",
 			"--outfile",
-			join(dir, "bin/quest.js"),
+			join(dir, "toolchain/bin/quest.js"),
 		]);
-		stubEnv("PATH", dir + "/profile:" + dir + "/.ssh:" + process.env.PATH);
+		const path = process.env.PATH!.split(":").filter((p) => !p.startsWith("/tmp/"));
+		stubEnv("PATH", [root + "/bin", dir + "/profile", dir + "/.ssh", ...path].join(":"));
 		const sockets = [join(dir, "agent")];
 		const run = "/run/user/" + process.getuid!();
 		if (process.platform === "linux" && existsSync(run)) sockets.push(join(run, "quest-test-" + process.pid));
@@ -392,14 +410,24 @@ fakes("generated commands can build and nest gates but cannot reach host files, 
 					"-ec",
 					'git show HEAD:src/lib.ts >built; test "$(git rev-list --count HEAD)" = 1; test ! -e .git/objects/info/alternates; test "$(tool)" = canonical; bun "$1/bin/quest.js" gate -- cmp built src/lib.ts',
 					"build",
-					dir,
+					join(dir, "toolchain"),
 				],
 				test: [
 					"bun",
 					"-e",
 					`
 				const fs = require("node:fs");
-				for (const file of ${JSON.stringify([join(root, ".git/config"), join(dir, ".ssh/config")])}) {
+				if (process.env.QUEST_GATE_GROUP_TREE || process.env.QUEST_GATE_GROUP !== (process.platform === "darwin" ? "1" : undefined)) throw Error("gate state leaked");
+				if (process.platform === "linux") {
+					if (process.ppid !== 1) throw Error("missing namespace init");
+					fs.writeFileSync("/tmp/break-test", "private");
+				} else {
+					const server = require("node:net").createServer().listen(0);
+					await require("node:events").once(server, "listening");
+					server.close();
+					fs.writeFileSync("/dev/stderr", "ok");
+				}
+				for (const file of ${JSON.stringify([join(root, ".git/config"), join(root, "bin/private"), join(dir, ".ssh/config")])}) {
 
 					try { fs.readFileSync(file); throw Error("read host file"); } catch(e) { if (!["ENOENT","EACCES","EPERM"].includes(e.code)) throw e; }
 				}
@@ -413,6 +441,16 @@ fakes("generated commands can build and nest gates but cannot reach host files, 
 				}
 				for (const path of ${JSON.stringify(sockets)}) {
 					await new Promise((resolve,reject)=>require("node:net").connect(path).once("connect",()=>reject(Error("host socket reachable"))).once("error",resolve));
+				}
+				if (process.platform === "linux") for (const timeout of [false, true]) {
+					const child = Bun.spawnSync(["bun", ${JSON.stringify(join(dir, "toolchain/bin/quest.js"))}, "gate", ...(timeout ? ["--timeout", "1s"] : []), "--", "sh", "-c",
+						"sleep 60 </dev/null >/dev/null 2>&1 & echo $! >pid; " + (timeout ? "wait" : "exit 0")]);
+					if (child.exitCode !== (timeout ? 124 : 0)) throw Error(child.stderr.toString());
+					const pid = fs.readFileSync("pid","utf8").trim();
+					try {
+						const state = fs.readFileSync("/proc/"+pid+"/stat","utf8").split(" ")[2];
+						if (state !== "Z") throw Error("descendant still running: "+state);
+					} catch (e) { if (e.code !== "ENOENT") throw e; }
 				}
 				console.log("confined");
 			`,

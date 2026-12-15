@@ -126,20 +126,30 @@ function parseRuling(value: unknown): Ruling | null {
 }
 
 // Drain both pipes even after the diagnostic window fills, so noisy builds cannot block or exhaust the parent.
-async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, args: string[], failure?: string) {
+async function command(
+	runtime: Runtime,
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+	libraries: string[],
+	args: string[],
+	failure?: string,
+) {
 	runtime.signal.throwIfAborted();
 	const [exe, ...prefix] = questExecutable(runtime.entry);
-	// Only systemd-run needs the user bus. Keep the host runtime directory out of the probe.
 	const linux = process.platform === "linux";
 	const marker = randomUUID();
 	const windows = process.platform === "win32";
 	let started = windows;
 	const command = windows
 		? args
-		: sandbox(runtime.entry, cwd, env, [
+		: sandbox(runtime.entry, cwd, { ...env, QUEST_GATE_ADMITTED: "1" }, libraries, [
 				"/bin/sh",
 				"-ec",
-				'cd "$1"; if ( : < "$2" ) 2>/dev/null; then exit 125; fi; echo "$3" >&2; shift 3; exec "$@"',
+				'cd "$1"; if ( : < "$2" ) 2>/dev/null; then exit 125; fi; echo "$3" >&2; shift 3; ' +
+					// Linux namespace init must handle signals and reap the command instead of becoming it.
+					(linux
+						? `trap 'exit 143' TERM; trap 'exit 130' INT; rc=0; "$@" || rc=$?; exit "$rc"`
+						: 'exec "$@"'),
 				"break",
 				cwd,
 				join(dirname(cwd), "private"),
@@ -148,7 +158,7 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 			]);
 	const child = spawn(exe, [...prefix, "gate", "--", ...command], {
 		cwd: windows ? cwd : dirname(cwd),
-		env: linux ? { ...env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : env,
+		env: windows ? env : { ...process.env, QUEST_GATE_STAGE: "finish" },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	let tail = "";
@@ -161,7 +171,10 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 				const output = overlap + chunk;
 				started = output.includes(marker + "\n");
 				overlap = started ? "" : output.slice(-marker.length);
-				if (started) chunk = output.split(marker + "\n")[1]!;
+				if (started) {
+					tail = "";
+					chunk = output.split(marker + "\n")[1]!;
+				}
 			}
 			tail = (tail + chunk).slice(-8192);
 			if (failure && !matched && (started || pipe === child.stdout)) {
@@ -191,7 +204,7 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 
 /** Execute a proposed test on one pristine commit with no inherited login or credential environment. */
 export async function reproduce(root: string, sha: string, probe: Probe, runtime: Runtime) {
-	return disposable(root, async (cwd, env) => {
+	return disposable(root, async (cwd, env, libraries) => {
 		git(root, ["init", "--", cwd], undefined, env);
 		git(cwd, ["fetch", "--depth=1", "--no-tags", "--", root, sha], undefined, env);
 		git(cwd, ["checkout", "--detach", sha], undefined, env);
@@ -208,16 +221,16 @@ export async function reproduce(root: string, sha: string, probe: Probe, runtime
 					return { stage: "patch" as const, tail: e.stderr.slice(-8192) };
 				}
 			}
-		const build = await command(runtime, cwd, env, probe.build);
+		const build = await command(runtime, cwd, env, libraries, probe.build);
 		if (build.code !== 0) return { stage: "build" as const, ...build };
-		return {
-			stage: "test" as const,
-			...(await command(runtime, cwd, env, probe.test, probe.failure)),
-		};
+		return { stage: "test" as const, ...(await command(runtime, cwd, env, libraries, probe.test, probe.failure)) };
 	});
 }
 
-async function disposable<T>(root: string, run: (cwd: string, env: NodeJS.ProcessEnv) => Promise<T>) {
+async function disposable<T>(
+	root: string,
+	run: (cwd: string, env: NodeJS.ProcessEnv, libraries: string[]) => Promise<T>,
+) {
 	const parent = join(root, ".worktrees");
 	mkdirSync(parent, { recursive: true });
 	if (!lstatSync(parent).isDirectory()) throw new Error("expected a real .worktrees directory");
@@ -226,8 +239,9 @@ async function disposable<T>(root: string, run: (cwd: string, env: NodeJS.Proces
 	const home = join(dir, "home");
 	try {
 		mkdirSync(home);
+		const { path, libraries } = tools(root);
 		const env = {
-			PATH: tools(root),
+			PATH: path,
 			SystemRoot: process.env.SystemRoot,
 			HOME: home,
 			USERPROFILE: home,
@@ -240,7 +254,7 @@ async function disposable<T>(root: string, run: (cwd: string, env: NodeJS.Proces
 			QUEST_GATE_STAGE: "finish",
 		};
 		writeFileSync(join(dir, "private"), "sandbox canary");
-		return await run(cwd, env);
+		return await run(cwd, env, libraries);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -456,9 +470,9 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 		// A failed forced rerun must not revive a stale clean pass.
 		if (prior?.verdict === "clean" && same) rmSync(path);
 		if (process.platform !== "win32")
-			await disposable(root, async (cwd, env) => {
+			await disposable(root, async (cwd, env, libraries) => {
 				mkdirSync(cwd);
-				const result = await command(runtime, cwd, env, ["/bin/sh", "-c", "git --version"]);
+				const result = await command(runtime, cwd, env, libraries, ["/bin/sh", "-c", "git --version"]);
 				if (result.code !== 0) throw new SandboxError(result.tail);
 			});
 		// Force can rerun the probe, but a new model answer cannot erase a verified defect.

@@ -1452,7 +1452,7 @@ export function owner(
 						((group, peakMemBytes) =>
 							report({ ...cgroupMetrics(group), ...(peakMemBytes !== undefined && { peakMemBytes }) })),
 				});
-				return nested?.status ?? direct(command, env, cancel);
+				return nested?.status ?? group(command, env, cancel, report);
 			},
 		};
 	}

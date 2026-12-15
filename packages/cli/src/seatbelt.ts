@@ -62,7 +62,7 @@ export function resolved(path: string): string {
 export function quote(path: string): string {
 	// SBPL strings take Scheme escapes, so a control character, which no real path in these needs, is refused.
 	if (/[\u0000-\u001f\u007f]/.test(path))
-		throw new Error(`cannot confine agy: ${JSON.stringify(path)} holds a control character`);
+		throw new Error(`cannot confine: ${JSON.stringify(path)} holds a control character`);
 	return `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
@@ -83,11 +83,11 @@ export function agyPrograms(program: string, env: NodeJS.ProcessEnv): [string, .
 	});
 	if (queried.error || queried.status !== 0)
 		throw new Error(
-			`cannot confine agy: \`nix-store --query --requisites ${path}\` failed: ${queried.error?.message ?? queried.stderr.trim()}`,
+			`cannot confine: \`nix-store --query --requisites ${path}\` failed: ${queried.error?.message ?? queried.stderr.trim()}`,
 		);
 	const [first, ...rest] = queried.stdout.split("\n").filter((line) => line.startsWith("/nix/store/"));
 	if (first === undefined)
-		throw new Error(`cannot confine agy: \`nix-store --query --requisites ${path}\` printed no path`);
+		throw new Error(`cannot confine: \`nix-store --query --requisites ${path}\` printed no path`);
 	return [first, ...rest];
 }
 
