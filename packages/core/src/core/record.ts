@@ -138,8 +138,8 @@ export interface Routing {
 	cohort: string | null;
 	passed: (RoutedModel & { reason: PassedReason })[];
 	/**
-	 * Whether the quest drew pre-start `quest advise --quest` in the plan-advice A/B: true advised, false its control.
-	 * Absent where the session runs outside that A/B, and from senders older than it.
+	 * Legacy pre-start `quest advise --quest` A/B draw sent by pre-2026-12-15 builds: true advised, false control.
+	 * Retained in ingest validation for mixed-version compatibility; omitted by current CLIs.
 	 */
 	planAdvice?: boolean;
 }

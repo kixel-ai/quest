@@ -1300,7 +1300,7 @@ function models(tab) {
 			})}</div>` +
 				(!ks.length ? empty("No PRs assigned to a running A/B yet.") : "") +
 				note(
-					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Plan advice counts recorded draws. M splits by Quest build into the earlier 25% and current 75% advised shares. Unidentified builds have no target. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
+					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
 				),
 		);
 	} else if (tab === "coverage") {
@@ -1783,7 +1783,7 @@ function sources() {
 						[
 							"models",
 							"Experiments",
-							"Assigned writer and plan-advice arms. Recent PRs without one show as unknown.",
+							"Assigned writer arms. Recent PRs without one show as unknown.",
 							"#models/experiments",
 						],
 					],

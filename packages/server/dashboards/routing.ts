@@ -15,9 +15,8 @@ const RATE_DAYS = 14;
 
 /**
  * One running A/B: its name, its control arm, each arm's share of the draw in 256ths, the writer PR sizes it
- * enrolls, and the UTC date it started drawing. Writer cohorts read the arm a PR's first armed writing session recorded; plan-advice reads the draw its
- * routing recorded, apart by size since M changed shares. `routing.test.ts` holds these to
- * `COHORTS` and `preStartAdvice` in packages/cli/src/models.ts.
+ * enrolls, and the UTC date it started drawing. Writer cohorts read the arm a PR's first armed writing session
+ * recorded. `routing.test.ts` holds these to `COHORTS` in packages/cli/src/models.ts.
  */
 export interface Experiment {
 	cohort: string;
@@ -63,20 +62,6 @@ export const EXPERIMENTS: readonly Experiment[] = [
 		arms: { A: 192, B: 64 },
 		sizes: ["XL"],
 		start: "2026-12-15",
-	},
-	{
-		cohort: "plan-advice-M",
-		control: "control",
-		arms: { advised: 192, control: 64 },
-		sizes: ["M"],
-		start: "2026-12-13",
-	},
-	{
-		cohort: "plan-advice-L/XL",
-		control: "control",
-		arms: { advised: 192, control: 64 },
-		sizes: ["L", "XL"],
-		start: "2026-12-09",
 	},
 ];
 
@@ -151,57 +136,40 @@ export const reviewers = (where: string) => `SELECT cell, size, harness, model, 
 	FROM ui_reviewer_pulls WHERE ${where} GROUP BY cell, size, harness, model, effort, seat
 	ORDER BY size, harness, model, effort, seat`;
 
-const previousM: Experiment = {
-	cohort: "plan-advice-M-25%",
-	control: "control",
-	arms: { advised: 64, control: 192 },
-	sizes: ["M"],
-	start: "2026-12-09",
-};
-const unknownM = "plan-advice-M-unknown";
-
 /** Build both reads from the same designs so every arm drills down to its own PRs. */
 export function experimentQueries(active: readonly Experiment[]) {
-	const writerCohorts = active.filter((x) => !x.cohort.startsWith("plan-advice-"));
-	const adviceCohorts = active.filter((x) => x.cohort.startsWith("plan-advice-"));
-	const designs = [...active, previousM];
-	const windows = [...designs, { cohort: unknownM, start: previousM.start }];
 	/** When each running A/B's recent window opens: the last {@link RATE_DAYS} days, or since it started if later. */
 	const since = (cohort: string) =>
-		`greatest(map(${windows.map((x) => `${quote(x.cohort)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
+		active.length === 0
+			? `now64(3) - INTERVAL ${RATE_DAYS} DAY`
+			: `greatest(map(${active.map((x) => `${quote(x.cohort)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
 		now64(3) - INTERVAL ${RATE_DAYS} DAY)`;
-	/** The running cohort a quest PR of `size` would enroll in, from `experiments`, or ''. */
-	const enrolled = (experiments: readonly Experiment[], size: string) =>
-		experiments.length === 0
+	/** The running cohort a quest PR of `size` would enroll in, or ''. */
+	const enrolled =
+		active.length === 0
 			? "''"
-			: `multiIf(${experiments.map((x) => `${size} IN (${list(x.sizes)}), ${quote(x.cohort)}`).join(", ")}, '')`;
-
-	const advice = `multiIf(coalesce(advice_size, size, '') != 'M', ${enrolled(adviceCohorts, "ifNull(advice_size, size)")},
-		advice_phase = 1, '${previousM.cohort}', advice_phase = 2, 'plan-advice-M', '${unknownM}')`;
+			: `multiIf(${active.map((x) => `size IN (${list(x.sizes)}), ${quote(x.cohort)}`).join(", ")}, '')`;
 
 	/**
-	 * Each written PR once per running A/B it belongs to, by the arm it was assigned, never the writer that ran: a
-	 * writer cohort's arm from its first armed writing session, and plan-advice's recorded draw. A quest PR at a running
-	 * cohort's size whose first writing session started in its recent window with no assignment on record counts under
-	 * arm `unknown`, never control; it may be ineligible, as an advice-role quest is.
+	 * Each written PR in the running writer A/B it belongs to, by the arm its first armed writing session recorded,
+	 * never the writer that ran. A quest PR at a running cohort's size whose first writing session started in its
+	 * recent window with no assignment on record counts under arm `unknown`, never control; it may be ineligible, as an
+	 * advice-role quest is.
 	 */
 	const assigned = (where: string) => `SELECT repository, number, title, pr_url, harness, model, effort, landed_at,
 	total_cost, total_cost_complete, mature_7d, escaped_7d, mature_28d, escaped_28d, tupleElement(a, 1) AS in_cohort,
 	tupleElement(a, 2) AS in_arm, concat('arm:', in_cohort, ':', in_arm) AS cell
 	FROM ui_writer_pulls ARRAY JOIN [
 		multiIf(arm IS NOT NULL, (ifNull(cohort, ''), assumeNotNull(arm)),
-			quest IS NOT NULL AND started_at >= ${since(enrolled(writerCohorts, "size"))},
-			(${enrolled(writerCohorts, "size")}, 'unknown'), ('', '')),
-		multiIf(plan_advice IS NOT NULL, (${advice}, if(plan_advice, 'advised', 'control')),
-			quest IS NOT NULL AND started_at >= ${since(advice)},
-			(${advice}, 'unknown'), ('', ''))
+			quest IS NOT NULL AND started_at >= ${since(enrolled)},
+			(${enrolled}, 'unknown'), ('', ''))
 	] AS a
-	WHERE in_cohort IN (${list(windows.map((x) => x.cohort))}) AND ${where}`;
+	WHERE ${active.length === 0 ? "false" : `in_cohort IN (${list(active.map((x) => x.cohort))})`} AND ${where}`;
 
 	/** Each running arm's value from `pick`, keyed by its cell. */
 	const byArm = (pick: (x: Experiment) => Record<string, number>) =>
 		literal(
-			designs.flatMap((x) =>
+			active.flatMap((x) =>
 				Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.cohort}:${arm}`, n]),
 			),
 		);
@@ -215,15 +183,19 @@ export function experimentQueries(active: readonly Experiment[]) {
 	${MERGED_COST}, ${ESCAPES},
 	arrayMap(w -> concat(w, ' ×', toString(countEqual(ran, w))), arrayDistinct(groupArray(concat(model, ' ', effort)) AS ran))
 		AS writers,
-	if(in_arm = 'unknown' OR in_cohort = '${unknownM}', NULL, ${byArm((x) => x.arms)}[cell]) AS share,
-	if(in_arm = 'unknown' OR in_cohort = '${unknownM}', NULL, ${byArm(targets)}[cell]) AS target_prs,
+	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm((x) => x.arms)}[cell]`}) AS share,
+	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(targets)}[cell]`}) AS target_prs,
 	countIf(landed_at >= ${since("in_cohort")}) / (greatest(dateDiff('second', ${since("in_cohort")}, now64(3)), 86400) / 86400)
 		AS merged_per_day,
-	multiIf(target_prs IS NULL, NULL, merged_prs >= target_prs,
+	${
+		active.length === 0
+			? "CAST(NULL, 'Nullable(DateTime64(3, \\'UTC\\'))') AS eta_at"
+			: `multiIf(target_prs IS NULL, NULL, merged_prs >= target_prs,
 		arraySort(groupArrayIf(landed_at, landed_at IS NOT NULL))[assumeNotNull(target_prs)] + INTERVAL 7 DAY,
 		merged_per_day = 0, NULL,
 		now64(3) + toIntervalSecond(toInt64(86400 * (toInt64(target_prs) - toInt64(merged_prs)) / merged_per_day))
-			+ INTERVAL 7 DAY) AS eta_at,
+			+ INTERVAL 7 DAY) AS eta_at`
+	},
 	(prs < ${THIN})::Bool AS thin
 	FROM (${assigned(where)}) GROUP BY in_cohort, in_arm, cell ORDER BY cohort, arm = 'unknown', arm`;
 

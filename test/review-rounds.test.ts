@@ -137,6 +137,7 @@ fakes("Codex distinguishes missing and invalid confirmation and an empty zero wi
 	const empty = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(empty.code).toBe(1);
 	expect(empty.stderr).toContain("codex gpt-6.3-astra findings turn: no review output");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
 	for (const [fields, reason] of [
 		[{}, "missing reviewed"],
 		[{ reviewed: "false", findings: null }, "invalid reviewed"],

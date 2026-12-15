@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { pages } from "../dashboards/pages";
 import { queries } from "../dashboards/queries";
+import { EXPERIMENTS } from "../dashboards/routing";
 import { dashboard } from "../dashboards/server";
 import { sharedClickHouse, concurrent } from "./clickhouse";
 import { populate, syntheticWriter } from "./fixture";
@@ -82,7 +83,7 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		if (name === "models") {
 			for (const key of ["writers", "reviewers", "coverage"]) expect(data[key]!.length, key).toBeGreaterThan(0);
 			const arms = new Set((data.experiments as { cell: string }[]).map((row) => row.cell));
-			expect(arms.has("arm:plan-advice-M:advised")).toBe(true);
+			expect(arms.has(`arm:${EXPERIMENTS[0]!.cohort}:A`)).toBe(true);
 			for (const arm of ["A", "B"]) expect(arms.has(`arm:${syntheticWriter.cohort}:${arm}`)).toBe(false);
 		}
 		if (name === "overview") {

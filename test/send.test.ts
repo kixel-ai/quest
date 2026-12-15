@@ -2338,9 +2338,7 @@ test.each([
 		],
 	},
 	{ flags: ["--arm", "B", "--cohort", "m-writer-effort"], arm: "B", cohort: "m-writer-effort", passed: [] },
-	{ flags: ["--plan-advice", "advised"], arm: null, cohort: null, passed: [], planAdvice: true },
-	{ flags: ["--plan-advice", "control"], arm: null, cohort: null, passed: [], planAdvice: false },
-] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed" | "planAdvice">)[])(
+] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed">)[])(
 	"a delegated child records its brief's routing and the sender attaches it to that child's record",
 	async ({ flags, ...assignment }) => {
 		const env = home();

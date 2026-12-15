@@ -3,9 +3,8 @@
 // PR coverage by host.
 
 import { beforeAll, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 
-import { COHORTS, preStartAdvice } from "../../cli/src/models";
+import { COHORTS } from "../../cli/src/models";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { EXPERIMENTS, experimentQueries, targets } from "../dashboards/routing";
@@ -127,8 +126,8 @@ beforeAll(async () => {
 			start: iso(NOW - 30 * DAY),
 			raw: routed({ passed: [{ ...SOL, reason: "limited" }] }),
 		}),
-		// PR 6 drew arm B and plan advice, but its entry fell back to Sonnet, which priced nothing; PR 7 drew no advice, and
-		// its plan-advice control arm counts it whichever writer ran. PR 9 started today with no assignment on record.
+		// PR 6 drew arm B, but its entry fell back to Sonnet, which priced nothing; PR 7 has no arm on record; PR 9
+		// started today with no assignment on record.
 		writer("w6", 6, 1, {
 			rules_version: "0.40.0",
 			model: "claude-sonnet-5-5",
@@ -401,22 +400,6 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 		eta_at: null,
 	});
 	expect(arm(WRITER_COHORT, "unknown")).toMatchObject({ prs: 1, target_prs: null, share: null, eta_at: null });
-	// Plan advice reads each PR's first recorded draw, never a missing one as control.
-	expect(
-		arms.filter((row) => row.cohort === "plan-advice-M").map(({ arm, prs, cell }) => ({ arm, prs, cell })),
-	).toEqual([
-		{ arm: "advised", prs: 1, cell: "arm:plan-advice-M:advised" },
-		{ arm: "unknown", prs: 1, cell: "arm:plan-advice-M:unknown" },
-	]);
-	expect(arm("plan-advice-M", "advised")).toMatchObject({ share: 192 });
-	expect(arm("plan-advice-M-25%", "control")).toMatchObject({ prs: 1, share: 192 });
-	expect(arm("plan-advice-M-unknown", "advised")).toMatchObject({
-		prs: 1,
-		share: null,
-		target_prs: null,
-		eta_at: null,
-	});
-	expect((await data("cellPulls", { cell: "arm:plan-advice-M-25%:control" })).map((row) => row.number)).toEqual([7]);
 	// An ended cohort's arms leave the table.
 	await insert(db, "sessions", [
 		writer("ended", 10, 1, {
@@ -426,6 +409,7 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 		}),
 	]);
 	expect((await data("experiments")).filter((row) => row.cohort === "l-neon-writer")).toEqual([]);
+	expect(await rows<Record<string, unknown>>(reader, experimentQueries([]).experiments("true"))).toEqual([]);
 });
 
 test("one design per A/B sizes each arm by its share, matching the readout's ~685 per arm at 50/50", () => {
@@ -441,8 +425,7 @@ test("one design per A/B sizes each arm by its share, matching the readout's ~68
 });
 
 test("the running A/Bs and their shares are the ones `quest` draws with", () => {
-	const writers = EXPERIMENTS.filter((x) => !x.cohort.startsWith("plan-advice-"));
-	expect(writers).toEqual(
+	expect(EXPERIMENTS).toEqual(
 		COHORTS.map(({ cohort, size, shareB }) => ({
 			cohort,
 			control: "A",
@@ -451,18 +434,6 @@ test("the running A/Bs and their shares are the ones `quest` draws with", () => 
 			start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
 		})),
 	);
-	// Plan advice draws a code quest when `sha256('plan-advice:<path>')[0]` falls under its size's advised share.
-	const advice = EXPERIMENTS.filter((x) => x.cohort.startsWith("plan-advice-"));
-	for (const size of ["XS", "S", "M", "L", "XL"] as const) {
-		const experiment = advice.find((x) => x.sizes.includes(size));
-		for (let i = 0; i < 512; i++) {
-			const path = `quest/m1/draw-${i}.md`;
-			const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
-			expect(preStartAdvice(path, size, "code"), `${size} ${path}`).toBe(
-				experiment === undefined ? undefined : byte < experiment.arms.advised!,
-			);
-		}
-	}
 });
 
 test("merged PR coverage splits each host's measured PRs from those no session names", async () => {

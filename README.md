@@ -180,7 +180,7 @@ Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names as `{os, arch, nix}`, the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role`), its writer A/B `arm` and
-`cohort`, the ranked `models` that run it, and the optional `advise` draw, as [Route work by size](#route-work-by-size)
+`cohort`, and the ranked `models` that run it, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 In `## Hosts`, put one token per bullet with an optional reason, such as
@@ -2657,8 +2657,6 @@ medium), `m-neon-writer` (`M`: B Antigravity `gemini-4-neon` high),
 `m-backup-writer` retain their recorded arms for attribution, while iterates on
 them use the current size's ladder.
 
-Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `M`/`L`/`XL`, `false` for the remaining 25%). The field is absent for `XS`/`S` and `advice` quests.
-
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
 waiting. The coordinator dispatching it sizes the work left on the PR, not the
@@ -3245,16 +3243,12 @@ exiting 1.
 
 ## Ask for advice
 
-`quest advise` asks a stronger model, read-only, about a PR decision, a fresh
-approach when a branch is stuck, or (with `--quest <path>`) a pre-start
-critique of a quest plan against the current base codebase before coding starts.
+`quest advise` asks a stronger model, read-only, about a PR decision or a fresh
+approach when a branch is stuck.
 It prioritizes the best long-term architectural direction and simplicity, and
 may challenge settled maintainer decisions when codebase reality clashes with
 them or a meaningfully simpler alternative exists. The maintainer requests
-branch advice with `/quest-advice`; `/quest-run` and `/quest-start` run
-pre-start `quest advise --quest <path>` on ready `code` quests marked
-`advise: true` in `quest unblocked --json` (deterministic 75/25 A/B: 75% of
-`M`/`L`/`XL`, with `XS`/`S` and `advice` quests outside the experiment).
+branch advice with `/quest-advice`.
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -3265,38 +3259,24 @@ recommendation Key the cache by content hash
 ...
 ```
 
-```console
-$ quest advise --quest quest/m1/foo.md
-level L
-advisor agy gemini-4-neon high
-verdict revise
-challenge_settled_decision false
-headline Tighten the cross-crate contract before coding
-...
-```
+State the choices and constraints, or what was tried and where it is stuck. `-`
+reads the question from stdin, and `--json` prints the advice as JSON. The
+advisor also reads the change, the quest file its branch names, the open PR's
+body, the saved review rounds, and the base's `AGENTS.md` and `REVIEW.md`. It
+compares two or three approaches and recommends one. The verdict is `keep` to
+retain the current design when no findings are open, `revise` to change the PR
+(including scope or architecture), `accept` to accept the review's open
+findings, or `drop` to close the PR. `--limit` passes an explicit limit the
+request states, such as "fix the packaging only", and the advisor says whether
+its recommendation goes past it.
 
-State the choices and constraints, or what was tried and where it is stuck
-(optional extra focus with `--quest`). `-` reads the question from stdin, and
-`--json` prints the advice as JSON. On a branch, the advisor also reads the
-change, the quest file its branch names, the open PR's body, the saved review
-rounds, and the base's `AGENTS.md` and `REVIEW.md`. It compares two or three
-approaches and recommends one. The verdict is `keep` to retain the current
-design when no findings are open, `revise` to change the PR (including scope or
-architecture), `accept` to accept the review's open findings, or `drop` to
-close the PR. `--limit` passes an explicit limit the request states, such as
-"fix the packaging only", and the advisor says whether its recommendation goes
-past it. With `--quest <path>`, the advisor reads the quest and its epic README
-against the base tree and returns `proceed`, `revise`, or `drop`, whether it
-challenges a settled decision, concrete risks with code evidence, and proposed
-plan changes.
-
-One model advises, chosen by the quest's declared size for `--quest` (defaulting to `M` if unsized), or by the PR's review level for branch advice: its size, held at the level its reviews reached
-(its exploration draw included). Before any review, or with no PR, branch advice uses
-the size `quest review` reads, planned quests and oversized diffs included. The first model that
-can run answers, past any that is not installed, logged out, at its usage
-limit, unable to run sandboxed on this host, or whose login check did not answer
-within 60s, each named in a `skipped` line (a timed-out check adds the command in
-parentheses):
+One model advises, chosen by the PR's review level: its size, held at the level
+its reviews reached (its exploration draw included). Before any review, or with
+no PR, advice uses the size `quest review` reads, planned quests and oversized
+diffs included. The first model that can run answers, past any that is not
+installed, logged out, at its usage limit, unable to run sandboxed on this host,
+or whose login check did not answer within 60s, each named in a `skipped` line
+(a timed-out check adds the command in parentheses):
 
 | Levels | First | Then |
 |---|---|---|
@@ -3844,8 +3824,7 @@ routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity
 (`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
 hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
-`--arm` and `--cohort`. For starts, pass `--plan-advice advised` for `advise: true` or
-`--plan-advice control` for `false`. Omit it when the draw is absent.
+`--arm` and `--cohort`.
 
 `quest gate admit --probe` prints a read-only JSON snapshot without reserving a
 slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),

@@ -188,54 +188,23 @@ const drawArm = (path: string, shareB: number): Arm => {
 };
 
 /**
- * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
- * 75% on `M`/`L`/`XL` (keeping a 25% control arm); `XS`/`S` and `advice` quests are not enrolled.
- */
-const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
-	M: 192,
-	L: 192,
-	XL: 192,
-};
-
-/**
- * Whether quest `path` of `sized` and `role` draws pre-start `quest advise --quest <path>` before starting work,
- * undefined outside the experiment. Hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
- */
-export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean | undefined {
-	if (role !== "code") return undefined;
-	const share = PLAN_ADVICE_SHARE[sized];
-	if (share === undefined) return undefined;
-	const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
-	return byte < share;
-}
-
-/** The draw from the quest itself, absent for unsized epics and unenrolled quests. */
-export function questAdvice(doc: Doc): boolean | undefined {
-	const sized = size(doc);
-	return sized === null ? undefined : preStartAdvice(doc.path, sized, questRole(doc));
-}
-
-/**
- * The models that start quest `doc`, ranked, its model role, its writer A/B arm and cohort, and whether it draws
- * pre-start `quest advise --quest <path>`. An `advice` quest (explicit `## Role` naming `advice`)
- * runs `ADVICE[size]` and stays out of any code writer or pre-start advice A/B. Otherwise a quest whose size runs a
- * writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
+ * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
+ * (explicit `## Role` naming `advice`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise a quest
+ * whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
  */
 export function questWriters(doc: Doc): {
 	role: QuestRole;
 	arm: Arm | null;
 	cohort: string | null;
 	models: readonly Model[];
-	advise: boolean | undefined;
 } {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	const advise = preStartAdvice(doc.path, sized, role);
-	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models, advise };
+	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
 	const cohort = COHORTS.find((each) => each.size === sized);
-	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized], advise };
+	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
 	const arm = drawArm(doc.path, cohort.shareB);
 	const entry = cohort.arms[arm];
 	return {
@@ -243,6 +212,5 @@ export function questWriters(doc: Doc): {
 		arm,
 		cohort: cohort.cohort,
 		models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))],
-		advise,
 	};
 }
