@@ -6,7 +6,7 @@ import { afterEach, expect } from "bun:test";
 import type { Size } from "../packages/core/src/core";
 import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, afk, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
@@ -66,6 +66,32 @@ fakes("an unread seat cannot complete a review or save a round", async () => {
 	}
 });
 
+agyFakes("an explicit decline seats Neon and reports the skip in text and JSON", async () => {
+	const s = setup(null);
+	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: false, rationale: "Cannot\n review." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
+	const run = (...args: string[]) => quest("--root", s.repo, "review", "--new", ...args);
+	const result = await run("--json");
+	expect(result.code, result.stderr).toBe(0);
+	const { rounds, skipped } = JSON.parse(result.stdout);
+	expect(rounds.map((round: Round) => round.model)).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
+	expect(skipped).toEqual([
+		expect.objectContaining({
+			harness: "codex",
+			model: "gpt-6.3-astra",
+			reason: "reviewed=false",
+			detail: "Cannot review.",
+		}),
+	]);
+	const text = await run();
+	expect(text.stdout).toContain("skipped codex gpt-6.3-astra medium reviewed=false (Cannot review.)");
+	stubEnv("FAKE_AGY_REPLY", JSON.stringify({ reviewed: false, rationale: "Backup declined." }));
+	const failed = await run();
+	expect(failed.code, failed.stderr).toBe(3);
+	expect(failed.stderr).toContain("Cannot review.");
+	expect(failed.stderr).toContain("Backup declined.");
+});
+
 fakes("Codex attests in the turn that sees the diff and an unread replacement cannot overwrite a pass", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -88,8 +114,8 @@ fakes("Codex attests in the turn that sees the diff and an unread replacement ca
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "new head");
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ ...clean, reviewed: false, rationale: "Private reply." }));
-		const failed = await run();
-		expect(failed.code).toBe(1);
+		const failed = await quest("--root", s.repo, "review", "--new", "--exclude-model", "gemini-4-neon");
+		expect(failed.code, failed.stderr).toBe(3);
 		expect(failed.stderr).toContain(
 			"codex gpt-6.3-astra findings turn: no completed verdict (reviewed=false): Private reply.",
 		);
@@ -118,7 +144,7 @@ fakes("Codex distinguishes missing and invalid confirmation and an empty zero wi
 	] as const) {
 		const rationale = "I did not independently read and verify the requested head.";
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale, findings: [], ...fields }));
-		const failed = await quest("--root", s.repo, "review", "--harness", "codex");
+		const failed = await quest("--root", s.repo, "review");
 		expect(failed.code).toBe(1);
 		// The reviewer's own rationale usually names why it could not review, so the error quotes it.
 		expect(failed.stderr).toContain(

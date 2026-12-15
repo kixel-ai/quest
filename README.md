@@ -2751,7 +2751,7 @@ reviewers, and is a usage error
 before it, except when accepting the same head. Every level seats two
 reviewers of different families, Codex and Claude Code first, with Antigravity
 Neon as a backup when either primary seat cannot run (missing, logged out, or at
-its usage limit), the same for every repository:
+its usage limit) or explicitly declines with `reviewed=false`:
 
 | Level | Codex | Claude Code | Backup (Antigravity) |
 |---|---|---|---|
@@ -2786,9 +2786,9 @@ the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
 When fewer than two reviewers can run (so even with the Neon backup a seat stays
-empty), the run fails as an outage, exiting 3 with its error. That is a failure
-the CLI or provider reports before any
-finding is saved, never text in the diff or a reply: a CLI that is not
+empty), the run fails as an outage, exiting 3 with its error. Besides explicit declines,
+Quest recognizes failures reported by the CLI or provider before any finding
+is saved, including a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, or a model at its usage limit. The error
 names each reviewer that could not run, such as
@@ -2896,8 +2896,9 @@ reads the change and reports the verdict in the same turn. Claude Code runs
 `/code-review <effort> <merge-base>...HEAD`, then reports in the same session
 without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative
-confirmation or a zero score without findings. The error names the harness,
-model, turn and failed check without printing the reply. Nonempty prose and
+confirmation or a zero score without findings. Only an explicit `reviewed=false`
+lets the backup take over for an incomplete verdict. The local `skipped` line
+and `--json` skip detail include the refusal rationale when supplied. Nonempty prose and
 other schema errors get one repair turn in the same session. That turn must
 confirm review under the same rule and preserve any refusal.
 Each review includes a score from 0 to 10 for how ready the
