@@ -76,7 +76,13 @@ type Enums<T, P extends string = ""> = T extends readonly (infer U)[]
 	: T extends object
 		? { [K in keyof T & string]-?: Enum<Present<T[K]>, `${P}${K}`> }[keyof T & string]
 		: never;
-type Enum<V, P extends string> = [V] extends [string] ? (string extends V ? never : `${P}=${V}`) : Enums<V, `${P}.`>;
+type Enum<V, P extends string> = [V] extends [readonly (infer E extends string)[]]
+	? Enum<E, P>
+	: [V] extends [string]
+		? string extends V
+			? never
+			: `${P}=${V}`
+		: Enums<V, `${P}.`>;
 
 /** The enum values an endpoint's senders emit, and those listed under `Unemitted`. */
 type Withheld<K extends Endpoint> = Extract<Enums<Body<K>>, K extends keyof Unemitted ? Unemitted[K] : never>;
