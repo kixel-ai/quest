@@ -59,17 +59,11 @@ const system = [
 	"/bin",
 	"/sbin",
 	"/nix/store",
-	"/etc/hosts",
-	"/etc/resolv.conf",
-	"/etc/services",
-	"/etc/ssl",
-	"/etc/localtime",
-	"/etc/protocols",
-	"/etc/ca-certificates",
-	"/etc/pki",
+	// Tools read their system config there (gitconfig, Java security, Python site), and it holds no user credentials.
+	"/etc",
 ];
 
-// Close the old tmp directory after rebinding scratch and tools. Landlock doesn't mediate
+// Close the old tmp directory after rebinding scratch and tools. A private /dev/shm keeps POSIX shared memory working. Landlock doesn't mediate
 // pathname socket connections, so mask existing host sockets outside the private mounts too.
 const mounts = `
 set -eu
@@ -85,6 +79,7 @@ done
 shift
 exec 3<&-
 if [ -d /run/user ]; then mount -t tmpfs tmpfs /run/user; fi
+if [ -d /dev/shm ]; then mount -t tmpfs -o mode=1777 tmpfs /dev/shm; fi
 while read -r num ref protocol flags type state inode path; do
   case "$path" in /*) if [ -S "$path" ]; then
     mount --no-canonicalize --bind /dev/null "$path" 2>/dev/null || ! [ -S "$path" ] || { ! [ -r "$path" ] && ! [ -w "$path" ]; } || exit 1
@@ -106,7 +101,8 @@ export function sandbox(entry: string[], cwd: string, env: NodeJS.ProcessEnv, li
 (deny default)
 (allow process-exec process-fork sysctl-read file-read-metadata)
 (allow process-info* signal (target same-sandbox))
-(allow file-read* (literal "/") (literal "/dev/autofs_nowait") (literal "/private/etc/protocols") ${[...read, "/System", "/Library/Developer", "/Applications/Xcode.app", "/opt/homebrew", "/private/var/db/timezone", "/Library/Apple", "/dev/random", "/dev/urandom", "/dev/zero"].map(sub).join(" ")})
+(allow ipc-posix-shm* ipc-posix-sem*)
+(allow file-read* (literal "/") (literal "/dev/autofs_nowait") ${[...read, "/System/Library", "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes", "/Library/Developer", "/Applications/Xcode.app", "/opt/homebrew", "/private/var/db/timezone", "/Library/Apple", "/dev/random", "/dev/urandom", "/dev/zero"].map(sub).join(" ")})
 (allow file-read* file-write* (literal "/dev/null") (subpath "/dev/fd") (literal "/dev/dtracehelper") ${writable})
 (allow network-bind (local ip "*:*") ${writable})
 (allow network-inbound (local ip "localhost:*") ${writable})
@@ -192,20 +188,12 @@ export function landlock(config: string, args: string[]): never {
 		write = 2,
 		readFile = 4,
 		readDir = 8;
-	for (const path of [
-		...read,
-		"/lib",
-		"/lib64",
-		"/etc/ld.so.cache",
-		"/etc/nsswitch.conf",
-		"/etc/passwd",
-		"/etc/group",
-		"/proc",
-	]) {
+	for (const path of [...read, "/lib", "/lib64", "/proc"]) {
 		if (existsSync(path)) allow(path, execute | readFile | (statSync(path).isDirectory() ? readDir : 0));
 	}
 	allow("/dev/null", readFile | write | truncate | ioctlDev);
 	for (const path of ["/dev/zero", "/dev/random", "/dev/urandom"]) allow(path, readFile | ioctlDev);
+	if (existsSync("/dev/shm")) allow("/dev/shm", all);
 	if (writableTmp) allow("/tmp", all);
 	for (const path of [cwd, env.HOME!]) allow(path, all);
 	check(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "no_new_privs");

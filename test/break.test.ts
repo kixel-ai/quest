@@ -451,14 +451,16 @@ fakes("generated commands can build and nest gates but cannot reach host files, 
 				if (process.platform === "linux") {
 					if (process.ppid !== 1) throw Error("missing namespace init");
 					fs.writeFileSync("/tmp/break-test", "private");
+					if (fs.readdirSync("/dev/shm").length) throw Error("host shared memory visible");
+					fs.writeFileSync("/dev/shm/break-test", "private");
+					if (BigInt("0x" + /SigIgn:\\s*(\\w+)/.exec(fs.readFileSync("/proc/self/status", "utf8"))[1]) & 6n) throw Error("INT or QUIT ignored");
 				} else {
 					const server = require("node:net").createServer().listen(0);
 					await require("node:events").once(server, "listening");
 					server.close();
 					fs.writeFileSync("/dev/stderr", "ok");
 				}
-				for (const file of ${JSON.stringify([join(root, ".git/config"), join(root, "bin/private"), join(dir, ".ssh/config")])}) {
-
+				for (const file of ${JSON.stringify([join(root, ".git/config"), join(root, "bin/private"), join(dir, ".ssh/config"), "/System/Volumes/Data" + join(dir, ".ssh/config")])}) {
 					try { fs.readFileSync(file); throw Error("read host file"); } catch(e) { if (!["ENOENT","EACCES","EPERM"].includes(e.code)) throw e; }
 				}
 				try { fs.writeFileSync(${JSON.stringify(join(dir, "outside"))},""); throw Error("wrote sibling"); } catch(e) { if (!["ENOENT","EACCES","EPERM"].includes(e.code)) throw e; }

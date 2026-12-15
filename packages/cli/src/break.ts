@@ -181,7 +181,8 @@ async function command(
 				'cd "$1"; if ( : < "$2" ) 2>/dev/null; then exit 125; fi; echo "$3" >&2; shift 3; ' +
 					// Linux namespace init must handle signals and reap the command instead of becoming it.
 					(linux
-						? `trap 'kill -TERM "$pid" || :; exit 143' TERM; trap 'kill -INT "$pid" || :; exit 130' INT; "$@" & pid=$!; wait "$pid"`
+						? // A background job starts with INT and QUIT ignored; restore them for the command.
+							`trap 'kill -TERM "$pid" || :; exit 143' TERM; trap 'kill -INT "$pid" || :; exit 130' INT; (trap - INT QUIT; exec "$@") & pid=$!; wait "$pid"`
 						: 'exec "$@"'),
 				"break",
 				cwd,
@@ -483,7 +484,11 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 		if (process.platform !== "win32")
 			await disposable(root, async (cwd, env, libraries) => {
 				mkdirSync(cwd);
-				const result = await command(runtime, cwd, env, libraries, ["/bin/sh", "-c", "git --version"]);
+				const result = await command(runtime, cwd, env, libraries, [
+					"/bin/sh",
+					"-c",
+					"git --version && git config --list >/dev/null",
+				]);
 				if (result.code !== 0) throw new SandboxError(result.tail);
 			});
 		// Force can rerun the probe, but a new model answer cannot erase a verified defect.
