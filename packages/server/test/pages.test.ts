@@ -5,7 +5,7 @@ import { dashboard } from "../dashboards/server";
 import { sharedClickHouse, concurrent } from "./clickhouse";
 import { populate, syntheticWriter } from "./fixture";
 import { seedIssues, issueEvent } from "../src/shared/issues";
-import { admit, iso, pull, repositoryId, reviewRun, round, session } from "./seed";
+import { admit, iso, pull, repositoryId, reviewRun, round, session, snapshot, DAY } from "./seed";
 import { insert, rows, type Connection } from "../src/shared/clickhouse";
 
 let db: Connection;
@@ -33,11 +33,41 @@ async function get<Row = { cpu_hours: number }>(path: string) {
 		rows: Row[];
 	};
 }
+const pathFor = (name: string) => "/dashboard/" + name + (name === "project" ? "?repo=" + repository : "");
 test("every tab reads a populated store as the restricted reader", async () => {
 	for (const name of Object.keys(pages)) {
-		const { data } = await get("/dashboard/" + name);
+		const { data } = await get(pathFor(name));
 		for (const key of Object.keys(pages[name as keyof typeof pages]))
 			expect(Array.isArray(data[key]), key).toBe(true);
+		if (name === "attention" || name === "projects") {
+			expect(data.quests).toBeUndefined();
+			expect(data.repoSummary).toHaveLength(4);
+			expect(JSON.stringify(data.repoSummary)).not.toContain("quest/m");
+		}
+		if (name === "attention") {
+			expect(data.pulse).toHaveLength(14);
+			expect(data.recentSessions).toHaveLength(12);
+			expect(data.stalePRs.length).toBeLessThanOrEqual(10);
+			expect(data.hosts).toContainEqual(expect.objectContaining({ h: "absent", s: "missing" }));
+		}
+		if (name === "projects") {
+			expect(data.milestones).toHaveLength(12);
+			expect(data.releases).toHaveLength(2);
+		}
+		if (name === "project") {
+			expect(data.trends).toHaveLength(14);
+			expect(data.quests.length).toBeGreaterThan(0);
+			for (const key of ["quests", "prs", "polls", "traffic", "queueTimes", "issues", "ci"])
+				for (const row of data[key]!) expect(row).toMatchObject({ r: repository });
+		}
+		if (name === "models/reviewers") {
+			expect(data.reviewers.length).toBeGreaterThan(0);
+			expect(data.writers).toBeUndefined();
+		}
+		if (name === "system/sources")
+			expect(data.reports).toContainEqual(
+				expect.objectContaining({ id: "prBugs", title: "PR culprits and fixes" }),
+			);
 		if (name === "models" || name === "cost") {
 			const report = name === "models" ? "decisions" : "wasted";
 			expect(data[report]!.length).toBeGreaterThan(0);
@@ -99,6 +129,9 @@ test("an empty listing, issue edits, late webhooks and PRs remain distinct acros
 	await event({ ...base, state: "closed" });
 	const current = () => get("/dashboard/overview").then((r) => r.data);
 	at += 60_000;
+	expect((await get(pathFor("project"))).data.issues).toEqual([
+		{ r: repository, n: 1, t: "one", imported: false, bug: false },
+	]);
 	expect((await current()).issues).toEqual([
 		{ r: repository, n: 5, t: "one", imported: true, bug: false },
 		{ r: repository, n: 1, t: "one", imported: false, bug: false },
@@ -232,4 +265,128 @@ test("the Overview reads issues and GitHub merge flags under the current reposit
 	expect(data.prs).toContainEqual(
 		expect.objectContaining({ r, n: 12, d: false, auto_merge: false, merge_queue: true }),
 	);
+});
+
+test("attention separates hand-backs and merge picks from queued work", async () => {
+	const repository = "demo/triage";
+	await admit(db, repository);
+	const now = Date.now();
+	const wait_items = [{ party: "Maintainer", kind: "action", pc: true, text: "Connect device", choices: "[]" }];
+	const tree = snapshot(repository, 1, now, [{ path: "quest/m0/a.md", wait_items, state: "waiting" }]);
+	await insert(db, "quest_trees", [tree.tree]);
+	await insert(db, "quest_snapshots", tree.quests);
+	const pulls = [
+		{ draft: true, wait_items },
+		{ afk_unsure: true },
+		{},
+		{ auto_merge: true },
+		{ merge_queue: true },
+		{},
+		{ draft: true },
+		{ wait_items },
+	];
+	await insert(
+		db,
+		"pulls",
+		pulls.map((fields, i) => pull({ repository, number: i + 1, updated_at: iso(now - i * 1000), ...fields })),
+	);
+	await insert(
+		db,
+		"review_runs",
+		[3, 4, 5, 6, 7].map((number) => reviewRun({ repository, number, outcome: "passed" })),
+	);
+	await insert(db, "queue_snapshots", [
+		{
+			repository,
+			repository_id: repositoryId(repository),
+			base: "main",
+			at: iso(now),
+			entries: [{ number: 6, enqueued_at: iso(now), testing_since: null }],
+		},
+	]);
+	await insert(
+		db,
+		"queue_events",
+		["queued", "dropped"].map((state, i) => ({
+			repository,
+			repository_id: repositoryId(repository),
+			base: "main",
+			number: 3,
+			candidate: "1".padStart(40, "0"),
+			state,
+			at: iso(now - 1000 + i),
+			reason: i ? "conflict" : null,
+		})),
+	);
+	await insert(db, "sessions", [
+		session({
+			repository,
+			session: "fallback",
+			pulls: [1],
+			end: iso(now),
+			model: null,
+			effort: null,
+			models: [
+				{
+					model: "fallback",
+					effort: "high",
+					input: 0,
+					cache_write: 0,
+					cache_read: 0,
+					output: 0,
+					cost: 0,
+					complete: true,
+				},
+			],
+		}),
+	]);
+	await insert(db, "heartbeats", [{ host: "quiet", at: iso(now - DAY) }]);
+	await insert(
+		db,
+		"ci_runs",
+		["success", "failure", "failure"].map((status, i) => ({
+			repository,
+			run_id: i + 1,
+			workflow: "check",
+			job: "gate",
+			status,
+			started_at: iso(now - 2000),
+			ended_at: iso(now - 1000),
+		})),
+	);
+	at += 60_000;
+	const { data } = await get("/dashboard/attention");
+	expect(data.needsMe.filter((row) => (row as { r: string }).r === repository)).toMatchObject([
+		{ n: 2, afk_unsure: true },
+		{ n: 3, o: "passed" },
+		{ n: 8, wait_items },
+		{ n: 1, d: true, wait_items },
+		{ n: null, q: "quest/m0/a.md", wait_items },
+	]);
+	expect(data.queueBacklogs).toContainEqual(expect.objectContaining({ r: repository, n: 3, reason: "conflict" }));
+	expect(data.ciFailing).toContainEqual(expect.objectContaining({ r: repository, j: "gate" }));
+	expect(data.hosts).toContainEqual(expect.objectContaining({ h: "quiet", s: "stale" }));
+	expect(data.recentSessions).toContainEqual(
+		expect.objectContaining({ r: repository, model: "fallback", effort: "high", pulls: [1] }),
+	);
+	expect(data.repoSummary).toContainEqual(
+		expect.objectContaining({
+			r: repository,
+			draft: 2,
+			ready: 3,
+			merging: 3,
+			maintainer_waiting: 3,
+			states: { waiting: 1 },
+		}),
+	);
+	const path = "/dashboard/project?repo=" + repository;
+	const detail = (await get(path)).data;
+	expect(detail.quests).toMatchObject([{ r: repository, wait_items }]);
+	expect(detail.prs).toHaveLength(8);
+	expect(detail.prs[0]).toMatchObject({ wait_items });
+	await insert(db, "pulls", [pull({ repository, number: 9 })]);
+	expect((await get(pathFor("project"))).data.prs).not.toEqual(detail.prs);
+	expect((await get(path)).data.prs).toHaveLength(8);
+	at += 60_000;
+	expect((await get(path)).data.prs).toHaveLength(9);
 });

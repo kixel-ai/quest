@@ -5,7 +5,7 @@ import { STREAMS } from "../src/health";
 import * as outcomes from "./outcomes";
 import * as routing from "./routing";
 
-export const pages = {
+const legacy = {
 	overview: {
 		releases: `SELECT upstream_repository, tag, repository, input_name, current, lag_seconds
     FROM ui_release_propagation
@@ -183,6 +183,131 @@ export const pages = {
 		catalog: `SELECT table AS name,groupArray(c.name) AS fields FROM system.columns AS c
     WHERE database=currentDatabase() AND table!='schema_migrations' AND NOT startsWith(table,'.inner') GROUP BY table ORDER BY table`,
 	},
+} satisfies Record<string, Record<string, string>>;
+
+// Keep the same complete UTC days as the dashboard charts. A calendar row
+// preserves quiet days even when none of the activity streams has data.
+const activity = `SELECT repository, day, merged AS merges, 0 AS escapes, 0. AS spend
+ FROM ui_merges WHERE days=30
+ UNION ALL SELECT repository,toDate(found_at),0,1,0. FROM ui_bugs WHERE days=30
+ UNION ALL SELECT repository,day,0,0,spend FROM ui_spend WHERE days=30`;
+const today = "toDate(now(),'UTC')";
+const totals = "sum(merges) AS merged, sum(escapes) AS escaped, round(sum(spend),2) AS spent";
+const trends = (project: boolean) => `SELECT x, ${totals},sum(n) AS sessions,sum(g) AS gate_queue_ms FROM (
+ SELECT ${today}-toIntervalDay(number+1) AS x,0 AS merges,0 AS escapes,0. AS spend,0 AS n,0 AS g FROM numbers(14)
+ UNION ALL SELECT day,merges,escapes,spend,0,0 FROM (${activity}) WHERE ${project ? "repository={repo:String} AND" : ""} day>=${today}-14 AND day<${today}
+ UNION ALL SELECT toDate(start),0,0,0.,1,gate_queue_ms FROM v_sessions
+ WHERE ${project ? "repository={repo:String} AND" : ""} start>=${today}-14 AND start<${today}
+ ) GROUP BY x ORDER BY x`;
+
+const fresh = "x BETWEEN now64(3)-toIntervalMinute({stall:UInt32}) AND now64(3)";
+const open = `SELECT *, ifNull(auto_merge,false) OR ifNull(merge_queue,false) OR
+ (repository,base,number) IN (SELECT r,base,arrayJoin(members) FROM (${legacy.overview.polls}) WHERE ${fresh}) AS queued
+ FROM v_open_prs`;
+const states = "sumMap(map(state,toUInt64(1))) AS states";
+const repoSummary = `SELECT r,archived,seeded,tree,pull,if(isNull(seeded),NULL,imports) AS imports,
+ draft_count AS draft,ready,merging,p.waiting_count AS waiting,p.maintainers+q.maintainers AS maintainer_waiting,
+ states,merged,escaped,spent
+ FROM (${legacy.overview.repositories}) inventory
+ LEFT JOIN (SELECT repository r,countIf(draft) AS draft_count,countIf(NOT draft AND NOT queued) AS ready,
+ countIf(NOT draft AND queued) AS merging,countIf(waiting>0) AS waiting_count,sum(maintainer_waiting) AS maintainers
+ FROM (${open}) GROUP BY r) p USING(r)
+ LEFT JOIN (SELECT repository r,${states},sum(maintainer_waiting) AS maintainers
+ FROM v_quests WHERE kind='quest' GROUP BY r) q USING(r)
+ LEFT JOIN (SELECT repository r,${totals} FROM (${activity}) WHERE day>=${today}-7 AND day<${today} GROUP BY r) metrics USING(r)
+ LEFT JOIN (SELECT r,countIf(NOT imported) AS imports FROM (${legacy.overview.issues}) GROUP BY r) untriaged USING(r)
+ ORDER BY r`;
+
+const failing = "(failures>0 AND failures*2>=runs)";
+const ci = (filter: string) => `SELECT repository r,workflow w,job j,runs n,failures f,regressions b,
+ round(p95_wall_ms) t,round(cpu_hours,2) h,nix_built_paths p FROM ui_ci_runs
+ WHERE days=7 AND (${filter}) ORDER BY ${failing} DESC, regressions DESC, failures DESC, runs DESC LIMIT 100`;
+
+const attention = {
+	pulse: trends(false),
+	needsMe: `SELECT * FROM (
+ SELECT repository r,number n,title t,quest q,draft d,review_outcome o,afk_unsure,wait_items,updated_at u,url,
+ if(draft,1,0) AS priority FROM (${open})
+ WHERE maintainer_waiting>0 OR (NOT draft AND (afk_unsure OR (review_outcome='passed' AND NOT queued)))
+ UNION ALL SELECT repository,NULL,title,path,NULL,NULL,false,wait_items,pushed_at,url,2
+ FROM v_quests WHERE maintainer_waiting>0
+ ) ORDER BY priority,u DESC LIMIT 100`,
+	ciFailing: ci(`(runs>=3 AND ${failing}) OR regressions>0`),
+	queueBacklogs: `SELECT * FROM (SELECT r,base,x,length(members) AS depth,NOT (${fresh}) AS stale,
+ NULL AS n,NULL AS reason FROM (${legacy.overview.polls}) WHERE depth>=10 OR stale
+ UNION ALL SELECT r,base,x,NULL,false,n,why FROM (
+ SELECT if(v.shown='',q.repository,v.shown) r,base,number n,candidate,at x,state,reason why
+ FROM queue_events q LEFT JOIN v_repositories v USING(repository_id)
+ ORDER BY at DESC,ingested_at DESC LIMIT 1 BY r,base,n,candidate
+ ) events INNER JOIN (SELECT repository r,base,number n,head_sha candidate FROM (${open}) WHERE NOT queued) pr
+ USING(r,base,n,candidate) WHERE state='dropped') ORDER BY x DESC LIMIT 100`,
+	wastedChurn: `SELECT repository r,uniqExact((repository_id,number)) closed_prs,round(sum(spend_usd),2) wasted_usd
+ FROM v_wasted_spend WHERE NOT landed AND ended_at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
+ GROUP BY r HAVING closed_prs>=3 OR wasted_usd>0 ORDER BY wasted_usd DESC,closed_prs DESC LIMIT 20`,
+	stalePRs: `SELECT repository r,number n,title t,updated_at u,count() OVER () AS total
+ FROM v_open_prs WHERE updated_at<now64(3)-INTERVAL 7 DAY ORDER BY updated_at LIMIT 10`,
+	hosts: legacy.overview.beats,
+	gaps: `SELECT stream s,status st,reason why,observed_at o FROM ui_ingestion_health WHERE days=1 ORDER BY stream`,
+	repoSummary,
+	recentSessions: `SELECT repository r,role,coalesce(s.model,arrayFirstOrNull(x -> isNotNull(x),s.models.model)) AS model,
+ coalesce(s.effort,arrayFirstOrNull(x -> isNotNull(x),s.models.effort)) AS effort,host,start,end AS finished,cost,pulls,quest,harness
+ FROM v_sessions s ORDER BY end DESC LIMIT 12`,
+};
+
+const project = {
+	quests: `SELECT repository r,milestone m,title t,path p,size z,state s,requires dep,waits,wait_items,kind,claim_url,url
+ FROM v_quests WHERE repository={repo:String} ORDER BY milestone,path LIMIT 5000`,
+	prs: `SELECT repository r,number n,title t,draft d,auto_merge,merge_queue,waiting w,waits,wait_items,afk_unsure,
+ quest q,review_outcome o,updated_at u,base,head_sha,url FROM v_open_prs
+ WHERE repository={repo:String} ORDER BY updated_at DESC LIMIT 1000`,
+	polls: `SELECT * FROM (${legacy.overview.polls}) WHERE r={repo:String} LIMIT 100`,
+	traffic: `SELECT * FROM (${legacy.overview.traffic}) WHERE r={repo:String}`,
+	queueTimes: `SELECT * FROM (${legacy.queue.queueTimes}) WHERE r={repo:String} LIMIT 1000`,
+	trends: trends(true),
+	issues: `SELECT * FROM (${legacy.overview.issues}) WHERE r={repo:String} AND NOT imported AND
+ {repo:String} IN (SELECT shown FROM v_repositories INNER JOIN issue_seeds FINAL USING(repository_id)) LIMIT 1000`,
+	ci: ci("repository={repo:String}"),
+};
+
+const { overview, models, cost } = legacy;
+const bounded = (sql: string) => `SELECT * FROM (${sql}) LIMIT 1000`;
+
+/** Fixed reads for each legacy page and independently loaded view. */
+export const pages = {
+	...legacy,
+	attention,
+	projects: {
+		repoSummary,
+		milestones: `SELECT repository r,milestone m,${states} FROM v_quests WHERE kind='quest' GROUP BY r,m ORDER BY r,m LIMIT 5000`,
+		releases: overview.releases,
+	},
+	project,
+	"models/summary": {
+		models: bounded(models.models),
+		dailyModel: bounded(models.dailyModel),
+		writers: bounded(models.writers),
+	},
+	"models/reviewers": { reviewers: bounded(models.reviewers) },
+	"models/decisions": { decisions: bounded(models.decisions) },
+	"models/experiments": { experiments: bounded(models.experiments) },
+	"models/coverage": { coverage: bounded(models.coverage) },
+	"models/spend": {
+		...cost,
+		wasted: bounded(cost.wasted),
+		shifts: bounded(models.shifts),
+		prices: bounded(overview.prices),
+	},
+	"models/quality": {
+		merges: models.merges,
+		quality: bounded(overview.quality),
+		changes: bounded(overview.changes),
+	},
+	"system/fleet": { beats: overview.beats, work: bounded(overview.work) },
+	"system/plans": { ...legacy.Plans, plans: overview.plans },
+	"system/ci": { ...legacy.CI, ci: ci("true") },
+	"system/caches": legacy.Caches,
+	"system/commands": legacy.commands,
+	"system/sources": legacy.data,
 } satisfies Record<string, Record<string, string>>;
 
 /** A fixed set of dashboard reads. */
