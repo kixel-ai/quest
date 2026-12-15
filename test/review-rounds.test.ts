@@ -830,7 +830,7 @@ fakes(
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
 				"reviewer codex gpt-6.3-astra xhigh",
-				"reviewer claude claude-opus-5-5 xhigh second",
+				"reviewer claude claude-opus-5-5 high second",
 			]);
 			// Each seat's finding numbers after the seats before it.
 			for (const n of [1, 2]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
@@ -856,7 +856,7 @@ fakes(
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
 				"reviewer codex gpt-6.3-astra xhigh",
-				"reviewer claude claude-opus-5-5 xhigh second",
+				"reviewer claude claude-opus-5-5 high second",
 			]);
 			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one\n");
 		} finally {

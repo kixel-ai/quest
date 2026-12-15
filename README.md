@@ -2776,7 +2776,7 @@ its usage limit) or explicitly declines with `reviewed=false`:
 | `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium | `gemini-4-neon` medium |
 | `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` high |
 | `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` high |
-| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | `gemini-4-neon` high |
+| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` high | `gemini-4-neon` high |
 
 Each primary rung is stronger than the one below, and no level runs Opus at
 `low`.

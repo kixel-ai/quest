@@ -76,16 +76,17 @@ export interface Ladder<T extends Model = Model> {
 /**
  * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
  * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
- * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra. Neon has very low
- * refute rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were
- * refuted, so it never reviews.
+ * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra, and Opus caps at
+ * `high` for reviews (`xhigh` `/code-review` runs burned disproportionate Claude quota). Neon has very low refute
+ * rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were refuted, so
+ * it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
 	S: { seats: 2, models: [astra("medium"), opus("medium"), neon("medium")] },
 	M: { seats: 2, models: [astra("medium"), opus("high"), neon("high")] },
 	L: { seats: 2, models: [astra("high"), opus("high"), neon("high")] },
-	XL: { seats: 2, models: [astra("xhigh"), opus("xhigh"), neon("high")] },
+	XL: { seats: 2, models: [astra("xhigh"), opus("high"), neon("high")] },
 };
 
 /** The share of PRs, in 256ths, that each review shift draws: down one rung, or up one rung. */

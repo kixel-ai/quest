@@ -53,7 +53,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		["S", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
 		["M", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
 		["L", 2, ["codex gpt-6.3-astra high", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
-		["XL", 2, ["codex gpt-6.3-astra xhigh", "claude claude-opus-5-5 xhigh", "agy gemini-4-neon high"]],
+		["XL", 2, ["codex gpt-6.3-astra xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
 	]);
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
