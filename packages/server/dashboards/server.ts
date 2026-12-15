@@ -70,18 +70,20 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 	type Entry = { expires: number; result: ReturnType<typeof load> };
 	const cache = new Map<string, Entry>();
 	const projects = new Map<string, Entry>();
-	// Share the three query slots across cold pages. Only cache misses enter
-	// this queue, so the fixed pages and project slots bound its length.
-	const slots = Array.from({ length: 3 }, () => Promise.resolve());
-	function query(sql: string, params: Record<string, string>) {
-		const result = slots.shift()!.then(() => read(db, sql, params));
-		slots.push(
-			result.then(
-				() => {},
-				() => {},
-			),
-		);
-		return result;
+	// Transfer each freed slot directly to the next waiting query. A slow
+	// query cannot strand work behind it while another slot sits idle.
+	let available = 3;
+	const waiting: (() => void)[] = [];
+	async function query(sql: string, params: Record<string, string>) {
+		if (available) available--;
+		else await new Promise<void>((resolve) => waiting.push(resolve));
+		try {
+			return await read(db, sql, params);
+		} finally {
+			const next = waiting.shift();
+			if (next) next();
+			else available++;
+		}
 	}
 	async function load(page: Page, at: number, repo: string) {
 		const params = { param_stall: String(stall), param_repo: repo };
@@ -92,19 +94,16 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 			return null;
 		const entries = Object.entries(pages[page]);
 		const data: Record<string, unknown> = {};
-		// Bound parallel queries on a cold overview. Never cache an incomplete result, except that Overview stays
-		// readable without stream health, whose view scans every stream's table.
-		for (let i = 0; i < entries.length; i += 3) {
-			await Promise.all(
-				entries.slice(i, i + 3).map(async ([key, sql]) => {
-					data[key] = await query(sql, params).catch((error: unknown) => {
-						if (page !== "overview" || key !== "gaps") throw error;
-						console.error("Dashboard stream health read failed", error);
-						return null;
-					});
-				}),
-			);
-		}
+		// Keep the home page readable when the all-stream health scan times out.
+		await Promise.all(
+			entries.map(async ([key, sql]) => {
+				data[key] = await query(sql, params).catch((error: unknown) => {
+					if ((page !== "overview" && page !== "attention") || key !== "gaps") throw error;
+					console.error("Dashboard stream health read failed", error);
+					return null;
+				});
+			}),
+		);
 		const policy = streamPolicy(health, at);
 		const classified = (rows: Record<string, unknown>[]) =>
 			rows.map((row) => {
@@ -115,14 +114,6 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 					observedAt: o === null ? null : Date.parse(o.replace(" ", "T") + "Z"),
 				};
 				const { status, reason } = classify(row.s as string, view, policy);
-				if (
-					page === "attention" &&
-					row.s === "cache_savings" &&
-					status === "fresh" &&
-					view.observedAt !== null &&
-					at - view.observedAt > 2 * 60 * 60_000
-				)
-					return { ...row, st: "stale" as const, why: "No cache samples in the last two hours" };
 				return { ...row, st: status, why: reason };
 			});
 		if ((page === "overview" || page === "attention") && data.gaps)
@@ -138,8 +129,12 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				reports: reports.filter(({ id }) => id in pages[page]),
 				defaults,
 			});
-		if (page === "attention") {
-			const rows = data.hosts as { h: string; x: string | null; s: string }[];
+		if (page === "attention" || page === "system/fleet") {
+			const rows = (page === "attention" ? data.hosts : data.beats) as {
+				h: string;
+				x: string | null;
+				s: string;
+			}[];
 			for (const h of health.expectedHosts)
 				if (!rows.some((row) => row.h === h)) rows.push({ h, x: null, s: "missing" });
 			for (const row of rows)

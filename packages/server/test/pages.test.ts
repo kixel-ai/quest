@@ -384,6 +384,7 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 	expect(detail.quests).toMatchObject([{ r: repository, wait_items }]);
 	expect(detail.prs).toHaveLength(8);
 	expect(detail.prs[0]).toMatchObject({ wait_items });
+	expect(detail.prs).toContainEqual(expect.objectContaining({ n: 3, drop_reason: "conflict" }));
 	await insert(db, "pulls", [pull({ repository, number: 9 })]);
 	expect((await get(pathFor("project"))).data.prs).not.toEqual(detail.prs);
 	expect((await get(path)).data.prs).toHaveLength(8);
