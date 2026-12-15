@@ -9,7 +9,7 @@ import { decode, measurements } from "../dashboards/ui/live";
 import { recorder } from "../src/host-history";
 import { sharedClickHouse } from "./clickhouse";
 
-test("Access scopes both historical reads and renewable browser grants, even on shared overview hits", async () => {
+test("Access scopes both historical reads and renewable browser grants, even on shared fleet hits", async () => {
 	const { db, reader } = await sharedClickHouse();
 	const history = recorder(db, ["build", "other"], 60000);
 	history.observe("build", golden);
@@ -40,7 +40,10 @@ test("Access scopes both historical reads and renewable browser grants, even on 
 		expect((await get("dashboard/grant" + query)).status).toBe(403);
 	const grant = await get("dashboard/grant?host=build");
 	expect(grant.headers.get("cache-control")).toContain("no-store");
-	const { token, expires } = (await grant.json()) as { token: string; expires: number };
+	const { token, expires } = (await grant.json()) as {
+		token: string;
+		expires: number;
+	};
 	const { payload } = await jwtVerify(token, bytes);
 	expect(payload).toEqual({
 		root: "project",
@@ -53,8 +56,10 @@ test("Access scopes both historical reads and renewable browser grants, even on 
 	const bundle = await get("live.js");
 	expect(bundle.status).toBe(200);
 	expect(await bundle.text()).not.toContain(k);
-	expect(await (await get("dashboard/overview")).json()).toMatchObject({ hosts: ["build", "missing"] });
-	expect(await (await get("dashboard/overview", "bob")).json()).toMatchObject({ hosts: ["other"] });
+	expect(await (await get("dashboard/system/fleet")).json()).toMatchObject({
+		hosts: ["build", "missing"],
+	});
+	expect(await (await get("dashboard/system/fleet", "bob")).json()).toMatchObject({ hosts: ["other"] });
 	const response = await get("dashboard/hosts");
 	expect(response.status).toBe(200);
 	const frames = (await response.json()) as ReturnType<typeof decode>[];

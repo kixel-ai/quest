@@ -456,9 +456,9 @@ test("the Models tab reads the same cells across every repository", async () => 
 	const read = (sql: string) =>
 		rows<Record<string, unknown>>(reader, sql, { output_format_json_quote_64bit_integers: "0" });
 	const [writers, reviewers, experiments] = await Promise.all([
-		read(pages.models.writers),
-		read(pages.models.reviewers),
-		read(pages.models.experiments),
+		read(pages["models/summary"].writers),
+		read(pages["models/reviewers"].reviewers),
+		read(pages["models/experiments"].experiments),
 	]);
 	expect(writers).toEqual(await data("writers"));
 	expect(reviewers).toEqual(await data("reviewers"));

@@ -262,7 +262,7 @@ select,
 select {
 	max-width: 100%;
 }
-input {
+input:not([type="checkbox"]) {
 	width: 100%;
 	min-width: 0;
 	border: 0;
@@ -1130,4 +1130,13 @@ button.acct:hover {
 .triage {
 	min-width: 0;
 	border-inline-end: 1px solid var(--line);
+}
+
+.trend-label {
+	display: block;
+	text-align: left;
+}
+
+.host .pill {
+	white-space: normal;
 }

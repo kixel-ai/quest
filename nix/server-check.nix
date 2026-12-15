@@ -116,7 +116,7 @@ runCommand "kixel-quest-server-check"
     [[ $health == '{"ok":true,'* ]] || fail "the health check answered $health"
     expect 401 http://127.0.0.1:18080/
     expect 401 http://127.0.0.1:18080/dashboard.js
-    expect 401 http://127.0.0.1:18080/dashboard/overview
+    expect 401 http://127.0.0.1:18080/dashboard/attention
     test -s ${server}/share/kixel-quest/packages/server/dashboards/ui/index.html || fail "missing dashboard"
     # No App credentials, so no webhook route.
     expect 404 --data '{}' http://127.0.0.1:18080/webhooks/github

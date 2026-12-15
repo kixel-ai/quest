@@ -4,14 +4,46 @@ import { pages } from "../dashboards/pages";
 import * as display from "../dashboards/ui/display.js";
 import * as pipeline from "../dashboards/ui/pipeline.js";
 
+test("Fleet keeps the age of stale readings after disconnect", async () => {
+	const { measurements } = await import("../dashboards/ui/live");
+	const clock = { now: () => Date.UTC(2026, 11, 15), parse: Date.parse };
+	const source = await Bun.file(new URL("../dashboards/ui/dashboard.js", import.meta.url)).text();
+	const events = { addEventListener() {} };
+	const card = runInNewContext(
+		source.slice(source.indexOf("const art ="), source.lastIndexOf("navigate();")) +
+			`
+			now = Date.now();
+			D = { work: [], interval: 5000 };
+			hosts = [{ h: "build", x: "2026-12-15T00:00:00Z" }];
+			live = { measurements };
+			const at = now - 30 * 60000;
+			const frame = { sources: [["memory", "host", "ok", at, "", null, { totalBytes: 400, availableBytes: 100 }]] };
+			fleet.set("build", { status: "Disconnected", history: [], live: [frame] });
+			updateFleet();
+			hostPanel(hosts[0], 0);`,
+		{ ...display, ...pipeline, window: events, document: events, measurements, Date: clock },
+	);
+	expect(card).toContain("75%");
+	expect(card).toContain("Disconnected");
+	expect(card).toContain("30m");
+});
+
 async function render(hash, fixtures = {}) {
 	const source = await Bun.file(new URL("../dashboards/ui/dashboard.js", import.meta.url)).text();
 	const noop = () => {};
 	const events = { addEventListener: noop };
+	const summary = Promise.withResolvers();
 	const elements = {
 		app: { setAttribute: noop, removeAttribute: noop },
 		status: { replaceChildren: noop },
-		drawer: { classList: { contains: () => false } },
+		drawer: { classList: { contains: () => false }, querySelector: () => ({ focus: noop }) },
+		prTitle: {},
+		prSummary: {
+			set innerHTML(html) {
+				summary.resolve(html);
+			},
+		},
+		prEvents: { querySelector: noop },
 		tooltip: {},
 	};
 	const reads = [];
@@ -24,6 +56,7 @@ async function render(hash, fixtures = {}) {
 			...pipeline,
 			AbortController,
 			AbortSignal,
+			URLSearchParams,
 			location: { hash },
 			window: { ...events, scrollTo: noop },
 			document: { addEventListener: (key, listener) => (listeners[key] = listener), body: { style: {} } },
@@ -35,13 +68,14 @@ async function render(hash, fixtures = {}) {
 			fetch: async (path) => {
 				if (path === "/dashboard/hosts") return Response.json([]);
 				reads.push(path);
+				if (path.startsWith("/reports/")) return Response.json({ rows: fixtures[path.split("?")[0]] ?? [] });
 				const page = path.slice("/dashboard/".length).split("?")[0];
 				const data = Object.fromEntries(Object.keys(pages[page]).map((key) => [key, []]));
 				return Response.json({
 					at: Date.now(),
 					hosts: ["build"],
 					interval: 5000,
-					data: { ...data, ...fixtures[page] },
+					data: { ...data, reports: [], ...fixtures[page] },
 				});
 			},
 		},
@@ -51,7 +85,12 @@ async function render(hash, fixtures = {}) {
 	expect(elements.app.innerHTML.includes("Loading…")).toBe(false);
 	return {
 		html: elements.app.innerHTML,
+		summary: summary.promise,
 		reads,
+		input(id, value, checked = false) {
+			listeners.input({ target: { id, value, checked } });
+			return elements.app.innerHTML;
+		},
 		click(command) {
 			listeners.click({ target: { closest: () => ({ dataset: { do: command } }) } });
 			return elements.app.innerHTML;
@@ -61,10 +100,26 @@ async function render(hash, fixtures = {}) {
 
 test("Fleet keeps hourly peaks separate while live telemetry is pending", async () => {
 	const { html } = await render("#system/fleet", {
-		overview: { work: [{ h: "build", m: 97.3, x: new Date(Date.now() - 2 * display.day).toISOString() }] },
+		"system/fleet": {
+			stale: 120,
+			beats: [
+				{ h: "build", s: "active", n: 3, x: new Date().toISOString() },
+				// An active reading can expire while the server caches the page.
+				{ h: "cached", s: "active", x: new Date(Date.now() - 7201000).toISOString() },
+				{ h: "offline", s: "stale", n: 5, x: new Date(Date.now() - display.day).toISOString() },
+			],
+			work: [
+				{
+					h: "build",
+					m: 97.3,
+					x: new Date(Date.now() - 2 * display.day).toISOString(),
+				},
+			],
+		},
 	});
 	expect(html).toContain("build");
 	expect(html).toContain("Connecting");
+	expect(html).not.toContain("Active · no HW");
 	expect(html).not.toContain("97.3%");
 });
 
@@ -103,15 +158,85 @@ test("the repo switcher and sub-tabs survive an empty quest tree", async () => {
 	expect(html).toContain('href="#projects/org/repo/queue"');
 });
 
-test("legacy model summary and spend trend render from their original reads", async () => {
-	for (const hash of ["#models/summary", "#models/trend"]) {
-		const { html, reads } = await render(hash, {
-			models: { models: [{ r: "writer", m: "model" }] },
-			overview: { budget: [{ x: display.stamp(Date.now() - display.day), n: 7 }] },
-		});
-		expect(reads).toEqual(["/dashboard/overview", "/dashboard/models"]);
-		expect(html).toContain("Sessions");
-	}
+test("each Models and System sub-tab renders independently", async () => {
+	for (const page of ["models", "system"])
+		for (const tab of Object.keys(display.sections[page])) {
+			const key = page + "/" + tab;
+			const { reads, html } = await render("#" + key);
+			expect(reads).toEqual(["/dashboard/" + key]);
+			expect(html).not.toContain("Spend trend");
+		}
+});
+test("reviewers page by 25 and can hide thin cells", async () => {
+	const reviewers = Array.from({ length: 26 }, (_, i) => ({
+		model: "seat" + i,
+		prs: i === 25 ? 10 : 1,
+		thin: i !== 25,
+	}));
+	const { html, click, input } = await render("#models/reviewers", {
+		"models/reviewers": { reviewers },
+	});
+	expect(html).toContain("Show all 26");
+	expect(html).not.toContain("seat25");
+	expect(click("all:reviewers")).toContain("seat25");
+	expect(input("reviewersThin", "", true)).not.toContain("seat0");
+	expect(input("reviewersSearch", "seat25")).toContain("seat25");
+	expect(input("reviewersSearch", "none")).toContain("No records in this view.");
+});
+test("unknown assignments do not count as observed", async () => {
+	const { html } = await render("#models/experiments", {
+		"models/experiments": {
+			experiments: [{ cohort: "pilot", arm: "unknown", prs: 5 }],
+		},
+	});
+	expect(html).toContain("No assigned PRs");
+	expect(html).not.toContain("Observed");
+});
+test("Spend filters closed rows and ranks waste on the shared basis", async () => {
+	const wasted = [
+		["org/first", 2, 1, 9],
+		["org/second", 1, 3, 2],
+		["org/none", 0, 0, 0],
+		["org/old (id 42)", 1, 0, 0],
+	].map(([repository, closed_prs, sub_wasted_usd, wasted_usd]) => ({
+		repository,
+		closed_prs,
+		sub_wasted_usd,
+		wasted_usd,
+		week: "2026-12-07",
+		all_models: true,
+	}));
+	const { html, click } = await render("#models/spend", {
+		"models/spend": {
+			wasted,
+			repositories: [{ r: "org/old (id 42)" }],
+			shifts: [{ m: "api-only", x: display.stamp(Date.now() - display.day), a: 4, c: null }],
+		},
+	});
+	expect(html).not.toContain("Subscription pools");
+	expect(html).not.toContain("api-only");
+	expect(html).not.toContain("org/none");
+	expect(html).toContain("old (id 42)");
+	expect(html).not.toContain("#projects/org/old");
+	expect(html).toContain("org/second");
+	expect(html.indexOf("org/second")).toBeLessThan(html.indexOf("org/first"));
+	const api = click("price:a");
+	expect(api).toContain("api-only");
+	expect(api.indexOf("org/first")).toBeLessThan(api.indexOf("org/second"));
+});
+test("quota combines resources per host, lowest headroom first", async () => {
+	const { html } = await render("#system/plans", {
+		"system/plans": {
+			quota: [
+				{ h: "safe", r: "core", p: 90 },
+				{ h: "low", r: "graphql", p: 1 },
+				{ h: "low", r: "core", p: 80 },
+			],
+		},
+	});
+	expect(html.match(/>low</g)).toHaveLength(1);
+	expect(html.indexOf(">low<")).toBeLessThan(html.indexOf(">safe<"));
+	expect(html).toContain("Stale");
 });
 
 test("Attention uses the selected price for wasted spend and churn, including missing estimates", async () => {
@@ -140,4 +265,12 @@ test("historical incident names keep GitHub links without offering an unavailabl
 	expect(html).toContain("https://github.com/org/old/actions");
 	expect(html).toContain("https://github.com/org/old/pulls");
 	expect(html.includes("#projects/org/old")).toBe(false);
+});
+
+test("Reviewer ROI can link an open PR to its quest without loading Projects", async () => {
+	const { click, summary } = await render("#models/reviewers", {
+		"/reports/prSpend": [{ quest: "quest/active.md" }],
+	});
+	click("pr:org%2Frepo:7");
+	expect(await summary).toContain('href="https://github.com/org/repo/blob/HEAD/quest/active.md"');
 });

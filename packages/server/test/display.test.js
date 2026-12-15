@@ -28,8 +28,8 @@ test("an XY chart leaves out a cell missing either value instead of plotting it 
 test("format measurements and singular counts without inventing missing values", () => {
 	expect(bytes(null)).toBe("—");
 	expect(bytes(0)).toBe("0 B");
-	expect(bytes(1536)).toBe("1.5 KiB");
-	expect(bytes(2 ** 40)).toBe("1 TiB");
+	expect(bytes(1500)).toBe("1.5 KB");
+	expect(bytes(10 ** 12)).toBe("1 TB");
 	expect(plural(0, "wait")).toBe("0 waits");
 	expect(plural(1, "requirement")).toBe("1 requirement");
 	expect(plural(2, "wait")).toBe("2 waits");

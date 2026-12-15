@@ -101,7 +101,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 		await Promise.all(
 			entries.map(async ([key, sql]) => {
 				data[key] = await query(sql, params).catch((error: unknown) => {
-					if ((page !== "overview" && page !== "attention") || key !== "gaps") throw error;
+					if (page !== "attention" || key !== "gaps") throw error;
 					console.error("Dashboard stream health read failed", error);
 					return null;
 				});
@@ -119,15 +119,15 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				const { status, reason } = classify(row.s as string, view, policy);
 				return { ...row, st: status, why: reason };
 			});
-		if ((page === "overview" || page === "attention") && data.gaps)
+		if (page === "attention" && data.gaps)
 			data.gaps = classified(data.gaps as Record<string, unknown>[]).filter((row) => GAPS.includes(row.st));
-		if (page === "data" || page === "system/sources") {
+		if (page === "system/sources") {
 			data.events = classified(data.events as Record<string, unknown>[]).sort(
 				(a, b) => STREAM_STATUSES.indexOf(a.st) - STREAM_STATUSES.indexOf(b.st),
 			);
 			Object.assign(data, { reports, defaults });
 		}
-		if (page === "models" || page === "cost" || page.startsWith("models/"))
+		if (page.startsWith("models/"))
 			Object.assign(data, {
 				reports: reports.filter(({ id }) => id in pages[page]),
 				defaults,
@@ -146,7 +146,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 					row.s = age >= 0 && age <= health.staleMinutes * 60000 ? "active" : "stale";
 				}
 		}
-		if (page === "overview" || page === "attention" || page === "system/fleet" || page === "project")
+		if (page === "attention" || page === "system/fleet" || page === "project")
 			Object.assign(data, {
 				expected: health.expectedHosts,
 				stale: health.staleMinutes,
@@ -259,7 +259,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				if (!result) return text(404, "unknown repository", headers);
 				return json(
 					200,
-					page === "overview" || page === "attention" || page === "system/fleet"
+					page === "attention" || page === "system/fleet"
 						? { ...result, hosts, interval: live?.interval }
 						: result,
 					headers,

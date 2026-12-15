@@ -242,13 +242,13 @@ export {
 	scatter,
 };
 
-/** Compact cache counter with a binary scale. */
+/** Compact cache counter with a decimal scale. */
 export function bytes(n) {
 	if (n == null || !Number.isFinite(Number(n))) return "—";
-	const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+	const units = ["B", "KB", "MB", "GB", "TB"];
 	let i = 0;
-	while (n >= 1024 && i < units.length - 1) {
-		n /= 1024;
+	while (n >= 1000 && i < units.length - 1) {
+		n /= 1000;
 		i++;
 	}
 	return num(n) + " " + units[i];
@@ -281,7 +281,6 @@ export const sections = {
 		decisions: "Decisions",
 		experiments: "Experiments",
 		coverage: "Coverage",
-		trend: "Spend trend",
 		spend: "Spend",
 		quality: "Quality",
 	},

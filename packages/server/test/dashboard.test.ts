@@ -99,7 +99,7 @@ test("a token Access's keys cannot settle is refused, and an unreachable key set
 });
 
 test("only a verified Access application token reaches pages, scripts and data", async () => {
-	const paths = ["/", "/dashboard.js", "/dashboard.css", "/dashboard/overview", "/reports/pulse"];
+	const paths = ["/", "/dashboard.js", "/dashboard.css", "/dashboard/attention", "/reports/pulse"];
 	for (const path of paths) {
 		expect((await get(path, null)).status, path).toBe(401);
 		// A client's own user header never stands in for Access.
@@ -116,7 +116,14 @@ test("only a verified Access application token reaches pages, scripts and data",
 		await sign({ email: "" }),
 		await sign({ exp: undefined }),
 	])
-		expect((await get("/dashboard/overview", assertion, { method: "POST", body: "{}" })).status).toBe(401);
+		expect(
+			(
+				await get("/dashboard/attention", assertion, {
+					method: "POST",
+					body: "{}",
+				})
+			).status,
+		).toBe(401);
 	const forged = token.split(".");
 	forged[2] = (forged[2]![0] === "A" ? "B" : "A") + forged[2]!.slice(1);
 	expect((await get("/", forged.join("."))).status).toBe(401);
@@ -135,7 +142,7 @@ test("only packaged assets and named reads are exposed", async () => {
 	}
 	for (const path of ["/dashboard/constructor", "/reports/__proto__", "/api/ds/query", "/server.ts"])
 		expect((await get(path)).status).toBe(404);
-	expect((await get("/dashboard/overview", token, { method: "POST" })).status).toBe(405);
+	expect((await get("/dashboard/attention", token, { method: "POST" })).status).toBe(405);
 	expect((await get("/reports/pulse?days=-1")).status).toBe(400);
 });
 
@@ -242,7 +249,21 @@ test("split views require Access and GET, and reject invalid selectors", async (
 	}
 	for (const suffix of ["", "?repo=", "?repo=bad", "?repo=a/b&repo=c/d", "?repo=a/b%27"])
 		expect((await get("/dashboard/project" + suffix)).status).toBe(400);
-	for (const path of ["models/other", "system/constructor"])
+	for (const path of [
+		"overview",
+		"book",
+		"watch",
+		"queue",
+		"models",
+		"cost",
+		"CI",
+		"Plans",
+		"Caches",
+		"commands",
+		"data",
+		"models/other",
+		"system/constructor",
+	])
 		expect((await get("/dashboard/" + path)).status).toBe(404);
 	expect((await get("/dashboard/grant?host=unknown")).status).toBe(403);
 });
@@ -258,7 +279,6 @@ test("split views handle an admitted repository without telemetry", async () => 
 	const read = (page: string) => site(new Request("http://dashboard/dashboard/" + page));
 	expect((await read("project?repo=unknown/repo")).status).toBe(404);
 	for (const [name, queries] of Object.entries(pages)) {
-		if (!name.includes("/") && !["attention", "projects", "project"].includes(name)) continue;
 		const res = await read(name === "project" ? "project?repo=empty/repo" : name);
 		expect(res.status, name).toBe(200);
 		const { data } = (await res.json()) as { data: Record<string, unknown[]> };
