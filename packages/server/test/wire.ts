@@ -19,7 +19,15 @@ import type { Body, Endpoint } from "../src/wire";
 // `quest review` names a carried finding's carrier once this server has deployed (quest/m1/telemetry/carried-dispute-sender.md).
 type Unsent = {
 	records: "unpricedCodes" | "catalogRevision";
-	reviews: "risk" | "checkpoint" | "carriedTo";
+	reviews:
+		| "risk"
+		| "checkpoint"
+		| "carriedTo"
+		| "authorAccess"
+		| "changedCodeowners"
+		| "changedGithub"
+		| "changedRules"
+		| "decisions";
 	decisions: "outcome" | "disputes";
 };
 
@@ -36,6 +44,8 @@ type Unemitted = {
 	records: `breakages.culprit.tier=${string}`;
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
+		| `runs.authorAccess=${string}`
+		| `runs.decisions.seats=${string}`
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
@@ -52,7 +62,7 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = "transcripts";
+type Unposted = "transcripts" | "merges";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -732,6 +742,7 @@ export const CANONICAL = {
 			],
 		},
 	],
+	merges: [],
 	transcripts: [],
 	"subscription-quota": [
 		{
@@ -896,6 +907,7 @@ const ENUMS = {
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},
 	"task-cache": {},
+	merges: {},
 	transcripts: {},
 	// A pool belongs to one provider, so each value starts from a body of its own provider.
 	"subscription-quota": {

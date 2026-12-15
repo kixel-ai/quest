@@ -367,6 +367,20 @@ test("only admitted runs require a push decision and a failed lookup writes noth
 	expect(await read("SELECT push_verified FROM v_review_runs WHERE number = 71")).toEqual([{ push_verified: false }]);
 });
 
+test("merge picks are explicit, admitted by name and ID, and replaced in pick order", async () => {
+	const path = INGEST.merges.path;
+	const pick = { repository: "kixel-ai/quest", number: 7, head: sha(7), mode: "auto_merge", at: iso(NOW) };
+	const send = (...picks: unknown[]) => post(path, { repositoryId: QUEST_ID, picks });
+	expect((await send({ ...pick, mode: "unknown" })).status).toBe(400);
+	expect((await send({ ...pick, repository: "other/repo" })).status).toBe(422);
+	expect((await send(pick, { ...pick, repository: "other/repo" })).status).toBe(400);
+	expect((await send({ ...pick, mode: "manual", at: iso(NOW + 1), rulesVersion: "v2" })).status).toBe(200);
+	expect((await send(pick)).status).toBe(200);
+	expect(await read("SELECT mode,rules_version FROM merge_picks WHERE number=7")).toEqual([
+		{ mode: "manual", rules_version: "v2" },
+	]);
+});
+
 test("reviews land as runs, rounds, findings, notes, and outcomes", async () => {
 	const finding = (title: string, severity = "high") => ({
 		path: "src/a.ts",
@@ -388,6 +402,11 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		repository: "kixel-ai/quest",
 		number: 7,
 		head: sha(7),
+		decisions: [{ path: "src/a.ts", start: 3, end: 5, title: "Choose", body: "Which?", seats: ["pick", "second"] }],
+		authorAccess: "read",
+		changedRules: true,
+		changedGithub: false,
+		changedCodeowners: true,
 		base: { ref: "main", sha: sha(1) },
 		risk: { tier: "medium", reason: "touches the CLI", classified: "low", classifier: null, riskFile: "none" },
 		outcome: "findings open",
@@ -453,6 +472,21 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 			finding_supersessions: 1,
 		},
 	});
+	for (const table of ["v_review_runs", "verified_review_runs"]) {
+		expect(
+			await read(
+				`SELECT decisions,author_access,changed_rules,changed_github,changed_codeowners FROM ${table} WHERE number = 7 AND carried_from IS NULL`,
+			),
+		).toEqual([
+			{
+				decisions: JSON.stringify(run.decisions),
+				author_access: "read",
+				changed_rules: true,
+				changed_github: false,
+				changed_codeowners: true,
+			},
+		]);
+	}
 	expect(
 		await read(
 			"SELECT repository_id, run, tier, classified, level, risk_file, host FROM v_review_runs WHERE number = 7 AND carried_from IS NULL",

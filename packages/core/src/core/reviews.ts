@@ -121,6 +121,11 @@ export interface PostedRisk {
 
 /** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
 interface RunFields {
+	authorAccess?: "write" | "read";
+	changedCodeowners?: boolean;
+	changedGithub?: boolean;
+	changedRules?: boolean;
+	decisions?: (Required<Omit<PostedFinding, "severity">> & { seats: SeatRole[] })[];
 	repository: string;
 	number: number;
 	head: string;
@@ -414,6 +419,22 @@ function postedRisk(value: unknown): PostedRisk {
 	};
 }
 
+/** Parse a flagged choice in an upload or a forge response. */
+export function parseReviewDecision(d: unknown, strict = true): NonNullable<ReviewRun["decisions"]>[number] {
+	const { isObject, fail, exact, text, oneOf } = review;
+	if (!isObject(d)) return fail("a decision");
+	if (strict) exact(d, ["path", "start", "end", "title", "body", "seats"], "a decision");
+	if (!Array.isArray(d.seats) || !d.seats.length || new Set(d.seats).size !== d.seats.length)
+		return fail("a decision's seats");
+	return {
+		path: text(d.path, "decision path"),
+		...review.lines(d.start, d.end, "a decision"),
+		title: text(d.title, "decision title"),
+		body: text(d.body, "decision body"),
+		seats: d.seats.map((seat) => oneOf(seat, SEATS, "decision seat")),
+	};
+}
+
 function reviewRun(value: unknown): ReviewRun {
 	const { fail, isObject, text, oneOf, exact, pull, repository } = review;
 	if (!isObject(value)) return fail("a run");
@@ -430,6 +451,11 @@ function reviewRun(value: unknown): ReviewRun {
 			"level",
 			"disputes",
 			"checkpoint",
+			"authorAccess",
+			"changedCodeowners",
+			"changedGithub",
+			"changedRules",
+			"decisions",
 			"rulesVersion",
 			"order",
 			"status",
@@ -448,6 +474,14 @@ function reviewRun(value: unknown): ReviewRun {
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 	};
+	if (value.authorAccess !== undefined)
+		fields.authorAccess = oneOf(value.authorAccess, ["write", "read"] as const, "author access");
+	for (const key of ["changedCodeowners", "changedGithub", "changedRules"] as const)
+		if (value[key] !== undefined) fields[key] = review.flag(value[key], key);
+	if (value.decisions !== undefined) {
+		if (!Array.isArray(value.decisions)) return fail("a run's decisions");
+		fields.decisions = value.decisions.map((d: unknown) => parseReviewDecision(d));
+	}
 	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");

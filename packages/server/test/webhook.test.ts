@@ -320,7 +320,7 @@ const event = (pr: object, action: string, review?: object) =>
 test("PR and review deliveries deduplicate, older payloads lose and a merged cross-repository fix records both repositories", async () => {
 	const merged = {
 		...fix,
-		body: fix.body + "\n- org/base#5 - wrong (found by queue)",
+		body: fix.body.replace("## Waiting", "## Settled") + "\n- org/base#5 - wrong (found by queue)",
 		state: "closed",
 		merged_at: newer,
 		closed_at: newer,
@@ -359,6 +359,11 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	for (const [kind, data, id] of [
 		["pull_request", event(merged, "closed"), "merge"],
 		["pull_request", event(merged, "closed"), "merge"],
+		[
+			"pull_request",
+			event({ ...fix, body: fix.body + "\n\n## Decisions\n- AFK (unsure): choose" }, "edited"),
+			"held",
+		],
 		["pull_request_review", event(fix, "submitted", { state: "APPROVED", submitted_at: old }), "review"],
 	] as const)
 		expect((await deliver(kind, data, id)).status).toBe(204);
@@ -367,10 +372,16 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 			db,
 			"SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL WHERE number = 9",
 		),
-	).toEqual([{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 1 }]);
-	expect(await rows(db, "SELECT delivery,review_state FROM pull_events FINAL ORDER BY delivery")).toEqual([
-		{ delivery: "merge", review_state: "" },
-		{ delivery: "review", review_state: "approved" },
+	).toEqual([{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 0 }]);
+	expect(
+		await rows(
+			db,
+			"SELECT delivery,review_state,afk_unsure,waiting,toUInt32(repository_id) AS id FROM pull_events FINAL ORDER BY delivery",
+		),
+	).toEqual([
+		{ delivery: "held", review_state: "", afk_unsure: 1, waiting: 1, id: repositoryId(repo) },
+		{ delivery: "merge", review_state: "", afk_unsure: 0, waiting: 0, id: repositoryId(repo) },
+		{ delivery: "review", review_state: "approved", afk_unsure: 0, waiting: 1, id: repositoryId(repo) },
 	]);
 	expect(
 		await rows(

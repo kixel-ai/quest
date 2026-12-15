@@ -86,6 +86,7 @@ export const pages = {
     ORDER BY day`,
 	},
 	models: {
+		merges: outcomes.merges("30", "true"),
 		decisions: outcomes.decisions("30", "true"),
 		models: `SELECT role r,model m,effort e, size z, sessions n,spend_usd_complete complete,round(spend_usd,2) a,round(sub_spend_usd,2) c,reviewed_pulls p,round(rounds_per_pull,2) l, round(first_round_findings_per_pull,2) f,merged_7d d,escaped_7d b
     FROM ui_models

@@ -1216,41 +1216,60 @@ function models() {
 				),
 		);
 	} else if (analysis === "Decisions") {
-		body = panel(
-			"Decision convergence · 30 days",
-			table(
-				[
-					"Week of",
-					"Asker",
-					"Model",
-					"Rules",
-					"Category",
-					"Surfaced",
-					"Answered",
-					"Agreed",
-					"Alternate",
-					"Override",
-					"Unasked",
-				],
-				D.decisions.map((x) => [
-					e(x.week),
-					e(x.role + " · " + x.harness),
-					e(x.model + " " + x.effort),
-					e(x.rules_version),
-					x.all_categories ? "<b>All</b>" : e(x.category),
-					num(x.surfaced),
-					num(x.answered),
-					pct(x.agreement_pct),
-					pct(x.alternate_pct),
-					pct(x.override_pct),
-					pct(x.unasked_pct),
-				]),
+		body =
+			panel(
+				"Merge modes and Ask first exclusions · 30 days",
+				table(
+					["Mode", "Recorded reason", "PRs", "Mature", "Escaped", "7-day escape rate"],
+					D.merges.map((x) => [
+						e(x.mode),
+						e(x.reason),
+						num(x.prs),
+						num(x.mature_prs),
+						num(x.escaped_prs),
+						pct(x.escape_pct),
+					]),
+				) +
+					note(
+						"Unknown means no matching pick. Reasons overlap. Missing signals do not establish eligibility. Rates count PRs landed at least seven days ago.",
+					),
+				button("report:merges", "Filter report", "chip"),
 			) +
-				note(
-					"Weeks start Monday UTC. Outcomes cover answered prompts only. Unasked is the share of all decisions the agent made locally across categories.",
-				),
-			button("report:decisions", "Filter report", "chip"),
-		);
+			panel(
+				"Decision convergence · 30 days",
+				table(
+					[
+						"Week of",
+						"Asker",
+						"Model",
+						"Rules",
+						"Category",
+						"Surfaced",
+						"Answered",
+						"Agreed",
+						"Alternate",
+						"Override",
+						"Unasked",
+					],
+					D.decisions.map((x) => [
+						e(x.week),
+						e(x.role + " · " + x.harness),
+						e(x.model + " " + x.effort),
+						e(x.rules_version),
+						x.all_categories ? "<b>All</b>" : e(x.category),
+						num(x.surfaced),
+						num(x.answered),
+						pct(x.agreement_pct),
+						pct(x.alternate_pct),
+						pct(x.override_pct),
+						pct(x.unasked_pct),
+					]),
+				) +
+					note(
+						"Weeks start Monday UTC. Outcomes cover answered prompts only. Unasked is the share of all decisions the agent made locally across categories.",
+					),
+				button("report:decisions", "Filter report", "chip"),
+			);
 	} else if (analysis === "Seats") {
 		const rows = sized(D.reviewers);
 		body = panel(

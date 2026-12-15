@@ -8,6 +8,7 @@ import {
 	type FindingOutcome,
 	type FindingRef,
 	parseCheckpoint,
+	parseReviewDecision,
 	type PostedCarry,
 	type PostedDispute,
 	type PostedRuling,
@@ -827,6 +828,11 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	repository: name,
 	number: count,
 	head: sha,
+	authorAccess: maybe(oneOf(["read", "write"] as const)),
+	changedRules: maybe(boolean),
+	changedCodeowners: maybe(boolean),
+	changedGithub: maybe(boolean),
+	decisions: maybe(list((value, _at, strict) => parseReviewDecision(value, strict))),
 	base: shape<ReviewRun["base"]>({ ref: name, sha }),
 	// A run that set no tier has none.
 	risk: maybe(
