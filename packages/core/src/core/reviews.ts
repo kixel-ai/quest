@@ -491,8 +491,7 @@ function reviewRun(value: unknown): ReviewRun {
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
 	if (value.checkpoint !== undefined) {
-		if (run.outcome === "findings accepted" && !run.status)
-			fail("an acceptance checkpoint needs its status");
+		if (run.outcome === "findings accepted" && !run.status) fail("an acceptance checkpoint needs its status");
 		if (run.outcome === "passed with no local reviewer") fail("a run without reviewers holds a checkpoint");
 		run.checkpoint = parseCheckpoint(value.checkpoint);
 		// A retry can reuse a seat. An acceptance, however, must await its own status.
