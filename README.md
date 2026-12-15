@@ -1104,6 +1104,18 @@ that requires linear history. A pick still waiting on its required checks or
 a required approval keeps its place, and one another session holds waits,
 armed, until its hold clears.
 
+A required check produced only on `quest-queue/<base>/candidate` can be
+explicitly classified as candidate-only with repeatable
+`--candidate-check <context>` (or `"<context> (from app <id|any>)"` when the
+watched base requires the same context name from more than one source). An
+unambiguous match is omitted from own-queue PR-head admission while keeping its
+ruleset requirement, pinned App identity, other PR-head checks, required
+workflows, and PR approvals intact; an unknown or ambiguous declaration waives
+nothing and keeps affected picks waiting. On the candidate tip itself, every
+required check other than `quest land` — candidate-only and PR-head alike —
+still must conclude `success` from its pinned App on that exact tip before the
+base advances.
+
 Before building an unheld pick, the watcher checks its `## Caused by` lines.
 A line that names a culprit needs a recognized finder. After `found by reviewer`,
 give the name of the reviewer who found the bug. It also needs a `severity`

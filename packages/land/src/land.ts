@@ -126,6 +126,8 @@ export interface Plan {
 	/** How the gate lands each PR. */
 	method: LandMethod;
 	base: { ref: string; sha: string };
+	/** All checks required on the base besides `quest land`, from the same ruleset snapshot that judged admission. */
+	required: RequiredCheck[];
 	/** Queued PRs in enqueue order. */
 	queue: Entry[];
 	eject: Ejection[];
@@ -176,7 +178,8 @@ export const UPHELD: Record<string, string> = {
 	required_linear_history: "the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
 	pull_request:
 		"each PR's review decision must not block it, and its review threads must be resolved if the rule says so",
-	required_status_checks: "each required check must pass on each PR's head, from the app the rule names",
+	required_status_checks:
+		"each required check must pass on each PR's head (or on the candidate tip when explicitly classified as candidate-only), from the app the rule names",
 	workflows: "each job of each required workflow must pass on each PR's head, which waits until the workflow reports",
 	copilot_code_review: "it requests a review and blocks nothing",
 };
@@ -255,10 +258,91 @@ function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carri
 	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? string(request.enabledAt) };
 }
 
+/**
+ * An explicit candidate-only classification of one required check context on the watched base:
+ * - `source: "unique"` matches only when the watched base requires a single check with exact `name`.
+ * - `source: "pinned"` matches only the required check with exact `name` and `app` (`null` for any source).
+ */
+export type CandidateCheck =
+	{ name: string; source: "unique" } | { name: string; source: "pinned"; app: number | null };
+
+/** Format a candidate-only declaration as `name` or `name (from app <id|any>)`. */
+function formatCandidateCheck(check: CandidateCheck): string {
+	if (check.source === "unique") return check.name;
+	return `${check.name} (from app ${check.app === null ? "any" : check.app})`;
+}
+
+/**
+ * Parse a `--candidate-check` value: `<context>`, `<context> (from app <id>)`, or `<context> (from app any)`.
+ * Rejects empty names, `quest land`, and invalid app specifiers.
+ */
+export function parseCandidateCheck(value: string): CandidateCheck {
+	const match = /^(.*) \(from app ([^)]*)\)$/.exec(value);
+	if (match) {
+		const name = match[1]!;
+		const appText = match[2]!;
+		if (name.trim() === "") throw new Error("candidate-check must name a check context");
+		if (name === LAND_CHECK) throw new Error(`candidate-check cannot name ${LAND_CHECK}`);
+		if (appText === "any") return { name, source: "pinned", app: null };
+		const id = Number(appText);
+		if (!/^[1-9]\d*$/.test(appText) || !Number.isSafeInteger(id))
+			throw new Error(`candidate-check app must be a positive safe integer or "any", got "${appText}"`);
+		return { name, source: "pinned", app: id };
+	}
+	if (value.trim() === "") throw new Error("candidate-check must name a check context");
+	if (value === LAND_CHECK) throw new Error(`candidate-check cannot name ${LAND_CHECK}`);
+	return { name: value, source: "unique" };
+}
+
+/**
+ * Filter `baseChecks` (the watched base's required checks excluding `quest land`) for own-queue PR-head admission
+ * using explicit candidate-only declarations. Only unambiguous matches are omitted from `admission`; unknown,
+ * app-mismatched, or ambiguous declarations waive nothing and return distinct operator warnings so affected picks
+ * keep waiting.
+ */
+export function admissionChecks(
+	baseChecks: readonly RequiredCheck[],
+	declared: readonly CandidateCheck[],
+	target: string,
+): { admission: RequiredCheck[]; warnings: string[] } {
+	const matched = new Set<RequiredCheck>();
+	const ambiguousNames = new Set<string>();
+	const warnings = new Set<string>();
+	for (const item of declared) {
+		const label = formatCandidateCheck(item);
+		const byName = baseChecks.filter((check) => check.name === item.name);
+		if (item.source === "unique") {
+			if (byName.length === 1) matched.add(byName[0]!);
+			else if (byName.length > 1) {
+				ambiguousNames.add(item.name);
+				warnings.add(
+					`quest land: candidate-only check ${label} is ambiguous on ${target}; pin it with "(from app <id|any>)"`,
+				);
+			} else warnings.add(`quest land: candidate-only check ${label} is not required on ${target}`);
+		} else {
+			const exact = byName.find((check) => check.app === item.app);
+			if (exact) matched.add(exact);
+			else if (byName.length > 0) {
+				const sources = byName.map((check) => (check.app === null ? "any" : String(check.app))).join(", ");
+				warnings.add(
+					`quest land: candidate-only check ${label} does not match ${target}, which requires ${item.name} from app ${sources}`,
+				);
+			} else warnings.add(`quest land: candidate-only check ${label} is not required on ${target}`);
+		}
+	}
+	const admission = baseChecks.filter((check) => !matched.has(check) || ambiguousNames.has(check.name));
+	return { admission, warnings: [...warnings] };
+}
+
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
 export interface QueueOptions {
 	/** What PR `number`'s `head` carries from a pick the watcher replaced. */
 	carried?: (number: number, head: string) => Carried | undefined;
+	/**
+	 * Required check contexts on the watched base explicitly classified as candidate-only for own-queue pick
+	 * admission: omitted from PR-head checks while staying strictly required on the candidate tip.
+	 */
+	candidateChecks?: readonly CandidateCheck[];
 }
 
 /**
@@ -275,7 +359,7 @@ export async function resolveQueue(
 	deps: GitHubDependencies,
 	options: QueueOptions = {},
 ): Promise<Plan> {
-	const { carried } = options;
+	const { carried, candidateChecks } = options;
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const settings = object(await (await github.request(repositoryPath(repository))).json());
@@ -315,10 +399,10 @@ export async function resolveQueue(
 			rule.parameters != null &&
 			object(rule.parameters).required_review_thread_resolution === true,
 	);
-	const required: Needs = {
-		checks: needs.checks.filter((check) => check.name !== LAND_CHECK),
-		workflows: needs.workflows,
-	};
+	const baseChecks = needs.checks.filter((check) => check.name !== LAND_CHECK);
+	const { admission, warnings } = admissionChecks(baseChecks, candidateChecks ?? [], `${name}'s ${ref}`);
+	for (const warning of warnings) deps.warn(warning);
+	const required: Needs = { checks: admission, workflows: needs.workflows };
 
 	let sha: string | undefined;
 	const nodes: ObjectValue[] = [];
@@ -345,6 +429,7 @@ export async function resolveQueue(
 		repository: name,
 		method: target.method,
 		base: { ref, sha: sha! },
+		required: baseChecks,
 		queue: [],
 		eject: [],
 		waiting: [],
@@ -394,12 +479,15 @@ export async function resolveQueue(
 				`its head is held by ${describe(held.get(entry.number)!.signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
 			);
 		} else {
-			// The queue's first page holds the head's checks, unless the head moved from the pin since.
-			const commit = object(object(array(object(node.commits).nodes)[0]).commit);
-			const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;
-			const found = await contexts(github, repository, approved, rollup);
-			const current = await currentChecks(github, repository, approved, found);
-			const unmet = checks(current.checks, required, current.runs, found);
+			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };
+			if (required.checks.length > 0 || required.workflows.length > 0) {
+				// The queue's first page holds the head's checks, unless the head moved from the pin since.
+				const commit = object(object(array(object(node.commits).nodes)[0]).commit);
+				const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;
+				const found = await contexts(github, repository, approved, rollup);
+				const current = await currentChecks(github, repository, approved, found);
+				unmet = checks(current.checks, required, current.runs, found);
+			}
 			// An approval can still arrive on the pinned head, such as an automated reviewer's, so it waits like a check.
 			const approval = node.reviewDecision === "REVIEW_REQUIRED";
 			if (unmet.failing.length > 0) {
