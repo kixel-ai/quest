@@ -264,6 +264,8 @@ async function disposable<T>(
 			XDG_STATE_HOME: home,
 			XDG_CACHE_HOME: home,
 			QUEST_GATE_STAGE: "finish",
+			// The root's .git, a file in a linked worktree, is unreadable, so git must not search past here.
+			GIT_CEILING_DIRECTORIES: dir,
 		};
 		writeFileSync(join(dir, "private"), "sandbox canary");
 		return await run(cwd, env, libraries);

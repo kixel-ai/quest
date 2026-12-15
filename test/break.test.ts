@@ -395,6 +395,28 @@ test.skipIf(process.platform !== "linux")(
 	15000,
 );
 
+fakes("git outside the checkout stops before a linked worktree's unreadable .git file", async () => {
+	const {
+		target: { root, head },
+		runtime,
+	} = fixture();
+	// Under the home, unlike the fixture's /tmp, no private mount stops git's discovery first.
+	const dir = mkdtempSync(join(userInfo().homedir, ".quest-test-"));
+	try {
+		const linked = join(dir, "linked");
+		git(root, "worktree", "add", "-q", "--detach", linked, head);
+		const result = await reproduce(
+			linked,
+			head,
+			{ ...probe, build: ["sh", "-ec", 'cd "$HOME"; git config --list >/dev/null'] },
+			runtime,
+		);
+		expect(result.stage).toBe("test");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 fakes("generated commands can build and nest gates but cannot reach host files, processes or sockets", async () => {
 	const {
 		target: { root: source, head },

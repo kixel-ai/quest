@@ -61,6 +61,8 @@ const system = [
 	"/nix/store",
 	// Tools read their system config there (gitconfig, Java security, Python site), and it holds no user credentials.
 	"/etc",
+	// Grants its target, which often lives outside /etc.
+	"/etc/resolv.conf",
 ];
 
 // Close the old tmp directory after rebinding scratch and tools. A private /dev/shm keeps POSIX shared memory working. Landlock doesn't mediate
