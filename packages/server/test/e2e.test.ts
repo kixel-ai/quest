@@ -11,7 +11,7 @@ import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
 import { queueReporter } from "../../land/src/land-events";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
-import { sendReviews } from "../../cli/src/review-record";
+import { sendReviews } from "../../cli/src/review-queue";
 import { postIngest } from "../../cli/src/send";
 import { INGEST_TOKEN, INGEST_URL } from "../../cli/src/tokens";
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
@@ -99,8 +99,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 			refused: undefined,
 		});
 	}
-	for (const upload of CANONICAL.reviews)
-		expect(await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload)).toBeNull();
+	for (const upload of CANONICAL.reviews) await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload);
 	// The reporter posts in the background, once it has the repository's ID, so its fetch hands the response back.
 	const answered = Promise.withResolvers<{ status: number; body: unknown }>();
 	const report = queueReporter(
@@ -328,7 +327,7 @@ test("revocation after preflight blocks retries and every outcome before inserti
 	expect(await read("SELECT 1 FROM review_runs WHERE number = 72")).toEqual([]);
 	expect(await read("SELECT 1 FROM finding_supersessions WHERE session = 'denied'")).toEqual([]);
 	const admitted = { ...denied, outcomes: denied.outcomes.filter((each) => each !== foreign) };
-	expect(await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, admitted)).toBeNull();
+	await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, admitted);
 	expect(await read("SELECT 1 AS stored FROM review_runs WHERE number = 72")).toEqual([{ stored: 1 }]);
 	expect(await read("SELECT 1 FROM finding_supersessions WHERE session = 'denied'")).toEqual([]);
 });

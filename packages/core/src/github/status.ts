@@ -225,11 +225,7 @@ export async function pullRequestStatus(
 	const where = `${pr.owner}/${pr.repo}#${pr.number}`;
 	if (skipped.length > 0) deps.warn(`${where}: a quest review status does not count: ${skipped.join("; ")}`);
 	if (counted !== null && !counted.passed) {
-		const { outcome, unrecorded } = counted.attested;
-		// GitHub cannot tell whether Kixel Quest stored its post; Kixel Quest's answer says.
-		if (unrecorded && outcome !== "findings open")
-			status.unrecorded = { oid: counted.oid, outcome, status: string(counted.status.id), stored: null };
-		else deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
+		deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
 	}
 	if (counted?.passed) {
 		status.reviewRecord = {

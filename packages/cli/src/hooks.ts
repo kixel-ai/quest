@@ -728,8 +728,8 @@ function unnamedCalls(line: string): string[] {
 		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
 		const [group, action] = questCommand(argv.slice(1));
 		const name = group === "records" ? `records ${action}` : group;
-		// A carry, an acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
-		if (name === "review" && options.some((arg) => /^--(carry|accept|exclude-model|head|reviewers)(=|$)/.test(arg)))
+		// An acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
+		if (name === "review" && options.some((arg) => /^--(accept|exclude-model|head|reviewers)(=|$)/.test(arg)))
 			continue;
 		if (name === "records route" || name === "implementer" || name === "review") found.push(name);
 	}
