@@ -31,7 +31,3 @@ Decided 2026-12-14 (maintainer, `/quest-plan`): ✅ split endpoints by view and 
 - Keep all queries read-only against the restricted reader role, bound high-cardinality result sets, and verify Access enforcement (401/403/400/404/405) on every new route.
 - Add tests in `packages/server/test/pages.test.ts` and `packages/server/test/dashboard.test.ts` exercising every new endpoint against both an empty store and the populated fixture, plus invalid/missing `?repo=` rejection and payload bounds.
 - Verification: `just check` and `just test` pass.
-
-## Required
-
-- [Persist structured wait metadata on PRs and quests](/quest/m1/dashboard/structured-waits.md) - supplies `wait_items` and `maintainer_waiting` for `/dashboard/attention` and `/dashboard/project`

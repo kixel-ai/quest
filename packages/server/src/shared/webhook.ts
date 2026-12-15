@@ -4,6 +4,7 @@ import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/cl
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
 import { releaseEvent } from "./releases";
+import { waitItem } from "./tree";
 import { issueEvent } from "./issues";
 import { id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
 
@@ -54,7 +55,9 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 		default_branch: string(object(object(pull.base).repo).default_branch),
 		quest: claimed === null ? null : branchQuest(claimed),
 		size: recordedSize(body),
-		waits: handBackWaits(body).map((w) => w.text),
+		waits: [],
+		wait_items: handBackWaits(body).map(waitItem),
+		afk_unsure: afkUnsure(body) > 0,
 		body,
 		opened_at: pull.created_at,
 		merged_at: pull.merged_at,
@@ -89,7 +92,7 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 			repository,
 			repository_id: signed.id,
 			afk_unsure: afkUnsure(row.body),
-			waiting: row.waits.length,
+			waiting: row.wait_items.length,
 			number: row.number,
 			head_sha: row.head_sha,
 			delivery,
