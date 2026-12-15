@@ -125,7 +125,7 @@ fakes("a pass never contacts ingest, and a refused flush retries without changin
 	expect(writes.statuses).toHaveLength(1);
 });
 
-fakes("a decision hold uploads the choices and seats before returning and survives an outage", async () => {
+fakes("a decision hold flushes synchronously without sending decisions to older servers", async () => {
 	const { repo } = setup();
 	const writes = onGitHub(repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
 	const decision = { file: "src/lib.ts", line: 1, title: "Flag", body: "Choose a default." };
@@ -133,26 +133,22 @@ fakes("a decision hold uploads the choices and seats before returning and surviv
 	const run = () => questFrom(undefined, "--root", repo, "review");
 	const result = await run();
 	expect(result.code, result.stderr).toBe(0);
-	expect(writes.posts[0]?.runs[0]?.decisions).toEqual([
-		{
-			path: decision.file,
-			start: 1,
-			end: 1,
-			title: decision.title,
-			body: decision.body,
-			seats: ["pick", "second"],
-		},
-	]);
+	expect(writes.posts[0]?.runs[0]).not.toHaveProperty("decisions");
 	refusing([busy(403)]);
 	const failed = await run();
 	expect(failed.code).toBe(0);
-	expect(failed.stderr).toContain("flagged decisions may be incomplete");
+	expect(failed.stderr).toContain("review still queued");
 	expect(writes.statuses.map((row) => row.description)).toEqual([
 		"Review: passed, decisions",
 		"Review: passed, decisions",
 	]);
 	await flush();
-	expect(writes.posts[1]?.runs[0]?.decisions).toEqual(writes.posts[0]?.runs[0]?.decisions);
+	expect(writes.posts[1]?.runs[0]).not.toHaveProperty("decisions");
+	refusing([busy(400)]);
+	const skipped = await run();
+	expect(skipped.stdout).toContain("post skipped");
+	expect(skipped.stderr).toContain("HTTP 400");
+	expect(skipped.stderr).not.toContain("still queued");
 });
 
 fakes("a flagged acceptance drains the open round first, even inside the scheduler interval", async () => {
@@ -176,6 +172,26 @@ fakes("a flagged acceptance drains the open round first, even inside the schedul
 	expect(writes.posts.map((post) => post.runs[0]?.outcome)).toEqual(["findings open", "findings accepted"]);
 	await flush();
 	expect(writes.posts).toHaveLength(2);
+});
+
+fakes("--accept retries a 502 despite a recent failing status on the same head", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
+	expect((await run()).code).toBe(0);
+	const github = globalThis.fetch;
+	let attempts = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname.includes("/statuses/") && init?.method === "POST" && ++attempts === 1)
+			return busy(502);
+		return github(input, init);
+	});
+	stubEnv("QUEST_USER_ASKED", "1");
+	const accepted = await run("--accept", "Fine.");
+	expect(accepted.code, accepted.stderr).toBe(0);
+	expect(attempts).toBe(2);
+	expect(writes.statuses.map((row) => row.state)).toEqual(["failure", "success"]);
+	expect(writes.statuses[1]?.sha).toBe(writes.statuses[0]?.sha);
 });
 
 fakes("a lost GitHub response recovers the stored verdict without a second write", async () => {

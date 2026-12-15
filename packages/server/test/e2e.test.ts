@@ -157,9 +157,6 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		{ session: "s1", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "v0.37.0" },
 		{ session: "s2", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "unknown" },
 	]);
-	expect(await read("SELECT decisions FROM review_runs WHERE number = 7 AND carried_from IS NULL")).toEqual([
-		{ decisions: JSON.stringify(CANONICAL.reviews[0].runs[0].decisions) },
-	]);
 	expect(await read("SELECT number, session, seat FROM v_review_rounds ORDER BY number")).toEqual([
 		{ number: 7, session: "r1", seat: "pick" },
 		{ number: 8, session: "r2", seat: "shadow" },

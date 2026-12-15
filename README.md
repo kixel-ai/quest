@@ -3041,9 +3041,9 @@ branch's rounds, `skipped`,
 
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.
-A pass publishing flagged choices sends the list and reviewer seats before
-returning. If that upload fails, the hold stays in place and Quest warns
-that the list may be incomplete and queues it for retry.
+A pass with locally flagged choices tries to flush the run before returning.
+The GitHub hold survives upload failures. The choices and reviewer seats
+remain in local review state and the review handoff, outside the upload.
 Without `--pr`, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes
 to, else the only one from another repository whose pushed head the

@@ -593,7 +593,7 @@ function reviewPull(
 			const response = await client.request(`${repositoryPath(repository)}/statuses/${sha}`, {
 				body: { state, context: REVIEW_CONTEXT, description, target_url: target },
 				allow: [403, 404, 422],
-				// A lost response can hide a successful write. Never retry over a different new verdict.
+				// A lost response can hide a successful write. A prior failure can still be within clock skew.
 				repeat: async (started) => {
 					const { rows } = await client.list(
 						`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`,
@@ -602,9 +602,7 @@ function reviewPull(
 					if (!latest || Date.parse(string(latest.created_at)) < started - CLOCK_SKEW) return undefined;
 					if (latest.state === state && latest.description === description && latest.target_url === target)
 						return Response.json(latest, { status: 201 });
-					throw new Error(
-						`another quest review status may have landed on ${sha}; check quest status before reviewing again`,
-					);
+					return undefined;
 				},
 			});
 			if (response.ok) {
@@ -804,7 +802,6 @@ export async function recordRounds(
 					{
 						...at,
 						...recorded,
-						...(run.decisions && { decisions: run.decisions }),
 						head: reviewed.head,
 						base: { ref: pull.base, sha: mergeBase },
 						outcome: "findings accepted",
@@ -871,16 +868,6 @@ export function reviewRun(
 		rulesVersion: version,
 		level: reviewed.level,
 		disputes: reviewed.disputes,
-		...(reviewed.decisions?.length && {
-			decisions: reviewed.decisions.map(({ file, line, title, body, seats }) => ({
-				path: file,
-				start: line,
-				end: line,
-				title,
-				body,
-				seats,
-			})),
-		}),
 		rounds: reviewed.rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,

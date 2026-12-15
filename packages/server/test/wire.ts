@@ -20,7 +20,14 @@ import type { Body, Endpoint } from "../src/wire";
 type Unsent = {
 	records: "unpricedCodes" | "catalogRevision";
 	reviews:
-		"risk" | "checkpoint" | "carriedTo" | "authorAccess" | "changedCodeowners" | "changedGithub" | "changedRules";
+		| "risk"
+		| "checkpoint"
+		| "carriedTo"
+		| "authorAccess"
+		| "changedCodeowners"
+		| "changedGithub"
+		| "changedRules"
+		| "decisions";
 	decisions: "outcome" | "disputes";
 };
 
@@ -38,6 +45,7 @@ type Unemitted = {
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
 		| `runs.authorAccess=${string}`
+		| `runs.decisions.seats=${string}`
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
@@ -76,13 +84,7 @@ type Enums<T, P extends string = ""> = T extends readonly (infer U)[]
 	: T extends object
 		? { [K in keyof T & string]-?: Enum<Present<T[K]>, `${P}${K}`> }[keyof T & string]
 		: never;
-type Enum<V, P extends string> = [V] extends [readonly (infer E extends string)[]]
-	? Enum<E, P>
-	: [V] extends [string]
-		? string extends V
-			? never
-			: `${P}=${V}`
-		: Enums<V, `${P}.`>;
+type Enum<V, P extends string> = [V] extends [string] ? (string extends V ? never : `${P}=${V}`) : Enums<V, `${P}.`>;
 
 /** The enum values an endpoint's senders emit, and those listed under `Unemitted`. */
 type Withheld<K extends Endpoint> = Extract<Enums<Body<K>>, K extends keyof Unemitted ? Unemitted[K] : never>;
@@ -330,16 +332,6 @@ export const CANONICAL = {
 					head: sha(1),
 					base: { ref: "main", sha: sha(2) },
 					outcome: "findings accepted",
-					decisions: [
-						{
-							path: "a.ts",
-							start: 1,
-							end: 1,
-							title: "Choose a default",
-							body: "Which default?",
-							seats: ["pick"],
-						},
-					],
 					rounds: [
 						{
 							...seat,
@@ -856,7 +848,6 @@ const ENUMS = {
 			passed: refuted,
 			"passed with no local reviewer": unreviewed,
 		},
-		"runs.decisions.seats": { pick: null, second: null, third: null, shadow: null },
 		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },
@@ -940,7 +931,7 @@ function vary<T>(body: T, path: string, value: string): T {
 		if (typeof node !== "object" || node === null || !(key! in node)) return node;
 		const field = (node as Record<string, unknown>)[key!];
 		if (rest.length === 0) found = true;
-		return { ...node, [key!]: rest.length === 0 ? (Array.isArray(field) ? [value] : value) : walk(field, rest) };
+		return { ...node, [key!]: rest.length === 0 ? value : walk(field, rest) };
 	};
 	const varied = walk(body, path.split(".")) as T;
 	if (!found) throw new Error(`no ${path} field to set to ${value}`);
