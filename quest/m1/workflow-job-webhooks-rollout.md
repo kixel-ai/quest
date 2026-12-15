@@ -14,7 +14,7 @@ Decided 2026-12-13 (afk, `/quest-afk`): count workflow streams as expected only 
 
 Once the wait clears:
 
-- Include `workflow_jobs` and `workflow_runs` in Overview gap counts and the health endpoint once subscribed. Check `v_workflow_ingestion_coverage` for missing repositories and `v_workflow_jobs` for missing run metadata.
+- Include `workflow_jobs` and `workflow_runs` in Attention gap reporting and the health endpoint once subscribed. Check `v_workflow_ingestion_coverage` for missing repositories and `v_workflow_jobs` for missing run metadata.
 - Confirm `quest query` returns fresh `workflow_job` and `workflow_run` rows across admitted repositories, including `deploy` and uninstrumented workflows, with healthy freshness/redelivery status.
 - Run a fixed fresh UTC window comparison against `runner-waits`'s current REST output (attempt counts, queue-to-start seconds, median, nearest-rank p95, and max), record the parity summary in the completion PR, and delete this quest to close `#2044`.
 

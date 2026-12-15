@@ -28,7 +28,3 @@ Decided 2026-12-14 (maintainer, `/quest-plan`): ✅ fold `Spend` and `Quality` i
   - Delete the legacy `/dashboard/{overview,watch,book,queue,models,cost,CI,Plans,Caches,commands,data}` entries from `packages/server/dashboards/pages.ts` and `packages/server/dashboards/server.ts`, updating `packages/server/test/pages.test.ts`, `packages/server/test/dashboard.test.ts`, and `packages/server/test/dashboard-hosts.test.ts` to cover the split endpoints cleanly.
   - When this final UI quest lands, file a follow-up GitHub issue asking the maintainer to try the redesigned `https://kixel.quest/` after downstream deploy.
 - Verification: `just check` and `just test` pass.
-
-## Required
-
-- [Build the 4-tab shell, Attention home page, and unified Projects workspace](/quest/m1/dashboard/attention-and-projects-ui.md) - provides the 4-tab shell that these views mount inside

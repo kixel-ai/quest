@@ -209,10 +209,18 @@ const trends = (project: boolean) => `SELECT x, ${totals},sum(n) AS sessions,sum
  ) GROUP BY x ORDER BY x`;
 
 const admitted = "(SELECT shown FROM v_repositories WHERE admitted)";
-const fresh = "x BETWEEN now64(3)-toIntervalMinute({stall:UInt32}) AND now64(3)";
-const open = `SELECT *, ifNull(auto_merge,false) OR ifNull(merge_queue,false) OR
- (repository,base,number) IN (SELECT r,base,arrayJoin(members) FROM (${legacy.overview.polls}) WHERE ${fresh}) AS queued
- FROM v_open_prs WHERE repository IN ${admitted}`;
+const fresh = (time: string) => `${time} BETWEEN now64(3)-toIntervalMinute({stall:UInt32}) AND now64(3)`;
+// Match classifyPulls against the same history as Projects. A fresh poll,
+// even an empty one, supersedes earlier events for the current head.
+const open = `SELECT p.*, ifNull(p.auto_merge,false) OR ifNull(p.merge_queue,false) OR
+ if(${fresh("e.x")} AND e.x>poll.x, e.s IN ('queued','testing'), has(poll.members,p.number)) AS queued
+ FROM v_open_prs p
+ LEFT JOIN (SELECT r,base AS poll_base,x,members FROM (${legacy.overview.polls}) WHERE ${fresh("x")}) poll
+ ON p.repository=poll.r AND p.base=poll.poll_base
+ LEFT JOIN (SELECT r,base AS event_base,n,candidate,s,x FROM (${legacy.overview.traffic})
+ LIMIT 1 BY r,event_base,n,candidate) e
+ ON p.repository=e.r AND p.base=e.event_base AND p.number=e.n AND p.head_sha=e.candidate
+ WHERE p.repository IN ${admitted}`;
 // Event history is sampled separately. A drop on the current head can
 // remain actionable long after newer events push it out of that sample.
 const withDrop = `SELECT p.*, e.x AS dropped_at,e.why AS drop_reason FROM (${open}) p
@@ -252,10 +260,11 @@ const attention = {
  FROM v_quests WHERE maintainer_waiting>0 AND repository IN ${admitted}
  ) ORDER BY priority,u DESC LIMIT 100`,
 	ciFailing: ci(`(runs>=3 AND ${failing}) OR regressions>0`),
-	queueBacklogs: `SELECT * FROM (SELECT r,base,x,length(members) AS depth,NOT (${fresh}) AS stale,
+	queueBacklogs: `SELECT * FROM (SELECT r,base,x,length(members) AS depth,NOT (${fresh("x")}) AS stale,
  NULL AS n,NULL AS reason FROM (${legacy.overview.polls}) WHERE r IN ${admitted} AND (depth>=10 OR stale)
  UNION ALL SELECT repository,base,dropped_at,NULL,false,number,drop_reason FROM (${withDrop}) WHERE dropped_at IS NOT NULL) ORDER BY x DESC LIMIT 100`,
-	wastedChurn: `SELECT repository r,uniqExact((repository_id,number)) closed_prs,round(sum(spend_usd),2) wasted_usd
+	wastedChurn: `SELECT repository r,uniqExact((repository_id,number)) closed_prs,
+ round(sum(spend_usd),2) wasted_usd,sumOrNull(sub_spend_usd) sub_wasted_usd
  FROM v_wasted_spend WHERE NOT landed AND ended_at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
  GROUP BY r HAVING closed_prs>=3 OR wasted_usd>0 ORDER BY wasted_usd DESC,closed_prs DESC LIMIT 20`,
 	stalePRs: `SELECT repository r,number n,title t,updated_at u,count() OVER () AS total

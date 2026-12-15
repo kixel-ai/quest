@@ -2287,6 +2287,9 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 	expect(all?.wasted_usd).toBeCloseTo(58.005, 3);
 	expect(all?.merged_per_pr_usd).toBeCloseTo(58.005, 3);
 	expect(all?.sub_wasted_usd).toBeCloseTo(1);
+	expect(await rows(reader, pages.attention.wastedChurn)).toContainEqual(
+		expect.objectContaining({ r: current, closed_prs: 2, wasted_usd: 58, sub_wasted_usd: expect.closeTo(1) }),
+	);
 	expect(spend.find((x) => x.model === "gpt-6.3-astra")).toMatchObject({
 		wasted_usd: 22.97,
 		sub_merged_per_pr_usd: 0.5,

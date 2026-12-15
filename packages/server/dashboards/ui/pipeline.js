@@ -23,7 +23,8 @@ export function classifyPulls(pulls, events, polls, fresh) {
 			...p,
 			last,
 			inferred: active && !github,
-			dropped: !last && event?.s === "dropped",
+			dropped: !last && (p.dropped_at != null || event?.s === "dropped"),
+			drop_reason: p.drop_reason || event?.why,
 			s: p.d ? "draft" : last ? "merging" : "pr",
 		};
 	});

@@ -284,6 +284,7 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 		{},
 		{ draft: true },
 		{ wait_items },
+		{},
 	];
 	await insert(
 		db,
@@ -293,29 +294,29 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 	await insert(
 		db,
 		"review_runs",
-		[3, 4, 5, 6, 7].map((number) => reviewRun({ repository, number, outcome: "passed" })),
+		[3, 4, 5, 6, 7, 9].map((number) => reviewRun({ repository, number, outcome: "passed" })),
 	);
 	await insert(db, "queue_snapshots", [
 		{
 			repository,
 			repository_id: repositoryId(repository),
 			base: "main",
-			at: iso(now),
-			entries: [{ number: 6, enqueued_at: iso(now), testing_since: null }],
+			at: iso(now - 2000),
+			entries: [3, 6].map((number) => ({ number, enqueued_at: iso(now - 3000), testing_since: null })),
 		},
 	]);
 	await insert(
 		db,
 		"queue_events",
-		["queued", "dropped"].map((state, i) => ({
+		["queued", "dropped", "testing"].map((state, i) => ({
 			repository,
 			repository_id: repositoryId(repository),
 			base: "main",
-			number: 3,
+			number: state === "testing" ? 9 : 3,
 			candidate: "1".padStart(40, "0"),
 			state,
 			at: iso(now - 1000 + i),
-			reason: i ? "conflict" : null,
+			reason: state === "dropped" ? "conflict" : null,
 		})),
 	);
 	await insert(db, "sessions", [
@@ -374,7 +375,7 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 			r: repository,
 			draft: 2,
 			ready: 3,
-			merging: 3,
+			merging: 4,
 			maintainer_waiting: 3,
 			states: { waiting: 1 },
 		}),
@@ -382,12 +383,12 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 	const path = "/dashboard/project?repo=" + repository;
 	const detail = (await get(path)).data;
 	expect(detail.quests).toMatchObject([{ r: repository, wait_items }]);
-	expect(detail.prs).toHaveLength(8);
+	expect(detail.prs).toHaveLength(9);
 	expect(detail.prs[0]).toMatchObject({ wait_items });
 	expect(detail.prs).toContainEqual(expect.objectContaining({ n: 3, drop_reason: "conflict" }));
-	await insert(db, "pulls", [pull({ repository, number: 9 })]);
+	await insert(db, "pulls", [pull({ repository, number: 10 })]);
 	expect((await get(pathFor("project"))).data.prs).not.toEqual(detail.prs);
-	expect((await get(path)).data.prs).toHaveLength(8);
-	at += 60_000;
 	expect((await get(path)).data.prs).toHaveLength(9);
+	at += 60_000;
+	expect((await get(path)).data.prs).toHaveLength(10);
 });

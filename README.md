@@ -1333,7 +1333,7 @@ subscriptions on the listed host paths. Keep it separate from publisher and
 `QUEST_HOST_HISTORY` grants. Match the publisher interval. The verified Access
 email selects the permitted hosts, including for recorded snapshots. The page
 renews a five-minute grant and opens a WebSocket directly to the project
-while Overview or Performance → Fleet is visible.
+while Attention or System → Fleet is visible.
 
 History shows the latest sample per minute from the past two hours plus
 recent live observations. Gaps and stale readings use three recording and
@@ -3734,7 +3734,7 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
-their price is complete), and `v_session_pulls`. The dashboard's Models tab
+their price is complete), and `v_session_pulls`. The dashboard's Models & Spend tab
 reads one row per PR from `ui_writer_pulls` (the writer that ran, its A/B
 assignments, lifetime cost with later fixes, hand-backs, and mature 7- and
 28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost, finding
@@ -3761,13 +3761,18 @@ Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Wit
 dashboard is disabled. Cloudflare Access protects the page, assets and named read-only reports.
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
 
-Overview compares complete UTC days and shows current repository status. Select a count for details,
-or open Quest log for milestones. Watch shows PR waits and recent session records. Overview and Pipeline count drafts first. Merging includes
-GitHub auto-merge, GitHub's native queue and queued or testing Quest candidates. Ready covers the remaining
-open PRs. An asterisk marks inferred or partial totals and a dash means unknown coverage. After the initial GraphQL
-seed, signed enqueue and dequeue deliveries update native membership without API calls. Models shows cost and quality by role, size and effort.
-Performance separates host samples, sender heartbeats, GitHub limits and cache sources. Sources lists
-ingestion times and the searchable ClickHouse catalog. Detailed reports run on demand.
+Attention shows PRs needing a pick, maintainer waits, failures and recent sessions.
+Projects groups milestones, PRs, queue history, CI and trends by repository.
+Select a repository to open its workspace or bookmark a tab such as
+`#projects/owner/repo/queue`. Drafts count first. Merging includes GitHub auto-merge,
+GitHub's native queue and candidates in a fresh Quest poll. The PR list can also
+infer queue activity from recent events. Ready covers the remaining open PRs.
+After the initial GraphQL seed, signed enqueue and dequeue deliveries update
+native membership without API calls.
+
+Models & Spend shows cost and quality by role, size and effort. System separates
+host samples, sender heartbeats, GitHub limits and cache sources. System → Sources
+lists ingestion times, the searchable ClickHouse catalog and on-demand reports.
 
 While visible, the page refreshes every minute and pauses in an open detail drawer.
 The dashboard migration removes the old database account. Coordinate the package upgrade with removal

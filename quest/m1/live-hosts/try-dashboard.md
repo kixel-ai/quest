@@ -6,4 +6,4 @@ Verify the [live dashboard](https://github.com/kixel-ai/quest/pull/2058) with th
 
 ## Waiting
 
-- Maintainer (action): Try Overview and Performance with a permitted host, compare its readings with a second subscriber, and promote the setup guide without exposing inventory or measurements.
+- Maintainer (action): Try Attention and System → Fleet with a permitted host, compare its readings with a second subscriber, and promote the setup guide without exposing inventory or measurements.

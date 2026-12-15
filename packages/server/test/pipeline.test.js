@@ -38,3 +38,8 @@ test("GitHub membership survives an empty Quest poll, but draft always wins", ()
 		expect(queueCovered(result, [empty], fresh)).toBe(true);
 	}
 });
+
+test("a current-head drop survives the sampled history window", () => {
+	const [result] = classifyPulls([{ ...pr, dropped_at: 1, drop_reason: "conflict" }], [], [], fresh);
+	expect(result).toMatchObject({ dropped: true, drop_reason: "conflict" });
+});
