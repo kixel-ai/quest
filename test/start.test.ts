@@ -548,7 +548,10 @@ describe("start on GitHub", () => {
 		expect(started.worktree).toBe(path);
 		expect(git(path, "rev-parse", "HEAD")).toBe(started.sha);
 		expect(git(path, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
-		expect(readFileSync(join(path, "lib", "lib", ONE), "utf8")).toBe(readFileSync(join(inner, ONE), "utf8"));
+		// Git for Windows sets core.autocrlf=true, so submodule checkout writes CRLF while Tree.committed writes LF.
+		expect(readFileSync(join(path, "lib", "lib", ONE), "utf8").replaceAll("\r\n", "\n")).toBe(
+			readFileSync(join(inner, ONE), "utf8"),
+		);
 	});
 
 	test("protects the checkout's own default branch, which may differ from the upstream's", async () => {
