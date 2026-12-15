@@ -130,3 +130,37 @@ test("review push grants follow immutable IDs, expire after 15 minutes and never
 	answer = { permission: "maintain", user: { id: 42 } };
 	expect(await check(900_000)).toBe(true);
 });
+
+test("native membership requires a complete GraphQL result for the same head and base", async () => {
+	const { privateKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+		privateKeyEncoding: { type: "pkcs1", format: "pem" },
+		publicKeyEncoding: { type: "spki", format: "pem" },
+	});
+	const pulls = [1, 2, 3, 4].map((number) => ({
+		number,
+		node_id: "p" + number,
+		state: "open",
+		head: { sha: "head" },
+		base: { ref: "main" },
+	}));
+	const nodes = pulls.map(({ number }) => ({
+		number,
+		headRefOid: number === 2 ? "old" : "head",
+		baseRefName: number === 3 ? "next" : "main",
+		mergeQueueEntry: number === 4 ? null : { id: "entry" },
+	}));
+	spyOn(globalThis, "fetch").mockImplementation((async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname === "/app/installations/5/access_tokens")
+			return Response.json({
+				token: "t",
+				expires_at: new Date(Date.now() + 3600000).toISOString(),
+			});
+		expect(JSON.parse(String(init?.body)).variables.ids).toEqual(["p1", "p2", "p3", "p4"]);
+		return Response.json({ data: { nodes } });
+	}) as typeof fetch);
+	const gh = await github(1, privateKey);
+	expect(await gh.queued(pulls, 5)).toEqual(new Set([1]));
+	nodes.pop();
+	await expect(gh.queued(pulls, 5)).rejects.toThrow("incomplete");
+});

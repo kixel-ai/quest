@@ -1100,11 +1100,14 @@ test("signed issue deliveries update seeded repositories through label changes a
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
 	await sendIssue("labeled", 2, { labels: [{ name: "Quest" }] });
 	expect(await open()).toEqual([{ number: 3, labels: ["quest"] }]);
-	await sendIssue("closed", 3, { state: "closed" });
+	await sendIssue("unlabeled", 3, { labels: [] });
+	await sendIssue("labeled", 2, { labels: [{ name: "Quest" }] });
+	expect(await open()).toEqual([{ number: 3, labels: [] }]);
+	await sendIssue("closed", 4, { state: "closed" });
 	expect(await open()).toEqual([]);
-	await sendIssue("reopened", 4);
+	await sendIssue("reopened", 5);
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
-	await sendIssue("transferred", 5, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
+	await sendIssue("transferred", 6, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
 	expect(await open()).toEqual([{ number: 7, labels: ["bug"] }]);
 });
 
@@ -1210,4 +1213,40 @@ test("lockfile edges select root inputs and reject missing nodes", () => {
 		{ input_name: "alias", upstream_repository: "org/lib", locked_rev: sha(1), locked_ref: "" },
 	]);
 	expect(() => pins(lock("missing"))).toThrow();
+});
+
+test("signed PR updates carry auto-merge and native membership through review and close", async () => {
+	const number = 106;
+	let tick = 0;
+	async function update(action: string, change: object = {}) {
+		const pull = {
+			...fix,
+			number,
+			draft: false,
+			updated_at: new Date(Date.parse(old) + ++tick * 1000).toISOString(),
+			...change,
+		};
+		const review = action === "submitted" ? { state: "APPROVED", submitted_at: pull.updated_at } : undefined;
+		expect(
+			(
+				await deliver(
+					review ? "pull_request_review" : "pull_request",
+					event(pull, action, review),
+					"state-" + tick,
+				)
+			).status,
+		).toBe(204);
+		return rows(db, "SELECT draft,auto_merge,merge_queue FROM v_open_prs WHERE number=106");
+	}
+	const ready = { draft: false, auto_merge: false, merge_queue: false };
+	expect(await update("opened", { draft: true })).toEqual([{ ...ready, draft: true }]);
+	expect(await update("ready_for_review")).toEqual([ready]);
+	expect(await update("auto_merge_enabled", { auto_merge: {} })).toEqual([{ ...ready, auto_merge: true }]);
+	expect(await update("auto_merge_disabled", { auto_merge: null })).toEqual([ready]);
+	expect(await update("enqueued")).toEqual([{ ...ready, merge_queue: true }]);
+	await exec(db, "OPTIMIZE TABLE pulls FINAL");
+	expect(await update("submitted")).toEqual([{ ...ready, merge_queue: true }]);
+	expect(await update("dequeued")).toEqual([ready]);
+	expect(await update("closed", { state: "closed" })).toEqual([]);
+	await culprits.schedule();
 });

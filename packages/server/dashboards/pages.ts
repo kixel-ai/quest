@@ -22,7 +22,7 @@ export const pages = {
     FROM ui_open_issues i INNER JOIN v_repositories r USING (repository_id) WHERE r.admitted ORDER BY number DESC`,
 		quests: `SELECT repository r, milestone m, title t, path p, size z, state s, requires dep, waits, kind
     FROM v_quests WHERE kind='quest' OR path = concat('quest/',milestone,'/README.md') ORDER BY repository, milestone, path`,
-		prs: `SELECT repository r, number n, title t, draft d, waiting w, waits, quest q, review_outcome o, updated_at u, base, head_sha
+		prs: `SELECT repository r, number n, title t, draft d, auto_merge, merge_queue, waiting w, waits, quest q, review_outcome o, updated_at u, base, head_sha
     FROM v_open_prs ORDER BY updated_at DESC`,
 		gaps: `SELECT stream s,status st,reason why,observed_at o
     FROM ui_ingestion_health

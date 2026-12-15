@@ -223,7 +223,8 @@ function gaps(points, key) {
 const totalOrUnknown = (items, fn = (x) => x) => (items.some((x) => fn(x) != null) ? sum(items, fn) : null);
 
 const queueLabel = (p) => (p.verified ? num(p.merging) : p.merging ? num(p.merging) + "*" : "—");
-const queueNote = "* Inferred or partial. A dash means no complete Quest queue poll.";
+const queueNote =
+	"* Inferred or partial. A dash means incomplete GitHub or Quest queue coverage. Ready includes PRs with no observed merge in progress.";
 const noPlans = "No subscription quota readings yet. Spend estimates use recorded model usage.";
 const labels = {
 	home: "Overview",
@@ -241,7 +242,7 @@ const status = {
 	ready: ["Ready", "gold", "!"],
 	active: ["Active", "green", "●"],
 	draft: ["Draft", "violet", "◇"],
-	pr: ["PR", "blue", "?"],
+	pr: ["Ready PR", "blue", "?"],
 	merging: ["Merging", "green", "↗"],
 	waiting: ["Waiting", "red", "…"],
 	blocked: ["Blocked", "muted", "×"],
@@ -429,8 +430,8 @@ function repositoryTable() {
 		["name", "Repository", ""],
 		["imports", "Import", ""],
 		["draft", "Draft", ""],
-		["pr", "PRs", ""],
-		["merging", "Queue", ""],
+		["pr", "Ready", ""],
+		["merging", "Merging", ""],
 		["quests", "Quests", ""],
 		["merged", "Merged", "mobilehide"],
 		["spend", price === "c" ? "Est. cost" : "API $", "mobilehide"],
@@ -440,7 +441,7 @@ function repositoryTable() {
 		(v) => {
 			const row = (k, val, desc, cl = "") =>
 				button("repo:" + v.id + ":" + k, val, "wide " + cl, raw(v.r) + " · " + desc);
-			return `<tr class="rrow" data-do="repo:${v.id}:summary"><td>${button("repo:" + v.id + ":summary", repo(v.r))}</td><td>${row("imports", v.imports ? pill(num(v.imports), "gold") : ntr(v.imports), v.seeded ? v.imports + " to import of " + v.total + " open issues" : "Awaiting issue seed")}</td><td>${row("draft", ntr(v.draft), v.draft + " draft PRs")}</td><td>${row("pr", ntr(v.pr, "blue"), v.pr + " open PRs outside draft and observed queue")}</td><td>${row("merging", v.merging ? `<span class="green">${queueLabel(v)}</span>` : ntr(v.verified ? 0 : null), v.verified ? "Observed in fresh queue polls" : queueNote)}</td><td style="width:22%">${button("log:" + v.id, bar(v.q) + `<span class="num">${v.tree ? num(v.q.length) : "—"}</span>`, "progress", raw(v.r) + " · " + v.q.length + " quests · " + pick(v.q, "ready").length + " ready")}</td><td class="mobilehide">${num(v.merged)}</td><td class="mobilehide">${money(v.spend)}</td></tr>`;
+			return `<tr class="rrow" data-do="repo:${v.id}:summary"><td>${button("repo:" + v.id + ":summary", repo(v.r))}</td><td>${row("imports", v.imports ? pill(num(v.imports), "gold") : ntr(v.imports), v.seeded ? v.imports + " to import of " + v.total + " open issues" : "Awaiting issue seed")}</td><td>${row("draft", ntr(v.draft), v.draft + " draft PRs")}</td><td>${row("pr", ntr(v.pr, "blue"), v.pr + " ready PRs without an observed merge in progress")}</td><td>${row("merging", v.merging ? `<span class="green">${queueLabel(v)}</span>` : ntr(v.verified ? 0 : null), v.verified ? "GitHub auto-merge, native queue or Quest queue" : queueNote)}</td><td style="width:22%">${button("log:" + v.id, bar(v.q) + `<span class="num">${v.tree ? num(v.q.length) : "—"}</span>`, "progress", raw(v.r) + " · " + v.q.length + " quests · " + pick(v.q, "ready").length + " ready")}</td><td class="mobilehide">${num(v.merged)}</td><td class="mobilehide">${money(v.spend)}</td></tr>`;
 		},
 	)}</tbody></table></div>`;
 	return (
@@ -486,7 +487,7 @@ function overview() {
 			["", "All active"],
 			["imports", "Needs import"],
 			["waiting", "PR waits"],
-			["queue", "In queue"],
+			["queue", "Merging"],
 			["arch", "Archived"],
 		],
 		filter,
@@ -1039,8 +1040,8 @@ function pipeline() {
 					[
 						["All", "All"],
 						["draft", "Draft " + p.draft],
-						["pr", "PRs " + p.pr],
-						["merging", "Queue " + queueLabel(p)],
+						["pr", "Ready " + p.pr],
+						["merging", "Merging " + queueLabel(p)],
 						["wait", "Waiting " + p.waiting],
 					],
 					pipe,
@@ -2169,8 +2170,8 @@ function repoSheet(v, kind) {
 	const fields = {
 		summary: "All PRs",
 		draft: "Drafts",
-		pr: "Open PRs outside queue",
-		merging: "Merge queue",
+		pr: "Ready PRs",
+		merging: "Merging PRs",
 		imports: "Open issues",
 	};
 	const issues = !v.seeded
