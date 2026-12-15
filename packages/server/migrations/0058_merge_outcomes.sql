@@ -52,20 +52,22 @@ WITH
 		SELECT repository_id, number, mapFromArrays(groupArray(head), groupArray(toString(mode))) AS modes
 		FROM merge_picks FINAL GROUP BY repository_id, number
 	),
-	-- Decision holds survive a new head. Path, access and acceptance evidence belongs to a particular head.
 	reviews AS (
-		SELECT id, unresolved, number, max(JSONLength(decisions)) AS flagged,
-			max(JSONExtractBool(ifNull(checkpoint, '{}'), 'locked')) AS locked,
-			groupArray((head, author_access = 'read', changed_codeowners, changed_github, changed_rules, outcome = 'findings accepted')) AS runs
+		SELECT id, unresolved, number,
+			countIf(JSONLength(decisions) > 0) > 0 AS flagged,
+			countIf(JSONExtractBool(ifNull(checkpoint, '{}'), 'locked')) > 0 AS locked,
+			countIf(ifNull(author_access = 'read', false)) > 0 AS non_writer,
+			countIf(ifNull(changed_codeowners, false)) > 0 AS codeowners,
+			countIf(ifNull(changed_github, false)) > 0 AS github,
+			countIf(ifNull(changed_rules, false)) > 0 AS rules,
+			countIf(outcome = 'findings accepted') > 0 AS accepted
 		FROM v_review_runs GROUP BY id, unresolved, number
 	),
 	bugs AS (
 		SELECT repository_id, culprit, groupArray(at) AS times
 		FROM v_breakages WHERE repository_id != 0 GROUP BY repository_id, culprit
 	),
-	if(l.repository_id = 0, l.repository, '') AS missing_name,
-	if(l.tested_head IS NOT NULL AND arrayExists(x -> x.1 = l.tested_head, r.runs), assumeNotNull(l.tested_head), l.head_sha) AS reviewed,
-	arrayFilter(x -> x.1 = reviewed, r.runs) AS matched
+	if(l.repository_id = 0, l.repository, '') AS missing_name
 SELECT l.repository_id AS repository_id, l.repository AS repository, l.number AS number, l.landed_at AS landed_at,
 	coalesce(nullIf(m.modes[ifNull(l.tested_head,l.head_sha)], ''), nullIf(m.modes[l.head_sha], ''), 'unknown') AS mode,
 	arrayFilter(x -> notEmpty(x), [
@@ -73,12 +75,12 @@ SELECT l.repository_id AS repository_id, l.repository AS repository, l.number AS
 		if(startsWith(p.head_ref, 'quest-import/'), 'quest-import', ''),
 		if(startsWith(p.head_ref, 'release-plz'), 'release-plz', ''),
 		if(e.unsure > 0, 'AFK (unsure)', ''), if(e.waits > 0, 'Waiting', ''),
-		if(r.flagged > 0, 'decisions', ''), if(r.locked, 'checkpoint', ''),
-		if(arrayExists(x -> x.2, matched), 'non-writer', ''),
-		if(arrayExists(x -> x.3, matched), 'CODEOWNERS', ''),
-		if(arrayExists(x -> x.4, matched), '.github/', ''),
-		if(arrayExists(x -> x.5, matched), 'agent rules', ''),
-		if(arrayExists(x -> x.6, matched), '--accept', '')
+		if(r.flagged, 'decisions', ''), if(r.locked, 'checkpoint', ''),
+		if(r.non_writer, 'non-writer', ''),
+		if(r.codeowners, 'CODEOWNERS', ''),
+		if(r.github, '.github/', ''),
+		if(r.rules, 'agent rules', ''),
+		if(r.accepted, '--accept', '')
 	]) AS reasons,
 	toBool(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature_7d,
 	toBool(arrayExists(t -> t BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY, b.times)) AS escaped_7d

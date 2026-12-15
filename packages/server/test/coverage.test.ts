@@ -116,14 +116,14 @@ test("merge outcomes prefer tested picks, retain prior holds and count each matu
 	await insert(
 		db,
 		"pulls",
-		[6, 7, 8].map((number) =>
+		[6, 7, 8, 9].map((number) =>
 			pull({
 				...common,
 				number,
 				head_sha: sha(number),
 				state: "merged",
 				merged_at: at,
-				head_ref: "quest-plan/test",
+				head_ref: number === 9 ? "feature" : "quest-plan/test",
 			}),
 		),
 	);
@@ -142,6 +142,7 @@ test("merge outcomes prefer tested picks, retain prior holds and count each matu
 		pick(4, 41),
 		pick(6, 6),
 		pick(7, 7),
+		pick(9, 90),
 	]);
 	await insert(db, "review_runs", [
 		reviewRun({
@@ -173,6 +174,15 @@ test("merge outcomes prefer tested picks, retain prior holds and count each matu
 			number: 6,
 			head: sha(60),
 			checkpoint: '{"locked":false}',
+		}),
+		// A trivial edit landed as head 9 without another review after head 90.
+		reviewRun({
+			repository,
+			number: 9,
+			head: sha(90),
+			author_access: "read",
+			changed_rules: true,
+			outcome: "findings accepted",
 		}),
 	]);
 	await insert(db, "pull_events", [
@@ -210,11 +220,22 @@ test("merge outcomes prefer tested picks, retain prior holds and count each matu
 		reader,
 		`SELECT number,mode,reasons,mature_7d,escaped_7d FROM v_merge_outcomes WHERE repository='${repository}' ORDER BY number`,
 	);
-	expect(result).toHaveLength(8);
+	expect(result).toHaveLength(9);
+	expect(result[8]).toMatchObject({ number: 9, mode: "unknown", reasons: ["non-writer", "agent rules", "--accept"] });
 	expect(result[1]).toEqual({
 		number: 2,
 		mode: "auto_merge",
-		reasons: ["AFK (unsure)", "Waiting", "decisions", "checkpoint", "non-writer", ".github/"],
+		reasons: [
+			"AFK (unsure)",
+			"Waiting",
+			"decisions",
+			"checkpoint",
+			"non-writer",
+			"CODEOWNERS",
+			".github/",
+			"agent rules",
+			"--accept",
+		],
 		mature_7d: false,
 		escaped_7d: false,
 	});
