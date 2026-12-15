@@ -61,7 +61,7 @@ let page = "home",
 	beforeFocus;
 const age = (x) => (x ? duration((now - utc(x)) / 1000) : "—");
 const fresh = (x, minutes) => x != null && now - utc(x) <= minutes * 60000 && utc(x) <= now;
-const hardware = (h) => (h.points ? h.latest : D.work.findLast((x) => x.h === h.h));
+const hardware = (h) => (fleet.has(h.h) ? h.latest : D.work.findLast((x) => x.h === h.h));
 const freshHardware = (h) => h.state === "Live";
 const fleet = new Map();
 let watching, tick, live;
