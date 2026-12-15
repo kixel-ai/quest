@@ -26,18 +26,16 @@ export interface ReviewModel extends Model {
 export const DEFAULT_SIZE: Size = "M";
 
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
-const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
 const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Astra leads every code size while Codex quota is plentiful. Claude and then Neon cover outages and usage limits.
- * XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
- * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
- * low, which misses too much.
+ * Astra leads every code size while Codex quota is plentiful. Opus and then Neon cover outages and usage limits.
+ * XS shares S's ladder (Opus medium over Sonnet) since XS is <3% of writer spend, keeping Sonnet out of the ladders
+ * avoids a 5th model pin, and no size runs Opus at low, which misses too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [astra("medium"), sonnet("high"), neon("medium")],
+	XS: [astra("medium"), opus("medium"), neon("medium")],
 	S: [astra("medium"), opus("medium"), neon("medium")],
 	M: [astra("medium"), opus("high"), neon("high")],
 	L: [astra("high"), opus("xhigh"), neon("high")],
@@ -107,6 +105,10 @@ export const reviewShift = (key: string): Shift => {
 	return byte < EXPLORED ? -1 : byte < 2 * EXPLORED ? 1 : 0;
 };
 
+/** Independent quarter of L and XL PRs for the additive breaker pass. */
+export const breakerPilot = (key: string, size: Size): boolean =>
+	(size === "L" || size === "XL") && createHash("sha256").update(`breaker:${key}`).digest()[0]! < 64;
+
 /** `level` moved `shift` rungs, held within XS..XL. */
 export const shifted = (level: Size, shift: Shift): Size =>
 	SIZES[Math.min(Math.max(SIZES.indexOf(level) + shift, 0), SIZES.length - 1)]!;
@@ -147,10 +149,16 @@ export interface WriterCohort {
 
 /**
  * The running writer A/B cohorts, which an armed PR's writing sessions record. Each cohort enrolls one size so
- * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
- * runs.
+ * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; 25/75 pilots run
+ * across every size (`shareB: 64`).
  */
-export const COHORTS: readonly WriterCohort[] = [];
+export const COHORTS: readonly WriterCohort[] = [
+	{ cohort: "xs-astra-low", size: "XS", shareB: 64, arms: { A: WRITERS.XS[0]!, B: astra("low") } },
+	{ cohort: "s-neon-writer", size: "S", shareB: 64, arms: { A: WRITERS.S[0]!, B: neon("medium") } },
+	{ cohort: "m-neon-writer", size: "M", shareB: 64, arms: { A: WRITERS.M[0]!, B: neon("high") } },
+	{ cohort: "l-astra-medium", size: "L", shareB: 64, arms: { A: WRITERS.L[0]!, B: astra("medium") } },
+	{ cohort: "xl-astra-high", size: "XL", shareB: 64, arms: { A: WRITERS.XL[0]!, B: astra("high") } },
+];
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it

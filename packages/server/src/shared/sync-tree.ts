@@ -3,19 +3,19 @@ import { GitHubReader, object, string } from "@kixel-ai/quest-core/github/client
 import { type Connection, exec, rows, insert } from "./clickhouse";
 import { fetchTree, github } from "./github";
 import { writeTree } from "./tree";
-import { type Identity, identity, observation } from "./repositories";
+import { type Identity, id, identity, observation } from "./repositories";
 import { seedIssues } from "./issues";
 import { releaseEvent, writePins } from "./releases";
 import { pullRow } from "./webhook";
 
-/** Snapshot a pushed SHA, retaining claim state as observed on its first successful delivery. */
+/** Snapshot a pushed SHA, preserving the first delivery unless a seed refreshes the tree. */
 export async function snapshot(
 	db: Connection,
 	repository: Identity,
 	sha: string,
 	at: string,
 	credential: string,
-	read = fetchTree,
+	{ read = fetchTree, force = false }: { read?: typeof fetchTree; force?: boolean } = {},
 ) {
 	const stored = (
 		await rows<{ tree: number; pins: number }>(
@@ -28,10 +28,11 @@ export async function snapshot(
 			{ param_id: String(repository.id), param_sha: sha, param_at: at },
 		)
 	)[0]!;
-	if (stored.tree && stored.pins) return;
+	const refresh = force || !stored.tree;
+	if (!refresh && stored.pins) return;
 	const files = await read(repository.name, sha, credential);
 	if (!stored.pins) await writePins(db, repository, sha, at, files.get("flake.lock"));
-	if (stored.tree) return;
+	if (!refresh) return;
 	const result = await exec(
 		db,
 		"SELECT quest, claim_url FROM v_claims WHERE repository_id={id:UInt64} FORMAT JSONEachRow",
@@ -76,9 +77,9 @@ export async function syncTree(repository: string) {
 	const branch = trunk.split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);
-	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
-		pullRow(self.name, self.id, p),
-	);
+	const open = await gh.list(`${path}/pulls?state=open&per_page=100`, token);
+	const queued = await gh.queued(open, installationId);
+	const pulls = open.map((p) => pullRow(self.name, self.id, p, queued.has(id(p.number))));
 	if (pulls.length) await insert(db, "pulls", pulls);
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
 	// A branch left behind by a PR that merged or the queue landed on the default branch holds no claim; the seed has no
@@ -108,5 +109,5 @@ export async function syncTree(repository: string) {
 		});
 	}
 	if (branches.length) await insert(db, "claim_branches", branches);
-	await snapshot(db, self, sha, string(meta.pushed_at), token);
+	await snapshot(db, self, sha, string(meta.pushed_at), token, { force: true });
 }

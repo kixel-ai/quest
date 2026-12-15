@@ -212,18 +212,43 @@ async function writersOf(
 }
 
 /** The head's check contexts, each with whether the PR's base requires it and the account that posts it. */
-const REQUIRED = `query RequiredPosters($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!, $after: String) {
-	repository(owner: $owner, name: $name) { object(oid: $oid) { ... on Commit { statusCheckRollup {
-		contexts(first: 100, after: $after) {
+const REQUIRED_CONTEXTS = (numberExpr: string, after: string) => `statusCheckRollup {
+		contexts(first: 100${after}) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
 				__typename
-				... on CheckRun { isRequired(pullRequestNumber: $number) checkSuite { app { slug } } }
-				... on StatusContext { isRequired(pullRequestNumber: $number) creator { __typename login } }
+				... on CheckRun { isRequired(pullRequestNumber: ${numberExpr}) checkSuite { app { slug } } }
+				... on StatusContext { isRequired(pullRequestNumber: ${numberExpr}) creator { __typename login } }
 			}
 		}
-	} } } }
+	}`;
+
+const REQUIRED = `query RequiredPosters($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!, $after: String) {
+	repository(owner: $owner, name: $name) { object(oid: $oid) { ... on Commit { ${REQUIRED_CONTEXTS("$number", ", after: $after")} } } }
 }`;
+
+/** Maximum commits checked per batched `RequiredPostersBatch` query (10 × 100 contexts = 1 GraphQL point). */
+const REQUIRED_BATCH = 10;
+
+function collectPosters(commit: unknown, number: number, head: string, posters: Set<string>): string | null {
+	if (commit === null || commit === undefined) throw new Error(`commit ${head} of PR #${number} is missing`);
+	const rollup = object(commit).statusCheckRollup;
+	if (rollup === null || rollup === undefined) return null;
+	const page = object(object(rollup).contexts);
+	for (const context of array(page.nodes)) {
+		if (context.isRequired !== true) continue;
+		const app = object(object(context.checkSuite ?? {}).app ?? {});
+		const poster =
+			context.__typename === "CheckRun"
+				? typeof app.slug === "string"
+					? `${app.slug}[bot]`
+					: null
+				: login(context.creator);
+		if (poster !== null) posters.add(poster);
+	}
+	const info = object(page.pageInfo);
+	return info.hasNextPage === true ? string(info.endCursor) : null;
+}
 
 /**
  * The accounts that post a check `number`'s base requires on `head`, as GitHub judges it for the PR: a check run's app
@@ -236,36 +261,57 @@ export async function requiredPosters(
 	repository: Repository,
 	number: number,
 	head: string,
+	after: string | null = null,
 ): Promise<Set<string>> {
 	const posters = new Set<string>();
-	for (let after: string | null = null; ;) {
+	for (let cursor = after; ;) {
 		const data = await client.graphql(REQUIRED, {
 			owner: repository.owner,
 			name: repository.repo,
 			number,
 			oid: head,
-			after,
+			after: cursor,
 		});
-		const commit = object(data.repository).object;
-		if (commit === null || commit === undefined) throw new Error(`commit ${head} of PR #${number} is missing`);
-		const rollup = object(commit).statusCheckRollup;
-		if (rollup === null || rollup === undefined) return posters;
-		const page = object(object(rollup).contexts);
-		for (const context of array(page.nodes)) {
-			if (context.isRequired !== true) continue;
-			const app = object(object(context.checkSuite ?? {}).app ?? {});
-			const poster =
-				context.__typename === "CheckRun"
-					? typeof app.slug === "string"
-						? `${app.slug}[bot]`
-						: null
-					: login(context.creator);
-			if (poster !== null) posters.add(poster);
-		}
-		const info = object(page.pageInfo);
-		if (info.hasNextPage !== true) return posters;
-		after = string(info.endCursor);
+		const next = collectPosters(object(data.repository).object, number, head, posters);
+		if (next === null) return posters;
+		cursor = next;
 	}
+}
+
+/** Read {@link requiredPosters} for many `(number, commit)` pairs in batches, paging any commit past 100 contexts. */
+async function readRequiredPosters(
+	client: GitHubReader,
+	repository: Repository,
+	pairs: { key: string; number: number; commit: string }[],
+): Promise<Map<string, Set<string>>> {
+	const results = new Map<string, Set<string>>();
+	for (let start = 0; start < pairs.length; start += REQUIRED_BATCH) {
+		const batch = pairs.slice(start, start + REQUIRED_BATCH);
+		const varDecls = batch.map((_, i) => `$n${i}: Int!, $o${i}: GitObjectID!`).join(", ");
+		const fields = batch
+			.map((_, i) => `c${i}: object(oid: $o${i}) { ... on Commit { ${REQUIRED_CONTEXTS(`$n${i}`, "")} } }`)
+			.join(" ");
+		const variables: ObjectValue = { owner: repository.owner, name: repository.repo };
+		for (let i = 0; i < batch.length; i++) {
+			variables[`n${i}`] = batch[i]!.number;
+			variables[`o${i}`] = batch[i]!.commit;
+		}
+		const data = await client.graphql(
+			`query RequiredPostersBatch($owner: String!, $name: String!, ${varDecls}) { repository(owner: $owner, name: $name) { ${fields} } }`,
+			variables,
+		);
+		const repo = object(data.repository);
+		for (let i = 0; i < batch.length; i++) {
+			const { key, number, commit } = batch[i]!;
+			const posters = new Set<string>();
+			const next = collectPosters(repo[`c${i}`], number, commit, posters);
+			if (next !== null)
+				for (const poster of await requiredPosters(client, repository, number, commit, next))
+					posters.add(poster);
+			results.set(key, posters);
+		}
+	}
+	return results;
 }
 
 /**
@@ -295,19 +341,27 @@ export async function readSignals(
 	]);
 	const writers = await writersOf(client, repository, actors);
 	const read = new Map<number, { head: string; signals: Signal[] }>();
+	const byPull = new Map<number, { pull: Activity; found: Found[] }>();
+	const needed = new Map<string, { key: string; number: number; commit: string }>();
 	for (const [number, pull] of pulls) {
 		const found = signals(pull, writers, carried?.get(number));
+		byPull.set(number, { pull, found });
 		// Only a commit with a bot's finding pays for reading which accounts post the checks its base requires.
-		const required = new Map<string, Set<string>>();
-		for (const { poster, commit } of found)
-			if (poster && commit && !required.has(commit))
-				required.set(commit, await requiredPosters(client, repository, number, commit));
+		for (const { poster, commit } of found) {
+			if (!poster || !commit) continue;
+			const key = `${number}\0${commit}`;
+			if (!needed.has(key)) needed.set(key, { key, number, commit });
+		}
+	}
+	const required = await readRequiredPosters(client, repository, [...needed.values()]);
+	for (const [number, { pull, found }] of byPull) {
 		read.set(number, {
 			head: pull.head,
 			signals: found
 				.filter(
 					({ kind, poster, commit }) =>
-						kind !== "finding" || (!!poster && !!commit && required.get(commit)!.has(poster)),
+						kind !== "finding" ||
+						(!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster)),
 				)
 				.map(({ kind, url, author, text }) => ({ kind, url, author, text })),
 		});

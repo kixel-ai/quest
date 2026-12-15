@@ -70,7 +70,7 @@ export const queries = {
 			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
 				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
 				(SELECT countIf(status = 'never-seen') AS missing_streams, countIf(status = 'partial') AS partial_streams
-					FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
+					FROM ui_ingestion_health WHERE ${WINDOW} AND stream NOT IN ('workflow_jobs', 'workflow_runs')) AS i`,
 	},
 	attribution: {
 		title: "Spend attribution",
@@ -78,7 +78,7 @@ export const queries = {
 			"The window's spend on sessions naming a PR or quest, the unclaimed rest, and sessions whose spend is a lower bound.",
 		sql: `SELECT 100 * sum(attributed_spend) / nullIf(sum(spend), 0) AS attributed_pct,
 			sum(attributed_spend) AS attributed_usd, sum(spend) - attributed_usd AS unclaimed_usd,
-			sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
+			sum(incomplete_count) AS incomplete_sessions, sumMap(incomplete_reasons) AS incomplete_reasons FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
 	},
 	ingestion: {
 		title: "Stream freshness",
@@ -137,7 +137,8 @@ export const queries = {
 		description:
 			"Attributed sessions name a quest or PR. Other sessions count toward unclaimed spend. A day with incomplete sessions is a lower bound.",
 		sql: `SELECT day, sum(attributed_spend) AS attributed_usd,
-			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions
+			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions,
+			sumMap(incomplete_reasons) AS incomplete_reasons
 			FROM ui_spend WHERE ${WINDOW} AND ${REPO} GROUP BY day ${FILL}`,
 	},
 	breakdown: {
@@ -155,6 +156,12 @@ export const queries = {
 			GROUP BY day, series ORDER BY series, day WITH FILL`,
 			"day, series",
 		),
+	},
+	merges: {
+		title: "Merge modes and Ask first exclusions",
+		description:
+			"Landed PRs by explicit pick. Unknown means no matching pick. Reasons overlap. Escape rates include only PRs at least seven days old.",
+		sql: outcomes.merges(DAYS, REPO),
 	},
 	decisions: {
 		title: "Weekly decision convergence",
@@ -362,7 +369,7 @@ export const queries = {
 			decision_wait_ms, person_wait_ms, queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
 	},
 	prBugs: {
-		title: "Culprits and fixes",
+		title: "PR culprits and fixes",
 		description: "Breakages this PR caused or fixed, across its lifetime.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
 			FROM ui_bugs WHERE days = 0 AND (

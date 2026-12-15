@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { type Finding, type Started, TiebreakOutageError, review, roundLines } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseTiebreak, ruled } from "../packages/cli/src/tiebreak";
-import { parseWorkerReviews } from "../packages/core/src/core";
+import { parseReviews } from "../packages/core/src/core";
 import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -173,7 +173,7 @@ agyFakes(
 		expect(out.tallies).toMatchObject([{ refuted: 1 }, { refuted: 1 }]);
 		// One post holds the passed run, its raw findings, and their refuted outcomes, which the store's parser takes.
 		const post = github.posts.at(-1)!;
-		expect(() => parseWorkerReviews(post)).not.toThrow();
+		expect(() => parseReviews(post)).not.toThrow();
 		expect(post.runs[0]).toMatchObject({
 			outcome: "passed",
 			disputes: out.rounds.map((round: { reviewer: string; session: string }, i: number) => ({
@@ -197,7 +197,7 @@ agyFakes(
 		expect(github.statuses.at(-1)).toMatchObject({ state: "success" });
 		// The store refuses a passed run whose gating finding lacks its refuted outcome.
 		expect(() =>
-			parseWorkerReviews({ ...post, outcomes: post.outcomes.filter((each) => each.outcome !== "refuted") }),
+			parseReviews({ ...post, outcomes: post.outcomes.filter((each) => each.outcome !== "refuted") }),
 		).toThrow("did not pass");
 
 		// The next run on the head repeats the clean rounds, still passing, and no reviewer raises them again.

@@ -25,6 +25,8 @@ export {
 	entries,
 	has,
 	holds,
+	ARCH,
+	type Arch,
 	HOST,
 	type Host,
 	hosts,
@@ -77,10 +79,10 @@ export {
 	shellPatterns,
 	unitMatches,
 } from "./manifest";
-export { type Move, type Moved, type Source, move, promote, relocate, relocateAll, remove } from "./edit";
+export { type Move, type Moved, type Source, emptiedEpics, move, promote, relocate, relocateAll, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, ready, renderBlocker } from "./ready";
-export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
+export { DANGLING, type Finding, ROOT, UNSIZED, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
 	type CheckedWait,
@@ -207,6 +209,7 @@ export {
 export {
 	type CarriedRun,
 	type FindingOutcome,
+	type FindingRef,
 	type PostedCarry,
 	type PostedCheckpoint,
 	parseCheckpoint,
@@ -371,7 +374,7 @@ export {
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
-export { INGEST, INGEST_REPOSITORIES, type IngestKind } from "./ingest";
+export { INGEST, INGEST_REPOSITORIES, type IngestKind, type MergeUpload, parseMerges } from "./ingest";
 export {
 	CI_BENCHMARK_LIMIT,
 	CI_MESSAGE_LIMIT,

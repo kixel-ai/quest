@@ -6,14 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 import { hostMetricsConsent, hostMetricsEnabled, setupTelemetry } from "../packages/cli/src/telemetry-config";
-import { loginFor, tokenFor, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import { onTestEnd, tempDir } from "./fixture";
-
-/** The local choices, including a pre-login transcript choice. */
-const telemetryConfig = (url: string, env: NodeJS.ProcessEnv) => ({
-	hostMetrics: hostMetricsEnabled(env),
-	transcripts: loginFor(url, env)?.transcripts ?? false,
-});
 
 // Only this fixture needs Bun's PTY. Keep the project's shared Node types for fetch and the CLI.
 declare const Bun: {
@@ -26,12 +19,9 @@ declare const Bun: {
 	): { exitCode: number | null; exited: Promise<number>; kill(): void };
 };
 
-const origin = "https://kixel.quest";
-const other = "http://localhost:8787";
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const command = [process.execPath, "--no-env-file", bin, "setup"];
-const configPath = (env: NodeJS.ProcessEnv) => join(dirname(tokensPath(env)), "config.json");
-const declinesPath = (env: NodeJS.ProcessEnv) => join(dirname(tokensPath(env)), "transcript-declines.json");
+const configPath = (env: NodeJS.ProcessEnv) => join(env.XDG_CONFIG_HOME!, "quest", "config.json");
 
 function user() {
 	const home = tempDir();
@@ -44,7 +34,6 @@ function user() {
 		XDG_CONFIG_HOME: join(home, "config"),
 		XDG_STATE_HOME: join(home, "state"),
 		XDG_CACHE_HOME: join(home, "cache"),
-		QUEST_KIXEL_URL: origin,
 	};
 }
 
@@ -96,52 +85,40 @@ async function terminalSetup(env: NodeJS.ProcessEnv, args: string[], answers: st
 }
 
 const HOST_QUESTION = "gated command runs";
-const transcriptsQuestion = `agent transcripts, and the decision records read from them, with its session records to ${origin}?`;
 
 test.skipIf(process.platform === "win32")(
-	"terminal setup asks both questions once and persists the answers",
+	"terminal setup asks about host metrics once and persists the answers",
 	async () => {
 		const env = user();
 		const first = await terminalSetup(env, [], ["", ""]);
 		expect(first).toContain(HOST_QUESTION);
-		expect(first).toContain(transcriptsQuestion);
 		expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: false } });
-		expect(loginFor(origin, env)).toMatchObject({ token: null, transcripts: false });
 	},
 );
 
-test("setup without a terminal leaves both choices for the first terminal setup, and each answer sticks", async () => {
+test("setup without a terminal leaves the choice for the first terminal setup, and each answer sticks", async () => {
 	const env = user();
 	const unattended = await configure(env, {});
 	expect(unattended.said.join("\n")).toContain("stay off until opted in");
 	expect(existsSync(configPath(env))).toBe(false);
-	expect(existsSync(tokensPath(env))).toBe(false);
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: false, transcripts: false });
 
 	const first = await configure(env, {}, ["", ""]);
-	expect(first.asked).toHaveLength(2);
+	expect(first.asked).toHaveLength(1);
 	expect(first.asked[0]).toContain(HOST_QUESTION);
-	expect(first.asked[1]).toContain(transcriptsQuestion);
 	expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: false } });
-	expect(loginFor(origin, env)).toMatchObject({ token: null, transcripts: false });
-	expect(tokenFor(origin, env)).toBeNull();
 	if (process.platform !== "win32") {
-		for (const path of [configPath(env), declinesPath(env)]) expect(statSync(path).mode & 0o777).toBe(0o600);
+		for (const path of [configPath(env)]) expect(statSync(path).mode & 0o777).toBe(0o600);
 		expect(statSync(dirname(configPath(env))).mode & 0o777).toBe(0o700);
 	}
 
 	expect((await configure(env, {}, [])).asked).toEqual([]);
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: false, transcripts: false });
 
-	const reconfigured = await configure(env, { reconfigure: true, hostMetrics: true }, ["yes"]);
+	const reconfigured = await configure(env, { reconfigure: true }, ["yes"]);
 	expect(reconfigured.asked).toHaveLength(1);
-	expect(reconfigured.asked[0]).toContain(transcriptsQuestion);
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: true, transcripts: true });
-	expect(telemetryConfig(other, env)).toEqual({ hostMetrics: true, transcripts: false });
-
+	expect(hostMetricsEnabled(env)).toBe(true);
 	const queues = pendingMetrics(env);
-	await configure(env, { reconfigure: true, transcripts: false }, ["n"]);
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: false, transcripts: false });
+	await configure(env, { reconfigure: true }, ["n"]);
+	expect(hostMetricsEnabled(env)).toBe(false);
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 });
 
@@ -149,26 +126,22 @@ test("headless quest setup routes flags and arguments, and persists them without
 	const env = user();
 	const result = setup(env, "--host-metrics");
 	expect(result.failure === "" ? result.code : result.failure).toBe(0);
-	expect(result.out).toContain("transcript uploads stay off until opted in");
 	expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: true } });
-	expect(existsSync(tokensPath(env))).toBe(false);
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: true, transcripts: false });
 });
 
 test("removing hooks writes no telemetry preferences even with flags", () => {
 	const env = user();
-	expect(setup(env, "--remove", "--host-metrics", "--transcripts", "--reconfigure").out).not.toContain("stay off");
+	expect(setup(env, "--remove", "--host-metrics", "--decisions", "--reconfigure").out).not.toContain("stay off");
 	expect(existsSync(configPath(env))).toBe(false);
-	expect(existsSync(tokensPath(env))).toBe(false);
 });
 
 test("removing hooks leaves saved telemetry preferences untouched even with opposing flags", () => {
 	const env = user();
-	expect(setup(env, "--host-metrics", "--transcripts").code).toBe(0);
-	const removed = setup(env, "--remove", "--no-host-metrics", "--no-transcripts");
+	expect(setup(env, "--host-metrics", "--decisions").code).toBe(0);
+	const removed = setup(env, "--remove", "--no-host-metrics", "--no-decisions");
 	expect(removed.code).toBe(0);
 	expect(removed.out).toContain("removed Quest's hooks");
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: true, transcripts: true });
+	expect(hostMetricsEnabled(env)).toBe(true);
 });
 
 function pendingMetrics(env: ReturnType<typeof user>): string[] {
@@ -185,118 +158,22 @@ function pendingMetrics(env: ReturnType<typeof user>): string[] {
 test("flags work without a terminal and metrics opt-out clears data with the sender stopped", async () => {
 	const env = user();
 	const queues = pendingMetrics(env);
-	const local = { ...env, QUEST_KIXEL_URL: other };
-	await configure(env, { hostMetrics: true, transcripts: true });
-	await configure(local, { reconfigure: true });
-	expect(loginFor(other, env)).toBeNull();
-	await configure(local, { hostMetrics: false, transcripts: false, reconfigure: true });
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: false, transcripts: true });
-	expect(loginFor(other, env)).toMatchObject({ token: null, transcripts: false });
+	await configure(env, { hostMetrics: true });
+	await configure(env, { hostMetrics: false });
+	expect(hostMetricsEnabled(env)).toBe(false);
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 	await configure(env, { hostMetrics: true });
 	for (const path of queues) expect(existsSync(path)).toBe(false);
-	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: true, transcripts: true });
-});
-
-test("setup can disable an active token's transcript uploads, and re-enabling asks for a fresh login", async () => {
-	const env = user();
-	mkdirSync(dirname(tokensPath(env)), { recursive: true });
-	writeFileSync(tokensPath(env), JSON.stringify({ [origin]: { token: "active", transcripts: true } }));
-	await configure(env, { transcripts: false });
-	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
-	const result = await configure(env, { transcripts: true });
-	expect(result.said).toContain(`To enable transcript uploads for ${origin}, run \`quest login --transcripts\`.`);
-	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
+	expect(hostMetricsEnabled(env)).toBe(true);
 });
 
 test("an explicit opt-out takes effect before a malformed hooks file fails setup", async () => {
 	const env = user();
-	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
+	await configure(env, { hostMetrics: true });
 	mkdirSync(env.CODEX_HOME, { recursive: true });
 	writeFileSync(join(env.CODEX_HOME, "hooks.json"), "not json");
-	expect(setup(env, "--no-transcripts").code).toBe(1);
-	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
-});
-
-test("a host-metrics opt-out takes effect despite another host's sign-ins lock", async () => {
-	const env = user();
-	const queues = pendingMetrics(env);
-	mkdirSync(dirname(configPath(env)), { recursive: true });
-	writeFileSync(configPath(env), JSON.stringify({ telemetry: { hostMetrics: true } }));
-	const lock = `${tokensPath(env)}.lock`;
-	mkdirSync(lock);
-	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
-	await expect(configure(env, { hostMetrics: false })).rejects.toThrow("on another host (old-container)");
+	expect(setup(env, "--no-host-metrics").code).toBe(1);
 	expect(hostMetricsEnabled(env)).toBe(false);
-	for (const path of queues) expect(existsSync(path)).toBe(false);
-});
-
-test("a host-metrics opt-out takes effect despite a malformed Kixel Quest URL", async () => {
-	const env = { ...user(), QUEST_KIXEL_URL: "not a url" };
-	const queues = pendingMetrics(env);
-	mkdirSync(dirname(configPath(env)), { recursive: true });
-	writeFileSync(configPath(env), JSON.stringify({ telemetry: { hostMetrics: true } }));
-	await expect(configure(env, { hostMetrics: false })).rejects.toThrow("QUEST_KIXEL_URL is not a URL");
-	expect(hostMetricsEnabled(env)).toBe(false);
-	for (const path of queues) expect(existsSync(path)).toBe(false);
-});
-
-test("a transcript decline takes effect even when the host-metrics change fails", async () => {
-	const env = user();
-	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
-	mkdirSync(dirname(configPath(env)), { recursive: true });
-	writeFileSync(configPath(env), "not json");
-	await expect(configure(env, { hostMetrics: true, transcripts: false })).rejects.toThrow(configPath(env));
-	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
-});
-
-test("explicit transcript opt-out takes effect before the host-metrics prompt", async () => {
-	const env = user();
-	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
-	let asked = false;
-	await setupTelemetry(
-		{ transcripts: false },
-		{
-			env,
-			ask: async (question) => {
-				asked = true;
-				expect(question).toContain(HOST_QUESTION);
-				expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
-				return null;
-			},
-			say: () => {},
-		},
-	);
-	expect(asked).toBe(true);
-});
-
-test("a foreign sign-ins lock stops setup before prompting and still allows an explicit decline", async () => {
-	const env = user();
-	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
-	const lock = `${tokensPath(env)}.lock`;
-	mkdirSync(lock);
-	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
-	for (const transcripts of [undefined, true]) {
-		let asked = false;
-		await expect(
-			setupTelemetry(
-				{ transcripts },
-				{
-					env,
-					ask: async () => {
-						asked = true;
-						return "y";
-					},
-					say: () => {},
-				},
-			),
-		).rejects.toThrow(`sign-ins file is locked by process 1 on another host (old-container); remove ${lock}`);
-		expect(asked).toBe(false);
-	}
-	expect(loginFor(origin, env)).toEqual({ token: "active", transcripts: true });
-	expect(existsSync(configPath(env))).toBe(false);
-	await setupTelemetry({ transcripts: false }, { env, say: () => {} });
-	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 });
 
 test("malformed telemetry config fails and changing consent preserves other settings", async () => {
@@ -315,9 +192,9 @@ test("malformed telemetry config fails and changing consent preserves other sett
 	expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ telemetry: { ...telemetry, hostMetrics: true } });
 });
 
-test("setup flags persist host-wide decision consent independently of transcript consent", async () => {
+test("setup flags persist host-wide decision consent", async () => {
 	const env = user();
-	await configure(env, { decisions: true, transcripts: false });
+	await configure(env, { decisions: true });
 	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(true);
 	await configure(env, { decisions: false });
 	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(false);

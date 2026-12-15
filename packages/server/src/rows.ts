@@ -8,6 +8,7 @@ import type {
 	CiUpload,
 	DecisionUpload,
 	Heartbeat,
+	FindingOutcome,
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
@@ -107,6 +108,8 @@ export function session(
 		output_tokens: total((m) => m.output, "output tokens"),
 		cost: r.cost,
 		complete: r.complete,
+		unpriced_codes: [...new Set(r.models.flatMap((m) => m.unpricedCodes ?? []))],
+		catalog_revision: r.catalogRevision ?? null,
 		start: instant(r.start, "a session's start"),
 		end: instant(r.end, "a session's end"),
 		waits: (r.waits ?? []).map((w) => ({
@@ -201,7 +204,14 @@ export function reviews(
 	upload: WorkerReviewUpload,
 	sender: Sender,
 	namedAt: string,
-	ids: Readonly<Record<string, number>> = {},
+	{
+		repositories: ids,
+		writers,
+	}: {
+		repositories: Readonly<Record<string, number>>;
+		/** Absent for legacy posts, empty for verified non-writers. */
+		writers?: ReadonlySet<number>;
+	},
 ): Rows {
 	const rows: Rows = {
 		review_runs: [],
@@ -211,6 +221,24 @@ export function reviews(
 		finding_outcomes: [],
 		finding_supersessions: [],
 	};
+	// A moved acceptance puts the status on the carry. Only pair it with the unique reviewed
+	// run in that two-run upload. A sibling reviewed run never lends its status.
+	const carry =
+		upload.runs.length === 2
+			? upload.runs.find((r) => "carried" in r && r.outcome === "findings accepted" && r.status)
+			: undefined;
+	const accepted = new Map<string, number>();
+	const roundKey = ({
+		repository,
+		number,
+		harness,
+		session,
+		round,
+	}: Pick<FindingOutcome, "repository" | "number" | "harness" | "session" | "round">) =>
+		JSON.stringify([repository, number, harness, session, round]);
+	const refuted = new Set(
+		upload.outcomes.filter((o) => o.outcome === "refuted").map((o) => `${roundKey(o)}:${o.finding}`),
+	);
 	for (const r of upload.runs) {
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
@@ -218,7 +246,14 @@ export function reviews(
 		const classifier = r.risk?.classifier ?? null;
 		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
 		const [reviewed, carried] = "carried" in r ? [null, r.carried] : [r, null];
-		rows.review_runs!.push({
+		const verified =
+			named.repository_id > 0 &&
+			sender.githubId !== null &&
+			Number.isSafeInteger(sender.githubId) &&
+			sender.githubId > 0
+				? (writers?.has(named.repository_id) ?? null)
+				: null;
+		const attempt = {
 			repository: r.repository,
 			...named,
 			number,
@@ -227,6 +262,21 @@ export function reviews(
 			base_ref: r.base.ref,
 			base_sha: r.base.sha,
 			level: reviewed?.level ?? null,
+			outcome: r.outcome,
+			rules_version: r.rulesVersion ?? null,
+			disputes: JSON.stringify(reviewed?.disputes ?? []),
+			decisions: JSON.stringify(r.decisions ?? []),
+			author_access: r.authorAccess ?? null,
+			changed_codeowners: r.changedCodeowners ?? null,
+			changed_github: r.changedGithub ?? null,
+			changed_rules: r.changedRules ?? null,
+			checkpoint: reviewed?.checkpoint ? JSON.stringify(reviewed.checkpoint) : null,
+			review_status: r.status ?? null,
+			carried_from: carried?.from ?? null,
+		};
+		rows.review_runs!.push({
+			...attempt,
+			push_verified: verified,
 			// A run with no tier leaves these empty, which the views read as null.
 			tier: r.risk?.tier ?? "",
 			classified: r.risk?.classified ?? "",
@@ -236,15 +286,36 @@ export function reviews(
 			classifier_model: classifier?.model ?? null,
 			classifier_effort: classifier?.effort ?? null,
 			classifier_session: classifier?.session ?? null,
-			outcome: r.outcome,
-			rules_version: r.rulesVersion ?? null,
-			disputes: JSON.stringify(reviewed?.disputes ?? []),
-			checkpoint: reviewed?.checkpoint ? JSON.stringify(reviewed.checkpoint) : null,
-			review_status: r.status ?? null,
-			carried_from: carried?.from ?? null,
 			carry_reason: carried?.reason ?? null,
 			host: sender.host,
 		});
+		// A later upload may replace any telemetry row, including a seat, finding or order.
+		// Capture the gating facts together while they still belong to this verified attempt.
+		if (verified) {
+			const seats = r.rounds
+				.filter((round) => round.seat !== "shadow")
+				.map(({ seat, harness, session, round, score, findings }) => {
+					const turn = roundKey({ repository: r.repository, number, harness, session, round });
+					const open = findings.flatMap((f, i) =>
+						f.severity === "low" || refuted.has(`${turn}:${i + 1}`) ? [] : [i + 1],
+					);
+					return {
+						seat,
+						harness,
+						session,
+						round,
+						score,
+						open_findings: open,
+						open_high_findings: open.filter((n) => findings[n - 1]!.severity === "high"),
+					};
+				});
+			(rows.verified_review_runs ??= []).push({
+				...attempt,
+				sender: sender.githubId,
+				seats,
+				review_order: r.outcome === "findings accepted" ? null : (r.order ?? null),
+			});
+		}
 		for (const round of r.rounds) {
 			const key = {
 				repository: r.repository,
@@ -254,6 +325,16 @@ export function reviews(
 				round: u16(round.round, "a round's number"),
 			};
 			const notes = round.notes ?? [];
+			if (
+				r.outcome === "findings accepted" &&
+				(r.status ||
+					(carry &&
+						"carried" in carry &&
+						carry.repository === r.repository &&
+						carry.number === number &&
+						carry.carried.from === r.head))
+			)
+				accepted.set(roundKey(key), round.findings.length);
 			rows.review_rounds!.push({
 				...key,
 				...named,
@@ -304,9 +385,23 @@ export function reviews(
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
 		};
+		if (o.outcome === "deferred" && o.finding <= (accepted.get(roundKey(key)) ?? 0))
+			(rows.finding_acceptances ??= []).push({
+				...key,
+				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
+				named_at: namedAt,
+			});
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
-		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
-		else
+		if (o.outcome === "superseded") {
+			const to = o.carriedTo;
+			rows.finding_supersessions!.push({
+				...key,
+				reason: o.reason,
+				// Named as a dispute's `roundId` names its round, which v_dispute_rulings follows it by.
+				carried_round: to ? `${to.harness}:${to.session}:${u16(to.round, "a carrier's round")}` : null,
+				carried_finding: to ? u16(to.finding, "a carrier's finding") : null,
+			});
+		} else
 			rows.finding_outcomes!.push({
 				...key,
 				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),

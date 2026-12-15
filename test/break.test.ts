@@ -1,0 +1,348 @@
+import { createHash } from "node:crypto";
+import { expect, test } from "bun:test";
+import { breakerPilot, reviewShift } from "../packages/cli/src/models";
+
+import { readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { afterEach } from "bun:test";
+import { checkBreaker, reproduce } from "../packages/cli/src/break";
+import { privateTranscript, saveStarted } from "../packages/cli/src/routing";
+import type { Stopped } from "../packages/cli/src/send";
+import { fakes, git, quest, setup, write } from "./review-fakes";
+import { onGitHub } from "./review-shared";
+import { stubEnv, unstubAllGlobals, unstubAllEnvs } from "./stubs";
+
+test("the breaker draws its own quarter only on large changes", () => {
+	const overlaps = new Set<number>();
+	let draws = 0;
+	for (let i = 1; i <= 1024; i++) {
+		const key = "org/repo#" + i;
+		const drawn =
+			createHash("sha256")
+				.update("breaker:" + key)
+				.digest()[0] < 64;
+		expect(breakerPilot(key, "L")).toBe(drawn);
+		expect(breakerPilot(key, "XL")).toBe(drawn);
+		expect(breakerPilot(key, "M")).toBe(false);
+		if (drawn) {
+			draws++;
+			overlaps.add(reviewShift(key));
+		}
+	}
+	expect(overlaps.size).toBe(3);
+	expect(draws).toBe(254);
+});
+
+afterEach(() => {
+	unstubAllGlobals();
+	unstubAllEnvs();
+});
+
+const probe = {
+	kind: "regression" as const,
+	contract: "x must remain 1",
+	patch: "diff --git a/probe.sh b/probe.sh\nnew file mode 100644\n--- /dev/null\n+++ b/probe.sh\n@@ -0,0 +1 @@\n+grep -q 'x = 1' src/lib.ts || { echo 'wrong x'; exit 1; }\n",
+	build: ["sh", "-n", "probe.sh"],
+	test: ["sh", "probe.sh"],
+	failure: "wrong x",
+};
+function fixture() {
+	const { repo, bin, calls } = setup();
+	const base = git(repo, "rev-parse", "main");
+	const head = git(repo, "rev-parse", "HEAD");
+	const target = {
+		root: repo,
+		base,
+		mergeBase: base,
+		head,
+		branch: "feature",
+		body: "preserve x",
+		url: "https://github.com/acme/widget/pull/7",
+		size: "L" as const,
+		key: "acme/widget#7",
+		verify: async () => {},
+	};
+	const queued: Stopped[] = [];
+	const runtime = {
+		entry: [resolve("packages/cli/src/bin.ts"), process.execPath],
+		signal: new AbortController().signal,
+		queue: (s: Stopped) => {
+			queued.push(s);
+		},
+	};
+	const fake = readFileSync(join(bin, "codex"), "utf8");
+	write(
+		bin,
+		"codex",
+		fake.replace(
+			'process.env.FAKE_ASK ?? "{}"',
+			'(stdin.includes("Independently adjudicate") ? process.env.FAKE_RULING : stdin.includes("Correct or withdraw") && process.env.FAKE_CORRECTION ? process.env.FAKE_CORRECTION : process.env.FAKE_ASK) ?? "{}"',
+		),
+	);
+	stubEnv("FAKE_ASK", JSON.stringify(probe));
+	stubEnv("FAKE_RULING", "{}");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("FAKE_FAILS", "agy");
+	return { target, runtime, calls, queued };
+}
+fakes("live write permission gates even forced runs, before fetching the PR", async () => {
+	const { repo, calls } = setup();
+	const { permissions } = onGitHub(repo, [
+		{
+			number: 7,
+			sha: git(repo, "rev-parse", "HEAD"),
+			body: "",
+			author: { login: "guest", association: "COLLABORATOR" },
+		},
+	]);
+	permissions.guest = "read";
+	const args = ["--root", repo, "break", "7"];
+	expect(await quest(...args, "--auto")).toMatchObject({
+		code: 0,
+		stdout: expect.stringContaining("skipped"),
+	});
+	expect(await quest(...args, "--force")).toMatchObject({
+		code: 1,
+		stderr: expect.stringContaining("write access"),
+	});
+	permissions.guest = "write";
+	git(repo, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+	expect(await quest(...args, "--auto")).toMatchObject({
+		code: 0,
+		stdout: expect.stringContaining("outside breaker pilot"),
+	});
+	expect(calls()).toEqual([]);
+});
+fakes("gated worktrees discard credentials, private home and failed setups", async () => {
+	const {
+		target: { root, head },
+		runtime,
+	} = fixture();
+	const before = git(root, "worktree", "list", "--porcelain");
+	for (const name of [
+		"GH_TOKEN",
+		"AWS_PROFILE",
+		"GITHUB_TOKEN",
+		"OPENAI_API_KEY",
+		"BWS_ACCESS_TOKEN",
+		"SSH_AUTH_SOCK",
+	])
+		stubEnv(name, "never-expose");
+	const result = await reproduce(
+		root,
+		head,
+		{
+			...probe,
+			build: [
+				"sh",
+				"-c",
+				"env | grep -E '^(GH_TOKEN|AWS_PROFILE|GITHUB_TOKEN|OPENAI_API_KEY|BWS_ACCESS_TOKEN|SSH_AUTH_SOCK|XDG_RUNTIME_DIR|HOME|TMPDIR|XDG_CONFIG_HOME|QUEST_GATE_ADMITTED)='; exit 2",
+			],
+		},
+		runtime,
+	);
+	expect(result).toMatchObject({ stage: "build", code: 2 });
+	expect(result.tail).toContain("QUEST_GATE_ADMITTED=1");
+	expect(result.tail).not.toContain("never-expose");
+	expect(result.tail).not.toContain("XDG_RUNTIME_DIR=");
+	for (const name of ["HOME", "TMPDIR", "XDG_CONFIG_HOME"])
+		expect(result.tail).toContain(name + "=" + root + "/.worktrees/break-");
+	expect(git(root, "worktree", "list", "--porcelain")).toBe(before);
+	expect(readdirSync(join(root, ".worktrees"))).toEqual([]);
+});
+for (const verdict of ["upheld", "intended change"]) {
+	fakes("A regression " + verdict + " by the advisor reuses its ruling and evidence", async () => {
+		const { target, runtime, queued, calls } = fixture();
+		stubEnv("FAKE_RULING", JSON.stringify({ verdict, reason: "documented contract" }));
+		const result = await checkBreaker(target, runtime);
+		const upheld = verdict === "upheld";
+		expect(result.verdict).toBe(upheld ? "reproduced" : "clean");
+		expect(JSON.stringify(result)).not.toContain("documented contract");
+		expect(JSON.stringify(result)).not.toContain("probe.sh");
+		expect(queued).toMatchObject([{ role: "breaking", breakerVerdict: result.verdict }, { role: "advising" }]);
+		expect(calls().find((c) => c.stdin.includes("Independently adjudicate"))?.stdin).toContain(
+			'"base":{"stage":"test","args":["sh","probe.sh"],"code":0',
+		);
+		expect((await checkBreaker(target, runtime)).verdict).toBe(upheld ? "reproduced" : "skipped");
+		expect(queued.length).toBe(2);
+		if (upheld) {
+			git(target.root, "commit", "--allow-empty", "-qm", "unfixed");
+			await expect(
+				checkBreaker({ ...target, head: git(target.root, "rev-parse", "HEAD") }, runtime),
+			).resolves.toMatchObject({ verdict: "reproduced" });
+			const cached = await checkBreaker(
+				{ ...target, head: git(target.root, "rev-parse", "HEAD") },
+				{ ...runtime, entry: ["missing-gate", process.execPath], evidence: true },
+			);
+			expect(cached.verdict).toBe("reproduced");
+		} else {
+			stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "checked" }));
+			expect((await checkBreaker({ ...target, mergeBase: target.head }, runtime)).verdict).toBe("clean");
+		}
+	});
+}
+fakes("an unsupported ruling stays incomplete, and only started sessions report outages", async () => {
+	const { target, runtime, queued } = fixture();
+	stubEnv("FAKE_FAILS", "codex,agy");
+	await expect(checkBreaker(target, runtime)).rejects.toThrow();
+	expect(queued).toEqual([]);
+	stubEnv("FAKE_FAILS", "agy");
+	await expect(checkBreaker(target, runtime)).rejects.toThrow("incomplete breaker ruling");
+	expect(queued[0]).toMatchObject({
+		role: "breaking",
+		breakerVerdict: "outage",
+	});
+	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "checked" }));
+	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
+});
+
+fakes("a failure on both revisions never reaches the advisor", async () => {
+	const { target, runtime, calls } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["sh", "-c", "echo 'wrong x'; exit 1"] }));
+	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
+	expect(calls().some((c) => c.stdin.includes("Independently adjudicate"))).toBe(false);
+	expect(calls().some((c) => c.stdin.includes("Correct or withdraw"))).toBe(true);
+});
+fakes("a new API claim needs the advisor's explicit contract ruling without a base test", async () => {
+	const { target, runtime, calls } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, kind: "invariant" }));
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "unsupported assumption", reason: "Unpromised order" }));
+	expect(await checkBreaker(target, runtime)).toMatchObject({
+		verdict: "clean",
+		summary: expect.stringContaining("dismissed"),
+	});
+	expect(calls().find((c) => c.stdin.includes("Independently adjudicate"))?.stdin).toContain('"base":null');
+	stubEnv("FAKE_ASK", "{}");
+	await expect(checkBreaker(target, runtime, true)).rejects.toThrow();
+	await expect(checkBreaker(target, runtime)).rejects.toThrow();
+});
+
+fakes("forced rerun preserves an unfixed upheld defect on resume", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "x must remain 1" }));
+	expect((await checkBreaker(target, runtime)).verdict).toBe("reproduced");
+	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "No new claim" }));
+	await checkBreaker(target, runtime, true);
+	const resumed = await checkBreaker(target, runtime);
+	if (resumed.verdict !== "reproduced") throw new Error(`Unfixed breaker claim resumed as ${resumed.verdict}`);
+});
+
+fakes("an upstream contributor needs no upstream fetch remote to skip", async () => {
+	const { repo } = setup();
+	onGitHub(
+		repo,
+		[
+			{
+				number: 11,
+				body: "",
+				author: { login: "acme", association: "NONE" },
+			},
+		],
+		true,
+	);
+	expect(
+		await quest(
+			"--root",
+			repo,
+			"break",
+			"--auto",
+			"--base",
+			"origin/main",
+			"https://github.com/upstream/widget/pull/11",
+		),
+	).toMatchObject({ code: 0, stdout: expect.stringContaining("skipped") });
+	expect((await quest("--root", repo, "break")).code).toBe(2);
+});
+fakes("correction alone gets credit, with a match before the diagnostic tail", async () => {
+	const { target, runtime, queued } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["true"] }));
+	stubEnv(
+		"FAKE_CORRECTION",
+		JSON.stringify({
+			...probe,
+			test: ["sh", "-c", "sh probe.sh || { printf '%10000s' x; exit 1; }"],
+		}),
+	);
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "private" }));
+	const fork = { repository: "acme/widget", id: 10 };
+	expect((await checkBreaker({ ...target, fork }, runtime)).verdict).toBe("reproduced");
+	expect(queued).toMatchObject([
+		{ base: fork, breakerVerdict: "clean" },
+		{ base: fork, breakerVerdict: "reproduced" },
+		{ base: fork, role: "advising" },
+	]);
+});
+fakes("ambiguous failures cannot be withdrawn or exposed", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["sh", "-c", "echo private; exit 1"] }));
+	stubEnv("FAKE_CORRECTION", JSON.stringify({ kind: "clean", contract: "private" }));
+	await expect(checkBreaker(target, runtime)).rejects.toThrow("incomplete breaker check");
+});
+fakes("a stale probe outside the pilot needs a targeted replacement and a ruling", async () => {
+	const { target, runtime, calls } = fixture();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "original invariant" }));
+	await checkBreaker(target, runtime);
+	write(target.root, "probe.sh", "changed");
+	git(target.root, "add", "probe.sh");
+	git(target.root, "commit", "-qm", "refactor");
+	const next = {
+		...target,
+		size: "M" as const,
+		head: git(target.root, "rev-parse", "HEAD"),
+	};
+	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "nothing else" }));
+	await expect(checkBreaker(next, runtime)).rejects.toThrow();
+	expect(calls().at(-1)?.stdin).toContain("original invariant");
+	stubEnv(
+		"FAKE_ASK",
+		JSON.stringify({
+			...probe,
+			patch: probe.patch.replaceAll("probe.sh", "replacement.sh"),
+			build: ["sh", "-n", "replacement.sh"],
+			test: ["sh", "replacement.sh"],
+		}),
+	);
+	expect((await checkBreaker(next, runtime)).verdict).toBe("reproduced");
+});
+
+fakes("cached and replayed evidence requires a verified private caller", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "private reason" }));
+	stubEnv("XDG_STATE_HOME", join(target.root, "state"));
+	stubEnv("CODEX_THREAD_ID", "caller");
+	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", undefined);
+	const reveal = { ...runtime, evidence: true };
+	expect((await checkBreaker(target, reveal)).summary).toContain("withheld");
+	saveStarted(process.env, "codex", "caller", {
+		origin: "acme/widget",
+		repositories: ["acme/widget"],
+		branch: "feature",
+		transcript: join(target.root, "AGENTS.md"),
+	});
+	expect((await checkBreaker(target, reveal)).summary).toContain("probe.sh");
+	expect(privateTranscript(process.env, "codex", "caller")).toBe(true);
+	stubEnv("CODEX_THREAD_ID", "other");
+	const blocked = await checkBreaker(target, reveal, true);
+	expect(blocked.verdict).toBe("reproduced");
+	expect(blocked.summary).toContain("withheld");
+	expect(JSON.stringify(blocked)).not.toContain("probe.sh");
+});
+
+fakes("a corrected marker can settle the same claim without exposing the ruling", async () => {
+	const { target, runtime, calls } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, failure: "old message" }));
+	stubEnv("FAKE_CORRECTION", JSON.stringify(probe));
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "unsupported assumption", reason: "private" }));
+	expect(await checkBreaker(target, runtime)).toEqual({
+		verdict: "clean",
+		summary: "advisor dismissed the claim (unsupported assumption)",
+	});
+	expect(calls().find((c) => c.stdin.includes("Independently adjudicate"))?.stdin).toContain("old message");
+});
+
+fakes("corrupt hunk counts are invalid proposals", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, patch: probe.patch.replace("+1 @@", "+1,2 @@") }));
+	expect((await checkBreaker(target, runtime)).verdict).toBe("clean");
+});

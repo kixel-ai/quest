@@ -1,3 +1,4 @@
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import {
 	baseInstructions,
 	claudeFlags,
 	codexFlags,
+	flaggedUnion,
 	nextStep,
 	parseState,
 	repairPrompt,
@@ -24,7 +26,7 @@ import {
 import { parseRouting } from "../packages/core/src/core";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
@@ -38,31 +40,24 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	const writes = onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname === "/reviews"
+		new URL(input).pathname === "/ingest/reviews"
 			? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 			: github(input, init),
 	);
 	try {
-		expect((await quest("--root", s.repo, "review")).code).toBe(1);
+		expect((await questFrom(undefined, "--root", s.repo, "review")).code).toBe(0);
+		await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 503");
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
-		expect(writes.posts).toHaveLength(1);
-		expect(writes.posts[0]!.runs).toMatchObject([
-			{
-				number: 8,
-				outcome: "findings accepted",
-				status: "SC_2",
-				rounds: [{ round: 1 }, { round: 1, seat: "second" }],
-			},
-		]);
-		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
-		expect(writes.posts[0]!.outcomes).toMatchObject([
-			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
-			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
-		]);
+		expect(writes.posts).toHaveLength(2);
+		expect(writes.posts[0]!.runs[0]?.number).toBe(7);
+		expect(writes.posts[1]!.runs[0]).toMatchObject({ number: 8, outcome: "findings accepted", status: "SC_2" });
+		expect(writes.posts[1]!.runs[0]).not.toHaveProperty("order");
+		expect(writes.posts[1]!.outcomes.map((o) => o.number).sort()).toEqual([7, 7, 8, 8]);
+		expect(writes.posts[1]!.outcomes.every((o) => o.outcome === "deferred" && o.reason === "Fine.")).toBe(true);
 	} finally {
 		unstubAllGlobals();
 	}
@@ -165,13 +160,13 @@ for (const scenario of [
 	});
 }
 
-fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since it would store no round", async () => {
+fakes("a repository Kixel Quest does not serve can still run a review", async () => {
 	const s = setup();
 	const pulls: FakePull[] = [];
 	onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname === "/forge"
+		new URL(input).pathname === "/ingest/repositories"
 			? new Response(JSON.stringify({ login: "agent", repositories: [] }))
 			: github(input, init),
 	);
@@ -182,22 +177,20 @@ fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since 
 		expect(local.stdout).toContain("record skipped: no open PR from feature into main");
 		const calls = s.calls().length;
 		pulls.push({ number: 7, body: "" });
-		const result = await quest("--root", s.repo, "review");
-		expect(result.code).toBe(1);
-		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
-		expect(s.calls()).toHaveLength(calls);
+		const result = await quest("--root", s.repo, "review", "--new");
+		expect(result.code, result.stderr).toBe(0);
+		expect(s.calls().length).toBeGreaterThan(calls);
 	} finally {
 		unstubAllGlobals();
 	}
 });
 
-fakes("a host not signed in to Kixel Quest runs no reviewer, since it could not post the round", async () => {
+fakes("a host not signed in to Kixel Quest can review locally", async () => {
 	const s = setup();
 	stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
 	const result = await quest("--root", s.repo, "review");
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain(`this host is not signed in to ${KIXEL}; run \`quest login\``);
-	expect(s.calls()).toEqual([]);
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(0);
 });
 
 fakes("a reply that does not match the schema fails rather than reads as clean", async () => {
@@ -341,6 +334,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		recommendation: null,
 		earlier: [],
 		findings: [{ ...FINDING, line: null }],
+		decisions: [],
 	});
 	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
 		"does not match",
@@ -430,6 +424,40 @@ test("the verdict is checked field by field, settling each earlier finding once"
 			"earlier entry 1",
 		);
 	}
+});
+
+test("a reply's decisions parse apart from findings, and a CLI that leaves out an empty list reads as none", () => {
+	const scored = { reviewed: true, score: 9, rationale: "Lands.", recommendation: null, findings: [] };
+	const decision = { file: "src/lib.ts", line: 3, title: "Adds a public flag", body: "A config key would do." };
+	expect(verdict({ structured: { ...scored, decisions: [decision] } }, 0).decisions).toEqual([decision]);
+	expect(verdict({ structured: scored }, 0).decisions).toEqual([]);
+	expect(() => verdict({ structured: { ...scored, decisions: {} } }, 0)).toThrow("no decisions list");
+	for (const bad of [{ title: " " }, { body: "" }, { line: 0 }, { severity: undefined, file: 3 }])
+		expect(() => verdict({ structured: { ...scored, decisions: [{ ...decision, ...bad }] } }, 0)).toThrow(
+			"decision 1 does not match",
+		);
+});
+
+test("the branch's decisions are a union naming every seat that flagged each, which a repeated round adds nothing to", () => {
+	const decision = { file: "src/lib.ts", line: 3, title: "Adds a public flag", body: "A config key would do." };
+	const round = (decisions: object[], seat?: "second", unchanged = false) =>
+		({ decisions, unchanged, ...(seat && { seat }) }) as unknown as Round;
+	const first = flaggedUnion(
+		[],
+		[round([decision]), round([{ ...decision, line: 9, title: "adds a public flag" }], "second")],
+	);
+	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
+	const other = { ...decision, title: "Changes the default" };
+	const later = flaggedUnion(first, [round([other], "second"), round([other], undefined, true)]);
+	expect(later).toEqual([
+		{ ...decision, seats: ["pick", "second"] },
+		{ ...other, seats: ["second"] },
+	]);
+	// The earlier union is left as it was.
+	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
+	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], undefined, true, undefined, 2)).toBe(
+		"next done: no findings remain on this head; list the 2 flagged decision(s) for the maintainer's pick, which holds automatic merge selection, but fix nothing for them",
+	);
 });
 
 test("each changed directory keeps its own instructions, and a directory's symlink is given once", () => {

@@ -121,6 +121,11 @@ export interface PostedRisk {
 
 /** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
 interface RunFields {
+	authorAccess?: "write" | "read";
+	changedCodeowners?: boolean;
+	changedGithub?: boolean;
+	changedRules?: boolean;
+	decisions?: (Required<Omit<PostedFinding, "severity">> & { seats: SeatRole[] })[];
 	repository: string;
 	number: number;
 	head: string;
@@ -139,7 +144,7 @@ interface RunFields {
 	 */
 	order?: number;
 	/**
-	 * GitHub node ID of the interim `unrecorded` status. An acceptance checkpoint requires this ID.
+	 * GitHub node ID of the review status. An acceptance checkpoint requires this ID.
 	 * If the head moved, the reviewed run and its carry share the status set on the moved head.
 	 * The carry identifies that head and its base. Only the reviewed run holds the checkpoint.
 	 */
@@ -152,6 +157,8 @@ export interface PostedCheckpoint {
 	locked: boolean;
 	remaining: number;
 	afkUnlocked: boolean;
+	/** Prior turns explicitly answered, independent of any acceptance pending on this run. */
+	answered?: string[];
 	scores: Partial<Record<Exclude<SeatRole, "shadow">, number>>;
 }
 
@@ -160,7 +167,7 @@ export function parseCheckpoint(value: unknown, strict = true): PostedCheckpoint
 	const { fail, isObject, exact, flag, whole, score } = review;
 	if (!isObject(value) || !isObject(value.scores)) return fail("a checkpoint");
 	if (strict) {
-		exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores"], "a checkpoint");
+		exact(value, ["round", "locked", "remaining", "afkUnlocked", "scores", "answered"], "a checkpoint");
 		exact(value.scores, ["pick", "second", "third"], "checkpoint scores");
 	}
 	const locked = flag(value.locked, "checkpoint lock");
@@ -169,12 +176,26 @@ export function parseCheckpoint(value: unknown, strict = true): PostedCheckpoint
 	for (const seat of ["pick", "second", "third"] as const) {
 		if (value.scores[seat] !== undefined) scores[seat] = score(value.scores[seat], "checkpoint score");
 	}
+	// Concurrent hosts may answer more than one panel. The review body bounds the list,
+	// and each turn must fit review_rounds.round (UInt16), even when read back from storage.
+	let answered: string[] | undefined;
+	if (value.answered !== undefined) {
+		if (!Array.isArray(value.answered)) return fail("checkpoint answered turns");
+		answered = value.answered.map((item) => {
+			const turn = review.roundId(item, "checkpoint answered turn");
+			if (/[\s\p{Cc}]/u.test(turn)) fail("checkpoint answered turn");
+			whole(Number(turn.slice(turn.lastIndexOf(":") + 1)), "checkpoint answered round", 0xffff, 1);
+			return turn;
+		});
+		if (new Set(answered).size !== answered.length) fail("checkpoint answers a turn twice");
+	}
 	return {
 		round: whole(value.round, "checkpoint round", Number.MAX_SAFE_INTEGER - 2, 1),
 		locked,
 		remaining,
 		afkUnlocked: flag(value.afkUnlocked, "checkpoint AFK unlock"),
 		scores,
+		...(answered && { answered }),
 	};
 }
 
@@ -188,7 +209,7 @@ export interface ReviewedRun extends RunFields {
 }
 
 /**
- * A `quest review --carry` run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
+ * A carried run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
  * no rounds, and its outcome and risk are that review's.
  */
 export interface CarriedRun extends RunFields {
@@ -206,16 +227,25 @@ export interface PostedCarry {
 	reason: string;
 }
 
-/** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
-export interface FindingOutcome {
-	repository: string;
-	number: number;
+/** A posted finding on a PR, by its round's harness, session and number and its place in the round, from 1. */
+export interface FindingRef {
 	harness: string;
 	session: string;
 	round: number;
 	finding: number;
+}
+
+/** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
+export interface FindingOutcome extends FindingRef {
+	repository: string;
+	number: number;
 	outcome: Settled;
 	reason: string;
+	/**
+	 * The finding on the same PR that a later round carried this superseded one into, so a ruling on this one follows
+	 * it; absent on any other outcome, and on a supersession that dropped the finding.
+	 */
+	carriedTo?: FindingRef;
 }
 
 /**
@@ -389,6 +419,22 @@ function postedRisk(value: unknown): PostedRisk {
 	};
 }
 
+/** Parse a flagged choice in an upload or a forge response. */
+export function parseReviewDecision(d: unknown, strict = true): NonNullable<ReviewRun["decisions"]>[number] {
+	const { isObject, fail, exact, text, oneOf } = review;
+	if (!isObject(d)) return fail("a decision");
+	if (strict) exact(d, ["path", "start", "end", "title", "body", "seats"], "a decision");
+	if (!Array.isArray(d.seats) || !d.seats.length || new Set(d.seats).size !== d.seats.length)
+		return fail("a decision's seats");
+	return {
+		path: text(d.path, "decision path"),
+		...review.lines(d.start, d.end, "a decision"),
+		title: text(d.title, "decision title"),
+		body: text(d.body, "decision body"),
+		seats: d.seats.map((seat) => oneOf(seat, SEATS, "decision seat")),
+	};
+}
+
 function reviewRun(value: unknown): ReviewRun {
 	const { fail, isObject, text, oneOf, exact, pull, repository } = review;
 	if (!isObject(value)) return fail("a run");
@@ -405,6 +451,11 @@ function reviewRun(value: unknown): ReviewRun {
 			"level",
 			"disputes",
 			"checkpoint",
+			"authorAccess",
+			"changedCodeowners",
+			"changedGithub",
+			"changedRules",
+			"decisions",
 			"rulesVersion",
 			"order",
 			"status",
@@ -423,6 +474,14 @@ function reviewRun(value: unknown): ReviewRun {
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 	};
+	if (value.authorAccess !== undefined)
+		fields.authorAccess = oneOf(value.authorAccess, ["write", "read"] as const, "author access");
+	for (const key of ["changedCodeowners", "changedGithub", "changedRules"] as const)
+		if (value[key] !== undefined) fields[key] = review.flag(value[key], key);
+	if (value.decisions !== undefined) {
+		if (!Array.isArray(value.decisions)) return fail("a run's decisions");
+		fields.decisions = value.decisions.map((d: unknown) => parseReviewDecision(d));
+	}
 	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
@@ -432,10 +491,15 @@ function reviewRun(value: unknown): ReviewRun {
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
 	if (value.checkpoint !== undefined) {
-		if (run.outcome === "findings accepted" && !run.status)
-			fail("an acceptance checkpoint needs its interim status");
+		if (run.outcome === "findings accepted" && !run.status) fail("an acceptance checkpoint needs its status");
 		if (run.outcome === "passed with no local reviewer") fail("a run without reviewers holds a checkpoint");
 		run.checkpoint = parseCheckpoint(value.checkpoint);
+		// A retry can reuse a seat. An acceptance, however, must await its own status.
+		if (run.outcome === "findings accepted" && run.checkpoint.answered) {
+			const answered = new Set(run.checkpoint.answered);
+			if (run.rounds.some((r) => answered.has(`${r.harness}:${r.session}:${r.round}`)))
+				fail("an acceptance checkpoint cannot answer its own turns");
+		}
 	}
 	if (value.level !== undefined) run.level = oneOf(storedSize(value.level), SIZES, "a run's level");
 	if (value.disputes !== undefined) {
@@ -470,8 +534,12 @@ function carriedRun(fields: RunFields, value: Record<string, unknown>): CarriedR
 function findingOutcome(value: unknown): FindingOutcome {
 	const { fail, isObject, text, oneOf, exact, pull, repository } = review;
 	if (!isObject(value)) return fail("an outcome");
-	exact(value, ["repository", "number", "harness", "session", "round", "finding", "outcome", "reason"], "an outcome");
-	return {
+	exact(
+		value,
+		["repository", "number", "harness", "session", "round", "finding", "outcome", "reason", "carriedTo"],
+		"an outcome",
+	);
+	const outcome: FindingOutcome = {
 		repository: repository(value.repository, "an outcome's repository"),
 		number: pull(value.number, "an outcome's number"),
 		harness: harness(value.harness, "an outcome's harness"),
@@ -480,6 +548,20 @@ function findingOutcome(value: unknown): FindingOutcome {
 		finding: ordinal(value.finding, "an outcome's finding"),
 		outcome: oneOf(value.outcome, SETTLED, "an outcome"),
 		reason: text(value.reason, "an outcome's reason"),
+	};
+	if (value.carriedTo === undefined) return outcome;
+	if (outcome.outcome !== "superseded") return fail("only a superseded outcome names what carried it");
+	const to = value.carriedTo;
+	if (!isObject(to)) return fail("an outcome's carrier");
+	exact(to, ["harness", "session", "round", "finding"], "an outcome's carrier");
+	return {
+		...outcome,
+		carriedTo: {
+			harness: harness(to.harness, "a carrier's harness"),
+			session: text(to.session, "a carrier's session"),
+			round: ordinal(to.round, "a carrier's round"),
+			finding: ordinal(to.finding, "a carrier's finding"),
+		},
 	};
 }
 

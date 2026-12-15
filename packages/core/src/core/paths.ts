@@ -1,5 +1,5 @@
 // Repository path patterns, and the paths every repository protects: a head changing one lands only once a `quest review`
-// of its own diff passes, which the land gate and `quest review --carry` all hold to.
+// of its own diff passes, which the land gate enforces.
 
 /** A path pattern whose change a head never lands without a review of its own, and why. */
 export interface ProtectedPath {

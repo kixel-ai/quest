@@ -1,3 +1,4 @@
+import { flushReviews } from "../packages/cli/src/review-queue";
 // The fake Codex and Claude Code CLIs and the fixture clone the review tests run them in.
 import { execFileSync } from "node:child_process";
 import {
@@ -17,7 +18,7 @@ import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
 import { tempDir } from "./fixture";
-import { writeTokens } from "./kixel-fakes";
+import { configureIngest } from "./kixel-fakes";
 import { stubEnv } from "./stubs";
 
 /** The Kixel Quest every review run posts to, signed in by `setup`. */
@@ -596,12 +597,10 @@ export function setup(
 	]) {
 		stubEnv(name, undefined);
 	}
-	// Every run that records posts to Kixel Quest, so the host is signed in.
 	const config = join(dir, "config");
 	stubEnv("XDG_CONFIG_HOME", config);
-	stubEnv("QUEST_KIXEL_URL", KIXEL);
-	stubEnv("QUEST_FORGE", undefined);
-	writeTokens({ XDG_CONFIG_HOME: config }, { [KIXEL]: "secret" });
+	stubEnv("XDG_STATE_HOME", config);
+	configureIngest({ XDG_CONFIG_HOME: config }, KIXEL);
 	if (host === "CLAUDECODE") stubEnv("CLAUDECODE", "1");
 	if (host === "CODEX_THREAD_ID") stubEnv("CODEX_THREAD_ID", "parent");
 	// Only whole calls: a fake's unfinished write stays a .tmp file.
@@ -644,7 +643,16 @@ export const at = (calls: Call[], effort: string, harness?: "codex" | "claude") 
 			(!harness || (call.argv[0] === "exec") === (harness === "codex")),
 	);
 
-export const quest = (...args: string[]) => questFrom(undefined, ...args);
+export const quest = async (...args: string[]) => {
+	const result = await questFrom(undefined, ...args);
+	if (
+		args.includes("review") &&
+		process.env.XDG_STATE_HOME &&
+		process.env.XDG_STATE_HOME === process.env.XDG_CONFIG_HOME
+	)
+		await flushReviews({ env: process.env, fetch, now: Date.now });
+	return result;
+};
 
 /** Run the CLI as the quest executing from `entry`, as `bin.ts` reports it. */
 export async function questFrom(

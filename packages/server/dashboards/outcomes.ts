@@ -33,3 +33,11 @@ export const wasted = (
 FROM v_wasted_spend WHERE toDate(ended_at) ${window(days)} AND ${repo}
 GROUP BY GROUPING SETS ((week,repository),(week,repository,model))
 ORDER BY week DESC, repository, all_models DESC, model`;
+/** The all-PR and any-exclusion rows each count a PR once, even with overlapping reasons. */
+export const merges = (days: string, repo: string) => `SELECT mode, reason, count() AS prs,
+ countIf(mature_7d) AS mature_prs, countIf(mature_7d AND escaped_7d) AS escaped_prs,
+ 100 * escaped_prs / nullIf(mature_prs,0) AS escape_pct
+FROM v_merge_outcomes
+ARRAY JOIN arrayConcat(['All PRs'], if(empty(reasons), ['No recorded exclusion'], ['Any exclusion']), reasons) AS reason
+WHERE toDate(landed_at) ${window(days)} AND ${repo}
+GROUP BY mode, reason ORDER BY mode, reason != 'All PRs', reason != 'Any exclusion', reason`;

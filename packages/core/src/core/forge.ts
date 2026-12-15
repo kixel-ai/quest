@@ -6,7 +6,9 @@ import { SIZES, storedSize } from "./doc";
 import {
 	type CarriedRun,
 	type FindingOutcome,
+	type FindingRef,
 	parseCheckpoint,
+	parseReviewDecision,
 	type PostedCarry,
 	type PostedDispute,
 	type PostedRuling,
@@ -179,6 +181,12 @@ export interface Status {
 	 * so a pinned client that predates it drops it and still reads `securityPass`.
 	 */
 	securityPassExempt: boolean;
+	/**
+	 * Whether the counted pass attests unsettled decisions
+	 * (`pending`) or none (`clear`); absent when no passing review counts, or from a Kixel Quest predating it. Only
+	 * `clear` permits automatic merge selection; `pending` never blocks a maintainer's pick.
+	 */
+	decisions?: "pending" | "clear";
 	reactions: Reaction[];
 	/** Unresolved review threads, oldest first. */
 	threads: Thread[];
@@ -766,6 +774,8 @@ const statusFields = shape<Status>({
 	),
 	starterHold: nullable(shape<StarterHold>({ lastActive: time, age: string, url: string })),
 	duplicates: noDuplicates,
+	// Last, as a GitHub read sets it after the rest. A server older than this field sends none, which reads as unknown.
+	decisions: maybe(oneOf(["pending", "clear"] as const)),
 });
 
 /**
@@ -818,6 +828,11 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	repository: name,
 	number: count,
 	head: sha,
+	authorAccess: maybe(oneOf(["read", "write"] as const)),
+	changedRules: maybe(boolean),
+	changedCodeowners: maybe(boolean),
+	changedGithub: maybe(boolean),
+	decisions: maybe(list((value, _at, strict) => parseReviewDecision(value, strict))),
 	base: shape<ReviewRun["base"]>({ ref: name, sha }),
 	// A run that set no tier has none.
 	risk: maybe(
@@ -926,6 +941,7 @@ const reviewsPage = shape<ReviewsPage>({
 					finding: count,
 					outcome: oneOf(SETTLED),
 					reason: string,
+					carriedTo: maybe(shape<FindingRef>({ harness: name, session: name, round: count, finding: count })),
 				}),
 			),
 		}),

@@ -377,11 +377,10 @@ function unreadable(repository: string): Served {
 
 /**
  * Read dependencies on `client`, `target`'s installation, sending every request through `shared` as `reading`, and
- * admitting each repository a read reaches by its REST path as the asker could read it. `target`, one indexed under
+ * admitting each repository a read reaches by its REST path or GraphQL variables as the asker could read it. `target`, one indexed under
  * its installation that they read, and one public anywhere are read on `target`'s token; one under another
  * installation they belong to on that installation's; and none else, which answers 404, as GitHub answers the asker.
- * `refusal` names the repository whose refusal a read failed on, if any. GraphQL passes through: quest's reads ask it only about the pull request the request names, which is
- * `target`'s. Once the reserve refuses a request, the read stops at its next retry's wait.
+ * `refusal` names the repository whose refusal a read failed on, if any. Once the reserve refuses a request, the read stops at its next retry's wait.
  */
 function guard(
 	env: Env,
@@ -434,11 +433,17 @@ function guard(
 		// GitHub's pagination links may name a repository by id rather than by name.
 		const named = /^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/.exec(url.pathname);
 		const byId = /^\/repositories\/(\d+)(?:\/|$)/.exec(url.pathname);
-		const reached: Reached | null = named
+		let reached: Reached | null = named
 			? { owner: decodeURIComponent(named[1] as string), repo: decodeURIComponent(named[2] as string) }
 			: byId
 				? { id: Number(byId[1]) }
 				: null;
+		// A claim read lists PRs in the fork as well as upstream. These variables come from GitHubReader.
+		if (url.pathname === "/graphql" && typeof init?.body === "string") {
+			const { variables = {} } = JSON.parse(init.body) as { variables?: Record<string, unknown> };
+			const { owner, repo = variables.name } = variables;
+			if (typeof owner === "string" && typeof repo === "string") reached = { owner, repo };
+		}
 		if (reached === null) return reader.fetch(input, init);
 		const key = "id" in reached ? `#${reached.id}` : `${reached.owner}/${reached.repo}`.toLowerCase();
 		const path = "id" in reached ? `/repositories/${reached.id}` : `/repos/${reached.owner}/${reached.repo}`;

@@ -658,6 +658,42 @@ test("a PR body's size is its `## Models` entry", () => {
 	expect(modelsSize("## Summary\n\nSize: L\n\n## Models\n\n- Implementer: x\n")).toBeNull();
 });
 
+test("Worker replay trusts only push-verified writer IDs recorded for each repository", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	const repositories = { "kixel-ai/quest": QUEST, "kixel-ai/rind": RIND };
+	const append = (runs: unknown[], context: object) => {
+		objects.set(`log/posts/${1795900000000000 + objects.size}.json`, {
+			kind: "reviews",
+			at: T0,
+			context: { sender: 1, repositories, writers: [QUEST], ...context },
+			body: JSON.stringify({ runs, outcomes: [] }),
+		});
+	};
+	append([review(7), { ...review(8), repository: "kixel-ai/rind" }], { pushVerified: true });
+	// The same uploader loses push access and reposts a turn. Only telemetry may change.
+	append([review(11)], { pushVerified: true });
+	append([{ ...review(11), level: "XL" }], { pushVerified: true, writers: [] });
+	append([review(9)], {});
+	append([review(10)], { pushVerified: true, repositories: {} });
+	for (let replay = 0; replay < 2; replay++) {
+		const sink = clickhouseSink(db);
+		await imported(memory(objects), sink);
+		await sink.flush();
+		expect(await rows(db, "SELECT number, level FROM verified_review_runs FINAL ORDER BY number")).toEqual([
+			{ number: 7, level: null },
+			{ number: 11, level: null },
+		]);
+		expect(await rows(db, "SELECT number, push_verified FROM v_review_runs ORDER BY number")).toEqual([
+			{ number: 7, push_verified: true },
+			{ number: 8, push_verified: false },
+			{ number: 9, push_verified: null },
+			{ number: 10, push_verified: null },
+			{ number: 11, push_verified: false },
+		]);
+	}
+});
+
 test("imported sessions and reviews keep the repository ID and post time of their entry, not its replay order", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();

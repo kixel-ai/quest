@@ -84,6 +84,19 @@ test("import loops independently and keeps triage read-only for delegates", () =
 	expect(skill("run")!.body).toContain("Never triage or list GitHub issues");
 });
 
+test("contributor takeover moves work to a writer PR only from the live cleared head", () => {
+	for (const name of ["iterate", "review"]) {
+		const { body, instructions } = skill(name)!;
+		expect(body).toMatch(/takeover.*replacement PR/i);
+		expect(instructions).toContain("Maintainer decision: takeover");
+		expect(instructions).toMatch(/quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/);
+		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
+		expect(instructions).toContain("leave the original open with a comment linking the replacement");
+		expect(instructions).toContain("Never push to the contributor's branch");
+		expect(instructions).toContain("normal writer review");
+	}
+});
+
 test("only import can waive the planning branch exclusion under the shared merge rules", () => {
 	const rules = guideSections(["Merge picks"]);
 	expect(rules).toContain("unless `CONTRIBUTING.md` opts out");
@@ -97,10 +110,35 @@ test("only import can waive the planning branch exclusion under the shared merge
 	expect(skill("run")!.body).not.toContain("picked every keeper");
 });
 
+test("implementation follow-ups go to issue triage", () => {
+	expect(CONTEXT).toContain("never session tasks or (outside planning) quests");
+	expect(guideSections(["Creation"])).toContain("as GitHub issues for `/quest-import` triage");
+});
+
 /** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits inline in Claude Code", (_, skill) => {
 	const echoed = /; echo "([^"]*)"`/.exec(skill.stubs[".claude/skills"])![1]!;
 	expect(skill.instructions.length + echoed.length + 1).toBeLessThanOrEqual(INLINE_LIMIT);
+});
+
+test("reviewer-flagged decisions hold /quest-run's auto-merge, reach the pick, and never edit a contributor's body", () => {
+	const run = skill("run")!.instructions;
+	expect(run).toMatch(/\*\*Ask first\*\*[^\n]*status `decisions` not `clear`/);
+	expect(guideSections(["Questions"])).toContain(
+		"including reviewer-flagged ones (`decisions pending` only holds auto-merge)",
+	);
+	const review = skill("review")!.body;
+	expect(review).toMatch(
+		/retain any takeover list and add each decision `quest review` flagged, with its seats, under `## Review` on a writer PR/,
+	);
+	expect(review).toMatch(/contributor PR, put them in the review comment or handoff summary/);
+	expect(review).toMatch(/On takeover with live clearance[^.]*flagged decisions and their seats[^.]*replacement PR/);
+	expect(guideSections(["Contributors"])).toContain("Carry flagged decisions and their seats into its `## Review`");
+	// A pass whose list stayed in another checkout's state skips no round, so the pick can still ask each decision.
+	expect(review).toMatch(
+		/\*\*Review\*\*[^\n]*`decisions` is `clear` or you hold the flagged list[^\n]*skip to step 5/,
+	);
+	expect(review).toMatch(/\*\*Review\*\*[^\n]*with `decisions pending` and no list, run a round to list them again/);
 });
 
 test("a skill that builds on nothing prints only its own instructions and guide sections", () => {
@@ -169,4 +207,11 @@ test("only blocked draft writers may retry a failed check hook", () => {
 	for (const name of ["review", "merge"]) {
 		expect(skill(name)!.instructions).not.toContain("QUEST_DRAFT_CHECKPOINT");
 	}
+});
+
+test("yolo filters before ranking and reserves only at dispatch", () => {
+	const body = skill("yolo")!.body;
+	expect(body).toMatch(/gate admit --probe.*models.*arch.*nix.*headroom.*backlog.*gate admit --try/s);
+	expect(body).toContain("unknown");
+	expect(body).toContain("1 active");
 });

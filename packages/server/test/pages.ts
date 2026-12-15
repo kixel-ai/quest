@@ -21,7 +21,9 @@ try {
 	for (const page of Object.keys(pages)) {
 		const load = async () => {
 			const start = performance.now();
-			const response = await serve(new Request("http://local/dashboard/" + page));
+			const response = await serve(
+				new Request("http://local/dashboard/" + page + (page === "project" ? "?repo=kixel-ai/quest" : "")),
+			);
 			if (!response.ok) throw new Error(await response.text());
 			const bytes = (await response.arrayBuffer()).byteLength;
 			return { ms: Math.round(performance.now() - start), bytes };

@@ -5,7 +5,7 @@
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
+// reviews, merges and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
 	INGEST,
@@ -13,6 +13,7 @@ import {
 	TASK_CACHE_EVENTS_PATH,
 	type FindingOutcome,
 	type IngestKind,
+	type MergeUpload,
 	type OutcomesRefused,
 	type RecordUpload,
 	type ReviewUpload,
@@ -24,6 +25,7 @@ import { boundedBytes, json } from "./shared/http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";
+import type { PushCheck } from "./shared/github";
 import { admitted } from "./shared/repositories";
 import { taskCacheEvent } from "./task-cache";
 import { PARSERS } from "./wire";
@@ -36,6 +38,8 @@ export interface IngestConfig {
 	/** ClickHouse as a user that may insert. */
 	db: Connection;
 	tokens: IngestToken[];
+	/** Absent until the GitHub App is provisioned. Reviews with runs must retry then. */
+	canPush?: (check: PushCheck) => Promise<boolean>;
 	/** Digests authorized for task cache events only. */
 	taskCacheTokens?: Buffer[];
 	/** The `person@host` identities trusted for queue snapshots and landing evidence. */
@@ -54,8 +58,8 @@ type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims
 
 /** A post's rows and the repository references to check before storing any of them. */
 interface Post {
-	rows: rows.Rows;
-	admit: number | RecordUpload | ReviewUpload | null;
+	rows: rows.Rows | ((writers: ReadonlySet<number>) => rows.Rows);
+	admit: number | RecordUpload | MergeUpload | ReviewUpload | null;
 }
 
 /** Rows any repository may store. */
@@ -70,6 +74,19 @@ const ENDPOINTS: {
 		queueSenders?: ReadonlySet<string>,
 	) => Post | string;
 } = {
+	merges: (body) => {
+		const upload = PARSERS.merges(body);
+		return {
+			admit: upload,
+			rows: {
+				merge_picks: upload.picks.map(({ rulesVersion, ...pick }) => ({
+					...pick,
+					repository_id: upload.repositoryId,
+					rules_version: rulesVersion ?? null,
+				})),
+			},
+		};
+	},
 	records: (body, sender, now) => {
 		const upload = PARSERS.records(body);
 		return { rows: rows.records(upload, sender, now), admit: upload };
@@ -77,7 +94,11 @@ const ENDPOINTS: {
 	reviews: (body, sender, now) => {
 		const upload = PARSERS.reviews(body);
 		const ids = Object.fromEntries(upload.runs.map((run) => [run.repository, upload.repositoryId]));
-		return { rows: rows.reviews(upload, sender, new Date(now).toISOString(), ids), admit: upload };
+		return {
+			rows: (writers) =>
+				rows.reviews(upload, sender, new Date(now).toISOString(), { repositories: ids, writers }),
+			admit: upload,
+		};
 	},
 	decisions: (body) => open(rows.decisions(PARSERS.decisions(body))),
 	quota: (body, sender, now) => open(rows.quota(PARSERS.quota(body, now), sender)),
@@ -161,30 +182,42 @@ async function authorize(
 
 /** The App's current names and IDs, excluding a name another repository has taken over. */
 async function repositories(db: Connection) {
-	const eligible = await query<{ name: string; repository_id: number }>(
+	const eligible = await query<{ name: string; repository_id: number; installation: number }>(
 		db,
-		"SELECT name, repository_id FROM v_repositories WHERE admitted AND name = shown ORDER BY name",
+		`SELECT name, repository_id, installation FROM v_repositories
+		INNER JOIN (
+			SELECT repository_id, argMax(installation, at) AS installation FROM app_repositories FINAL
+			WHERE admitted GROUP BY repository_id
+		) AS current USING (repository_id)
+		WHERE name = shown ORDER BY name`,
 		{ output_format_json_quote_64bit_integers: "0" },
 	);
-	return new Map(eligible.map(({ name, repository_id }) => [name, repository_id]));
+	return new Map(eligible.map((row) => [row.name, row]));
 }
 
-/** Why a post is refused: whole, for its own repository, or for only these outcomes, which its sender can leave out. */
-type Refusal = { repository: string } | { outcomes: FindingOutcome[] };
+/** A refusal of the post or some outcomes, or the admitted target for a review permission check. */
+type Admission =
+	{ repository: string } | { outcomes: FindingOutcome[] } | { repository_id: number; installation: number } | null;
 
 /** An outcome's round, whose repository's coverage decides it. */
 type RoundRef = Pick<FindingOutcome, "repository" | "number" | "harness" | "session" | "round">;
 const roundKey = (r: RoundRef) => JSON.stringify([r.repository, r.number, r.harness, r.session, r.round]);
 
 /** The parsers enforce one primary name per upload. Outcomes can also name other repositories. */
-async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<Refusal | null> {
+async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<Admission> {
 	if (typeof upload === "number") return (await admitted(db, upload)) ? null : { repository: String(upload) };
 	const eligible = await repositories(db);
-	const primary = "runs" in upload ? upload.runs[0] : (upload.records[0] ?? upload.breakages[0]);
+	const primary =
+		"picks" in upload
+			? upload.picks[0]
+			: "runs" in upload
+				? upload.runs[0]
+				: (upload.records[0] ?? upload.breakages[0]);
+	const target = primary && eligible.get(primary.repository);
 	if (primary) {
-		if (eligible.get(primary.repository) !== upload.repositoryId)
+		if (target?.repository_id !== upload.repositoryId)
 			return { repository: `${primary.repository} (id ${upload.repositoryId})` };
-	} else if (![...eligible.values()].includes(upload.repositoryId))
+	} else if (![...eligible.values()].some((row) => row.repository_id === upload.repositoryId))
 		return { repository: String(upload.repositoryId) };
 	if (!("outcomes" in upload)) return null;
 	const listed = upload.outcomes.filter((outcome) => eligible.has(outcome.repository));
@@ -209,7 +242,7 @@ async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>
 		for (const round of rounds) revoked.add(roundKey(round));
 	}
 	const refused = upload.outcomes.filter((o) => !eligible.has(o.repository) || revoked.has(roundKey(o)));
-	return refused.length > 0 ? { outcomes: refused } : null;
+	return refused.length > 0 ? { outcomes: refused } : (target ?? null);
 }
 
 function unavailable(path: string, error: unknown) {
@@ -257,28 +290,47 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	}
 	if (typeof parsed === "string") return refuse(403, parsed);
 	const counts: Record<string, number> = {};
+	const writers = new Set<number>();
 	try {
 		if (parsed.admit !== null) {
-			const denied = await checkAdmission(config.db, parsed.admit);
-			if (denied !== null && "outcomes" in denied) {
-				const named = [...new Set(denied.outcomes.map((o) => o.repository))].join(", ");
+			const admission = await checkAdmission(config.db, parsed.admit);
+			if (admission && "outcomes" in admission) {
+				const named = [...new Set(admission.outcomes.map((o) => o.repository))].join(", ");
 				return json(422, {
 					error: `the Kixel Quest App does not admit the rounds of these outcomes on ${named} here; post again without them`,
-					outcomes: denied.outcomes,
+					outcomes: admission.outcomes,
 				} satisfies OutcomesRefused);
 			}
 			// Records and reviews answer 422, which their senders, unlike a 403, do not take for a revoked token.
-			if (denied !== null)
+			if (admission && "repository" in admission)
 				return refuse(
 					typeof parsed.admit === "number" ? 403 : 422,
-					`repository ${denied.repository} is not one the Kixel Quest App admits here`,
+					`repository ${admission.repository} is not one the Kixel Quest App admits here`,
 				);
+			if (admission) {
+				try {
+					if (!config.canPush || poster.kind !== "token" || poster.sender.githubId === null)
+						throw new Error("no GitHub App or uploader ID");
+					const verified = await config.canPush({
+						installation: admission.installation,
+						repository: admission.repository_id,
+						sender: poster.sender.githubId,
+						now: config.now(),
+					});
+					if (verified) writers.add(admission.repository_id);
+				} catch (error) {
+					console.error("Cannot confirm the review uploader's push access", error);
+					return refuse(503, "GitHub could not confirm push access; retry later", { "Retry-After": "60" });
+				}
+			}
 		}
-		for (const [table, values] of Object.entries(parsed.rows)) {
+		const mapped = typeof parsed.rows === "function" ? parsed.rows(writers) : parsed.rows;
+		for (const [table, values] of Object.entries(mapped)) {
 			counts[table] = values.length;
 			if (values.length > 0) await insert(config.db, table, values);
 		}
 	} catch (error) {
+		if (error instanceof rows.Unfit) return refuse(400, error.message);
 		return unavailable(path, error);
 	}
 	return json(200, { rows: counts });

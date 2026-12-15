@@ -1,4 +1,5 @@
 import {
+	type Wait,
 	ancestors,
 	dateOf,
 	entries,
@@ -13,6 +14,17 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { type Connection, insert } from "./clickhouse";
 import type { Identity } from "./repositories";
+
+/** Encode a parsed wait as a ClickHouse named tuple, keeping decision choices together. */
+export function waitItem(wait: Wait) {
+	return {
+		party: wait.party,
+		kind: wait.kind,
+		pc: wait.kind !== "decision" && !!wait.pc,
+		text: wait.text,
+		choices: wait.kind === "decision" ? JSON.stringify(wait.choices) : "[]",
+	};
+}
 
 /** Publish a complete snapshot of `repository`'s tree only after every document has been stored. */
 export async function writeTree(
@@ -33,7 +45,6 @@ export async function writeTree(
 		// An undated entry holds its quest forever, as `pending` reads it, so `ready` below already blocks it.
 		const dates = family.flatMap((d) => entries(d, "Scheduled").flatMap((e) => dateOf(e) ?? []));
 		const scheduled_until = dates.sort().at(-1) ?? null;
-		const waiting = waits(doc).map((w) => w.text);
 		const epic = isEpic(docs, doc);
 		const state_after_schedule = !afterSchedules.has(doc.path)
 			? "blocked"
@@ -60,7 +71,8 @@ export async function writeTree(
 			state_after_schedule,
 			scheduled_until,
 			requires: gates(docs, doc),
-			waits: waiting,
+			waits: [],
+			wait_items: waits(doc).map(waitItem),
 			claimed: state === "claimed",
 			claim_url: state === "claimed" ? claims.get(doc.path) : null,
 		};

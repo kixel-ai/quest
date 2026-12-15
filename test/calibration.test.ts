@@ -386,7 +386,14 @@ describe("parseDecisions", () => {
 });
 
 test("both receivers and forge reads preserve review checkpoints", () => {
-	const checkpoint = { round: 3, locked: false, remaining: 1, afkUnlocked: true, scores: { pick: 6 } };
+	const checkpoint = {
+		round: 3,
+		locked: false,
+		remaining: 1,
+		afkUnlocked: true,
+		scores: { pick: 6 },
+		answered: ["codex:s:1", "claude:a:b:65535"],
+	};
 	const post = upload([run({ checkpoint })]);
 	const { runs, outcomes } = post;
 	const worker = { runs, outcomes };
@@ -404,6 +411,16 @@ test("both receivers and forge reads preserve review checkpoints", () => {
 		{ round: 0 },
 		{ round: Number.MAX_SAFE_INTEGER - 1 },
 		{ remaining: 3 },
+		{ answered: null },
+		{ answered: "codex:s:1" },
+		{ answered: [42] },
+		{ answered: ["codex:s:1", "codex:s:1"] },
+		{ answered: ["codex::1"] },
+		{ answered: ["s:1"] },
+		{ answered: ["codex:s:0"] },
+		{ answered: ["codex:s x:1"] },
+		{ answered: ["codex:s\0x:1"] },
+		{ answered: ["codex:s:65536"] },
 		{ locked: true },
 		{ afkUnlocked: 1 },
 		{ scores: { pick: 11 } },
@@ -420,7 +437,7 @@ test("both receivers and forge reads preserve review checkpoints", () => {
 	}
 });
 
-test("moved acceptance shares the interim status and only the reviewed head holds a checkpoint", () => {
+test("moved acceptance shares the status and only the reviewed head holds a checkpoint", () => {
 	const checkpoint = {
 		round: 1,
 		locked: true,
@@ -445,8 +462,18 @@ test("moved acceptance shares the interim status and only the reviewed head hold
 	expect(parseReviews(post)).toEqual(post);
 	expect(parseWorkerReviews(worker)).toEqual(worker);
 	for (const runs of [
-		[run({ checkpoint, outcome: "findings accepted" }), carry],
+		[run({ checkpoint: { ...checkpoint, answered: ["codex:s:1"] }, outcome: "findings accepted" }), carry],
 		[{ ...reviewed, status: "" }, carry],
+		[
+			{
+				...reviewed,
+				checkpoint: {
+					...checkpoint,
+					answered: reviewed.rounds.map((r) => `${r.harness}:${r.session}:${r.round}`),
+				},
+			},
+			carry,
+		],
 		[reviewed, { ...carry, checkpoint }],
 	]) {
 		expect(() => parseReviews({ ...post, runs })).toThrow(/status|checkpoint/);

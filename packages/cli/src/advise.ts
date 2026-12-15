@@ -419,7 +419,7 @@ function shown(root: string, path: string, refs: string[]): string | null {
 }
 
 /** The quest file a branch names, as the base assigned it, else as the head adds it, or null. */
-function questText(root: string, branch: string, refs: string[]): { path: string; text: string } | null {
+export function questText(root: string, branch: string, refs: string[]): { path: string; text: string } | null {
 	if (!branch.startsWith("quest/")) return null;
 	const path = branchQuest(branch);
 	const text = shown(root, path, refs);
@@ -796,7 +796,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 }
 
 /** An agy session's tokens as the sender keeps them, zero when it reported none, which pricing marks incomplete. */
-const untracked = (session: AdviseSession, end: number): Untracked => ({
+export const untracked = (session: AdviseSession, end: number): Untracked => ({
 	model: session.model,
 	effort: session.effort,
 	input: session.usage?.input ?? 0,

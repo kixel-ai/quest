@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { expect, test } from "bun:test";
 
 import { queryPath, queryTarget } from "../packages/cli/src/query";
-import { ingestPath, ingestTarget, telemetryToken, telemetryUrl } from "../packages/cli/src/tokens";
+import { ingestPath, ingestTarget, telemetryToken } from "../packages/cli/src/tokens";
 import { tempDir } from "./fixture";
 
 const INGEST = { url: "https://ingest.example", token: "ingest-secret" };
@@ -38,15 +38,12 @@ test("an ingest token in the environment wins over ingest.json and needs the URL
 test("a URL alone in the environment names no ingest token, never the file's", () => {
 	const env = { ...host({ ingest: INGEST }), QUEST_INGEST_URL: "https://env.example" };
 	expect(ingestTarget(env)).toBeNull();
-	// Records on such a host go to Kixel Quest, as before the file existed.
-	expect(telemetryUrl({ ...env, QUEST_KIXEL_URL: "https://kixel.example" })).toBe("https://kixel.example");
 });
 
 test("with neither variable set, every ingest reader takes ingest.json, and nothing without it", () => {
 	expect(ingestTarget(host())).toBeNull();
 	const env = host({ ingest: { url: " https://ingest.example ", token: " ingest-secret " } });
 	expect(ingestTarget(env)).toEqual(INGEST);
-	expect(telemetryUrl(env)).toBe("https://ingest.example/ingest");
 	expect(telemetryToken("https://ingest.example/ingest", env)).toBe("ingest-secret");
 	// A queue for another ingest origin gets no token from a file naming a different one.
 	expect(telemetryToken("https://old.example/ingest", env)).toBeNull();

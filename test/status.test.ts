@@ -7,7 +7,7 @@ import { statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
 import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
-import { attestation, bodyDigest, reviewTarget, unrecordedOutcome } from "../packages/core/src/github/review-trust";
+import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,
@@ -81,7 +81,6 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"merge-state blocked",
 		"review-decision review_required",
 		"review-record -",
-		"review-unrecorded -",
 		"auto-merge -",
 		"merge-queue -",
 		"landing-stopped -",
@@ -173,14 +172,13 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		threads: page([]),
 	});
 	const status = await pullRequestStatus(pr, setup([body]).deps);
-	expect(statusLines(status).slice(3, 14)).toEqual([
+	expect(statusLines(status).slice(3, 13)).toEqual([
 		"draft true",
 		`head ${A}`,
 		"mergeable mergeable",
 		"merge-state blocked",
 		"review-decision -",
 		"review-record -",
-		"review-unrecorded -",
 		"auto-merge squash kixelated 2026-10-07T12:00:00Z -",
 		"merge-queue awaiting_checks 2 2026-10-07T12:01:00Z",
 		"landing-stopped -",
@@ -911,7 +909,6 @@ describe("the review record", () => {
 		const line = (type: string) => lines.find((l) => l.startsWith(`${type} `));
 		return {
 			record: line("review-record"),
-			unrecorded: line("review-unrecorded"),
 			warnings,
 			fixture,
 			status,
@@ -1114,41 +1111,12 @@ describe("the review record", () => {
 				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
 			).toMatchObject({
 				record: "review-record -",
-				unrecorded: `review-unrecorded ${A} unknown passed, awaiting its record or its success status; rerun quest review --base <remote>/<base> in the checkout that reviewed it`,
-				warnings: [],
 			});
 		}
 		const unrecorded = reviewStatus("SUCCESS", description, B);
 		expect(await read({ statuses: { [B]: unrecorded }, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
 			record: "review-record -",
 		});
-	});
-
-	test("an unrecorded acceptance explains when it can be repeated", async () => {
-		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
-		const rerun =
-			"in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 quest review --base <remote>/<base> --accept <reason> if the saved review still applies to the current diff. Otherwise run quest review --base <remote>/<base> for a fresh review";
-		expect(await read({ statuses: { [A]: status } })).toMatchObject({
-			record: "review-record -",
-			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; ${rerun}`,
-			warnings: [],
-		});
-		const found = await read({ statuses: { [A]: status } });
-		expect(found.status.unrecorded).toEqual({
-			oid: A,
-			outcome: "findings accepted",
-			status: `SC_${A.slice(0, 8)}`,
-			stored: null,
-		});
-		// Kixel Quest's answer says whether a post names the status.
-		const answered = (stored: boolean) =>
-			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
-		expect(answered(false)).toContain(
-			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; ${rerun}`,
-		);
-		expect(answered(true)).toContain(
-			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; ${rerun}`,
-		);
 	});
 
 	test("reads whether a local reviewer ran from the status", async () => {
@@ -1164,6 +1132,74 @@ describe("the review record", () => {
 					},
 				}),
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
+	});
+
+	test("status uses the counted pass alone, but the next publication recovers a masked hold", async () => {
+		const options = {
+			statuses: { [A]: passed(A) },
+			history: { [A]: [held(A)] },
+		};
+		const found = await read(options);
+		expect(found.status.decisions).toBe("clear");
+		expect(found.fixture.permissionRequests).toEqual(["maintainer"]);
+		expect(await recover(options)).toBe(true);
+	});
+
+	function recover(options: Parameters<typeof setup>[1]) {
+		return flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), { ...pr, base: "main" });
+	}
+
+	function held(sha: string) {
+		return {
+			context: "quest review",
+			description: "Review: passed, decisions",
+			creator: { type: "User", login: "writer" },
+			target_url: passed(sha).targetUrl,
+		};
+	}
+
+	test("a force push preserves a writer hold even on an ancestor of the removed head, only for its base", async () => {
+		const readWith = (row: Node) => recover({ formerHeads: { [C]: [B] }, history: { [B]: [row] } });
+		expect(await readWith(held(B))).toBe(true);
+		expect(await readWith({ ...held(B), target_url: passed(A).targetUrl })).toBe(false);
+		expect(await readWith({ ...held(B), creator: { type: "User", login: "alice" } })).toBe(false);
+	});
+
+	test("unavailable comparisons cannot establish a hold on this base", async () => {
+		for (const mergeBase of [404, 422])
+			expect(
+				await recover({
+					formerHeads: { [C]: [B] },
+					history: { [B]: [held(B)] },
+					mergeBase,
+				}),
+			).toBe(false);
+	});
+
+	test("unavailable force-push events do not prevent recovery", async () => {
+		const formerHeads = { missing: null, [A]: null, [C]: [C, B] };
+		const git = async (url: URL) =>
+			url.pathname.endsWith(`/${C}/statuses`) ? new Response(null, { status: 404 }) : undefined;
+		expect(await recover({ formerHeads, git })).toBe(false);
+		expect(await recover({ formerHeads, git, history: { [B]: [held(B)] } })).toBe(true);
+	});
+
+	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {
+		for (const [description, decisions] of [
+			["Review: passed, decisions", "pending"],
+			[`Review: findings accepted, carried from ${B.slice(0, 12)}, decisions`, "pending"],
+			["Review: passed", "clear"],
+		] as const) {
+			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
+			expect(found.status.decisions, description).toBe(decisions);
+			const lines = statusLines(found.status);
+			expect(lines[lines.indexOf(found.record!) + 1], description).toBe(`decisions ${decisions}`);
+			expect(JSON.parse(JSON.stringify(found.status)).decisions, description).toBe(decisions);
+		}
+		// With no review that counts, the field is absent and no line prints, which reads as unknown.
+		const unreviewed = await read();
+		expect(unreviewed.status).not.toHaveProperty("decisions");
+		expect(statusLines(unreviewed.status).some((line) => line.startsWith("decisions "))).toBe(false);
 	});
 
 	test("counts an older quest's status that names a risk tier and file, whatever the base holds", async () => {
@@ -1380,7 +1416,7 @@ describe("security pass", () => {
 		pass: "clear" | "failed",
 		body: string,
 		outcome: "findings open" | "passed" = "findings open",
-	) => attestation(outcome, false, { body: await bodyDigest(body), pass });
+	) => attestation(outcome, { body: await bodyDigest(body), pass });
 
 	test("reports a contributor's pass on the head for its current body, even with code findings open", async () => {
 		const body = "Adds a fix.";
@@ -1464,13 +1500,14 @@ describe("security pass", () => {
 		expect(await securityOf({ rounds: [round([])] })).toBeUndefined();
 	});
 
-	test("the longest description stays within GitHub's 140 characters and parses back", async () => {
-		const longest = attestation("passed with no local reviewer", true, {
-			body: await bodyDigest("x"),
-			pass: "failed",
-		});
+	test("the longest description stays within GitHub's 140 characters with a decision marker", async () => {
+		const longest = attestation(
+			"passed with no local reviewer",
+			{ body: await bodyDigest("x"), pass: "failed" },
+			true,
+		);
 		expect(longest.length).toBeLessThanOrEqual(140);
-		expect(unrecordedOutcome(longest)).toBe("passed with no local reviewer");
+		expect(longest).toEndWith(": passed with no local reviewer, decisions");
 		expect(await bodyDigest("x")).toMatch(/^[A-Za-z0-9_-]{22}$/);
 	});
 });

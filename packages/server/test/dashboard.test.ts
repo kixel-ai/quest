@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { runInNewContext, SyntheticModule } from "node:vm";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
+import { dashboard } from "../dashboards/server";
+import { pages } from "../dashboards/pages";
+import { sharedClickHouse } from "./clickhouse";
+import { admit } from "./seed";
 import { access } from "../src/access";
 import { routes } from "../src/main";
 const issuer = "https://test-team.cloudflareaccess.com";
@@ -210,4 +214,58 @@ test("the dashboard module graph defers the live bundle", async () => {
 	}
 	expect(paths.has("/live.js")).toBe(false);
 	expect(lazy).toContain("/live.js");
+});
+
+test("split views require Access and GET, and reject invalid selectors", async () => {
+	for (const page of [
+		"attention",
+		"projects",
+		"project",
+		"models/summary",
+		"models/reviewers",
+		"models/decisions",
+		"models/experiments",
+		"models/coverage",
+		"models/spend",
+		"models/quality",
+		"system/fleet",
+		"system/plans",
+		"system/ci",
+		"system/caches",
+		"system/commands",
+		"system/sources",
+	]) {
+		const path = "/dashboard/" + page;
+		expect((await get(path, null)).status, path).toBe(401);
+		expect((await get(path, token, { method: "POST" })).status, path).toBe(405);
+		expect((await fetch(new URL(path, disabled.url))).status, path).toBe(404);
+	}
+	for (const suffix of ["", "?repo=", "?repo=bad", "?repo=a/b&repo=c/d", "?repo=a/b%27"])
+		expect((await get("/dashboard/project" + suffix)).status).toBe(400);
+	for (const path of ["models/other", "system/constructor"])
+		expect((await get("/dashboard/" + path)).status).toBe(404);
+	expect((await get("/dashboard/grant?host=unknown")).status).toBe(403);
+});
+
+test("split views handle an admitted repository without telemetry", async () => {
+	const { db, reader } = await sharedClickHouse();
+	await admit(db, "empty/repo");
+	const site = dashboard(async () => "user", reader, {
+		expectedHosts: [],
+		staleMinutes: 120,
+		redelivery: () => ({ status: "unconfigured" }),
+	});
+	const read = (page: string) => site(new Request("http://dashboard/dashboard/" + page));
+	expect((await read("project?repo=unknown/repo")).status).toBe(404);
+	for (const [name, queries] of Object.entries(pages)) {
+		if (!name.includes("/") && !["attention", "projects", "project"].includes(name)) continue;
+		const res = await read(name === "project" ? "project?repo=empty/repo" : name);
+		expect(res.status, name).toBe(200);
+		const { data } = (await res.json()) as { data: Record<string, unknown[]> };
+		for (const key of Object.keys(queries)) expect(Array.isArray(data[key]), name + "." + key).toBe(true);
+		if (name === "attention") {
+			expect(data.needsMe).toEqual([]);
+			expect(data.pulse).toHaveLength(14);
+		}
+	}
 });

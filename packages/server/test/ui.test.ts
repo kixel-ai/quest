@@ -18,6 +18,7 @@ import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
 import {
 	DAY,
+	pricingCodes,
 	admit,
 	breakage,
 	finding,
@@ -46,6 +47,8 @@ const STREAMS = [
 	"queue_snapshots",
 	"review_runs",
 	"sessions",
+	"workflow_jobs",
+	"workflow_runs",
 	"app_repositories",
 ];
 
@@ -136,7 +139,7 @@ test("every panel's query handles an empty store", async () => {
 		),
 	);
 	expect((await data("health")).rows).toEqual([
-		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1, partial_streams: 0 },
+		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 3, partial_streams: 0 },
 	]);
 });
 
@@ -766,6 +769,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		// $3 on a, an unpriced request on b, and $2 no recorded model explains.
 		session({
 			session: "split",
+			unpriced_codes: pricingCodes,
 			repository,
 			pulls: [1],
 			start: at,
@@ -783,6 +787,14 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		}),
 	]);
 	const filter = "?repo=example%2Frules&days=1";
+	const counts = { ...Object.fromEntries(pricingCodes.map((code) => [code, 1])), unspecified: 1 };
+	for (const report of ["spend", "attribution"] as const)
+		expect((await data(report, filter)).rows).toContainEqual(
+			expect.objectContaining({ incomplete_sessions: 2, incomplete_reasons: counts }),
+		);
+	expect(await rows(reader, pages.overview.prices)).toContainEqual(
+		expect.objectContaining({ r: repository, i: 2, reasons: counts }),
+	);
 	const escapes = await rows<{ r: string; f: number; l: number }>(reader, pages.overview.quality);
 	expect(escapes.filter((row) => row.r === repository)).toEqual([expect.objectContaining({ f: 4, l: 0 })]);
 	expect(await rows(reader, pages.cost.costs)).toContainEqual(expect.objectContaining({ r: repository, n: 1, a: 5 }));
@@ -1596,7 +1608,9 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	).length;
 	const active = coverage.filter(({ host_status }) => host_status === "active").length;
 	const count = (...statuses: string[]) =>
-		after.rows.filter(({ status }) => statuses.includes(String(status))).length;
+		after.rows.filter(
+			({ status, stream }) => !String(stream).startsWith("workflow_") && statuses.includes(String(status)),
+		).length;
 	expect((await data("health", "days=1")).rows).toEqual([
 		{
 			active_hosts: active,
@@ -1613,6 +1627,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			attributed_usd: 3,
 			unclaimed_usd: 1,
 			incomplete_sessions: 1,
+			incomplete_reasons: { unspecified: 1 },
 		},
 	]);
 });

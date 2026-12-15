@@ -11,7 +11,7 @@ import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
 import { queueReporter } from "../../land/src/land-events";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
-import { sendReviews } from "../../cli/src/review-record";
+import { sendReviews } from "../../cli/src/review-queue";
 import { postIngest } from "../../cli/src/send";
 import { INGEST_TOKEN, INGEST_URL } from "../../cli/src/tokens";
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
@@ -19,7 +19,7 @@ import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { type Endpoint, PATHS } from "../src/wire";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { admit, repositoryId } from "./seed";
+import { admit, repositoryId, pricingCodes } from "./seed";
 import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
@@ -53,6 +53,7 @@ beforeAll(async () => {
 				tokens: ingestTokens(`kixelated:1@laptop=${digest(INGEST_SECRET)}`),
 				taskCacheTokens: tokenDigests(digest(CACHE_SECRET)),
 				queueSenders: queueSenders("kixelated@laptop"),
+				canPush: async () => true,
 				oidc: null,
 				now: () => NOW,
 			},
@@ -98,8 +99,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 			refused: undefined,
 		});
 	}
-	for (const upload of CANONICAL.reviews)
-		expect(await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload)).toBeNull();
+	for (const upload of CANONICAL.reviews) await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload);
 	// The reporter posts in the background, once it has the repository's ID, so its fetch hands the response back.
 	const answered = Promise.withResolvers<{ status: number; body: unknown }>();
 	const report = queueReporter(
@@ -149,9 +149,13 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	expect((await post("transcripts", transcript, INGEST_SECRET)).status).toBe(200);
 
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
-	expect(await read("SELECT session, host, rules_version FROM v_sessions ORDER BY session")).toEqual([
-		{ session: "s1", host: "laptop", rules_version: "v0.37.0" },
-		{ session: "s2", host: "laptop", rules_version: "unknown" },
+	expect(
+		await read(
+			"SELECT session, host, rules_version, unpriced_codes, catalog_revision FROM v_sessions ORDER BY session",
+		),
+	).toEqual([
+		{ session: "s1", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "v0.37.0" },
+		{ session: "s2", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "unknown" },
 	]);
 	expect(await read("SELECT number, session, seat FROM v_review_rounds ORDER BY number")).toEqual([
 		{ number: 7, session: "r1", seat: "pick" },
@@ -323,7 +327,7 @@ test("revocation after preflight blocks retries and every outcome before inserti
 	expect(await read("SELECT 1 FROM review_runs WHERE number = 72")).toEqual([]);
 	expect(await read("SELECT 1 FROM finding_supersessions WHERE session = 'denied'")).toEqual([]);
 	const admitted = { ...denied, outcomes: denied.outcomes.filter((each) => each !== foreign) };
-	expect(await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, admitted)).toBeNull();
+	await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, admitted);
 	expect(await read("SELECT 1 AS stored FROM review_runs WHERE number = 72")).toEqual([{ stored: 1 }]);
 	expect(await read("SELECT 1 FROM finding_supersessions WHERE session = 'denied'")).toEqual([]);
 });
@@ -356,4 +360,29 @@ test("admitting a new holder of a name does not authorize outcomes on a revoked 
 		outcomes: late.outcomes,
 	});
 	expect(await read(`SELECT 1 FROM finding_outcomes WHERE repository = '${repository}'`)).toEqual([]);
+});
+
+test("pricing gaps survive ingest once per session per reason", async () => {
+	const catalogRevision = "0123456789abcdef";
+	const base = CANONICAL.records[0].records[0];
+	const model = { ...base.models[0], complete: false };
+	const record = {
+		...base,
+		session: "gaps",
+		complete: false,
+		catalogRevision,
+		models: [
+			{ ...model, unpricedCodes: pricingCodes },
+			{ ...model, model: "other", unpricedCodes: ["missing_usage"] },
+		],
+	};
+	const upload = (r: unknown) =>
+		post("records", { repositoryId: REPOSITORY_ID, records: [r], breakages: [] }, INGEST_SECRET);
+	expect((await upload(record)).status).toBe(200);
+	expect(await read("SELECT unpriced_codes, catalog_revision FROM v_sessions WHERE session = 'gaps'")).toEqual([
+		{ unpriced_codes: pricingCodes, catalog_revision: catalogRevision },
+	]);
+	for (const unpricedCodes of ["missing_usage", [false], ["bad code"], ["missing_usage", "missing_usage"]])
+		expect((await upload({ ...record, models: [{ ...model, unpricedCodes }] })).status).toBe(400);
+	expect((await upload({ ...record, catalogRevision: "unknown" })).status).toBe(400);
 });

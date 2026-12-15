@@ -16,11 +16,12 @@ import {
 	string,
 } from "@kixel-ai/quest-core/github/client";
 import { landedComment } from "@kixel-ai/quest-core/github/claims";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { holds, isQuest, type Repository } from "@kixel-ai/quest-core/core";
 import { contains, git, tryGit } from "../../cli/src/land";
 import {
 	baseRemote,
 	BOT,
+	type CandidateCheck,
 	causedByRefusal,
 	eject,
 	ejection,
@@ -90,10 +91,14 @@ export interface OwnQueue extends Recovery {
 
 	/** Eject picks whose head is outside the repository before their build is pushed, for a private queue runner. */
 	refuseForks?: boolean;
+	/** Required check contexts on the watched base explicitly classified as candidate-only for pick admission. */
+	candidateChecks?: readonly CandidateCheck[];
 	/** Whether this process has pruned the queue branches an earlier one left behind. */
 	pruned?: boolean;
 	/** Each waiting pick's `head base` this process last checked against the base, so it checks and logs once per pair. */
 	triaged?: Map<number, string>;
+	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
+	warnedChecks?: Set<string>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -552,6 +557,7 @@ class Queue {
 		let tip = plan.base.sha;
 		const worktree = new MergeWorktree(root, tip);
 		try {
+			const emptied = new Set<string>();
 			for (const entry of picks) {
 				const merged = worktree.merge(entry.approved, tip);
 				if ("reason" in merged) {
@@ -560,10 +566,22 @@ class Queue {
 					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
 					continue;
 				}
+				// Git can add a child cleanly even though an earlier pick removed its README.
+				// Leave that pick for the next batch, just like a conflict with the prefix.
+				if (emptied.size) {
+					const paths = git(root, ["ls-tree", "-r", "-z", "--name-only", merged.tree, "--", "quest"])
+						.split("\0")
+						.filter(isQuest);
+					for (const path of paths) emptied.delete(path);
+					if ([...emptied].some((readme) => paths.some((path) => holds(readme, path)))) break;
+				}
+				for (const readme of merged.emptied) emptied.add(readme);
 				const { pick, author } = await this.pickOf(entry);
-				const notes = merged.pruned.length
-					? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
-					: "";
+				const notes =
+					(merged.pruned.length
+						? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
+						: "") +
+					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "");
 				const message = unskipped(
 					`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
 				);
@@ -1037,9 +1055,12 @@ export async function ownPass(
 	base: string,
 	queue: OwnQueue,
 	deps: GitHubDependencies,
+	cache?: { app?: string },
 ): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
-	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	const app =
+		cache?.app ?? account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	if (cache) cache.app = app;
 	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
 	let again = false;
@@ -1057,14 +1078,31 @@ export async function ownPass(
 		again = true;
 	}
 
-	const required = (await requirements(github, repository, base)).checks.filter((check) => check.name !== LAND_CHECK);
+	const seenWarnings = new Set<string>();
+	const plan = await resolveQueue(
+		repository,
+		{ base, method: queue.method },
+		{
+			...deps,
+			warn: (message) => {
+				if (message.startsWith("quest land: candidate-only check ")) {
+					seenWarnings.add(message);
+					if (queue.warnedChecks?.has(message)) return;
+				}
+				deps.warn(message);
+			},
+		},
+		{
+			carried: (number, head) => carriedBy(state, number, head),
+			candidateChecks: queue.candidateChecks,
+		},
+	);
+	queue.warnedChecks = seenWarnings;
+	const required = plan.required;
 	if (required.length === 0)
 		throw new Error(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
-	const plan = await resolveQueue(repository, { base, method: queue.method }, deps, {
-		carried: (number, head) => carriedBy(state, number, head),
-	});
 	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.
 		const paused = requeuedHeads(state, item.number);

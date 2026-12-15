@@ -1,8 +1,9 @@
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 import { bodyDigest } from "../packages/core/src/github/review-trust";
-import { selectPull } from "../packages/cli/src/review-record";
+import { pullMerged, selectPull } from "../packages/cli/src/review-record";
 import { type Started, review, savedReview } from "../packages/cli/src/review";
 import { asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -57,21 +58,21 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 		requests.push(new URL(input).pathname);
 		return fetch(input, init);
 	});
-	const select = () =>
-		selectPull(repo, url, undefined, {
-			github: () => ({
-				token: "token",
-				fetch: globalThis.fetch,
-				now: Date.now,
-				sleep: async () => {},
-				warn: () => {},
-				quota: "fail",
-			}),
-			forge: async () => {
-				throw Error("unexpected list");
-			},
+	const deps = {
+		github: () => ({
+			token: "token",
+			fetch: globalThis.fetch,
+			now: Date.now,
+			sleep: async () => {},
 			warn: () => {},
-		});
+			quota: "fail" as const,
+		}),
+		forge: async () => {
+			throw Error("unexpected list");
+		},
+		warn: () => {},
+	};
+	const select = () => selectPull(repo, url, undefined, deps);
 	const selected = await select();
 	expect(selected).toMatchObject({
 		repositoryId: 3002,
@@ -83,12 +84,34 @@ fakes("--pr selects the repository, permission, PR and base tip in one GraphQL r
 	expect(requests).toEqual(["/graphql"]);
 	pull.body = "edited";
 	await expect(selected.verify("PR body for security review")).rejects.toThrow("body changed");
-	await selected.latest(head);
-	await selected.newest(head, git(repo, "rev-parse", "main"));
-	expect(requests.slice(1)).toEqual([
-		"/repos/upstream/widget/pulls/7",
-		...Array(2).fill(`/repos/upstream/widget/commits/${head}/statuses`),
-	]);
+	expect(requests.slice(1)).toEqual(["/graphql"]);
+	pull.sha = "e".repeat(40);
+	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
+	pull.sha = head;
+	pull.base = "release";
+	await expect(selected.verify(undefined)).rejects.toThrow("changed head or base");
+	pull.base = "main";
+
+	// Only historical lookups may follow a renamed repository.
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (String(init?.body).includes("query ReviewPull("))
+			return Response.json({
+				data: {
+					repository: {
+						nameWithOwner: "new/widget",
+						pullRequest: {
+							number: 7,
+							state: "MERGED",
+							headRefOid: head,
+							mergeCommit: { oid: "f".repeat(40) },
+						},
+					},
+				},
+			});
+		return fetch(input, init);
+	});
+	expect(await pullMerged({ repository: "upstream/widget", number: 7 }, deps)).toBe(true);
+	await expect((await select()).verify(undefined)).rejects.toThrow("different PR");
 
 	// A private push target cannot change the repository an explicit --pr fetches from.
 	git(repo, "remote", "set-url", "--push", "upstream", "https://github.com/acme/widget.git");
@@ -146,7 +169,7 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 		state: "success",
 		description: `Review, body ${await bodyDigest(pull.body!)}, security clear: passed`,
 	});
-	expect(writes.attestedIn).toEqual(["upstream/widget", "upstream/widget"]);
+	expect(writes.attestedIn).toEqual(["upstream/widget"]);
 	const prompt = calls()
 		.map((c) => [c.stdin, c.instructions, ...c.argv].join("\n"))
 		.join("\n");
@@ -165,7 +188,8 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 
 fakes("--pr rejects conflicting flags, closed PRs, wrong bases and raced pull refs before review", async () => {
 	const { repo, args, pull, writes, calls } = fixture();
-	for (const flag of ["--branch", "--carry"]) expect((await quest(...args, "--pr", "7", flag, "main")).code).toBe(2);
+	for (const flag of ["--branch", "--carry", "--reason"])
+		expect((await quest(...args, "--pr", "7", flag, "main")).code).toBe(2);
 	expect((await quest(...args, "--pr", "8")).stderr).toContain("not open");
 	for (const base of ["origin/main", "upstream/other"])
 		expect((await quest(...args, "--pr", url, "--base", base)).stderr).toContain("--base");
@@ -202,19 +226,20 @@ fakes("--pr rounds and refutations follow the PR through takeover without lockin
 	for (const cmd of [checkout, run]) expect((await quest(...cmd, "--new")).stderr).toContain("locked at its Round 3");
 });
 
-fakes("--pr checks the selected PR on a post retry and accepts without a worktree", async () => {
+fakes("--pr checks the selected PR on acceptance and accepts without a worktree", async () => {
 	const { repo, args, pull, writes, calls } = fixture();
 	const run = [...args, "--pr", url];
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname === "/reviews") {
+		if (new URL(input).pathname === "/ingest/reviews") {
 			pull.body = "edited";
 			return new Response("busy", { status: 429, headers: { "retry-after": "0" } });
 		}
 		return github(input, init);
 	});
-	const first = await quest(...run);
-	expect(first.stderr).toContain("body changed");
+	const first = await questFrom(undefined, ...run);
+	expect(first.code, first.stderr).toBe(0);
+	await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 429");
 	expect(writes.upstreamLists).toBe(0);
 	stubGlobal("fetch", github);
 	expect((await asked(...run, "--accept", "Fine.")).stderr).toContain("body changed");
@@ -224,7 +249,7 @@ fakes("--pr checks the selected PR on a post retry and accepts without a worktre
 	const accepted = await asked(...run, "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(calls()).toHaveLength(count);
-	expect(writes.posts[0]?.runs[0]?.outcome).toBe("findings accepted");
+	expect(writes.posts.at(-1)?.runs[0]?.outcome).toBe("findings accepted");
 });
 
 fakes("--pr never records from a build containing the head in another checkout", async () => {

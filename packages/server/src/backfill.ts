@@ -279,6 +279,8 @@ interface PostContext {
 	sender?: number;
 	host?: string;
 	repositories?: Record<string, number>;
+	pushVerified?: true;
+	writers?: number[];
 }
 
 /** The sender of the breakages the Worker read from merged fixes' `## Caused by` lines itself. */
@@ -373,8 +375,12 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 				sessions: upload.records.map((r) => rows.session(r, sender.host, ids[r.repository] ?? 0, namedAt)),
 			};
 		}
-		case "reviews":
-			return rows.reviews(parseWorkerReviews(body()), sender, namedAt, ids);
+		case "reviews": {
+			// Only trust the Worker's decision at post time, never a name resolved during replay.
+			const writers =
+				context.pushVerified === true && Array.isArray(context.writers) ? new Set(context.writers) : undefined;
+			return rows.reviews(parseWorkerReviews(body()), sender, namedAt, { repositories: ids, writers });
+		}
 		case "decision-records": {
 			const value = body();
 			return rows.decisions(

@@ -2,7 +2,18 @@ import { ALLOWS, METHOD_NAMES, CONTEXTS, contexts, git, tryGit } from "../../cli
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { afkUnsure, isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
+import {
+	afkUnsure,
+	emptiedEpics,
+	isHoldLabel,
+	isQuest,
+	MANIFEST_FILE,
+	parseQuestManifest,
+	permanent,
+	refused,
+	remove,
+	type Repository,
+} from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-core/github/land";
 import {
 	GitHub,
@@ -115,6 +126,8 @@ export interface Plan {
 	/** How the gate lands each PR. */
 	method: LandMethod;
 	base: { ref: string; sha: string };
+	/** All checks required on the base besides `quest land`, from the same ruleset snapshot that judged admission. */
+	required: RequiredCheck[];
 	/** Queued PRs in enqueue order. */
 	queue: Entry[];
 	eject: Ejection[];
@@ -165,7 +178,8 @@ export const UPHELD: Record<string, string> = {
 	required_linear_history: "the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
 	pull_request:
 		"each PR's review decision must not block it, and its review threads must be resolved if the rule says so",
-	required_status_checks: "each required check must pass on each PR's head, from the app the rule names",
+	required_status_checks:
+		"each required check must pass on each PR's head (or on the candidate tip when explicitly classified as candidate-only), from the app the rule names",
 	workflows: "each job of each required workflow must pass on each PR's head, which waits until the workflow reports",
 	copilot_code_review: "it requests a review and blocks nothing",
 };
@@ -244,10 +258,91 @@ function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carri
 	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? string(request.enabledAt) };
 }
 
+/**
+ * An explicit candidate-only classification of one required check context on the watched base:
+ * - `source: "unique"` matches only when the watched base requires a single check with exact `name`.
+ * - `source: "pinned"` matches only the required check with exact `name` and `app` (`null` for any source).
+ */
+export type CandidateCheck =
+	{ name: string; source: "unique" } | { name: string; source: "pinned"; app: number | null };
+
+/** Format a candidate-only declaration as `name` or `name (from app <id|any>)`. */
+function formatCandidateCheck(check: CandidateCheck): string {
+	if (check.source === "unique") return check.name;
+	return `${check.name} (from app ${check.app === null ? "any" : check.app})`;
+}
+
+/**
+ * Parse a `--candidate-check` value: `<context>`, `<context> (from app <id>)`, or `<context> (from app any)`.
+ * Rejects empty names, `quest land`, and invalid app specifiers.
+ */
+export function parseCandidateCheck(value: string): CandidateCheck {
+	const match = /^(.*) \(from app ([^)]*)\)$/.exec(value);
+	if (match) {
+		const name = match[1]!;
+		const appText = match[2]!;
+		if (name.trim() === "") throw new Error("candidate-check must name a check context");
+		if (name === LAND_CHECK) throw new Error(`candidate-check cannot name ${LAND_CHECK}`);
+		if (appText === "any") return { name, source: "pinned", app: null };
+		const id = Number(appText);
+		if (!/^[1-9]\d*$/.test(appText) || !Number.isSafeInteger(id))
+			throw new Error(`candidate-check app must be a positive safe integer or "any", got "${appText}"`);
+		return { name, source: "pinned", app: id };
+	}
+	if (value.trim() === "") throw new Error("candidate-check must name a check context");
+	if (value === LAND_CHECK) throw new Error(`candidate-check cannot name ${LAND_CHECK}`);
+	return { name: value, source: "unique" };
+}
+
+/**
+ * Filter `baseChecks` (the watched base's required checks excluding `quest land`) for own-queue PR-head admission
+ * using explicit candidate-only declarations. Only unambiguous matches are omitted from `admission`; unknown,
+ * app-mismatched, or ambiguous declarations waive nothing and return distinct operator warnings so affected picks
+ * keep waiting.
+ */
+export function admissionChecks(
+	baseChecks: readonly RequiredCheck[],
+	declared: readonly CandidateCheck[],
+	target: string,
+): { admission: RequiredCheck[]; warnings: string[] } {
+	const matched = new Set<RequiredCheck>();
+	const ambiguousNames = new Set<string>();
+	const warnings = new Set<string>();
+	for (const item of declared) {
+		const label = formatCandidateCheck(item);
+		const byName = baseChecks.filter((check) => check.name === item.name);
+		if (item.source === "unique") {
+			if (byName.length === 1) matched.add(byName[0]!);
+			else if (byName.length > 1) {
+				ambiguousNames.add(item.name);
+				warnings.add(
+					`quest land: candidate-only check ${label} is ambiguous on ${target}; pin it with "(from app <id|any>)"`,
+				);
+			} else warnings.add(`quest land: candidate-only check ${label} is not required on ${target}`);
+		} else {
+			const exact = byName.find((check) => check.app === item.app);
+			if (exact) matched.add(exact);
+			else if (byName.length > 0) {
+				const sources = byName.map((check) => (check.app === null ? "any" : String(check.app))).join(", ");
+				warnings.add(
+					`quest land: candidate-only check ${label} does not match ${target}, which requires ${item.name} from app ${sources}`,
+				);
+			} else warnings.add(`quest land: candidate-only check ${label} is not required on ${target}`);
+		}
+	}
+	const admission = baseChecks.filter((check) => !matched.has(check) || ambiguousNames.has(check.name));
+	return { admission, warnings: [...warnings] };
+}
+
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
 export interface QueueOptions {
 	/** What PR `number`'s `head` carries from a pick the watcher replaced. */
 	carried?: (number: number, head: string) => Carried | undefined;
+	/**
+	 * Required check contexts on the watched base explicitly classified as candidate-only for own-queue pick
+	 * admission: omitted from PR-head checks while staying strictly required on the candidate tip.
+	 */
+	candidateChecks?: readonly CandidateCheck[];
 }
 
 /**
@@ -264,7 +359,7 @@ export async function resolveQueue(
 	deps: GitHubDependencies,
 	options: QueueOptions = {},
 ): Promise<Plan> {
-	const { carried } = options;
+	const { carried, candidateChecks } = options;
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const settings = object(await (await github.request(repositoryPath(repository))).json());
@@ -304,10 +399,10 @@ export async function resolveQueue(
 			rule.parameters != null &&
 			object(rule.parameters).required_review_thread_resolution === true,
 	);
-	const required: Needs = {
-		checks: needs.checks.filter((check) => check.name !== LAND_CHECK),
-		workflows: needs.workflows,
-	};
+	const baseChecks = needs.checks.filter((check) => check.name !== LAND_CHECK);
+	const { admission, warnings } = admissionChecks(baseChecks, candidateChecks ?? [], `${name}'s ${ref}`);
+	for (const warning of warnings) deps.warn(warning);
+	const required: Needs = { checks: admission, workflows: needs.workflows };
 
 	let sha: string | undefined;
 	const nodes: ObjectValue[] = [];
@@ -334,6 +429,7 @@ export async function resolveQueue(
 		repository: name,
 		method: target.method,
 		base: { ref, sha: sha! },
+		required: baseChecks,
 		queue: [],
 		eject: [],
 		waiting: [],
@@ -383,12 +479,15 @@ export async function resolveQueue(
 				`its head is held by ${describe(held.get(entry.number)!.signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
 			);
 		} else {
-			// The queue's first page holds the head's checks, unless the head moved from the pin since.
-			const commit = object(object(array(object(node.commits).nodes)[0]).commit);
-			const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;
-			const found = await contexts(github, repository, approved, rollup);
-			const current = await currentChecks(github, repository, approved, found);
-			const unmet = checks(current.checks, required, current.runs, found);
+			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };
+			if (required.checks.length > 0 || required.workflows.length > 0) {
+				// The queue's first page holds the head's checks, unless the head moved from the pin since.
+				const commit = object(object(array(object(node.commits).nodes)[0]).commit);
+				const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;
+				const found = await contexts(github, repository, approved, rollup);
+				const current = await currentChecks(github, repository, approved, found);
+				unmet = checks(current.checks, required, current.runs, found);
+			}
 			// An approval can still arrive on the pinned head, such as an automated reviewer's, so it waits like a check.
 			const approval = node.reviewDecision === "REVIEW_REQUIRED";
 			if (unmet.failing.length > 0) {
@@ -502,30 +601,76 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
- * changed.
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Given `removed`, it then
+ * deletes each grouping epic README the merge left with no child, as {@link emptiedEpics} picks them, and the links
+ * to them likewise. Returns the documents it edited and the READMEs it deleted.
  */
-function prune(dir: string, head: string, recovery: boolean): string[] {
+function prune(dir: string, finished: Set<string> | null, removed: readonly string[]): Pruned {
 	// Batches need only the base's deletions. For a dropped pick, apply the complete
 	// check --fix to the staged blobs, never following a link in the PR checkout.
-	const finished = recovery ? null : finishedQuests(dir, head);
-	if (finished?.size === 0) return [];
+	if (finished?.size === 0 && !removed.length) return { pruned: [], emptied: [] };
 	let tree: ReturnType<typeof committedSources>;
 	try {
-		tree = committedSources(dir, git(dir, ["write-tree"]), null);
+		tree = committedSources(dir, git(dir, ["write-tree"]), null, "paths");
 	} catch {
 		// A tree `quest check` cannot read is its finding to report, not this edit's.
-		return [];
+		return { pruned: [], emptied: [] };
 	}
-	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
+	// Membership needs every README. Link cleanup must never infer a linked milestone
+	// is finished from its empty placeholder, but linked children still count as work.
+	const sources = tree.sources.filter(({ mode, path }) => mode !== "120000" || !permanent(path));
+	const modes = new Map(sources.map((source) => [source.path, source.mode]));
 	const texts = finished
-		? remove(tree.sources, (path) => finished.has(path) && !tree.exists(path))
-		: fixEdits(dir, tree.sources, tree.exists);
+		? remove(sources, (path) => finished.has(path) && !tree.exists(path))
+		: fixEdits(dir, sources, tree.exists);
+	// Dropping finished links may have dropped an epic's last `Required` entry, so the edited texts are judged, but a
+	// heading `--fix` promoted was malformed as staged, which keeps its README for `quest check` as the batch path does.
+	const emptied = new Set<string>();
+	if (removed.length) {
+		// Dropping the links to a removed epic may drop another emptied epic's last `Required` entry, so each round
+		// judges what the last left until none empties; every round removes a README, so it ends.
+		for (;;) {
+			const staged = tree.sources.filter((source) => !emptied.has(source.path));
+			const next = emptiedEpics(staged, texts, [...removed, ...emptied], tree.exists);
+			if (next.size === 0) break;
+			const current = sources
+				.filter((source) => !emptied.has(source.path))
+				.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
+			for (const path of next) {
+				emptied.add(path);
+				texts.delete(path);
+			}
+			for (const [path, text] of remove(current, (path) => next.has(path))) texts.set(path, text);
+		}
+	}
+	for (const path of emptied) git(dir, ["update-index", "--force-remove", "--", path]);
 	for (const [path, text] of texts) {
 		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
 		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);
 	}
-	return [...texts.keys()];
+	return { pruned: [...texts.keys()], emptied: [...emptied].sort() };
+}
+
+/** What {@link prune} changed: the documents it edited, then the emptied epic READMEs it deleted. */
+interface Pruned {
+	pruned: string[];
+	emptied: string[];
+}
+
+/** The quests the staged merge removes from `HEAD`, a quest moved elsewhere included, since it leaves its epic too. */
+function removedQuests(dir: string): string[] {
+	return git(dir, ["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--", "quest"])
+		.split("\0")
+		.filter(isQuest);
+}
+
+/** Whether the base commit `commit` sets `[land] prune_empty_epics`. A manifest that fails to parse opts into nothing. */
+function prunesEmptyEpics(root: string, commit: string): boolean {
+	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
+	if (shown.status !== 0) return false;
+	// The queue build's own `quest check` reports an invalid manifest; failing here would stall every pick on it.
+	const parsed = parseQuestManifest(shown.stdout);
+	return parsed.ok && parsed.manifest.land.pruneEmptyEpics;
 }
 
 function finishedQuests(dir: string, head: string): Set<string> {
@@ -555,12 +700,15 @@ export class MergeWorktree {
 	readonly dir: string;
 	private readonly root: string;
 	private readonly driver: string;
+	/** Whether the base the worktree starts at opts into deleting emptied grouping epics, read from it alone. */
+	private readonly epics: boolean;
 	/** The commit the worktree is clean at, or null after a merge left it mid-merge. */
 	private at: string | null;
 	/** Whether the last merge conflicted, which may leave untracked files behind. */
 	private dirty = false;
 	private closed = false;
 
+	/** `start` is the base: its `quest.toml` alone, never a pick's, decides what merges prune. */
 	constructor(root: string, start: string) {
 		const probe = spawnSync("quest", ["help", "resolve"], { stdio: "ignore" });
 		if (probe.status !== 0) {
@@ -579,6 +727,7 @@ export class MergeWorktree {
 		git(root, ["worktree", "prune"]);
 		git(root, ["worktree", "add", "--quiet", "--detach", this.dir, start]);
 		this.at = start;
+		this.epics = prunesEmptyEpics(root, start);
 	}
 
 	/**
@@ -589,7 +738,7 @@ export class MergeWorktree {
 		head: string,
 		onto: string,
 		recovery?: { settle?: (dir: string) => boolean },
-	): { tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
+	): ({ tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
 		if (this.at !== onto) git(this.dir, ["reset", "--quiet", "--hard", onto]);
 		if (this.dirty) git(this.dir, ["clean", "--quiet", "-ffdx"]);
 		this.at = null;
@@ -608,8 +757,12 @@ export class MergeWorktree {
 			throw new Error(`git merge ${head} onto ${onto} failed: ${`${result.stdout}\n${result.stderr}`.trim()}`);
 		if (result.status !== 0 && !recovery?.settle?.(this.dir))
 			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
-		const pruned = prune(this.dir, head, recovery !== undefined);
-		return { tree: git(this.dir, ["write-tree"]), pruned };
+		const pruned = prune(
+			this.dir,
+			recovery ? null : finishedQuests(this.dir, head),
+			this.epics ? removedQuests(this.dir) : [],
+		);
+		return { tree: git(this.dir, ["write-tree"]), ...pruned };
 	}
 
 	/**
@@ -632,14 +785,16 @@ export function mergeBase(
 	head: string,
 	base: string,
 	settle?: (dir: string) => boolean,
-): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
+): ({ head: string; tree: string } & Pruned) | { reason: "merge_conflict"; detail: string } {
 	const worktree = new MergeWorktree(root, base);
 	try {
 		const merged = worktree.merge(head, base, { settle });
 		if ("reason" in merged) return merged;
-		const message = merged.pruned.length
-			? `quest land: merge tested base\n\nApply quest check --fix to ${merged.pruned.join(", ")}.\n`
-			: "quest land: merge tested base\n";
+		const notes = [
+			...(merged.pruned.length ? [`Apply quest check --fix to ${merged.pruned.join(", ")}.`] : []),
+			...(merged.emptied.length ? [`Remove the emptied epics ${merged.emptied.join(", ")}.`] : []),
+		];
+		const message = `quest land: merge tested base\n${notes.map((note) => `\n${note}\n`).join("")}`;
 		const commit = git(root, ["commit-tree", merged.tree, "-p", head, "-p", base], { input: message, env: BOT });
 		return { head: commit, ...merged };
 	} finally {

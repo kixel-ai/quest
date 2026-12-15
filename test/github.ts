@@ -350,6 +350,26 @@ function graphql(repo: Repo, query: string, variables: Record<string, unknown>) 
 			},
 		};
 	}
+	if (query.includes("query RequiredPostersBatch(")) {
+		const entries: Record<string, unknown> = {};
+		for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o(\d+)\)/g)) {
+			const alias = match[1]!;
+			const index = match[2]!;
+			const oid = variables[`o${index}`] as string;
+			const runs = repo.commitRuns?.[oid];
+			if (runs) {
+				entries[alias] = { statusCheckRollup: { contexts: contextPage(repo, { runs }, null) } };
+				continue;
+			}
+			const pull = repo.pulls.find(
+				(p) => headOf(repo, p) === oid || p.autoMerge?.commitBody === `Quest-Land-Head: ${oid}`,
+			);
+			entries[alias] = pull
+				? { statusCheckRollup: pull.checks && { contexts: contextPage(repo, pull, null) } }
+				: null;
+		}
+		return { data: { repository: entries } };
+	}
 	if (query.includes("object(oid: $oid)")) {
 		const runs = repo.commitRuns?.[variables.oid as string];
 		if (runs)
@@ -777,6 +797,38 @@ export function fakeGitHub(world: World) {
 				return json({ errors: [{ type: "NOT_FOUND", message: "Not Found" }] });
 			if (query.includes("collaborators("))
 				return collaborator(variables.login, roleOf(repo, variables.login) ?? 404);
+			if (query.includes("query ClosedPulls(")) {
+				const nodes = repo.pulls
+					.filter((p) => p.closed && p.branch === variables.branch)
+					.map((p) => ({
+						...queueTarget(repo, p),
+						state: p.merged ? "MERGED" : "CLOSED",
+						baseRefName: p.base ?? defaultOf(repo),
+						mergeCommit: p.mergeCommit ? { oid: p.mergeCommit } : null,
+					}));
+				return json({ data: { repository: { pullRequests: page(nodes) } } });
+			}
+			if (query.includes("query LandingComments(")) {
+				const pull = repo.pulls.find((p) => p.number === variables.number)!;
+				const comments = page(
+					(pull.comments ?? []).map((c) => ({ author: actorOf(c.author), body: c.body, lastEditedAt: null })),
+				);
+				return json({ data: { repository: { pullRequest: { comments } } } });
+			}
+			if (query.includes("query QueueChecks(")) {
+				const contexts = page(
+					(repo.checkRuns ?? [])
+						.filter((run) => run.head_sha === variables.oid && run.app === world.app.id)
+						.map((run) => ({ name: run.name, checkSuite: { app: { slug: world.app.slug } } })),
+				);
+				return json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
+			}
+			if (query.includes("query LandingBase(")) {
+				const tip = repo.branches[variables.base.slice("refs/heads/".length)];
+				const oid = variables.commit;
+				const status = tip === oid ? "IDENTICAL" : mergeBaseOf(repo, tip, oid) === oid ? "BEHIND" : "DIVERGED";
+				return json({ data: { repository: { ref: { compare: { status, headTarget: { oid } } } } } });
+			}
 			return json(graphql(repo, query, variables));
 		}
 		if (!repo || !scope.repositories.has(fullName!)) return notFound();

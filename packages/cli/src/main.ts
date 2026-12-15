@@ -48,9 +48,10 @@ import {
 	CI_STATUSES,
 	type CiStatus,
 } from "@kixel-ai/quest-core/core";
-import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { LOGINS, type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { breakPull, BreakRefusal } from "./break";
 import { cancelled, interrupts } from "./interrupt";
-import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
+import type { ForgeWrites, Hold, PullRequest } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
 import {
 	type ClaimDependencies,
@@ -63,8 +64,9 @@ import {
 	upstreamRefs,
 } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
-import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
-import { PENDING_MS, admission, processAdmission } from "./admission";
+import { GitHubForge } from "@kixel-ai/quest-core/github";
+import { which } from "./program";
+import { PENDING_MS, admission, probe as probeAdmission, processAdmission } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
@@ -75,7 +77,7 @@ import { localHistory } from "./local-history";
 import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
-import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { GitHub, reading, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { currentBranch, landed, landingCheck } from "./landed";
@@ -101,6 +103,7 @@ import {
 	ReviewOutageError,
 	TiebreakOutageError,
 	type Started,
+	ReviewLimitError,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -119,7 +122,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
-import { carryReview } from "./review-carry";
+import { queueReview } from "./review-queue";
 import { AdviseBusyError, advise, adviseQuest, adviceLines, planAdviceLines } from "./advise";
 import {
 	AGY_HOOKS,
@@ -145,9 +148,8 @@ import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
-import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
-import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
+import { INGEST_TOKEN } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
 import { CONTEXT_PACKS, contextPacks } from "./context";
 import { type Terminal, Theme } from "./theme";
@@ -210,28 +212,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			lines?.close();
 		}
 	};
-	// A run may choose its forge several times, such as for each claim `quest start` reads.
 	let shared: GitHubDependencies | undefined;
 	const github = (quota: GitHubDependencies["quota"] = "fail") => ({
 		...(shared ??= gitHubDependencies(warn)),
 		quota,
 	});
-	const forgeWarned = new Set<string>();
-	const forgeDependencies = (quota?: GitHubDependencies["quota"]): ForgeDependencies => ({
-		env: process.env,
-		fetch: globalThis.fetch,
-		now: Date.now,
-		sleep,
-		github: () => ({
-			...github(quota),
-			localHistory: localHistory(root()),
-		}),
-		warn: (line) => {
-			if (forgeWarned.has(line)) return;
-			forgeWarned.add(line);
-			warn(line);
-		},
-	});
+	const postingDeps = { env: process.env, fetch: globalThis.fetch, now: Date.now };
+	const forge = (quota?: GitHubDependencies["quota"], signal?: AbortSignal) =>
+		new GitHubForge(reading({ ...cancellable(github(quota), signal), localHistory: localHistory(root()) }));
 	/** `deps` with its waits and requests ended by `signal`, so an interrupt stops a lookup backing off at once. */
 	const cancellable = <D extends { fetch: typeof fetch; sleep(milliseconds: number): Promise<unknown> }>(
 		deps: D,
@@ -250,7 +238,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				};
 	const claimDependencies = (signal?: AbortSignal): ClaimDependencies => ({
 		github: () => cancellable(github(), signal),
-		forge: (repository) => forgeFor(repository, cancellable(forgeDependencies(), signal)),
+		forge: async () => forge("fail", signal),
 		warn,
 	});
 	/** The PR `value` names, with the GitHub forge taking its writes. */
@@ -261,11 +249,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const theme = out.terminal ? new Theme(out.terminal) : null;
 	const PR_ARGUMENT = "GitHub PR URL, or a PR number in origin";
 	const FORGE_WRITES = "Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. ";
-	const FORGE_READS =
-		"Where this host signed in to Kixel Quest with quest login and Kixel Quest serves the repository, " +
-		"these reads go to Kixel Quest's index instead, sparing the GitHub quota, and its failure fails the command; " +
-		"QUEST_FORGE=github reads GitHub, on your quota, to rerun a command Kixel Quest failed, and QUEST_KIXEL_URL " +
-		"names another Kixel Quest. ";
 
 	const program = new Command("quest")
 		.description(description)
@@ -295,7 +278,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after reserving that much for each agent admitted in the last " +
 				`${PENDING_MS / 60_000} minutes. On macOS the first agent skips the memory check. ` +
 				`Admission also waits while queued CPU charges exceed ${BACKLOG} CPU budgets and the queue head cannot fit. ` +
-				"Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
+				"Use `quest gate admit --probe` for read-only JSON host capabilities, memory in bytes, pending agents, CPU backlog and readiness. Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
 				"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
 				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
@@ -348,13 +331,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--tmpfs <size>", "Linux only: run on a private tmpfs of this cap, such as 512M or 8G", gateTmpfs)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
+		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
 		.argument("<command>", "Executable to run, or admit to wait for room for a subagent")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action(
 			(
 				command: string,
 				args: string[],
-				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean },
+				options: { metricsOut?: string; timeout?: number; tmpfs?: number; try?: boolean; probe?: boolean },
 			) => {
 				if (gateBoundary(questCommand(argv), 1) === null) {
 					if (
@@ -363,8 +347,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						options.metricsOut !== undefined ||
 						options.timeout !== undefined
 					)
-						throw new UsageError("gate admit accepts only --try");
+						throw new UsageError("gate admit accepts only --try or --probe");
 					const deps = processAdmission(process.env, warn);
+					if (options.probe) {
+						const arch =
+							process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
+						print(
+							JSON.stringify({
+								os: nativeOs(),
+								arch,
+								nix: process.platform !== "win32" && which("nix", process.env) !== undefined,
+								...probeAdmission(deps),
+							}),
+						);
+						return;
+					}
 					const cancel = interrupts();
 					pending = admission
 						.admit(deps, cancel.signal, { tryOnly: options.try })
@@ -379,6 +376,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						.finally(cancel.close);
 					return;
 				}
+				if (options.probe) throw new UsageError("--probe requires gate admit");
 				if (options.try) throw new UsageError("--try requires gate admit");
 				pending = gate([command, ...args], options).catch((error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
@@ -714,8 +712,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With --base, also check that a PR from a quest's branch leaves that quest accurate. When the branch " +
 				"is a quest's path without .md (an epic's is quest/<path>/README) and that quest exists at the merge " +
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
-				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
-				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
+				"one that leaves work rewrites it to what remains. A branch under quest/ also may not add a quest " +
+				"document except moves and recurring rollovers. Any other branch adds no finding. Fetch <ref> first: " +
+				"a stale base can skip the claimed quest or flag quests already on the base as new.\n\n" +
 				"A repository's own check also reports missing or invalid skill stubs. " +
 				"--no-stubs skips those checks, " +
 				"for a binary built from a base that " +
@@ -738,7 +737,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--base <ref>",
-			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
+			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest and adds none",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
@@ -879,8 +878,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"blocked quests: those with no future Scheduled date or wait of their own or above them, whose every " +
 				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
 				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts lists the operating systems " +
-				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
+				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models, advise} objects, where hosts is {os, arch, nix} from ## Hosts. Match any listed OS (linux, macos, windows) and architecture " +
+				"(x86_64, aarch64), empty lists allow any, and nix requires Nix when true. Role is the quest's model role " +
 				"(code by default, or advice from ## Role), models ranks the {harness, model, effort} " +
 				"entries that run the quest (quest models --role lists them), recorded by quest records route, and advise is true when " +
 				"a code quest draws pre-start `quest advise --quest <path>` (75% of M/L/XL; false for controls, omitted for XS/S and advice quests). While a writer A/B runs, arm is A or B for " +
@@ -898,7 +897,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"contributor's: those are grouped under a line per author with their newest activity, so one answer can take " +
 				"over all of them; where the reading token cannot see collaborator permissions, they are listed like the rest. " +
 				"Off GitHub, only branches are checked. " +
-				FORGE_READS +
 				"Outside conditions are never checked.\n\n" +
 				"Given a path, piped output lists its blockers, one per line with nesting indented, with an " +
 				"explanation on stderr, its ## Waiting items and its epics' as Waiting: lines; no output means it is ready. On a terminal it prints a quest log instead: a " +
@@ -1002,7 +1000,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects (with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects (quest entries add hosts as in unblocked --json, with `advise` only for enrolled quests: true for pre-start advice, false for controls), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -1028,7 +1026,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"checked.\n\n" +
 				"Drafts are read from the open PRs of the remote's upstream, found as for quest unblocked " +
 				"--unclaimed, using GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
-				FORGE_READS +
 				"Without the remote, off GitHub, or when the drafts cannot be read, it lists the quest tree's items alone " +
 				"and warns that drafts were skipped.",
 		)
@@ -1067,7 +1064,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								found.map((entry) => {
 									if (entry.pr !== null || entry.path === null) return entry;
 									const doc = byPath.get(entry.path);
-									return { ...entry, advise: doc && questAdvice(doc) };
+									return { ...entry, hosts: doc && hosts(doc), advise: doc && questAdvice(doc) };
 								}),
 							),
 						);
@@ -1139,7 +1136,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"$XDG_STATE_HOME/quest/started, so the session's record names the PR though a Codex transcript names only " +
 				"the branch it started in and token-max names none for an Antigravity conversation.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
-				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +
 				"(blocked, waiting, held, a branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other " +
 				"failures.",
@@ -1226,11 +1222,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"auto-merge:moved prints once per head, with the account that enabled it as the actor and a URL naming the head it " +
 				"was enabled on, which it reads as quest status does. " +
 				"Pass the final field of the last line to --since to resume without replaying events. " +
-				"On timeout, the only line is a resume point for --since (a cursor, or the given --since, else the head SHA, or through Kixel Quest the time the wait started, if setup did not finish), so a retry with it still reports activity from the first wait.\n\n" +
+				"On timeout, the only line is a resume point for --since (a cursor, or the given --since, else the head SHA, if setup did not finish), so a retry with it still reports activity from the first wait.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Label changes, replies, and reactions by that account are ignored. " +
-				FORGE_READS.replace("these reads", "its polls") +
-				"Through Kixel Quest, that account is the person its token names, and a timeout says how current its " +
-				"index's last answer was. " +
 				"Exits 0 for activity, 3 on timeout, 2 for invalid arguments, and 1 for other failures. " +
 				"Issue-comment edits print as edited, including updates to older bot status comments. The account's own edits are ignored.\n\n" +
 				"In an agent session, where CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID is set, the wait is logged under " +
@@ -1254,8 +1247,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				}
 			};
 			const choice = {
-				choose: (repository: Repository, deadline: number) =>
-					forgeFor(repository, forgeDependencies("wait"), deadline),
+				choose: async () => forge("wait"),
 			};
 			pending = waitForActivity(pr, options, choice, { now: Date.now, sleep }).then(
 				(lines) => {
@@ -1280,17 +1272,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"order, each starting at its url line (with --json, one object per line), batching the reads they share, so one " +
 				"call costs far less quota than a call per PR; any failed read fails the whole call.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, review-unrecorded, security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, decisions (only with a counting review), security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
-				"The review that counts, through Kixel Quest or from GitHub alike, is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
+				"decisions gives pending when the counted pass flags unsettled decisions, otherwise clear. Pending only holds automatic merge selection, never a maintainer's pick. " +
+				"The review that counts is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
 				"as the land gate reads it: current when it is on the head, diff-identical on another such commit, stale when only an older diff passed, unknown when GitHub cannot compare them, " +
-				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub, as with QUEST_FORGE=github); " +
-				"review-unrecorded gives the counted quest review status whose run passed but whose Kixel Quest post is not yet stored, so it stays failing: its commit, " +
-				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
-				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
-				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
+				"and - when a later failing status on the head's diff, a non-writer's status, or one bound to another base counts for none (with a warning saying why when read from GitHub); " +
+				"security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
 				"stale-body once the body changed since, missing when no such status names one, or exempt for a bot's head in the base repository, which needs no pass (quest merge --land and quest-land reread it live and refuse all but clear or exempt); auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
 				"push (- when it cannot be told: a quest land pin names it, and otherwise the head branch's push " +
@@ -1298,7 +1288,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"quest land's queue, with the reason (such as merge_conflict, failed_checks, manual, or manually_disabled), " +
 				"actor, and time, until the PR enters the merge queue or auto-merge again; author gives the PR author's login and whether they can push to " +
 				"the base, write or read (an owner, or a collaborator whose permission allows it; a bot or anyone else reads), or - when the forge does not say, " +
-				"where QUEST_FORGE=github asks GitHub; read marks a contributor's PR. Then " +
+				"read marks a contributor's PR. Then " +
 				"a check line per failing or pending check, marked required or optional, counting only each check's latest run (by name, app, and workflow file) " +
 				"and dropping a cancelled check once a newer GitHub Actions run of its workflow exists on the head (reading the head's " +
 				"workflow runs, which needs Actions read access); a required check or workflow nothing reports prints as pending required " +
@@ -1310,10 +1300,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
 				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them. " +
-				"When Kixel Quest publishes a repository slug, a short-url line ends each PR's lines. " +
 				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
-				FORGE_READS.replace("these reads", "the read") +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
 				"and 1 for other failures.",
 		)
@@ -1321,19 +1309,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--json", "Print a deterministic JSON object per PR")
 		.action((values: string[], options: { json?: boolean }) => {
 			const prs = values.map((value) => pullRequest(value, root()));
-			pending = pullStatuses(prs, forgeDependencies(), !options.json).then(
-				(found) => {
-					for (const { status, shortUrl } of found) {
-						if (options.json) print(JSON.stringify(status));
-						else for (const line of statusLines(status, shortUrl)) print(line);
-					}
-					return 0;
-				},
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				},
-			);
+			pending = forge()
+				.statuses(prs)
+				.then(
+					(found) => {
+						for (const { value: status } of found) {
+							if (options.json) print(JSON.stringify(status));
+							else for (const line of statusLines(status)) print(line);
+						}
+						return 0;
+					},
+					(error: unknown) => {
+						warn(error instanceof Error ? error.message : String(error));
+						return 1;
+					},
+				);
 		});
 
 	const OWNERSHIP =
@@ -1506,34 +1496,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	pr.command("view")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads with their comments, resolved ones " +
-				"included. Plain output prints url, state, draft, author, and title lines, followed by a short-url line when " +
-				"Kixel Quest publishes a repository slug. Each post comes after a -- " +
+				"included. Plain output prints url, state, draft, author, and title lines. Each post comes after a -- " +
 				"line, as a header line and its text: the body under a body line, each comment " +
 				"(comment <author> <time> <url>) and review (review <state> <reviewer> <time> <url>) by time, and each " +
 				"review thread (thread <id> current|outdated resolved|unresolved <path>:<line>) followed by its " +
 				"comments. " +
-				"--json prints the PR facts as one deterministic object. It reads GitHub itself, through Kixel " +
-				"Quest where it serves the repository, never its index, so a comment shows once GitHub's webhook for it arrives.",
+				"--json prints the PR facts as one deterministic object.",
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--json", "Print a deterministic JSON object")
 		.action((value: string, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			settle(
-				(async () => {
-					const forge = await forgeFor(pull, forgeDependencies());
-					const { value: view } = await forge.view(pull);
-					return {
-						view,
-						shortUrl:
-							!options.json && forge instanceof KixelQuestForge ? await forge.shortUrl(pull) : undefined,
-					};
-				})(),
-				({ view, shortUrl }) => {
-					if (options.json) print(JSON.stringify(view));
-					else for (const line of viewLines(view, shortUrl)) print(line);
-				},
-			);
+			settle(forge().view(pull), ({ value: view }) => {
+				if (options.json) print(JSON.stringify(view));
+				else for (const line of viewLines(view)) print(line);
+			});
 		});
 	pr.command("list")
 		.description(
@@ -1555,7 +1532,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				(async () => {
 					const up = await upstream(root(), requireRemote(root(), "origin"), claimDependencies());
 					if (up.github === null) throw new InputError("origin does not name a github.com repository");
-					// Verifies a search, so it reads GitHub itself, through Kixel Quest where it serves the repository, never an index.
+					// Verifies a search, so it reads GitHub itself, directly.
 					return (await up.github.forge()).files(up.github.repository);
 				})(),
 				({ value: pulls }) => {
@@ -1917,65 +1894,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			},
 		);
 
-	program
-		.command("login")
-		.summary("Sign this host in to Kixel Quest, so it can post records and read through Kixel Quest")
-		.description(
-			`Sign this host in to Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names). It uses an explicit ` +
-				"transcript flag or this origin's pre-login choice from quest setup. Otherwise it asks whether to upload " +
-				"agent transcripts, reading one line from stdin, where only y or yes agrees. It then shows a code to enter at " +
-				"Kixel Quest's /login page, signed in with GitHub, and waits until someone approves it or it expires, " +
-				`then stores the token Kixel Quest issues, named after this host's hostname, in ${tokensPath()}, ` +
-				"readable only by this user. Signing in again replaces this host's earlier token there and on Kixel " +
-				"Quest. quest records flush, quest review, forge reads, and quest records incident use the token, and a " +
-				"command that needs Kixel Quest fails without it, naming quest login.",
-		)
-		.option(
-			"--transcripts",
-			"Enable transcript uploads, and the decision records read from them, for this origin on the new token",
-		)
-		.option(
-			"--no-transcripts",
-			"Decline transcript uploads, and the decision records read from them, for this origin on the new token",
-		)
-		.action((options: { transcripts?: boolean }) => {
-			settle(
-				login(
-					{
-						env: process.env,
-						fetch: globalThis.fetch,
-						now: Date.now,
-						sleep,
-						hostname: hostname(),
-						ask: (question) => withQuestions((ask) => ask(question)),
-						say: print,
-					},
-					options.transcripts,
-				),
-				(signedIn) => {
-					print(
-						`signed in to ${signedIn.url} as ${signedIn.label}; transcript uploads ${signedIn.transcripts ? "agreed" : "declined"}`,
-					);
-				},
-			);
-		});
-	program
-		.command("logout")
-		.summary("Revoke and remove this host's Kixel Quest token")
-		.description(
-			`Revoke the token quest login stored for Kixel Quest (https://kixel.quest, or the one ${KIXEL_QUEST_URL} ` +
-				"names) at its /login/revoke, so it stops working at once, then remove the token from this host. A " +
-				"transcript choice made before login is also removed. A " +
-				"refused revoke fails the command and keeps the token, so running it again retries.",
-		)
-		.action(() => {
-			settle(logout({ env: process.env, fetch: globalThis.fetch }), ({ url, removed, revoked }) => {
-				if (revoked) print(`revoked and removed this host's token for ${url}`);
-				else if (removed) print(`removed this host's pre-login transcript choice for ${url}`);
-				else print(`this host held no token for ${url}`);
-			});
-		});
-
 	const recordsCommand = program.command("records").summary("Send agent sessions' records to Kixel Quest");
 	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
@@ -2006,39 +1924,34 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	recordsCommand
 		.command("flush")
 		.summary(
-			"Send queued session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
+			"Send queued reviews, session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
 		)
 		.description(
-			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, and quest advise start " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest break, and quest advise start " +
 				"in the background after queuing a record. Scheduled passes start at least " +
 				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
 				"without another trigger; a failing group is not waited for, but tried again by the first flush after its backoff. Hosts that should report while no agent runs, such as always-on servers, run it " +
 				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
-				"Each pass sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
-				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
-				"the token quest login stored for its URL as a bearer token, one upload per repository. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, " +
-				"it posts to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
-				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
+				"Each pass checks repository coverage and sends queued runs and outcomes to /ingest/reviews, keeping failures for a later flush. It sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
+				"the server's /ingest/records using QUEST_INGEST_URL and QUEST_INGEST_TOKEN or ingest.json. Queues for other ingest destinations wait. " +
 				"Queued sending scans transcripts at most once per destination. Manual backfill scans separately. A record is built " +
 				"from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, with the version of the quest that queued its stop (a sub-agent's nearest queued ancestor's, else unknown), " +
 				"and replaces its earlier copy, so a resend never doubles. Its shell field is null, as Quest samples no shell calls. A successful " +
 				"upload with skipped lines or token-max deferred bytes (a line it had not yet read when it scanned) keeps the stop for one more pass. A repository Kixel " +
-				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
+				"Quest does not serve, as it says on GET /ingest/repositories, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
-				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
+				"refuses the token (401 or 403) is sent nothing more with that token. A 400 or 413 drops that batch. A 422 drops that repository’s records. Other failures keep the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
-				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, one decision per answer to a blocking or asynchronous question in a local transcript. Questions asked together share the harness call ID in dialogId. Each decision includes its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
-				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
-				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
+				"stop hook says so once. With --decisions enabled at setup, after a repository's records it posts the decisions its sessions put to a person to /ingest/decisions as {\"decisions\": [...]}, one decision per answer to a blocking or asynchronous question in a local transcript. Questions asked together share the harness call ID in dialogId. Each decision includes its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. The same opt-in sends each Agent: entry a session introduced into a PR body it posted, read from its transcript, as one unasked local-choice decision of that session, never the entry's text. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"A record carries routing saved by quest records route or quest review. At least 45 " +
-				'minutes after its last, it posts to /heartbeats, {"ended": [...]}, naming ' +
+				'minutes after its last, it posts to /ingest/heartbeats, {"ended": [...]}, naming ' +
 				"each session a flush found served since its last heartbeat, even if the record upload failed, so Kixel " +
 				"Quest can tell a host that stopped sending from one with no sessions. " +
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
-				"attempts in each completed hour since its last, up to a week back, to Kixel Quest's /quota, keeping the two uploads queued independently " +
+				"attempts in each completed hour since its last, up to a week back, to Kixel Quest's /ingest/quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
 				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
 				"token for it, it posts the host-runs/ and cache-savings/ entries logged since the last pass to its /ingest/host-metrics, keeping uploads " +
@@ -2130,9 +2043,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"A stable ID for the incident, such as the alert's URL; a later report with it replaces this one",
 		)
 		.description(
-			"Post one breakage to Kixel Quest's /records " +
-				`(https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), with the token quest login stored for it, as {"records": [], "breakages": [...]}, ` +
-				'or to an ingest server\'s /ingest/records as {"repositoryId", "records": [], "breakages": [...]}, naming its repository\'s GitHub ID. ' +
+			"Post one breakage to /ingest/records with its repository’s GitHub ID. " +
 				"Without --pr the incident is open, its culprit unknown; report the same ID again with --pr to close it on " +
 				"its culprit, whose size, writers, and local reviewers are read from its PR body, or name it on the " +
 				"culprit's ## Caused by line of the fix at merge, as (incident <id>), whose record then replaces it; for a fix already merged, use --pr. It posts at once " +
@@ -2176,17 +2087,78 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		warn(error instanceof Error ? error.message : String(error));
 		return 1;
 	};
+	const enqueue = (session: Parameters<typeof queue>[0]) => {
+		// Only the dashboard loses a session that is not queued, so it never fails the call.
+		try {
+			const queued = queue(session, process.env);
+			for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
+			if (queued.queued) flushRecords();
+		} catch (error) {
+			warn(`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	};
+	program
+		.command("break")
+		.summary("Check a writer PR with a gated reproducer after read-only review")
+		.description(
+			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean or skipped, 1 for a verified defect or refusal, 2 for invalid input, 3 for an incomplete check.",
+		)
+		.argument("[pr]", PR_ARGUMENT)
+		.option("--base <remote/branch>", "Check the PR against this base")
+		.addOption(new Option("--auto", "Check the current head, skipping non-writers").conflicts("force"))
+		.option("--force", "Bypass pilot selection and the local cache")
+		.option(
+			"--evidence",
+			"Show an upheld reproducer only after excluding the calling Codex session from transcript uploads",
+		)
+		.action(
+			(
+				pr: string | undefined,
+				options: { auto?: boolean; force?: boolean; base?: string; evidence?: boolean },
+			) => {
+				const cancel = interrupts();
+				pending = breakPull({ ...options, pr, root: root() }, claimDependencies(cancel.signal), {
+					signal: cancel.signal,
+					entry: out.entry ?? [process.argv[1], process.execPath],
+					queue: enqueue,
+				})
+					.then((result) => {
+						print(result.verdict + " " + result.summary);
+						return result.verdict === "reproduced" ? 1 : 0;
+					})
+					.catch((error) => {
+						if (cancel.signal.aborted) return cancelled(cancel.signal);
+						if (error instanceof BreakRefusal) {
+							warn(error.message);
+							return 1;
+						}
+						if (error instanceof ReviewInputError || error instanceof InputError) {
+							warn(error.message);
+							return 2;
+						}
+						if (error instanceof ReviewLimitError) warn(error.message);
+						else if (error instanceof ReviewerUnavailableError) {
+							const login = error.reason === "logged out" || error.reason === "login rejected";
+							warn(
+								`${error.harness} ${error.reason}${login ? ", run " + LOGINS[error.harness].command : ""}`,
+							);
+						} else warn("incomplete breaker check");
+						return 3;
+					})
+					.finally(() => cancel.close());
+			},
+		);
 	program
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
-			"Review the checkout's committed branch or --pr <number|url> against its base. --pr fetches an open GitHub PR into a private detached worktree, leaving the caller's checkout untouched, even with uncommitted changes. A number uses the upstream of origin or --base's remote. --base must match the PR's repository and branch. --pr excludes --branch and --carry, and with --accept creates no worktree. " +
+			"Review the checkout's committed branch or --pr <number|url> against its base. --pr fetches an open GitHub PR into a private detached worktree, leaving the caller's checkout untouched, even with uncommitted changes. A number uses the upstream of origin or --base's remote. --base must match the PR's repository and branch. --pr excludes --branch, and with --accept creates no worktree. " +
 				"Reviewers are picked by review level, never one " +
-				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, Codex and Claude first, with Antigravity Neon as backup when either cannot run (harness, model, effort): ${reviewers}. ` +
+				`weaker than the models that wrote it, each of which may review its own work. The level is the size, from XS to XL, moved one down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head's size says. Each level seats two reviewers of different families, Codex and Claude first, with Antigravity Neon as backup when either cannot run or explicitly declines (harness, model, effort): ${reviewers}. ` +
 				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the reviewers, is a usage error, except when accepting the same head. When fewer than two reviewers can run, as a CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
-				"The run's report names each that could not run and why. " +
+				"A reviewer that replies with reviewed=false also gives up its seat. The report names each skipped model and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
 				"so writers are read only when --model names Sonnet; they are every model the implementing and iterating sessions spent on, as " +
@@ -2197,8 +2169,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"In a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.3-astra, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
-				"passes them. A --harness run cannot certify a multi-seat level. A clean lone run stays local and leaves existing statuses intact. It keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
-				"run, saving no round. The " +
+				"passes them. A --harness run cannot certify a multi-seat level. A clean lone run stays local and leaves existing statuses intact. It keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others, saving no round. Quest restarts with a backup when eligible. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
 				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size, except when accepting the same head, it is raised to the largest size among the quests (including sized epic final tasks) the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. Except when accepting the same head, an XS or S change of more than 300 changed lines, or an M one of more than 800, is then raised one size, since such changes caused fixes as often as the next size's PRs; the lines are those mergeBase..head adds and removes with renames found, leaving out lockfiles, files the merge base's .gitattributes marks linguist-generated, and binary files, and the report names the size it was raised from, the line count, and up to three of the files left out, quoted. ` +
 				"The reviewer reaches its model as the user's own CLI " +
@@ -2231,7 +2202,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and any responses up front. `codex exec --output-schema` reads and reports in one turn. Claude Code runs " +
 				"`/code-review <effort> <merge-base>...HEAD` and reports in the same session without reading again. " +
 				"Both must confirm they reviewed this head. Quest rejects empty output and JSON verdicts with missing, " +
-				"invalid or negative confirmation or a zero score without findings. Nonempty prose and other schema errors " +
+				"invalid or negative confirmation or a zero score without findings. Only an explicit negative confirmation allows a backup for these replies. Nonempty prose and other schema errors " +
 				"get one repair turn in the same session under the same confirmation rule. Each finding is high, medium, or low, its body ending with the " +
 				"fix the reviewer recommends; a low one is a note, printed and recorded for the author to take or leave, " +
 				"never numbered, answered, or carried, so a round with only notes passes the head. --responses gives the author's fixes and refutations of " +
@@ -2247,7 +2218,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"check the head the last round reviewed, when that round found nothing, runs no reviewer and " +
 				"repeats that round, marked unchanged, so on the same head only a reviewer with findings to settle runs. " +
 				"Every prompt lists the findings the branch's rounds refuted or the maintainer accepted, with their reasons, so " +
-				"no reviewer reports them again. " +
+				"no reviewer reports them again, and the open PR's comments, review bodies, and inline review comments by accounts GitHub shows with write access, read when the token can push, so a choice a writer settled is not flagged as a decision. " +
 				"--new starts new review sessions, keeping that list and continuing each reviewer's tally of its findings on the branch, less those it drops unsettled, unless the saved state is one this quest cannot read. Each reviewer's state is kept per PR (per branch before one opens) in the clone's common Git directory, so any worktree of the clone continues it. " +
 				"A checked-out branch with an upstream other than the base continues its upstream branch's session, so a " +
 				"temporary branch tracking the PR's head shares the head's rounds. " +
@@ -2272,7 +2243,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
-				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
+				"their numbers and dispositions, then a decisions line with the count and each consequential choice the branch's rounds flagged unasked, unnumbered, with the seats that flagged it, listed again on later runs in this checkout; then the `record` line below and a last `next` line naming the author's next step: " +
 				"`next decide` when a run still reports findings at the branch's checkpoint, its third review round at first (counting each run that runs a reviewer, across sessions and seats), to stop until the user picks " +
 				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
 				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
@@ -2282,48 +2253,32 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, each skipped reviewer with its reason and any refusal rationale in detail, `tiebreak`, the cross-check and rulings or null, `decisions`, the branch's flagged decisions, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), or under --pr from a checkout containing the PR head, the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
-				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
+				"A fork’s own PR can record with a GitHub status alone. Non-writers can review locally. Only GitHub validation gates recording. " +
 				"Without --pr it finds the branch's open PR into the base: the one from the repository the base's remote pushes to, else the only one from another repository whose pushed head `HEAD` contains. " +
-				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: failure, which a run with no finding open sets to success once the post below is stored, " +
+				"On GitHub it first sets the `quest review` commit status on the head, on the GitHub token, so push the head first: success for a pass or acceptance, failure for open findings, " +
 				"its description `Review`, a contributor PR's security pass, and its outcome, its target the diff from the head's merge base with the PR's base, which the land gate counts only from a user who can push. " +
-				"A pass or acceptance awaiting its post and success status has `, unrecorded` in the description. " +
+				"A passing outcome on a branch with flagged decisions, its own or those any writer's earlier quest review status on the PR bound to the PR's current base attests, as from another clone, ends in `, decisions`, while open findings keep the unsuffixed failure format. " +
 				"For a token that cannot push, it sets none and prints `; status skipped: <why>` after the record's URL; a status GitHub refuses otherwise prints `; status refused: <why>` and exits 1. A branch whose open PR was replaced after the round was sized, as by one opening upstream mid-round, records nothing and fails. " +
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
-				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
-				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, " +
-				"this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
-				"The interim status's node ID lets quest status identify the stored post. Its numeric ID orders one person's reviewer sessions in a seat. The post goes " +
-				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. " +
-				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
+				"an unserved fork records only its GitHub status. It prints `record <url>` and queues the run for quest records flush: the head, base and merge base, this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
+				"The status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
+				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass with locally flagged choices tries to flush the run before returning. The choices and seats stay out of the upload. " +
+				"quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
-				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets the status to failure " +
-				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
-				"and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
+				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets success described `findings accepted`, queues the rounds with their findings deferred for that reason, and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
-				"--carry <reviewed-sha> with --reason carries a passing review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer and taking none of the flags that run, reset, or settle a round. " +
-				"Only a head whose diff from its merge base changes a protected path (.github/workflows/ or .github/actions/, either side of a rename) needs one, since the land gate holds no other head for a review of its own, and none of those paths may differ between <reviewed-sha> and HEAD. " +
-				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, this host is signed in to a Kixel Quest that serves it, and the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff. " +
-				"It sets the quest review status on HEAD with that review's outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
-				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, an `outcome <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `outcome`, `record`, and `next`.\n\n" +
 				"--head <commit> with --base <commit> and the reviewer --harness, --model, and --effort name reviews that range offline, as a reviewer host does: the change from the merge base of the two commits, which the repository at --root, bare or not, must already hold, to the head, " +
-				"run once by that reviewer in a new session, with no fetch, PR lookup, Kixel Quest sign-in, size, level, cross-check, status, or post; it saves no review session and leaves no record or checkout behind. " +
+				"run once by that reviewer in a new session, with no fetch, PR lookup, ingest configuration, size, level, cross-check, status, or post; it saves no review session and leaves no record or checkout behind. " +
 				"The reviewer reads a temporary copy of the head in a scratch repository that borrows the repository's objects, written reading no Git configuration, attributes, or hooks, where the reviewer's own git runs no hook or fsmonitor, in the same read-only sandbox and with the base commit's instructions and REVIEW.md as a branch's round. A commit the repository lacks, or a head the base already holds, is a usage error. " +
 				"It prints base, merge-base, head, reviewer, usage, score, recommendation, findings, and notes lines; --json prints one object: `reviewer`, `base`, `mergeBase`, `head`, `usage`, `score`, `rationale`, `recommendation`, `findings`, and `notes`. " +
 				'A reviewer that cannot run under --json also prints `{"unavailable": {harness, state, error}}`, its state `missing`, `logged-out`, `unsupported`, `unavailable`, or `limited` with `model` and `resets`, the reset as an ISO 8601 UTC timestamp or null. ' +
 				"--reviewers runs no reviewer: it prints every harness, model, and effort a level seats, one `reviewer` line each, and for each harness a `harness <name> <state>` line saying, with no model call, whether its CLI is installed, logged in, and confinable on this host, as a round checks before its first turn: `ready`, or a state above with its error; --json prints `{reviewers, harnesses}`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats or no tiebreaker could rule on a disputed finding, each not installed, logged " +
-				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
-				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
-				"if it still is not stored, the run fails, keeping its rounds in their sessions and its outcomes for the branch's next post. " +
-				"A PR replaced, or a contributor's PR body edited, during a retry's wait stops the send. " +
-				"Before each send, a run that set a failing status checks that GitHub lists no quest review status of its diff (matched by its target URL) set after it, by GitHub's ascending status ids, and never overturns a newer one: " +
-				"one found before a send fails it unsent, keeping its outcomes. GitHub's listing can lag a write, so a read that does not yet list the run's own status is not itself a newer one; only a listed status with a higher id is. " +
-				"A passing run sets success once stored only while GitHub lists no quest review status on the head for any diff set after its failing one, checking again before GitHub is asked again after a rate limit; " +
-				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` Size line the round reads, such as one naming no size, is a usage error, unless --size replaces it. A reviewer " +
+				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show or a status GitHub refuses. A malformed `## Models` Size line the round reads, such as one naming no size, is a usage error, unless --size replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
 				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
@@ -2332,7 +2287,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(
 			new Option("--pr <number|url>", "Review an open GitHub PR without checking it out here").conflicts([
 				"branch",
-				"carry",
 			]),
 		)
 		.option(
@@ -2368,14 +2322,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
 		)
-		.option("--reason <text>", "Why the edits --carry passes over are trivial, which --carry requires")
 		.option(
 			"--accept <reason>",
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
-		)
-		.option(
-			"--carry <reviewed-sha>",
-			"Carry the passing review of an ancestor of HEAD to HEAD for --reason, running no reviewer, when the edits since are trivial",
 		)
 		.option(
 			"--head <commit>",
@@ -2394,8 +2343,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				pr?: string;
 				base?: string;
 				branch?: string;
-				reason?: string;
-				carry?: string;
 				harness?: ReviewHarness;
 				model?: string;
 				effort?: string;
@@ -2460,67 +2407,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					);
 					return;
 				}
-				if (options.carry !== undefined) {
-					// Carrying repeats a pass, so it takes nothing that would run, reset, or settle a round.
-					if (
-						(options.responses ??
-							options.harness ??
-							options.model ??
-							options.effort ??
-							options.excludeModel ??
-							options.size ??
-							options.new ??
-							options.accept) !== undefined
-					)
-						throw new UsageError(
-							"--carry runs no reviewer, so it takes no --responses, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
-						);
-					const why = options.reason?.replace(/\s+/g, " ").trim();
-					if (!why) throw new UsageError("--carry needs --reason saying why the edits since are trivial");
-					// A PR's own build never records its own review, so it carries none either.
-					if (runsFromCheckout(root(), out.entry))
-						throw new UsageError(`--carry records a status, but ${OWN_REVIEW}`);
-					pending = carryReview(
-						{ root: root(), base: options.base, branch: options.branch, from: options.carry, reason: why },
-						{ ...forgeDependencies(), ...claimDependencies() },
-					).then(
-						(carried) => {
-							const { status } = carried;
-							const next =
-								status === undefined
-									? `next done: ${carried.head} carries the ${carried.attested.outcome} review of ${carried.from}`
-									: "superseded" in status
-										? "next stop: a newer quest review of this head governs it; run quest status"
-										: "next stop: the carry counts only once a writer's token sets the quest review status on the pushed head";
-							const unset =
-								status === undefined
-									? ""
-									: "skipped" in status
-										? `; status skipped: ${status.skipped}`
-										: "superseded" in status
-											? `; status superseded: ${status.superseded}`
-											: `; status refused: ${status.refused}`;
-							if (options.json)
-								print(
-									JSON.stringify({
-										carried: { from: carried.from, head: carried.head, reason: why },
-										outcome: carried.attested.outcome,
-										record: { url: carried.url, ...(status !== undefined && { status }) },
-										next,
-									}),
-								);
-							else {
-								print(`carried ${carried.from} to ${carried.head}: ${why}`);
-								print(`outcome ${carried.attested.outcome}`);
-								print(`record ${carried.url}${unset}`);
-								print(next);
-							}
-							return status === undefined ? 0 : 1;
-						},
-						(error) => reviewFailure(error),
-					);
-					return;
-				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
@@ -2536,12 +2422,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					options.responses === undefined
 						? undefined
 						: readFileSync(options.responses === "-" ? 0 : options.responses, "utf8");
-				if (options.reason !== undefined) throw new UsageError("--reason goes with --carry");
 				// Queued once the round's record names its sessions, so a flush never reads one as ordinary work.
 				const started: Started[] = [];
+				let queuedReview = false;
 				// Each carries the PR the round recorded on, so a flush never credits a stranger fork's PR on the same branch name.
 				const queueStarted = (pull: string | null, fork?: Fork): void => {
-					let any = false;
+					let any = queuedReview;
 					for (const session of started.splice(0)) {
 						// Only the dashboard loses a session that is not queued, so it never fails the round.
 						try {
@@ -2569,7 +2455,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					const posting = own
 						? undefined
 						: (dir: string, base: string, branch: string, baseSha: string) =>
-								requirePosting(dir, base, branch, baseSha, { ...forgeDependencies(), ...github });
+								requirePosting(dir, base, branch, baseSha, github);
 					const reviewed = await review(
 						{
 							...options,
@@ -2618,7 +2504,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						try {
 							record = own
 								? { skipped: OWN_REVIEW }
-								: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
+								: await recordRounds(root(), reviewed, {
+										...github,
+										enqueue: (upload, hold) =>
+											queueReview(upload, hold, {
+												...postingDeps,
+												warn,
+												queued: () => {
+													queuedReview = true;
+												},
+											}),
+									});
 						} catch (error) {
 							failure = error;
 						}
@@ -2630,26 +2526,24 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						// An acceptance is the status alone, so one no status records has not happened.
 						const accepting = reviewed.accepted !== undefined;
 						const attested = failure === undefined && record !== undefined && "url" in record && !status;
-						if (accepting && attested)
-							reviewed.remember?.(
-								record !== undefined && "url" in record && record.post !== undefined,
-								record !== undefined && "url" in record ? (record.left ?? []) : [],
-							);
-						const step = nextStep(rounds, reviewed.checkpoint, !own, reviewed.tiebreak);
-						const next =
-							status !== undefined && "superseded" in status
-								? "next stop: a newer quest review of this head governs it; run quest status"
-								: !accepting
-									? reviewed.partial && step.startsWith("next done")
-										? "next stop: run quest review without --harness to complete the level's seats"
-										: own && step.startsWith("next done")
-											? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-											: step
-									: attested
-										? "next done: the maintainer accepted the findings left open on this head"
-										: failure !== undefined
-											? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
+						const step = nextStep(
+							rounds,
+							reviewed.checkpoint,
+							!own,
+							reviewed.tiebreak,
+							reviewed.decisions?.length,
+						);
+						const next = !accepting
+							? reviewed.partial && step.startsWith("next done")
+								? "next stop: run quest review without --harness to complete the level's seats"
+								: own && step.startsWith("next done")
+									? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+									: step
+							: attested
+								? "next done: the maintainer accepted the findings left open on this head"
+								: failure !== undefined
+									? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
+									: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
 						if (options.json)
 							print(
 								JSON.stringify({
@@ -2659,6 +2553,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									explored: reviewed.explored,
 									skipped,
 									tiebreak: reviewed.tiebreak ?? null,
+									decisions: reviewed.decisions ?? [],
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,
 									next,
@@ -2669,16 +2564,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							if (record !== undefined)
 								print(
 									"url" in record
-										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : "superseded" in status ? `; status superseded: ${status.superseded}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
+										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
 										: `record skipped: ${record.skipped}`,
 								);
 							print(next);
 						}
 						if (failure === undefined)
-							return (status !== undefined && ("refused" in status || "superseded" in status)) ||
-								(accepting && !attested)
-								? 1
-								: 0;
+							return (status !== undefined && "refused" in status) || (accepting && !attested) ? 1 : 0;
 						warn(
 							`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
 						);
@@ -2772,18 +2664,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const stop = () => interrupted.abort(new Error("quest advise was interrupted"));
 				for (const name of signals) process.on(name, stop);
 				const github = claimDependencies(interrupted.signal);
-				const enqueue = (session: Parameters<typeof queue>[0]) => {
-					// Only the dashboard loses a session that is not queued, so it never fails the call.
-					try {
-						const queued = queue(session, process.env);
-						for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
-						if (queued.queued) flushRecords();
-					} catch (error) {
-						warn(
-							`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
-						);
-					}
-				};
 				const run =
 					options.quest !== undefined
 						? (() => {
@@ -3117,15 +2997,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(`quest hook --packs` for Claude Code's language packs), or `quest hook --codex` for Codex " +
 				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
-				"Host metrics and transcript uploads default to off. On a terminal, setup asks for each unset preference, " +
+				"Host metrics and decision uploads default to off. On a terminal, setup asks about unset host metrics, " +
 				"or asks again with --reconfigure. Explicit flags answer without a prompt. Without a terminal, setup " +
 				"keeps preferences as they are unless given flags. Host metrics, the gated command runs, agent admission " +
 				"waits, and cache savings this host logs, are host-wide, and disabling them clears queued metrics and logs. " +
-				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
-				"ingest configured (QUEST_INGEST_URL with QUEST_INGEST_TOKEN, or ingest.json when neither variable is set; a URL alone configures none), transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
-				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
-				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
-				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
+				"Transcripts stay local. Use --decisions for decision records. --remove leaves preferences alone.\n\n" +
 				"Validates each whole file, then writes it once and prints each change; settings that are not a JSON " +
 				"object, or whose env or hooks are malformed, are an error and stay unchanged. Rerun it after " +
 				"upgrading Quest; it replaces Quest's earlier hooks and changes nothing when all is set.\n\n" +
@@ -3140,14 +3016,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--no-decisions", "Disable decision record uploads to the ingest server on this host")
 		.option("--host-metrics", "Enable host metrics on this host")
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
-		.option(
-			"--transcripts",
-			"Opt in to transcript uploads, and the decision records read from them, for this Kixel Quest origin",
-		)
-		.option(
-			"--no-transcripts",
-			"Stop transcript uploads, and the decision records read from them, for this Kixel Quest origin",
-		)
 		.option("--reconfigure", "On a terminal, ask about telemetry preferences again")
 		.option("--remove", "Remove Quest's hooks, and each timeout while it still holds Quest's value")
 		.option(
@@ -3218,7 +3086,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command ends, waits on none. Once a turn, subagent, or session ends, Claude Code's, Codex's, and Antigravity's " +
 				"hooks queue the session's record and start `quest records flush` in the background to send it to Kixel Quest, " +
 				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
-				"report a missing token or flush failure once as a system message. PostToolUse events, which older setups installed, print nothing. " +
+				"report a flush failure once as a system message. Without ingest configuration, hooks silently skip queueing. PostToolUse events, which older setups installed, print nothing. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
 				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command " +
 				"and ask_question calls get the same checks, with no context or routing; " +
