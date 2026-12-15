@@ -2,21 +2,21 @@
 
 ## Goal
 
-Persist the structured wait metadata (`party`, `kind`, `pc`, `text`, `choices`) that `quest-core`'s `handBackWaits` and `waits` parsers already extract on `pulls` and `quest_snapshots` in ClickHouse, expose `wait_items` and `maintainer_waiting` on `v_pulls`, `v_open_prs`, and `v_quests`, and backfill existing open PRs from their stored `pulls.body` so the dashboard can separate human-blocking Maintainer decisions/actions from outside/agent waits without text heuristics.
+Persist the structured wait metadata (`party`, `kind`, `pc`, `text`, `choices`) that `quest-core`'s `handBackWaits` and `waits` parsers already extract on `pulls` and `quest_snapshots` (plus `afk_unsure` on `pulls`) in ClickHouse, expose `wait_items`, `maintainer_waiting`, and `afk_unsure` on `v_pulls`, `v_open_prs`, and `v_quests`, and allow `syncTree` to force-resnapshot current quest trees alongside open PRs so quiet repositories and pre-existing open PRs do not miss maintainer blockers.
 
-Non-goals: changing the Markdown `## Waiting` format in `quest-core`, altering existing `waits Array(String)` callers, or changing dashboard UI rendering.
+Non-goals: changing the Markdown `## Waiting` format in `quest-core` or changing dashboard UI rendering.
 
 ## Plan
 
 Decided 2026-12-14 (maintainer, `/quest-plan`): ✅ store structured wait metadata (`party`, `kind`, `pc`, `text`, `choices`) from `quest-core`'s existing `handBackWaits`/`waits` parser (rejected: storing only split plain-text arrays; keeping plain text and sorting only by ready vs draft).
 
-- Add an expand-safe ClickHouse migration under `packages/server/migrations/` adding:
-  - `wait_items Array(Tuple(party String, kind LowCardinality(String), pc Bool, text String, choices String))` (where `choices` is JSON-encoded `Choice[]` for `decision` waits and `'[]'` otherwise) to `pulls` and `quest_snapshots`, keeping the existing `waits Array(String)` column intact for existing queries and `server-skew` compatibility.
-  - Updated `v_pulls`, `v_open_prs`, and `v_quests` exposing `wait_items` and `maintainer_waiting` (`arrayCount(w -> lower(tupleElement(w, 'party')) = 'maintainer', wait_items)`).
-- Update `packages/server/src/shared/webhook.ts` (`handBackWaits(body)`) and `packages/server/src/shared/tree.ts` (`waits(doc)`) to serialize both `waits` (text strings) and `wait_items` (structured tuples) instead of discarding `party`, `kind`, `pc`, and `choices`.
-- Re-parse `wait_items` from stored `body` for existing open PRs in `packages/server/src/backfill.ts` (or a small idempotent backfill helper called during PR seed/reconcile) so open PRs ingested before this migration do not stay uncategorized until their next GitHub edit.
+- Add a ClickHouse migration under `packages/server/migrations/` adding:
+  - `wait_items Array(Tuple(party String, kind LowCardinality(String), pc Bool, text String, choices String))` (where `choices` is JSON-encoded `Choice[]` for `decision` waits and `'[]'` otherwise) to `pulls` and `quest_snapshots`, and `afk_unsure Bool DEFAULT false` to `pulls`.
+  - Updated `v_pulls`, `v_open_prs`, and `v_quests` exposing `wait_items`, `maintainer_waiting` (`arrayCount(w -> lower(tupleElement(w, 'party')) = 'maintainer', wait_items)`), `afk_unsure` (on PR views), and deriving `waits` (`arrayMap(w -> tupleElement(w, 'text'), wait_items)`) and `waiting` (`length(wait_items)`) directly from `wait_items` so no two parallel wait columns can drift.
+- Update `packages/server/src/shared/webhook.ts` (`pullRow`, using `handBackWaits(body)` and `afkUnsure(body)`) and `packages/server/src/shared/tree.ts` (`writeTree`, using `waits(doc)`) to write `wait_items` (and `afk_unsure` on `pulls`).
+- In `packages/server/src/shared/sync-tree.ts`, add a `force` option to `snapshot()` (default `false` for webhook deliveries; `true` when `syncTree` runs) so re-running the existing `sync-tree` seed refreshes both every open PR (via `pullRow`) and each repository's current quest tree even when the latest commit SHA is already stored in `quest_trees` (solving quiet repos with standing maintainer waits without touching the retiring `backfill.ts`).
 - Add unit and ClickHouse integration tests in `packages/server/test/` covering:
-  - Maintainer decision waits (with multiple choices and one `recommended: true`), Maintainer action waits, Maintainer PC waits, and outside-party waits on both PRs and quests.
-  - `maintainer_waiting` counts on `v_open_prs` and `v_quests` matching `onMaintainer` from `quest-core`.
-  - Round-tripping existing `pulls.body` rows into `wait_items`.
-- Verification: `just check`, `just test`, and `server-skew` pass.
+  - Maintainer `decision` waits (with choices and one `recommended: true`), Maintainer `prose` waits (free-form questions without choice bullets), Maintainer `action` / `pc` waits, and outside-party waits on both PRs and quests.
+  - `maintainer_waiting` and `afk_unsure` on `v_open_prs` and `v_quests` matching `onMaintainer` and `afkUnsure` from `quest-core`.
+  - `snapshot(..., { force: true })` overwriting an already-stored commit's `quest_snapshots` rows with populated `wait_items`.
+- Verification: `just check` and `just test` pass.

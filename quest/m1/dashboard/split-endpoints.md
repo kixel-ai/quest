@@ -13,7 +13,10 @@ Decided 2026-12-14 (maintainer, `/quest-plan`): ✅ split endpoints by view and 
 - **New endpoints in `packages/server/dashboards/pages.ts` and `packages/server/dashboards/server.ts`** (all Access-authenticated `GET`-only, bounded concurrency, per-key 60s in-flight/result cache, keeping `/reports/*` intact):
   - `GET /dashboard/attention`:
     - `pulse`: 14-day daily totals (merges, escapes, spend, sessions, gate waits) for the slim 7d/1d KPI strip.
-    - `needsMe`: open PRs and quests with `maintainer_waiting > 0` (including structured `wait_items` with choices), ordered by ready PRs first, then newest updated.
+    - `needsMe`: items requiring the maintainer across open PRs and quests:
+      - Open PRs with `maintainer_waiting > 0` (draft hand-backs or ready PRs carrying maintainer waits), OR ready PRs with `afk_unsure = true` (held for `/quest-back` review), OR ready PRs with `review_outcome = 'passed'` that are neither in GitHub's merge queue, auto-merge, nor a fresh `queue_snapshots` poll (awaiting a maintainer merge pick, such as `quest-plan/*`).
+      - Quests with `maintainer_waiting > 0` (including `decision`, `prose`, and `action`/`pc` wait kinds with structured `wait_items`).
+      - Ordered ready PRs needing a pick or AFK review first, then draft PRs with maintainer waits, then quests with maintainer waits (newest updated first within each group).
     - `ciFailing`: 7-day CI job groups with ≥50% failure rate (min 3 runs) or flagged regressions, sorted high-failure first (`(failures > 0 AND failures * 2 >= runs) DESC, regressions DESC, failures DESC`).
     - `queueBacklogs`: fresh queue polls with depth ≥ 10 or stale polls, plus open dropped PRs with their latest drop `reason`.
     - `wastedChurn`: 7-day repositories with high closed-unmerged PR counts or wasted spend (from `v_wasted_spend`).
@@ -21,7 +24,7 @@ Decided 2026-12-14 (maintainer, `/quest-plan`): ✅ split endpoints by view and 
     - `hosts` / `gaps`: active/stale host heartbeat coverage (flagging both quiet expected hosts and stale non-expected hosts), live host viewer list + interval, and non-quiet ingestion/cache staleness gaps.
     - `repoSummary`: lightweight per-repository rollup counts (draft, ready, merging, waiting, maintainer_waiting, quest counts by state, 7d merges, 7d escapes, 7d spend, archived, seeded, import count) — **no individual quest rows**.
     - `recentSessions`: last 12 sessions enriched with `pulls`, `quest`, `harness`, and fallback `model`/`effort` from `models[]` when top-level `model`/`effort` is null.
-  - `GET /dashboard/projects`: full active/archived repository rollup + milestone-level quest counts per repository (for the Projects overview & Milestone matrix) without shipping every quest file row.
+  - `GET /dashboard/projects`: full active/archived repository rollup, milestone-level quest counts per repository (for the Projects overview & Milestone matrix), and `releases` (`ui_release_propagation`, so downstream release lag stays visible once populated) without shipping every quest file row.
   - `GET /dashboard/project?repo=<owner/name>`: parameterized single-repository read (validated against admitted/known repository names, never user-supplied SQL, short-lived bounded cache) returning that repo's quests (with `wait_items`), open PRs (with `wait_items`), queue polls, queue history, queue wait/build timings, 14-day trends, open untriaged issues (when seeded), and 7-day CI jobs.
   - `GET /dashboard/models/<tab>` (`summary`, `reviewers`, `decisions`, `experiments`, `coverage`, `spend`, `quality`): each sub-tab executes only its own ClickHouse queries instead of running all 9 model queries together.
   - `GET /dashboard/system/<tab>` (`fleet`, `plans`, `ci`, `caches`, `commands`, `sources`): each sub-tab loads independently; `ci` sorts ≥50%-failing jobs first; `sources` renames duplicate `prBugs` report title to `"PR culprits and fixes"` in `queries.ts`.

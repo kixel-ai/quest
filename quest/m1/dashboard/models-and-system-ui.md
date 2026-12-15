@@ -2,7 +2,7 @@
 
 ## Goal
 
-Rebuild the **Models & Spend** and **System** tabs in `packages/server/dashboards/ui/` on top of the split per-subtab endpoints (`/dashboard/models/<tab>` and `/dashboard/system/<tab>`), fixing all remaining layout, pagination, formatting, and cross-link defects, and delete the superseded monolithic `/dashboard/{overview,watch,book,queue,cost,CI,Plans,Caches,commands,data}` endpoints from `packages/server/dashboards/`.
+Rebuild the **Models & Spend** and **System** tabs in `packages/server/dashboards/ui/` on top of the split per-subtab endpoints (`/dashboard/models/<tab>` and `/dashboard/system/<tab>`), fixing all remaining layout, pagination, formatting, and cross-link defects, and delete the superseded monolithic `/dashboard/{overview,watch,book,queue,models,cost,CI,Plans,Caches,commands,data}` endpoints from `packages/server/dashboards/`.
 
 Non-goals: modifying `/reports/*` query contracts or host-side telemetry collection.
 
@@ -25,10 +25,10 @@ Decided 2026-12-14 (maintainer, `/quest-plan`): ✅ fold `Spend` and `Quality` i
   - **Limits & Plans**: remove the dead self-link arrow on `Subscriptions`, pivot `GitHub rate limits` to 1 row per host (`Host`, `REST (core)`, `GraphQL`, `Sample age`) sorted by lowest headroom first with stale sample badges.
   - **Sources**: render `Ingestion` full-width so `Observed` and `Arrived` never clip, add spacing between status pills and reasons, and organize `Supporting reports` into collapsible searchable groups (with `prBugs` titled `"PR culprits and fixes"`).
 - **Contract cleanup**:
-  - Delete the legacy `/dashboard/{overview,watch,book,queue,cost,CI,Plans,Caches,commands,data}` entries from `packages/server/dashboards/pages.ts` and `packages/server/dashboards/server.ts`, updating `packages/server/test/pages.test.ts`, `packages/server/test/dashboard.test.ts`, and `packages/server/test/dashboard-hosts.test.ts` to cover the split endpoints cleanly.
+  - Delete the legacy `/dashboard/{overview,watch,book,queue,models,cost,CI,Plans,Caches,commands,data}` entries from `packages/server/dashboards/pages.ts` and `packages/server/dashboards/server.ts`, updating `packages/server/test/pages.test.ts`, `packages/server/test/dashboard.test.ts`, and `packages/server/test/dashboard-hosts.test.ts` to cover the split endpoints cleanly.
   - When this final UI quest lands, file a follow-up GitHub issue asking the maintainer to try the redesigned `https://kixel.quest/` after downstream deploy.
 - Verification: `just check` and `just test` pass.
 
 ## Required
 
-- [Build the 4-tab shell, Attention home page, and unified Projects workspace](/quest/m1/dashboard/attention-and-projects-ui.md) - provides the 4-tab shell and removes the last consumers of the legacy `/dashboard/*` endpoints
+- [Build the 4-tab shell, Attention home page, and unified Projects workspace](/quest/m1/dashboard/attention-and-projects-ui.md) - provides the 4-tab shell that these views mount inside
