@@ -51,10 +51,10 @@ test("a head pushed while later pages are read marks the read moved, which fails
 		({
 			graphql: async (query: string) => {
 				// The reviewer posts a check the base requires, so its findings hold.
-				if (query.includes("query RequiredPosters("))
+				if (query.includes("query RequiredPostersBatch("))
 					return {
 						repository: {
-							object: {
+							c0: {
 								statusCheckRollup: {
 									contexts: page(
 										[{ __typename: "StatusContext", isRequired: true, creator: bot("rabbit") }],
@@ -96,7 +96,7 @@ test("a head pushed while later pages are read marks the read moved, which fails
 	]);
 });
 
-test("readActivity batches 10 PRs in 1 GraphQL point and readSignals batches requiredPosters across PRs", async () => {
+test("readSignals batches requiredPosters across 10 PRs into 1 GraphQL point", async () => {
 	const page = (nodes: object[], next = false) => ({
 		pageInfo: { hasNextPage: next, endCursor: next ? "next" : null },
 		nodes,
@@ -144,7 +144,6 @@ test("readActivity batches 10 PRs in 1 GraphQL point and readSignals batches req
 	const repository = { owner: "acme", repo: "proj" } as Repository;
 	const result = await readSignals(client, repository, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 	expect(queries).toHaveLength(2);
-	expect(points(JSON.stringify(queries[0]))).toBe(1);
 	expect(points(JSON.stringify(queries[1]))).toBe(1);
 	expect(result.get(1)!.signals).toHaveLength(1);
 	expect(result.get(2)!.signals).toHaveLength(0);

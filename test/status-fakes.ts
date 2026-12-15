@@ -256,6 +256,20 @@ export function setup(
 					},
 				});
 			}
+			if (request.query.includes("query RequiredPostersBatch(")) {
+				const nodes = (options.requiredBy ?? []).map((login) => ({
+					__typename: "StatusContext",
+					isRequired: true,
+					creator: login.endsWith("[bot]")
+						? { __typename: "Bot", login: login.slice(0, -5) }
+						: { __typename: "User", login },
+				}));
+				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
+				const entries: Record<string, unknown> = {};
+				for (const match of request.query.matchAll(/\b(c\d+): object\(oid: \$o\d+\)/g))
+					entries[match[1]!] = { statusCheckRollup: { contexts } };
+				return Response.json({ data: { repository: entries } });
+			}
 			if (request.query.includes("query RequiredPosters(")) {
 				const nodes = (options.requiredBy ?? []).map((login) => ({
 					__typename: "StatusContext",

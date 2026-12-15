@@ -956,9 +956,10 @@ the rules again each full pass. GitHub's queue needs App writes to contents,
 pull requests and merge queues, plus read access to actions, checks and
 statuses. A push that carries workflow changes also needs workflow write.
 
-It polls every 60s when idle and adapts to 5-10s (backing off on low API quota)
-while a merge-queue build is active, using lightweight ETag-revalidated
-check reads between 60s full passes on the own queue. Each full pass refreshes
+It runs full passes every 60s on GitHub's merge queue and when the own queue is
+idle. While an own-queue candidate build is active, it adapts to 5-10s (backing
+off on low API quota) using lightweight ETag-revalidated check reads between 60s
+full passes. Each full pass refreshes
 the base's rules, reads open PRs and their merge queue removals since its last
 pass, and comments once on each PR the queue dropped, naming GitHub's
 reason. For a failed or timed-out `merge_group` build, it finds the PR's last

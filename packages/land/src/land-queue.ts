@@ -1082,6 +1082,7 @@ export async function ownPass(
 	const plan = await resolveQueue(repository, { base, method: queue.method }, deps, {
 		carried: (number, head) => carriedBy(state, number, head),
 		signals: cache?.signals,
+		batch: queue.batch,
 	});
 	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.

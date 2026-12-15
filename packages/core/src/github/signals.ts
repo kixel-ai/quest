@@ -285,11 +285,6 @@ async function readRequiredPosters(
 	pairs: { key: string; number: number; commit: string }[],
 ): Promise<Map<string, Set<string>>> {
 	const results = new Map<string, Set<string>>();
-	if (pairs.length === 1) {
-		const [{ key, number, commit }] = pairs;
-		results.set(key, await requiredPosters(client, repository, number, commit));
-		return results;
-	}
 	for (let start = 0; start < pairs.length; start += REQUIRED_BATCH) {
 		const batch = pairs.slice(start, start + REQUIRED_BATCH);
 		const varDecls = batch.map((_, i) => `$n${i}: Int!, $o${i}: GitObjectID!`).join(", ");

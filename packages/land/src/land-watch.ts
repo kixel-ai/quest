@@ -312,10 +312,9 @@ async function enqueueArmed(
 	pulls: ObjectValue[],
 	progress: Progress,
 	note: (text: string) => void,
-): Promise<{ lines: string[]; queued: boolean }> {
+): Promise<string[]> {
 	const output: string[] = [];
 	const refused: Record<number, string> = {};
-	let queued = false;
 	for (const pull of pulls) {
 		if (pull.autoMergeRequest == null || pull.mergeQueueEntry != null) continue;
 		// An armed pick waiting on a required approval is auto-merge's to enqueue once it arrives.
@@ -330,7 +329,6 @@ async function enqueueArmed(
 		if (enqueues.some((node) => typeof node.createdAt === "string" && node.createdAt >= armed)) continue;
 		if ((await enabledHead(github, pull, note)) !== head) continue;
 		const now = await readPull(github, string(pull.id));
-		if (now.mergeQueueEntry != null) queued = true;
 		const request = now.autoMergeRequest == null ? null : object(now.autoMergeRequest);
 		if (
 			now.state !== "OPEN" ||
@@ -351,16 +349,12 @@ async function enqueueArmed(
 				}`,
 				{ id: pull.id, sha: head },
 			);
-			queued = true;
 			output.push(`enqueued ${number} ${head}`);
 		} catch (error) {
 			if (!(error instanceof GitHubGraphQLError)) throw error;
 			// GitHub moved it first, or the head moved since this pass read it: nothing to report.
 			const fresh = await readPull(github, string(pull.id));
-			if (fresh.mergeQueueEntry != null) {
-				queued = true;
-				continue;
-			}
+			if (fresh.mergeQueueEntry != null) continue;
 			if (string(fresh.headRefOid) !== head) continue;
 			const pick = `${armed} ${head}`;
 			refused[number] = pick;
@@ -368,11 +362,48 @@ async function enqueueArmed(
 		}
 	}
 	progress.refused = refused;
-	return { lines: output, queued };
+	return output;
 }
 
 /** Whether `pull`'s description holds an unsettled `AFK (unsure)` decision, which waits on /quest-back. */
 const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "string" && afkUnsure(pull.body) > 0;
+
+/** Process-local daemon cache across watcher passes: resolved App login and clean signal checks for deep queued PRs. */
+export interface WatchCache {
+	app?: string;
+	signals?: SignalCache;
+}
+
+/**
+ * Picked PRs at the active front of GitHub's merge queue whose signals must always be read fresh: armed PRs not yet
+ * queued, entries no longer merely `QUEUED` (e.g. `AWAITING_CHECKS`, `MERGEABLE`, `LOCKED`), and the oldest `QUEUED`
+ * entry next in line.
+ */
+function frontPicked(picked: ObjectValue[]): Set<number> {
+	const front = new Set<number>();
+	let next: { number: number; enqueuedAt: string } | undefined;
+	for (const pull of picked) {
+		const number = Number(pull.number);
+		if (pull.mergeQueueEntry == null) {
+			front.add(number);
+			continue;
+		}
+		const entry = object(pull.mergeQueueEntry);
+		if (entry.state !== "QUEUED") {
+			front.add(number);
+			continue;
+		}
+		const enqueuedAt = typeof entry.enqueuedAt === "string" ? entry.enqueuedAt : "";
+		if (
+			next === undefined ||
+			enqueuedAt.localeCompare(next.enqueuedAt) < 0 ||
+			(enqueuedAt === next.enqueuedAt && number < next.number)
+		)
+			next = { number, enqueuedAt };
+	}
+	if (next !== undefined) front.add(next.number);
+	return front;
+}
 
 /**
  * Take each queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer the base
@@ -382,13 +413,6 @@ const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "strin
  * arrives before the merge ends the pick until a writer fixes or answers it and picks the PR again. A pull is read
  * again just before, so a head pushed since is left for the next pass.
  */
-/** Process-local daemon cache across watcher passes: resolved App login, clean signal checks, and current rules digest. */
-export interface WatchCache {
-	app?: string;
-	signals?: SignalCache;
-	rules?: string;
-}
-
 async function dequeueSignaled(
 	github: GitHub,
 	repository: Repository,
@@ -399,18 +423,20 @@ async function dequeueSignaled(
 	state: string,
 	now: () => number,
 	cache?: WatchCache,
-): Promise<{ lines: string[]; numbers: Set<number> }> {
+	rules?: string,
+): Promise<string[]> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
-	const numbers = new Set<number>();
+	const front = frontPicked(picked);
 	const read = await readCachedSignals(
 		github,
 		repository,
 		picked,
 		carriedOf(state, picked),
 		cache?.signals,
-		cache?.rules,
+		rules,
 		now(),
+		(pull) => !front.has(Number(pull.number)),
 	);
 	for (const pull of picked) {
 		const number = Number(pull.number);
@@ -480,17 +506,15 @@ async function dequeueSignaled(
 			if (!taken) {
 				delete progress.unsaid[number];
 				saveProgress();
-				numbers.add(number);
 				continue;
 			}
 		}
-		numbers.add(number);
 		output.push(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${signals.length > 0 ? `${signals.length} signals` : "afk-unsure"}`,
 		);
 	}
 	output.push(...(await sayUnsaid(github, repository, progress, saveProgress, now)));
-	return { lines: output, numbers };
+	return output;
 }
 
 /**
@@ -832,14 +856,6 @@ async function handle(
 	return `removed ${number} ${reason} ${verdict}`;
 }
 
-/** One pass of the GitHub merge-queue watcher: its log lines, daemon cadence state, and whether any PR is queued. */
-export interface WatchPassResult {
-	lines: string[];
-	state: PassState;
-	/** True when at least one PR is currently in GitHub's merge queue. */
-	inQueue: boolean;
-}
-
 /**
  * One pass over the base's open PRs: handle each removal from the merge queue since the last pass,
  * oldest first, and remember each one handled, so a restart neither misses nor repeats one. The
@@ -853,7 +869,8 @@ export async function watchPass(
 	recovery?: Recovery,
 	observe?: (pulls: ObjectValue[], github: GitHub) => void,
 	cache?: WatchCache,
-): Promise<WatchPassResult> {
+	rules?: string,
+): Promise<string[]> {
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
 	const path = join(options.state, "watch.json");
@@ -919,20 +936,21 @@ export async function watchPass(
 			save(path, progress);
 		}
 	}
-	const dequeued = await dequeueSignaled(
-		github,
-		repository,
-		ref,
-		pulls,
-		progress,
-		() => save(path, progress),
-		options.state,
-		() => deps.now(),
-		cache,
+	output.push(
+		...(await dequeueSignaled(
+			github,
+			repository,
+			ref,
+			pulls,
+			progress,
+			() => save(path, progress),
+			options.state,
+			() => deps.now(),
+			cache,
+			rules,
+		)),
 	);
-	output.push(...dequeued.lines);
-	const enqueued = await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text));
-	output.push(...enqueued.lines);
+	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
 	for (const [number, handled] of Object.entries(progress.handled)) {
@@ -941,17 +959,11 @@ export async function watchPass(
 	}
 	progress.since = started;
 	save(path, progress);
-	const fixed = recovery
-		? await advanceRemovals(name, { ref, sha: sha! }, options.state, recovery, deps, { kind: "github" })
-		: [];
-	output.push(...fixed);
-	const inQueue =
-		pulls.some((pull) => pull.mergeQueueEntry != null && !dequeued.numbers.has(Number(pull.number))) ||
-		enqueued.queued ||
-		fixed.some((line) => line.startsWith("requeued "));
-	// GitHub's merge queue runs CI itself and has no zero-quota ETag probe; keep full GraphQL scans on the minute cadence.
-	const passState: PassState = "idle";
-	return { lines: output, state: passState, inQueue };
+	if (recovery)
+		output.push(
+			...(await advanceRemovals(name, { ref, sha: sha! }, options.state, recovery, deps, { kind: "github" })),
+		);
+	return output;
 }
 
 /**
@@ -1107,7 +1119,6 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 		pruneLogs(ctx.state, now, ctx.deps.warn);
 		const api = new GitHub(ctx.probe);
 		const { isOwn, rules } = await branchRulesSnapshot(api, ctx.repository, ctx.base);
-		cache.rules = rules;
 		let passState: PassState;
 		if (isOwn) {
 			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps, cache);
@@ -1116,16 +1127,18 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 			passState = pass.state;
 		} else {
 			for (const line of await leaveOwnQueue(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps)) ctx.warn(line);
-			const pass = await watchPass(
+			const lines = await watchPass(
 				ctx.repository,
 				{ base: ctx.base, state: ctx.state },
 				ctx.deps,
 				ctx.queue,
 				ctx.observe,
 				cache,
+				rules,
 			);
-			for (const line of pass.lines) ctx.warn(line);
-			passState = pass.state;
+			for (const line of lines) ctx.warn(line);
+			// GitHub's merge queue runs CI itself and has no zero-quota ETag probe; keep full GraphQL scans on the minute cadence.
+			passState = "idle";
 		}
 		lastFullPassAt = ctx.deps.now();
 		return passState;
@@ -1134,8 +1147,9 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 
 /**
  * Watch the queue of `repository`'s base until the process stops: GitHub's merge queue where the base's rules have
- * one, otherwise the watcher's own, each full pass deciding from the rules. Sleeps 0 ms on immediate follow-up work,
- * adapts between 5-10s (backing off on low quota) while a build is active, and sleeps 60s when idle.
+ * one, otherwise the watcher's own, each full pass deciding from the rules. GitHub's merge queue scans on the 60s
+ * idle cadence; the watcher's own queue sleeps 0 ms on immediate follow-up work, adapts between 5-10s (backing off on
+ * low quota) with conditional ETag check polls while a candidate build is active, and sleeps 60s when idle.
  */
 export async function watch(
 	root: string,
