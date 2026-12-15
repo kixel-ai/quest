@@ -1,4 +1,4 @@
-import { collaborator } from "./collaborator";
+import { collaborator, collaboratorPermission } from "./collaborator";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
@@ -187,6 +187,8 @@ class FakePull {
 			}
 			return json(200, result);
 		}
+		if (/^\/repos\/example\/project\/collaborators\/[^/]+\/permission$/.test(url.pathname))
+			return collaboratorPermission(404);
 		if (/^\/repos\/example\/project\/branches\/[\w-]+$/.test(url.pathname)) return json(200, { protection: {} });
 		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)

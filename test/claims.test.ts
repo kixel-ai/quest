@@ -1,4 +1,4 @@
-import { collaborator } from "./collaborator";
+import { collaborator, collaboratorPermission } from "./collaborator";
 import { expect, test } from "bun:test";
 import { destination } from "../packages/cli/src/claims";
 import { permission } from "../packages/core/src/github/permission";
@@ -120,8 +120,16 @@ test("held reads no branches the caller already passed", async () => {
 	expect(requested.some((path) => path.includes("matching-refs"))).toBe(false);
 });
 
-test("only a truncated collaborator search without an exact login uses REST", async () => {
+test("any GraphQL collaborator miss falls back to REST, including empty non-truncated results", async () => {
 	const paths: string[] = [];
+	const rest: Record<string, string | number> = {
+		owner: "admin",
+		writer: "write",
+		maintainer: "maintain",
+		reader: "read",
+		gone: 404,
+		hidden: 403,
+	};
 	const github = new GitHub({
 		token: "token",
 		quota: "fail",
@@ -131,22 +139,44 @@ test("only a truncated collaborator search without an exact login uses REST", as
 		fetch: async (input, init) => {
 			const path = new URL(String(input)).pathname;
 			paths.push(path);
-			if (path !== "/graphql") return Response.json({ permission: "read" });
+			const direct = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
+			if (direct) return collaboratorPermission(rest[decodeURIComponent(direct[1]!)]);
 			const { login } = JSON.parse(String(init?.body)).variables;
-			const edges = [{ node: { login: "WRITER" }, permission: "MAINTAIN" }];
+			const edges =
+				login === "direct"
+					? [{ node: { login: "DIRECT" }, permission: "MAINTAIN" }]
+					: login === "reader"
+						? [{ node: { login: "READER-OTHER" }, permission: "ADMIN" }]
+						: [];
 			return Response.json({
-				data: { repository: { collaborators: { edges, pageInfo: { hasNextPage: login !== "write" } } } },
+				data: { repository: { collaborators: { edges, pageInfo: { hasNextPage: false } } } },
 			});
 		},
 	});
+	// A GraphQL hit resolves without touching REST.
+	expect(await permission(github, upstream, "direct")).toEqual({ kind: "write" });
+	// Repo-scoped App tokens without org `members: read` get an empty non-truncated list for org owners/team members;
+	// every miss falls back to REST to distinguish writers, readers, non-collaborators, and refusals.
+	expect(await permission(github, upstream, "owner")).toEqual({ kind: "write" });
 	expect(await permission(github, upstream, "writer")).toEqual({ kind: "write" });
-	expect(await permission(github, upstream, "write")).toEqual({ kind: "no-write", role: "no" });
-	expect(await permission(github, upstream, "other")).toEqual({ kind: "no-write", role: "read" });
+	expect(await permission(github, upstream, "maintainer")).toEqual({ kind: "write" });
+	expect(await permission(github, upstream, "reader")).toEqual({ kind: "no-write", role: "read" });
+	expect(await permission(github, upstream, "gone")).toEqual({ kind: "no-write", role: "no" });
+	expect(await permission(github, upstream, "hidden")).toEqual({ unreadable: "Must have push access" });
 	expect(paths).toEqual([
 		"/graphql",
 		"/graphql",
+		"/repos/example/project/collaborators/owner/permission",
 		"/graphql",
-		"/repos/example/project/collaborators/other/permission",
+		"/repos/example/project/collaborators/writer/permission",
+		"/graphql",
+		"/repos/example/project/collaborators/maintainer/permission",
+		"/graphql",
+		"/repos/example/project/collaborators/reader/permission",
+		"/graphql",
+		"/repos/example/project/collaborators/gone/permission",
+		"/graphql",
+		"/repos/example/project/collaborators/hidden/permission",
 	]);
 });
 test("held names a claim's author as a contributor only when GitHub says they cannot push", async () => {
@@ -176,6 +206,8 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 				requested.push(login);
 				return collaborator(login, permission[login]);
 			}
+			const rest = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
+			if (rest) return collaboratorPermission(permission[decodeURIComponent(rest[1]!)]);
 			return Response.json([]);
 		},
 	};

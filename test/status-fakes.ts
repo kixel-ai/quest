@@ -1,4 +1,4 @@
-import { collaborator } from "./collaborator";
+import { collaborator, collaboratorPermission } from "./collaborator";
 // A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
 
@@ -214,6 +214,8 @@ export function setup(
 					? Response.json({ message: "No diff" }, { status: diff })
 					: new Response(diff);
 			}
+			if (/^\/repos\/example\/project\/collaborators\/[^/]+\/permission$/.test(path.pathname))
+				return collaboratorPermission(404);
 			if (path.pathname !== "/graphql") {
 				expect(path.pathname).toBe("/repos/example/project/issues/1/events");
 				eventRequests.push(String(url));
