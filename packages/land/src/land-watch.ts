@@ -1,5 +1,6 @@
 // The merge queue watcher: notice each PR GitHub's merge queue drops unmerged, record why, and say so on it,
 // or, on a base without GitHub's merge queue, run the watcher's own batch-and-bisect queue (`land-queue.ts`).
+import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,18 +15,9 @@ import {
 	type ObjectValue,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { afkUnsure, type Repository } from "@kixel-ai/quest-core/core";
+import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import {
-	type Entry,
-	isHeld,
-	type LandMethod,
-	type Plan,
-	readCachedSignals,
-	readPull,
-	rulesDigest,
-	type SignalCache,
-} from "./land";
+import { type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
@@ -62,7 +54,7 @@ import { queueReporter, type QueueReporter } from "./land-events";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import { pruneLogs } from "./land-prune";
 import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
-import { describe } from "@kixel-ai/quest-core/github/signals";
+import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 
 export interface WatchOptions {
 	base?: string;
@@ -367,6 +359,110 @@ async function enqueueArmed(
 
 /** Whether `pull`'s description holds an unsettled `AFK (unsure)` decision, which waits on /quest-back. */
 const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "string" && afkUnsure(pull.body) > 0;
+
+/** Cached clean signal check for one deep queued PR in GitHub's merge queue. */
+export interface CleanSignalEntry {
+	head: string;
+	updatedAt: string;
+	carried: string;
+	rules: string;
+	checkedAt: number;
+}
+
+export type SignalCache = Map<number, CleanSignalEntry>;
+
+/** Revalidate clean cached signal entries periodically even when `updatedAt` and rules are unchanged. */
+export const SIGNAL_CACHE_TTL = 15 * 60_000;
+
+/** Deterministic SHA-256 digest of a base branch's active rules, for signal cache invalidation. */
+function rulesDigest(rules: ObjectValue[]): string {
+	return createHash("sha256").update(JSON.stringify(rules)).digest("hex");
+}
+
+const carriedKey = (carried: Carried | undefined) =>
+	carried ? JSON.stringify({ picked: carried.picked, heads: carried.heads }) : "";
+
+/**
+ * Read signals for picked PRs in GitHub's merge queue, reusing clean cached results only for deep `QUEUED` PRs where
+ * `cacheable(pull)` holds and the PR's head, `updatedAt`, carried heads, and base rules are unchanged within
+ * {@link SIGNAL_CACHE_TTL}. Active/front PRs always bypass the cache and clear any stale entry.
+ */
+async function readCachedSignals(
+	github: GitHub,
+	repository: Repository,
+	pulls: ObjectValue[],
+	carried: ReadonlyMap<number, Carried>,
+	cache: SignalCache | undefined,
+	rules: string | undefined,
+	now: number,
+	cacheable: (pull: ObjectValue) => boolean,
+): Promise<Map<number, { head: string; signals: Signal[] }>> {
+	const picked = new Set(pulls.map((pull) => Number(pull.number)));
+	if (cache) for (const number of cache.keys()) if (!picked.has(number)) cache.delete(number);
+	const uncached: ObjectValue[] = [];
+	const result = new Map<number, { head: string; signals: Signal[] }>();
+	for (const pull of pulls) {
+		const number = Number(pull.number);
+		const head = string(pull.headRefOid);
+		const mayCache = cacheable(pull);
+		const updatedAt = typeof pull.updatedAt === "string" ? pull.updatedAt : undefined;
+		const entry =
+			mayCache && cache && rules !== undefined && updatedAt !== undefined ? cache.get(number) : undefined;
+		if (
+			entry &&
+			entry.head === head &&
+			entry.updatedAt === updatedAt &&
+			entry.carried === carriedKey(carried.get(number)) &&
+			entry.rules === rules &&
+			now - entry.checkedAt >= 0 &&
+			now - entry.checkedAt < SIGNAL_CACHE_TTL
+		) {
+			result.set(number, { head, signals: [] });
+		} else {
+			if (!mayCache) cache?.delete(number);
+			uncached.push(pull);
+		}
+	}
+	if (uncached.length === 0) return result;
+	const uncachedCarried = new Map<number, Carried>();
+	for (const pull of uncached) {
+		const number = Number(pull.number);
+		const carry = carried.get(number);
+		if (carry) uncachedCarried.set(number, carry);
+	}
+	const read = await readSignals(
+		github,
+		repository,
+		uncached.map((pull) => Number(pull.number)),
+		uncachedCarried,
+	);
+	for (const pull of uncached) {
+		const number = Number(pull.number);
+		const head = string(pull.headRefOid);
+		const found = read.get(number);
+		if (found) result.set(number, found);
+		if (!cache || rules === undefined) continue;
+		const updatedAt = typeof pull.updatedAt === "string" ? pull.updatedAt : undefined;
+		if (
+			cacheable(pull) &&
+			updatedAt !== undefined &&
+			found !== undefined &&
+			found.head === head &&
+			found.signals.length === 0
+		) {
+			cache.set(number, {
+				head,
+				updatedAt,
+				carried: carriedKey(carried.get(number)),
+				rules,
+				checkedAt: now,
+			});
+		} else {
+			cache.delete(number);
+		}
+	}
+	return result;
+}
 
 /** Process-local daemon cache across watcher passes: resolved App login and clean signal checks for deep queued PRs. */
 export interface WatchCache {

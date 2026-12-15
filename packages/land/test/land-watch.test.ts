@@ -25,8 +25,7 @@ import {
 	type RateLimit,
 	recordRateLimit,
 } from "../src/land-daemon";
-import { createWatchIteration, SETTLE, watchPass, watchPermissions } from "../src/land-watch";
-import { SIGNAL_CACHE_TTL } from "../src/land";
+import { createWatchIteration, SETTLE, SIGNAL_CACHE_TTL, watchPass, watchPermissions } from "../src/land-watch";
 import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
 import { runnerFailure, clip } from "../src/land-watch-flaky";
 import { readRemoval, type Recovery } from "../src/land-recovery";

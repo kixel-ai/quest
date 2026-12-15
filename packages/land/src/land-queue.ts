@@ -35,7 +35,6 @@ import {
 	requiredChecks,
 	resolveQueue,
 	SETTLE_RETRIES,
-	type SignalCache,
 	unclearedPick,
 } from "./land";
 
@@ -1051,7 +1050,7 @@ export async function ownPass(
 	base: string,
 	queue: OwnQueue,
 	deps: GitHubDependencies,
-	cache?: { app?: string; signals?: SignalCache },
+	cache?: { app?: string },
 ): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
 	const app =
@@ -1081,8 +1080,6 @@ export async function ownPass(
 		);
 	const plan = await resolveQueue(repository, { base, method: queue.method }, deps, {
 		carried: (number, head) => carriedBy(state, number, head),
-		signals: cache?.signals,
-		batch: queue.batch,
 	});
 	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.
