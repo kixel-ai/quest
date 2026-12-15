@@ -56,8 +56,6 @@ export function onGitHub(
 	forkBaseTip: string | undefined;
 	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
 	forbidden: boolean;
-	/** How many of the newest statuses GitHub's listing leaves out, as a read just after a write can. */
-	lagging: number;
 	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
 	pushAccess: Record<string, boolean>;
 	privateFork: boolean;
@@ -91,7 +89,6 @@ export function onGitHub(
 		liveForkTip: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
-		lagging: 0,
 		privateFork: false,
 		pushAccess: {} as Record<string, boolean>,
 		upstreamLists: 0,
@@ -142,7 +139,7 @@ export function onGitHub(
 			return url.pathname.endsWith("/contents/quest/README.md") ? json({}) : json({}, 404);
 		if (url.pathname === "/graphql") {
 			const { query, variables } = JSON.parse(String(init?.body));
-			const { owner: at, number, sha } = variables;
+			const { owner: at, number } = variables;
 			const pulls = at === owner ? upstreamPulls : forkPulls;
 			const listed = (): FakePull[] => [
 				...pulls,
@@ -180,27 +177,6 @@ export function onGitHub(
 			if (query.includes("query QuestParent(")) return result({ object: { oid: baseTip } });
 			if (query.includes("query ReviewBase("))
 				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
-			if (query.includes("query LatestReview(")) {
-				let i = writes.statuses.length - writes.lagging - 1;
-				while (i >= 0 && (writes.statuses[i]!.sha !== sha || writes.statuses[i]!.context !== "quest review"))
-					i--;
-				const item = writes.statuses[i];
-				return result({
-					object: {
-						status: item
-							? {
-									context: {
-										id: `SC_${i + 1}`,
-										state: item.state.toUpperCase(),
-										targetUrl: item.target_url,
-										description: item.description,
-										createdAt: created[i] ?? new Date().toISOString(),
-									},
-								}
-							: null,
-					},
-				});
-			}
 			if (query.includes("query ReviewPull(")) {
 				const pr = pulls.find((p) => p.number === number);
 				return result({
@@ -265,7 +241,7 @@ export function onGitHub(
 		if (statusList && (init?.method ?? "GET") === "GET")
 			return json(
 				writes.statuses
-					.slice(0, writes.statuses.length - writes.lagging)
+					.slice()
 					.map((status, i) => ({
 						...status,
 						id: i + 1,

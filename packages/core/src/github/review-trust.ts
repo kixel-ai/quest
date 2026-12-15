@@ -46,23 +46,10 @@ export interface Security {
 /** Whether a finding's title marks it a security pass failure, which only a fix and a new review close. */
 export const securityFinding = (title: string): boolean => /^security pass:/i.test(title.trim());
 
-/**
- * The status description `quest review` sets: a contributor PR's security pass or the reviewed commit a
- * `quest review --carry` carries the pass of, its outcome, and the decision marker on a pass.
- * Open findings must stay unsuffixed so deployed readers recognize the failure.
- */
-export function attestation(
-	outcome: Outcome,
-	unrecorded = false,
-	bound?: Security | { carried: string },
-	decisions = false,
-): string {
-	const passed = outcome !== "findings open";
-	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${passed && decisions ? ", decisions" : ""}`;
-	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
-	const from =
-		bound !== undefined && "carried" in bound && passed ? `, carried from ${bound.carried.slice(0, 12)}` : "";
-	return `Review${pass}: ${outcome}${from}${suffix}`;
+/** Describe the outcome, contributor security pass and any pending decisions on a passing head. */
+export function attestation(outcome: Outcome, bound?: Security, decisions = false): string {
+	const pass = bound ? `, body ${bound.body}, security ${bound.pass}` : "";
+	return `Review${pass}: ${outcome}${outcome !== "findings open" && decisions ? ", decisions" : ""}`;
 }
 
 /**
@@ -89,12 +76,6 @@ const ATTESTED =
 	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
 	// for nothing now, so a review it attested still counts once a host upgrades.
 	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open)$/;
-
-/** The outcome of an unrecorded review status, when its description names one. */
-export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
-	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
-	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
-}
 
 // A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
 // keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
@@ -375,46 +356,6 @@ async function commitParents(github: GitHubReader, pr: PullRequest, sha: string)
 }
 
 /**
- * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to the head, or why it
- * carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff. `commits` are
- * those after `from` up to the head (`git rev-list <from>..<head>`).
- * A `quest review` status that did not pass refuses the carry when it is on one of them or set after the pass, since that
- * round's findings may hold for the head: a descendant's failed round can land before `from`'s slower pass.
- */
-export async function carriedReview(
-	github: GitHubReader,
-	pr: PullRequest & { base: string },
-	from: string,
-	commits: string[],
-): Promise<{ attested: Attested & { outcome: Exclude<Outcome, "findings open"> } } | { refused: string }> {
-	const sha = from.toLowerCase();
-	const since = new Set(commits.map((commit) => commit.toLowerCase()));
-	const statuses = await reviewStatuses(github, pr);
-	const { counted, skipped } = await countedReview(github, pr, sha, statuses, { report: false, merged: false });
-	const uncovered = uncoveredBy(sha, statuses, counted, skipped);
-	if (uncovered !== null) return { refused: `no passing review of ${sha} carries: ${uncovered}` };
-	const set = Date.parse(string(counted!.status.createdAt));
-	// A pass awaiting its post, as a carry that failed to post leaves, holds no findings.
-	const failed = statuses.find(
-		({ oid, status }) =>
-			(since.has(oid) || Date.parse(string(status.createdAt)) > set) &&
-			status.state !== "SUCCESS" &&
-			unrecordedOutcome(status.description) === null,
-	);
-	if (failed !== undefined) {
-		const which = since.has(failed.oid) ? `after ${sha}` : `set after ${sha}'s pass`;
-		return {
-			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, ${which}, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
-		};
-	}
-	const { attested } = counted!;
-	const { outcome } = attested;
-	// The gate counts no review with findings open as a pass, so this only narrows the type a carried run needs.
-	if (outcome === "findings open") return { refused: `${sha}'s review has findings open` };
-	return { attested: { ...attested, outcome } };
-}
-
-/**
  * Why the review {@link countedReview} found leaves `head` uncovered, or null when it passed and covers the head. A
  * handback names it, since the PR's checks list each status GitHub kept while the gate reads only each commit's newest,
  * and also checks its signer and diff.
@@ -556,7 +497,7 @@ export async function countedReview(
 			counted: {
 				oid: each.oid,
 				state,
-				passed: each.status.state === "SUCCESS" && !bound.unrecorded,
+				passed: each.status.state === "SUCCESS" && !bound.interim,
 				attested: bound,
 				status: each.status,
 			},
@@ -569,7 +510,7 @@ export async function countedReview(
 			if (each.status.state !== "SUCCESS") continue;
 			const bound = await boundStatus(github, pr, each.oid, each.status, !merged);
 			if (typeof bound === "string") skipped.push(bound);
-			else if (!bound.unrecorded)
+			else if (!bound.interim)
 				return {
 					counted: {
 						oid: each.oid,
@@ -676,7 +617,7 @@ async function pathProtected(
  */
 export interface Attested {
 	outcome: Outcome;
-	unrecorded: boolean;
+	interim: boolean;
 	/** The status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */
 	decisions?: true;
 	security?: Security;
@@ -761,7 +702,7 @@ async function boundStatus(
 		return `the ${REVIEW_CONTEXT} status on ${sha} attests no review quest reads: ${String(description)}`;
 	return {
 		outcome: (attested[3] ?? "findings open") as Outcome,
-		unrecorded: attested[4] !== undefined,
+		interim: attested[4] !== undefined,
 		...(attested[5] !== undefined && { decisions: true as const }),
 		...(attested[1] !== undefined && {
 			security: { body: attested[1], pass: attested[2] as Security["pass"] },

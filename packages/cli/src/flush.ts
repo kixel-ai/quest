@@ -9,6 +9,7 @@ import { hostLogsPass } from "./host-logs";
 import { questExecutable } from "./program";
 import { type QuotaDependencies, quotaPass } from "./quota";
 import { repriceIncomplete } from "./reprice";
+import { flushReviews } from "./review-queue";
 import {
 	flushRequest,
 	heartbeat,
@@ -164,6 +165,7 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, backfi
 	// Leave queued stops visible throughout a potentially long backfill, even if its caller is killed.
 	writeFileSync(passedPath(deps.env), String(deps.now()));
 	rmSync(flushRequest(deps.env), { force: true });
+	await step(() => flushReviews(deps));
 	await step(async () =>
 		(await sendPass(deps)).map((each) =>
 			each.refused

@@ -144,7 +144,7 @@ interface RunFields {
 	 */
 	order?: number;
 	/**
-	 * GitHub node ID of the interim `unrecorded` status. An acceptance checkpoint requires this ID.
+	 * GitHub node ID of the review status. An acceptance checkpoint requires this ID.
 	 * If the head moved, the reviewed run and its carry share the status set on the moved head.
 	 * The carry identifies that head and its base. Only the reviewed run holds the checkpoint.
 	 */
@@ -209,7 +209,7 @@ export interface ReviewedRun extends RunFields {
 }
 
 /**
- * A `quest review --carry` run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
+ * A carried run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
  * no rounds, and its outcome and risk are that review's.
  */
 export interface CarriedRun extends RunFields {
@@ -491,8 +491,7 @@ function reviewRun(value: unknown): ReviewRun {
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
 	if (value.checkpoint !== undefined) {
-		if (run.outcome === "findings accepted" && !run.status)
-			fail("an acceptance checkpoint needs its interim status");
+		if (run.outcome === "findings accepted" && !run.status) fail("an acceptance checkpoint needs its status");
 		if (run.outcome === "passed with no local reviewer") fail("a run without reviewers holds a checkpoint");
 		run.checkpoint = parseCheckpoint(value.checkpoint);
 		// A retry can reuse a seat. An acceptance, however, must await its own status.

@@ -437,7 +437,7 @@ test("both receivers and forge reads preserve review checkpoints", () => {
 	}
 });
 
-test("moved acceptance shares the interim status and only the reviewed head holds a checkpoint", () => {
+test("moved acceptance shares the status and only the reviewed head holds a checkpoint", () => {
 	const checkpoint = {
 		round: 1,
 		locked: true,

@@ -1,0 +1,214 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, rmSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { join } from "node:path";
+import {
+	type FindingOutcome,
+	type ReviewUpload,
+	outcomeKey,
+	parseOutcomesRefused,
+	parseReviews,
+} from "@kixel-ai/quest-core/core";
+import { requestFlush, stateDirectory, writeFailure } from "./send";
+import { lockFile } from "./lock";
+import { coverage, ingestTarget } from "./tokens";
+import { type Target, digest, readPrivateJson, writeObject } from "./user-config";
+
+type PostingDependencies = {
+	env: NodeJS.ProcessEnv;
+	fetch: typeof fetch;
+	now(): number;
+};
+
+const directory = (env: NodeJS.ProcessEnv, url: string) => join(stateDirectory(env), "reviews", digest(url));
+
+/** Pin the destination without probing the server for routine reviews. */
+export async function queueReview(
+	upload: ReviewUpload,
+	hold: boolean,
+	deps: PostingDependencies & { warn(message: string): void; queued(): void },
+): Promise<string | null> {
+	const { env, warn } = deps;
+	try {
+		const target = ingestTarget(env);
+		if (!target) return "this host has no ingest configuration";
+		parseReviews(upload);
+		const group = upload.repositoryId + "-" + upload.runs[0]!.number;
+		const dir = directory(env, target.url);
+		const path = join(dir, `${deps.now()}-${group}-${randomUUID()}.json`);
+		writeObject(path, upload);
+		if (hold) {
+			// Drain earlier rounds before an acceptance can replace them under the same server key.
+			try {
+				const { warnings, delivery } = await drain(deps, target, { group, path });
+				for (const line of warnings) warn(line);
+				if (delivery === "uploaded") return null;
+				if (delivery === "skipped") return "review upload permanently skipped";
+				warn("review upload unconfirmed; quest records flush will retry any pending review");
+			} catch (error) {
+				warn(`review still queued for quest records flush: ${String(error)}`);
+			}
+		}
+	} catch (error) {
+		const reason = `cannot queue review: ${String(error)}`;
+		warn(reason);
+		return reason;
+	}
+	deps.queued();
+	try {
+		requestFlush(env);
+	} catch (error) {
+		warn(`review queued, but cannot request a flush: ${String(error)}`);
+	}
+
+	return null;
+}
+
+/** Drain each PR in order, including when a decision hold races the scheduled pass. */
+export async function flushReviews(deps: PostingDependencies): Promise<string[]> {
+	if (!existsSync(join(stateDirectory(deps.env), "reviews"))) return [];
+	const target = ingestTarget(deps.env);
+	return target ? (await drain(deps, target)).warnings : [];
+}
+
+type Delivery = "uploaded" | "skipped" | "pending";
+
+async function drain(deps: PostingDependencies, target: Target, only?: { group: string; path: string }) {
+	let delivery: Delivery = "pending";
+	const warnings: string[] = [];
+	const dir = directory(deps.env, target.url);
+	if (!existsSync(dir)) return { warnings, delivery };
+	const groups = new Map<string, string[]>();
+	for (const name of readdirSync(dir).sort()) {
+		if (!name.endsWith(".json")) continue;
+		const group = name.split("-").slice(1, 3).join("-");
+		if (only && group !== only.group) continue;
+		const paths = groups.get(group) ?? [];
+		paths.push(join(dir, name));
+		groups.set(group, paths);
+	}
+	if (!groups.size) return { warnings, delivery };
+	const failures: string[] = [];
+	try {
+		const served = await coverage(target, deps.fetch, 5000)();
+		for (const [group, paths] of groups) {
+			const lock = join(dir, group + ".lock");
+			let release = await lockFile(lock);
+			if (only && !release) {
+				const deadline = performance.now() + 5000;
+				for (let delay = 250; !release && performance.now() < deadline; delay *= 2) {
+					await sleep(Math.min(delay, deadline - performance.now()));
+					release = await lockFile(lock);
+				}
+			}
+			if (!release) continue;
+			try {
+				for (const path of paths) {
+					if (!existsSync(path)) continue;
+					const upload = parseReviews(readPrivateJson(path));
+					try {
+						const left = await deliver(upload, target, served, deps);
+						if (!upload.runs.length && left.outcomes.length === upload.outcomes.length) continue;
+						if (path === only?.path && upload.runs.length) delivery = "uploaded";
+						if (left.outcomes.length) writeObject(path, left);
+						else rmSync(path);
+					} catch (error) {
+						if (!(error instanceof PostFailure) || !error.permanent) throw error;
+						if (path === only?.path) delivery = "skipped";
+						warnings.push(`review upload skipped: ${error.message}`);
+						rmSync(path);
+					}
+				}
+			} catch (error) {
+				// A later round of this PR must not overtake the failed one. Other PRs are independent.
+				failures.push(`${group}: ${String(error)}`);
+			} finally {
+				await release();
+			}
+		}
+		if (failures.length) throw new Error([...warnings, ...failures].join("\n"));
+		if (warnings.length) writeFailure(deps.env, warnings.join("\n"));
+		return { warnings, delivery };
+	} catch (error) {
+		const message = `review uploads await quest records flush: ${String(error)}`;
+		writeFailure(deps.env, message);
+		throw new Error(message);
+	}
+}
+
+// A fork losing coverage cannot block posting an upstream round that settled one of its findings.
+async function deliver(
+	upload: ReviewUpload,
+	target: Target,
+	served: Set<string>,
+	deps: PostingDependencies,
+): Promise<ReviewUpload> {
+	for (const run of upload.runs)
+		if (!served.has(run.repository.toLowerCase()))
+			throw new PostFailure(`${target.url} does not serve ${run.repository}`, true);
+	const left = upload.outcomes.filter((each) => !served.has(each.repository.toLowerCase()));
+	let outcomes = upload.outcomes.filter((each) => served.has(each.repository.toLowerCase()));
+	while (upload.runs.length || outcomes.length) {
+		try {
+			await sendReviews(target.url + "/ingest", target.token, deps, { ...upload, outcomes });
+			break;
+		} catch (error) {
+			if (!(error instanceof PostFailure)) throw error;
+			const refused = new Set(error.refused.map(outcomeKey));
+			const kept = outcomes.filter((each) => !refused.has(outcomeKey(each)));
+			if (kept.length === outcomes.length) throw error;
+			left.push(...outcomes.filter((each) => refused.has(outcomeKey(each))));
+			outcomes = kept;
+		}
+	}
+	return { repositoryId: upload.repositoryId, runs: [], outcomes: left };
+}
+
+class PostFailure extends Error {
+	constructor(
+		message: string,
+		readonly permanent: boolean,
+		readonly refused: FindingOutcome[] = [],
+	) {
+		super(message);
+	}
+}
+
+/** Make one upload attempt. Transient failures wait for the next records pass. */
+export async function sendReviews(
+	url: string,
+	token: string,
+	deps: { fetch: typeof fetch },
+	upload: ReviewUpload,
+): Promise<void> {
+	parseReviews(upload);
+	const endpoint = `${url}/reviews`;
+	const response = await deps.fetch(endpoint, {
+		signal: AbortSignal.timeout(5000),
+		method: "POST",
+		// The token is Kixel Quest's alone, so it follows no redirect elsewhere.
+		redirect: "error",
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: "application/json",
+			"Content-Type": "application/json",
+			"User-Agent": "quest",
+		},
+		body: JSON.stringify(upload),
+	});
+	const text = await response.text();
+	if (response.ok) return;
+	let why = text.slice(0, 500);
+	let body: unknown = null;
+	try {
+		body = JSON.parse(text);
+		const error = (body as { error?: unknown } | null)?.error;
+		if (typeof error === "string") why = error;
+	} catch {}
+	const refused = response.status === 422 ? parseOutcomesRefused(body) : null;
+	throw new PostFailure(
+		`${endpoint} answered HTTP ${response.status}: ${why}`,
+		[400, 409, 413, 422].includes(response.status),
+		refused?.outcomes,
+	);
+}

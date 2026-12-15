@@ -101,5 +101,5 @@ fakes("quest review only needs REST for the status writes on an uncontested head
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 	const run = await quest("--root", repo, "review");
 	expect(run.code, run.stderr).toBe(0);
-	expect(writes.statuses.map((row) => row.state)).toEqual(["failure", "success"]);
+	expect(writes.statuses.map((row) => row.state)).toEqual(["success"]);
 });

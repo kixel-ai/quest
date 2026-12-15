@@ -1828,7 +1828,7 @@ describe("merge --land of a head changing a protected path", () => {
 			pull.author = { login: "stranger", association: "NONE" };
 			review(pull, HEAD);
 			pull.statuses[HEAD]!.state = "FAILURE";
-			pull.statuses[HEAD]!.description = attestation("findings open", false, {
+			pull.statuses[HEAD]!.description = attestation("findings open", {
 				body: await bodyDigest(body),
 				pass,
 			});
@@ -1925,13 +1925,7 @@ describe("merge --land of a head changing a protected path", () => {
 			);
 			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
 			const refusal = await refused(land_(pull));
-			expect(refusal).toContain(`the quest review status says ${outcome}, unrecorded`);
-			if (outcome === "findings accepted") {
-				expect(refusal).toContain("if the saved review still applies to the current diff");
-				expect(refusal).toContain("Otherwise run quest review --base <remote>/<base> for a fresh review");
-			} else {
-				expect(refusal).toContain("rerun quest review --base <remote>/<base> in the checkout that reviewed it");
-			}
+			expect(refusal).toContain("a failing quest review needs another quest review round");
 			expect(pull.writes).toEqual([]);
 		},
 	);
