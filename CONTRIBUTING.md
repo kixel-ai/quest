@@ -39,11 +39,11 @@ A PR lands once a maintainer's local `quest review` passes its head, or the
 maintainer accepts its open findings with `quest review --accept`, as
 `/quest-merge` counts it.
 
-PRs land on `main` through GitHub's merge queue, one PR at a time, as squash commits.
+PRs land on `main` through Kixel Quest's queue (`quest-queue/main/candidate`), as squash commits.
 Queue the reviewed head with `quest merge <pr> --land <sha>` (`/quest-merge` does this).
 No online reviewer's approval is required, and none is waited for.
-The required `Queue` check skips on pull requests; the merge group runs `just gate` against the base on the self-hosted runner, which skips the tests in `quest.toml` that the change cannot affect.
-That build lives in `.github/workflows/queue-build.yml`, which the merge group calls from `main`, so a PR's edit to it runs only after the PR lands.
+Pull requests run no CI stub; the queue builds each candidate with `just gate` against the base on the self-hosted runner (reporting `Queue build / Build`), which skips the tests in `quest.toml` that the change cannot affect.
+That build lives in `.github/workflows/queue-build.yml`, which `queue.yml` calls from `main`, so a PR's edit to it runs only after the PR lands.
 The admin bypass of `main`'s ruleset is for emergencies.
 
 The package stays `private`; GitHub releases will ship the `quest` binary.

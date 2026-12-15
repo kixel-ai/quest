@@ -1,27 +1,22 @@
 name: Queue
 
-# GitHub's merge queue tests each picked PR on top of main, one at a time, on
-# the host's self-hosted runner, and merges exactly the tree it tested. When the
-# queue drops a PR, kixel-ai/quest's queue watcher on the host runs the land
-# fixer and re-enqueues it at the back of the queue.
+# Kixel Quest's queue squashes its picks in order onto `main` and pushes that
+# candidate to `quest-queue/main/candidate`. This workflow builds each push
+# there on the host's self-hosted runner, and the queue fast-forwards `main` to
+# the candidate once its required checks pass. When the queue drops a PR,
+# kixel-ai/quest's queue watcher on the host runs the land fixer and re-enqueues
+# it at the back of the queue. A push there runs `main`'s build on the runner,
+# so only the queue and admins may write that branch, which its ruleset
+# enforces. The next candidate's push replaces the last one.
 #
-# Kixel Quest's queue, which replaces it once main's ruleset requires the
-# unreported `quest land` check, squashes its picks in order onto main and
-# pushes that candidate to `quest-queue/main/candidate`. This workflow builds
-# each push there the same way and reports `Queue` on the candidate's commit,
-# and the queue fast-forwards main to the candidate once its required checks
-# pass. A push there runs main's build on the runner, so only the queue and
-# admins may write that branch, which its ruleset enforces. The next
-# candidate's push replaces the last one.
+# `main`'s ruleset requires `Queue build / Build` beside the unreported `quest
+# land` context, and the queue evaluates `Queue build / Build` on the candidate
+# commit, so pull requests need no stub workflow: only the queue's build runs
+# code, and only a maintainer's pick enters the queue.
 #
-# `main`'s ruleset requires this workflow's `Queue` context. On a pull request,
-# queue-pr.yml reports it as skipped; only the queue's build runs code, and
-# only a maintainer's pick enters either queue.
-#
-# A repository without GitHub's merge queue, such as a private one on GitHub
-# Team, lands through the watcher's own queue instead. Its base keeps requiring
-# the unreported `quest land` context, and its queue workflow, under any name,
-# also builds the watcher's queue branch:
+# Any repository landing through the watcher's queue uses the same pattern: its
+# base requires the unreported `quest land` context beside its queue checks, and
+# its queue workflow builds the watcher's queue branch:
 #
 #   push:
 #     branches: ["quest-queue/**"]
@@ -31,11 +26,8 @@ name: Queue
 # or under `--method merge` one pick's merge commit on the base. Take the diff
 # base from `git merge-base <base> HEAD` (or `compare/<base>...$SHA`), not
 # `HEAD^2`. The base's required checks besides `quest land`, reported on the
-# candidate's tip, decide whether its picks land, so the `Queue` report posts
-# the build's result there, as this repository's own candidate does above.
+# candidate's tip, decide whether its picks land.
 on:
-  merge_group:
-    types: [checks_requested]
   push:
     branches: [quest-queue/main/candidate]
 
@@ -43,23 +35,23 @@ permissions:
   contents: read
   pull-requests: read
 
-# No concurrency group: each merge group has its own ref, so its run never has
-# another to replace, and cancelling one would report `Queue` cancelled. Every
-# candidate shares one ref, where a rerun of an old candidate's run would cancel
-# the current one's build, so Kixel Quest cancels the runs of a candidate it
-# gave up on by their commit instead.
+# No concurrency group: every candidate shares one ref, where a rerun of an old
+# candidate's run would cancel the current one's build, so Kixel Quest cancels
+# the runs of a candidate it gave up on by their commit instead.
 
 jobs:
-  # The build, and the `Queue` context main's ruleset requires, run in
-  # queue-build.yml so the `public` runner group's allowlist can admit that
-  # workflow alone; see that file. Only post needs a GitHub-hosted runner, so
-  # landing never waits on one. It calls main's copy, not the merge group's or
-  # candidate's, since the allowlist admits that workflow only at
-  # refs/heads/main: a PR's edit to queue-build.yml runs only after it lands.
+  # The build, whose `Queue build / Build` context `main`'s ruleset requires,
+  # runs in queue-build.yml so the `public` runner group's allowlist can admit
+  # that workflow alone; see that file. Only post needs a GitHub-hosted runner,
+  # so landing never waits on one. It calls `main`'s copy, not the candidate's,
+  # since the allowlist admits that workflow only at refs/heads/main: a PR's
+  # edit to queue-build.yml runs only after it lands.
   build:
     name: Queue build
     uses: kixel-ai/quest/.github/workflows/queue-build.yml@main # zizmor: ignore[unpinned-uses] the `public` group's allowlist admits only main's copy; see above.
-    # The build's report job posts the required `Queue` check run itself.
+    # Keep `checks: write` until the `report` job removal in queue-build.yml
+    # lands on `main`: this candidate calls `queue-build.yml@main`, which still
+    # requests `checks: write`. Once landed, delete this permissions override.
     permissions:
       contents: read
       pull-requests: read

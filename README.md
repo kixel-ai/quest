@@ -382,10 +382,11 @@ branch in the way, or work on the branch), 2 for invalid arguments, and 1 for ot
 failures. On GitHub it
 uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
 
-Draft claims are placeholders. This repository's only PR check is the required
-`Queue`, skipped on the PR; its `Queue` workflow runs the checks when a reviewed
-head enters GitHub's merge queue. Platform verification runs after pushes to
-`main` and daily.
+Draft claims are placeholders. Pull requests run no CI stub: this repository
+lands through Kixel Quest's queue on `quest-queue/main/candidate`, where
+`Queue` runs `Queue build / Build` (see [CONTRIBUTING.md](CONTRIBUTING.md) and
+`--candidate-check` below). Platform verification runs after pushes to `main`
+and daily.
 
 ## Check a quest's PR
 
@@ -920,22 +921,17 @@ The commands accept the same PR argument and authentication as
 `quest wait`, and exit 0 when done, 3 when refused, 2 for invalid arguments,
 and 1 for other failures.
 
-This repository lands through GitHub's merge queue. Its required `Queue` check
-passes a merge group only when the group's build, `just gate`
-on the self-hosted runner, passes. It skips pull requests. The internal
-watcher reports dropped picks on the PR.
-
-It is moving to Kixel Quest's queue, which squashes its picks in order onto
-`main` and pushes that candidate to `quest-queue/main/candidate`. The same
-build runs on each push there, checking every pick's quest with the base's
-`quest check` and running `just gate` against the base once for the whole
-candidate, and reports `Queue` on the candidate's commit; the queue
-fast-forwards `main` to a candidate whose required checks pass; there, unlike on
-a PR head, a required check run passes only on `success`, so one a pick makes
-skip or conclude neutral fails it. Once `main`'s
-ruleset requires `quest land` in place of GitHub's merge queue, an admin lands
-an emergency fix, such as one for a deploy that broke the queue, by merging its
-PR past the ruleset after running `just ci` on its head:
+This repository lands through Kixel Quest's queue (see
+[CONTRIBUTING.md](CONTRIBUTING.md) and `--candidate-check` below), which
+squashes its picks in order onto `main` and pushes that candidate to
+`quest-queue/main/candidate`. `.github/workflows/queue.yml` runs on each push
+there, checking every pick's quest with the base's `quest check` and running
+`just gate` against the base once for the whole candidate (`Queue build /
+Build`); the queue fast-forwards `main` to a candidate whose required checks
+pass; there, unlike on a PR head, a required check run passes only on
+`success`, so one a pick makes skip or conclude neutral fails it. An admin
+lands an emergency fix, such as one for a deploy that broke the queue, by
+merging its PR past the ruleset after running `just ci` on its head:
 `gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,
 so the queue's fast-forward stays the only direct push to `main`, and the merge
 deploys as any other does.
