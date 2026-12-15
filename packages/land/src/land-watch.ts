@@ -17,7 +17,7 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import { type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
@@ -70,6 +70,8 @@ export interface WatchOptions {
 	refuseForks?: boolean;
 	/** On the own queue, the most picks one candidate builds and lands together. */
 	batchSize: number;
+	/** On the own queue, required check contexts produced only on the candidate branch, omitted from PR-head admission. */
+	candidateChecks?: readonly CandidateCheck[];
 }
 
 /**
@@ -1304,6 +1306,7 @@ export async function watch(
 			batch: options.batchSize,
 			timeout: options.timeout,
 			refuseForks: options.refuseForks === true,
+			...(options.candidateChecks?.length ? { candidateChecks: options.candidateChecks } : {}),
 			token,
 			read,
 		};

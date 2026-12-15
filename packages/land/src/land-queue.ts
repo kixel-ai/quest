@@ -21,6 +21,7 @@ import { contains, git, tryGit } from "../../cli/src/land";
 import {
 	baseRemote,
 	BOT,
+	type CandidateCheck,
 	causedByRefusal,
 	eject,
 	ejection,
@@ -90,6 +91,8 @@ export interface OwnQueue extends Recovery {
 
 	/** Eject picks whose head is outside the repository before their build is pushed, for a private queue runner. */
 	refuseForks?: boolean;
+	/** Required check contexts on the watched base explicitly classified as candidate-only for pick admission. */
+	candidateChecks?: readonly CandidateCheck[];
 	/** Whether this process has pruned the queue branches an earlier one left behind. */
 	pruned?: boolean;
 	/** Each waiting pick's `head base` this process last checked against the base, so it checks and logs once per pair. */
@@ -1080,6 +1083,7 @@ export async function ownPass(
 		);
 	const plan = await resolveQueue(repository, { base, method: queue.method }, deps, {
 		carried: (number, head) => carriedBy(state, number, head),
+		candidateChecks: queue.candidateChecks,
 	});
 	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.

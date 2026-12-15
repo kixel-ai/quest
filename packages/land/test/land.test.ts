@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { ACTIONS_APP, type Pull } from "../../../test/github";
 import { commandEnvironment } from "../../cli/src/land";
-import { UPHELD, mergeBase, resolveQueue } from "../src/land";
+import { UPHELD, mergeBase, parseCandidateCheck, resolveCandidateChecks, resolveQueue } from "../src/land";
 
 import { pin } from "../../core/src/github/land";
 import { GitHub, requirements } from "../../core/src/github/client";
@@ -472,6 +472,175 @@ describe("quest land", () => {
 		);
 		forge.repo.mergeMethods = ["merge"];
 		await expect(resolveQueue(REPOSITORY, SQUASH, deps)).rejects.toThrow("does not allow squash merges");
+	});
+
+	test("parseCandidateCheck parses unqualified, app-pinned, and any-source specs and rejects invalid ones", () => {
+		expect(parseCandidateCheck("Queue")).toEqual({ name: "Queue", source: "unique" });
+		expect(parseCandidateCheck("ci: build/linux")).toEqual({ name: "ci: build/linux", source: "unique" });
+		expect(parseCandidateCheck("Queue (from app 15368)")).toEqual({
+			name: "Queue",
+			source: "pinned",
+			app: 15368,
+		});
+		expect(parseCandidateCheck("Main queue (from app any)")).toEqual({
+			name: "Main queue",
+			source: "pinned",
+			app: null,
+		});
+		for (const invalid of [
+			"",
+			"   ",
+			"quest land",
+			"quest land (from app any)",
+			"quest land (from app 15368)",
+			" (from app 15368)",
+			"Queue (from app )",
+			"Queue (from app 0)",
+			"Queue (from app -1)",
+			"Queue (from app abc)",
+			"Queue (from app 99999999999999999999)",
+		])
+			expect(() => parseCandidateCheck(invalid)).toThrow();
+	});
+
+	test("admits clean picks missing explicitly classified candidate-only checks while enforcing PR-head checks, workflows, and approvals", async () => {
+		const forge = new Forge();
+		const CI = ".github/workflows/pr.yml";
+		forge.repo.required = ["quest land"];
+		forge.repo.rules = [
+			{
+				type: "required_status_checks",
+				ruleset_id: 2,
+				parameters: {
+					required_status_checks: [
+						{ context: "Queue", integration_id: ACTIONS_APP },
+						{ context: "lint", integration_id: 99 },
+					],
+				},
+			},
+			{ type: "workflows", ruleset_id: 2, parameters: { workflows: [{ path: CI, repository_id: 10 }] } },
+			{ type: "pull_request", ruleset_id: 2, parameters: { required_review_thread_resolution: true } },
+		];
+		const baseRuns = [
+			{ name: "lint", conclusion: "SUCCESS", url: "u", app: 99 },
+			{ name: "pr-job", conclusion: "SUCCESS", url: "u", workflow: CI },
+		];
+		// Clean pick missing only candidate-only Queue is admitted.
+		forge.pull("Clean candidate-only", { "1.txt": "1\n" }, { pull: { runs: baseRuns } });
+		// Missing PR-head lint still waits.
+		forge.pull("Missing lint", { "2.txt": "2\n" }, { pull: { runs: [baseRuns[1]!] } });
+		// Wrong-app lint still waits.
+		forge.pull(
+			"Wrong app lint",
+			{ "3.txt": "3\n" },
+			{ pull: { runs: [{ name: "lint", conclusion: "SUCCESS", url: "u", app: ACTIONS_APP }, baseRuns[1]!] } },
+		);
+		// Failing PR-head lint still ejects.
+		forge.pull(
+			"Failed lint",
+			{ "4.txt": "4\n" },
+			{ pull: { runs: [{ name: "lint", conclusion: "FAILURE", url: "u", app: 99 }, baseRuns[1]!] } },
+		);
+		// Missing required workflow still waits.
+		forge.pull("Missing workflow", { "5.txt": "5\n" }, { pull: { runs: [baseRuns[0]!] } });
+		// Missing PR approval still waits.
+		forge.pull("Unapproved", { "6.txt": "6\n" }, { pull: { runs: baseRuns, review: "REVIEW_REQUIRED" } });
+		// Unresolved review thread still ejects.
+		forge.pull(
+			"Unresolved",
+			{ "7.txt": "7\n" },
+			{ pull: { runs: baseRuns, threads: [{ path: "7.txt", line: 1, resolved: false, comments: [] }] } },
+		);
+
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps(), {
+			candidateChecks: [parseCandidateCheck("Queue")],
+		});
+		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
+		expect(plan.eject.map((item) => [item.number, item.reason])).toEqual([
+			[4, "failed_checks"],
+			[7, "unresolved_conversations"],
+		]);
+		expect(plan.waiting?.map(({ entry, pending, approval }) => [entry.number, pending, approval])).toEqual([
+			[2, ["lint (from app 99)"], false],
+			[3, ["lint (from app 99)"], false],
+			[5, [`upstream/project:${CI}`], false],
+			[6, [], true],
+		]);
+	});
+
+	test("unknown or ambiguous candidate-only declarations waive nothing and keep picks waiting", async () => {
+		const forge = new Forge();
+		forge.repo.required = ["quest land"];
+		forge.repo.rules = [
+			{
+				type: "required_status_checks",
+				ruleset_id: 2,
+				parameters: {
+					required_status_checks: [
+						{ context: "Queue", integration_id: ACTIONS_APP },
+						{ context: "Queue", integration_id: 99 },
+					],
+				},
+			},
+		];
+		forge.pull("No checks", { "1.txt": "1\n" }, { pull: { runs: [] } });
+		forge.pull(
+			"App 99 only",
+			{ "2.txt": "2\n" },
+			{ pull: { runs: [{ name: "Queue", conclusion: "SUCCESS", url: "u", app: 99 }] } },
+		);
+
+		const run = async (specs: string[]) => {
+			const warnings: string[] = [];
+			const deps = { ...(await forge.deps()), warn: (message: string) => void warnings.push(message) };
+			const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, deps, {
+				candidateChecks: specs.map(parseCandidateCheck),
+			});
+			return { plan, warnings };
+		};
+
+		// Unqualified name matches two required sources -> ambiguous -> neither waived -> both keep waiting.
+		const ambiguous = await run(["Queue"]);
+		expect(ambiguous.plan.queue).toEqual([]);
+		expect(ambiguous.plan.waiting?.map(({ entry, pending }) => [entry.number, pending])).toEqual([
+			[1, [`Queue (from app ${ACTIONS_APP})`, "Queue (from app 99)"]],
+			[2, [`Queue (from app ${ACTIONS_APP})`]],
+		]);
+		expect(ambiguous.warnings).toEqual([
+			'quest land: candidate-only check Queue is ambiguous on upstream/project\'s main; pin it with "(from app <id|any>)"',
+		]);
+
+		// Ambiguous unqualified declaration alongside a pinned one still refuses to waive that context name.
+		const mixedAmbiguous = await run(["Queue", `Queue (from app ${ACTIONS_APP})`]);
+		expect(mixedAmbiguous.plan.queue).toEqual([]);
+		expect(mixedAmbiguous.plan.waiting).toHaveLength(2);
+
+		// Unknown context name or wrong app ID -> waives nothing -> keeps waiting.
+		const unknown = await run(["Other", "Queue (from app 777)", "Queue (from app any)"]);
+		expect(unknown.plan.queue).toEqual([]);
+		expect(unknown.plan.waiting).toHaveLength(2);
+		expect(unknown.warnings).toHaveLength(3);
+
+		// Pinning the exact App disambiguates: waives only ACTIONS_APP while still requiring app 99 on the PR head.
+		const pinned = await run([`Queue (from app ${ACTIONS_APP})`]);
+		expect(pinned.warnings).toEqual([]);
+		expect(pinned.plan.queue.map((entry) => entry.number)).toEqual([2]);
+		expect(pinned.plan.waiting?.map(({ entry, pending }) => [entry.number, pending])).toEqual([
+			[1, ["Queue (from app 99)"]],
+		]);
+
+		// Programmatic invalid entries (empty, quest land, non-positive app) also waive nothing.
+		expect(
+			resolveCandidateChecks(
+				[{ name: "Queue", app: ACTIONS_APP }],
+				[
+					{ name: "", source: "unique" },
+					{ name: "quest land", source: "unique" },
+					{ name: "Queue", source: "pinned", app: 0 },
+					{ name: "queue", source: "unique" },
+				],
+			),
+		).toMatchObject({ candidateOnly: [], ambiguous: [] });
 	});
 });
 
