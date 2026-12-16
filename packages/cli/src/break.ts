@@ -91,7 +91,7 @@ type Proposal = Probe | { kind: "clean"; contract: string };
 const verdicts = ["upheld", "intended change", "unsupported assumption", "confirmed fix"] as const;
 type Ruling = { verdict: (typeof verdicts)[number]; reason: string };
 type Result = { evidence: string; decision?: Ruling } & (
-	{ verdict: "clean" } | { verdict: "reproduced"; probe: Probe }
+	{ verdict: "clean"; inconclusive?: string } | { verdict: "reproduced"; probe: Probe }
 );
 type Options = {
 	root: string;
@@ -174,12 +174,16 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 	const command = linux ? ["env", "-u", "XDG_RUNTIME_DIR", "--", ...args] : args;
 	const child = spawn(exe, [...prefix, "gate", "--", ...command], {
 		cwd,
-		env: linux ? { ...env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : env,
-		stdio: ["ignore", "pipe", "pipe"],
+		env: { ...env, QUEST_BREAK_GATE: "1", ...(linux && { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR }) },
+		stdio: ["ignore", "pipe", "pipe", "ipc"],
+	});
+	let status: unknown;
+	child.once("message", (value) => {
+		status = value;
 	});
 	let tail = "";
 	let matched = false;
-	for (const pipe of [child.stdout, child.stderr]) {
+	for (const pipe of [child.stdout!, child.stderr!]) {
 		let overlap = "";
 		pipe.setEncoding("utf8");
 		pipe.on("data", (chunk: string) => {
@@ -202,6 +206,7 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 		});
 		runtime.signal.throwIfAborted();
 		if (code === null) throw new BreakIncomplete(`${failure ? "test" : "build"} gate terminated by signal`);
+		if (status !== code) throw new BreakIncomplete(`${failure ? "test" : "build"} gate failed`);
 		return { args, code, tail, matched };
 	} finally {
 		runtime.signal.removeEventListener("abort", stop);
@@ -370,7 +375,7 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 	}
 	try {
 		let correction = "";
-		let unresolved: { evidence: string; reason: string } | undefined;
+		let unresolved: { evidence: string; reason: string; outage: boolean } | undefined;
 		const target = original
 			? "Recheck ONLY this previously upheld defect. Adapt the test to the new head. Preserve the original assertion and contract. A clean answer cannot resolve it. Original evidence: " +
 				JSON.stringify(original)
@@ -384,9 +389,9 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 			);
 			const session = sessions.at(-1)!;
 			if (probe.kind === "clean") {
-				if (unresolved) throw new BreakIncomplete("correction withdrew unresolved claim: " + unresolved.reason);
 				if (original) throw new BreakIncomplete("recheck: clean proposal cannot resolve a prior defect");
-				session.verdict = "clean";
+				if (!unresolved?.outage) session.verdict = "clean";
+				if (unresolved) break;
 				return { verdict: "clean", evidence: probe.contract };
 			}
 			const observed = await reproduce(root, head, probe, runtime).catch(failedAt("head probe"));
@@ -415,11 +420,15 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 				control.code === observed.code;
 			if (!(original && passed) && (!fails || (control && (control.stage !== "test" || control.code !== 0)))) {
 				const invalid = passed || malformed || sameFailure;
-				if (invalid && !original) session.verdict = "clean";
-				if (!invalid)
+				const result = control ?? observed;
+				// Only ordinary command exits can settle an unverified claim as inconclusive.
+				const outage = !invalid && (result.stage === "patch" || result.code >= 124);
+				if (!original && !outage) session.verdict = "clean";
+				if (!invalid && !unresolved?.outage)
 					unresolved = {
 						evidence,
-						reason: control ? "base " + describe(control) : "head " + describe(observed),
+						reason: (control ? "base " : "head ") + describe(result),
+						outage,
 					};
 				if (attempt === 1 && !original && !unresolved) return { verdict: "clean", evidence };
 				correction = "Correct or withdraw this unverified claim based on the observations: " + evidence;
@@ -447,6 +456,8 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 			session.verdict = "clean";
 			return { verdict: "clean", evidence, decision };
 		}
+		if (!original && unresolved && !unresolved.outage)
+			return { verdict: "clean", evidence: unresolved.evidence, inconclusive: unresolved.reason };
 		throw new BreakIncomplete("correction exhausted: " + (unresolved?.reason ?? "prior defect remains unresolved"));
 	} finally {
 		for (const {
@@ -490,6 +501,11 @@ function report(result: Result, cached: boolean, reveal = false) {
 							})
 						: " (evidence withheld)"
 					: ""),
+		};
+	if (result.inconclusive)
+		return {
+			verdict: cached ? ("skipped" as const) : ("inconclusive" as const),
+			summary: (cached ? "inconclusive: " : "") + "correction exhausted: " + result.inconclusive,
 		};
 	return {
 		verdict: cached ? ("skipped" as const) : ("clean" as const),

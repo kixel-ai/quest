@@ -3153,7 +3153,7 @@ runner.** `quest review` itself still executes no project code.
 
 Regressions must pass on the merge base. The tiebreaker checks failures
 against the goal and documented guarantees. An upheld violation exits 1
-and blocks readiness. A dismissal needs no acceptance. Clean and skipped
+and blocks readiness. A dismissal needs no acceptance. Clean, inconclusive and skipped
 checks exit 0, invalid input exits 2 and incomplete checks exit 3. On exit 3,
 stderr names the phase and gives a short reason without printing probe commands,
 model replies or probe output. Failed cleanup is reported separately. It
@@ -3168,10 +3168,15 @@ from transcript and decision uploads. Ambiguous or unknown callers still get
 the verdict. If evidence is withheld, open a hook-recorded Codex session in the same clone and run the evidence command there. Session metrics continue. Never copy raw evidence into a handoff.
 
 After one correction, passing tests, matching regression failures on both
-revisions and demonstrably malformed tests can be discarded. Ambiguous
-failures stay incomplete. Outstanding defects are replayed even outside the
-pilot. A stale test on a new head needs a targeted replacement that the
-advisor verifies against the original defect.
+revisions and demonstrably malformed tests can be discarded. If a new claim
+still lacks a reproducer because a build failed or a test failed unexpectedly
+on either revision, the result is `inconclusive`. This includes withdrawals.
+Quest caches the result and records those breaker sessions as `clean` because
+no defect was verified. Only command exits 1–123 confirmed by the gate qualify.
+Gate failures, possible timeouts, unresolved patch errors and model outages
+stay incomplete. Outstanding defects are replayed even outside the pilot.
+A stale test on a new head needs a targeted replacement that the advisor
+verifies against the original defect.
 
 ### Review a commit range offline
 

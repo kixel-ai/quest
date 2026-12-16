@@ -102,9 +102,24 @@ function auto() {
 		run: () => questFrom(runtime.entry, "--root", root, "break", "--auto", "--base", "origin/main", "7"),
 	};
 }
+for (const [reason, change] of [
+	["head build exited 1", { build: ["sh", "-c", "echo private >&2; exit 1"] }],
+	["head test exited 101 without the expected failure", { test: ["sh", "-c", "echo private; exit 101"] }],
+	["base test exited 1 without the expected failure", { test: ["sh", "-c", "sh probe.sh; exit 1"] }],
+] as const) {
+	fakes("auto caches an inconclusive correction for " + reason, async () => {
+		const { run } = auto();
+		stubEnv("FAKE_ASK", JSON.stringify({ ...probe, ...change }));
+		const summary = "correction exhausted: " + reason + "\n";
+		expect(await run()).toEqual({ code: 0, stdout: "inconclusive " + summary, stderr: "" });
+		stubEnv("FAKE_ASK", "{}");
+		expect(await run()).toEqual({ code: 0, stdout: "skipped inconclusive: " + summary, stderr: "" });
+	});
+}
 fakes("auto reports an unresolved build after correction without printing commands or output", async () => {
 	const { run } = auto();
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, build: ["sh", "-c", "echo private >&2; exit 124"] }));
+	stubEnv("FAKE_CORRECTION", JSON.stringify({ ...probe, build: ["false"] }));
 	expect(await run()).toEqual({
 		code: 3,
 		stdout: "",
@@ -397,20 +412,21 @@ fakes("a passing same-head replay retains the upheld defect", async () => {
 	const { target, runtime, bin } = fixture();
 	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "private" }));
 	expect((await checkBreaker(target, runtime)).verdict).toBe("reproduced");
-	write(bin, "pass.js", "process.exit(0)");
+	write(bin, "pass.js", "process.send(0)");
 	await expect(
 		checkBreaker(target, { ...runtime, entry: [join(bin, "pass.js"), process.execPath] }, true),
 	).rejects.toThrow("same-head replay: test passed, prior defect retained");
 	expect((await checkBreaker(target, runtime)).verdict).toBe("reproduced");
 });
 
-fakes("a base setup failure stays distinct from the head failure", async () => {
+fakes("a withdrawn base build failure stays distinct from the head failure", async () => {
 	const { target, runtime } = fixture();
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, build: ["grep", "-q", "x = 2", "src/lib.ts"] }));
 	stubEnv("FAKE_CORRECTION", JSON.stringify({ kind: "clean", contract: "private" }));
-	await expect(checkBreaker(target, runtime)).rejects.toThrow(
-		"correction withdrew unresolved claim: base build exited 1",
-	);
+	expect(await checkBreaker(target, runtime)).toEqual({
+		verdict: "inconclusive",
+		summary: "correction exhausted: base build exited 1",
+	});
 });
 
 fakes("PR revalidation rejects a clean run without exposing the underlying error", async () => {
@@ -467,12 +483,20 @@ fakes("correction alone gets credit, with a match before the diagnostic tail", a
 		{ base: fork, role: "advising" },
 	]);
 });
-fakes("ambiguous failures cannot be withdrawn or exposed", async () => {
-	const { target, runtime } = fixture();
+fakes("unsuccessful probes count as clean without exposing their output", async () => {
+	const { target, runtime, queued } = fixture();
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["sh", "-c", "echo private; exit 1"] }));
-	stubEnv("FAKE_CORRECTION", JSON.stringify({ kind: "clean", contract: "private" }));
-	await expect(checkBreaker(target, runtime)).rejects.toThrow(
-		"correction withdrew unresolved claim: head test exited 1 without the expected failure",
+	expect(await checkBreaker(target, runtime)).toEqual({
+		verdict: "inconclusive",
+		summary: "correction exhausted: head test exited 1 without the expected failure",
+	});
+	expect(queued).toMatchObject([{ breakerVerdict: "clean" }, { breakerVerdict: "clean" }]);
+});
+fakes("a gate that exits before running the probe is an outage", async () => {
+	const { target, runtime, bin } = fixture();
+	write(bin, "gate.js", "process.exit(1)");
+	await expect(checkBreaker(target, { ...runtime, entry: [join(bin, "gate.js"), process.execPath] })).rejects.toThrow(
+		"build gate failed",
 	);
 });
 fakes("a stale probe outside the pilot needs a targeted replacement and a ruling", async () => {
@@ -487,6 +511,8 @@ fakes("a stale probe outside the pilot needs a targeted replacement and a ruling
 		size: "M" as const,
 		head: git(target.root, "rev-parse", "HEAD"),
 	};
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, patch: "", build: ["false"] }));
+	await expect(checkBreaker(next, runtime)).rejects.toThrow("correction exhausted: head build exited 1");
 	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "nothing else" }));
 	await expect(checkBreaker(next, runtime)).rejects.toThrow("recheck: clean proposal cannot resolve a prior defect");
 	expect(calls().at(-1)?.stdin).toContain("original invariant");
