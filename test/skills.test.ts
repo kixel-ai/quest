@@ -211,7 +211,9 @@ test("only blocked draft writers may retry a failed check hook", () => {
 
 test("yolo filters before ranking and reserves only at dispatch", () => {
 	const body = skill("yolo")!.body;
-	expect(body).toMatch(/gate admit --probe.*models.*arch.*nix.*headroom.*backlog.*gate admit --try/s);
+	expect(body).toMatch(
+		/gate admit --probe.*models.*arch.*nix.*headroom.*backlog.*cpu\.pressure.*avg10.*avg60.*gate admit --try.*all compatible hosts.*ready: false.*reason: "load".*waiter/s,
+	);
 	expect(body).toContain("unknown");
 	expect(body).toContain("1 active");
 });

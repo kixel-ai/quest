@@ -103,6 +103,8 @@ export interface Host<T extends Entry = Admission> {
 	 * `background.slice`'s Linux PSI `avg10`, and 0 where the kernel reports none (see `memoryPressure`).
 	 */
 	pressure(): number;
+	/** Linux CPU stall percentages, or null where PSI is unavailable. */
+	cpuPressure(): Pressure | null;
 	/** The bytes of tmpfs held by the command whose scope's cgroup is `group` (see `Admission`); 0 where unknown. */
 	tmpfsUsed(group: string): number;
 	/** Wall-clock milliseconds, shared by every process on the host. */
@@ -132,16 +134,16 @@ export interface Limits {
 	memory: number;
 }
 
-/** Why a gated command waits: in the queue for room in the CPU budget (`queue`), or for available memory. */
-export type Waiting = Exclude<WaitReason, "load">;
+/** What held a command or agent admission. */
+export type Waiting = WaitReason;
 
-/** Milliseconds a caller waited in the queue, and for available memory once the CPU budget had room for it. */
-export type Waited = Record<Waiting, number>;
+/** Milliseconds spent waiting on each reason. */
+export type Waited = GateWaited;
 
 /**
  * How often a waiting caller reads the ledger again when nothing publishes, which bounds how long freed memory, or room
  * a dead caller held, stays unused. A publish, such as a release, wakes callers waiting in the queue at once (see
- * `wake`); callers waiting for memory still read every POLL_MS.
+ * `wake`); callers waiting for memory or CPU pressure still read every POLL_MS.
  */
 export const POLL_MS = 250;
 
@@ -340,18 +342,17 @@ export function linuxMemory({
 /** The cgroup of user `uid`'s `background.slice`, below the cgroup v2 root. */
 const slicePath = (uid: number) => `/user.slice/user-${uid}.slice/user@${uid}.service/${BACKGROUND_SLICE}`;
 
-/**
- * Linux memory pressure: the higher `some avg10` of the host's and, with `uid`, of that user's `background.slice`, in
- * percent. A kernel built or booted without PSI reports none, and a slice with no cgroup yet holds nothing to stall.
- */
-export function memoryPressure({
-	proc = "/proc",
-	cgroups = "/sys/fs/cgroup",
-	uid,
-}: Pick<LinuxMemoryOptions, "proc" | "cgroups" | "uid"> = {}): number {
-	const files = [join(proc, "pressure", "memory")];
-	if (uid !== undefined) files.push(join(cgroups, `.${slicePath(uid)}`, "memory.pressure"));
-	let most = 0;
+type Pressure = { avg10: number; avg60: number };
+type PressureOptions = Pick<LinuxMemoryOptions, "proc" | "cgroups" | "uid">;
+
+/** Maximize each Linux PSI window independently across the host and the optional background slice. */
+function pressure(
+	resource: "cpu" | "memory",
+	{ proc = "/proc", cgroups = "/sys/fs/cgroup", uid }: PressureOptions,
+): Pressure | null {
+	const files = [join(proc, "pressure", resource)];
+	if (uid !== undefined) files.push(join(cgroups, `.${slicePath(uid)}`, `${resource}.pressure`));
+	let most: Pressure | null = null;
 	for (const file of files) {
 		let text: string;
 		try {
@@ -361,11 +362,32 @@ export function memoryPressure({
 			if (["ENOENT", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
 			throw error;
 		}
-		const avg10 = /^some avg10=(\d+(?:\.\d+)?) /m.exec(text)?.[1];
-		if (avg10 === undefined) throw new Error(`gate cannot read memory pressure from ${file}`);
-		most = Math.max(most, Number(avg10));
+		const match = /^some avg10=(\d+(?:\.\d+)?) avg60=(\d+(?:\.\d+)?)(?: |$)/m.exec(text);
+		if (!match || Number(match[1]) > 100 || Number(match[2]) > 100)
+			throw new Error(`gate cannot read ${resource} pressure from ${file}`);
+		most ??= { avg10: 0, avg60: 0 };
+		most.avg10 = Math.max(most.avg10, Number(match[1]));
+		most.avg60 = Math.max(most.avg60, Number(match[2]));
 	}
 	return most;
+}
+
+/** Linux memory stalls over ten seconds, or zero where PSI is unavailable. */
+export function memoryPressure(options: PressureOptions = {}): number {
+	return pressure("memory", options)?.avg10 ?? 0;
+}
+
+/** Linux CPU stalls, distinct from a measured zero on an idle host. */
+export function cpuPressure(options: PressureOptions = {}): Pressure | null {
+	return pressure("cpu", options);
+}
+
+/** Below the 16.5% sustained stalls seen with external work. Require both windows to ignore bursts and recover quickly. */
+export const CPU_PRESSURE = 15;
+
+/** Whether CPU stalls are both sustained and current. */
+export function cpuStarved(reading: Pressure | null): boolean {
+	return reading !== null && reading.avg10 >= CPU_PRESSURE && reading.avg60 >= CPU_PRESSURE;
 }
 
 /**
@@ -664,6 +686,7 @@ function ledgerHost<T extends Entry>(
 					? linuxMemory({ uid }).available
 					: process.availableMemory(),
 		idleFloor: process.platform !== "darwin",
+		cpuPressure: () => (process.platform === "linux" ? cpuPressure({ uid }) : null),
 		pressure: () => (process.platform === "linux" ? memoryPressure({ uid }) : 0),
 		tmpfsUsed: (group) =>
 			uid === undefined ? 0 : cgroupStat(join("/sys/fs/cgroup", slicePath(uid), group), "shmem"),
@@ -906,10 +929,11 @@ export function gateSnapshot(limits: Limits, host: Host) {
 	const running = present.filter((entry) => entry.queued === undefined);
 	const head = queued[0];
 	const queuedCpu = sum(queued, "cpu");
-	// A head that fits could be waiting only for memory, so it never counts as CPU backlog.
+	// A head that fits could be waiting for memory or pressure, so it never counts as CPU backlog.
 	const backlog = head !== undefined && queuedCpu > BACKLOG * limits.cpu && !room(limits, "queue", head, running, []);
 	return {
 		budget: limits.cpu,
+		pressure: host.cpuPressure(),
 		running: running.length,
 		runningCpu: sum(running, "cpu"),
 		queued: queued.length,
@@ -939,7 +963,7 @@ export function gateSnapshot(limits: Limits, host: Host) {
  * LIGHT_MS, and a light caller needs only its own memory, so it never waits behind a head waiting for memory and holds
  * back a head waiting for memory at most LIGHT_MS. The head of the queue with nothing heavy running, and a priority
  * caller, need at most one command's memory; with nothing gated running at all, that head needs none where
- * `host.idleFloor` is false. Every other caller also waits while memory pressure is at least PRESSURE.
+ * `host.idleFloor` is false. Every other caller also waits on memory pressure or sustained CPU stalls.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
@@ -955,7 +979,7 @@ export async function admit(
 	signal: AbortSignal,
 	{
 		waiting,
-		waited = { queue: 0, memory: 0 },
+		waited = { load: 0, queue: 0, memory: 0 },
 		lane = "queue",
 		tier = "start",
 		charge = coldCharge(limits),
@@ -1051,8 +1075,11 @@ export async function admit(
 					: reserve;
 			const available = host.memory();
 			read = host.now();
-			if (available - ramp - unfilled < need || (lane !== "priority" && !head && host.pressure() >= PRESSURE))
-				reason = "memory";
+			if (available - ramp - unfilled < need) reason = "memory";
+			else if (lane !== "priority" && !head) {
+				if (host.pressure() >= PRESSURE) reason = "memory";
+				else if (cpuStarved(host.cpuPressure())) reason = "load";
+			}
 		}
 		if (reason === null) {
 			const at = host.now();
@@ -1484,6 +1511,7 @@ export function sliceUser(unit: string | undefined): number | undefined {
 }
 
 const notices: Record<Waiting, string> = {
+	load: "quest gate: waiting for CPU pressure to ease",
 	memory: "quest gate: waiting for free memory",
 	queue: "quest gate: waiting for room in the host's CPU budget",
 };

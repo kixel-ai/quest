@@ -1490,7 +1490,12 @@ command, need at most one command's memory; on macOS, with nothing gated
 running, that head starts whatever memory `vm_stat` reports, since macOS compresses and swaps rather than kill
 processes, and a busy Mac's reading would otherwise stall it. On Linux, every other
 command also waits while memory pressure, the PSI `some avg10` of the host or of
-the `background.slice`, is 10% or more, since charges are estimates. A command
+the `background.slice`, is 10% or more, since charges are estimates.
+Those commands and new agents also wait when Linux CPU PSI `some avg10` and
+`avg60` are both at least 15%. Each window uses the higher of the host and
+background slice readings. This catches contention outside the gate, ignores
+short spikes that leave the minute average low, and resumes as soon as either
+average drops below 15%. Without PSI the gate skips this check. A command
 holds its charge until it exits, and waiting commands check again every
 quarter second.
 
@@ -1544,9 +1549,9 @@ exits only warns, and leaves the command's charge as it was.
 An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`)
 also records `waited`: the milliseconds its admission waited in
 the queue for room in the CPU budget (`queue`) and, once there was room, for
-`memory`. The gate counts from the first blocking reason until admission or
+`memory` or CPU pressure (`load`). The gate counts from the first blocking reason until admission or
 interruption, excluding setup and cleanup. An uncontended run has all zeros.
-The current gate always reports zero for `load`. Session records omit the
+Session records omit the
 split. With host metrics enabled, the gate also uploads it with the run.
 
 A user's admissions on one host are recorded under
@@ -3851,12 +3856,14 @@ slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need` and `headroom` equal to available minus pending reservations). The
 `cpu` object includes `budget`, command counts `running` and `queued`, their
-charges `runningCpu` and `queuedCpu`, and `backlog`. A busy probe still exits
-zero with `ready: false` and `reason` of `memory` or `queue` (null when ready).
+charges `runningCpu` and `queuedCpu`, `backlog`, and `pressure` (Linux CPU PSI
+`some` percentages `avg10` and `avg60`, or null when unavailable). A busy probe
+still exits zero with `ready: false` and `reason` of `memory`, `load` (sustained
+CPU pressure) or `queue` (null when ready).
 
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while
-other work continues. Each success admits one dispatch for five minutes. Admission waits for the gate queue backlog to drain. The host needs one command's memory budget, min(4 GiB, RAM/4),
+other work continues. Each success admits one dispatch for five minutes. Admission waits for CPU pressure to ease and the gate queue backlog to drain. The host needs one command's memory budget, min(4 GiB, RAM/4),
 plus one budget for each agent admitted in the last five minutes. On macOS,
 the first agent skips this check. On Linux, admission accounts for the
 user's `background.slice` limit when builds run there. A full slice can

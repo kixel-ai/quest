@@ -70,7 +70,7 @@ import { PENDING_MS, admission, probe as probeAdmission, processAdmission } from
 import { push as cachePush, realNix } from "./cache-push";
 import { type CacheOptions, serveCache } from "./cache-serve";
 import { fmt } from "./fmt";
-import { BACKLOG, gate } from "./gate";
+import { BACKLOG, CPU_PRESSURE, gate } from "./gate";
 import { tmpfsSize } from "./gate-tmpfs";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { localHistory } from "./local-history";
@@ -276,14 +276,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after reserving that much for each agent admitted in the last " +
 				`${PENDING_MS / 60_000} minutes. On macOS the first agent skips the memory check. ` +
 				`Admission also waits while queued CPU charges exceed ${BACKLOG} CPU budgets and the queue head cannot fit. ` +
-				"Use `quest gate admit --probe` for read-only JSON host capabilities, memory in bytes, pending agents, CPU backlog and readiness. Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
+				"Use `quest gate admit --probe` for read-only JSON host capabilities, memory in bytes, pending agents, CPU backlog, cpu.pressure (Linux PSI some avg10 and avg60 percentages or null) and readiness. Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
 				"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
 				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
 				"without any; the first queued command starts once nothing runs but light commands, however large. It " +
 				"also waits for available memory of its working set, and those queued ahead of it, on top of the working set of each " +
 				"command admitted in the last minute (10 seconds for a light one), and on Linux while memory pressure (PSI some " +
-				"avg10) is 10% or more, unless it is that first command, which on macOS with nothing gated running also skips the memory wait. A " +
+				`avg10) is 10% or more or CPU PSI some avg10 and avg60 both reach ${CPU_PRESSURE}%, unless it is that first command. ` +
+				"Agent admission also waits on CPU pressure (reason: load). On macOS with nothing gated running the first command skips the memory wait. A " +
 				"command holds its charge until it exits, and waiting commands check again every quarter second. Waiting " +
 				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +
 				"sets, starts ahead of start work (the default) that has waited under 10 minutes. A command whose last " +
