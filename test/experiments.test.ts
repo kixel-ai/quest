@@ -40,7 +40,9 @@ test("every first byte preserves the original writer, reviewer and breaker draws
 			breaker = byte("breaker:" + key);
 		if (!seen[0].has(writer))
 			for (const size of SIZES)
-				expect(questWriters(parse(path, `# [${size}] Test\n`)).arm).toBe(writer < 64 ? "B" : "A");
+				expect(questWriters(parse(path, `# [${size}] Test\n`)).arm).toBe(
+					WRITER_EXPERIMENTS.some((e) => e.sizes[0] === size) ? (writer < 64 ? "B" : "A") : null,
+				);
 		expect(reviewShift(key)).toBe(review < 64 ? -1 : review < 128 ? 1 : 0);
 		for (const size of SIZES) expect(breakerPilot(key, size)).toBe((size === "L" || size === "XL") && breaker < 64);
 		seen[0].add(writer);

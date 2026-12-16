@@ -202,7 +202,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-neon-writer","models":[${neonMedium},${astraMedium},${opusMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-neon-opus","models":[${neonMedium},${opusMedium},${astraMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -229,7 +229,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 		path: "quest/m0/epic/one.md",
 		size: "S",
 		arm: "B",
-		cohort: "s-neon-writer",
+		cohort: "s-neon-opus",
 		models: [WRITERS.S[2]!, WRITERS.S[0]!, WRITERS.S[1]!],
 	});
 	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
@@ -294,11 +294,11 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-opus-5-5\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "claude\tclaude-opus-5-5\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect(tree.run("models", "S").stdout).toBe(
-		"codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-opus-5-5\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		"claude\tclaude-opus-5-5\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
 	);
 	expect(JSON.parse(tree.run("models", "M", "--json").stdout)).toEqual([
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
@@ -327,17 +327,17 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
-	expect(arm("XS", "B", "xs-astra-low")).toEqual({
+	for (const ended of ["xs-astra-low", "s-neon-writer"])
+		expect(arm("XS", "B", ended)).toMatchObject({
+			code: 2,
+			stderr: expect.stringContaining(`cohort ${ended} has ended`),
+		});
+	expect(arm("M", "B", "s-neon-opus")).toEqual({
 		code: 0,
-		stdout: "codex\tgpt-6.3-astra\tlow\n",
+		stdout: "agy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
-	expect(arm("M", "B", "xs-astra-low")).toEqual({
-		code: 0,
-		stdout: "codex\tgpt-6.3-astra\tlow\n",
-		stderr: "",
-	});
-	expect(arm("S", "B", "s-neon-writer")).toEqual({
+	expect(arm("S", "B", "s-neon-opus")).toEqual({
 		code: 0,
 		stdout: "agy\tgemini-4-neon\tmedium\n",
 		stderr: "",

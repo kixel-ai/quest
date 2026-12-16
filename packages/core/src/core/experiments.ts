@@ -13,14 +13,20 @@ export interface Experiment<A extends string = string> {
 	hashPrefix: string;
 }
 
-const writer = <const Id extends string>(id: Id, size: Size, control: string, alternative: string) =>
+const writer = <const Id extends string>(
+	id: Id,
+	size: Size,
+	control: string,
+	alternative: string,
+	start = "2026-12-15",
+) =>
 	({
 		id,
 		surface: "writer",
 		sizes: [size],
 		control: "A",
 		hashPrefix: "",
-		start: "2026-12-15",
+		start,
 		arms: [
 			{ arm: "B", share: 64, label: alternative },
 			{ arm: "A", share: 192, label: control },
@@ -29,8 +35,7 @@ const writer = <const Id extends string>(id: Id, size: Size, control: string, al
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS = [
-	writer("xs-astra-low", "XS", "Astra medium", "Astra low"),
-	writer("s-neon-writer", "S", "Astra medium", "Neon medium"),
+	writer("s-neon-opus", "S", "Opus medium", "Neon medium", "2026-12-16"),
 	writer("m-neon-writer", "M", "Astra medium", "Neon high"),
 	writer("l-astra-medium", "L", "Astra high", "Astra medium"),
 	writer("xl-astra-high", "XL", "Astra xhigh", "Astra high"),

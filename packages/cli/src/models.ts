@@ -30,13 +30,14 @@ const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Astra leads every code size while Codex quota is plentiful. Opus and then Neon cover outages and usage limits.
- * XS shares S's ladder (Opus medium over Sonnet) since XS is <3% of writer spend, keeping Sonnet out of the ladders
- * avoids a 5th model pin, and no size runs Opus at low, which misses too much.
+ * Opus leads XS and S, where it writes a PR for ~30% less than Astra with the smallest review-round gap, saving Codex
+ * quota (the tightest pool) for M and up, where Astra roughly halves review rounds. The other leading model and then
+ * Neon cover outages and usage limits. XS shares S's ladder since XS is <3% of writer spend, and no size runs Opus at
+ * low, which misses too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [astra("medium"), opus("medium"), neon("medium")],
-	S: [astra("medium"), opus("medium"), neon("medium")],
+	XS: [opus("medium"), astra("medium"), neon("medium")],
+	S: [opus("medium"), astra("medium"), neon("medium")],
 	M: [astra("medium"), opus("high"), neon("high")],
 	L: [astra("high"), opus("xhigh"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
@@ -134,8 +135,7 @@ type Writer = (typeof WRITER_EXPERIMENTS)[number];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
 export const WRITER_MODELS = {
-	"xs-astra-low": { A: WRITERS.XS[0]!, B: astra("low") },
-	"s-neon-writer": { A: WRITERS.S[0]!, B: neon("medium") },
+	"s-neon-opus": { A: WRITERS.S[0]!, B: neon("medium") },
 	"m-neon-writer": { A: WRITERS.M[0]!, B: neon("high") },
 	"l-astra-medium": { A: WRITERS.L[0]!, B: astra("medium") },
 	"xl-astra-high": { A: WRITERS.XL[0]!, B: astra("high") },

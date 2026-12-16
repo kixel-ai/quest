@@ -2643,13 +2643,15 @@ nix = false
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Codex Astra
-leads every code size, followed by Claude Code and then Antigravity's Neon.
+the same for every repository unless its `AGENTS.md` names others. Claude Code
+Opus leads XS and S, and Codex Astra leads M and up, saving Codex quota for the
+sizes where Astra's edge is largest; the other one follows, then Antigravity's
+Neon.
 
 | Size | Writers, in order |
 |---|---|
-| XS | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| XS | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | M | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
@@ -2664,13 +2666,12 @@ the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
 Running writer A/B cohorts split each size's code quests 75/25 by path hash
-between arm A (the size's first entry) and arm B: `xs-astra-low` (`XS`: B Codex
-`gpt-6.3-astra` low), `s-neon-writer` (`S`: B Antigravity `gemini-4-neon`
-medium), `m-neon-writer` (`M`: B Antigravity `gemini-4-neon` high),
-`l-astra-medium` (`L`: B Codex `gpt-6.3-astra` medium), and `xl-astra-high`
-(`XL`: B Codex `gpt-6.3-astra` high). PRs enrolled in ended cohorts such as
-`m-backup-writer` retain their recorded arms for attribution, while iterates on
-them use the current size's ladder.
+between arm A (the size's first entry) and arm B: `s-neon-opus` (`S`: B
+Antigravity `gemini-4-neon` medium), `m-neon-writer` (`M`: B Antigravity
+`gemini-4-neon` high), `l-astra-medium` (`L`: B Codex `gpt-6.3-astra` medium),
+and `xl-astra-high` (`XL`: B Codex `gpt-6.3-astra` high). PRs enrolled in ended
+cohorts such as `m-backup-writer`, `xs-astra-low`, and `s-neon-writer` retain their recorded arms
+for attribution, while iterates on them use the current size's ladder.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2681,8 +2682,8 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 
 ```console
 $ quest models XS
-codex	gpt-6.3-astra	medium
 claude	claude-opus-5-5	medium
+codex	gpt-6.3-astra	medium
 agy	gemini-4-neon	medium
 
 $ quest models M --role advice
