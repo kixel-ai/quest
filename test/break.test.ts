@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { breakerPilot, reviewShift } from "../packages/cli/src/models";
 
-import { readFileSync, readdirSync } from "node:fs";
+import { chmodSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach } from "bun:test";
 import { checkBreaker, reproduce } from "../packages/cli/src/break";
@@ -66,6 +66,9 @@ function fixture() {
 	const runtime = {
 		entry: [resolve("packages/cli/src/bin.ts"), process.execPath],
 		signal: new AbortController().signal,
+		cleanupFailed: (reason: string) => {
+			throw new Error("unexpected cleanup failure: " + reason);
+		},
 		queue: (s: Stopped) => {
 			queued.push(s);
 		},
@@ -246,7 +249,74 @@ fakes("gated worktrees discard credentials, private home and failed setups", asy
 	expect(git(root, "worktree", "list", "--porcelain")).toBe(before);
 	expect(readdirSync(join(root, ".worktrees"))).toEqual([]);
 });
+fakes("probe cleanup removes nonempty 0555 build outputs without losing the test failure", async () => {
+	const {
+		target: { root, head },
+		runtime,
+	} = fixture();
+	const build = ["sh", "-ec", 'mkdir "$HOME/out"; echo built > "$HOME/out/file"; chmod 0555 "$HOME/out"'];
+	const result = await reproduce(root, head, { ...probe, build }, runtime);
+	expect(result).toMatchObject({ stage: "test", code: 1, matched: true });
+	expect(readdirSync(join(root, ".worktrees"))).toEqual([]);
+});
+
+fakes("probe cleanup leaves external symlink targets and hard-linked file modes alone", async () => {
+	const {
+		target: { root, head },
+		runtime,
+	} = fixture();
+	const outside = join(root, "outside");
+	write(outside, "file", "original");
+	chmodSync(join(outside, "file"), 0o444);
+	chmodSync(outside, 0o555);
+	try {
+		const build = [
+			"sh",
+			"-ec",
+			'ln -s "$1" "$HOME/link"; ln "$1/file" "$HOME/file"; chmod 0555 "$HOME"',
+			"sh",
+			outside,
+		];
+		expect(await reproduce(root, head, { ...probe, build }, runtime)).toMatchObject({ stage: "test" });
+		expect(readdirSync(join(root, ".worktrees"))).toEqual([]);
+		expect(statSync(outside).mode & 0o777).toBe(0o555);
+		expect(statSync(join(outside, "file")).mode & 0o777).toBe(0o444);
+	} finally {
+		chmodSync(outside, 0o700);
+	}
+});
+
 for (const verdict of ["upheld", "intended change"]) {
+	test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"auto reports cleanup errors separately when the ruling is " + verdict,
+		async () => {
+			const { root, run } = auto();
+			stubEnv(
+				"FAKE_ASK",
+				JSON.stringify({ ...probe, kind: "invariant", test: ["sh", "-c", "chmod 0555 ../.. && sh probe.sh"] }),
+			);
+			stubEnv("FAKE_RULING", JSON.stringify({ verdict, reason: "private" }));
+			try {
+				expect(await run()).toEqual({
+					code: verdict === "upheld" ? 1 : 3,
+					stdout: verdict === "upheld" ? "reproduced advisor upheld a contract violation\n" : "",
+					stderr:
+						verdict === "upheld"
+							? "quest: breaker cleanup: EACCES\n"
+							: "quest: incomplete breaker check: cleanup: EACCES\n",
+				});
+			} finally {
+				chmodSync(join(root, ".worktrees"), 0o700);
+			}
+			stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "fresh pass" }));
+			expect((await run()).stdout).toBe(
+				verdict === "upheld"
+					? "reproduced advisor upheld a contract violation\n"
+					: "clean no verified defect\n",
+			);
+		},
+	);
+
 	fakes("A regression " + verdict + " by the advisor reuses its ruling and evidence", async () => {
 		const { target, runtime, queued, calls } = fixture();
 		stubEnv("FAKE_RULING", JSON.stringify({ verdict, reason: "documented contract" }));

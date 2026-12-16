@@ -2137,6 +2137,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					signal: cancel.signal,
 					entry: out.entry ?? [process.argv[1], process.execPath],
 					queue: enqueue,
+					cleanupFailed: (reason) => warn("breaker cleanup: " + reason),
 				})
 					.then((result) => {
 						print(result.verdict + " " + result.summary);

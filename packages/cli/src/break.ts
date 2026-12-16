@@ -1,9 +1,22 @@
 // Only the runner sees a writable checkout. Both models read the same pristine export and diff.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	closeSync,
+	constants as fs,
+	existsSync,
+	fchmodSync,
+	fstatSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+} from "node:fs";
 import { constants } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { BreakerVerdict, Size } from "@kixel-ai/quest-core/core";
 import { GitHubGraphQLError } from "@kixel-ai/quest-core/github/client";
 import { questText, untracked } from "./advise";
@@ -93,6 +106,7 @@ type Runtime = {
 	entry: string[];
 	evidence?: boolean;
 	queue: (session: Stopped) => void;
+	cleanupFailed: (reason: string) => void;
 };
 type Target = {
 	root: string;
@@ -194,6 +208,34 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 	}
 }
 
+// Build outputs can be read-only. Unlinking requires write and search on their
+// directories, never a mode change on a file that may share a cache inode.
+function writableDirectories(dir: string) {
+	const fd = openSync(dir, fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW);
+	try {
+		const { mode } = fstatSync(fd);
+		if ((mode & 0o700) !== 0o700) fchmodSync(fd, 0o700);
+		// On Linux, keep child lookups relative to the directory we opened.
+		const parent = process.platform === "linux" ? `/proc/self/fd/${fd}` : dir;
+		for (const entry of readdirSync(parent, { withFileTypes: true }))
+			if (entry.isDirectory()) writableDirectories(join(parent, entry.name));
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function cleanup(dir: string, runtime: Runtime) {
+	try {
+		if (!lstatSync(dirname(dir)).isDirectory()) return runtime.cleanupFailed("expected a real parent directory");
+		if (process.platform !== "win32" && lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+			writableDirectories(dir);
+		rmSync(dir, { recursive: true, force: true });
+	} catch (error) {
+		// A failure in finally must not replace a probe observation or its original error.
+		runtime.cleanupFailed(reason(error));
+	}
+}
+
 /** Execute a proposed test on one pristine commit with no inherited login or credential environment. */
 export async function reproduce(root: string, sha: string, probe: Probe, runtime: Runtime) {
 	const parent = join(root, ".worktrees");
@@ -241,7 +283,7 @@ export async function reproduce(root: string, sha: string, probe: Probe, runtime
 			...(await command(runtime, cwd, env, probe.test, probe.failure)),
 		};
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		cleanup(dir, runtime);
 	}
 }
 
@@ -472,6 +514,21 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 		runtime.signal.throwIfAborted();
 		return acquire(lock, "breaker");
 	});
+	// Only a verified defect may survive failed cleanup. Never cache a pass
+	// or retire a prior defect that the next invocation must still check.
+	let cleanupError: string | undefined;
+	const runner: Runtime = {
+		...runtime,
+		cleanupFailed: (reason) => {
+			cleanupError ??= reason;
+		},
+	};
+	function requireCleanup() {
+		if (!cleanupError) return;
+		const reason = cleanupError;
+		cleanupError = undefined;
+		throw new BreakIncomplete("cleanup: " + reason);
+	}
 	try {
 		const prior = existsSync(path)
 			? (JSON.parse(readFileSync(path, "utf8")) as Result & {
@@ -494,13 +551,14 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 		// Force can rerun the probe, but a new model answer cannot erase a verified defect.
 		let stale;
 		if (prior?.verdict === "reproduced") {
-			const replay = await reproduce(root, head, prior.probe, runtime).catch(failedAt("prior defect replay"));
+			const replay = await reproduce(root, head, prior.probe, runner).catch(failedAt("prior defect replay"));
 			if (failed(replay)) {
 				await verify();
 				const next = { ...prior, head, mergeBase, evidence: JSON.stringify(replay) };
 				save(path, next);
 				return report(next, false, runtime.evidence);
 			}
+			requireCleanup();
 			// A passing reroll of a race on the identical commit cannot establish a fix.
 			if (prior.head === head)
 				throw new BreakIncomplete(`same-head replay: ${describe(replay)}, prior defect retained`);
@@ -525,16 +583,19 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 				throw new BreakIncomplete("workspace setup: set XDG_RUNTIME_DIR outside any repository");
 			throw new BreakIncomplete("workspace setup", error);
 		}
+		let result: Result;
 		try {
-			const result = await examine(t, runtime, scratch, stale).catch(failedAt("probe preparation"));
-			await verify();
-			save(path, { head, mergeBase, ...result });
-			return report(result, false, runtime.evidence);
+			result = await examine(t, runner, scratch, stale).catch(failedAt("probe preparation"));
 		} finally {
-			rmSync(scratch, { recursive: true, force: true });
+			cleanup(scratch, runner);
 		}
+		if (result.verdict === "clean") requireCleanup();
+		await verify();
+		save(path, { head, mergeBase, ...result });
+		return report(result, false, runtime.evidence);
 	} finally {
 		unlock(lock, token);
+		if (cleanupError) runtime.cleanupFailed(cleanupError);
 	}
 }
 
