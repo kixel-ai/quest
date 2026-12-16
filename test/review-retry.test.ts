@@ -1,11 +1,13 @@
 // Review attestation is independent of retries by the records queue.
 
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
 import { parseReviews } from "../packages/core/src/core";
 import { flushReviews } from "../packages/cli/src/review-queue";
-import { FINDING, KIXEL, fakes, quest, questFrom, setup } from "./review-fakes";
-import { type FakePull, onGitHub } from "./review-shared";
+import { FINDING, KIXEL, fakes, git, write, quest, questFrom, setup } from "./review-fakes";
+import { type FakePull, moveBase, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
@@ -125,25 +127,37 @@ fakes("a pass never contacts ingest, and a refused flush retries without changin
 	expect(writes.statuses).toHaveLength(1);
 });
 
-fakes("a decision hold flushes synchronously without sending decisions to older servers", async () => {
+fakes("a decision hold flushes synchronously with the choices and seats", async () => {
 	const { repo } = setup();
 	const writes = onGitHub(repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
 	const decision = { file: "src/lib.ts", line: 1, title: "Flag", body: "Choose a default." };
 	stubEnv("FAKE_REPLY", JSON.stringify({ ...JSON.parse(PASS), decisions: [decision] }));
 	const run = () => questFrom(undefined, "--root", repo, "review");
 	const result = await run();
 	expect(result.code, result.stderr).toBe(0);
-	expect(writes.posts[0]?.runs[0]).not.toHaveProperty("decisions");
+	const choices = [
+		{
+			path: decision.file,
+			start: 1,
+			end: 1,
+			title: decision.title,
+			body: decision.body,
+			seats: ["pick", "second"],
+		},
+	];
+	expect(writes.posts[0]?.runs[0]?.decisions).toEqual(choices);
 	refusing([busy(403)]);
 	const failed = await run();
 	expect(failed.code).toBe(0);
+	expect(failed.stdout).not.toContain("decision list incomplete");
 	expect(failed.stderr).toContain("review still queued");
 	expect(writes.statuses.map((row) => row.description)).toEqual([
 		"Review: passed, decisions",
 		"Review: passed, decisions",
 	]);
 	await flush();
-	expect(writes.posts[1]?.runs[0]).not.toHaveProperty("decisions");
+	expect(writes.posts[1]?.runs[0]?.decisions).toEqual(choices);
 	refusing([busy(400)]);
 	const skipped = await run();
 	expect(skipped.stdout).toContain("post skipped");
@@ -244,4 +258,96 @@ fakes("a temporary refusal holds only that PR's later rounds", async () => {
 	expect(writes.posts.map((p) => p.runs[0]!.number)).toEqual([8]);
 	await flush();
 	expect(writes.posts.map((p) => p.runs[0]!.status)).toEqual(["SC_3", "SC_1", "SC_2"]);
+});
+
+fakes("a fresh checkout recovers multiple rounds from a moved acceptance and reports missing holds", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
+	const forget = () =>
+		rmSync(join(repo, ".git", "quest", "review"), {
+			recursive: true,
+			force: true,
+		});
+	const flag = (title: string, findings: object[] = []) =>
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({
+				...JSON.parse(PASS),
+				findings,
+				decisions: [{ file: "src/lib.ts", line: 1, title, body: "Choose." }],
+			}),
+		);
+	flag("First", [FINDING]);
+	expect((await run()).code).toBe(0);
+	moveBase(repo, (dir) => write(dir, "notes.md", "updated\n"));
+	git(repo, "merge", "-q", "--no-edit", "origin/main");
+	stubEnv("QUEST_USER_ASKED", "1");
+	const accepted = await run("--accept", "Fine.");
+	expect(accepted.code, accepted.stderr).toBe(0);
+	const carried = writes.posts.at(-1)!.runs[0]!;
+	expect(carried).toMatchObject({
+		head: git(repo, "rev-parse", "HEAD"),
+		status: "SC_2",
+		decisions: [{ title: "First", seats: ["pick", "second"] }],
+	});
+	forget();
+	stubEnv("QUEST_QUERY_TOKEN", "");
+	const github = globalThis.fetch;
+	let missing = false;
+	let outage: number | undefined = 404;
+	const reads: string[] = [];
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const url = new URL(input);
+		if (url.pathname !== "/ingest/review-decisions") return github(input, init);
+		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
+		reads.push(url.search);
+		if (outage) return busy(outage);
+		return Response.json(
+			writes.posts
+				.flatMap((post) => post.runs)
+				.filter((r) => r.status && (!missing || r.status !== "SC_2"))
+				.map(({ head, status, decisions }) => ({ head, status, decisions })),
+		);
+	});
+	stubEnv("FAKE_REPLY", PASS);
+	const unsupported = await run();
+	expect(unsupported.stdout).toContain("decision list incomplete");
+	expect(unsupported.stderr).toContain("/ingest/review-decisions?repositoryId=3001&number=7 answered HTTP 404");
+	expect(writes.posts.at(-1)!.runs[0]!.decisions).toEqual([]);
+	forget();
+	outage = 503;
+	expect((await run()).stdout).toContain("decision list incomplete");
+	forget();
+	outage = undefined;
+	flag("Second");
+	const result = await run("--json");
+	expect(result.code, result.stderr).toBe(0);
+	expect(
+		JSON.parse(result.stdout)
+			.decisions.map((d: { title: string }) => d.title)
+			.sort(),
+	).toEqual(["First", "Second"]);
+	expect(JSON.parse(result.stdout).next).toContain("next done");
+	expect(reads.at(-1)).toBe("?repositoryId=3001&number=7");
+	const count = reads.length;
+	stubEnv("FAKE_REPLY", PASS);
+	outage = 503;
+	expect((await run("--new")).stdout).toContain("decisions 2");
+	expect(reads).toHaveLength(count);
+	outage = undefined;
+	expect(writes.posts.at(-1)!.runs[0]!.decisions).toHaveLength(2);
+	forget();
+	stubEnv("FAKE_REPLY", PASS);
+	const recovered = await run();
+	expect(recovered.stdout).toContain("next done");
+	expect(recovered.stdout).toContain("decisions 2");
+	expect(recovered.stdout).toContain("pick,second src/lib.ts:1 First");
+	expect(recovered.stdout).toContain("pick,second src/lib.ts:1 Second");
+	forget();
+	missing = true;
+	expect((await run()).stdout).toContain("decision list incomplete");
+	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
+	expect(writes).toHaveLength(0);
 });

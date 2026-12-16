@@ -784,6 +784,10 @@ export interface Reviewed {
 	tiebreak?: Tiebreak;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */
 	decisions?: Flagged[];
+	/** Status node IDs whose choices are in this list, including known propagation-only holds. */
+	decisionStatuses?: string[];
+	/** At least one writer hold has no recoverable list. */
+	incompleteDecisions?: true;
 	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
 	/** The original diff of an acceptance applied to a new head. */
@@ -795,7 +799,7 @@ export interface Reviewed {
 	 */
 	outcomes: (at: PostedOn) => FindingOutcome[];
 	/** Save a queued round, or an attested acceptance even when no upload was queued. */
-	recorded?: (at: PostedOn | null) => void;
+	recorded?: (at: PostedOn | null, reviewed: Reviewed) => void;
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */
@@ -963,6 +967,8 @@ interface State {
 	 * selection, until the maintainer picks the PR.
 	 */
 	decisions?: Flagged[];
+	/** Status node IDs whose choices are in this list, including known propagation-only holds. */
+	decisionStatuses?: string[];
 }
 
 /**
@@ -2929,15 +2935,26 @@ export function verdict(
 
 /** `known` with each of `rounds`' decisions it lacks added, and the seat of each round that flagged one added to it. */
 export function flaggedUnion(known: readonly Flagged[], rounds: readonly Round[]): Flagged[] {
+	return mergeDecisions(
+		known,
+		rounds.flatMap((round) =>
+			round.unchanged
+				? []
+				: (round.decisions ?? []).map((decision) => ({
+						...decision,
+						seats: [round.seat ?? "pick"],
+					})),
+		),
+	);
+}
+
+/** Keep the first report of each choice and every seat that flagged it. */
+export function mergeDecisions(known: readonly Flagged[], added: readonly Flagged[]): Flagged[] {
 	const union = known.map((each) => ({ ...each, seats: [...each.seats] }));
-	for (const round of rounds) {
-		if (round.unchanged) continue;
-		const seat = round.seat ?? "pick";
-		for (const decision of round.decisions ?? []) {
-			const found = union.find((each) => sameDecision(each, decision));
-			if (found === undefined) union.push({ ...decision, seats: [seat] });
-			else if (!found.seats.includes(seat)) found.seats.push(seat);
-		}
+	for (const decision of added) {
+		const found = union.find((each) => sameDecision(each, decision));
+		if (!found) union.push({ ...decision, seats: [...decision.seats] });
+		else for (const seat of decision.seats) if (!found.seats.includes(seat)) found.seats.push(seat);
 	}
 	return union;
 }
@@ -3809,6 +3826,8 @@ export function parseState(value: unknown): State {
 							(Array.isArray(each.outstanding) && each.outstanding.every(Number.isSafeInteger))) &&
 						Array.isArray(each.rulings),
 				))) &&
+		(state.decisionStatuses === undefined ||
+			(Array.isArray(state.decisionStatuses) && state.decisionStatuses.every((id) => typeof id === "string"))) &&
 		(state.decisions === undefined ||
 			(Array.isArray(state.decisions) &&
 				state.decisions.every(
@@ -4298,6 +4317,7 @@ async function reviewHead(
 	const tiebreaks = prior?.tiebreaks ?? [];
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	let flagged = prior?.decisions ?? [];
+	const decisionStatuses = prior?.decisionStatuses ?? [];
 	// Another cross-check of the same diff does not settle a hand-back by itself.
 	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
 		each.decide && each.head === at && each.mergeBase === from && each.accepted === undefined && !each.retired;
@@ -4322,6 +4342,7 @@ async function reviewHead(
 		...(pending.length > 0 && { pending }),
 		...(tiebreaks.length > 0 && { tiebreaks }),
 		...(flagged.length > 0 && { decisions: flagged }),
+		decisionStatuses,
 		floor: {
 			level: levelAt(sized.size),
 			head: reviewedHead,
@@ -4488,11 +4509,13 @@ async function reviewHead(
 			...(pull && { pull }),
 			accepted: options.accept,
 			...(flagged.length > 0 && { decisions: flagged }),
+			decisionStatuses,
 			...(original && { moved: original }),
 			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
 			...(contributor && { body: contributor.body }),
 			outcomes,
-			recorded: (at) => {
+			recorded: (at, reviewed) => {
+				flagged = reviewed.decisions ?? [];
 				const stored =
 					at === null
 						? sessions
@@ -4674,12 +4697,16 @@ async function reviewHead(
 		sized,
 		checkpoint: { round, until: checkpoint.unlockedUntilRound },
 		...(flagged.length > 0 && { decisions: flagged }),
+		decisionStatuses,
 		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
 		...(contributor && { body: contributor.body }),
 		// Each finding the tiebreaker closed is refuted in the same post as its round, which lets that round pass.
 		outcomes: (at) => mergeOutcomes(posting, closedOutcomes(rounds, at)),
-		recorded: store,
+		recorded: (at, reviewed) => {
+			flagged = reviewed.decisions ?? [];
+			store(at);
+		},
 	};
 }
 

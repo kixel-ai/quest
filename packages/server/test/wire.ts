@@ -17,8 +17,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	records: "experiments" | "unpricedCodes" | "catalogRevision";
-	reviews:
-		"risk" | "checkpoint" | "authorAccess" | "changedCodeowners" | "changedGithub" | "changedRules" | "decisions";
+	reviews: "risk" | "checkpoint" | "authorAccess" | "changedCodeowners" | "changedGithub" | "changedRules";
 };
 
 /**
@@ -35,7 +34,6 @@ type Unemitted = {
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
 		| `runs.authorAccess=${string}`
-		| `runs.decisions.seats=${string}`
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
@@ -317,6 +315,16 @@ export const CANONICAL = {
 					head: sha(1),
 					base: { ref: "main", sha: sha(2) },
 					outcome: "findings accepted",
+					decisions: [
+						{
+							path: "a.ts",
+							start: 1,
+							end: 1,
+							title: "Default",
+							body: "Choose.",
+							seats: ["pick", "second", "third", "shadow"],
+						},
+					],
 					rounds: [
 						{
 							...seat,

@@ -129,6 +129,8 @@ test("review push grants follow immutable IDs, expire after 15 minutes and never
 	}
 	answer = { permission: "maintain", user: { id: 42 } };
 	expect(await check(900_000)).toBe(true);
+	answer = { permission: "none" };
+	expect(await gh.canPush({ installation: 5, repository: 7, sender: 42, now: 900_001, fresh: true })).toBe(false);
 });
 
 test("native membership requires a complete GraphQL result for the same head and base", async () => {

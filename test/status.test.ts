@@ -1145,12 +1145,20 @@ describe("the review record", () => {
 		expect(await recover(options)).toBe(true);
 	});
 
-	function recover(options: Parameters<typeof setup>[1]) {
-		return flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), { ...pr, base: "main" });
+	async function recover(options: Parameters<typeof setup>[1]) {
+		return (
+			(
+				await flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), {
+					...pr,
+					base: "main",
+				})
+			).size > 0
+		);
 	}
 
 	function held(sha: string) {
 		return {
+			node_id: "SC_" + sha,
 			context: "quest review",
 			description: "Review: passed, decisions",
 			creator: { type: "User", login: "writer" },

@@ -22,6 +22,8 @@ export interface PushCheck {
 	installation: number;
 	repository: number;
 	sender: number;
+	/** Private reads must confirm current access even after a recent upload. */
+	fresh?: boolean;
 	now: number;
 }
 
@@ -41,10 +43,10 @@ export async function github(id: number, pem: string) {
 	// Like the Worker's review grants, cache only positive answers for 15 minutes.
 	// Keys come from admitted installations and configured token holders, never posted names.
 	const grants = new Map<string, number>();
-	async function canPush({ installation, repository, sender, now }: PushCheck) {
+	async function canPush({ installation, repository, sender, now, fresh }: PushCheck) {
 		const key = `${installation}:${repository}:${sender}`;
 		const at = grants.get(key);
-		if (at !== undefined && at <= now && at > now - 15 * 60_000) return true;
+		if (!fresh && at !== undefined && at <= now && at > now - 15 * 60_000) return true;
 		grants.delete(key);
 		const credential = await token(installation);
 		// A login can change hands. Resolve the configured ID, then check it again on the grant.

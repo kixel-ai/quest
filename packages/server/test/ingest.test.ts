@@ -367,6 +367,45 @@ test("only admitted runs require a push decision and a failed lookup writes noth
 	expect(await read("SELECT push_verified FROM v_review_runs WHERE number = 71")).toEqual([{ push_verified: false }]);
 });
 
+test("only current writers recover verified decisions scoped to an admitted PR", async () => {
+	const get = (token: string, id = QUEST_ID, number = 73) =>
+		fetch(`${origin}/ingest/review-decisions?repositoryId=${id}&number=${number}`, {
+			headers: { Authorization: `Bearer ${token}` },
+		});
+	expect((await get(QUERY_TOKEN)).status).toBe(401);
+	expect((await get(READER_TOKEN)).status).toBe(403);
+	expect((await get(OUTAGE_TOKEN)).status).toBe(503);
+	expect((await get(TOKEN, 1)).status).toBe(403);
+	expect((await get(TOKEN, QUEST_ID, 0)).status).toBe(400);
+	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 73,
+		head: sha(73),
+		base: { ref: "main", sha: sha(1) },
+		outcome: "findings accepted",
+		rounds: [],
+		carried: { from: sha(70), reason: "same diff" },
+	};
+	const send = (status: string, fields: object, token = TOKEN) =>
+		postTwice(
+			INGEST.reviews.path,
+			{ repositoryId: QUEST_ID, runs: [{ ...run, status, ...fields }], outcomes: [] },
+			token,
+		);
+	await send("private", { decisions }, READER_TOKEN);
+	await send("old", {});
+	await send("propagated", { decisions: [] });
+	await send("known", { decisions });
+	await send("other", { number: 74, decisions });
+	const response = await get(TOKEN);
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(await response.json()).toEqual([
+		{ head: run.head, status: "propagated", decisions: [] },
+		{ head: run.head, status: "known", decisions },
+	]);
+});
+
 test("merge picks are explicit, admitted by name and ID, and replaced in pick order", async () => {
 	const path = INGEST.merges.path;
 	const pick = { repository: "kixel-ai/quest", number: 7, head: sha(7), mode: "auto_merge", at: iso(NOW) };

@@ -54,30 +54,36 @@ export class Refused extends Error {
 	}
 }
 
+/** Read from the configured ingest origin without forwarding the host token on redirects. */
+export async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout?: number) {
+	const endpoint = target.url + path;
+	const response = await fetch(endpoint, {
+		method: "GET",
+		headers: { authorization: `Bearer ${target.token}` },
+		redirect: "error",
+		signal: timeout === undefined ? undefined : AbortSignal.timeout(timeout),
+	});
+	if (!response.ok) {
+		const message = `${endpoint} answered HTTP ${response.status}`;
+		await response.body?.cancel();
+		if (response.status === 401 || response.status === 403) throw new Refused(message, response.status);
+		throw new Error(message);
+	}
+	return response;
+}
+
 /** Lazily read coverage once per pass, including a failed lookup. */
 export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout?: number) {
 	let cached: Promise<Set<string>> | undefined;
 	async function read() {
-		const endpoint = target.url + INGEST_REPOSITORIES;
-		const response = await fetch(endpoint, {
-			method: "GET",
-			headers: { authorization: `Bearer ${target.token}` },
-			redirect: "error",
-			signal: timeout === undefined ? undefined : AbortSignal.timeout(timeout),
-		});
-		if (!response.ok) {
-			const message = `${endpoint} answered HTTP ${response.status}`;
-			await response.body?.cancel();
-			if (response.status === 401 || response.status === 403) throw new Refused(message, response.status);
-			throw new Error(message);
-		}
+		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, timeout);
 		const body = (await response.json()) as { repositories?: unknown } | null;
 		const names = body?.repositories;
 		if (
 			!Array.isArray(names) ||
 			!names.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name))
 		)
-			throw new Error(`${endpoint} returned invalid repositories`);
+			throw new Error(`${target.url + INGEST_REPOSITORIES} returned invalid repositories`);
 		return new Set(names.map((name: string) => name.toLowerCase()));
 	}
 	return () => (cached ??= read());

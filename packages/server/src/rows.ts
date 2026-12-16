@@ -315,6 +315,7 @@ export function reviews(
 				});
 			(rows.verified_review_runs ??= []).push({
 				...attempt,
+				propagated: r.decisions?.length === 0,
 				sender: sender.githubId,
 				seats,
 				review_order: r.outcome === "findings accepted" ? null : (r.order ?? null),

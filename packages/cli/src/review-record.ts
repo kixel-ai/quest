@@ -1,6 +1,8 @@
 // `quest review` posts each run to Kixel Quest and attests it with a `quest review` commit status on GitHub, on its
 // branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote.
 import {
+	parseReviewDecision,
+	REVIEW_DECISIONS,
 	type Repository,
 	REVIEW_MARK,
 	type ReviewedRun,
@@ -9,6 +11,7 @@ import {
 	type SeatRole,
 	reviewSection,
 } from "@kixel-ai/quest-core/core";
+import { ingestGet, requireIngest } from "./tokens";
 import { recorded } from "./models-record";
 import { type ClaimDependencies, ensure, same } from "./claims";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-core/github/claims";
@@ -41,6 +44,8 @@ import { pullRequest, remoteRepository, requireRemote } from "./github";
 import {
 	type Contributor,
 	type Finding,
+	type Flagged,
+	mergeDecisions,
 	type IdentifiedPull,
 	type PostedOn,
 	type PullModels,
@@ -730,11 +735,55 @@ export async function requirePosting(
 	return { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
+/** Only a verified post for the same PR, status and head can account for a GitHub hold. */
+async function recoverDecisions(
+	pull: ReviewPull,
+	repository: Repository,
+	reviewed: Reviewed,
+	deps: { env: NodeJS.ProcessEnv; fetch: typeof fetch } & Pick<ClaimDependencies, "warn">,
+) {
+	const recovered: Flagged[] = [];
+	let holds: Map<string, string> | undefined;
+	try {
+		holds = await flaggedDecisions(pull.reader, { ...repository, number: pull.number, base: pull.base });
+		if (!holds.size) return;
+		for (const id of reviewed.decisionStatuses ?? []) holds.delete(id);
+		if (!holds.size) {
+			if (!reviewed.decisions?.length) reviewed.incompleteDecisions = true;
+			return;
+		}
+		const target = requireIngest(deps.env);
+		const params = new URLSearchParams({ repositoryId: String(pull.repositoryId), number: String(pull.number) });
+		const response = await ingestGet(target, REVIEW_DECISIONS + "?" + params, deps.fetch, 5000);
+		const rows: unknown = await response.json();
+		if (!Array.isArray(rows)) throw new Error("invalid decision response");
+		for (const value of rows) {
+			const row = object(value);
+			const status = string(row.status);
+			if (holds.get(status) !== string(row.head)) continue;
+			if (!Array.isArray(row.decisions)) throw new Error("invalid decision list");
+			const choices = row.decisions.map((choice) => parseReviewDecision(choice));
+			for (const { path, start, title, body, seats } of choices)
+				recovered.push({ file: path, line: start, title, body, seats });
+			reviewed.decisionStatuses?.push(status);
+			holds.delete(status);
+		}
+	} catch (error) {
+		// With no known hold, an unreadable history must still prevent publishing a plain pass.
+		if (!holds && !reviewed.decisions?.length) throw error;
+		deps.warn(`cannot recover review decisions: ${String(error)}`);
+	}
+	if (recovered.length) reviewed.decisions = mergeDecisions(reviewed.decisions ?? [], recovered);
+	if (!holds || holds.size || !reviewed.decisions?.length) reviewed.incompleteDecisions = true;
+}
+
 /** Publish the final GitHub verdict once, then hand the telemetry to the records queue. */
 export async function recordRounds(
 	root: string,
 	reviewed: Reviewed,
-	deps: ReviewSource & { enqueue(upload: ReviewUpload, hold: boolean): Promise<string | null> },
+	deps: ReviewSource & { env: NodeJS.ProcessEnv; fetch: typeof fetch } & {
+		enqueue(upload: ReviewUpload, hold: boolean): Promise<string | null>;
+	},
 ): Promise<Recorded> {
 	// A clean lone retry cannot supersede a full review's status or settle its posted findings.
 	if (reviewed.partial && reviewed.rounds.every((round) => openFindings(round).length === 0))
@@ -772,11 +821,9 @@ export async function recordRounds(
 	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them, including
 	// those a writer's earlier status on the PR attests that this checkout's state never saw, as from another clone. A
 	// token that cannot push sets no status that counts, so it reads none.
-	const decisions =
-		(reviewed.decisions?.length ?? 0) > 0 ||
-		(outcome !== "findings open" &&
-			pull.canPush !== false &&
-			(await flaggedDecisions(pull.reader, { owner, repo, number: pull.number, base: pull.base })));
+	if (outcome !== "findings open" && pull.canPush !== false)
+		await recoverDecisions(pull, { owner, repo }, reviewed, deps);
+	const decisions = reviewed.incompleteDecisions || !!reviewed.decisions?.length;
 	const verdict =
 		pull.canPush === false
 			? { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` }
@@ -801,7 +848,20 @@ export async function recordRounds(
 		mergeBase: moved?.mergeBase ?? mergeBase,
 		...("id" in verdict && reviewed.accepted === undefined && { order: verdict.id }),
 	});
-	const recorded = "id" in verdict ? { status: verdict.node } : {};
+	const hold = "id" in verdict && outcome !== "findings open" && decisions;
+	const recorded: Pick<ReviewedRun, "status" | "decisions"> = "id" in verdict ? { status: verdict.node } : {};
+	if (hold && "id" in verdict) {
+		reviewed.decisionStatuses?.push(verdict.node);
+		// An explicit empty list attests propagation only. Omission on older uploads proves nothing.
+		recorded.decisions = (reviewed.decisions ?? []).map(({ file, line, title, body, seats }) => ({
+			path: file,
+			start: line,
+			end: line,
+			title,
+			body,
+			seats,
+		}));
+	}
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: moved
@@ -821,11 +881,8 @@ export async function recordRounds(
 			: [{ ...run, ...recorded }],
 		outcomes: reviewed.outcomes(at),
 	};
-	const skipped = await deps.enqueue(
-		upload,
-		"id" in verdict && outcome !== "findings open" && !!reviewed.decisions?.length,
-	);
-	if (skipped === null || reviewed.accepted !== undefined) reviewed.recorded?.(skipped === null ? at : null);
+	const skipped = await deps.enqueue(upload, hold);
+	reviewed.recorded?.(skipped === null ? at : null, reviewed);
 	return skipped === null ? result : { ...result, post: { skipped } };
 }
 

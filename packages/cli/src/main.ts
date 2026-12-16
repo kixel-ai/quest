@@ -2281,7 +2281,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"an unserved fork records only its GitHub status. It prints `record <url>` and queues the run for quest records flush: the head, base and merge base, this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
 				"The status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
-				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass with locally flagged choices tries to flush the run before returning. The choices and seats stay out of the upload. " +
+				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass with flagged decisions tries to flush the choices and seats before returning. Later passes recover missing choices from verified uploads with the host ingest token and current push access. A missing list keeps the hold and prints next stop: decision list incomplete. " +
 				"quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
 				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets success described `findings accepted`, queues the rounds with their findings deferred for that reason, and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, it prints `next stop` and exits 1. With no " +
@@ -2522,6 +2522,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								? { skipped: OWN_REVIEW }
 								: await recordRounds(root(), reviewed, {
 										...github,
+										...postingDeps,
 										enqueue: (upload, hold) =>
 											queueReview(upload, hold, {
 												...postingDeps,
@@ -2549,17 +2550,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							reviewed.tiebreak,
 							reviewed.decisions?.length,
 						);
-						const next = !accepting
-							? reviewed.partial && step.startsWith("next done")
-								? "next stop: run quest review without --harness to complete the level's seats"
-								: own && step.startsWith("next done")
-									? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-									: step
-							: attested
-								? "next done: the maintainer accepted the findings left open on this head"
-								: failure !== undefined
-									? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-									: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
+						const next =
+							reviewed.incompleteDecisions && attested
+								? "next stop: decision list incomplete; keep the hold and check the review handoff and verified uploads"
+								: !accepting
+									? reviewed.partial && step.startsWith("next done")
+										? "next stop: run quest review without --harness to complete the level's seats"
+										: own && step.startsWith("next done")
+											? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+											: step
+									: attested
+										? "next done: the maintainer accepted the findings left open on this head"
+										: failure !== undefined
+											? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
+											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
 						if (options.json)
 							print(
 								JSON.stringify({

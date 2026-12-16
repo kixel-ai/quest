@@ -236,6 +236,7 @@ export {
 	type OutcomesRefused,
 	outcomeKey,
 	parseOutcomesRefused,
+	parseReviewDecision,
 	parseReviews,
 	parseWorkerReviews,
 } from "./reviews";
@@ -374,7 +375,14 @@ export {
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
-export { INGEST, INGEST_REPOSITORIES, type IngestKind, type MergeUpload, parseMerges } from "./ingest";
+export {
+	INGEST,
+	INGEST_REPOSITORIES,
+	REVIEW_DECISIONS,
+	type IngestKind,
+	type MergeUpload,
+	parseMerges,
+} from "./ingest";
 export {
 	CI_BENCHMARK_LIMIT,
 	CI_MESSAGE_LIMIT,

@@ -144,14 +144,18 @@ async function* reviewedCommits(github: GitHubReader, pr: PullRequest) {
 }
 
 /**
- * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history,
- * attests decisions flagged on the branch: they stay pending until the maintainer's pick, so a later review from a
- * checkout that never saw them must keep them. A newer status on the same commit hides an older one from the commits'
+ * Every writer status attesting decisions on `pr`, by status node ID and reviewed head. Flagged choices stay
+ * pending until the maintainer's pick, so a later review from another checkout must keep them. A newer status
+ * on the same commit hides an older one from the commits'
  * latest, so each reviewed commit's full list is read. Only a status bound to its commit's diff from the merge base
  * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
  * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
+export async function flaggedDecisions(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+): Promise<Map<string, string>> {
+	const holds = new Map<string, string>();
 	const reviewed = new Set<string>();
 	const writers = new Map<string, boolean>();
 	for await (const { sha, former } of reviewedCommits(github, pr)) {
@@ -177,11 +181,11 @@ export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & {
 					if (fault?.unreadable) throw new Error(fault.why);
 					writers.set(key, fault === null);
 				}
-				if (writers.get(key)) return true;
+				if (writers.get(key)) holds.set(string(row.node_id), sha);
 			}
 		}
 	}
-	return false;
+	return holds;
 }
 
 /** A PR comment, review body, or inline review comment by an account GitHub shows with write access to the PR's repository. */

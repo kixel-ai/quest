@@ -3073,9 +3073,17 @@ branch's rounds, `skipped`,
 
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.
-A pass with locally flagged choices tries to flush the run before returning.
-The GitHub hold survives upload failures. The choices and reviewer seats
-remain in local review state and the review handoff, outside the upload.
+A pass or acceptance with a decision hold tries to flush the choices and
+reviewer seats before returning. Later passes reuse locally saved choices for the exact
+statuses they cover. A fresh checkout uses
+the host's ingest token at `GET /ingest/review-decisions` with `repositoryId`
+and `number`. The server verifies current push access before returning this PR's
+verified lists. Deploy the server with migration 0062 before releasing CLIs
+with this reader to writer hosts. A missing endpoint reports HTTP 404.
+An explicit empty list only repeats an earlier hold. If a list is unavailable,
+the hold stays in place and the review reports
+`next stop: decision list incomplete`. Keep the review
+handoff in the writer PR's `## Review` or the contributor review summary.
 Without `--pr`, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes
 to, else the only one from another repository whose pushed head the
