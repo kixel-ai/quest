@@ -100,8 +100,18 @@ import { type WriterComment, securityFinding } from "@kixel-ai/quest-core/github
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
 
+/** A short diagnostic safe to share even when the full error quotes private output. */
+export class ReviewFailure extends Error {
+	constructor(
+		readonly summary: string,
+		message = summary,
+	) {
+		super(message);
+	}
+}
+
 /** A policy refusal ends the run, including a question that normally tries another provider. */
-class ProviderRefusal extends Error {}
+class ProviderRefusal extends ReviewFailure {}
 
 /** No model could answer a question, with the turns that replied unusably, which the caller may still count. */
 export class UnansweredError extends ReviewInputError {
@@ -187,7 +197,7 @@ function passedReason(error: ReviewerUnavailableError | undefined): PassedReason
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Model {
 	reason: string;
-	/** The status timeout or the declining reviewer’s rationale. */
+	/** The status timeout, a question failure summary or the declining reviewer’s rationale. */
 	detail?: string;
 }
 
@@ -2742,12 +2752,13 @@ function failure(
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
-	if (reply.noResult) return new Error(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
+	if (reply.noResult)
+		return new ReviewFailure(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
-	return new Error(message);
+	return new ReviewFailure(`${cli.harness} failed (${ended(exit)})`, message);
 }
 
 /** The most of a reviewer's own rationale an error quotes, since it is model output of any length. */
@@ -2933,7 +2944,7 @@ function replied(reply: { structured?: unknown; text?: string }, what: string): 
 	try {
 		return JSON.parse(reply.text ?? "");
 	} catch {
-		throw new Error(`${what} is not JSON`);
+		throw new ReviewFailure("reply is not JSON", `${what} is not JSON`);
 	}
 }
 
@@ -3549,7 +3560,10 @@ export async function fetchPull(root: string, pull: NonNullable<ReviewOptions["s
 		const sha = local("rev-parse", "--verify", `${pin}/base^{commit}`);
 		const head = local("rev-parse", "--verify", `${pin}/head^{commit}`);
 		if (head !== pull.head)
-			throw new Error(`PR ${pull.number} moved: GitHub named ${pull.head}, fetched ${head}; review it again`);
+			throw new ReviewFailure(
+				"head changed, rerun",
+				`PR ${pull.number} moved: GitHub named ${pull.head}, fetched ${head}; review it again`,
+			);
 		// An amended head may be unreachable by the time another round needs its incremental diff.
 		local("update-ref", `refs/quest/reviewed/${head}`, head);
 		local("update-ref", `refs/quest/pr/${pull.number}`, head);
@@ -3979,7 +3993,11 @@ export async function ask<T, E extends Model = ReviewModel>(
 				skipped.push(skipFor(entry, error));
 			} else if (!(error instanceof ProviderRefusal) && question.failover && !question.signal?.aborted) {
 				failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
-				skipped.push({ ...entry, reason: "failed" });
+				skipped.push({
+					...entry,
+					reason: "failed",
+					...(error instanceof ReviewFailure && { detail: error.summary }),
+				});
 			} else throw error;
 			continue;
 		}
@@ -3988,11 +4006,16 @@ export async function ask<T, E extends Model = ReviewModel>(
 		// A model that answered with no session, or unusably, passes the question on like one that could not run.
 		let value: T;
 		try {
-			if (reply.session === undefined) throw new Error(`it did not report the ${question.who}'s session`);
+			if (reply.session === undefined)
+				throw new ReviewFailure("missing session", `it did not report the ${question.who}'s session`);
 			value = question.parse(replied(reply, `the ${question.who}'s reply`));
 		} catch (error) {
 			failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
-			skipped.push({ ...entry, reason: "unusable reply" });
+			skipped.push({
+				...entry,
+				reason: "unusable reply",
+				...(error instanceof ReviewFailure && { detail: error.summary }),
+			});
 			continue;
 		}
 		return { entry, session: reply.session!, value, usage, spent };

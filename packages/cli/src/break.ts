@@ -2,11 +2,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants } from "node:os";
 import { join } from "node:path";
 import type { BreakerVerdict, Size } from "@kixel-ai/quest-core/core";
+import { GitHubGraphQLError } from "@kixel-ai/quest-core/github/client";
 import { questText, untracked } from "./advise";
 import type { ClaimDependencies } from "./claims";
 import { git, GitError } from "./git";
+import { LOGINS } from "./harness";
 import { ADVICE, REVIEWS, breakerPilot, type Model } from "./models";
 import { recorded } from "./models-record";
 import { raiseOversized } from "./oversized";
@@ -27,8 +30,9 @@ import {
 	reviewSize,
 	sessionBranch,
 	workspace,
+	ReviewFailure,
 	ReviewInputError,
-	ReviewerUnavailableError,
+	type Skip,
 } from "./review";
 import { pullBody, selectPull } from "./review-record";
 import { protectCaller } from "./routing";
@@ -38,6 +42,30 @@ import { acquire, save, unlock, waiting } from "./state-io";
 
 /** Manual check refused by the writer gate. */
 export class BreakRefusal extends Error {}
+
+// Never quote an arbitrary message, even for setup. Git errors include stderr.
+function reason(error: unknown) {
+	if (error instanceof ReviewFailure) return error.summary;
+	if (error instanceof GitError) return error.status === null ? "git terminated" : "git exited " + error.status;
+	if (error instanceof GitHubGraphQLError) return "GitHub GraphQL error";
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return typeof code === "string" && Object.hasOwn(constants.errno, code) ? code : "failed";
+}
+
+/** Only fixed diagnostics and process statuses may cross the private evidence boundary. */
+export class BreakIncomplete extends Error {
+	constructor(phase: string, error?: unknown) {
+		super("incomplete breaker check: " + phase + (error === undefined ? "" : ": " + reason(error)));
+	}
+}
+
+function failedAt(phase: string) {
+	return (error: unknown): never => {
+		if (error instanceof BreakIncomplete) throw error;
+		throw new BreakIncomplete(phase, error);
+	};
+}
+
 type Probe = {
 	kind: "regression" | "invariant";
 	contract: string;
@@ -102,7 +130,7 @@ const ruling = schema({
 const present = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 function parseProposal(value: unknown): Proposal {
 	const p = value as Partial<Proposal>;
-	if (!present(p?.contract)) throw new Error("missing contract evidence");
+	if (!present(p?.contract)) throw new ReviewFailure("missing contract evidence");
 	if (p.kind === "clean") return { kind: "clean", contract: p.contract };
 	const command = (v: unknown) =>
 		Array.isArray(v) && v.length > 0 && v.every((a) => typeof a === "string" && !a.includes("\0")) && present(v[0]);
@@ -113,14 +141,13 @@ function parseProposal(value: unknown): Proposal {
 		!command(p.test) ||
 		!present(p.failure)
 	)
-		throw new Error("invalid reproducer");
+		throw new ReviewFailure("invalid reproducer");
 	return p as Probe;
 }
 function parseRuling(value: unknown): Ruling | null {
 	const r = value as Partial<Ruling>;
 	if ((value as { verdict?: unknown })?.verdict === "incomplete") return null;
-	if (!present(r?.reason) || !r.verdict || !verdicts.includes(r.verdict))
-		throw new Error("incomplete breaker ruling");
+	if (!present(r?.reason) || !r.verdict || !verdicts.includes(r.verdict)) throw new ReviewFailure("invalid ruling");
 	return { verdict: r.verdict, reason: r.reason };
 }
 
@@ -160,7 +187,7 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 			child.once("close", resolve);
 		});
 		runtime.signal.throwIfAborted();
-		if (code === null) throw new Error("gate terminated");
+		if (code === null) throw new BreakIncomplete(`${failure ? "test" : "build"} gate terminated by signal`);
 		return { args, code, tail, matched };
 	} finally {
 		runtime.signal.removeEventListener("abort", stop);
@@ -171,7 +198,8 @@ async function command(runtime: Runtime, cwd: string, env: NodeJS.ProcessEnv, ar
 export async function reproduce(root: string, sha: string, probe: Probe, runtime: Runtime) {
 	const parent = join(root, ".worktrees");
 	mkdirSync(parent, { recursive: true });
-	if (!lstatSync(parent).isDirectory()) throw new Error("expected a real .worktrees directory");
+	if (!lstatSync(parent).isDirectory())
+		throw new BreakIncomplete("probe setup: expected a real .worktrees directory");
 	const dir = mkdtempSync(join(parent, "break-"));
 	const cwd = join(dir, "tree");
 	const home = join(dir, "home");
@@ -217,8 +245,19 @@ export async function reproduce(root: string, sha: string, probe: Probe, runtime
 	}
 }
 
-function failed(result: Awaited<ReturnType<typeof reproduce>>) {
+type Observation = Awaited<ReturnType<typeof reproduce>>;
+function failed(result: Observation) {
 	return result.stage === "test" && result.code > 0 && result.code < 124 && result.matched;
+}
+
+function describe(result: Observation) {
+	if (result.stage === "patch") return "patch did not apply";
+	const { stage, code, matched } = result;
+	if (code === 0) return "test passed";
+	// The command itself can also exit 124.
+	const detail =
+		code === 124 ? " (possible timeout)" : stage === "test" && !matched ? " without the expected failure" : "";
+	return `${stage} exited ${code}${detail}`;
 }
 
 async function examine(t: Target, runtime: Runtime, dir: string, original?: Result): Promise<Result> {
@@ -248,8 +287,15 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 		verdict: BreakerVerdict;
 	}[] = [];
 
-	async function question<T>(advisor: boolean, schema: object, prompt: string, parse: (value: unknown) => T) {
+	async function question<T>(
+		phase: "proposal" | "correction" | "adjudication",
+		schema: object,
+		prompt: string,
+		parse: (value: unknown) => T,
+	) {
+		const advisor = phase === "adjudication";
 		const spent: Answer<unknown, Model>["spent"] = [];
+		const skipped: Skip[] = [];
 		const start = Date.now();
 		try {
 			return (
@@ -257,6 +303,7 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 					...common,
 					failover: advisor,
 					spent,
+					skipped,
 					schema,
 					prompt: context + "\n" + prompt,
 					parse,
@@ -264,34 +311,48 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 					task: "verify the PR",
 				})
 			).value;
+		} catch (error) {
+			if (error instanceof ReviewFailure) throw new BreakIncomplete(phase, error);
+			if (!skipped.length) throw new BreakIncomplete(phase + " setup", error);
+			// ask's aggregate message can include stderr. Report each attempted provider's short reason instead.
+			const reasons = skipped.map(({ harness, reason, detail }) => {
+				if (reason === "failed" && detail) return detail;
+				const login = reason === "logged out" || reason === "login rejected";
+				const summary = reason === "unusable reply" || reason === "unavailable" ? (detail ?? reason) : reason;
+				return `${harness} ${summary}${login ? ", run " + LOGINS[harness].command : ""}`;
+			});
+			throw new BreakIncomplete(`${phase}: ${reasons.join("; ")}`);
 		} finally {
 			for (const turn of spent) if (turn.session) sessions.push({ start, turn, advisor, verdict: "outage" });
 		}
 	}
 	try {
 		let correction = "";
-		let unresolved: string | undefined;
+		let unresolved: { evidence: string; reason: string } | undefined;
 		const target = original
 			? "Recheck ONLY this previously upheld defect. Adapt the test to the new head. Preserve the original assertion and contract. A clean answer cannot resolve it. Original evidence: " +
 				JSON.stringify(original)
 			: "";
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const probe = await question(
-				false,
+				attempt === 0 ? "proposal" : "correction",
 				proposal,
 				`Seek a concrete contract violation: stale dependents, races/wakes, bounds/accounting or panic/error paths. Propose the strongest minimal test only. Cite the contract in contract. Use regression for existing behavior (same test must pass on base), invariant for an explicit new API guarantee. Supply a git apply patch adding only a test (empty for existing tests), separate nonempty build/setup and test argv for quest gate, and a distinctive literal failure substring. No credentials. If no claim remains, return clean with rationale and empty other fields. ${target} ${correction}`,
 				parseProposal,
 			);
 			const session = sessions.at(-1)!;
 			if (probe.kind === "clean") {
-				if (original || unresolved) throw new Error("incomplete breaker check");
+				if (unresolved) throw new BreakIncomplete("correction withdrew unresolved claim: " + unresolved.reason);
+				if (original) throw new BreakIncomplete("recheck: clean proposal cannot resolve a prior defect");
 				session.verdict = "clean";
 				return { verdict: "clean", evidence: probe.contract };
 			}
-			const observed = await reproduce(root, head, probe, runtime);
+			const observed = await reproduce(root, head, probe, runtime).catch(failedAt("head probe"));
 			const fails = failed(observed);
 			const control =
-				fails && probe.kind === "regression" ? await reproduce(root, mergeBase, probe, runtime) : null;
+				fails && probe.kind === "regression"
+					? await reproduce(root, mergeBase, probe, runtime).catch(failedAt("base probe"))
+					: null;
 			const evidence = JSON.stringify({ probe, head: observed, base: control });
 			const passed = observed.stage === "test" && observed.code === 0;
 			let malformed = false;
@@ -313,27 +374,30 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 			if (!(original && passed) && (!fails || (control && (control.stage !== "test" || control.code !== 0)))) {
 				const invalid = passed || malformed || sameFailure;
 				if (invalid && !original) session.verdict = "clean";
-				if (!invalid) unresolved = evidence;
+				if (!invalid)
+					unresolved = {
+						evidence,
+						reason: control ? "base " + describe(control) : "head " + describe(observed),
+					};
 				if (attempt === 1 && !original && !unresolved) return { verdict: "clean", evidence };
 				correction = "Correct or withdraw this unverified claim based on the observations: " + evidence;
 				continue;
 			}
 			const decision = await question(
-				true,
+				"adjudication",
 				ruling,
-				`Independently adjudicate this failing test. Explain with contract evidence. Uphold only a genuine violation, with successful compilation and a real test failure. Existing behavior must pass on base and remain promised. New APIs need explicit documented guarantees. Classify a dismissal as intended change or unsupported assumption. Return incomplete for setup errors, invalid evidence or uncertainty. ${target} ${original ? (passed ? "Return confirmed fix only if this passing replacement really exercises and resolves the original defect. Otherwise return incomplete." : "Uphold only the original defect. Return incomplete for an unrelated test.") : ""} ${unresolved ? "Earlier ambiguous claim: " + unresolved + ". Rule only if the correction tests the same claim and resolves the ambiguity. Otherwise return incomplete." : ""} Observations: ${evidence}`,
+				`Independently adjudicate this failing test. Explain with contract evidence. Uphold only a genuine violation, with successful compilation and a real test failure. Existing behavior must pass on base and remain promised. New APIs need explicit documented guarantees. Classify a dismissal as intended change or unsupported assumption. Return incomplete for setup errors, invalid evidence or uncertainty. ${target} ${original ? (passed ? "Return confirmed fix only if this passing replacement really exercises and resolves the original defect. Otherwise return incomplete." : "Uphold only the original defect. Return incomplete for an unrelated test.") : ""} ${unresolved ? "Earlier ambiguous claim: " + unresolved.evidence + ". Rule only if the correction tests the same claim and resolves the ambiguity. Otherwise return incomplete." : ""} Observations: ${evidence}`,
 				parseRuling,
-			).catch((error) => {
-				if (error instanceof ReviewerUnavailableError) throw error;
-				throw new Error("incomplete breaker ruling");
-			});
-			if (!decision) throw new Error("incomplete breaker ruling");
+			);
+			if (!decision) throw new BreakIncomplete("adjudication: advisor returned incomplete");
 			if (
 				original
 					? decision.verdict !== (passed ? "confirmed fix" : "upheld")
 					: decision.verdict === "confirmed fix"
 			)
-				throw new Error("incomplete breaker ruling");
+				throw new BreakIncomplete(
+					`adjudication: unexpected ${decision.verdict} for ${original ? "prior defect" : "new claim"}`,
+				);
 			if (decision.verdict === "upheld") {
 				session.verdict = "reproduced";
 				return { verdict: "reproduced", probe, evidence, decision };
@@ -341,7 +405,7 @@ async function examine(t: Target, runtime: Runtime, dir: string, original?: Resu
 			session.verdict = "clean";
 			return { verdict: "clean", evidence, decision };
 		}
-		throw new Error("incomplete breaker check");
+		throw new BreakIncomplete("correction exhausted: " + (unresolved?.reason ?? "prior defect remains unresolved"));
 	} finally {
 		for (const {
 			start,
@@ -398,6 +462,7 @@ function report(result: Result, cached: boolean, reveal = false) {
 /** Resume only a settled ruling on this exact comparison, replaying a prior defect before a new pass. */
 export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 	const { root, head, mergeBase } = t;
+	const verify = () => t.verify(t.body).catch(failedAt("PR revalidation"));
 	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const dir = join(common, "quest", "break");
 	mkdirSync(dir, { recursive: true });
@@ -420,8 +485,8 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 			return { verdict: "skipped", summary: "outside breaker pilot" };
 		if (prior && same && !force) {
 			if (prior.verdict !== "clean" && prior.verdict !== "reproduced")
-				throw new Error("invalid cached breaker verdict");
-			await t.verify(t.body);
+				throw new BreakIncomplete("cache: invalid verdict");
+			await verify();
 			return report(prior, true, runtime.evidence);
 		}
 		// A failed forced rerun must not revive a stale clean pass.
@@ -429,21 +494,22 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 		// Force can rerun the probe, but a new model answer cannot erase a verified defect.
 		let stale;
 		if (prior?.verdict === "reproduced") {
-			const replay = await reproduce(root, head, prior.probe, runtime);
+			const replay = await reproduce(root, head, prior.probe, runtime).catch(failedAt("prior defect replay"));
 			if (failed(replay)) {
-				await t.verify(t.body);
+				await verify();
 				const next = { ...prior, head, mergeBase, evidence: JSON.stringify(replay) };
 				save(path, next);
 				return report(next, false, runtime.evidence);
 			}
 			// A passing reroll of a race on the identical commit cannot establish a fix.
-			if (prior.head === head) throw new Error("incomplete breaker check");
+			if (prior.head === head)
+				throw new BreakIncomplete(`same-head replay: ${describe(replay)}, prior defect retained`);
 			if (replay.stage !== "test" || replay.code !== 0) {
 				stale = prior;
 			}
 		}
 		if (!selected && !stale) {
-			await t.verify(t.body);
+			await verify();
 			rmSync(path);
 			return {
 				verdict: "skipped",
@@ -451,10 +517,17 @@ export async function checkBreaker(t: Target, runtime: Runtime, force = false) {
 			};
 		}
 		runtime.signal.throwIfAborted();
-		const scratch = workspace({}, process.env);
+		let scratch: string;
 		try {
-			const result = await examine(t, runtime, scratch, stale);
-			await t.verify(t.body);
+			scratch = workspace({}, process.env);
+		} catch (error) {
+			if (error instanceof ReviewInputError)
+				throw new BreakIncomplete("workspace setup: set XDG_RUNTIME_DIR outside any repository");
+			throw new BreakIncomplete("workspace setup", error);
+		}
+		try {
+			const result = await examine(t, runtime, scratch, stale).catch(failedAt("probe preparation"));
+			await verify();
 			save(path, { head, mergeBase, ...result });
 			return report(result, false, runtime.evidence);
 		} finally {
@@ -474,7 +547,7 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 		const base = await fetchBase(root, options.base, runtime.signal);
 		const branch = sessionBranch(root, undefined, parseBase(root, base.ref).branch);
 		pr = (await pullBody(root, base.ref, branch, deps))?.url;
-		if (!pr) throw new Error("no open PR for " + branch);
+		if (!pr) throw new BreakIncomplete("PR lookup: no open PR for the current branch");
 	}
 	const pull = await selectPull(root, pr, options.base, deps, (writer) => {
 		if (!writer) throw new BreakRefusal("PR author lacks live write access");
@@ -488,7 +561,7 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 	if (options.auto && git(root, ["rev-parse", "HEAD"]) !== head)
 		throw new ReviewInputError("local HEAD differs from the PR");
 	requireAttrSource();
-	const { sha: base } = await fetchPull(root, pull, runtime.signal);
+	const { sha: base } = await fetchPull(root, pull, runtime.signal).catch(failedAt("PR fetch"));
 	const mergeBase = git(root, ["merge-base", base, head]);
 	const size = raiseOversized(
 		root,
@@ -520,7 +593,8 @@ export async function breakPull(options: Options, deps: ClaimDependencies, runti
 		{ ...runtime, evidence: options.evidence },
 		options.force,
 	).catch((error) => {
-		if (error instanceof ReviewerUnavailableError) throw error;
-		throw new Error("incomplete breaker check");
+		if (error instanceof BreakIncomplete) throw error;
+		if (error instanceof SyntaxError) throw new BreakIncomplete("cache: invalid JSON");
+		throw new BreakIncomplete("breaker state", error);
 	});
 }

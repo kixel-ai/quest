@@ -3152,7 +3152,10 @@ runner.** `quest review` itself still executes no project code.
 Regressions must pass on the merge base. The tiebreaker checks failures
 against the goal and documented guarantees. An upheld violation exits 1
 and blocks readiness. A dismissal needs no acceptance. Clean and skipped
-checks exit 0, invalid input exits 2 and incomplete checks exit 3. The clone keeps evidence and rulings
+checks exit 0, invalid input exits 2 and incomplete checks exit 3. On exit 3,
+stderr names the phase and gives a short reason without printing probe commands,
+model replies or probe output. A same-head replay that no longer fails
+retains the prior defect. The clone keeps evidence and rulings
 for the head and merge base. Only actual breaker sessions report a verdict.
 The breaker and advisor send no transcripts or decisions. Output defaults to
 a summary, including on cache hits and replay. `quest break 42 --evidence`

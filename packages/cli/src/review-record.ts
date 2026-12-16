@@ -48,6 +48,7 @@ import {
 	type Round,
 	SEVERITIES,
 	type Tally,
+	ReviewFailure,
 	ReviewInputError,
 	openFindings,
 	parseBase,
@@ -471,9 +472,15 @@ export async function selectPull(
 				throw new Error(`GitHub returned a different PR for ${url}`);
 			if (now.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 			if (now.headRefOid !== selected.head || now.baseRefName !== selected.base)
-				throw new Error(`${url} changed head or base during review; review it again`);
+				throw new ReviewFailure(
+					"head or base changed, rerun",
+					`${url} changed head or base during review; review it again`,
+				);
 			if (body !== undefined && now.body !== body)
-				throw new Error(`the PR body changed since this run read it, so ${url} needs a review that reads it`);
+				throw new ReviewFailure(
+					"PR body changed, rerun",
+					`the PR body changed since this run read it, so ${url} needs a review that reads it`,
+				);
 		},
 	};
 }

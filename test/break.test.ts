@@ -8,8 +8,8 @@ import { afterEach } from "bun:test";
 import { checkBreaker, reproduce } from "../packages/cli/src/break";
 import { privateTranscript, saveStarted } from "../packages/cli/src/routing";
 import type { Stopped } from "../packages/cli/src/send";
-import { fakes, git, quest, setup, write } from "./review-fakes";
-import { onGitHub } from "./review-shared";
+import { fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { codexReset, onGitHub } from "./review-shared";
 import { stubEnv, unstubAllGlobals, unstubAllEnvs } from "./stubs";
 
 test("the breaker draws its own quarter only on large changes", () => {
@@ -83,8 +83,104 @@ function fixture() {
 	stubEnv("FAKE_RULING", "{}");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("FAKE_FAILS", "agy");
-	return { target, runtime, calls, queued };
+	return { target, runtime, calls, queued, bin };
 }
+function auto() {
+	const {
+		target: { root, head },
+		runtime,
+		bin,
+	} = fixture();
+	onGitHub(root, [{ number: 7, sha: head, body: "## Models\n\nSize: L" }]);
+	git(root, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+	return {
+		bin,
+		root,
+		run: () => questFrom(runtime.entry, "--root", root, "break", "--auto", "--base", "origin/main", "7"),
+	};
+}
+fakes("auto reports an unresolved build after correction without printing commands or output", async () => {
+	const { run } = auto();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, build: ["sh", "-c", "echo private >&2; exit 124"] }));
+	expect(await run()).toEqual({
+		code: 3,
+		stdout: "",
+		stderr: "quest: incomplete breaker check: correction exhausted: head build exited 124 (possible timeout)\n",
+	});
+});
+fakes("auto distinguishes provider failure from unusable output on the same head", async () => {
+	const { run, bin } = auto();
+	stubEnv("FAKE_ASK", "private");
+	expect(await run()).toEqual({
+		code: 3,
+		stdout: "",
+		stderr: "quest: incomplete breaker check: proposal: codex reply is not JSON\n",
+	});
+	write(bin, "codex", '#!/bin/sh\n[ "$1" = login ] && exit 0\necho private >&2\nexit 42\n');
+	expect(await run()).toEqual({
+		code: 3,
+		stdout: "",
+		stderr: "quest: incomplete breaker check: proposal: codex failed (exit status 42)\n",
+	});
+});
+fakes("auto retains recovery instructions for provider outages", async () => {
+	const { run } = auto();
+	stubEnv("FAKE_FAILS", "codex");
+	expect(await run()).toMatchObject({
+		code: 3,
+		stderr: expect.stringContaining("proposal: codex logged out, run codex login"),
+	});
+	stubEnv("FAKE_LOGGED_OUT", undefined);
+	stubEnv("FAKE_LIMITED", "1");
+	expect(await run()).toMatchObject({
+		code: 3,
+		stderr: expect.stringContaining("proposal: codex usage limit, resets " + codexReset),
+	});
+});
+fakes("auto reports the advisor's incomplete verdict without quoting its reason", async () => {
+	const { run } = auto();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "incomplete", reason: "private" }));
+	expect(await run()).toEqual({
+		code: 3,
+		stdout: "",
+		stderr: "quest: incomplete breaker check: adjudication: advisor returned incomplete\n",
+	});
+});
+fakes("auto rejects a fix verdict without a prior defect", async () => {
+	const { run } = auto();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "confirmed fix", reason: "private" }));
+	expect(await run()).toMatchObject({
+		code: 3,
+		stderr: "quest: incomplete breaker check: adjudication: unexpected confirmed fix for new claim\n",
+	});
+});
+fakes("auto fails closed on corrupt state after a clean run", async () => {
+	const { root, run } = auto();
+	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "private" }));
+	expect(await run()).toEqual({ code: 0, stdout: "clean no verified defect\n", stderr: "" });
+	const cache = join(root, ".git", "quest", "break");
+	write(cache, readdirSync(cache)[0], "{private");
+	expect(await run()).toEqual({
+		code: 3,
+		stdout: "",
+		stderr: "quest: incomplete breaker check: cache: invalid JSON\n",
+	});
+});
+fakes("auto explains how to recover from a misplaced workspace and a moved PR", async () => {
+	const { root, run } = auto();
+	stubEnv("XDG_RUNTIME_DIR", join(root, ".tmp"));
+	expect(await run()).toMatchObject({
+		code: 3,
+		stderr: expect.stringContaining("workspace setup: set XDG_RUNTIME_DIR outside any repository"),
+	});
+	git(root, "commit", "-qm", "moved", "--allow-empty");
+	git(root, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+	git(root, "checkout", "-q", "--detach", "HEAD^");
+	expect(await run()).toMatchObject({
+		code: 3,
+		stderr: expect.stringContaining("PR fetch: head changed, rerun"),
+	});
+});
 fakes("live write permission gates even forced runs, before fetching the PR", async () => {
 	const { repo, calls } = setup();
 	const { permissions } = onGitHub(repo, [
@@ -184,10 +280,10 @@ for (const verdict of ["upheld", "intended change"]) {
 fakes("an unsupported ruling stays incomplete, and only started sessions report outages", async () => {
 	const { target, runtime, queued } = fixture();
 	stubEnv("FAKE_FAILS", "codex,agy");
-	await expect(checkBreaker(target, runtime)).rejects.toThrow();
+	await expect(checkBreaker(target, runtime)).rejects.toThrow("proposal: codex logged out");
 	expect(queued).toEqual([]);
 	stubEnv("FAKE_FAILS", "agy");
-	await expect(checkBreaker(target, runtime)).rejects.toThrow("incomplete breaker ruling");
+	await expect(checkBreaker(target, runtime)).rejects.toThrow("codex invalid ruling");
 	expect(queued[0]).toMatchObject({
 		role: "breaking",
 		breakerVerdict: "outage",
@@ -213,8 +309,8 @@ fakes("a new API claim needs the advisor's explicit contract ruling without a ba
 	});
 	expect(calls().find((c) => c.stdin.includes("Independently adjudicate"))?.stdin).toContain('"base":null');
 	stubEnv("FAKE_ASK", "{}");
-	await expect(checkBreaker(target, runtime, true)).rejects.toThrow();
-	await expect(checkBreaker(target, runtime)).rejects.toThrow();
+	await expect(checkBreaker(target, runtime, true)).rejects.toThrow("codex missing contract evidence");
+	await expect(checkBreaker(target, runtime)).rejects.toThrow("codex missing contract evidence");
 });
 
 fakes("forced rerun preserves an unfixed upheld defect on resume", async () => {
@@ -225,6 +321,35 @@ fakes("forced rerun preserves an unfixed upheld defect on resume", async () => {
 	await checkBreaker(target, runtime, true);
 	const resumed = await checkBreaker(target, runtime);
 	if (resumed.verdict !== "reproduced") throw new Error(`Unfixed breaker claim resumed as ${resumed.verdict}`);
+});
+
+fakes("a passing same-head replay retains the upheld defect", async () => {
+	const { target, runtime, bin } = fixture();
+	stubEnv("FAKE_RULING", JSON.stringify({ verdict: "upheld", reason: "private" }));
+	expect((await checkBreaker(target, runtime)).verdict).toBe("reproduced");
+	write(bin, "pass.js", "process.exit(0)");
+	await expect(
+		checkBreaker(target, { ...runtime, entry: [join(bin, "pass.js"), process.execPath] }, true),
+	).rejects.toThrow("same-head replay: test passed, prior defect retained");
+	expect((await checkBreaker(target, runtime)).verdict).toBe("reproduced");
+});
+
+fakes("a base setup failure stays distinct from the head failure", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, build: ["grep", "-q", "x = 2", "src/lib.ts"] }));
+	stubEnv("FAKE_CORRECTION", JSON.stringify({ kind: "clean", contract: "private" }));
+	await expect(checkBreaker(target, runtime)).rejects.toThrow(
+		"correction withdrew unresolved claim: base build exited 1",
+	);
+});
+
+fakes("PR revalidation rejects a clean run without exposing the underlying error", async () => {
+	const { target, runtime } = fixture();
+	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "private" }));
+	target.verify = async () => {
+		throw new Error("private");
+	};
+	await expect(checkBreaker(target, runtime)).rejects.toThrow(/^incomplete breaker check: PR revalidation: failed$/);
 });
 
 fakes("an upstream contributor needs no upstream fetch remote to skip", async () => {
@@ -276,7 +401,9 @@ fakes("ambiguous failures cannot be withdrawn or exposed", async () => {
 	const { target, runtime } = fixture();
 	stubEnv("FAKE_ASK", JSON.stringify({ ...probe, test: ["sh", "-c", "echo private; exit 1"] }));
 	stubEnv("FAKE_CORRECTION", JSON.stringify({ kind: "clean", contract: "private" }));
-	await expect(checkBreaker(target, runtime)).rejects.toThrow("incomplete breaker check");
+	await expect(checkBreaker(target, runtime)).rejects.toThrow(
+		"correction withdrew unresolved claim: head test exited 1 without the expected failure",
+	);
 });
 fakes("a stale probe outside the pilot needs a targeted replacement and a ruling", async () => {
 	const { target, runtime, calls } = fixture();
@@ -291,7 +418,7 @@ fakes("a stale probe outside the pilot needs a targeted replacement and a ruling
 		head: git(target.root, "rev-parse", "HEAD"),
 	};
 	stubEnv("FAKE_ASK", JSON.stringify({ kind: "clean", contract: "nothing else" }));
-	await expect(checkBreaker(next, runtime)).rejects.toThrow();
+	await expect(checkBreaker(next, runtime)).rejects.toThrow("recheck: clean proposal cannot resolve a prior defect");
 	expect(calls().at(-1)?.stdin).toContain("original invariant");
 	stubEnv(
 		"FAKE_ASK",

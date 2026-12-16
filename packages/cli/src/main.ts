@@ -48,8 +48,8 @@ import {
 	CI_STATUSES,
 	type CiStatus,
 } from "@kixel-ai/quest-core/core";
-import { LOGINS, type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
-import { breakPull, BreakRefusal } from "./break";
+import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { breakPull, BreakIncomplete, BreakRefusal } from "./break";
 import { cancelled, interrupts } from "./interrupt";
 import type { ForgeWrites, Hold, PullRequest } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
@@ -102,7 +102,6 @@ import {
 	ReviewOutageError,
 	TiebreakOutageError,
 	type Started,
-	ReviewLimitError,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -2152,13 +2151,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							warn(error.message);
 							return 2;
 						}
-						if (error instanceof ReviewLimitError) warn(error.message);
-						else if (error instanceof ReviewerUnavailableError) {
-							const login = error.reason === "logged out" || error.reason === "login rejected";
-							warn(
-								`${error.harness} ${error.reason}${login ? ", run " + LOGINS[error.harness].command : ""}`,
-							);
-						} else warn("incomplete breaker check");
+						warn(
+							(error instanceof BreakIncomplete ? error : new BreakIncomplete("PR setup", error)).message,
+						);
 						return 3;
 					})
 					.finally(() => cancel.close());
