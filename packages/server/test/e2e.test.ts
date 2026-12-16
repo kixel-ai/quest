@@ -154,7 +154,13 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 			"SELECT session, host, rules_version, unpriced_codes, catalog_revision FROM v_sessions ORDER BY session",
 		),
 	).toEqual([
-		{ session: "s1", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "v0.37.0" },
+		{
+			session: "s1",
+			host: "laptop",
+			unpriced_codes: ["missing_catalog_rate"],
+			catalog_revision: "0123456789abcdef",
+			rules_version: "v0.37.0",
+		},
 		{ session: "s2", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "unknown" },
 	]);
 	expect(await read("SELECT number, session, seat FROM v_review_rounds ORDER BY number")).toEqual([

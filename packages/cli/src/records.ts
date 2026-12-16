@@ -222,8 +222,9 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 }
 
 /** A record's pricing and token fields, as token-max priced `s`. */
-export function spendOf(s: Session): Pick<SessionRecord, "models" | "cost" | "complete"> {
+export function spendOf(s: Session): Pick<SessionRecord, "models" | "catalogRevision" | "cost" | "complete"> {
 	return {
+		...(s.catalogRevision === undefined ? {} : { catalogRevision: s.catalogRevision }),
 		models: s.models.map((m) => ({
 			model: m.model,
 			effort: m.effort,
@@ -233,6 +234,7 @@ export function spendOf(s: Session): Pick<SessionRecord, "models" | "cost" | "co
 			output: m.output,
 			cost: m.cost,
 			complete: m.complete,
+			...(m.unpricedCodes === undefined ? {} : { unpricedCodes: m.unpricedCodes }),
 		})),
 		cost: s.cost,
 		complete: s.complete,

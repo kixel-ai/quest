@@ -91,6 +91,12 @@ export interface ShellGroup {
 	groupId?: string;
 }
 
+/** A token-max unpriced-reason code's format: stable snake_case. */
+export const UNPRICED_CODE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
+
+/** A token-max catalog revision's format: sixteen lowercase hex digits. */
+export const CATALOG_REVISION = /^[0-9a-f]{16}$/;
+
 /** One model and effort's tokens in a session, and their cost at API list price in USD. */
 export interface ModelSpend {
 	model: string | null;
@@ -269,7 +275,7 @@ export function parseRecord(value: unknown): SessionRecord {
 	const quest = maybe(value.quest, "quest");
 	if (quest !== null && !/^quest\/.+\.md$/.test(quest)) fail("quest is not a quest path");
 	const revision = value.catalogRevision;
-	if (revision !== undefined && (typeof revision !== "string" || !/^[0-9a-f]{16}$/.test(revision)))
+	if (revision !== undefined && (typeof revision !== "string" || !CATALOG_REVISION.test(revision)))
 		return fail("catalogRevision");
 	const record: SessionRecord = {
 		...(revision === undefined ? {} : { catalogRevision: revision }),
@@ -292,9 +298,7 @@ export function parseRecord(value: unknown): SessionRecord {
 			if (
 				codes !== undefined &&
 				(!Array.isArray(codes) ||
-					!codes.every(
-						(code: unknown) => typeof code === "string" && /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(code),
-					) ||
+					!codes.every((code: unknown) => typeof code === "string" && UNPRICED_CODE.test(code)) ||
 					new Set(codes).size !== codes.length)
 			)
 				return fail("unpricedCodes");

@@ -138,10 +138,11 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 				);
 				continue;
 			}
-			// Only its tokens and cost are read afresh; everything else stays as first sent.
+			// Only its tokens, cost, and pricing catalog are read afresh; everything else stays as first sent.
 			const spend = spendOf(local.get(name(harness, id))!);
-			if (isDeepStrictEqual(spend, { models: record.models, cost: record.cost, complete: record.complete }))
-				continue;
+			const { models, catalogRevision, cost, complete, ...kept } = record;
+			const was = { ...(catalogRevision === undefined ? {} : { catalogRevision }), models, cost, complete };
+			if (isDeepStrictEqual(spend, was)) continue;
 			const repositoryId = Number(field(row, "repository_id"));
 			if (repositoryId === 0) {
 				result.unread.push(
@@ -151,7 +152,7 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 			}
 			const key = `${repositoryId}\0${record.repository}`;
 			const group = changed.get(key) ?? { id: repositoryId, repository: record.repository, records: [] };
-			group.records.push({ ...record, ...spend });
+			group.records.push({ ...kept, ...spend });
 			changed.set(key, group);
 		}
 

@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { type Repository, type Routing, type SessionRecord } from "@kixel-ai/quest-core/core";
+import {
+	CATALOG_REVISION,
+	type Repository,
+	type Routing,
+	type SessionRecord,
+	UNPRICED_CODE,
+} from "@kixel-ai/quest-core/core";
 import type { TranscriptSession } from "./implementer";
 import { type Started } from "./routing";
 import { githubRepository } from "./github";
@@ -27,7 +33,12 @@ export interface Tokens {
 }
 
 /** One model and effort's spend in a session; token-max names neither when the transcript does not. */
-export type Spent = { model: string | null; effort: string | null } & Tokens;
+export type Spent = {
+	model: string | null;
+	effort: string | null;
+	/** Distinct reasons token-max could not price a request, first seen first; absent when none. */
+	unpricedCodes?: string[];
+} & Tokens;
 
 /** One session as `token-max sessions` exports and prices it. */
 export interface Session {
@@ -50,6 +61,8 @@ export interface Session {
 	start: number;
 	end: number;
 	models: Spent[];
+	/** Digest of the price catalog and rules that priced it; absent from exporters before token-max 0.2.0. */
+	catalogRevision?: string;
 	cost: number;
 	/** False when its cost is a lower bound: a request went unpriced, or a line was unreadable or unfinished. */
 	complete: boolean;
@@ -204,6 +217,15 @@ export function parseSessions(text: string): Session[] {
 		typeof value === "string" && value !== "" ? value : fail(what);
 	const optional = (value: unknown, what: string): string | null => (value === null ? null : word(value, what));
 	const flag = (value: unknown, what: string): boolean => (typeof value === "boolean" ? value : fail(what));
+	const matching = (value: unknown, format: RegExp, what: string): string =>
+		typeof value === "string" && format.test(value) ? value : fail(what);
+	// Optional fields older exporters omit; present, they must be what a record upload accepts.
+	const codes = (value: unknown): { unpricedCodes?: string[] } => {
+		if (value === undefined) return {};
+		const list = Array.isArray(value) ? value : fail("an unpriced code list");
+		const unique = list.map((code) => matching(code, UNPRICED_CODE, "a snake_case unpriced code"));
+		return new Set(unique).size === unique.length ? { unpricedCodes: unique } : fail("distinct unpriced codes");
+	};
 	const time = (value: unknown, what: string): number => {
 		const at = Date.parse(word(value, what));
 		return Number.isNaN(at) ? fail(what) : at;
@@ -263,7 +285,17 @@ export function parseSessions(text: string): Session[] {
 						output: count(m.outputTokens, "an output token count"),
 						cost: count(m.costUsd, "a model's cost"),
 						complete: flag(m.complete, "a model's completeness") && complete,
+						...codes(m.unpricedCodes),
 					})),
+					...(row.catalogRevision === undefined
+						? {}
+						: {
+								catalogRevision: matching(
+									row.catalogRevision,
+									CATALOG_REVISION,
+									"a 16-hex catalog revision",
+								),
+							}),
 					cost: count(row.costUsd, "a cost"),
 					complete,
 					skippedLines: count(row.skippedLines, "a skipped line count"),

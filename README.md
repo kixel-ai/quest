@@ -3391,7 +3391,9 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   forgets the session once the harness prunes its transcript.
 - `models`, `cost`, and `complete` are token-max's price at API list rates;
   `complete` is false when a request went unpriced, as when token-max lacked a
-  model's rates. A flush also remembers a session whose record, or a
+  model's rates, and each model's `unpricedCodes` names why. `catalogRevision`
+  identifies the price catalog and rules that priced it (both absent from
+  token-max before 0.2.0). A flush also remembers a session whose record, or a
   sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
   the first pass after a different token-max package version is installed.
   Automatic repricing stops 90 days after session start, when routing and
@@ -3400,7 +3402,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   older records as the first step of a flush pass: it asks the ingest server's
   `/api/query` (with the query token `quest query` reads) for the incomplete
   records it stores, and resends each whose transcript is on this host as
-  stored, with only these three fields priced afresh.
+  stored, with only these fields and `catalogRevision` priced afresh.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
   Codex marks it a review, breaking for a `quest break` probe, advising for its advisor or `quest advise`, else the one the first role-bearing quest skill it ran gives: planning

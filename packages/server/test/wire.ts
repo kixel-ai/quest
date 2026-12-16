@@ -16,7 +16,7 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
-	records: "experiments" | "unpricedCodes" | "catalogRevision";
+	records: "experiments";
 	reviews: "risk";
 };
 
@@ -194,11 +194,13 @@ export const CANONICAL = {
 							cacheRead: 30,
 							output: 40,
 							cost: 1.25,
-							complete: true,
+							complete: false,
+							unpricedCodes: ["missing_catalog_rate"],
 						},
 					],
+					catalogRevision: "0123456789abcdef",
 					cost: 1.25,
-					complete: true,
+					complete: false,
 					start: iso(NOW - HOUR),
 					end: iso(NOW - MINUTE),
 					waits: [

@@ -2855,19 +2855,29 @@ const rememberedFiles = (env: NodeJS.ProcessEnv) => {
 	);
 };
 
+const OLD_CATALOG = "00000000000000aa";
+const NEW_CATALOG = "00000000000000bb";
+
 /** `s` priced by a token-max that lacks its model's rates, or by one that has them. */
 const unpriced = (s: Session): Session => ({
 	...s,
-	models: [{ ...s.models[0]!, model: "new-model", cost: 0, complete: false }],
+	models: [
+		{ ...s.models[0]!, model: "new-model", cost: 0, complete: false, unpricedCodes: ["missing_catalog_rate"] },
+	],
+	catalogRevision: OLD_CATALOG,
 	cost: 0,
 	complete: false,
 });
-const repriced = (s: Session): Session => ({
-	...s,
-	models: [{ ...s.models[0]!, model: "new-model", cost: 3, complete: true }],
-	cost: 3,
-	complete: true,
-});
+const repriced = (s: Session): Session => {
+	const { unpricedCodes: _, ...model } = s.models[0]!;
+	return {
+		...s,
+		models: [{ ...model, model: "new-model", cost: 3, complete: true }],
+		catalogRevision: NEW_CATALOG,
+		cost: 3,
+		complete: true,
+	};
+};
 
 test("a session priced incompletely is sent again once per new token-max, keeping its stop's review, rules, and tokens", async () => {
 	const env = home();
@@ -2909,6 +2919,18 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	const first = sender(env, 200, old);
 	await sendPass(first.deps);
 	expect(pending(env)).toEqual([]);
+	// Each record names why token-max left it unpriced and the catalog that priced it.
+	expect(
+		first.uploads
+			.flatMap((u) => parseUpload(u.body).records)
+			.map((r) => [r.session, r.catalogRevision, r.models.map((m) => m.unpricedCodes)])
+			.sort(),
+	).toEqual([
+		["advisor", undefined, [undefined]],
+		["exact", undefined, [undefined]],
+		["rev", OLD_CATALOG, [["missing_catalog_rate"]]],
+		["stuck", OLD_CATALOG, [["missing_catalog_rate"]]],
+	]);
 	// The exact session needs nothing; every incomplete one keeps its whole stop and the token-max that priced it.
 	const kept = rememberedFiles(env);
 	expect([...kept.keys()].sort()).toEqual(["advisor", "rev", "stuck"]);
@@ -3038,8 +3060,10 @@ const storedRecord = (id: string, extra: Partial<SessionRecord> = {}): SessionRe
 			output: 1,
 			cost: 0,
 			complete: false,
+			unpricedCodes: ["missing_catalog_rate"],
 		},
 	],
+	catalogRevision: OLD_CATALOG,
 	cost: 0,
 	complete: false,
 	start: "2026-11-06T10:00:00.000Z",
@@ -3176,8 +3200,10 @@ test("--reprice-incomplete reprices only stored incomplete records with transcri
 	expect(pass.windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	// Only its pricing changes: the detached reviewer's and the remembered session's role, PR, routing, and rules
 	// stay as stored.
+	// The reprice drops the stale codes and names the catalog that priced it now.
 	const patched = (record: SessionRecord, s: Session) => ({
 		...record,
+		catalogRevision: NEW_CATALOG,
 		models: [s.models[0]!],
 		cost: 3,
 		complete: true,

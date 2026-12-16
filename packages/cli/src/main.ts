@@ -2006,7 +2006,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--reprice-incomplete skips the interval and asks the ingest server's /api/query, with " +
 				"QUEST_QUERY_TOKEN or query.json as quest query reads them, for every incomplete session record it stores, since --since's local " +
 				"date if given, and sends each whose transcript token-max lists on this host again as stored, read just before, with only its " +
-				"models, cost, and completeness priced afresh, when they changed. It needs the query and ingest servers to be one; a record it " +
+				"models, cost, completeness, and catalog revision priced afresh, when they changed. It needs the query and ingest servers to be one; a record it " +
 				"cannot read, or the store refuses, is left as stored, and the pass still runs. The caller waits only for an active pass, " +
 				"runs the backfill with its own settings, then flushes even if the backfill failed.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.",
