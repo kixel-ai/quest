@@ -14,7 +14,6 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
 // quest classifies no risk tier, so no run carries one.
 // `quest review` names a carried finding's carrier once this server has deployed (quest/m1/telemetry/carried-dispute-sender.md).
 type Unsent = {
@@ -28,7 +27,6 @@ type Unsent = {
 		| "changedGithub"
 		| "changedRules"
 		| "decisions";
-	decisions: "outcome" | "disputes";
 };
 
 /**
@@ -50,12 +48,7 @@ type Unemitted = {
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
 		| `runs.risk.classified=${string}`;
-	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
-	decisions:
-		| `decisions.outcome=${string}`
-		| `decisions.disputes.${string}`
-		| "decisions.category=review-dispute"
-		| "decisions.actor.role=breaking";
+	decisions: "decisions.actor.role=breaking";
 };
 
 /**

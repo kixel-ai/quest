@@ -1,14 +1,15 @@
 import { type DecisionRecord, parseDecisions } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { chunks } from "./chunks";
+import { replayDecisions } from "./legacy-decisions";
 import * as raw from "./raw";
 import { bearer, check, derived, POSTS, readable } from "./records";
 import type { Query } from "./store";
 
 // `POST /decisions`: what `quest` posts of each agent decision, how it was put to the maintainer, and how it landed,
 // appended to the `posts` stream as sent, less what its sender may not post. A repository's object derives its rows from
-// the entry alone: one per decision, and one per dispute it settled, so a resend under the same key replaces the decision
-// and an agreement rate counts it once. It shares nothing with the inbox's decisions (src/decisions.ts), which are the
+// the entry alone: one per decision, so a resend under the same key replaces the decision and an agreement
+// rate counts it once. It shares nothing with the inbox's decisions (src/decisions.ts), which are the
 // prompts people answer here.
 
 /** The kind of entry a decision post is in the `posts` stream. */
@@ -42,16 +43,12 @@ const named = (d: DecisionRecord) =>
 const v = (i: number) => `j.value ->> '$[${i}]'`;
 const PLACE = KEY.map((_, i) => v(i));
 
-/**
- * The statements that write the decisions and disputes of post `entry` that name repository `repositoryId` into tables
- * named after `shadow`. A resend by the same sender replaces the decision and its disputes; one by another person changes
- * nothing.
- */
+/** Write this repository's decisions, replacing only rows owned by the same sender. */
 export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId: number): D1PreparedStatement[] {
 	const { sender, repositories } = entry.context as Context;
 	// Most repositories follow a post that names only others, so they skip parsing it.
 	if (!Object.values(repositories).includes(repositoryId)) return [];
-	const decisions = parseDecisions(JSON.parse(entry.body as string)).decisions.flatMap((d) => {
+	const decisions = replayDecisions(entry.body as string).decisions.flatMap((d) => {
 		const id = repositories[d.repository];
 		if (id === undefined) throw new Error(`the decision post names ${d.repository}, which its entry never resolved`);
 		return id === repositoryId ? [d] : [];
@@ -70,40 +67,13 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 		d.recommended,
 		d.picked,
 		d.answer,
-		d.outcome ?? null,
+		null,
 		d.load.prompts,
 		d.load.waiting,
 		d.load.answerMs,
 		d.rulesVersion,
 	]);
-	// Each decision's key once, then its disputes, which SQL expands: a dispute row names its decision by id, so a long
-	// session name is stored and bound once however many disputes follow, and a post cannot grow past what it carries.
-	const ruled = decisions
-		.filter((d) => (d.disputes ?? []).length > 0)
-		.map((d) => [
-			...place(repositoryId, d),
-			(d.disputes ?? []).map((x) => [
-				x.roundId,
-				x.finding,
-				x.reviewer.harness,
-				x.reviewer.model,
-				x.reviewer.effort,
-				x.writer.harness,
-				x.writer.model,
-				x.writer.effort,
-				x.ruledBy,
-				x.sidedWith,
-			]),
-		]);
-	const keyed = (alias: string) => KEY.map((column, i) => `d.${column} = ${alias}.value ->> '$[${i}]'`).join(" AND ");
-	// Disputes first out and last in: a resend's replace the earlier set, and only for a decision that stays its sender's.
-	const dropped = chunks(rows.map((r) => r.slice(0, KEY.length))).map((part) =>
-		env.DB.prepare(
-			`DELETE FROM ${shadow}decision_record_disputes WHERE sender = ?2 AND decision IN
-			(SELECT d.id FROM json_each(?1) j JOIN ${shadow}decision_records d ON ${keyed("j")})`,
-		).bind(part, sender),
-	);
-	const written = chunks(rows).map((part) =>
+	return chunks(rows).map((part) =>
 		env.DB.prepare(
 			`INSERT INTO ${shadow}decision_records AS d (${KEY.join(", ")}, number, at, title, role, model, effort, arm,
 				cohort, category, recommended, picked, answer, outcome, prompts, waiting, answer_ms, rules_version, sender,
@@ -117,17 +87,6 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 			WHERE d.sender = excluded.sender`,
 		).bind(part, sender, entry.at),
 	);
-	const x = (i: number) => `x.value ->> '$[${i}]'`;
-	const settled = chunks(ruled).map((part) =>
-		env.DB.prepare(
-			`INSERT INTO ${shadow}decision_record_disputes (decision, position, round_id, finding, reviewer_harness,
-				reviewer_model, reviewer_effort, writer_harness, writer_model, writer_effort, ruled_by, sided_with, sender)
-			SELECT d.id, x.key + 1, ${Array.from({ length: 10 }, (_, i) => x(i)).join(", ")}, ?2
-			FROM json_each(?1) j JOIN ${shadow}decision_records d ON ${keyed("j")} AND d.sender = ?2,
-				json_each(j.value -> '$[${KEY.length}]') x`,
-		).bind(part, sender),
-	);
-	return [...dropped, ...written, ...settled];
 }
 
 /** The query reading the places the post names that another person's decision holds. */
