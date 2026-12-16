@@ -2,7 +2,7 @@
 
 ## Goal
 
-Validate and measure eliminating cold builds on free GitHub-hosted public nightlies before rolling changes across all 8 repositories: wire one public Rust+Nix repository's GitHub-hosted nightly workflow (`moq-dev/moq` or `kixel-ai/rind`—not `kixel-ai/quest`, which has no Rust/`mbx` and whose only nightly tasks are `nix = false` Windows suites) to `nix.kixel.quest`, read-only B2 `mbx` (warmed by merge-queue hosts), and `kixel.quest`'s remote task cache (OIDC read+write on protected `main`), and record cold vs warm wall-clock duration and per-layer cache hit rates across incremental `main` batches.
+Validate and measure eliminating cold builds on free GitHub-hosted public nightlies before rolling changes across all 8 repositories: wire one public Rust+Nix repository's GitHub-hosted nightly workflow (`moq-dev/moq` or `kixel-ai/rind`—not `kixel-ai/quest`, which has no Rust/`mbx` and whose only nightly tasks are `nix = false` Windows suites) to `nix.kixel.quest`, read-only shared `mbx` (`mbx-public`, moving from B2 to R2 under [#2144](https://github.com/kixel-ai/quest/issues/2144), warmed by protected `main` / merge-queue runs), and `kixel.quest`'s remote task cache (OIDC read+write on protected `main`), and record cold vs warm wall-clock duration and per-layer cache hit rates across incremental `main` batches.
 
 Non-goals: rolling out across all 8 repositories (gated on this spike's measurements), or moving public nightlies onto self-hosted hosts.
 
@@ -10,7 +10,7 @@ Non-goals: rolling out across all 8 repositories (gated on this spike's measurem
 
 Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI redesign):
 
-- ✅ Keep public nightlies on free GitHub-hosted runners and eliminate their cold builds via `nix.kixel.quest` + read-only B2 `mbx` + OIDC `task-cache-remote`, validating the real speedup and hit rate in one `m0` spike before updating the remaining 7 repositories (rejected: moving public nightlies onto local hosts, which starves agents; skipping the spike and rewriting all 8 repos upfront).
+- ✅ Keep public nightlies on free GitHub-hosted runners and eliminate their cold builds via `nix.kixel.quest` + read-only shared `mbx` (`mbx-public`, moving from B2 to R2 under [#2144](https://github.com/kixel-ai/quest/issues/2144)) + OIDC `task-cache-remote`, validating the real speedup and hit rate in one `m0` spike before updating the remaining 7 repositories (rejected: moving public nightlies onto local hosts, which starves agents; skipping the spike and rewriting all 8 repos upfront).
 - Measure before and after on at least two consecutive incremental `main` batches:
   - Cold baseline wall-clock time vs warm incremental wall-clock time (target: 5–15 min warm).
   - Hit rates for each layer: Nix binary cache (`nix.kixel.quest`), `mbx` Rust/C++ object cache, and `quest test` remote task cache.
