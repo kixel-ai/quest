@@ -1,6 +1,7 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+	EXPERIMENTS,
 	HOST_METRICS_LIMITS,
 	type HostGateRun,
 	type HostMetricsUpload,
@@ -2320,4 +2321,15 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 		sub_wasted_complete: true,
 	});
 	expect(spend.find((x) => !x.all_models && x.model === null)?.sub_wasted_usd).toBeNull();
+});
+
+test("the experiments page includes each active arm before telemetry arrives", async () => {
+	const designs = await rows(reader, pages["models/experiments"].designs);
+	expect(designs).toEqual(
+		EXPERIMENTS.flatMap(({ id, surface, control, arms }) =>
+			arms.map(({ arm, label, share }) =>
+				expect.objectContaining({ cohort: id, surface, control, arm, label, share, cell: `arm:${id}:${arm}` }),
+			),
+		),
+	);
 });

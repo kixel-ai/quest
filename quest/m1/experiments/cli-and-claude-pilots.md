@@ -4,7 +4,7 @@
 
 Have `packages/cli` emit `routing.experiments` on uploaded `SessionRecord`s (removing `"experiments"` from `Unsent` in `packages/server/test/wire.ts`), and launch the two 25% Claude review pilots (`claude-ask` across `XS`–`XL`, and `xl-opus-xhigh` on `XL`).
 
-Non-goals: changing server ingest or `#models/experiments` UI (owned by [dashboard-ui.md](/quest/m1/experiments/dashboard-ui.md)), or dropping legacy scalar `arm`/`cohort` fields before older servers/readers stop using them.
+Non-goals: changing server ingest or `#models/experiments` UI, or dropping legacy scalar `arm`/`cohort` fields before older servers/readers stop using them.
 
 ## Plan
 
@@ -34,5 +34,4 @@ Tests: unit and fake-CLI review tests in `test/review.test.ts`, `test/review-rou
 
 ## Related
 
-- [Render writer, reviewer, and breaker experiments in #models/experiments](/quest/m1/experiments/dashboard-ui.md) - surfaces live results in the UI
 - [Read out Claude review pilots (claude-ask and xl-opus-xhigh)](/quest/m1/experiments/claude-review-readout.md) - evaluates both pilots once mature

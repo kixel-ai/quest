@@ -194,8 +194,8 @@ export const queries = {
 		sql: routing.reviewers(REPO),
 	},
 	experiments: {
-		title: "A/B cohorts",
-		description: `Lifetime, by running cohort and the arm each PR was assigned, whichever writer ran it. Target PRs are the mature merged PRs each arm needs, in one design per cohort sized by its shares, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts quest PRs at the cohort's size started in that window with no assignment on record.`,
+		title: "Active experiments",
+		description: `Lifetime by assigned arm. Writers include follow-up fixes, reviewers aggregate seats per PR and breakers count only added probe spend. Subscription estimates use $200/mo plans. Target PRs are the mature merged PRs each arm needs, sized pairwise by share against control, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts size-matched quest writes or reviewed PRs opened in that window without a recorded draw.`,
 		sql: routing.experiments(REPO),
 	},
 	prCoverage: {
@@ -207,7 +207,7 @@ export const queries = {
 	cellPulls: {
 		title: "PRs behind a cell",
 		description:
-			"The PRs behind a writer, reviewer or A/B cell (as writer:M:claude:claude-opus-5-5:high), newest landing first. Spend is the PR's lifetime cost for writers and arms, and the seat's own for reviewers.",
+			"The PRs behind a writer, reviewer or A/B cell (as writer:M:claude:claude-opus-5-5:high), newest landing first. Spend covers lifetime cost for writers, seat cost for reviewers, all seats for review experiments and added probe cost for breakers.",
 		sql: routing.cellPulls(REPO, "{cell:String}"),
 	},
 	questCost: {

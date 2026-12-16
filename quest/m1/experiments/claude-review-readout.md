@@ -28,5 +28,4 @@ Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/mod
 
 ## Related
 
-- [Render writer, reviewer, and breaker experiments in #models/experiments](/quest/m1/experiments/dashboard-ui.md) - live readout UI
 - [Model check](/quest/m1/model-check.md) - owns `packages/cli/src/models.ts` ladders

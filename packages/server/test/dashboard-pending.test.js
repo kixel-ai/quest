@@ -274,3 +274,54 @@ test("Reviewer ROI can link an open PR to its quest without loading Projects", a
 	click("pr:org%2Frepo:7");
 	expect(await summary).toContain('href="https://github.com/org/repo/blob/HEAD/quest/active.md"');
 });
+
+test("experiment cards show empty arms, surface metrics and differences from the named control", async () => {
+	const designs = ["reviewer", "writer", "breaker"].flatMap((surface) =>
+		["pilot", "base"].map((arm) => ({
+			surface,
+			cohort: surface + "-test",
+			control: "base",
+			arm,
+			label: arm === "base" ? "Baseline" : "Try <this>",
+			cell: "arm:" + surface + "-test:" + arm,
+			share: 128,
+			target_prs: 686,
+		})),
+	);
+	const experiments = designs
+		.filter((x) => x.surface !== "writer" || x.arm === "base")
+		.map((x) => ({
+			...x,
+			prs: 2,
+			thin: true,
+			merged_7d: 2,
+			escaped_7d: x.arm === "base" ? 1 : 0,
+			escape_7d_pct: x.arm === "base" ? 50 : 0,
+			per_pr_usd: x.arm === "base" ? 2 : 3,
+			mean_usd: 4,
+			writers: ["Actual writer"],
+			rounds: 5,
+			clean: 7,
+			reproduced_per_pr: 0.04,
+			unique_per_pr: 0.001,
+			outages: 1,
+		}));
+	const { html } = await render("#models/experiments", {
+		"models/experiments": { designs, experiments },
+	});
+	for (const s of [
+		"Try &lt;this&gt;",
+		"Baseline",
+		"No assigned PRs",
+		"5 rounds",
+		"7 clean",
+		"0.04 reproduced",
+		"0.001 unique",
+		"Actual writer",
+		"-50 pp",
+		"+$1.00",
+		"thin",
+		"arm%3Areviewer-test%3Apilot",
+	])
+		expect(html).toContain(s);
+});

@@ -1110,6 +1110,82 @@ function paged(id, rows, label, fields, thin = false) {
 		controls: `<div class="line flow pad">${controls}</div>`,
 	};
 }
+function experimentArm(x, control, total) {
+	const catches = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US", { maximumSignificantDigits: 3 })),
+		writer = x.surface === "writer",
+		reviewer = x.surface === "reviewer",
+		base = x.arm === x.control,
+		color = base ? "blue" : "gold",
+		cost = writer ? "mean_usd" : "per_pr_usd",
+		api = (key) => money(x[key]) + (x[writer ? "mean_usd_complete" : "spend_usd_complete"] ? "" : " *"),
+		sub = (key) => money(x[key]) + (x.sub_usd_complete ? "" : " *");
+	const title = `<div class="split"><b class="${color}">${e(x.label)} · ${e(x.arm)}${base ? " (control)" : ""}</b>
+		<span class="mono">${x.prs ? cellCount(x) + " PRs" : "No assigned PRs"} · ${pct(ratio(x.prs, total))} vs ${pct((100 * x.share) / 256)}</span></div>`;
+	const progress = `<div style="padding:9px 0">${meter(ratio(x.merged_7d, x.target_prs), color)}</div>
+		<small>${num(x.merged_7d)} / ${num(x.target_prs)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small>`;
+	if (!x.prs) return `<div>${title}${progress}</div>`;
+	const details = writer
+		? [
+				`${api(cost)} API · ${sub("sub_mean_usd")} est. / merged PR`,
+				`28d escapes ${escapes(x, "28d")}`,
+				`Ran: ${e(x.writers.join(", "))}`,
+			]
+		: reviewer
+			? [
+					`${api(cost)} API · ${sub("sub_per_pr_usd")} est. / PR`,
+					`${api("per_fix_usd")} API · ${sub("sub_per_fix_usd")} est. / fix`,
+					`${num(x.rounds)} rounds · ${num(x.findings_per_pr)} findings / PR`,
+					`${pct(x.fixed_pct)} fixed · ${pct(x.refuted_pct)} refuted · ${catches(x.unique_per_pr)} unique catches / shared PR`,
+					`${num(x.wrong_approach_prs)} wrong-approach PRs · ${num(x.missed_bugs)} missed bugs`,
+				]
+			: [
+					`${api(cost)} added / PR · ${catches(x.reproduced_per_pr)} reproduced / PR`,
+					`${num(x.clean)} clean · ${num(x.outages)} outages`,
+				];
+	if (!base && control?.prs) {
+		const delta = (key, format) => {
+			if (x[key] == null || control[key] == null) return "—";
+			const d = x[key] - control[key];
+			return (d < 0 ? "-" : d > 0 ? "+" : "") + format(Math.abs(d));
+		};
+		details.push(
+			`vs control · ${delta("escape_7d_pct", (v) => num(v) + " pp")} escapes · ${delta(cost, money)} API`,
+		);
+	}
+	return `<div>${title}${progress}<div>7d escapes ${escapes(x, "7d")}</div>${join(details, (line) => `<div><small>${line}</small></div>`)}</div>`;
+}
+
+function experimentCards() {
+	const observed = new Map(D.experiments.map((x) => [x.cell, x]));
+	const cohorts = uniq([...D.designs, ...D.experiments].map((x) => x.cohort));
+	return stack(
+		`<div class="cards">${join(cohorts, (k) => {
+			const arms = D.designs
+					.filter((x) => x.cohort === k)
+					.map((x) => ({
+						prs: 0,
+						merged_7d: 0,
+						...x,
+						...observed.get(x.cell),
+					})),
+				control = arms.find((x) => x.arm === x.control),
+				unknown = D.experiments.find((x) => x.cohort === k && x.arm === "unknown"),
+				total = sum(arms, (x) => x.prs);
+			return panel(
+				e(k),
+				`<div class="pad divider"><div class="stack">${join(arms, (x) => experimentArm(x, control, total))}</div></div>` +
+					(unknown ? note(`Unknown assignment: ${cellCount(unknown)} recent PRs.`) : ""),
+				pill(e(control?.surface ?? unknown?.surface) + " · Active", "blue") +
+					pill(total ? "Observed" : "No assigned PRs", total ? "green" : "gold"),
+			);
+		})}</div>` +
+			(!cohorts.length ? empty("No active experiments.") : "") +
+			note(
+				"Lifetime · Each PR counts once per experiment under its assigned arm. Escapes show Wilson 95% intervals. Targets compare each arm with control at 10% vs 15% 7-day escapes, 5% significance and 80% power. ETA projects maturity from merges over the last 14 days or since launch. Unknown counts recent size matches without a recorded assignment, including possible ineligible PRs. Thin means under 10 PRs. Est. uses $200/month subscriptions. * Partial pricing.",
+			),
+	);
+}
+
 function models(tab) {
 	const sizes = select("size", [["", "All sizes"], ...["XS", "S", "M", "L", "XL"].map((s) => [s, s])], size);
 	let body = "";
@@ -1324,31 +1400,7 @@ function models(tab) {
 			`<div class="line flow">${sizes}</div>`,
 		);
 	} else if (tab === "experiments") {
-		const ks = uniq(D.experiments.map((x) => x.cohort));
-		body = stack(
-			`<div class="cards">${join(ks, (k) => {
-				const rows = D.experiments.filter((x) => x.cohort === k),
-					arms = rows.filter((x) => x.arm !== "unknown"),
-					unknown = rows.find((x) => x.arm === "unknown"),
-					n = sum(arms, (x) => x.prs);
-				return panel(
-					e(k),
-					`<div class="pad divider"><div class="stack">${join(arms, (x, i) => {
-						const c = i ? "gold" : "blue",
-							mature = Number(x.merged_7d),
-							target = x.target_prs,
-							goal = target === null ? "target share unknown" : `target ${pct((100 * x.share) / 256)}`,
-							progress = target === null ? "" : meter(ratio(mature, target), c);
-						return `<div><div class="split"><b class="${c}">Arm ${e(x.arm)}</b><span class="mono">${cellCount(x)} PRs · ${pct(ratio(x.prs, n))} · ${goal}</span></div><div style="padding:9px 0">${progress}</div><div class="split"><small>${num(mature)} / ${target === null ? "—" : num(target)} mature · ETA ${x.eta_at ? time(x.eta_at) : "—"}</small><small>${mature > 0 ? escapes(x, "7d") : "No mature PRs"}</small></div><div class="split"><small>${money(x.mean_usd)}${x.mean_usd_complete ? "" : " *"} API / merged PR</small><small>Ran: ${e(x.writers.join(", "))}</small></div></div>`;
-					})}</div></div>` + (unknown ? note(`Unknown assignment: ${cellCount(unknown)} recent PRs.`) : ""),
-					n ? pill("Observed", "green") : pill("No assigned PRs", "gold"),
-				);
-			})}</div>` +
-				(!ks.length ? empty("No PRs assigned to a running A/B yet.") : "") +
-				note(
-					"Lifetime · Each PR counts under the arm it was assigned, whichever writer ran it; Ran lists the writers that did. Targets come from one design per A/B, sized by its shares, to tell a 10% 7-day escape rate from 15% at 5% significance and 80% power; the ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts quest PRs at the A/B's size from the last 14 days, or since it started, with no assignment on record; some may be ineligible. * Partial API pricing.",
-				),
-		);
+		body = experimentCards();
 	} else if (tab === "coverage") {
 		const merged = Number(D.prCoverage[0]?.merged_prs ?? 0),
 			none = D.prCoverage.find((x) => x.host === "(no sessions)");
@@ -1923,7 +1975,7 @@ function sources() {
 							[
 								"models",
 								"Experiments",
-								"Assigned writer arms. Recent PRs without one show as unknown.",
+								"Writer, reviewer and breaker arms. Recent unassigned writes and reviews show as unknown.",
 								"#models/experiments",
 							],
 						],

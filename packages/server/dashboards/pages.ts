@@ -219,7 +219,7 @@ export const pages = {
 		merges: outcomes.merges("30", "true"),
 		decisions: `${outcomes.decisions("30", "true")} LIMIT 1000`,
 	},
-	"models/experiments": { experiments: `${routing.experiments("true")} LIMIT 1000` },
+	"models/experiments": { designs: routing.designs, experiments: `${routing.experiments("true")} LIMIT 1000` },
 	"models/coverage": { prCoverage: `${routing.coverage("true", "30")} LIMIT 1000` },
 	"models/spend": {
 		wasted: `${outcomes.wasted("30", "true")} ${readerLimit}`,
