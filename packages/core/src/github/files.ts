@@ -2,35 +2,38 @@
 // its cap, in one paginated sweep.
 import { type PullFiles, type PullTriage, type Repository, afkUnsure, handedBack, isHoldLabel } from "../core";
 import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import { history, recursiveTree } from "./history";
 import { login } from "./online-review";
 import { REVIEW_CONTEXT } from "./review-trust";
 
 /** The most files GitHub's REST API lists for a PR. */
 const REST_LIMIT = 3000;
 
-/** An open PR with its triage state and the files it changes. */
-interface OpenFiles extends Required<PullFiles> {
-	/** The list may be cut: GitHub lists no more files than its cap, and this PR reaches it. */
-	cut: boolean;
+const FIELDS = `number url changedFiles isDraft baseRefName baseRefOid headRefName headRefOid updatedAt mergeable body
+author { __typename login }
+labels(first: 100) { nodes { name } }
+timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
+	nodes { ... on LabeledEvent { createdAt label { name } } }
 }
+autoMergeRequest { enabledAt }
+mergeQueueEntry { id }
+commits(last: 1) {
+	nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } }
+}
+files(first: 100) { pageInfo { hasNextPage } nodes { path } }`;
+
+const SNAPSHOT = `query PullSnapshot($owner: String!, $repo: String!, $number: Int!) {
+	repository(owner: $owner, name: $repo) {
+		pullRequest(number: $number) { ${FIELDS} }
+	}
+}`;
 
 const OPEN = `query OpenFiles($owner: String!, $repo: String!, $after: String) {
 	repository(owner: $owner, name: $repo) {
 		pullRequests(states: OPEN, first: 50, after: $after) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
-				number url isDraft baseRefName headRefName headRefOid updatedAt mergeable body
-				author { __typename login }
-				labels(first: 100) { nodes { name } }
-				timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
-					nodes { ... on LabeledEvent { createdAt label { name } } }
-				}
-				autoMergeRequest { enabledAt }
-				mergeQueueEntry { id }
-				commits(last: 1) {
-					nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } }
-				}
-				files(first: 100) { pageInfo { hasNextPage } nodes { path } }
+				${FIELDS}
 			}
 		}
 	}
@@ -79,44 +82,117 @@ function triage(node: ObjectValue): PullTriage {
 	};
 }
 
+// Bound work per capped PR even when many paths share the same tree object.
+const MAX_TREES = 1000;
+const MAX_DEPTH = 100;
+const MAX_PATHS = 100_000;
+
+async function diff(
+	github: GitHubReader,
+	repository: Repository,
+	state: PullTriage,
+	baseSha: string,
+): Promise<string[]> {
+	const reader = history(github, { ...repository, base: state.base, baseSha });
+	const head = state.headSha;
+	const merge = await reader.mergeBase(baseSha, head);
+	if (merge === null) throw new Error("cannot determine a unique merge base");
+	if (merge === head) return [];
+	const paths: string[] = [];
+	let reads = 0;
+	function add(path: string) {
+		if (paths.length >= MAX_PATHS) throw new Error("too many changed paths");
+		paths.push(path);
+	}
+	function budget() {
+		if (++reads > MAX_TREES) throw new Error("too many Git tree reads");
+	}
+	async function walk(prefix: string, depth: number, before: string | undefined, after: string | undefined) {
+		if (before === after) return;
+		if (depth > MAX_DEPTH) throw new Error("Git tree exceeds maximum depth");
+		// A complete pair costs two reads even for a repo-wide edit. Discard truncated
+		// listings and compare direct children, pruning identical subtrees by OID.
+		async function read(oid: string | undefined, recursive: boolean) {
+			if (oid === undefined) return;
+			budget();
+			return recursive ? recursiveTree(github, repository, oid) : reader.tree(oid);
+		}
+		let left = await read(before, true);
+		let right = left === null ? null : await read(after, true);
+		const flat = left !== null && right !== null;
+		if (!flat) {
+			left = await read(before, false);
+			right = await read(after, false);
+		}
+		for (const name of new Set([...(left?.keys() ?? []), ...(right?.keys() ?? [])])) {
+			const a = left?.get(name);
+			const b = right?.get(name);
+			if (a?.oid === b?.oid && a?.mode === b?.mode && a?.type === b?.type) continue;
+			if (flat && depth + name.split("/").length - 1 > MAX_DEPTH)
+				throw new Error("Git tree exceeds maximum depth");
+			const path = prefix + name;
+			if ((a && a.type !== "tree") || (b && b.type !== "tree")) add(path);
+			if (!flat && (a?.type === "tree" || b?.type === "tree"))
+				await walk(
+					`${path}/`,
+					depth + 1,
+					a?.type === "tree" ? a.oid : undefined,
+					b?.type === "tree" ? b.oid : undefined,
+				);
+		}
+	}
+	await walk("", 0, (await reader.commit(merge)).tree, (await reader.commit(head)).tree);
+	return paths;
+}
+
+async function pullFiles(
+	github: GitHubReader,
+	repository: Repository,
+	node: ObjectValue,
+	number: number,
+): Promise<PullFiles> {
+	for (let attempt = 0; ; attempt++) {
+		const files = object(node.files);
+		const state = triage(node);
+		const pull = { number, url: string(node.url), ...state };
+		const capped = Number(node.changedFiles) >= REST_LIMIT;
+		if (!capped && object(files.pageInfo).hasNextPage !== true)
+			return { ...pull, files: array(files.nodes).map((file) => string(file.path)) };
+		const baseSha = string(node.baseRefOid);
+		// Skip 30 discarded pages for known large PRs. REST can still hit the cap if the count lags.
+		const rest = capped
+			? null
+			: await github.all(`${repositoryPath(repository)}/pulls/${number}/files?per_page=100`);
+		const changed =
+			rest === null || rest.length >= REST_LIMIT
+				? await diff(github, repository, state, baseSha)
+				: rest.map((row) => string(row.filename));
+		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
+		node = object(object(live.repository).pullRequest);
+		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, files: changed };
+		if (attempt > 0) throw new Error("changed while listing files");
+	}
+}
+
 /** Every open PR in `repository` with its triage state and changed files. */
-async function openFiles(github: GitHubReader, repository: Repository): Promise<OpenFiles[]> {
-	const pulls: OpenFiles[] = [];
+export async function openPullFiles(github: GitHubReader, repository: Repository): Promise<PullFiles[]> {
+	const pulls: PullFiles[] = [];
 	for (let after: string | null = null, more = true; more;) {
 		const data = await github.graphql(OPEN, { owner: repository.owner, repo: repository.repo, after });
 		if (data.repository === null)
 			throw new Error(`cannot read ${repository.owner}/${repository.repo}; check the repository and token`);
 		const list = object(object(data.repository).pullRequests);
 		for (const node of array(list.nodes)) {
-			const files = object(node.files);
 			const number = Number(node.number);
-			// GraphQL lists at most 100 files; REST lists up to 3,000, and a PR it fills to that may have more.
-			const rest =
-				object(files.pageInfo).hasNextPage === true
-					? await github.all(`${repositoryPath(repository)}/pulls/${number}/files?per_page=100`)
-					: null;
-			const changed =
-				rest?.map((row) => string(row.filename)) ?? array(files.nodes).map((file) => string(file.path));
-			pulls.push({
-				number,
-				url: string(node.url),
-				...triage(node),
-				files: changed,
-				cut: rest !== null && rest.length >= REST_LIMIT,
-			});
+			try {
+				pulls.push(await pullFiles(github, repository, node, number));
+			} catch (cause) {
+				throw new Error(`PR #${number} ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+			}
 		}
 		const info = object(list.pageInfo);
 		more = info.hasNextPage === true;
 		after = more ? string(info.endCursor) : null;
 	}
-	return pulls;
-}
-
-/** `openFiles` by number. */
-export async function openPullFiles(github: GitHubReader, repository: Repository): Promise<PullFiles[]> {
-	const pulls = await openFiles(github, repository);
-	// Fail loud: a cut list would hide a PR touching a path.
-	const cut = pulls.find((pull) => pull.cut);
-	if (cut) throw new Error(`PR #${cut.number} changes at least ${REST_LIMIT} files, more than GitHub lists`);
-	return pulls.sort((a, b) => a.number - b.number).map(({ cut: _, ...pull }) => pull);
+	return pulls.sort((a, b) => a.number - b.number);
 }

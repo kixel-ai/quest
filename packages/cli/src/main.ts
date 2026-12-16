@@ -1534,7 +1534,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"List the open PRs with the paths each changes, of the upstream that holds origin's claims, on " +
 				"GitHub: what gh pr list --json number,url,files gives, without its cap of 100 files " +
-				"a PR; it fails on a PR with 3,000 files or more, which GitHub cuts. Plain output prints a file <url> <path> line per " +
+				"a PR. At GitHub's 3,000-file REST limit it compares Git trees and lists both paths of a rename. " +
+				"It fails if the list may be incomplete. Plain output prints a file <url> <path> line per " +
 				"changed path, by PR number, so a grep for a path names the PRs changing it. --json prints a deterministic " +
 				"array by number, listing a PR without files too, of {number, url, draft, base, headRef, headSha, author, " +
 				"updatedAt, mergeable, handedBack, afkUnsure, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +

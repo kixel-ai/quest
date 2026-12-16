@@ -215,13 +215,16 @@ describe("the files wire", () => {
 });
 
 describe("GitHub's files", () => {
-	const HEAD = "h".repeat(40);
+	const HEAD = "a".repeat(40);
+	const BASE = "b".repeat(40);
+	const MERGE = "c".repeat(40);
 	const node = (number: number, files: [string, string][], more = false, extra: object = {}) => ({
 		number,
 		url: `https://github.com/acme/proj/pull/${number}`,
 		isDraft: false,
 		baseRefName: "main",
 		headRefName: `quest/m0/${number}`,
+		baseRefOid: BASE,
 		headRefOid: HEAD,
 		updatedAt: "2026-12-01T00:00:00Z",
 		mergeable: "MERGEABLE",
@@ -265,7 +268,11 @@ describe("GitHub's files", () => {
 	test("lists every open PR's paths by number, past GraphQL's 100 files through REST, and across pages", async () => {
 		const requests: string[] = [];
 		const github = {
-			graphql: async (_query: string, variables: { after: string | null }) => {
+			graphql: async (_query: string, variables: { after: string | null; number?: number }) => {
+				if (variables.number !== undefined) {
+					requests.push(`verify ${variables.number}`);
+					return { repository: { pullRequest: node(2, []) } };
+				}
 				requests.push(`graphql ${variables.after}`);
 				const first = variables.after === null;
 				return {
@@ -293,7 +300,12 @@ describe("GitHub's files", () => {
 			{ ...plain(5), files: ["README.md"] },
 			{ ...plain(9), files: ["src/z.ts"] },
 		]);
-		expect(requests).toEqual(["graphql null", "/repos/acme/proj/pulls/2/files?per_page=100", "graphql next"]);
+		expect(requests).toEqual([
+			"graphql null",
+			"/repos/acme/proj/pulls/2/files?per_page=100",
+			"verify 2",
+			"graphql next",
+		]);
 	});
 
 	test("reads each PR's triage state from the same sweep", async () => {
@@ -365,14 +377,159 @@ describe("GitHub's files", () => {
 		expect(JSON.stringify(pulls)).not.toContain("Maintainer: pick one");
 	});
 
-	test("a PR GitHub's REST cap may have cut fails", async () => {
+	const repo = { owner: "acme", repo: "proj" };
+	const entry = (path: string, sha = path, mode = "100644") => ({
+		path,
+		sha,
+		mode,
+		type: mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob",
+	});
+	const dir = (path: string, sha = path) => entry(path, sha, "040000");
+	const tree = (...entries: ReturnType<typeof entry>[]) => ({
+		truncated: false,
+		tree: entries,
+	});
+	const cut = { truncated: true, tree: [entry("discard")] };
+	function listing(trees: Record<string, unknown>, live: object = {}, count = 3000, merge: string | null = MERGE) {
+		const routes: Record<string, unknown> = {
+			[`compare/${BASE}...${HEAD}?per_page=1`]: {
+				merge_base_commit: merge && { sha: merge },
+				behind_by: 1,
+			},
+			[`compare/${MERGE}...${BASE}?per_page=1`]: { ahead_by: 1 },
+			[`compare/${HEAD}...${BASE}?per_page=1`]: { ahead_by: 1 },
+			[`git/commits/${MERGE}`]: { tree: { sha: "before" }, parents: [] },
+			[`git/commits/${HEAD}`]: { tree: { sha: "after" }, parents: [] },
+		};
 		const github = {
-			...one(node(4, [["a", "ADDED"]], true)),
-			all: async () => Array.from({ length: 3000 }, (_, i) => ({ filename: `f${i}`, status: "added" })),
+			graphql: async (query: string, variables: { number?: number }) => {
+				expect(query).toContain("baseRefOid");
+				if (variables.number === 4)
+					return { repository: { pullRequest: node(4, [["fresh", "ADDED"]], false, live) } };
+				return one(node(9, [["small", "ADDED"]]), node(4, [], true)).graphql(query, variables);
+			},
+			all: async () => Array.from({ length: count }, (_, i) => ({ filename: `rest${i}` })),
+			request: async (path: string) => {
+				const route = path.slice("/repos/acme/proj/".length);
+				const body = route.startsWith("git/trees/")
+					? (trees[route.slice(10)] ?? (route.endsWith("?recursive=1") ? cut : undefined))
+					: routes[route];
+				if (!body) throw new Error(`unexpected request ${route}`);
+				return Response.json(body);
+			},
 		} as unknown as GitHub;
-		await expect(openPullFiles(github, { owner: "acme", repo: "proj" })).rejects.toThrow(
-			"PR #4 changes at least 3000 files, more than GitHub lists",
+		return openPullFiles(github, repo);
+	}
+
+	test.each([3000, 3001])("lists all %i paths alongside a small PR", async (count) => {
+		const files = Array.from({ length: count }, (_, i) => `f${i}`);
+		expect(
+			await listing({
+				before: tree(),
+				after: tree(...files.map((path) => entry(path))),
+			}),
+		).toEqual([
+			{ ...plain(4), files },
+			{ ...plain(9), files: ["small"] },
+		]);
+	});
+
+	test("prunes identical trees and expands both sides of replacements and renames", async () => {
+		const common = [dir("skip"), entry("same")];
+		const pulls = await listing({
+			before: tree(
+				...common,
+				entry("old", "move"),
+				entry("edit"),
+				entry("mode"),
+				entry("sub", "v1", "160000"),
+				dir("wasDir"),
+				entry("wasFile"),
+				dir("both", "left"),
+			),
+			after: tree(
+				...common,
+				entry("new", "move"),
+				entry("edit", "changed"),
+				entry("mode", "mode", "100755"),
+				entry("sub", "v2", "160000"),
+				entry("wasDir"),
+				dir("wasFile"),
+				dir("both", "right"),
+			),
+			left: tree(entry("gone")),
+			right: tree(entry("added")),
+			"wasDir?recursive=1": tree(dir("deep"), entry("deep/ x\\y\n")),
+			"wasFile?recursive=1": cut,
+			wasFile: tree(dir("child")),
+			"child?recursive=1": tree(entry("leaf")),
+		});
+		expect(pulls[0]!.files.sort()).toEqual(
+			[
+				"old",
+				"new",
+				"edit",
+				"mode",
+				"sub",
+				"wasDir",
+				"wasDir/deep/ x\\y\n",
+				"wasFile",
+				"wasFile/child/leaf",
+				"both/gone",
+				"both/added",
+			].sort(),
 		);
+	});
+
+	test("compares broad edits in two complete recursive listings", async () => {
+		const files = Array.from({ length: 3600 }, (_, i) => `dir${i % 600}/f${i}`);
+		const pulls = await listing({
+			"before?recursive=1": tree(...files.map((path) => entry(path, "old"))),
+			"after?recursive=1": tree(...files.map((path) => entry(path, "new"))),
+		});
+		expect(pulls[0]!.files).toEqual(files);
+	});
+	test("an already merged head needs no trees", async () => {
+		expect((await listing({}, {}, 3000, HEAD))[0]!.files).toEqual([]);
+	});
+	test.each([101, 3000])("refreshes the full PR when either ref moves while reading %i rows", async (count) => {
+		for (const change of [{ headRefOid: "other" }, { baseRefOid: "other" }])
+			expect((await listing({ before: tree(), after: tree() }, change, count))[0]).toEqual({
+				...plain(4),
+				headSha: change.headRefOid ?? HEAD,
+				files: ["fresh"],
+			});
+	});
+	test("rejects continued drift after a retry", async () => {
+		let revision = 0;
+		const github = {
+			graphql: async (query: string, variables: { number?: number }) =>
+				variables.number === 4
+					? { repository: { pullRequest: node(4, [], true, { baseRefOid: String(++revision) }) } }
+					: one(node(4, [], true)).graphql(query, variables),
+			all: async () => [{ filename: "stale" }],
+		} as unknown as GitHub;
+		await expect(openPullFiles(github, repo)).rejects.toThrow("PR #4 changed");
+		expect(revision).toBe(2);
+	});
+	test("rejects an unknown merge base, incomplete trees and excessive depth", async () => {
+		await expect(listing({}, {}, 3000, null)).rejects.toThrow("merge base");
+		await expect(
+			listing({
+				before: tree(dir("gone")),
+				after: tree(),
+				"gone?recursive=1": cut,
+				gone: cut,
+			}),
+		).rejects.toThrow("only part");
+		await expect(
+			listing({
+				before: tree(),
+				after: tree(dir("deep")),
+				"deep?recursive=1": cut,
+				deep: tree(dir("deep")),
+			}),
+		).rejects.toThrow("depth");
 	});
 
 	test("a repository the token cannot read fails", async () => {

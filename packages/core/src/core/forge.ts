@@ -317,7 +317,7 @@ export interface PullTriage {
 export interface PullFiles extends Partial<PullTriage> {
 	number: number;
 	url: string;
-	/** Every path the PR adds, changes, or removes; a rename lists its new path. */
+	/** Every path the PR adds, changes, or removes; renames list the new path and, at GitHub's REST cap, the old path too. */
 	files: string[];
 }
 

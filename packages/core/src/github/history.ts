@@ -1,9 +1,38 @@
 // A PR's repository history read from GitHub's REST API, for the core's check of base merges.
 import type { History, Repository, TreeEntry } from "../core";
-import { type GitHubReader, array, object, repositoryPath, string } from "./client";
+import { array, type GitHubReader, object, repositoryPath, string } from "./client";
 
 const SHA = /^[a-f0-9]{40}$/i;
 const TYPES = ["blob", "tree", "commit"];
+
+function entries(oid: string, tree: Record<string, unknown>) {
+	const rows = array(tree.tree);
+	const result = new Map(
+		rows.map((entry): [string, TreeEntry] => {
+			const type = string(entry.type);
+			if (!TYPES.includes(type)) throw new Error(`tree ${oid} holds an entry of type ${type}`);
+			return [
+				string(entry.path),
+				{
+					type: type as TreeEntry["type"],
+					mode: string(entry.mode),
+					oid: string(entry.sha),
+				},
+			];
+		}),
+	);
+	if (result.size !== rows.length) throw new Error(`GitHub sent duplicate paths in tree ${oid}`);
+	return result;
+}
+
+/** All descendants by relative path, or null when GitHub cut the recursive listing. */
+export async function recursiveTree(github: GitHubReader, repository: Repository, oid: string) {
+	const route = `${repositoryPath(repository)}/git/trees/${oid}?recursive=1`;
+	const tree = object(await (await github.request(route, SHA.test(oid) ? { ttl: Infinity } : {})).json());
+	if (tree.truncated === true) return null;
+	if (tree.truncated !== false) throw new Error(`GitHub omitted completeness for tree ${oid}`);
+	return entries(oid, tree);
+}
 
 /** `repository` as {@link History} reads it, with `repository.base` as the base branch. */
 export function history(github: GitHubReader, repository: Repository & { base: string; baseSha?: string }): History {
@@ -24,16 +53,7 @@ export function history(github: GitHubReader, repository: Repository & { base: s
 		async tree(oid) {
 			const tree = await get(`/git/trees/${oid}`, SHA.test(oid));
 			if (tree.truncated !== false) throw new Error(`GitHub lists only part of tree ${oid}`);
-			return new Map(
-				array(tree.tree).map((entry): [string, TreeEntry] => {
-					const type = string(entry.type);
-					if (!TYPES.includes(type)) throw new Error(`tree ${oid} holds an entry of type ${type}`);
-					return [
-						string(entry.path),
-						{ type: type as TreeEntry["type"], mode: string(entry.mode), oid: string(entry.sha) },
-					];
-				}),
-			);
+			return entries(oid, tree);
 		},
 		async blob(oid) {
 			// The reader decodes every body as text, so the bytes come base64-encoded in JSON.

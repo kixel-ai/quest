@@ -796,8 +796,8 @@ items its body's `## Decisions` holds, which `quest merge --land` refuses), `hol
 description}` or null, advisory only: `quest status` decides whether a review
 counts), and `files`. It reads the upstream that holds origin's claims (a fork's
 parent), with no 100-file cap, where `gh pr list --json files` stops at 100. It
-fails on a PR of 3,000 files or more, GitHub's REST limit, rather than print a
-possibly incomplete list.
+compares Git trees at GitHub's 3,000-file REST limit, listing both paths of
+a rename. It fails if it cannot establish the complete list.
 
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
 the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
