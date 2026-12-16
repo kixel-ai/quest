@@ -70,7 +70,7 @@ export const queries = {
 			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
 				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
 				(SELECT countIf(status = 'never-seen') AS missing_streams, countIf(status = 'partial') AS partial_streams
-					FROM ui_ingestion_health WHERE ${WINDOW} AND stream NOT IN ('workflow_jobs', 'workflow_runs')) AS i`,
+					FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
 	},
 	attribution: {
 		title: "Spend attribution",

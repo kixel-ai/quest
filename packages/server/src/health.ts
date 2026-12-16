@@ -15,7 +15,15 @@ export const STALE_MINUTES = 120;
 /** How long a queue may wait for progress or a fresh snapshot, in minutes; {@link classify} calls snapshots stale past it. */
 export const QUEUE_STALL_MINUTES = 60;
 /** The ClickHouse-owned streams whose freshness `/api/health` reports from `ui_ingestion_health`. */
-export const STREAMS = ["queue_snapshots", "ci_stages", "ci_runs", "host_gate_runs", "cache_savings"] as const;
+export const STREAMS = [
+	"queue_snapshots",
+	"ci_stages",
+	"ci_runs",
+	"host_gate_runs",
+	"cache_savings",
+	"workflow_jobs",
+	"workflow_runs",
+] as const;
 /** A ClickHouse-owned stream. */
 export type Stream = (typeof STREAMS)[number];
 /** The longest staleness threshold a request may ask for: a week, the informational hosts' window. */

@@ -21,9 +21,9 @@
 // - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
 // - QUEST_QUEUE_STALL_MINUTES: age of a queue entry or snapshot that degrades /api/health (default 60)
 // - QUEST_DISABLED_STREAMS: comma-separated ClickHouse-owned streams (queue_snapshots, ci_stages, ci_runs,
-//   host_gate_runs, cache_savings) this deployment never receives; `/api/health` and the dashboard report them disabled,
-//   and a disabled queue_snapshots never degrades it. queue_snapshots is disabled without a QUEST_QUEUE_SENDER, since
-//   only a queue sender may post one
+//   host_gate_runs, cache_savings, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
+//   the dashboard report them disabled, and a disabled queue_snapshots never degrades it. queue_snapshots is
+//   disabled without a QUEST_QUEUE_SENDER, since only a queue sender may post one
 // - QUEST_HOST_DASHBOARD: optional JSON with relay, owner-only signing key path and Access viewers (see README).
 // - QUEST_HOST_HISTORY: optional JSON {"relay":"https://relay.example/project","hosts":["build"],
 //   "grant":"/run/secrets/subscribe.jwt","cadenceMs":60000}. Rotate the owner-only JWT before exp.

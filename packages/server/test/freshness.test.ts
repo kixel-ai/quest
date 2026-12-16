@@ -21,7 +21,15 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-	for (const table of ["queue_snapshots", "host_gate_runs", "ci_runs", "ci_stages", "sessions"])
+	for (const table of [
+		"queue_snapshots",
+		"host_gate_runs",
+		"ci_runs",
+		"ci_stages",
+		"sessions",
+		"workflow_jobs",
+		"workflow_runs",
+	])
 		await exec(db, `TRUNCATE TABLE ${table}`);
 });
 
@@ -118,6 +126,8 @@ test("a never-seen queue degrades /api/health unless disabled, and other never-s
 			},
 		]),
 	});
+
+	expect(await reported()).toMatchObject({ workflow_jobs: "never-seen", workflow_runs: "never-seen" });
 
 	const disabled = await health({ disabledStreams: ["queue_snapshots"] });
 	expect(disabled.status).toBe(200);
