@@ -1,6 +1,8 @@
 // `quest review` posts each run to Kixel Quest and attests it with a `quest review` commit status on GitHub, on its
 // branch's open PR. The readers below parse the PR body's `## Review` record earlier versions wrote.
 import {
+	INSTRUCTIONS,
+	matches,
 	parseReviewDecision,
 	REVIEW_DECISIONS,
 	type Repository,
@@ -842,7 +844,7 @@ export async function recordRounds(
 	const result = "id" in verdict ? on : { ...on, status: verdict };
 	if (!("id" in verdict) && reviewed.accepted !== undefined) return result;
 	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
-	const run = reviewRun(reviewed, {
+	const run = reviewRun(root, reviewed, {
 		...at,
 		base: pull.base,
 		mergeBase: moved?.mergeBase ?? mergeBase,
@@ -850,9 +852,8 @@ export async function recordRounds(
 	});
 	const hold = "id" in verdict && outcome !== "findings open" && decisions;
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = "id" in verdict ? { status: verdict.node } : {};
-	if (hold && "id" in verdict) {
-		reviewed.decisionStatuses?.push(verdict.node);
-		// An explicit empty list attests propagation only. Omission on older uploads proves nothing.
+	if (hold || reviewed.decisions?.length) {
+		// An explicit empty list on a hold attests propagation only.
 		recorded.decisions = (reviewed.decisions ?? []).map(({ file, line, title, body, seats }) => ({
 			path: file,
 			start: line,
@@ -862,6 +863,7 @@ export async function recordRounds(
 			seats,
 		}));
 	}
+	if (hold && "id" in verdict) reviewed.decisionStatuses?.push(verdict.node);
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: moved
@@ -870,13 +872,14 @@ export async function recordRounds(
 						...at,
 						...recorded,
 						head: reviewed.head,
+						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
 						outcome: "findings accepted",
 						rulesVersion: version,
 						rounds: [],
 						carried: { from: moved.head, reason: reviewed.accepted! },
 					},
-					run,
+					{ ...run, ...recorded },
 				]
 			: [{ ...run, ...recorded }],
 		outcomes: reviewed.outcomes(at),
@@ -915,24 +918,52 @@ function postedFinding({ file, line, severity, title, body }: Finding) {
 	return { path: file, start: line, end: line, severity, title, body };
 }
 
+const RULES = [
+	...INSTRUCTIONS,
+	"**/CONTRIBUTING.md",
+	"**/.codex/rules/",
+	"**/.codex/skills/",
+	"assets/CONTEXT.md",
+	"assets/context/",
+	"assets/skills/",
+];
+
+function reviewMetadata(root: string, reviewed: Reviewed, base: string, head: string) {
+	// A rename out of a guarded path counts as much as a rename into one.
+	const paths = git(root, ["diff", "--no-renames", "--name-only", "-z", base, head, "--"]).split("\0");
+	return {
+		authorAccess: reviewed.body === undefined ? ("write" as const) : ("read" as const),
+		changedCodeowners: paths.some((path) => path === "CODEOWNERS" || path === "docs/CODEOWNERS"),
+		changedGithub: paths.some((path) => path.startsWith(".github/")),
+		changedRules: paths.some((path) => RULES.some((pattern) => matches(pattern, path))),
+	};
+}
+
 /**
  * A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`, ordered
  * by the id of the status it set before posting, where it set one.
  */
-export function reviewRun(
+function reviewRun(
+	root: string,
 	reviewed: Reviewed,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
 ): ReviewedRun {
+	// Ingest keys a run by its first turn. Leave the CLI's finding order alone.
+	const rounds = [...reviewed.rounds];
+	const index = rounds.findIndex((round) => round.seat === reviewed.checkpoint.runSeat);
+	if (index > 0) rounds.unshift(...rounds.splice(index, 1));
 	return {
 		repository: pull.repository,
 		number: pull.number,
 		head: reviewed.moved?.head ?? reviewed.head,
+		...reviewMetadata(root, reviewed, pull.mergeBase, reviewed.moved?.head ?? reviewed.head),
+		checkpoint: reviewed.postedCheckpoint,
 		base: { ref: pull.base, sha: pull.mergeBase },
 		outcome: runOutcome(reviewed),
 		rulesVersion: version,
 		level: reviewed.level,
 		disputes: reviewed.disputes,
-		rounds: reviewed.rounds.map((round) => ({
+		rounds: rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,
 			effort: round.effort,

@@ -1,9 +1,9 @@
 // The legacy Worker's risk tiers, read from the `## Review` records and `RISK.md` files `quest review` wrote before it
 // stopped classifying: which pull requests land without a pick, and the factory's history by tier. Only the Worker reads
 // them now, until it retires.
-import type { List, ListItem, Paragraph, RootContent } from "mdast";
 
-import { markdown, matches, names, patternError, reviewSection } from "@kixel-ai/quest-core/core";
+import { INSTRUCTIONS, markdown, matches, names, patternError, reviewSection } from "@kixel-ai/quest-core/core";
+import type { List, ListItem, Paragraph, RootContent } from "mdast";
 
 /** The tiers, from least risk to most. */
 export const TIERS = ["low", "medium", "high"] as const;
@@ -40,24 +40,6 @@ export const heldHigh = (file: RiskFile | null): HighPath[] => [...ALWAYS_HIGH, 
  * move included, is at least medium whatever the risk file says, since agents start that work with no person reading it.
  */
 export const PLANS = "quest/";
-
-/**
- * The agent-instruction paths every repository holds at least medium, whatever its risk file says: agents load them in
- * every later session with no person reading them, so any change, a deletion or either side of a rename included, steers
- * work no one reviews. Ordinary docs such as `README.md` stay out.
- */
-export const INSTRUCTIONS: readonly string[] = [
-	"**/AGENTS.md",
-	"**/CLAUDE.md",
-	"**/REVIEW.md",
-	"**/SKILL.md",
-	"**/AGENTS.override.md",
-	"**/.claude/settings.json",
-	"**/.claude/settings.local.json",
-	...[".claude", ".agents"].flatMap((dir) =>
-		["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
-	),
-];
 
 /** Each of `paths`, which must list both sides of a rename, that {@link INSTRUCTIONS} matches, in `paths`' order. */
 export const instructionPaths = (paths: readonly string[]): string[] =>

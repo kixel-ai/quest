@@ -156,6 +156,7 @@ export interface LandRequest {
 	/** Merge at once on an ungated base with auto-merge disabled. */
 	direct?: boolean;
 	check: LandingCheck;
+	picked?(repositoryId: number, repository: string, head: string): void;
 }
 
 /**
@@ -253,6 +254,11 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		);
 	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 	const trunk = string(repository.default_branch);
+	const picked = (receipt: LandingReceipt) => {
+		if (typeof repository.id === "number" && typeof repository.full_name === "string")
+			request.picked?.(repository.id, repository.full_name.toLowerCase(), receipt.head);
+		return receipt;
+	};
 	const needs = await requirements(labels.github, pr, snapshot.base);
 	const gated = needs.checks.some((check) => check.name === LAND_CHECK);
 	const readyToLand = async () => {
@@ -289,14 +295,14 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
 		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
 		await prepare();
-		return enqueue(labels.github, snapshot.id, snapshot.head, method);
+		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method));
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {
 		if (named !== undefined && named !== "merge")
 			deps.warn(`${snapshot.url} lands through a merge queue, which applies its own merge method`);
 		const fresh = await prepare();
-		return pick(labels, fresh, named ?? "merge");
+		return picked(await pick(labels, fresh, named ?? "merge"));
 	}
 	const method = mergeMethod(repository, named, snapshot.url);
 	if (!direct) {
@@ -329,9 +335,9 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const submit = (action: "merge" | "arm") => labels.github.land({ action, id: fresh.id, head: fresh.head, method });
 	// Only --direct reaches here without auto-merge on; it merges at once rather than arm what GitHub refuses.
 	if (!fresh.unapproved && (repository.allow_auto_merge !== true || immediateMerge(fresh.mergeState, fresh.queue)))
-		return submit("merge");
+		return picked(await submit("merge"));
 	try {
-		return await submit("arm");
+		return picked(await submit("arm"));
 	} catch (error) {
 		if (!cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;
 		// GitHub may finish computing UNKNOWN while it handles auto-merge. Reread once, without polling.
@@ -352,7 +358,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared) throw error;
 		await unsignaled(labels.github, pr, snapshot.url, sha);
-		return submit("merge");
+		return picked(await submit("merge"));
 	}
 }
 

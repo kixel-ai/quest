@@ -836,6 +836,11 @@ quest release 128 <token>    # hand it back
 quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
 ```
 
+Pass `--auto` to `quest merge` for a coordinator auto-merge pick. A user pick
+defaults to manual. This records how the PR was picked, independently of how
+GitHub lands it. With ingest configured, successful picks queue for
+`quest records flush` at `/ingest/merges`. Upload failures never block landing.
+
 `quest ready 128` without a token only marks a draft ready, refusing while any
 session holds it, for a draft its starter reviewed without taking a hold.
 
@@ -3075,7 +3080,9 @@ branch's rounds, `skipped`,
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.
 A pass or acceptance with a decision hold tries to flush the choices and
-reviewer seats before returning. Later passes reuse locally saved choices for the exact
+reviewer seats before returning. The upload also includes author access,
+changes to agent rules and merge gates, and the review checkpoint before
+any acceptance. Later passes reuse locally saved choices for the exact
 statuses they cover. A fresh checkout uses
 the host's ingest token at `GET /ingest/review-decisions` with `repositoryId`
 and `number`. The server verifies current push access before returning this PR's

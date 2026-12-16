@@ -54,7 +54,16 @@ export {
 } from "./doc";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
-export { PROTECTED, type ProtectedPath, matches, names, patternError, protectedHits, protectedReason } from "./paths";
+export {
+	INSTRUCTIONS,
+	PROTECTED,
+	type ProtectedPath,
+	matches,
+	names,
+	patternError,
+	protectedHits,
+	protectedReason,
+} from "./paths";
 export {
 	CARGO_SHARED,
 	JS_SHARED,

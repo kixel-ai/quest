@@ -332,7 +332,19 @@ fakes(
 					target_url: `https://github.com/acme/widget/compare/${base}...${head}`,
 				},
 			]);
-			const run = () => ({
+			const run = (round: number, score: number) => ({
+				authorAccess: "write",
+				changedCodeowners: false,
+				changedGithub: false,
+				changedRules: false,
+				checkpoint: {
+					round,
+					remaining: 3 - round,
+					locked: false,
+					afkUnlocked: false,
+					answered: [],
+					scores: { pick: score, second: score },
+				},
 				repository: "acme/widget",
 				number: 7,
 				base: { ref: "main", sha: base },
@@ -369,7 +381,7 @@ fakes(
 					repositoryId: 3001,
 					runs: [
 						{
-							...run(),
+							...run(1, 8),
 							disputes: [],
 							head,
 							outcome: "findings open",
@@ -467,7 +479,7 @@ fakes(
 				repositoryId: 3001,
 				runs: [
 					{
-						...run(),
+						...run(2, 9),
 						head: kept,
 						outcome: "findings open",
 						order: 2,
@@ -526,7 +538,7 @@ fakes(
 				repositoryId: 3001,
 				runs: [
 					{
-						...run(),
+						...run(2, 9),
 						head: kept,
 						outcome: "findings accepted",
 						status: "SC_3",

@@ -15,6 +15,6 @@ Requires write access to the PR's base repository; stop if lacking it. Run inlin
    - Pending required checks -> pick stands; don't wait.
    - Standing `changes_requested` with all findings/threads settled -> ask user.
    - Else -> `/quest-iterate` (inline, or return to `/quest-run`), then re-run `/quest-merge`.
-4. **Queue**: run installed `quest` outside the PR checkout: `quest merge <pr> --land <40-char head SHA>` (`--squash`/`--rebase` per repo rules; `--direct` only if asked). Follow refusals (`/quest-iterate` for fixes/merges; ask if unchanged/stuck). Report outcome and SHA without waiting; never close a PR to unstick it.
+4. **Queue**: run installed `quest` outside the PR checkout: `quest merge <pr> --land <40-char head SHA>` (`--squash`/`--rebase` per repo rules; `--direct` only if asked). Add `--auto` only for coordinator auto-merge picks, including their requeues. Omit it for a user pick, even when GitHub enables auto-merge. Follow refusals (`/quest-iterate` for fixes/merges; ask if unchanged/stuck). Report outcome and SHA without waiting; never close a PR to unstick it.
 
 Use Questions' pick prompt when asking for a pick.

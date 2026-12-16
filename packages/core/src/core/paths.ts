@@ -99,3 +99,21 @@ function patternSource(pattern: string): string {
 	});
 	return source;
 }
+
+/**
+ * The agent-instruction paths every repository holds at least medium, whatever its risk file says: agents load them in
+ * every later session with no person reading them, so any change, a deletion or either side of a rename included, steers
+ * work no one reviews. Ordinary docs such as `README.md` stay out.
+ */
+export const INSTRUCTIONS: readonly string[] = [
+	"**/AGENTS.md",
+	"**/CLAUDE.md",
+	"**/REVIEW.md",
+	"**/SKILL.md",
+	"**/AGENTS.override.md",
+	"**/.claude/settings.json",
+	"**/.claude/settings.local.json",
+	...[".claude", ".agents"].flatMap((dir) =>
+		["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
+	),
+];

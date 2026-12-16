@@ -52,7 +52,7 @@ import {
 import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { breakPull, BreakIncomplete, BreakRefusal } from "./break";
 import { cancelled, interrupts } from "./interrupt";
-import type { ForgeWrites, Hold, PullRequest } from "@kixel-ai/quest-core/core";
+import type { Hold, PullRequest } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
 import {
 	type ClaimDependencies,
@@ -121,7 +121,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
-import { queueReview } from "./review-queue";
+import { queueMerge, queueReview } from "./review-queue";
 import { AdviseBusyError, advise, adviceLines } from "./advise";
 import {
 	AGY_HOOKS,
@@ -241,7 +241,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		warn,
 	});
 	/** The PR `value` names, with the GitHub forge taking its writes. */
-	const located = (value: string): { pull: PullRequest; writes: ForgeWrites } => ({
+	const located = (value: string): { pull: PullRequest; writes: GitHubWrites } => ({
 		pull: pullRequest(value, root()),
 		writes: new GitHubWrites({ ...github(), localHistory: localHistory(root()) }, landingCheck(root())),
 	});
@@ -1432,19 +1432,43 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.requiredOption("--land <sha>", "Land this full 40-character head SHA")
 		.addOption(new Option("--squash", "Squash and merge").conflicts("rebase"))
 		.option("--rebase", "Rebase and merge")
+		.option("--auto", "Record a coordinator auto-merge pick (default: manual). Does not change landing behavior")
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
-		.action((value: string, options: { land: string; squash?: boolean; rebase?: boolean; direct?: boolean }) => {
-			if (!/^[\da-f]{40}$/i.test(options.land)) throw new UsageError("--land needs a full 40-character SHA");
-			// The URL names the PR whatever --root is, so the head it pins is checked as well.
-			if (runsFromCheckout(root(), out.entry) || runsFromHead(options.land, out.entry))
-				throw new UsageError(OWN_MERGE);
-			const { pull, writes } = located(value);
-			const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
-			settle(
-				writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }),
-				({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
-			);
-		});
+		.action(
+			(
+				value: string,
+				options: { land: string; auto?: boolean; squash?: boolean; rebase?: boolean; direct?: boolean },
+			) => {
+				if (!/^[\da-f]{40}$/i.test(options.land)) throw new UsageError("--land needs a full 40-character SHA");
+				// The URL names the PR whatever --root is, so the head it pins is checked as well.
+				if (runsFromCheckout(root(), out.entry) || runsFromHead(options.land, out.entry))
+					throw new UsageError(OWN_MERGE);
+				const { pull, writes } = located(value);
+				const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
+				settle(
+					writes.pick(
+						pull,
+						{ head: options.land, method, direct: options.direct ?? false },
+						(repositoryId, repository, head) => {
+							try {
+								const queued = queueMerge(process.env, repositoryId, {
+									repository,
+									number: pull.number,
+									head,
+									mode: options.auto ? "auto_merge" : "manual",
+									at: new Date().toISOString(),
+									rulesVersion: version,
+								});
+								if (queued) flushRecords();
+							} catch (error) {
+								warn(`cannot schedule merge pick upload: ${String(error)}`);
+							}
+						},
+					),
+					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
+				);
+			},
+		);
 
 	program
 		.command("release")
@@ -1952,7 +1976,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
 				"without another trigger; a failing group is not waited for, but tried again by the first flush after its backoff. Hosts that should report while no agent runs, such as always-on servers, run it " +
 				"from an hourly timer; elsewhere heartbeats and quota go out only when a session stops.\n\n" +
-				"Each pass checks repository coverage and sends queued runs and outcomes to /ingest/reviews, keeping failures for a later flush. It sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
+				"Each pass checks repository coverage and sends queued merge picks to /ingest/merges and runs and outcomes to /ingest/reviews, keeping failures for a later flush. It sends each session record queued by a hook, with the records of its sub-agents on this host, to " +
 				"the server's /ingest/records using QUEST_INGEST_URL and QUEST_INGEST_TOKEN or ingest.json. Queues for other ingest destinations wait. " +
 				"Queued sending scans transcripts at most once per destination. Manual backfill scans separately. A record is built " +
 				"from token-max's sessions on this host since the earliest eligible session start for that destination and " +
@@ -2281,7 +2305,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"an unserved fork records only its GitHub status. It prints `record <url>` and queues the run for quest records flush: the head, base and merge base, this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings and notes with their file, line, severity, title, and body. Disputes include writer responses and reviewer replies, peer refutations and tiebreaker rulings. " +
 				"The status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
-				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass with flagged decisions tries to flush the choices and seats before returning. Later passes recover missing choices from verified uploads with the host ingest token and current push access. A missing list keeps the hold and prints next stop: decision list incomplete. " +
+				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass with flagged decisions tries to flush the choices and seats before returning. The upload also includes author access, changed rule and merge-gate flags, and the review checkpoint. Later passes recover missing choices from verified uploads with the host ingest token and current push access. A missing list keeps the hold and prints next stop: decision list incomplete. " +
 				"quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
 				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets success described `findings accepted`, queues the rounds with their findings deferred for that reason, and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, it prints `next stop` and exits 1. With no " +

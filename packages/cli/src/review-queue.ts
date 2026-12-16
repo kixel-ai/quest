@@ -4,6 +4,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import {
 	type FindingOutcome,
+	type MergeUpload,
+	parseMerges,
 	type ReviewUpload,
 	outcomeKey,
 	parseOutcomesRefused,
@@ -21,6 +23,19 @@ type PostingDependencies = {
 };
 
 const directory = (env: NodeJS.ProcessEnv, url: string) => join(stateDirectory(env), "reviews", digest(url));
+
+/** Queue a confirmed pick alongside reviews without a network probe. */
+export function queueMerge(env: NodeJS.ProcessEnv, repositoryId: number, pick: MergeUpload["picks"][number]): boolean {
+	const target = ingestTarget(env);
+	if (!target) return false;
+	const dir = directory(env, target.url);
+	writeObject(
+		join(dir, `${Date.now()}-merge${repositoryId}-${pick.number}-${randomUUID()}.json`),
+		parseMerges({ repositoryId, picks: [pick] }),
+	);
+	requestFlush(env);
+	return true;
+}
 
 /** Pin the destination without probing the server for routine reviews. */
 export async function queueReview(
@@ -105,8 +120,18 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 			try {
 				for (const path of paths) {
 					if (!existsSync(path)) continue;
-					const upload = parseReviews(readPrivateJson(path));
+					const body = readPrivateJson(path);
 					try {
+						if (group.startsWith("merge")) {
+							const upload = parseMerges(body);
+							const { repository } = upload.picks[0]!;
+							if (!served.has(repository))
+								throw new PostFailure(`${target.url} does not serve ${repository}`, true);
+							await post(target.url + "/ingest/merges", target.token, deps, upload);
+							rmSync(path);
+							continue;
+						}
+						const upload = parseReviews(body);
 						const left = await deliver(upload, target, served, deps);
 						if (!upload.runs.length && left.outcomes.length === upload.outcomes.length) continue;
 						if (path === only?.path && upload.runs.length) delivery = "uploaded";
@@ -115,7 +140,9 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 					} catch (error) {
 						if (!(error instanceof PostFailure) || !error.permanent) throw error;
 						if (path === only?.path) delivery = "skipped";
-						warnings.push(`review upload skipped: ${error.message}`);
+						warnings.push(
+							`${group.startsWith("merge") ? "merge" : "review"} upload skipped: ${error.message}`,
+						);
 						rmSync(path);
 					}
 				}
@@ -182,7 +209,15 @@ export async function sendReviews(
 	upload: ReviewUpload,
 ): Promise<void> {
 	parseReviews(upload);
-	const endpoint = `${url}/reviews`;
+	return post(`${url}/reviews`, token, deps, upload);
+}
+
+async function post(
+	endpoint: string,
+	token: string,
+	deps: { fetch: typeof fetch },
+	upload: ReviewUpload | MergeUpload,
+) {
 	const response = await deps.fetch(endpoint, {
 		signal: AbortSignal.timeout(5000),
 		method: "POST",

@@ -165,6 +165,7 @@ fakes("--pr reviews a fork's main in isolation, using the exact upstream head an
 	expect(writes.upstreamLists).toBe(0);
 	expect(git(repo, "for-each-ref", "refs/quest/fetch")).toBe("");
 	expect(writes.posts[0]?.runs[0]).toMatchObject({
+		authorAccess: "read",
 		repository: "upstream/widget",
 		number: 7,
 		head,
@@ -228,6 +229,7 @@ fakes("--pr rounds and refutations follow the PR through takeover without lockin
 	const third = await quest(...checkout, ...responses);
 	expect(third.code, third.stderr).toBe(0);
 	expect(third.stdout).toContain("next decide");
+	expect(writes.posts.at(-1)?.runs[0]).toMatchObject({ checkpoint: { round: 3, locked: true, remaining: 0 } });
 	expect(writes.posts.map((post) => post.runs[0]!.rounds[0]!.round)).toEqual([1, 2, 3]);
 	for (const cmd of [checkout, run]) expect((await quest(...cmd, "--new")).stderr).toContain("locked at its Round 3");
 });

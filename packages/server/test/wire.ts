@@ -17,7 +17,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	records: "experiments" | "unpricedCodes" | "catalogRevision";
-	reviews: "risk" | "checkpoint" | "authorAccess" | "changedCodeowners" | "changedGithub" | "changedRules";
+	reviews: "risk";
 };
 
 /**
@@ -33,7 +33,6 @@ type Unemitted = {
 	records: `breakages.culprit.tier=${string}`;
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
-		| `runs.authorAccess=${string}`
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
@@ -45,7 +44,7 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = "transcripts" | "merges";
+type Unposted = "transcripts";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -365,6 +364,18 @@ export const CANONICAL = {
 					],
 					rulesVersion: "v0.37.0",
 					order: 42,
+					authorAccess: "write",
+					changedCodeowners: false,
+					changedGithub: false,
+					changedRules: true,
+					checkpoint: {
+						round: 3,
+						locked: true,
+						remaining: 0,
+						afkUnlocked: false,
+						answered: ["claude:prior:1"],
+						scores: { pick: 8, second: 7, third: 6 },
+					},
 					status: "SC_kwDOA",
 				},
 			],
@@ -747,7 +758,21 @@ export const CANONICAL = {
 			],
 		},
 	],
-	merges: [],
+	merges: [
+		{
+			repositoryId: REPOSITORY_ID,
+			picks: [
+				{
+					repository: REPOSITORY,
+					number: 7,
+					head: sha(1),
+					mode: "manual",
+					at: iso(NOW - MINUTE),
+					rulesVersion: "dev",
+				},
+			],
+		},
+	],
 	transcripts: [],
 	"subscription-quota": [
 		{
@@ -846,6 +871,7 @@ const ENUMS = {
 	},
 	reviews: {
 		"runs.level": SIZES,
+		"runs.authorAccess": { write: null, read: null },
 		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at an older quest's low tier.
 		"runs.outcome": {
 			"findings accepted": null,
@@ -912,7 +938,7 @@ const ENUMS = {
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},
 	"task-cache": {},
-	merges: {},
+	merges: { "picks.mode": { auto_merge: null, manual: null } },
 	transcripts: {},
 	// A pool belongs to one provider, so each value starts from a body of its own provider.
 	"subscription-quota": {

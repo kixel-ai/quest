@@ -33,6 +33,7 @@ import {
 	storedSize,
 	type FindingOutcome,
 	type FindingRef,
+	type PostedCheckpoint,
 	type PostedDispute,
 	matches,
 	type Doc,
@@ -779,7 +780,9 @@ export interface Reviewed {
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
 	/** The branch's review round after this run and the last one open findings could reach without locking it. */
-	checkpoint: { round: number; until: number };
+	checkpoint: { round: number; until: number; runSeat?: ExtraSeat };
+	/** The gate before any acceptance unlock, for the review post. */
+	postedCheckpoint: PostedCheckpoint;
 	/** What the cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
 	tiebreak?: Tiebreak;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */
@@ -979,6 +982,8 @@ interface State {
  * `/quest-afk` session may instead unlock it once for a round or `--new`, never `--accept`, with `QUEST_AFK_UNLOCK=1`.
  */
 export interface Checkpoint {
+	/** First seat that ran, retained for replays and acceptance. Omitted for the pick. */
+	runSeat?: ExtraSeat;
 	round: number;
 	lockedAtRound: number | null;
 	unlockedUntilRound: number;
@@ -3848,6 +3853,7 @@ export function parseState(value: unknown): State {
 		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
+				(state.checkpoint.runSeat === undefined || EXTRA_SEATS.includes(state.checkpoint.runSeat)) &&
 				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
 				Number.isInteger(state.checkpoint.unlockedUntilRound) &&
 				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
@@ -4226,6 +4232,22 @@ async function reviewHead(
 			: earlier;
 	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
 	const checkpoint: Checkpoint = { ...reached, ...((held === null ? afkSpent : !asked) && { afkUnlocked: true }) };
+	const postedCheckpoint = (gate: Checkpoint, rounds: Round[]): PostedCheckpoint => {
+		const scores: PostedCheckpoint["scores"] = {};
+		for (const round of rounds) scores[round.seat ?? "pick"] = round.score;
+		const locked = gate.lockedAtRound !== null;
+		return {
+			round: gate.round,
+			locked,
+			remaining: locked ? 0 : Math.max(0, gate.unlockedUntilRound - gate.round),
+			afkUnlocked: gate.afkUnlocked === true,
+			scores,
+			answered:
+				held === null || options.accept !== undefined
+					? []
+					: gated!.sessions.map(({ last }) => `${last.reviewer}:${last.session}:${last.round}`),
+		};
+	};
 	const floor = prior?.floor.level ?? SIZES[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
@@ -4511,7 +4533,8 @@ async function reviewHead(
 			...(flagged.length > 0 && { decisions: flagged }),
 			decisionStatuses,
 			...(original && { moved: original }),
-			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
+			postedCheckpoint: postedCheckpoint(earlier, last),
+			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound, runSeat: earlier.runSeat },
 			...(contributor && { body: contributor.body }),
 			outcomes,
 			recorded: (at, reviewed) => {
@@ -4583,7 +4606,8 @@ async function reviewHead(
 	}
 	const { seats, kept } = planned;
 	const ran = done.map((each) => each.round);
-	const reviewed = ran.some((each) => !each.unchanged);
+	const firstRun = ran.find((each) => !each.unchanged);
+	const reviewed = firstRun !== undefined;
 	const round = checkpoint.round + (reviewed ? 1 : 0);
 	// From Round 1, each seat judges the findings its peer holds, and the tiebreaker rules on those it refutes. A lone
 	// --harness run has no peer.
@@ -4665,6 +4689,7 @@ async function reviewHead(
 	// A tiebreaker's hand-back locks at once, whatever round the branch is on.
 	const gate: Checkpoint = {
 		...checkpoint,
+		runSeat: reviewed ? firstRun.seat : checkpoint.runSeat,
 		round,
 		...((locks(rounds, round, checkpoint.unlockedUntilRound) || holding?.decide === true) && {
 			lockedAtRound: round,
@@ -4695,7 +4720,8 @@ async function reviewHead(
 		head,
 		base,
 		sized,
-		checkpoint: { round, until: checkpoint.unlockedUntilRound },
+		postedCheckpoint: postedCheckpoint(gate, rounds),
+		checkpoint: { round, until: checkpoint.unlockedUntilRound, runSeat: gate.runSeat },
 		...(flagged.length > 0 && { decisions: flagged }),
 		decisionStatuses,
 		...(holding && { tiebreak: holding }),
