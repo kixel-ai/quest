@@ -1,3 +1,4 @@
+import { type Experiment, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 // The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the running A/B
 // arms, merged PR coverage by host, and the PRs behind a cell. Reports filter them by `where`; the Models tab reads
 // them across every repository.
@@ -13,64 +14,17 @@ const DETECTED_ESCAPE = 0.15;
 /** An arm's ETA extrapolates its merges over the last two weeks, or since its A/B started if later. */
 const RATE_DAYS = 14;
 
-/**
- * One running A/B: its name, its control arm, each arm's share of the draw in 256ths, the writer PR sizes it
- * enrolls, and the UTC date it started drawing. Writer cohorts read the arm a PR's first armed writing session
- * recorded. `routing.test.ts` holds these to `COHORTS` in packages/cli/src/models.ts.
- */
-export interface Experiment {
-	cohort: string;
-	control: string;
-	arms: Record<string, number>;
-	sizes: string[];
-	start: string;
-}
-
-/** The A/Bs `quest` runs now, so an ended cohort's arms leave the table. */
-export const EXPERIMENTS: readonly Experiment[] = [
-	{
-		cohort: "xs-astra-low",
-		control: "A",
-		arms: { A: 192, B: 64 },
-		sizes: ["XS"],
-		start: "2026-12-15",
-	},
-	{
-		cohort: "s-neon-writer",
-		control: "A",
-		arms: { A: 192, B: 64 },
-		sizes: ["S"],
-		start: "2026-12-15",
-	},
-	{
-		cohort: "m-neon-writer",
-		control: "A",
-		arms: { A: 192, B: 64 },
-		sizes: ["M"],
-		start: "2026-12-15",
-	},
-	{
-		cohort: "l-astra-medium",
-		control: "A",
-		arms: { A: 192, B: 64 },
-		sizes: ["L"],
-		start: "2026-12-15",
-	},
-	{
-		cohort: "xl-astra-high",
-		control: "A",
-		arms: { A: 192, B: 64 },
-		sizes: ["XL"],
-		start: "2026-12-15",
-	},
-];
+const shares = (experiment: Experiment): Record<string, number> =>
+	Object.fromEntries(experiment.arms.map(({ arm, share }) => [arm, share]));
 
 /**
  * Each arm's mature merged PRs for one design per A/B: the control arm at a {@link BASE_ESCAPE} 7-day escape rate
  * against {@link DETECTED_ESCAPE} in the other, at 5% two-sided significance and 80% power, with the arms' sizes in
  * the ratio of their shares.
  */
-export function targets({ control, arms }: Experiment): Record<string, number> {
+export function targets(experiment: Experiment): Record<string, number> {
+	const { control } = experiment;
+	const arms = shares(experiment);
 	const [treated, ...rest] = Object.keys(arms).filter((arm) => arm !== control);
 	if (treated === undefined || rest.length > 0 || arms[control] === undefined)
 		throw new Error("an A/B has one control arm and one treated arm");
@@ -86,7 +40,7 @@ export function targets({ control, arms }: Experiment): Record<string, number> {
 }
 
 const quote = (s: string) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
-const list = (values: string[]) => values.map(quote).join(", ");
+const list = (values: readonly string[]) => values.map(quote).join(", ");
 const literal = (entries: [string, number][]) => `map(${entries.map(([k, v]) => `${quote(k)}, ${v}`).join(", ")})`;
 
 /** `hits` of `n` as a percentage, and its 95% Wilson interval's bounds; null without a sample. */
@@ -142,13 +96,13 @@ export function experimentQueries(active: readonly Experiment[]) {
 	const since = (cohort: string) =>
 		active.length === 0
 			? `now64(3) - INTERVAL ${RATE_DAYS} DAY`
-			: `greatest(map(${active.map((x) => `${quote(x.cohort)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
+			: `greatest(map(${active.map((x) => `${quote(x.id)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
 		now64(3) - INTERVAL ${RATE_DAYS} DAY)`;
 	/** The running cohort a quest PR of `size` would enroll in, or ''. */
 	const enrolled =
 		active.length === 0
 			? "''"
-			: `multiIf(${active.map((x) => `size IN (${list(x.sizes)}), ${quote(x.cohort)}`).join(", ")}, '')`;
+			: `multiIf(${active.map((x) => `size IN (${list(x.sizes)}), ${quote(x.id)}`).join(", ")}, '')`;
 
 	/**
 	 * Each written PR in the running writer A/B it belongs to, by the arm its first armed writing session recorded,
@@ -164,13 +118,13 @@ export function experimentQueries(active: readonly Experiment[]) {
 			quest IS NOT NULL AND started_at >= ${since(enrolled)},
 			(${enrolled}, 'unknown'), ('', ''))
 	] AS a
-	WHERE ${active.length === 0 ? "false" : `in_cohort IN (${list(active.map((x) => x.cohort))})`} AND ${where}`;
+	WHERE ${active.length === 0 ? "false" : `in_cohort IN (${list(active.map((x) => x.id))})`} AND ${where}`;
 
 	/** Each running arm's value from `pick`, keyed by its cell. */
 	const byArm = (pick: (x: Experiment) => Record<string, number>) =>
 		literal(
 			active.flatMap((x) =>
-				Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.cohort}:${arm}`, n]),
+				Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.id}:${arm}`, n]),
 			),
 		);
 
@@ -183,7 +137,7 @@ export function experimentQueries(active: readonly Experiment[]) {
 	${MERGED_COST}, ${ESCAPES},
 	arrayMap(w -> concat(w, ' ×', toString(countEqual(ran, w))), arrayDistinct(groupArray(concat(model, ' ', effort)) AS ran))
 		AS writers,
-	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm((x) => x.arms)}[cell]`}) AS share,
+	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(shares)}[cell]`}) AS share,
 	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(targets)}[cell]`}) AS target_prs,
 	countIf(landed_at >= ${since("in_cohort")}) / (greatest(dateDiff('second', ${since("in_cohort")}, now64(3)), 86400) / 86400)
 		AS merged_per_day,
@@ -202,7 +156,7 @@ export function experimentQueries(active: readonly Experiment[]) {
 	return { assigned, experiments };
 }
 
-export const { assigned, experiments } = experimentQueries(EXPERIMENTS);
+export const { assigned, experiments } = experimentQueries(WRITER_EXPERIMENTS);
 
 /** Merged PRs landed in the last `days` days by each host that uploaded a session on them, and those no session names. */
 export const coverage = (where: string, days: string) => `SELECT host, uniqExact(repository, number) AS prs,

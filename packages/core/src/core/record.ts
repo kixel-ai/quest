@@ -136,6 +136,8 @@ export interface Routing {
 	 * kept before cohorts were sent, which may hold an arm without one.
 	 */
 	cohort: string | null;
+	/** Concurrent assignments keyed by experiment ID, including IDs unknown to this server. */
+	experiments?: Record<string, string>;
 	passed: (RoutedModel & { reason: PassedReason })[];
 	/**
 	 * Legacy pre-start `quest advise --quest` A/B draw sent by pre-2026-12-15 builds: true advised, false control.
@@ -418,7 +420,7 @@ function routed(value: Record<string, unknown>, what: string, extra: string[]): 
  */
 export function parseRouting(value: unknown): Routing {
 	if (!isObject(value)) return fail("the routing");
-	exact(value, ["size", "picked", "arm", "cohort", "passed", "planAdvice"], "the routing");
+	exact(value, ["size", "picked", "arm", "cohort", "passed", "planAdvice", "experiments"], "the routing");
 	if (!Array.isArray(value.passed)) return fail("the routing's passed entries");
 	const picked = isObject(value.picked) ? value.picked : fail("the routed entry");
 	const routing: Routing = {
@@ -433,6 +435,14 @@ export function parseRouting(value: unknown): Routing {
 		}),
 		...(value.planAdvice === undefined ? {} : { planAdvice: flag(value.planAdvice, "the routing's plan advice") }),
 	};
+	if (value.experiments !== undefined) {
+		if (!isObject(value.experiments)) return fail("the routing's experiments");
+		routing.experiments = {};
+		for (const [id, arm] of Object.entries(value.experiments)) {
+			if (!id || id === "prototype" || id in Object.prototype) return fail("the routing's experiment ID");
+			routing.experiments[id] = text(arm, "the routing's experiment arm");
+		}
+	}
 	if ((routing.arm === null) !== (routing.cohort === null)) fail("the routing's arm and cohort go together");
 	const key = (e: RoutedModel) => `${e.harness}\0${e.model}\0${e.effort}`;
 	const passed = new Set(routing.passed.map(key));

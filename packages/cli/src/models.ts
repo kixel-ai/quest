@@ -2,7 +2,7 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import { createHash } from "node:crypto";
+import { BREAKER, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core/core";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
@@ -89,26 +89,16 @@ export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XL: { seats: 2, models: [astra("xhigh"), opus("high"), neon("high")] },
 };
 
-/** The share of PRs, in 256ths, that each review shift draws: down one rung, or up one rung. */
-const EXPLORED = 64;
-
 /** How many rungs a PR's review moves from its nominal level, to measure the rungs beside it. */
 export type Shift = -1 | 0 | 1;
 
-/**
- * The rungs PR `key`, as `owner/repo#number`, moves its review by: the first byte of `sha256("review:<key>")` below
- * 64 moves it down one, 64 to 127 up one, and the rest not at all, so a quarter of PRs each sample the rung below and
- * above while every round and host of a PR draws the same. Readouts credit each round to the level it posts, so no
- * field goes on the wire.
- */
-export const reviewShift = (key: string): Shift => {
-	const byte = createHash("sha256").update(`review:${key}`).digest()[0]!;
-	return byte < EXPLORED ? -1 : byte < 2 * EXPLORED ? 1 : 0;
-};
+/** Draw once per PR across rounds and hosts. */
+export const reviewShift = (key: string): Shift =>
+	(({ down: -1, nominal: 0, up: 1 }) as const)[drawExperiment(REVIEW_SHIFT, key)];
 
-/** Independent quarter of L and XL PRs for the additive breaker pass. */
+/** Independent quarter of eligible PRs for the additive breaker pass. */
 export const breakerPilot = (key: string, size: Size): boolean =>
-	(size === "L" || size === "XL") && createHash("sha256").update(`breaker:${key}`).digest()[0]! < 64;
+	BREAKER.sizes.some((s) => s === size) && drawExperiment(BREAKER, key) === "breaker";
 
 /** `level` moved `shift` rungs, held within XS..XL. */
 export const shifted = (level: Size, shift: Shift): Size =>
@@ -140,53 +130,34 @@ export const ADVICE: Record<Size, Ladder> = {
 	XL: LARGE,
 };
 
-/** One running writer A/B cohort: its name, enrolled size, arm B's share in 256ths, and its A and B entries. */
-export interface WriterCohort {
-	cohort: string;
-	size: Size;
-	shareB: number;
-	arms: Record<Arm, Model>;
-}
+type Writer = (typeof WRITER_EXPERIMENTS)[number];
 
-/**
- * The running writer A/B cohorts, which an armed PR's writing sessions record. Each cohort enrolls one size so
- * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; 25/75 pilots run
- * across every size (`shareB: 64`).
- */
-export const COHORTS: readonly WriterCohort[] = [
-	{ cohort: "xs-astra-low", size: "XS", shareB: 64, arms: { A: WRITERS.XS[0]!, B: astra("low") } },
-	{ cohort: "s-neon-writer", size: "S", shareB: 64, arms: { A: WRITERS.S[0]!, B: neon("medium") } },
-	{ cohort: "m-neon-writer", size: "M", shareB: 64, arms: { A: WRITERS.M[0]!, B: neon("high") } },
-	{ cohort: "l-astra-medium", size: "L", shareB: 64, arms: { A: WRITERS.L[0]!, B: astra("medium") } },
-	{ cohort: "xl-astra-high", size: "XL", shareB: 64, arms: { A: WRITERS.XL[0]!, B: astra("high") } },
-];
+/** The CLI entries for each enrolled arm, independent of the current iterate size. */
+export const WRITER_MODELS = {
+	"xs-astra-low": { A: WRITERS.XS[0]!, B: astra("low") },
+	"s-neon-writer": { A: WRITERS.S[0]!, B: neon("medium") },
+	"m-neon-writer": { A: WRITERS.M[0]!, B: neon("high") },
+	"l-astra-medium": { A: WRITERS.L[0]!, B: astra("medium") },
+	"xl-astra-high": { A: WRITERS.XL[0]!, B: astra("high") },
+} satisfies { [E in Writer as E["id"]]: Record<E["arms"][number]["arm"], Model> };
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
  * has none: an iterate on a PR an earlier arm wrote runs its size's first entry that can run.
  */
 export function armEntry(arm: Arm, cohort: string): Model | string {
-	const found = COHORTS.find((each) => each.cohort === cohort);
-	if (found) return found.arms[arm];
+	const found = WRITER_EXPERIMENTS.find((each) => each.id === cohort);
+	if (found) return WRITER_MODELS[found.id][arm];
 	const running =
-		COHORTS.length === 0
+		WRITER_EXPERIMENTS.length === 0
 			? "no writer A/B is running"
-			: `the writer A/B runs ${COHORTS.map((each) => each.cohort).join(", ")}`;
+			: `the writer A/B runs ${WRITER_EXPERIMENTS.map((each) => each.id).join(", ")}`;
 	return `cohort ${cohort} has ended, ${running}; an iterate on a PR an earlier arm wrote runs its size's first entry that can run`;
 }
 
 /** Whether two entries run the same harness, model, and effort. */
 export const sameEntry = (a: Model, b: Model): boolean =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
-
-/**
- * Deterministic writer A/B arm draw for `path`: a 50/50 cohort (`shareB === 128`) keeps the parity bit of
- * `sha256(path)[0]`, and any other split draws arm B when `sha256(path)[0] < shareB` (e.g. 64 for 25%).
- */
-const drawArm = (path: string, shareB: number): Arm => {
-	const byte = createHash("sha256").update(path).digest()[0]!;
-	return shareB === 128 ? ARM_NAMES[byte & 1]! : byte < shareB ? "B" : "A";
-};
 
 /**
  * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
@@ -204,14 +175,14 @@ export function questWriters(doc: Doc): {
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
 	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
-	const cohort = COHORTS.find((each) => each.size === sized);
+	const cohort = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === sized);
 	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
-	const arm = drawArm(doc.path, cohort.shareB);
-	const entry = cohort.arms[arm];
+	const arm = drawExperiment(cohort, doc.path);
+	const entry = WRITER_MODELS[cohort.id][arm];
 	return {
 		role,
 		arm,
-		cohort: cohort.cohort,
+		cohort: cohort.id,
 		models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))],
 	};
 }

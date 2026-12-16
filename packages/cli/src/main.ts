@@ -13,6 +13,7 @@ import {
 	SIZES,
 	type Size,
 	type Blocker,
+	WRITER_EXPERIMENTS,
 	type Doc,
 	type RankedQuest,
 	ancestors,
@@ -87,7 +88,7 @@ import {
 	ARM_NAMES,
 	armEntry,
 	type Arm,
-	COHORTS,
+	WRITER_MODELS,
 	DEFAULT_SIZE,
 	MODEL_ROLES,
 	type Model,
@@ -1656,11 +1657,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const shareText = (shareB: number) =>
 		`${Math.round(((256 - shareB) * 100) / 256)}/${Math.round((shareB * 100) / 256)}`;
 	const armsText =
-		COHORTS.length > 0
+		WRITER_EXPERIMENTS.length > 0
 			? " Running writer A/B cohorts split each enrolled size's code quests by path hash between arm A (the size's first entry) and arm B: " +
-				COHORTS.map(
-					({ cohort, size, shareB, arms }) =>
-						`${cohort} (${size}, ${shareText(shareB)} A/B: B ${entryText(arms.B)})`,
+				WRITER_EXPERIMENTS.map(
+					({ id, sizes, arms }) =>
+						`${id} (${sizes[0]}, ${shareText(arms[0].share)} A/B: B ${entryText(WRITER_MODELS[id].B)})`,
 				).join("; ") +
 				"."
 			: " No writer A/B is running.";

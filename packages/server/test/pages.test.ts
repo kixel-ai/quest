@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { pages } from "../dashboards/pages";
 import { queries } from "../dashboards/queries";
-import { EXPERIMENTS } from "../dashboards/routing";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 import { dashboard } from "../dashboards/server";
 import { sharedClickHouse, concurrent } from "./clickhouse";
 import { populate, syntheticWriter } from "./fixture";
@@ -88,8 +88,8 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		if (name === "system/fleet") expect(data.expected).toEqual(["absent"]);
 		if (name === "models/experiments") {
 			const arms = new Set((data.experiments as { cell: string }[]).map((row) => row.cell));
-			expect(arms.has(`arm:${EXPERIMENTS[0]!.cohort}:A`)).toBe(true);
-			for (const arm of ["A", "B"]) expect(arms.has(`arm:${syntheticWriter.cohort}:${arm}`)).toBe(false);
+			expect(arms.has(`arm:${WRITER_EXPERIMENTS[0]!.id}:A`)).toBe(true);
+			for (const arm of ["A", "B"]) expect(arms.has(`arm:${syntheticWriter.id}:${arm}`)).toBe(false);
 		}
 		if (name === "projects") {
 			expect(data.releases).toMatchObject([

@@ -10,7 +10,7 @@ Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December 
 
 Current ladders in `packages/cli/src/models.ts` (as of 2026-12-15, calibrated for $200/mo subscriptions):
 
-- **`WRITERS`:** `XS`: Astra 6.3 med → Opus 5.5 med → Neon med; `S`: Astra 6.3 med → Opus 5.5 med → Neon med; `M`: Astra 6.3 med → Opus 5.5 high → Neon high; `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high. **Active 75/25 writer pilots (`COHORTS`):** `xs-astra-low` (B: Astra 6.3 low), `s-neon-writer` (B: Neon med), `m-neon-writer` (B: Neon high), `l-astra-medium` (B: Astra 6.3 med), `xl-astra-high` (B: Astra 6.3 high).
+- **`WRITERS`:** `XS`: Astra 6.3 med → Opus 5.5 med → Neon med; `S`: Astra 6.3 med → Opus 5.5 med → Neon med; `M`: Astra 6.3 med → Opus 5.5 high → Neon high; `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high. **Active 75/25 writer pilots (`WRITER_EXPERIMENTS` in core, `WRITER_MODELS` in the CLI):** `xs-astra-low` (B: Astra 6.3 low), `s-neon-writer` (B: Neon med), `m-neon-writer` (B: Neon high), `l-astra-medium` (B: Astra 6.3 med), `xl-astra-high` (B: Astra 6.3 high).
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, Neon backup 3rd, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med (fallback Neon med); `S`: Astra 6.3 med + Opus med (fallback Neon med); `M`: Astra 6.3 med + Opus high (fallback Neon high); `L`: Astra 6.3 high + Opus high (fallback Neon high); `XL`: Astra 6.3 xhigh + Opus high (fallback Neon high).
 - **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 (`XS`/`S`: Neon med, Astra high; `M`-`XL`: Neon high, Astra xhigh). Pre-start `quest advise --quest` was removed on 2026-12-15.
 

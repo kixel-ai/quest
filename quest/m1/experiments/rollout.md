@@ -2,15 +2,11 @@
 
 ## Goal
 
-Confirm the live visibility server and ClickHouse are deployed with `routing.experiments` ingest and the `sessions.experiments` migration from [registry-and-ingest.md](/quest/m1/experiments/registry-and-ingest.md) before [cli-and-claude-pilots.md](/quest/m1/experiments/cli-and-claude-pilots.md) begins emitting `routing.experiments` from `packages/cli`.
+Confirm the live visibility server and ClickHouse are deployed with `routing.experiments` ingest and the `sessions.experiments` migration before [cli-and-claude-pilots.md](/quest/m1/experiments/cli-and-claude-pilots.md) begins emitting `routing.experiments` from `packages/cli`.
 
 ## Plan
 
 Enforces `server-skew` expand-before-contract deploy order. Once the migration is applied and live ingest accepts `routing.experiments`, delete this quest so [cli-and-claude-pilots.md](/quest/m1/experiments/cli-and-claude-pilots.md) unblocks.
-
-## Required
-
-- [Shared declarative experiment registry and multi-experiment ingest](/quest/m1/experiments/registry-and-ingest.md) - lands the server schema and migration
 
 ## Waiting
 

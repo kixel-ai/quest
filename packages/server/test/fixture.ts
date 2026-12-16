@@ -2,17 +2,22 @@
 // generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
 
 import { type Connection, exec } from "../src/shared/clickhouse";
-import { EXPERIMENTS } from "../dashboards/routing";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 import { admit, repositoryId } from "./seed";
 
 /** A writer experiment available only to seeded dashboard queries. */
 export const syntheticWriter = {
-	cohort: "fixture-writer",
+	id: "fixture-writer",
+	surface: "writer",
+	hashPrefix: "",
 	control: "A",
-	arms: { A: 64, B: 192 },
+	arms: [
+		{ arm: "A", share: 64, label: "Control" },
+		{ arm: "B", share: 192, label: "Pilot" },
+	],
 	sizes: ["M"],
 	start: "2026-12-01",
-};
+} as const;
 
 const names = ["kixel-ai/quest", "kixel-ai/site", "moq-dev/moq", "kixelated/dotfiles"];
 const repos = `[${names.map((name) => `'${name}'`).join(", ")}]`;
@@ -67,7 +72,7 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
 			${pick("['low', 'medium', 'high']", "number")},
 			multiIf(number % 10 = 2, if(number % 20 = 2, 'A', 'B'), number % 10 = 7, if(number % 20 = 7, 'A', 'B'), NULL),
-			multiIf(number % 10 = 2, '${syntheticWriter.cohort}', number % 10 = 7, '${EXPERIMENTS[0]!.cohort}', NULL),
+			multiIf(number % 10 = 2, '${syntheticWriter.id}', number % 10 = 7, '${WRITER_EXPERIMENTS[0]!.id}', NULL),
 			${pick(BUILDS, "intDiv(number, 7)")},
 			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
 			(number % 97) / 10, number % 11 != 0,

@@ -1506,3 +1506,34 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	]);
 	expect(await verified()).toEqual(expected);
 });
+
+test("session ingest merges legacy, concurrent and mixed assignments without changing scalar arms", async () => {
+	const legacy = { "m-writer-effort": "A" };
+	const concurrent = { "review-shift": "nominal", breaker: "control" };
+	const routing = record().routing;
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		breakages: [],
+		records: [
+			record({ session: "exp1", pulls: [81] }),
+			record({
+				session: "exp2",
+				pulls: [82],
+				routing: { ...routing, arm: null, cohort: null, experiments: concurrent },
+			}),
+			record({ session: "exp3", pulls: [83], routing: { ...routing, experiments: concurrent } }),
+		],
+	});
+	for (const source of ["sessions FINAL", "v_sessions", "v_priced_sessions", "ui_writer_pulls"]) {
+		const writer = source === "ui_writer_pulls";
+		expect(
+			await select(
+				`SELECT arm,cohort,experiments FROM ${source} WHERE ${writer ? "number IN (81,82,83) ORDER BY number" : "session IN ('exp1','exp2','exp3') ORDER BY session"}`,
+			),
+		).toEqual([
+			{ arm: "A", cohort: routing.cohort, experiments: legacy },
+			{ arm: null, cohort: null, experiments: concurrent },
+			{ arm: "A", cohort: routing.cohort, experiments: { ...legacy, ...concurrent } },
+		]);
+	}
+});

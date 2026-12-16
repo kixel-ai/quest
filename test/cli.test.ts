@@ -5,7 +5,8 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { ADVICE, COHORTS, REVIEWS, WRITERS } from "../packages/cli/src/models";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
+import { ADVICE, WRITER_MODELS, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -282,7 +283,7 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 test("no role routes work to Sol, Fable, or Sonnet", () => {
 	const entries = [
 		...Object.values(WRITERS).flat(),
-		...COHORTS.flatMap(({ arms }) => Object.values(arms)),
+		...Object.values(WRITER_MODELS).flatMap((arms) => Object.values(arms)),
 		...Object.values(REVIEWS).flatMap(({ models }) => models),
 		...Object.values(ADVICE).flatMap(({ models }) => models),
 	];
@@ -388,13 +389,13 @@ test("unblocked enrolls every code size in its 75/25 writer cohort", () => {
 		cohort: string | null;
 		models: { harness: string; model: string; effort: string }[];
 	}[];
-	for (const cohort of COHORTS) {
-		const item = items.find((each) => each.path === `quest/m0/epic/${cohort.size}.md`);
+	for (const cohort of WRITER_EXPERIMENTS) {
+		const item = items.find((each) => each.path === `quest/m0/epic/${cohort.sizes[0]}.md`);
 		expect(item).toBeDefined();
 		expect(item!.role).toBe("code");
-		expect(item!.cohort).toBe(cohort.cohort);
+		expect(item!.cohort).toBe(cohort.id);
 		expect(item!.arm === "A" || item!.arm === "B").toBe(true);
-		expect(item!.models[0]).toEqual(cohort.arms[item!.arm!]);
+		expect(item!.models[0]).toEqual(WRITER_MODELS[cohort.id][item!.arm!]);
 	}
 });
 

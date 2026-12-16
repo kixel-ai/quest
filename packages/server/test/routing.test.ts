@@ -4,10 +4,10 @@
 
 import { beforeAll, expect, test } from "bun:test";
 
-import { COHORTS } from "../../cli/src/models";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
-import { EXPERIMENTS, experimentQueries, targets } from "../dashboards/routing";
+import { experimentQueries, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { syntheticWriter } from "./fixture";
@@ -18,7 +18,7 @@ const NOW = Date.now();
 const OPUS = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 const SOL = { harness: "codex", model: "gpt-6.2-sol", effort: "high" };
 const landed = { 1: NOW - 29.5 * DAY, 2: NOW - 19 * DAY, 3: NOW - 10 * DAY, 4: NOW - 3 * DAY, 8: NOW - 2 * DAY };
-const WRITER_COHORT = syntheticWriter.cohort;
+const WRITER_COHORT = syntheticWriter.id;
 
 let db: Connection;
 let reader: Connection;
@@ -146,11 +146,21 @@ beforeAll(async () => {
 		writer("w9", 9, 1, { rules_version: "2885eff", start: iso(NOW) }),
 		session({ repository: REPOSITORY, session: "rv1", harness: "codex", role: "reviewing", pulls: [1], cost: 3 }),
 		session({ repository: REPOSITORY, session: "rv2", role: "reviewing", pulls: [1], cost: 5 }),
-		session({ repository: REPOSITORY, session: "rv3", harness: "codex", role: "reviewing", pulls: [3], cost: 1 }),
+		session({
+			repository: REPOSITORY,
+			session: "rv3",
+			experiments: { "review-shift": "up" },
+			start: iso(NOW - DAY),
+			harness: "codex",
+			role: "reviewing",
+			pulls: [3],
+			cost: 1,
+		}),
 		// The pick restarted on PR 3 in a fresh session, whose rounds number from 1 again.
 		session({
 			repository: REPOSITORY,
 			session: "rv3b",
+			experiments: { "review-shift": "down", breaker: "control" },
 			harness: "codex",
 			role: "reviewing",
 			pulls: [3],
@@ -177,7 +187,7 @@ beforeAll(async () => {
 		round({ ...second, number: 1, head: sha(1), session: "rv2", findings: 2, score: 8 }),
 		round({ ...pick, number: 1, head: sha(1), session: "shadow", seat: "shadow", findings: 9 }),
 		round({ ...pick, number: 3, head: sha(3), session: "rv3", findings: 1 }),
-		round({ ...pick, number: 3, head: sha(3), session: "rv3b", findings: 3 }),
+		round({ ...pick, effort: "medium", number: 3, head: sha(3), session: "rv3b", findings: 3 }),
 	]);
 	const raised = (session: string, number: number, n: number, path: string, line: number) =>
 		finding({
@@ -320,8 +330,10 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 	expect(seats.map((row) => row.cell).sort()).toEqual([
 		"reviewer:M:claude:claude-opus-5-5:high:second",
 		"reviewer:M:codex:gpt-6.2-sol:high:pick",
+		"reviewer:M:codex:gpt-6.2-sol:medium:pick",
 	]);
-	const pick = seats.find((row) => row.seat === "pick")!;
+	expect(seats.find((row) => row.effort === "medium")).toMatchObject({ prs: 1, findings_per_pr: 3 });
+	const pick = seats.find((row) => row.seat === "pick" && row.effort === "high")!;
 	// The superseded finding counts in neither rate nor findings, and the open one apart; PR 3's fix stands alone on its
 	// head, so it is no unique catch and PR 3 no shared PR, and the pick's a.ts:10 is, while the second seat's d.ts:7
 	// sits beside the pick's d.ts:5.
@@ -329,7 +341,7 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 		prs: 2,
 		spend_usd: 4,
 		per_pr_usd: 2,
-		findings_per_pr: 3.5,
+		findings_per_pr: 2,
 		shared_prs: 1,
 		unique_per_pr: 1,
 		fixed_findings: 2,
@@ -365,7 +377,7 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 
 test("A/B arms count PRs by their assigned arm, unknown apart, with one design's targets and an ETA", async () => {
 	const before = Date.now();
-	const seeded = experimentQueries([syntheticWriter, ...EXPERIMENTS]);
+	const seeded = experimentQueries([syntheticWriter, ...WRITER_EXPERIMENTS]);
 	const arms = await rows<Record<string, unknown>>(reader, seeded.experiments("true"), {
 		output_format_json_quote_64bit_integers: "0",
 	});
@@ -413,27 +425,15 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 });
 
 test("one design per A/B sizes each arm by its share, matching the readout's ~685 per arm at 50/50", () => {
-	const even = { cohort: "even", control: "A", arms: { A: 128, B: 128 }, sizes: ["M"], start: "2026-12-01" };
+	const even = { ...syntheticWriter, arms: syntheticWriter.arms.map((a) => ({ ...a, share: 128 })) };
 	expect(targets(even)).toEqual({ A: 686, B: 686 });
-	for (const experiment of EXPERIMENTS) {
+	for (const experiment of WRITER_EXPERIMENTS) {
 		const goal = targets(experiment);
 		const { control } = experiment;
-		const treated = Object.keys(experiment.arms).find((a) => a !== control)!;
-		const ratio = experiment.arms[treated]! / experiment.arms[control]!;
-		expect(Math.abs(goal[treated]! / goal[control]! - ratio)).toBeLessThan(0.01);
+		const treated = experiment.arms.find((a) => a.arm !== control)!;
+		const ratio = treated.share / experiment.arms.find((a) => a.arm === control)!.share;
+		expect(Math.abs(goal[treated.arm]! / goal[control]! - ratio)).toBeLessThan(0.01);
 	}
-});
-
-test("the running A/Bs and their shares are the ones `quest` draws with", () => {
-	expect(EXPERIMENTS).toEqual(
-		COHORTS.map(({ cohort, size, shareB }) => ({
-			cohort,
-			control: "A",
-			arms: { A: 256 - shareB, B: shareB },
-			sizes: [size],
-			start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-		})),
-	);
 });
 
 test("merged PR coverage splits each host's measured PRs from those no session names", async () => {
@@ -463,4 +463,19 @@ test("the Models tab reads the same cells across every repository", async () => 
 	expect(writers).toEqual(await data("writers"));
 	expect(reviewers).toEqual(await data("reviewers"));
 	expect(experiments.map((row) => row.cell)).toEqual((await data("experiments")).map((row) => row.cell));
+});
+
+test("historical writer arms and restarted seats retain the first assignment per experiment", async () => {
+	expect(
+		await rows(reader, `SELECT experiments FROM ui_writer_pulls WHERE repository = '${REPOSITORY}' AND number = 1`),
+	).toEqual([{ experiments: { [WRITER_COHORT]: "A" } }]);
+	expect(
+		await rows(
+			reader,
+			`SELECT effort, experiments FROM ui_reviewer_pulls WHERE repository = '${REPOSITORY}' AND number = 3 ORDER BY effort`,
+		),
+	).toEqual([
+		{ effort: "high", experiments: { "review-shift": "up", breaker: "control" } },
+		{ effort: "medium", experiments: { "review-shift": "up", breaker: "control" } },
+	]);
 });

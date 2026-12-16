@@ -90,6 +90,10 @@ export function session(
 		effort: r.routing?.picked.effort ?? null,
 		arm: r.routing?.arm ?? null,
 		cohort: r.routing?.cohort ?? null,
+		experiments: {
+			...(r.routing?.cohort && r.routing.arm ? { [r.routing.cohort]: r.routing.arm } : {}),
+			...r.routing?.experiments,
+		},
 		rules_version: r.rulesVersion,
 		breaker_verdict: r.breakerVerdict ?? null,
 		models: r.models.map((m) => ({
