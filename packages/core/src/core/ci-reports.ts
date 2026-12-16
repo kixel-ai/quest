@@ -255,9 +255,9 @@ const escapeXml = (text: string): string =>
  * document of its own, such as one per crate of a run of several. Comments, processing instructions, and anything
  * outside a testsuite drop out. Throws why on XML that is not well formed or a DTD.
  */
-export function splitJunit(text: string, key: (suite: string) => string): Map<string, string> {
+export function splitJunit<K = string>(text: string, key: (suite: string) => K): Map<K, string> {
 	const parser = new SaxesParser();
-	const groups = new Map<string, string[]>();
+	const groups = new Map<K, string[]>();
 	let out: string[] | null = null;
 	let depth = 0;
 	/** The depth of the open outermost testsuite, or -1 outside one. */

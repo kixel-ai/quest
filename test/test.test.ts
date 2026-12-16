@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, vi } from "bun:test";
 
+import { readReports } from "../packages/cli/src/ci-post";
 import { group, scope } from "../packages/cli/src/gate";
 import { gateLifetime } from "../packages/cli/src/gate-lifetime";
 import { interrupts } from "../packages/cli/src/interrupt";
@@ -1646,6 +1647,125 @@ test.if(posix)(
 );
 
 test.if(posix)(
+	"nextest @setup-script:<id> suites are batch metadata in Cargo workspaces, excluded from crate caches, and written to <task>/junit.xml",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": '[workspace]\nmembers = ["a", "c"]\n',
+			"Cargo.lock": "version = 4\n",
+			"a/Cargo.toml": "",
+			"c/Cargo.toml": "",
+			"a/src/lib.rs": "",
+			"c/src/lib.rs": "",
+			"run.sh": `echo "testing $QUEST_UNITS"\nmkdir -p out\nprintf '<testsuites>%s%s</testsuites>' "$(for u in $QUEST_UNITS; do [ "$u" = a ] && printf '<testsuite name="%s::it"><testcase name="t"/></testsuite>' "$u"; done)" "$(cat extra.xml 2>/dev/null)" > out/junit.xml\nexit "$(cat status 2>/dev/null || echo 0)"\n`,
+			".gitignore": "out/\nextra.xml\nstatus\n",
+			"quest.toml":
+				'[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "cargo"\njunit = "out/junit.xml"\npaths = ["a/", "c/"]\n',
+		});
+		const file = join(dir, ".git", "stub-metadata.json");
+		writeFileSync(file, metadata(dir, { a: {}, c: {} }));
+		const run = (env: NodeJS.ProcessEnv, report?: string) => runIn(dir, { all: true, cache: true, report }, env);
+		const freshEnv = () => ({ XDG_CACHE_HOME: tempDir(), STUB_METADATA: file });
+		const reportOf = (report: string, ...segments: string[]) =>
+			readJunit(readFileSync(join(report, "test", ...segments, "junit.xml"), "utf8"), "", "").tests.map(
+				({ suite, test, status }) => `${suite} ${test} ${status}`,
+			);
+
+		// Passing setup scripts (including an id containing `::`) pass the batch, go to <dir>/<task>/junit.xml,
+		// stay out of per-crate reports and caches, and are readable by quest ci post alongside crate reports.
+		write(dir, {
+			"extra.xml":
+				'<testsuite name="@setup-script:emitter-replay"><testcase name="setup"/></testsuite>' +
+				'<testsuite name="@setup-script:prep::v1"><testcase name="prep"/></testsuite>',
+		});
+		const passEnv = freshEnv();
+		const passReport = join(tempDir(), "report");
+		const passed = await run(passEnv, passReport);
+		expect(passed.code, passed.stderr).toBe(0);
+		expect(reportOf(passReport, "a")).toEqual(["a::it t passed"]);
+		expect(reportOf(passReport, "c")).toEqual([]);
+		expect(reportOf(passReport)).toEqual([
+			"@setup-script:emitter-replay setup passed",
+			"@setup-script:prep::v1 prep passed",
+		]);
+		expect(
+			readReports(passReport, "0".repeat(40))
+				.tests.map(({ task, crate, suite, test, status }) => `${task}|${crate}|${suite}|${test}|${status}`)
+				.sort(),
+		).toEqual([
+			"test|a|a::it|t|passed",
+			"test||@setup-script:emitter-replay|setup|passed",
+			"test||@setup-script:prep::v1|prep|passed",
+		]);
+		const cached = cachedPasses(passEnv);
+		expect(cached.map((pass) => pass.crate).sort()).toEqual(["a", "c"]);
+		for (const pass of cached) {
+			const reports = pass.reports as TaskResult["reports"];
+			const xml = Buffer.from(reports.find((r) => r.name === "junit.xml")!.base64, "base64").toString("utf8");
+			expect(xml).not.toContain("@setup-script:");
+		}
+		// Cache hit replays only per-crate reports and does not fabricate a task-level setup-script report.
+		const hitReport = join(tempDir(), "report");
+		const warm = await run(passEnv, hitReport);
+		expect(warm.code, warm.stderr).toBe(0);
+		expect(ran(warm)).toEqual([]);
+		expect(reportOf(hitReport, "a")).toEqual(["a::it t passed"]);
+		expect(existsSync(join(hitReport, "test", "junit.xml"))).toBe(false);
+
+		// A failing setup script on a non-zero exit fails the batch, caches nothing, and writes to <task>/junit.xml.
+		write(dir, {
+			"extra.xml":
+				'<testsuite name="@setup-script:emitter-replay"><testcase name="setup"><failure message="boom"/></testcase></testsuite>',
+			status: "100",
+		});
+		const nzEnv = freshEnv();
+		const nzReport = join(tempDir(), "report");
+		const nz = await run(nzEnv, nzReport);
+		expect(nz.code).toBe(1);
+		expect(nz.stderr).toContain("quest: test:a failed in 0.0s: exit 100");
+		expect(cachedPasses(nzEnv)).toEqual([]);
+		expect(reportOf(nzReport)).toEqual(["@setup-script:emitter-replay setup failed"]);
+		expect(reportOf(nzReport, "a")).toEqual(["a::it t passed"]);
+
+		// A failing setup script on an exit-zero wrapper still fails the batch, caches nothing, and writes to <task>/junit.xml.
+		rmSync(join(dir, "status"));
+		const ezEnv = freshEnv();
+		const ezReport = join(tempDir(), "report");
+		const ez = await run(ezEnv, ezReport);
+		expect(ez.code).toBe(1);
+		expect(ez.stderr).toContain('quest: test:a failed in 0.0s: out/junit.xml records failed testcases: "setup"');
+		expect(cachedPasses(ezEnv)).toEqual([]);
+		expect(reportOf(ezReport)).toEqual(["@setup-script:emitter-replay setup failed"]);
+
+		// An unselected crate alongside a valid setup script is still rejected as a stranger and caches nothing.
+		write(dir, {
+			"extra.xml":
+				'<testsuite name="@setup-script:emitter-replay"><testcase name="setup"/></testsuite>' +
+				'<testsuite name="z::it"><testcase name="t"/></testsuite>',
+		});
+		const strangerEnv = freshEnv();
+		const strangerReport = join(tempDir(), "report");
+		const stranger = await run(strangerEnv, strangerReport);
+		expect(stranger.code).toBe(1);
+		expect(stranger.stderr).toContain(
+			'quest: test:a failed in 0.0s: its JUnit report has tests of "z", which it was not asked to run',
+		);
+		expect(cachedPasses(strangerEnv)).toEqual([]);
+		expect(existsSync(join(strangerReport, "test", "junit.xml"))).toBe(false);
+
+		// An empty `@setup-script:` suite name is rejected as a stranger.
+		write(dir, { "extra.xml": '<testsuite name="@setup-script:"><testcase name="setup"/></testsuite>' });
+		const emptyEnv = freshEnv();
+		const empty = await run(emptyEnv);
+		expect(empty.code).toBe(1);
+		expect(empty.stderr).toContain(
+			'quest: test:a failed in 0.0s: its JUnit report has tests of "@setup-script:", which it was not asked to run',
+		);
+		expect(cachedPasses(emptyEnv)).toEqual([]);
+	},
+);
+
+test.if(posix)(
 	"a pass is reused for the same inputs, except under cache = false, --no-cache, or a change to what it runs after",
 	async () => {
 		const dir = repository({
@@ -3263,6 +3383,17 @@ test.if(posix)(
 		expect(stranger.code).toBe(1);
 		expect(stranger.stderr).toContain(
 			'quest: test:@s/a failed in 0.0s: its JUnit report has tests of "shared/y.test.ts", outside the packages it was asked to run',
+		);
+		expect(cachedPasses(env)).toEqual([]);
+
+		// Cargo's nextest setup-script prefix is never exempted in JS workspaces.
+		write(dir, {
+			"extra.xml": '<testsuite name="@setup-script:emitter-replay"><testcase name="setup"/></testsuite>',
+		});
+		const jsSetup = await go();
+		expect(jsSetup.code).toBe(1);
+		expect(jsSetup.stderr).toContain(
+			'quest: test:@s/a failed in 0.0s: its JUnit report has tests of "@setup-script:emitter-replay", outside the packages it was asked to run',
 		);
 		expect(cachedPasses(env)).toEqual([]);
 

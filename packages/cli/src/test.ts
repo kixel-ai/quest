@@ -1446,13 +1446,18 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							const attributed = attribute(batch, collected.valid, js?.packages ?? []);
 							if ("problem" in attributed) problems.push(attributed.problem);
 							else {
-								reports = attributed;
+								reports = attributed.units;
 								for (const [unit, each] of reports) {
 									const destination = reportDir(report, unit);
 									if (destination === null) continue;
 									mkdirSync(destination, { recursive: true });
 									for (const { name, base64 } of each)
 										writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
+								}
+								if (report !== null && attributed.batch !== null) {
+									const destination = join(report, task.name);
+									mkdirSync(destination, { recursive: true });
+									writeFileSync(join(destination, "junit.xml"), attributed.batch);
 								}
 							}
 						}
@@ -1710,25 +1715,34 @@ function declared(task: ManifestTask): { path: string; name: "junit.xml" | "metr
 	];
 }
 
+/** Nextest's JUnit suite prefix for workspace setup scripts, which belong to the Cargo batch rather than a crate. */
+const CARGO_SETUP_SCRIPT_PREFIX = "@setup-script:";
+/** Collision-free splitJunit key for Cargo nextest setup-script suites. */
+const CARGO_SETUP_SCRIPT = Symbol("cargo-setup-script");
+
+const isCargoSetupScript = (suite: string) =>
+	suite.startsWith(CARGO_SETUP_SCRIPT_PREFIX) && suite.length > CARGO_SETUP_SCRIPT_PREFIX.length;
+
 /**
  * Each unit's share of a workspace batch's reports, as a report of its own, empty where it has none: the testsuites of
  * its JUnit report whose test binary, as nextest names it (`crate` or `crate::target`), is the unit's crate, or, for a
  * JS package, whose test file, by its path from the repository root as Bun and Vitest run there name it, lies in the
- * package's directory; or why the report names a unit the batch did not run, such as a command that ignored the
+ * package's directory; plus any Cargo nextest `@setup-script:<id>` suites as a batch-level report excluded from
+ * per-crate caches; or why the report names a unit the batch did not run, such as a command that ignored the
  * selection.
  */
 function attribute(
 	batch: Unit[],
 	valid: Collected["valid"],
 	packages: readonly JsPackage[],
-): Map<Unit, TaskResult["reports"]> | { problem: string } {
+): { units: Map<Unit, TaskResult["reports"]>; batch: string | null } | { problem: string } {
 	const junit = valid.find((each) => each.name === "junit.xml");
-	if (junit === undefined) return new Map(batch.map((unit) => [unit, []]));
+	if (junit === undefined) return { units: new Map(batch.map((unit) => [unit, []])), batch: null };
 	const js = batch[0]!.task.workspace === "js";
 	// Every package of the workspace, so a nested package's suites never pass for the package holding it.
 	const dirs = packages.map(({ dir, name }) => [dir, name] as const);
-	const owner = (suite: string): string => {
-		if (!js) return suite.split("::")[0]!;
+	const owner = (suite: string): string | typeof CARGO_SETUP_SCRIPT => {
+		if (!js) return isCargoSetupScript(suite) ? CARGO_SETUP_SCRIPT : suite.split("::")[0]!;
 		const path = suite.replace(/^\.\//, "");
 		let found: (typeof dirs)[number] | undefined;
 		for (const each of dirs)
@@ -1738,20 +1752,24 @@ function attribute(
 	};
 	const groups = splitJunit(decode(junit.bytes)!, owner);
 	const names = new Set(batch.map((unit) => unit.member!.name));
-	const strangers = [...groups.keys()].filter((name) => !names.has(name));
+	const strangers = [...groups.keys()].filter((name): name is string => typeof name === "string" && !names.has(name));
 	if (strangers.length > 0)
 		return {
 			problem: js
 				? `its JUnit report has tests of ${strangers.map((name) => JSON.stringify(name)).join(", ")}, outside the packages it was asked to run; a workspace command runs only the packages QUEST_BUN_FILTERS names, from the repository root`
 				: `its JUnit report has tests of ${strangers.map((name) => JSON.stringify(name)).join(", ")}, which it was not asked to run; a workspace command runs only the crates QUEST_CARGO_PACKAGES names`,
 		};
-	return new Map(
-		batch.map((unit) => {
-			const xml =
-				groups.get(unit.member!.name) ?? '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites></testsuites>\n';
-			return [unit, [{ name: "junit.xml", base64: Buffer.from(xml).toString("base64") }]];
-		}),
-	);
+	return {
+		units: new Map(
+			batch.map((unit) => {
+				const xml =
+					groups.get(unit.member!.name) ??
+					'<?xml version="1.0" encoding="UTF-8"?>\n<testsuites></testsuites>\n';
+				return [unit, [{ name: "junit.xml", base64: Buffer.from(xml).toString("base64") }]];
+			}),
+		),
+		batch: groups.get(CARGO_SETUP_SCRIPT) ?? null,
+	};
 }
 
 /** What `collect` found wrong with a task's reports. */

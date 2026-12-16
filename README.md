@@ -2091,10 +2091,12 @@ exactly those crates. When that run exits 0 and its `junit` report is valid
 and records no failure, each crate passes and records its pass under its own
 digest, with the testsuites of the report whose nextest test binary names it
 (`crate`, or `crate::target`), which `--report` copies to
-`<dir>/<task>/<crate>/junit.xml`. A report naming a crate the run was not
+`<dir>/<task>/<crate>/junit.xml`; nextest setup-script suites
+(`@setup-script:<id>`) stay out of crate caches and are copied to
+`<dir>/<task>/junit.xml` under `--report`. A report naming a crate the run was not
 given fails every crate of the run. A failed run records no pass, so its
 crates all run again, though `--report` still gets each crate's share of its
-report. The task's declared report holds the last run's whole
+report and any setup-script suites. The task's declared report holds the last run's whole
 report, while a hit replays its pass's share under `--report` alone. A
 workspace task cannot declare `metrics`, which no crate could own.
 

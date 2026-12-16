@@ -455,7 +455,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
 				"honor. Once that run exits 0 with a valid junit report, each crate passes and records its own " +
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
-				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
+				"copied to <dir>/<task>/<crate>/junit.xml; nextest setup-script suites (@setup-script:<id>) stay out of " +
+				"crate caches and go to <dir>/<task>/junit.xml under --report. A report naming a crate the run was not given fails " +
 				"them all, and a failed run caches none, though --report still gets its report's shares.\n\n" +
 				'A task with workspace = "js" selects and caches individual packages the root package.json\'s workspaces ' +
 				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
