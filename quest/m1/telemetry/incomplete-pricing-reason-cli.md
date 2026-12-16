@@ -8,7 +8,7 @@ Non-goals: changing server ingest or ClickHouse views or changing `token-max` it
 
 ## Plan
 
-Decided 2026-12-12 (maintainer): ✅ emit `models[].unpricedCodes` and `catalogRevision` from `packages/cli` once [incomplete-pricing-reason-rollout.md](/quest/m1/telemetry/incomplete-pricing-reason-rollout.md) confirms live server support.
+Decided 2026-12-12 (maintainer): ✅ emit `models[].unpricedCodes` and `catalogRevision` from `packages/cli`. Production support was verified on 2026-12-16.
 
 Implementation notes:
 
@@ -16,7 +16,3 @@ Implementation notes:
 - Remove both fields from `Unsent` in `packages/server/test/wire.ts` and verify `server-skew` passes.
 
 Tests: unit and sender round-trip tests in `test/sessions.test.ts` and `test/send.test.ts` verifying every upstream `models[].unpricedCodes` and `catalogRevision` variant parses and uploads cleanly.
-
-## Required
-
-- [Verify server accepts incomplete pricing reasons before CLI emits them](/quest/m1/telemetry/incomplete-pricing-reason-rollout.md) - ensures the deployed server accepts the field before CLI emission (`server-skew`)
