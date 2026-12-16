@@ -188,10 +188,15 @@ fakes("a finding carried forward then fixed has an outcome on both posted rounds
 		const second = await quest("--root", repo, "review", "--responses", responses);
 		expect(second.code, second.stderr).toBe(0);
 		// Each seat's finding is carried forward, superseding its posted copy.
-		expect(posts[1]?.outcomes).toMatchObject([
-			{ harness: "codex", round: 1, finding: 1, outcome: "superseded" },
-			{ harness: "claude", round: 1, finding: 1, outcome: "superseded" },
-		]);
+		expect(posts[1]!.outcomes).toMatchObject(
+			posts[1]!.runs[0]!.rounds.map(({ harness, session, round }) => ({
+				harness,
+				round: 1,
+				finding: 1,
+				outcome: "superseded",
+				carriedTo: { harness, session, round, finding: 1 },
+			})),
+		);
 		stubEnv("FAKE_DISPOSITION", "fixed");
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const third = await quest("--root", repo, "review", "--responses", responses, "--json");
@@ -251,6 +256,7 @@ fakes("--new with a lone clean seat defers superseding both posted seats until a
 				outcome: "superseded",
 			})),
 		);
+		for (const outcome of posts[1]!.outcomes) expect(outcome).not.toHaveProperty("carriedTo");
 		expect(JSON.parse(fresh.stdout).tallies).toContainEqual(
 			expect.objectContaining({ reviewer: "codex", findings: { high: 0, medium: 0, low: 0 }, fixed: 0 }),
 		);

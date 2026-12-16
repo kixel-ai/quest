@@ -1385,6 +1385,9 @@ for (const settle of ["fix", "accept"] as const)
 				const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 				expect(accepted.code, accepted.stderr).toBe(0);
 				expect(writes.posts).toHaveLength(2);
+				const { harness, session, round } = writes.posts[1]!.runs[0]!.rounds.find(
+					(r) => r.harness === "codex",
+				)!;
 				expect(codex(writes.posts[1]!.outcomes)).toEqual([
 					expect.objectContaining({ number: 7, finding: 1, outcome: "deferred", reason: "Fine." }),
 					expect.objectContaining({
@@ -1393,6 +1396,7 @@ for (const settle of ["fix", "accept"] as const)
 						round: 1,
 						finding: 1,
 						outcome: "superseded",
+						carriedTo: { harness, session, round, finding: 1 },
 					}),
 				]);
 				const after = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {

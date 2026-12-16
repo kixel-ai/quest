@@ -32,6 +32,7 @@ import {
 	type SeatRole,
 	storedSize,
 	type FindingOutcome,
+	type FindingRef,
 	type PostedDispute,
 	matches,
 	type Doc,
@@ -815,7 +816,14 @@ export type IdentifiedPull = PostedOn & { repositoryId: number };
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
 /** A posted copy of a finding: the PR and round that hold it, and its place in that round from 1. */
-type Copy = Omit<FindingOutcome, "outcome" | "reason">;
+type Copy = PostedOn & FindingRef;
+
+const findingRef = (round: Round, finding: number): FindingRef => ({
+	harness: round.reviewer,
+	session: round.session,
+	round: round.round,
+	finding,
+});
 
 const sameFinding = (a: Copy, b: Copy) =>
 	samePull(a, b) &&
@@ -4439,13 +4447,8 @@ async function reviewHead(
 		const outcomes = (at: PostedOn) => {
 			const deferred = last.flatMap((round) =>
 				copies(round).flatMap((copy, i) => {
-					const own = {
-						...at,
-						harness: round.reviewer,
-						session: round.session,
-						round: round.round,
-						finding: openIndexed(round)[i]!.index + 1,
-					};
+					const carriedTo = findingRef(round, openIndexed(round)[i]!.index + 1);
+					const own = { ...at, ...carriedTo };
 					if (copy === null || sameFinding(copy, own)) return [deferral(own)];
 					// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
 					// round this acceptance stores.
@@ -4453,7 +4456,12 @@ async function reviewHead(
 						? [deferral(own), deferral(copy)]
 						: [
 								deferral(own),
-								{ ...copy, outcome: "superseded" as const, reason: "The accepted round carries it." },
+								{
+									...copy,
+									outcome: "superseded" as const,
+									carriedTo,
+									reason: "The accepted round carries it.",
+								},
 							];
 				}),
 			);
@@ -4688,8 +4696,15 @@ function settledOutcomes(seat: Seat, round: Round): { settled: FindingOutcome[];
 	for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
 		const copy = copyOf(session, number - seat.first);
 		if (copy === null) continue;
-		if (disposition === "open") superseded.push({ ...copy, outcome: "superseded", reason });
-		else settled.push({ ...copy, outcome: disposition, reason });
+		if (disposition === "open") {
+			const finding = round.findings.findIndex((each) => each.carries === number) + 1;
+			superseded.push({
+				...copy,
+				outcome: "superseded",
+				reason,
+				carriedTo: findingRef(round, finding),
+			});
+		} else settled.push({ ...copy, outcome: disposition, reason });
 	}
 	return { settled, superseded };
 }
@@ -4702,7 +4717,7 @@ function copyOf(session: Session, index: number): Copy | null {
 	const { posted, last } = session;
 	const raw = openIndexed(last)[index]?.index ?? index;
 	if (posted === undefined) return session.held?.[raw] ?? null;
-	return { ...posted, harness: last.reviewer, session: last.session, round: last.round, finding: raw + 1 };
+	return { ...posted, ...findingRef(last, raw + 1) };
 }
 
 /** `session` once its last round is stored on `at`, where its findings stand for themselves. */
@@ -4773,10 +4788,7 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 	return rounds.flatMap((round) =>
 		(round.closed ?? []).map(({ finding, reason }) => ({
 			...at,
-			harness: round.reviewer,
-			session: round.session,
-			round: round.round,
-			finding,
+			...findingRef(round, finding),
 			outcome: "refuted" as const,
 			reason: `The tiebreaker dismissed it: ${reason}`,
 		})),

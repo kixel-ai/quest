@@ -161,6 +161,9 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		{ number: 7, session: "r1", seat: "pick" },
 		{ number: 8, session: "r2", seat: "shadow" },
 	]);
+	expect(
+		await read("SELECT carried_round, carried_finding FROM finding_supersessions WHERE session = 'previous'"),
+	).toEqual([{ carried_round: "claude:r1:1", carried_finding: 1 }]);
 	// The second run's finding has no outcome yet.
 	expect(await read("SELECT session, outcome FROM v_finding_outcomes ORDER BY session")).toEqual([
 		{ session: "r1", outcome: "fixed" },
@@ -352,7 +355,7 @@ test("admitting a new holder of a name does not authorize outcomes on a revoked 
 	const late = {
 		repositoryId: REPOSITORY_ID,
 		runs: [],
-		outcomes: [{ ...review.outcomes[0], repository }],
+		outcomes: [{ ...CANONICAL.reviews[2].outcomes[0], repository }],
 	};
 	const refusal = await post("reviews", late, INGEST_SECRET);
 	expect({ status: refusal.status, outcomes: ((await refusal.json()) as { outcomes: unknown }).outcomes }).toEqual({

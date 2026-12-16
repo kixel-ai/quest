@@ -15,18 +15,10 @@ import type { Body, Endpoint } from "../src/wire";
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
 // quest classifies no risk tier, so no run carries one.
-// `quest review` names a carried finding's carrier once this server has deployed (quest/m1/telemetry/carried-dispute-sender.md).
 type Unsent = {
 	records: "experiments" | "unpricedCodes" | "catalogRevision";
 	reviews:
-		| "risk"
-		| "checkpoint"
-		| "carriedTo"
-		| "authorAccess"
-		| "changedCodeowners"
-		| "changedGithub"
-		| "changedRules"
-		| "decisions";
+		"risk" | "checkpoint" | "authorAccess" | "changedCodeowners" | "changedGithub" | "changedRules" | "decisions";
 };
 
 /**
@@ -373,11 +365,12 @@ export const CANONICAL = {
 					repository: REPOSITORY,
 					number: 7,
 					harness: "claude",
-					session: "r1",
+					session: "previous",
 					round: 1,
 					finding: 1,
-					outcome: "fixed",
-					reason: "Fixed.",
+					outcome: "superseded",
+					reason: "Still open.",
+					carriedTo: { harness: "claude", session: "r1", round: 1, finding: 1 },
 				},
 			],
 		},
@@ -424,7 +417,18 @@ export const CANONICAL = {
 					status: "SC_kwDOB",
 				},
 			],
-			outcomes: [],
+			outcomes: [
+				{
+					repository: REPOSITORY,
+					number: 7,
+					harness: "claude",
+					session: "r1",
+					round: 1,
+					finding: 1,
+					outcome: "fixed",
+					reason: "Fixed.",
+				},
+			],
 		},
 	],
 	decisions: [
@@ -778,9 +782,9 @@ const ran = {
 		units: run.units.map((unit) => ({ ...unit, passed: true, finishedAt: iso(NOW - 18 * MINUTE) })),
 	})),
 };
-const [reviews, unreviewed] = CANONICAL.reviews;
+const [reviews, unreviewed, fixed] = CANONICAL.reviews;
 /** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
-const refuted = { ...reviews, outcomes: reviews.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
+const refuted = { ...reviews, outcomes: fixed.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
 const SIZES = { XS: null, S: null, M: null, L: null, XL: null } as const;
 const TIERS = { low: null, medium: null, high: null } as const;
 const ROLES = {
@@ -845,7 +849,7 @@ const ENUMS = {
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },
 		"runs.disputes.ruling.verdict": { dismiss: null, uphold: null },
-		"outcomes.outcome": { deferred: null, fixed: null, refuted: null, superseded: null },
+		"outcomes.outcome": { deferred: refuted, fixed: refuted, refuted, superseded: null },
 	},
 	decisions: {
 		"decisions.actor.role": ROLES,
