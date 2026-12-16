@@ -143,6 +143,24 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 		fails("auth must be oidc or static", { ...STATIC, AUTH: "" });
 	});
 
+	test("OIDC masks and exports R2 session credentials with conditional writes enabled", () => {
+		const r2 = {
+			...JSON.parse(creds("read-write")),
+			endpoint: "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
+			region: "auto",
+			sessionToken: "temporary-token",
+		};
+		const { env, stdout } = passes({ ...OIDC, SETUP_MBX_TEST_CREDS: JSON.stringify(r2) });
+		expect(stdout.filter(Boolean)).toEqual([
+			"::add-mask::a.b.c",
+			"::add-mask::temporary-token",
+			"::add-mask::minted-secret",
+		]);
+		expect(env).toContain("AWS_SESSION_TOKEN=temporary-token");
+		expect(env).toContain("MBX_REMOTE_S3_REGION=auto");
+		expect(env.filter((line) => line.includes("CONDITIONAL_WRITES"))).toEqual([]);
+	});
+
 	test("OIDC trades the job's token for a minted key, masking both before writing anything", () => {
 		const { env, output, stdout } = passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-only") });
 		expect(stdout).toContain("::add-mask::a.b.c");
