@@ -1465,14 +1465,13 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		reason: "",
 	});
 	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
-	// Simulate deploying 0054 over existing reviews, then upgrading to 0063 (both idempotent).
+	// Simulate deploying 0054 over existing reviews, then upgrading through 0063 and 0065 (each idempotent).
 	await exec(db, "ALTER TABLE finding_acceptances DROP COLUMN IF EXISTS accepted_by");
-	const upgrade = statements(migrations().find((m) => m.name === "dispute_rulings")!.sql);
-	for (const sql of upgrade) await exec(db, sql);
-	for (const sql of upgrade) await exec(db, sql);
-	const advisorUpgrade = statements(migrations().find((m) => m.name === "advisor_acceptances")!.sql);
-	for (const sql of advisorUpgrade) await exec(db, sql);
-	for (const sql of advisorUpgrade) await exec(db, sql);
+	for (const name of ["dispute_rulings", "advisor_acceptances", "advisor_dispute_ruled_at"]) {
+		const sqls = statements(migrations().find((m) => m.name === name)!.sql);
+		for (const sql of sqls) await exec(db, sql);
+		for (const sql of sqls) await exec(db, sql);
+	}
 	expect(
 		await rows(
 			db,
@@ -1973,90 +1972,137 @@ test("advisor-accepted runs preserve review_order and report ruled_by = advisor 
 	await admit(db, repository);
 	const repoId = repositoryId(repository);
 	const sender = { person: "dev", host: "test", githubId: 42 };
-	const uploaded = reviews(
-		parseReviews({
-			repositoryId: repoId,
-			runs: [
-				{
-					repository,
-					number: 1,
-					head: sha(1),
-					base: { ref: "main", sha: sha(0) },
-					outcome: "findings accepted",
-					acceptedBy: "advisor",
-					order: 777,
-					status: "SC_advisor",
-					rounds: [
-						{
-							harness: "codex",
-							model: "adv-model",
-							effort: "high",
-							seat: "pick",
-							session: "adv-s1",
-							round: 1,
-							score: 7,
-							rationale: "Minor issue.",
-							findings: [
-								{
-									path: "src/a.ts",
-									start: 1,
-									end: 1,
-									severity: "medium",
-									title: "Minor issue",
-									body: "Details.",
+	const advisorUpload = (status: string, namedAt: string) =>
+		reviews(
+			parseReviews({
+				repositoryId: repoId,
+				runs: [
+					{
+						repository,
+						number: 1,
+						head: sha(1),
+						base: { ref: "main", sha: sha(0) },
+						outcome: "findings accepted",
+						acceptedBy: "advisor",
+						order: 777,
+						status,
+						rounds: [
+							{
+								harness: "codex",
+								model: "adv-model",
+								effort: "high",
+								seat: "pick",
+								session: "adv-s1",
+								round: 1,
+								score: 7,
+								rationale: "Minor issue.",
+								findings: [
+									{
+										path: "src/a.ts",
+										start: 1,
+										end: 1,
+										severity: "medium",
+										title: "Minor issue",
+										body: "Details.",
+									},
+									{
+										path: "src/a.ts",
+										start: 5,
+										end: 5,
+										severity: "medium",
+										title: "False alarm",
+										body: "Details.",
+									},
+								],
+								notes: [],
+							},
+						],
+						disputes: [
+							{
+								roundId: "codex:adv-s1:1",
+								finding: 1,
+								path: "src/a.ts",
+								start: 1,
+								end: 1,
+								title: "Minor issue",
+								body: "Details.",
+								writer: null,
+								peer: {
+									harness: "claude",
+									model: "claude-opus-5-5",
+									effort: "high",
+									session: "adv-p1",
+									refutation: "Benign.",
 								},
-							],
-							notes: [],
-						},
-					],
-					disputes: [
-						{
-							roundId: "codex:adv-s1:1",
-							finding: 1,
-							path: "src/a.ts",
-							start: 1,
-							end: 1,
-							title: "Minor issue",
-							body: "Details.",
-							writer: null,
-							peer: {
-								harness: "claude",
-								model: "claude-opus-5-5",
-								effort: "high",
-								session: "adv-p1",
-								refutation: "Benign.",
+								ruling: {
+									harness: "agy",
+									model: "gemini-4-neon",
+									effort: "high",
+									session: "adv-t1",
+									verdict: "uphold",
+									irreversible: false,
+									closed: false,
+									reason: "Real but worth deferring.",
+								},
 							},
-							ruling: {
-								harness: "agy",
-								model: "gemini-4-neon",
-								effort: "high",
-								session: "adv-t1",
-								verdict: "uphold",
-								irreversible: false,
-								closed: false,
-								reason: "Real but worth deferring.",
+							{
+								roundId: "codex:adv-s1:1",
+								finding: 2,
+								path: "src/a.ts",
+								start: 5,
+								end: 5,
+								title: "False alarm",
+								body: "Details.",
+								writer: null,
+								peer: {
+									harness: "claude",
+									model: "claude-opus-5-5",
+									effort: "high",
+									session: "adv-p1",
+									refutation: "Not reachable.",
+								},
+								ruling: {
+									harness: "agy",
+									model: "gemini-4-neon",
+									effort: "high",
+									session: "adv-t1",
+									verdict: "dismiss",
+									irreversible: false,
+									closed: true,
+									reason: "Refutation holds.",
+								},
 							},
-						},
-					],
-				},
-			],
-			outcomes: [
-				{
-					repository,
-					number: 1,
-					harness: "codex",
-					session: "adv-s1",
-					round: 1,
-					finding: 1,
-					outcome: "deferred",
-					reason: "Advisor (Accept): benign trade-off.",
-				},
-			],
-		}),
-		sender,
-		"2026-12-16 00:00:00.000",
-		{ repositories: { [repository]: repoId }, writers: new Set([repoId]) },
-	);
+						],
+					},
+				],
+				outcomes: [
+					{
+						repository,
+						number: 1,
+						harness: "codex",
+						session: "adv-s1",
+						round: 1,
+						finding: 1,
+						outcome: "deferred",
+						reason: "Advisor (Accept): benign trade-off.",
+					},
+					{
+						repository,
+						number: 1,
+						harness: "codex",
+						session: "adv-s1",
+						round: 1,
+						finding: 2,
+						outcome: "refuted",
+						reason: "Refutation holds.",
+					},
+				],
+			}),
+			sender,
+			namedAt,
+			{ repositories: { [repository]: repoId }, writers: new Set([repoId]) },
+		);
+	const uploaded = advisorUpload("SC_advisor", "2026-12-16 00:00:00.000");
 	for (const [table, list] of Object.entries(uploaded)) if (list.length > 0) await insert(db, table, list);
 	expect(await read(`SELECT review_order FROM review_round_orders FINAL WHERE repository = '${repository}'`)).toEqual(
 		[{ review_order: 777 }],
@@ -2066,14 +2112,28 @@ test("advisor-accepted runs preserve review_order and report ruled_by = advisor 
 	).toEqual([{ review_order: 777 }]);
 	expect(
 		await read(
-			`SELECT ruled_by, sided_with, isNull(ruled_at) AS no_time FROM v_dispute_rulings WHERE repository = '${repository}'`,
+			`SELECT finding, ruled_by, sided_with, ruled_at FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY finding`,
 		),
-	).toEqual([{ ruled_by: "advisor", sided_with: "refuter", no_time: 0 }]);
+	).toEqual([
+		{ finding: 1, ruled_by: "advisor", sided_with: "refuter", ruled_at: "2026-12-16 00:00:00.000" },
+		{ finding: 2, ruled_by: "tiebreaker", sided_with: "refuter", ruled_at: "2026-12-16 00:00:00.000" },
+	]);
+	// Replaying the same advisor-accepted head later replaces `review_runs.named_at`, but `ruled_at` stays at the first ruling time.
+	const replayed = advisorUpload("SC_advisor_replay", "2026-12-16 01:30:00.000");
+	for (const [table, list] of Object.entries(replayed)) if (list.length > 0) await insert(db, table, list);
 	expect(
 		await read(
-			"SELECT rulings, refuter_wins, maintainer_rulings, advisor_rulings FROM v_dispute_win_rates WHERE raising_model = 'adv-model'",
+			`SELECT finding, ruled_by, sided_with, ruled_at FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY finding`,
 		),
-	).toEqual([{ rulings: 1, refuter_wins: 1, maintainer_rulings: 0, advisor_rulings: 1 }]);
+	).toEqual([
+		{ finding: 1, ruled_by: "advisor", sided_with: "refuter", ruled_at: "2026-12-16 00:00:00.000" },
+		{ finding: 2, ruled_by: "tiebreaker", sided_with: "refuter", ruled_at: "2026-12-16 00:00:00.000" },
+	]);
+	expect(
+		await read(
+			"SELECT rulings, refuter_wins, tiebreaker_rulings, maintainer_rulings, advisor_rulings FROM v_dispute_win_rates WHERE raising_model = 'adv-model'",
+		),
+	).toEqual([{ rulings: 2, refuter_wins: 2, tiebreaker_rulings: 1, maintainer_rulings: 0, advisor_rulings: 1 }]);
 	// Advisor-accepted PRs must not be marked as manual `--accept` exclusions in v_merge_outcomes.
 	await insert(db, "pulls", [
 		pull({
@@ -2089,6 +2149,85 @@ test("advisor-accepted runs preserve review_order and report ruled_by = advisor 
 	expect(
 		await read(`SELECT reasons FROM v_merge_outcomes WHERE repository = '${repository}' AND number = 1`),
 	).toEqual([{ reasons: [] }]);
+	// A maintainer `--accept`-only upload still omits `tiebroken_at` so replays do not invent a tiebreak timestamp.
+	const manualAccept = reviews(
+		parseReviews({
+			repositoryId: repoId,
+			runs: [
+				{
+					repository,
+					number: 2,
+					head: sha(2),
+					base: { ref: "main", sha: sha(0) },
+					outcome: "findings accepted",
+					acceptedBy: "maintainer",
+					status: "SC_manual",
+					rounds: [
+						{
+							harness: "codex",
+							model: "adv-model",
+							effort: "high",
+							seat: "pick",
+							session: "man-s1",
+							round: 1,
+							score: 7,
+							rationale: "False alarm.",
+							findings: [
+								{
+									path: "src/b.ts",
+									start: 1,
+									end: 1,
+									severity: "medium",
+									title: "Dismissed before manual accept",
+									body: "Details.",
+								},
+							],
+							notes: [],
+						},
+					],
+					disputes: [
+						{
+							roundId: "codex:man-s1:1",
+							finding: 1,
+							path: "src/b.ts",
+							start: 1,
+							end: 1,
+							title: "Dismissed before manual accept",
+							body: "Details.",
+							writer: null,
+							peer: {
+								harness: "claude",
+								model: "claude-opus-5-5",
+								effort: "high",
+								session: "man-p1",
+								refutation: "Not reachable.",
+							},
+							ruling: {
+								harness: "agy",
+								model: "gemini-4-neon",
+								effort: "high",
+								session: "man-t1",
+								verdict: "dismiss",
+								irreversible: false,
+								closed: true,
+								reason: "Refutation holds.",
+							},
+						},
+					],
+				},
+			],
+			outcomes: [],
+		}),
+		sender,
+		"2026-12-16 02:00:00.000",
+		{ repositories: { [repository]: repoId }, writers: new Set([repoId]) },
+	);
+	for (const [table, list] of Object.entries(manualAccept)) if (list.length > 0) await insert(db, table, list);
+	expect(
+		await read(
+			`SELECT finding, ruled_by, sided_with, ruled_at FROM v_dispute_rulings WHERE repository = '${repository}' AND number = 2`,
+		),
+	).toEqual([{ finding: 1, ruled_by: "tiebreaker", sided_with: "refuter", ruled_at: null }]);
 });
 
 test("ui_rules_deltas counts each repository's merges, escapes, reviews, and spend by Quest build, blank and missing ones as unknown", async () => {
