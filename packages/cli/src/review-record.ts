@@ -95,13 +95,20 @@ export function findingsText(counts: Omit<Counts, "rounds">): string {
 	return `${counts.first === null ? "" : `first round ${severityText(counts.first)}; `}findings ${severityText(counts.findings)}: fixed ${counts.fixed}, refuted ${counts.refuted}${counts.settled > 0 ? `, settled ${counts.settled}` : ""}, open ${counts.open}`;
 }
 
-/** A tally's counts, where a finding neither fixed nor refuted is open. */
-const counted = ({ first, ...tally }: Tally): Counts => ({
-	...tally,
-	first: first ?? null,
-	settled: 0,
-	open: SEVERITIES.reduce((sum, severity) => sum + tally.findings[severity], 0) - tally.fixed - tally.refuted,
-});
+/** A tally's counts, where a finding neither fixed, refuted, nor accepted is open. */
+const counted = ({ first, accepted, ...tally }: Tally): Counts => {
+	const settled = accepted ?? 0;
+	return {
+		...tally,
+		first: first ?? null,
+		settled,
+		open:
+			SEVERITIES.reduce((sum, severity) => sum + tally.findings[severity], 0) -
+			tally.fixed -
+			tally.refuted -
+			settled,
+	};
+};
 
 /** What a PR body's `## Review` record says of one reviewer, as `reviewRecord` writes it. */
 export interface ReviewSummary {
@@ -230,7 +237,7 @@ function parseCounts(text: string): Counts | null {
 
 /**
  * Whether a run passed its head: no finding open, including a reviewer's the run left out, past those the tiebreaker
- * closed, and no tiebreaker hand-back; or the maintainer accepted them.
+ * closed, and no tiebreaker hand-back or `revise` verdict; or the findings were accepted.
  */
 export const passed = ({
 	rounds,
@@ -243,6 +250,7 @@ export const passed = ({
 	rounds.length > 0 &&
 	(accepted !== undefined ||
 		(tiebreak?.decide !== true &&
+			!(tiebreak?.verdict === "revise" && tiebreak.body === undefined) &&
 			rounds.every((round) => openFindings(round).length === 0) &&
 			tallies.every((tally) => counted(tally).open === 0)));
 
@@ -787,8 +795,11 @@ export async function recordRounds(
 		enqueue(upload: ReviewUpload, hold: boolean): Promise<string | null>;
 	},
 ): Promise<Recorded> {
-	// A clean lone retry cannot supersede a full review's status or settle its posted findings.
-	if (reviewed.partial && reviewed.rounds.every((round) => openFindings(round).length === 0))
+	// A clean or accepted lone retry cannot supersede a full review's status or settle its posted findings.
+	if (
+		reviewed.partial &&
+		(reviewed.accepted !== undefined || reviewed.rounds.every((round) => openFindings(round).length === 0))
+	)
 		return { skipped: "complete the review without --harness to record it" };
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
 	if ("skipped" in pull) return { skipped: pull.skipped };
@@ -801,6 +812,9 @@ export async function recordRounds(
 		throw new Error(
 			`the round was sized for ${reviewed.pull.repository}#${reviewed.pull.number}, but ${reviewed.branch}'s open PR is now ${pull.url}; review it again`,
 		);
+	// A contributor PR opened after preflight missed the review of its body and the contributor rules.
+	if (reviewed.pull === undefined && reviewed.body === undefined && !(await pull.author()).writer)
+		throw new Error(`${pull.url} opened during review and needs a contributor security pass; review it again`);
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const { moved, body } = reviewed;
 	await deps.selected?.verify(body);
@@ -841,17 +855,28 @@ export async function recordRounds(
 		url: pull.url,
 		...(pull.location !== "upstream" && { fork: { repository: pull.repository, id: pull.repositoryId } }),
 	};
-	const result = "id" in verdict ? on : { ...on, status: verdict };
-	if (!("id" in verdict) && reviewed.accepted !== undefined) return result;
+	const explicitAccept = reviewed.acceptedBy === "maintainer";
+	const attested = "id" in verdict;
+	// An advisor replay must retain its original order. Only explicit --accept has no review order.
+	const order = attested && !explicitAccept ? (reviewed.replayOrder ?? verdict.id) : undefined;
+	const result = attested ? on : { ...on, status: verdict };
+	// Explicit `--accept` ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
+	if (!attested && explicitAccept) return result;
+	// For an advisor-accepted run whose status could not be attested, upload the real rounds as `findings open` without
+	// deferring findings, and commit acceptance to local state only when attested.
+	const recordedOutcome: RunOutcome = !attested && reviewed.acceptedBy === "advisor" ? "findings open" : outcome;
 	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
-	const run = reviewRun(root, reviewed, {
-		...at,
-		base: pull.base,
-		mergeBase: moved?.mergeBase ?? mergeBase,
-		...("id" in verdict && reviewed.accepted === undefined && { order: verdict.id }),
-	});
-	const hold = "id" in verdict && outcome !== "findings open" && decisions;
-	const recorded: Pick<ReviewedRun, "status" | "decisions"> = "id" in verdict ? { status: verdict.node } : {};
+	const run = {
+		...reviewRun(root, reviewed, {
+			...at,
+			base: pull.base,
+			mergeBase: moved?.mergeBase ?? mergeBase,
+			...(order !== undefined && { order }),
+		}),
+		outcome: recordedOutcome,
+	};
+	const hold = attested && recordedOutcome !== "findings open" && decisions;
+	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
 	if (hold || reviewed.decisions?.length) {
 		// An explicit empty list on a hold attests propagation only.
 		recorded.decisions = (reviewed.decisions ?? []).map(({ file, line, title, body, seats }) => ({
@@ -882,10 +907,11 @@ export async function recordRounds(
 					{ ...run, ...recorded },
 				]
 			: [{ ...run, ...recorded }],
-		outcomes: reviewed.outcomes(at),
+		outcomes: reviewed.outcomes(at, attested),
 	};
 	const skipped = await deps.enqueue(upload, hold);
-	reviewed.recorded?.(skipped === null ? at : null, reviewed);
+	if (skipped === null || (attested && reviewed.accepted !== undefined) || hold)
+		reviewed.recorded?.(skipped === null ? at : null, reviewed, order);
 	return skipped === null ? result : { ...result, post: { skipped } };
 }
 

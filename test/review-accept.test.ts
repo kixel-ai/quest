@@ -456,7 +456,7 @@ test("the branch's decisions are a union naming every seat that flagged each, wh
 	// The earlier union is left as it was.
 	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
 	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], undefined, true, undefined, 2)).toBe(
-		"next done: no findings remain on this head; list the 2 flagged decision(s) for the maintainer's pick, which holds automatic merge selection, but fix nothing for them",
+		"next done: no findings remain on this head; settle the 2 flagged decision(s) via `quest advise` (or ask the user on `quest-plan/*` / `quest-import/*`), but fix nothing for them before advising",
 	);
 });
 
@@ -487,12 +487,8 @@ test("the next step hands the user the findings a reviewer's third round still r
 			findings: Array.from({ length: findings }, () => ({ severity: "medium" })),
 			notes: Array.from({ length: notes }, () => ({ severity: "low" })),
 		}) as unknown as Round;
-	expect(nextStep([round(3, 1)])).toMatch(
-		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
-	);
-	// Advice is the user's to ask for: the stop runs none itself.
-	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/);
-	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
+	expect(nextStep([round(3, 1)])).toMatch(/^next decide: .*until the user picks to fix them as recommended/);
+	expect(nextStep([round(3, 1)])).toMatch(/ask \/quest-advice.*QUEST_USER_ASKED=1/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(3, 0)])).toBe("next done: no findings remain on this head");
@@ -585,10 +581,19 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
 		{ sessions: [{ ...session, given: undefined }] },
 		{ sessions: [{ ...session, session: undefined }] },
-		// Saved before tallies, or with a session no tally counts.
+		// Saved before tallies, or with a session no tally counts, or a pre-advisor tiebreak shape.
 		{ branch: "feature", floor, sessions: [session] },
 		{ branch: "feature", floor, sessions: [session], tallies: [] },
 		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
+		{
+			branch: "feature",
+			floor,
+			sessions: [session],
+			tallies: [tally],
+			tiebreaks: [
+				{ head: "a", mergeBase: "m", checks: [], advisor: null, skipped: [], rulings: [], decide: false },
+			],
+		},
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
 });

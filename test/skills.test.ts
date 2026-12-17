@@ -224,3 +224,13 @@ test("coordinators wait on queued PRs with quest wait --land before exiting", ()
 	}
 	expect(skill("finish")!.body).not.toContain("never the merge queue");
 });
+
+test("non-plan/non-import PR decisions auto-apply quest advise verdicts and ask only on drop", () => {
+	expect(CONTEXT).toContain("Exception: in `/quest-run`");
+	expect(guideSections(["Coordination"])).toContain("Advisor decision");
+	expect(skill("run")!.body).toMatch(/quest advise[^\n]*auto-apply `revise`, `keep`, or `accept`/);
+	expect(skill("run")!.body).toContain("Ask the user only on advisor `drop` verdicts");
+	expect(skill("review")!.body).toContain("At `next revise`");
+	expect(skill("iterate")!.body).toContain("At `next revise`");
+	expect(skill("advice")!.body).toContain("`drop`: stop and ask the user");
+});

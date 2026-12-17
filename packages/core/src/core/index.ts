@@ -249,6 +249,8 @@ export {
 	parseOutcomesRefused,
 	parseReviewDecision,
 	parseReviews,
+	ACCEPTED_BY,
+	type AcceptedBy,
 	parseWorkerReviews,
 } from "./reviews";
 export {

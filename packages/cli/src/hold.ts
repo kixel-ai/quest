@@ -375,7 +375,7 @@ async function passing(github: GitHub, pr: PullRequest, url: string, sha: string
 	const failing = failed.map(({ check }) => (check.url === null ? check.name : `${check.name} (${check.url})`));
 	// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
 	const reviewed = failed.some(({ check }) => check.name === REVIEW_CONTEXT)
-		? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
+		? "; a failing quest review needs another quest review round (including advisor settlement) or the user's QUEST_USER_ASKED=1 quest review --accept"
 		: "";
 	if (failing.length > 0)
 		throw new Refusal(

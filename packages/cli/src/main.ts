@@ -2284,16 +2284,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
 				"their numbers and dispositions, then a decisions line with the count and each consequential choice the branch's rounds flagged unasked, unnumbered, with the seats that flagged it, listed again on later runs in this checkout; then the `record` line below and a last `next` line naming the author's next step: " +
-				"`next decide` when a run still reports findings at the branch's checkpoint, its third review round at first (counting each run that runs a reviewer, across sessions and seats), to stop until the user picks " +
-				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
-				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
-				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. " +
-				"An unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, which unlocks the same way but only once until the user's next unlock, even across --new, and never for --accept. A PR's own build is never locked. " +
-				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, the first that can run of the level's advice ladder, which upholds or dismisses it and checks the overall PR for simplifications or alternatives (a non-blocking recommendation, or a redesign flag when the approach is broken). A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
-				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
-				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
+				"`next decide` when a run still reports findings at a locked checkpoint (on non-`quest-plan/*`, non-`quest-import/*` writer PRs, Round 3 automatically runs the adversarial advisor over all open findings — `revise`/`keep` unlocks Rounds 4 and 5, `accept` defers remaining non-security findings, and Round 5+ locks as a circuit breaker; on `quest-plan/*`, `quest-import/*`, or contributor PRs, Round 3 locks directly). A lock refuses every later run, --new and --accept " +
+				"included, as a usage error unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
+				"locking again at Round 5 with findings left); --new so unlocked starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. " +
+				"An unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, which unlocks the same way but only once until the user's next unlock, even across --new, and never for --accept or a `drop`/hand-back lock. A PR's own build is never locked. " +
+				"From the branch's first round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; any refuted findings (or agreed open findings at an eligible Round 3 checkpoint) go to the adversarial tiebreaker-advisor, the first that can run of the level's advice ladder, which uses the `quest advise` prompt over ALL open findings (disputed and agreed) to rule on each dispute (`uphold`/`dismiss`) and return a `keep`, `revise`, `accept`, or `drop` verdict with approaches, recommendation, rationale, and steps. Every dismissed non-security finding closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post. On non-`quest-plan/*`, non-`quest-import/*` writer PRs, `revise` blocks passing and prints `next revise` so the writer applies the advisor's steps directly; `keep` lets the head pass if no open findings remain (or prints `next respond` for remaining findings); `accept` automatically accepts/defers remaining non-security open findings and passes as `findings accepted` once GitHub attests the status; only `drop` or a disputed `Security pass:` finding prints `next decide` and locks the branch for the maintainer. On `quest-plan/*` and `quest-import/*` PRs, any non-`keep` verdict prints `next decide` and locks for the maintainer; contributor PRs pass commit subjects only and hand back on `accept`. " +
+				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, verdict and recommendation lines, a ruling line per disputed finding with its refutation and ruling, rationale, and numbered steps. " +
+				"`next revise` to apply the advisor's revision directly, `next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, each skipped reviewer with its reason and any refusal rationale in detail, `tiebreak`, the cross-check and rulings or null, `decisions`, the branch's flagged decisions, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, each skipped reviewer with its reason and any refusal rationale in detail, `tiebreak`, the cross-check and advisor rulings/verdict or null, `decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under --accept or an advisor `accept` verdict or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), or under --pr from a checkout containing the PR head, the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork’s own PR can record with a GitHub status alone. Non-writers can review locally. Only GitHub validation gates recording. " +
@@ -2307,7 +2306,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The status's numeric ID orders one person's reviewer sessions in a seat. The post goes " +
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass with flagged decisions tries to flush the choices and seats before returning. The upload also includes author access, changed rule and merge-gate flags, and the review checkpoint. Later passes recover missing choices from verified uploads with the host ingest token and current push access. A missing list keeps the hold and prints next stop: decision list incomplete. " +
 				"quest status reads the review from its quest review commit status; the PR body is left as is. " +
-				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
+				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
 				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets success described `findings accepted`, queues the rounds with their findings deferred for that reason, and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
 				"--head <commit> with --base <commit> and the reviewer --harness, --model, and --effort name reviews that range offline, as a reviewer host does: the change from the merge base of the two commits, which the repository at --root, bare or not, must already hold, to the head, " +
@@ -2564,30 +2563,37 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							record !== undefined && "url" in record ? record.fork : undefined,
 						);
 						const status = record !== undefined && "url" in record ? record.status : undefined;
-						// An acceptance is the status alone, so one no status records has not happened.
-						const accepting = reviewed.accepted !== undefined;
+						// Both explicit `--accept` and advisor `accept` count only once GitHub attests the status.
+						const explicitAccept = options.accept !== undefined;
+						const advisorAccept = reviewed.acceptedBy === "advisor";
 						const attested = failure === undefined && record !== undefined && "url" in record && !status;
+						const unattestedAdvisor = advisorAccept && !reviewed.partial && !attested && !own;
 						const step = nextStep(
 							rounds,
 							reviewed.checkpoint,
 							!own,
 							reviewed.tiebreak,
 							reviewed.decisions?.length,
+							explicitAccept || unattestedAdvisor ? undefined : reviewed.accepted,
 						);
 						const next =
 							reviewed.incompleteDecisions && attested
 								? "next stop: decision list incomplete; keep the hold and check the review handoff and verified uploads"
-								: !accepting
-									? reviewed.partial && step.startsWith("next done")
-										? "next stop: run quest review without --harness to complete the level's seats"
-										: own && step.startsWith("next done")
-											? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-											: step
-									: attested
+								: explicitAccept
+									? attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined
 											? "next stop: the acceptance was not recorded; fix what the error names, then accept again"
-											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head";
+											: "next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head"
+									: unattestedAdvisor
+										? failure !== undefined
+											? "next stop: the acceptance was not recorded; fix what the error names, then run quest review again"
+											: "next stop: an advisor acceptance counts only once a maintainer's token sets the quest review status on the pushed head"
+										: reviewed.partial && step.startsWith("next done")
+											? "next stop: run quest review without --harness to complete the level's seats"
+											: own && step.startsWith("next done")
+												? `next stop: nothing was recorded, so ${OWN_REVIEW}`
+												: step;
 						if (options.json)
 							print(
 								JSON.stringify({
@@ -2614,7 +2620,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							print(next);
 						}
 						if (failure === undefined)
-							return (status !== undefined && "refused" in status) || (accepting && !attested) ? 1 : 0;
+							return (status !== undefined && "refused" in status) ||
+								(explicitAccept && !attested) ||
+								unattestedAdvisor
+								? 1
+								: 0;
 						warn(
 							`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
 						);
@@ -2634,7 +2644,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Ask a stronger model about a PR decision or a fresh approach to the checkout's committed branch when work stalls. " +
 				"Focuses on the best long-term architectural direction and simplicity, and may challenge settled maintainer decisions when " +
-				"reality in the codebase clashes with them or a meaningfully simpler alternative exists. Nothing it says is applied automatically. " +
+				"reality in the codebase clashes with them or a meaningfully simpler alternative exists. Read-only: the command itself edits nothing, though automated workflows (/quest-run, /quest-yolo, /quest-iterate, /quest-review) follow its non-drop verdicts on non-plan, non-import PRs. " +
 				"State the choices and constraints, or what was tried and where it is stuck. - reads the question from stdin. " +
 				"The advisor also gets the quest file the branch names, the open PR's body, the review rounds saved for the branch, " +
 				"and the base's agent instructions in place of the checkout's, and compares two or three approaches with verdict keep, revise, accept, or drop; " +

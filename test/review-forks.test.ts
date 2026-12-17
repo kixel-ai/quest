@@ -420,7 +420,9 @@ fakes("a flagged decision passes the head, stays on the branch, and marks every 
 		expect(first.stdout).toContain(
 			"\ndecisions 1\n\n- pick,second src/lib.ts:1 Adds a public --fast flag\n  The Plan names no flag; a config key would do.\n",
 		);
-		expect(first.stdout).toMatch(/\nnext done: no findings remain on this head; list the 1 flagged decision\(s\)/);
+		expect(first.stdout).toMatch(
+			/\nnext done: no findings remain on this head; settle the 1 flagged decision\(s\) via `quest advise`/,
+		);
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(writes.statuses.at(-1)).toMatchObject({
 			sha: head,
@@ -723,7 +725,9 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
 		const fresh = at(s.calls(), "medium", "codex").at(-1)!;
 		expect(fresh.stdin).toContain(`<settled-findings>\n${refuted}\n`);
-		expect(fresh.stdin).toContain("- accepted src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>");
+		expect(fresh.stdin).toContain(
+			"- accepted (by maintainer) src/lib.ts:1 Rounds down: It pings no one.\n</settled-findings>",
+		);
 	} finally {
 		unstubAllGlobals();
 	}

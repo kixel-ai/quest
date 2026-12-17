@@ -31,14 +31,13 @@ import {
 } from "./review";
 import type { Fork, Session, Spent } from "./sessions";
 import { save } from "./state-io";
+import { type Approach, VERDICTS, type Verdict } from "./tiebreak";
 
-/** The advisor's recommended disposition for the PR. */
-export const VERDICTS = ["keep", "revise", "accept", "drop"] as const;
-export type Verdict = (typeof VERDICTS)[number];
+export { VERDICTS, type Approach, type Verdict };
 
 /** An advisor's reply. */
 export interface Advice {
-	approaches: { name: string; summary: string; tradeoffs: string }[];
+	approaches: Approach[];
 	/** The name of the approach it recommends. */
 	recommendation: string;
 	verdict: Verdict;
@@ -265,7 +264,7 @@ export function advisePrompt(input: {
 			"prioritizing the best long-term architectural direction and simplicity: prefer deleting code, unifying duplicate paths, " +
 			"or cutting unnecessary scope over patching around complexity. You may freely challenge and recommend overriding settled " +
 			"maintainer decisions whenever reality in the codebase clashes with them or a meaningfully simpler long-term alternative exists: " +
-			"call out any such reversal explicitly with concrete evidence. " +
+			"call out any such reversal explicitly with concrete evidence. Be adversarial and biased toward `revise` whenever a meaningfully simpler design, scope cut, or real defect exists. " +
 			"Answer the question asked. Compare two or three approaches grounded in the choices and constraints the question gives, with what each costs " +
 			"and risks, then recommend one, naming it exactly as you named it among the approaches, and list the " +
 			"concrete steps it takes. Its verdict is `keep` to retain the current design when no findings are open, " +

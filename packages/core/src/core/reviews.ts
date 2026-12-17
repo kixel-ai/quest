@@ -119,6 +119,10 @@ export interface PostedRisk {
 	riskFile: string | null;
 }
 
+/** Who accepted a `findings accepted` run: the maintainer via `--accept` or the in-review advisor. */
+export const ACCEPTED_BY = ["maintainer", "advisor"] as const;
+export type AcceptedBy = (typeof ACCEPTED_BY)[number];
+
 /** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
 interface RunFields {
 	authorAccess?: "write" | "read";
@@ -134,6 +138,8 @@ interface RunFields {
 	/** Present only on a run an older `quest` posted, since `quest` classifies no risk tier. */
 	risk?: PostedRisk;
 	outcome: RunOutcome;
+	/** Present only on `findings accepted` runs; omitted by older CLIs, which read as `"maintainer"`. */
+	acceptedBy?: AcceptedBy;
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
 	/** The rules the run reviewed under, as its sender names them. */
@@ -460,6 +466,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"order",
 			"status",
 			"carried",
+			"acceptedBy",
 		],
 		"a run",
 	);
@@ -486,6 +493,10 @@ function reviewRun(value: unknown): ReviewRun {
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
 	if (value.status !== undefined) fields.status = text(value.status, "a run's status");
+	if (value.acceptedBy !== undefined) {
+		if (fields.outcome !== "findings accepted") fail("only an accepted run names who accepted it");
+		fields.acceptedBy = oneOf(value.acceptedBy, ACCEPTED_BY, "a run's acceptedBy");
+	}
 	if (fields.outcome === "passed with no local reviewer" && fields.risk?.tier !== "low")
 		fail("only a low head passes with no local reviewer");
 	if (value.carried !== undefined) return carriedRun(fields, value);

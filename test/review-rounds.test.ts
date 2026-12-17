@@ -988,10 +988,12 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 	}
 });
 
-/** A branch reviewed to its Round 3 design checkpoint, with helpers to run further rounds and refused turns. */
+/** A plan branch reviewed to its Round 3 design checkpoint, with helpers to run further rounds and refused turns. */
 async function atCheckpoint() {
 	const s = setup();
 	const { repo } = s;
+	// Plan branches lock at Round 3 directly (implementation writer PRs run the checkpoint advisor at Round 3).
+	git(repo, "branch", "-m", "quest-plan/test");
 	onGitHub(repo, [{ number: 7, body: "" }]);
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
@@ -1105,6 +1107,7 @@ fakes("an acceptance needs the user's attestation, and a clean Round 3 never loc
 fakes("a reviewer's new session gains no rounds past the branch's checkpoint", async () => {
 	const s = setup();
 	const { repo } = s;
+	git(repo, "branch", "-m", "quest-plan/test");
 	onGitHub(repo, [{ number: 7, body: "" }]);
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
@@ -1131,6 +1134,7 @@ fakes("a reviewer's new session gains no rounds past the branch's checkpoint", a
 fakes("an acceptance no status attests leaves the checkpoint locked", async () => {
 	const s = setup();
 	const { repo } = s;
+	git(repo, "branch", "-m", "quest-plan/test");
 	const github = onGitHub(repo, [{ number: 7, body: "" }]);
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");

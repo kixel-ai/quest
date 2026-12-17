@@ -231,7 +231,7 @@ export function reviews(
 		upload.runs.length === 2
 			? upload.runs.find((r) => "carried" in r && r.outcome === "findings accepted" && r.status)
 			: undefined;
-	const accepted = new Map<string, number>();
+	const accepted = new Map<string, { findings: number; by: "maintainer" | "advisor" }>();
 	const roundKey = ({
 		repository,
 		number,
@@ -278,8 +278,13 @@ export function reviews(
 			review_status: r.status ?? null,
 			carried_from: carried?.from ?? null,
 		};
+		// Until senders emit `acceptedBy`, advisor acceptances retain review order even on replay.
+		// Explicit --accept sends no order, regardless of the maintainer's reason.
+		const runAcceptedBy =
+			r.acceptedBy ?? (r.status !== undefined && r.order !== undefined ? "advisor" : "maintainer");
 		rows.review_runs!.push({
 			...attempt,
+			accepted_by: r.outcome === "findings accepted" ? runAcceptedBy : null,
 			push_verified: verified,
 			// A run with no tier leaves these empty, which the views read as null.
 			tier: r.risk?.tier ?? "",
@@ -295,6 +300,7 @@ export function reviews(
 		});
 		// A later upload may replace any telemetry row, including a seat, finding or order.
 		// Capture the gating facts together while they still belong to this verified attempt.
+		const ordered = r.outcome !== "findings accepted" || runAcceptedBy === "advisor";
 		if (verified) {
 			const seats = r.rounds
 				.filter((round) => round.seat !== "shadow")
@@ -318,7 +324,7 @@ export function reviews(
 				propagated: r.decisions?.length === 0,
 				sender: sender.githubId,
 				seats,
-				review_order: r.outcome === "findings accepted" ? null : (r.order ?? null),
+				review_order: ordered ? (r.order ?? null) : null,
 			});
 		}
 		for (const round of r.rounds) {
@@ -339,7 +345,7 @@ export function reviews(
 						carry.number === number &&
 						carry.carried.from === r.head))
 			)
-				accepted.set(roundKey(key), round.findings.length);
+				accepted.set(roundKey(key), { findings: round.findings.length, by: runAcceptedBy });
 			rows.review_rounds!.push({
 				...key,
 				...named,
@@ -353,9 +359,9 @@ export function reviews(
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
 			});
-			// An acceptance runs no reviewer, so its order would move a round it only repeats.
+			// Only an advisor acceptance preserves the original review's order.
 			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
-			if (r.order !== undefined && r.outcome !== "findings accepted" && sender.githubId !== null)
+			if (r.order !== undefined && ordered && sender.githubId !== null)
 				rows.review_round_orders!.push({
 					...key,
 					seat: round.seat,
@@ -390,10 +396,12 @@ export function reviews(
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
 		};
-		if (o.outcome === "deferred" && o.finding <= (accepted.get(roundKey(key)) ?? 0))
+		const acceptance = accepted.get(roundKey(key));
+		if (o.outcome === "deferred" && acceptance !== undefined && o.finding <= acceptance.findings)
 			(rows.finding_acceptances ??= []).push({
 				...key,
 				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
+				accepted_by: acceptance.by,
 				named_at: namedAt,
 			});
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.

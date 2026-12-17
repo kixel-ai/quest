@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { type PostedRuling, QUERY_LIMIT } from "@kixel-ai/quest-core/core";
+import { type PostedRuling, QUERY_LIMIT, parseReviews } from "@kixel-ai/quest-core/core";
 
 import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
@@ -1463,13 +1463,20 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		reason: "",
 	});
 	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
-	// Simulate deploying the migration over existing reviews.
+	// Simulate deploying 0054 over existing reviews, then upgrading to 0063 (both idempotent).
+	await exec(db, "ALTER TABLE finding_acceptances DROP COLUMN IF EXISTS accepted_by");
 	const upgrade = statements(migrations().find((m) => m.name === "dispute_rulings")!.sql);
 	for (const sql of upgrade) await exec(db, sql);
 	for (const sql of upgrade) await exec(db, sql);
-	expect(await rows(db, "SELECT toUInt32(count()) AS n FROM finding_acceptances WHERE session = 'rl-b'")).toEqual([
-		{ n: 1 },
-	]);
+	const advisorUpgrade = statements(migrations().find((m) => m.name === "advisor_acceptances")!.sql);
+	for (const sql of advisorUpgrade) await exec(db, sql);
+	for (const sql of advisorUpgrade) await exec(db, sql);
+	expect(
+		await rows(
+			db,
+			"SELECT toUInt32(count()) AS n, any(accepted_by) AS accepted_by FROM finding_acceptances WHERE session = 'rl-b'",
+		),
+	).toEqual([{ n: 1, accepted_by: "maintainer" }]);
 	const spent = (model: string, cost: number) => ({
 		model,
 		effort: "high",
@@ -1956,6 +1963,129 @@ test("v_dispute_rulings counts only the last dispute even without a deferral", a
 			"SELECT rulings, reviewer_wins, refuter_wins FROM v_dispute_win_rates WHERE raising_model = 'repeated'",
 		),
 	).toEqual([{ rulings: 2, reviewer_wins: 1, refuter_wins: 1 }]);
+});
+
+test("advisor-accepted runs preserve review_order and report ruled_by = advisor separately from maintainer", async () => {
+	const repository = "rule/advisor";
+	await admit(db, repository);
+	const repoId = repositoryId(repository);
+	const sender = { person: "dev", host: "test", githubId: 42 };
+	const uploaded = reviews(
+		parseReviews({
+			repositoryId: repoId,
+			runs: [
+				{
+					repository,
+					number: 1,
+					head: sha(1),
+					base: { ref: "main", sha: sha(0) },
+					outcome: "findings accepted",
+					acceptedBy: "advisor",
+					order: 777,
+					status: "SC_advisor",
+					rounds: [
+						{
+							harness: "codex",
+							model: "adv-model",
+							effort: "high",
+							seat: "pick",
+							session: "adv-s1",
+							round: 1,
+							score: 7,
+							rationale: "Minor issue.",
+							findings: [
+								{
+									path: "src/a.ts",
+									start: 1,
+									end: 1,
+									severity: "medium",
+									title: "Minor issue",
+									body: "Details.",
+								},
+							],
+							notes: [],
+						},
+					],
+					disputes: [
+						{
+							roundId: "codex:adv-s1:1",
+							finding: 1,
+							path: "src/a.ts",
+							start: 1,
+							end: 1,
+							title: "Minor issue",
+							body: "Details.",
+							writer: null,
+							peer: {
+								harness: "claude",
+								model: "claude-opus-5-5",
+								effort: "high",
+								session: "adv-p1",
+								refutation: "Benign.",
+							},
+							ruling: {
+								harness: "agy",
+								model: "gemini-4-neon",
+								effort: "high",
+								session: "adv-t1",
+								verdict: "uphold",
+								irreversible: false,
+								closed: false,
+								reason: "Real but worth deferring.",
+							},
+						},
+					],
+				},
+			],
+			outcomes: [
+				{
+					repository,
+					number: 1,
+					harness: "codex",
+					session: "adv-s1",
+					round: 1,
+					finding: 1,
+					outcome: "deferred",
+					reason: "Advisor (Accept): benign trade-off.",
+				},
+			],
+		}),
+		sender,
+		"2026-12-16 00:00:00.000",
+		{ repositories: { [repository]: repoId }, writers: new Set([repoId]) },
+	);
+	for (const [table, list] of Object.entries(uploaded)) if (list.length > 0) await insert(db, table, list);
+	expect(await read(`SELECT review_order FROM review_round_orders FINAL WHERE repository = '${repository}'`)).toEqual(
+		[{ review_order: 777 }],
+	);
+	expect(
+		await read(`SELECT review_order FROM verified_review_runs FINAL WHERE repository = '${repository}'`),
+	).toEqual([{ review_order: 777 }]);
+	expect(
+		await read(
+			`SELECT ruled_by, sided_with, isNull(ruled_at) AS no_time FROM v_dispute_rulings WHERE repository = '${repository}'`,
+		),
+	).toEqual([{ ruled_by: "advisor", sided_with: "refuter", no_time: 0 }]);
+	expect(
+		await read(
+			"SELECT rulings, refuter_wins, maintainer_rulings, advisor_rulings FROM v_dispute_win_rates WHERE raising_model = 'adv-model'",
+		),
+	).toEqual([{ rulings: 1, refuter_wins: 1, maintainer_rulings: 0, advisor_rulings: 1 }]);
+	// Advisor-accepted PRs must not be marked as manual `--accept` exclusions in v_merge_outcomes.
+	await insert(db, "pulls", [
+		pull({
+			repository,
+			repository_id: repoId,
+			number: 1,
+			head_ref: "feature",
+			state: "merged",
+			merged_at: "2026-12-16 01:00:00.000",
+			head_sha: sha(1),
+		}),
+	]);
+	expect(
+		await read(`SELECT reasons FROM v_merge_outcomes WHERE repository = '${repository}' AND number = 1`),
+	).toEqual([{ reasons: [] }]);
 });
 
 test("ui_rules_deltas counts each repository's merges, escapes, reviews, and spend by Quest build, blank and missing ones as unknown", async () => {

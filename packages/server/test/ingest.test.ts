@@ -668,6 +668,41 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
 		{ session: "unordered", round: 1, finding: 1, outcome: "" },
 	]);
+
+	// The advisor can accept an earlier revision after dismissing every finding. No deferral names it.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [{ ...seated("resolved", 500, ["dismissed"]), outcome: "findings accepted", status: "SC_resolved" }],
+		outcomes: [{ ...outcome, number: 8, session: "resolved", round: 1, outcome: "refuted" }],
+	});
+	expect(
+		await read("SELECT review_order FROM verified_review_runs FINAL WHERE review_status = 'SC_resolved'"),
+	).toEqual([{ review_order: 500 }]);
+	expect((await effective(8)).find((row) => row.session === "newer")).toMatchObject({ outcome: "superseded" });
+
+	// Quoting advisor advice in --accept doesn't make it an advisor acceptance.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [{ ...seated("manual", undefined, ["deferred"]), outcome: "findings accepted", status: "SC_manual" }],
+		outcomes: [
+			{
+				...outcome,
+				number: 8,
+				session: "manual",
+				round: 1,
+				outcome: "deferred",
+				reason: "Advisor (Accept): benign.",
+			},
+		],
+	});
+	expect(
+		await read(
+			"SELECT review_status, accepted_by FROM v_review_runs WHERE number = 8 AND review_status IS NOT NULL ORDER BY review_status",
+		),
+	).toEqual([
+		{ review_status: "SC_manual", accepted_by: "maintainer" },
+		{ review_status: "SC_resolved", accepted_by: "advisor" },
+	]);
 });
 
 test("a run's calibration fields and disputes read back through /api/query, its own refutation passing it", async () => {

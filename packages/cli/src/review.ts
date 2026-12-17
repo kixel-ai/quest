@@ -274,7 +274,9 @@ export interface Settled extends Finding {
  */
 export interface Past extends Finding {
 	disposition: "refuted" | "accepted";
-	/** The reviewer's reason the refutation holds, or the maintainer's for accepting it. */
+	/** Who accepted the finding, when `disposition` is `accepted`. */
+	by?: "maintainer" | "advisor";
+	/** The reviewer's reason the refutation holds, or the maintainer's / advisor's for accepting it. */
 	reason: string;
 }
 
@@ -325,7 +327,7 @@ export interface Round {
 	decisions?: Decision[];
 	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
 	earlier: { head: string; findings: Settled[] } | null;
-	/** No reviewer ran: the head is the last round's, which found nothing, so this repeats that round. */
+	/** No reviewer ran. A same-head replay can still display findings the advisor already accepted. */
 	unchanged: boolean;
 	/**
 	 * The findings the tiebreaker closed as refuted, each by its place in `findings` from 1, which stay listed for
@@ -753,6 +755,8 @@ export interface Tally {
 	first?: Record<(typeof SEVERITIES)[number], number>;
 	fixed: number;
 	refuted: number;
+	/** Findings settled by an attested advisor acceptance on the branch. */
+	accepted?: number;
 }
 
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
@@ -777,8 +781,12 @@ export interface Reviewed {
 	sized: { size: Size; from: string };
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
-	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
+	/** The reason for accepting the open findings of `rounds` (explicit `--accept` or an advisor `accept` verdict). */
 	accepted?: string;
+	/** Who authorized `accepted`: explicit maintainer `--accept` or an automated advisor `accept` verdict. */
+	acceptedBy?: "maintainer" | "advisor";
+	/** The original status order when replaying an advisor acceptance without running a reviewer. */
+	replayOrder?: number;
 	/** The branch's review round after this run and the last one open findings could reach without locking it. */
 	checkpoint: { round: number; until: number; runSeat?: ExtraSeat };
 	/** The gate before any acceptance unlock, for the review post. */
@@ -800,9 +808,9 @@ export interface Reviewed {
 	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
 	 * acceptance posts its rounds to; and those a failed post left for a later one.
 	 */
-	outcomes: (at: PostedOn) => FindingOutcome[];
+	outcomes: (at: PostedOn, attested?: boolean) => FindingOutcome[];
 	/** Save a queued round, or an attested acceptance even when no upload was queued. */
-	recorded?: (at: PostedOn | null, reviewed: Reviewed) => void;
+	recorded?: (at: PostedOn | null, reviewed: Reviewed, order?: number) => void;
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */
@@ -976,10 +984,11 @@ interface State {
 
 /**
  * The branch's `next decide` checkpoint. `round` counts the branch's runs that ran a reviewer since it started or its
- * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. The branch
- * locks at the round its open findings reach `unlockedUntilRound`, and a locked branch runs no round, `--new`, or
- * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds. An unattended
- * `/quest-afk` session may instead unlock it once for a round or `--new`, never `--accept`, with `QUEST_AFK_UNLOCK=1`.
+ * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. On non-plan,
+ * non-import writer branches, the first Round 3 checkpoint with open findings runs the advisor turn directly inside
+ * `quest review` (unlocking Rounds 4–5 on `revise`/`keep`, auto-accepting on `accept`, or locking on `drop`); Round 5+
+ * and `quest-plan/*`/`quest-import/*`/contributor checkpoints lock for the maintainer (`QUEST_USER_ASKED=1`). An
+ * unattended `/quest-afk` session may unlock a non-`drop` lock once with `QUEST_AFK_UNLOCK=1`.
  */
 export interface Checkpoint {
 	/** First seat that ran, retained for replays and acceptance. Omitted for the pick. */
@@ -987,6 +996,8 @@ export interface Checkpoint {
 	round: number;
 	lockedAtRound: number | null;
 	unlockedUntilRound: number;
+	/** Locked by an advisor `drop` verdict or a disputed `Security pass:` finding: only `QUEST_USER_ASKED=1` unlocks it. */
+	lockedDrop?: true;
 	/** An AFK unlock spent since the user's last unlock, kept across `--new`, which refuses another. */
 	afkUnlocked?: true;
 }
@@ -1018,11 +1029,15 @@ interface Session {
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
+		/** Set once an advisor acceptance is attested on this round so same-head replays stay accepted. */
+		accepted?: string;
 	}[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
 	last: Round;
 	/** The first seat keeps the entire run's disputes because its round keys the run in ClickHouse. */
 	disputes?: PostedDispute[];
+	/** The first seat also keeps the run's advisor acceptance order, even when only another seat had findings. */
+	advisorOrder?: number;
 	/**
 	 * The PR `last` was posted on. Kixel Quest refuses an outcome for a finding it never stored, as one a failed post or
 	 * an older quest left unposted, and takes one only for the PR that holds it.
@@ -3152,11 +3167,16 @@ function earlierList(earlier: Finding[], first: number): string {
 /** What the branch's earlier rounds settled without a fix, which every reviewer is told, whoever raised it. */
 function pastParts(past: Past[]): string[] {
 	if (past.length === 0) return [];
-	const list = past.map((f) => `- ${f.disposition} ${located(f)} ${f.title}: ${flat(f.reason)}`).join("\n");
+	const label = (f: Past) =>
+		f.disposition === "accepted"
+			? `accepted (${f.by === "advisor" ? "by advisor" : "by maintainer"})`
+			: f.disposition;
+	const list = past.map((f) => `- ${label(f)} ${located(f)} ${f.title}: ${flat(f.reason)}`).join("\n");
 	return [
 		"Earlier rounds on this branch, from any reviewer, settled the findings below without a fix: the author refuted " +
-			"each with evidence, or the maintainer accepted it. Report none of them again, in any wording, unless the " +
-			`head changed what its reason relies on.\n\n<settled-findings>\n${list}\n</settled-findings>`,
+			"each with evidence, or the maintainer or advisor accepted it (each entry names who settled it). Report none of " +
+			"them again, in any wording, unless the head changed what its reason relies on.\n\n" +
+			`<settled-findings>\n${list}\n</settled-findings>`,
 	];
 }
 
@@ -3226,7 +3246,7 @@ function responseParts(responses: string | undefined): string[] {
 			"for a medium finding that asks for an out-of-scope feature/cleanup or disproportionate machinery (not a " +
 			"verified regression introduced by this PR), when the author justifies the scope/complexity pushback or " +
 			"defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
-			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer. An " +
+			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer or advisor (a `Security pass:` finding is never acceptable). An " +
 			"unsupported factual claim still needs checking before you accept it.",
 	];
 }
@@ -3804,13 +3824,19 @@ export function parseState(value: unknown): State {
 				Object.hasOwn(REVIEWERS, session?.reviewer) &&
 				(session.seat === undefined || EXTRA_SEATS.includes(session.seat)) &&
 				(session.posted === undefined || postedOn(session.posted)) &&
+				(session.advisorOrder === undefined ||
+					(Number.isSafeInteger(session.advisorOrder) && session.advisorOrder > 0)) &&
 				(session.held === undefined || heldCopies(session.held)) &&
 				state.tallies!.some((tally) => sameSeat(tally, session)) &&
 				typeof session.session === "string" &&
 				typeof session.started === "number" &&
 				Array.isArray(session.rounds) &&
 				session.rounds.length > 0 &&
-				session.rounds.every((round) => Array.isArray(round?.findings)) &&
+				session.rounds.every(
+					(round) =>
+						Array.isArray(round?.findings) &&
+						(round.accepted === undefined || typeof round.accepted === "string"),
+				) &&
 				typeof session.last === "object" &&
 				session.last !== null &&
 				Array.isArray(session.last.notes) &&
@@ -3829,7 +3855,10 @@ export function parseState(value: unknown): State {
 						(each.retired === undefined || each.retired === true) &&
 						(each.outstanding === undefined ||
 							(Array.isArray(each.outstanding) && each.outstanding.every(Number.isSafeInteger))) &&
-						Array.isArray(each.rulings),
+						Array.isArray(each.rulings) &&
+						"verdict" in each &&
+						Array.isArray(each.approaches) &&
+						Array.isArray(each.steps),
 				))) &&
 		(state.decisionStatuses === undefined ||
 			(Array.isArray(state.decisionStatuses) && state.decisionStatuses.every((id) => typeof id === "string"))) &&
@@ -3856,6 +3885,7 @@ export function parseState(value: unknown): State {
 				(state.checkpoint.runSeat === undefined || EXTRA_SEATS.includes(state.checkpoint.runSeat)) &&
 				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
 				Number.isInteger(state.checkpoint.unlockedUntilRound) &&
+				(state.checkpoint.lockedDrop === undefined || state.checkpoint.lockedDrop === true) &&
 				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
@@ -4096,8 +4126,7 @@ function unanswered(
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
-	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself, though
-	// an unattended /quest-afk session may unlock a checkpoint once for a round or --new, for the user to relitigate later.
+	// Explicit `--accept` is strictly maintainer-attested; advisor acceptance runs inside `quest review` directly.
 	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	if (options.accept !== undefined && deps.env.QUEST_USER_ASKED !== "1")
 		throw new ReviewInputError(
@@ -4143,6 +4172,7 @@ async function reviewHead(
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round.
 	const author = await deps.author?.(root, baseRef, branch);
+	const writerPR = pull !== undefined && author?.writer === true;
 	const contributor = author && !author.writer ? { login: author.login, body: author.body } : null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
 	// and before an acceptance, whose rounds read an earlier body, could publish a status for it.
@@ -4173,11 +4203,12 @@ async function reviewHead(
 	// Drawn from the PR, so every round and host of it reviews at the same level; a branch with no PR yet draws none.
 	const explored: Shift = pull === undefined ? 0 : reviewShift(`${pull.repository}#${pull.number}`);
 
+	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const {
 		path: statePath,
 		saved,
 		store: saveState,
-	} = reviewState(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), branch, pull, {
+	} = reviewState(common, branch, pull, {
 		own: options.own,
 		fresh: options.fresh,
 		isolated: options.selected !== undefined || branch === baseBranch,
@@ -4201,16 +4232,19 @@ async function reviewHead(
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
-	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it or, once
-	// until then, an AFK unlock answers it. A PR's own build judges itself unattended and records nothing, so no
-	// checkpoint holds it.
+	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick (`QUEST_USER_ASKED=1`)
+	// or, once for a non-`drop` lock, an AFK unlock answers it. A PR's own build judges itself unattended and records
+	// nothing, so no checkpoint holds it.
 	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
 	const gated = prior ?? (unclaimed ? saved : undefined);
 	const held = options.own ? null : (gated?.checkpoint?.lockedAtRound ?? null);
+	const lockedDrop = gated?.checkpoint?.lockedDrop === true;
 	const afkSpent = gated?.checkpoint?.afkUnlocked === true;
-	if (held !== null && !asked && (!afk || afkSpent))
+	if (held !== null && !asked && (!afk || afkSpent || lockedDrop))
 		throw new ReviewInputError(
-			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
+			lockedDrop
+				? `the branch is locked at its Round ${held} design checkpoint (advisor recommended drop or disputed a Security pass finding), so no reviewer ran; only the user's pick unlocks it with QUEST_USER_ASKED=1`
+				: `the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
 		);
 	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
 	if (unclaimed && options.responses === undefined && !options.fresh)
@@ -4225,7 +4259,11 @@ async function reviewHead(
 		(prior === undefined
 			? CHECKPOINT
 			: { ...CHECKPOINT, round: Math.max(0, ...prior.sessions.map((session) => session.rounds.length)) });
-	const { afkUnlocked: _, ...reached }: Checkpoint = options.fresh
+	const {
+		afkUnlocked: _,
+		lockedDrop: _ld,
+		...reached
+	}: Checkpoint = options.fresh
 		? CHECKPOINT
 		: held !== null
 			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
@@ -4340,9 +4378,14 @@ async function reviewHead(
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	let flagged = prior?.decisions ?? [];
 	const decisionStatuses = prior?.decisionStatuses ?? [];
-	// Another cross-check of the same diff does not settle a hand-back by itself.
+	// Another cross-check of the same diff does not settle a hand-back or a writer PR's `revise` verdict by itself.
+	// On contributor PRs (`each.body !== undefined`), `revise` stays advisory since the writer cannot push there.
 	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
-		each.decide && each.head === at && each.mergeBase === from && each.accepted === undefined && !each.retired;
+		(each.decide || (each.verdict === "revise" && each.body === undefined)) &&
+		each.head === at &&
+		each.mergeBase === from &&
+		each.accepted === undefined &&
+		!each.retired;
 	// Capture the predecessor before this round updates its tallies and tiebreaks in place.
 	const continuedFrom =
 		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
@@ -4460,22 +4503,30 @@ async function reviewHead(
 			throw new ReviewInputError(
 				"the level's first reviewer must review this head without --harness before acceptance",
 			);
-		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
-		// hand-back of this head, as a redesign flag with every finding closed.
+		// The report replays all seats, but only the response list still needs a maintainer's decision.
+		const outstanding = accepting.flatMap((session) => {
+			const round = session.last;
+			const open = openIndexed(round);
+			return session.rounds.at(-1)!.findings.map((finding, i) => ({
+				finding,
+				round,
+				index: open[i]!.index,
+				copy: copyOf(session, i),
+			}));
+		});
 		const handBacks = tiebreaks.filter((each) => holdsDiff(each, reviewedHead, from));
-		if (last.every((round) => openFindings(round).length === 0) && handBacks.length === 0)
+		if (outstanding.length === 0 && handBacks.length === 0)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
-		const accepted = last.flatMap((round) =>
-			openFindings(round)
-				.filter((finding) => !securityFinding(finding.title))
-				.map((finding) => ({
-					...finding,
-					disposition: "accepted" as const,
-					reason: options.accept!,
-				})),
-		);
+		const accepted = outstanding
+			.filter(({ finding }) => !securityFinding(finding.title))
+			.map(({ finding }) => ({
+				...finding,
+				disposition: "accepted" as const,
+				by: "maintainer" as const,
+				reason: options.accept!,
+			}));
 		// An acceptance GitHub does not attest has not happened, so the caller saves it only once it is.
 		const once = accepted.filter((each, i) => accepted.findIndex(same(each)) === i);
 		const kept = [...past, ...once.filter((each) => !past.some(same(each)))];
@@ -4483,31 +4534,25 @@ async function reviewHead(
 		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
 		// holds them too.
 		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
-		const copies = (round: Round) => {
-			const session = sessions.find((each) => each.last === round)!;
-			return openFindings(round).map((_, i) => copyOf(session, i));
-		};
 		const outcomes = (at: PostedOn) => {
-			const deferred = last.flatMap((round) =>
-				copies(round).flatMap((copy, i) => {
-					const carriedTo = findingRef(round, openIndexed(round)[i]!.index + 1);
-					const own = { ...at, ...carriedTo };
-					if (copy === null || sameFinding(copy, own)) return [deferral(own)];
-					// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
-					// round this acceptance stores.
-					return copy.session === own.session && copy.round === own.round
-						? [deferral(own), deferral(copy)]
-						: [
-								deferral(own),
-								{
-									...copy,
-									outcome: "superseded" as const,
-									carriedTo,
-									reason: "The accepted round carries it.",
-								},
-							];
-				}),
-			);
+			const deferred = outstanding.flatMap(({ round, copy, index }) => {
+				const carriedTo = findingRef(round, index + 1);
+				const own = { ...at, ...carriedTo };
+				if (copy === null || sameFinding(copy, own)) return [deferral(own)];
+				// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
+				// round this acceptance stores.
+				return copy.session === own.session && copy.round === own.round
+					? [deferral(own), deferral(copy)]
+					: [
+							deferral(own),
+							{
+								...copy,
+								outcome: "superseded" as const,
+								carriedTo,
+								reason: "The accepted round carries it.",
+							},
+						];
+			});
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
 			// The tiebreaker's refutations go too, for rounds no earlier post stored.
 			return mergeOutcomes(carried, [...deferred, ...closedOutcomes(last, at)]);
@@ -4515,7 +4560,7 @@ async function reviewHead(
 		const unsent = () =>
 			mergeOutcomes(
 				carried,
-				last.flatMap((round) => copies(round).flatMap((copy) => (copy === null ? [] : [deferral(copy)]))),
+				outstanding.flatMap(({ copy }) => (copy === null ? [] : [deferral(copy)])),
 			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
@@ -4530,6 +4575,7 @@ async function reviewHead(
 			sized: acceptSized,
 			...(pull && { pull }),
 			accepted: options.accept,
+			acceptedBy: "maintainer",
 			...(flagged.length > 0 && { decisions: flagged }),
 			decisionStatuses,
 			...(original && { moved: original }),
@@ -4609,14 +4655,20 @@ async function reviewHead(
 	const firstRun = ran.find((each) => !each.unchanged);
 	const reviewed = firstRun !== undefined;
 	const round = checkpoint.round + (reviewed ? 1 : 0);
-	// From Round 1, each seat judges the findings its peer holds, and the tiebreaker rules on those it refutes. A lone
-	// --harness run has no peer.
+	const manualBranch = branch.startsWith("quest-plan/") || branch.startsWith("quest-import/");
+	// From Round 1, each seat judges the findings its peer holds, and the adversarial advisor rules on disputed findings
+	// (or on agreed findings at the first Round 3 checkpoint of non-plan, non-import writer PRs). A lone --harness run
+	// has no peer.
 	const paired = auto && done.length === 2 && reviewed;
+	const checkpointAdvise =
+		!options.own && !manualBranch && writerPR && round === 3 && locks(ran, round, checkpoint.unlockedUntilRound);
 	const tiebreak = paired
 		? await crossCheck(
 				{
 					...shared,
 					level,
+					manual: manualBranch,
+					checkpointAdvise,
 					signal: options.signal,
 				},
 				seats,
@@ -4651,25 +4703,20 @@ async function reviewHead(
 		}
 	}
 	if (tiebreak !== undefined) tiebreaks.push(track(tiebreak, rounds));
-	const heldBack = tiebreaks.filter((each) => holdsDiff(each)).at(-1);
-	let holding = tiebreak;
-	if (heldBack) {
-		const { outstanding: _, ...ruling } = heldBack;
-		holding = ruling;
-	}
+	// A later revise cannot supersede a hand-back that still needs the maintainer's decision.
+	const unresolved = tiebreaks.filter((each) => holdsDiff(each));
+	const handBack = unresolved.filter((each) => each.decide).at(-1);
+	const heldBack = handBack ?? unresolved.at(-1);
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
 	);
 	const closures = (tiebreak?.rulings ?? []).filter((each) => each.closed);
-	const history = remembered(
-		past,
-		done.map((each) => each.round),
-	);
+	// Replays still report the original findings, but only fresh rounds add findings to settle.
+	const fresh = rounds.filter((round) => !round.unchanged);
+	const history = remembered(past, fresh);
 	for (const closure of closures) {
 		const raised = done[closure.round]!.round;
-		// The raiser's tally counts the finding as refuted, so it no longer reads as open.
-		after.find((tally) => sameSeat(tally, raised))!.refuted++;
 		const { carries: _, ...finding } = raised.findings[closure.finding - 1]!;
 		if (!history.some(same(finding)))
 			history.push({
@@ -4677,6 +4724,39 @@ async function reviewHead(
 				disposition: "refuted",
 				reason: `The tiebreaker dismissed it: ${closure.reason}`,
 			});
+	}
+	// When the adversarial advisor returns `accept` on an implementation writer PR with no open `Security pass:`
+	// finding and no existing hand-back lock on the same diff, defer remaining open findings — committing acceptance
+	// to local history, sessions, and tallies ONLY once GitHub attests the status, matching `--accept`'s ordering.
+	// An unchanged same-head rerun replays the already-attested advisor acceptance so it never turns into a clean pass.
+	const hasSecurityOpen = rounds.some((r) => openFindings(r).some((finding) => securityFinding(finding.title)));
+	const hasOpen = rounds.some((r) => openFindings(r).length > 0);
+	const advisorAccepted =
+		tiebreak?.verdict === "accept" &&
+		!tiebreak.decide &&
+		handBack === undefined &&
+		!manualBranch &&
+		writerPR &&
+		!hasSecurityOpen &&
+		(hasOpen || heldBack !== undefined)
+			? `Advisor (${tiebreak.recommendation}): ${flat(tiebreak.rationale!)}`
+			: undefined;
+	// A resize can replay one seat while another earns a different acceptance on the same head.
+	const reasonFor = ({ round, session }: Seated) =>
+		round.unchanged ? session.rounds.at(-1)!.accepted : advisorAccepted;
+	const reasons = new Set(done.map(reasonFor).filter((reason) => reason !== undefined));
+	const canReplay =
+		writerPR &&
+		heldBack === undefined &&
+		reasons.size > 0 &&
+		done.every((seat) => openFindings(seat.round).length === 0 || reasonFor(seat) !== undefined);
+	const accepted = advisorAccepted ?? (canReplay ? [...reasons].join(" / ") : undefined);
+	// An earlier same-diff `revise` stays held unless this run's advisor explicitly accepted it; a `decide` hand-back
+	// always wins over a same-diff run.
+	let holding = tiebreak;
+	if (heldBack && accepted === undefined) {
+		const { outstanding: _, ...ruling } = heldBack;
+		holding = ruling;
 	}
 	const settled = done.map((each, i) => settledOutcomes(seats[i]!, each.round));
 	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled.flatMap((each) => each.settled));
@@ -4686,28 +4766,97 @@ async function reviewHead(
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
-	// A tiebreaker's hand-back locks at once, whatever round the branch is on.
-	const gate: Checkpoint = {
-		...checkpoint,
-		runSeat: reviewed ? firstRun.seat : checkpoint.runSeat,
-		round,
-		...((locks(rounds, round, checkpoint.unlockedUntilRound) || holding?.decide === true) && {
-			lockedAtRound: round,
-		}),
+	const deferredByAdvisor = (at: PostedOn): FindingOutcome[] => {
+		if (accepted === undefined) return [];
+		return done.flatMap((seat) => {
+			const reason = reasonFor(seat);
+			if (reason === undefined) return [];
+			const r = seat.round;
+			return openIndexed(r).map(({ index }) => ({
+				...at,
+				harness: r.reviewer,
+				session: r.session,
+				round: r.round,
+				finding: index + 1,
+				outcome: "deferred" as const,
+				reason,
+			}));
+		});
 	};
+	// A tiebreaker hand-back (`drop`, disputed `Security pass:`, or non-`keep` on plan/import) locks at once. Only
+	// eligible implementation writer PRs at the first checkpoint (`checkpointAdvise`) advance to Rounds 4–5 on
+	// `revise` or `keep`; plan/import, contributor, and Round 5+ checkpoints lock as documented.
+	const advisorAdvanced =
+		checkpointAdvise &&
+		accepted === undefined &&
+		holding?.decide !== true &&
+		tiebreak?.advisor != null &&
+		(tiebreak.verdict === "revise" || tiebreak.verdict === "keep");
+	const effectiveUntil = advisorAdvanced ? round + 2 : checkpoint.unlockedUntilRound;
+	const checkpointDue = locks(rounds, round, effectiveUntil);
+	const runSeat = reviewed ? firstRun.seat : checkpoint.runSeat;
+	const gateFor = (committed: string | undefined): Checkpoint => ({
+		...checkpoint,
+		runSeat,
+		round,
+		unlockedUntilRound: effectiveUntil,
+		lockedAtRound: holding?.decide || (checkpointDue && committed === undefined) ? round : null,
+		...(holding?.decide && { lockedDrop: true }),
+	});
 	flagged = flaggedUnion(flagged, rounds);
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-	const store = (at: PostedOn | null) =>
-		saveState(
-			state(
-				[...done.map(({ session }) => (at === null ? session : storedOn(session, at))), ...kept],
-				after,
-				history,
-				at === null ? outcomes : [],
-				gate,
-			),
-		);
+	// An advisor acceptance is committed to history, sessions, and tallies only once GitHub attests the status.
+	let committedAccept: string | undefined;
+	const store = (at: PostedOn | null, order?: number) => {
+		if (accepted !== undefined && order !== undefined) done[0]!.session.advisorOrder = order;
+		if (advisorAccepted !== undefined && order !== undefined && committedAccept === undefined) {
+			committedAccept = advisorAccepted;
+			if (tiebreak?.verdict === "accept") tiebreak.accepted = advisorAccepted;
+			for (const each of unresolved) each.accepted = advisorAccepted;
+			for (const round of fresh) {
+				const count = openFindings(round).length;
+				if (!count) continue;
+				const tally = after.find((each) => sameSeat(each, round))!;
+				tally.accepted = (tally.accepted ?? 0) + count;
+			}
+		}
+		// The initial save must hold the checkpoint even if posting the status fails entirely.
+		const gate = gateFor(committedAccept);
+		const reason = committedAccept;
+		const savedHistory =
+			reason !== undefined
+				? [
+						...history,
+						...fresh
+							.flatMap((r) => openFindings(r))
+							.map((f) => ({
+								...f,
+								disposition: "accepted" as const,
+								by: "advisor" as const,
+								reason,
+							}))
+							.filter((f, i, all) => all.findIndex(same(f)) === i && !history.some(same(f))),
+					]
+				: history;
+		// Clear only the outstanding response list (`rounds.at(-1).findings`) and stamp `accepted` so follow-up commits
+		// need no `--responses` while keeping `last` intact for accurate same-head replays.
+		const savedSessions = done.map(({ session, round }) => {
+			const updated =
+				committedAccept !== undefined && !round.unchanged
+					? {
+							...session,
+							rounds: [
+								...session.rounds.slice(0, -1),
+								{ ...session.rounds.at(-1)!, findings: [], accepted: committedAccept },
+							],
+						}
+					: session;
+			return at === null ? updated : storedOn(updated, at);
+		});
+		saveState(state([...savedSessions, ...kept], after, savedHistory, at === null ? outcomes : [], gate));
+	};
 	store(null);
+	const initialGate = gateFor(accepted);
 	return {
 		rounds,
 		disputes,
@@ -4720,18 +4869,22 @@ async function reviewHead(
 		head,
 		base,
 		sized,
-		postedCheckpoint: postedCheckpoint(gate, rounds),
-		checkpoint: { round, until: checkpoint.unlockedUntilRound, runSeat: gate.runSeat },
+		postedCheckpoint: postedCheckpoint(initialGate, rounds),
+		checkpoint: { round, until: effectiveUntil, runSeat },
+		...(accepted !== undefined && { accepted, acceptedBy: "advisor" as const }),
+		...(!reviewed && canReplay && { replayOrder: done[0]!.session.advisorOrder }),
 		...(flagged.length > 0 && { decisions: flagged }),
 		decisionStatuses,
 		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
 		...(contributor && { body: contributor.body }),
-		// Each finding the tiebreaker closed is refuted in the same post as its round, which lets that round pass.
-		outcomes: (at) => mergeOutcomes(posting, closedOutcomes(rounds, at)),
-		recorded: (at, reviewed) => {
-			flagged = reviewed.decisions ?? [];
-			store(at);
+		// Each finding the tiebreaker closed is refuted in the same post as its round, and advisor-accepted findings are
+		// deferred when attested on GitHub.
+		outcomes: (at, attested = true) =>
+			mergeOutcomes(posting, [...(attested ? deferredByAdvisor(at) : []), ...closedOutcomes(rounds, at)]),
+		recorded: (at, updated, order) => {
+			flagged = updated.decisions ?? [];
+			store(at, order);
 		},
 	};
 }
@@ -4793,7 +4946,7 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 
 /** Translate seat-local raw ruling numbers to the response numbers shared by both seats, skipping closures. */
 function track(tiebreak: Tiebreak, rounds: Round[]): SavedTiebreak {
-	if (!tiebreak.decide || !tiebreak.body || tiebreak.redesign.needed) return tiebreak;
+	if (!tiebreak.decide || !tiebreak.body || tiebreak.verdict === "drop") return tiebreak;
 	const disputed = tiebreak.rulings.filter(needsDecision);
 	if (disputed.some((each) => each.file !== "PR body")) return tiebreak;
 	const open = rounds.flatMap((round, r) => openIndexed(round).map(({ index }) => findingId(r, index)));
@@ -4831,8 +4984,10 @@ function closeRuled(seated: Seated, tiebreak: Tiebreak, r: number): Seated {
 	if (closing.length === 0) return seated;
 	const round: Round = { ...seated.round, closed: [...(seated.round.closed ?? []), ...closing] };
 	const saved = seated.session.rounds;
-	// The posted round keeps every finding; the session's open list, which the next round settles, drops the closed.
-	const rounds = [...saved.slice(0, -1), { ...saved.at(-1)!, findings: openFindings(round) }];
+	// A replay displays accepted findings, but its response list is already empty. Never rebuild it from the post.
+	const rounds = round.unchanged
+		? saved
+		: [...saved.slice(0, -1), { ...saved.at(-1)!, findings: openFindings(round) }];
 	return { round, session: { ...seated.session, rounds, last: round } };
 }
 
@@ -4859,6 +5014,8 @@ async function crossCheck(
 		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "given" | "dir" | "env" | "queued"
 	> & {
 		level: Size;
+		manual: boolean;
+		checkpointAdvise: boolean;
 		signal: AbortSignal | undefined;
 	},
 	seats: Seat[],
@@ -4998,21 +5155,25 @@ async function crossCheck(
 	const checks = checked.map((each) => each?.rulings ?? null);
 	const summary = checked.map((each) => each?.summary ?? null);
 	const disputes = disputed(rounds, checks);
-	const none = { needed: false, reason: "" };
+	const disputedIds = new Set(disputes.map((each) => each.id));
+	const agreed = lists.flat().filter((each) => !disputedIds.has(each.id));
 	const reviewed = {
 		head: change.head,
 		mergeBase: change.mergeBase,
 		...(shared.given.body !== null && { body: shared.given.body }),
 		checks: summary,
 	};
-	if (disputes.length === 0)
+	if (disputes.length === 0 && !shared.checkpointAdvise)
 		return {
 			...reviewed,
 			advisor: null,
 			skipped: [],
 			rulings: [],
+			verdict: null,
+			approaches: [],
 			recommendation: null,
-			redesign: none,
+			rationale: null,
+			steps: [],
 			decide: false,
 		};
 	const ids = disputes.map((each) => each.id);
@@ -5021,17 +5182,25 @@ async function crossCheck(
 	const start = Date.now();
 	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
+		// Contributor commit bodies are untrusted, so pass subjects only on contributor PRs.
+		const commitFormat = shared.contributor !== null ? "%h %s" : "- %h %B";
 		answer = await question(ADVICE[shared.level].models, {
 			schema: TIEBREAK_SCHEMA,
 			prompt: tiebreakPrompt({
 				context,
-				commits: git(root, ["log", "--reverse", "--format=%h %s", `${change.mergeBase}..${change.head}`]),
+				commits: git(root, [
+					"log",
+					"--reverse",
+					`--format=${commitFormat}`,
+					`${change.mergeBase}..${change.head}`,
+				]),
 				quest: questOf(root, shared.base.sha, shared.branch),
 				disputes,
+				agreed,
 				responses,
 			}),
 			who: "tiebreaker",
-			task: "rule on the disputed findings",
+			task: disputes.length > 0 ? "rule on the disputed findings" : "advise on the Round 3 checkpoint",
 			// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
 			failover: true,
 			parse: (value) => parseTiebreak(value, ids),
@@ -5043,20 +5212,25 @@ async function crossCheck(
 		if (shared.signal?.aborted) throw error;
 		if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
 			throw new TiebreakOutageError(
-				`no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`,
+				disputes.length > 0
+					? `no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`
+					: `no advisor could evaluate the Round 3 checkpoint, so the run stops: ${error.message}`,
 			);
 		throw error;
 	} finally {
 		queue(spent, start, "advising");
 	}
-	const { rulings, decide } = ruled(disputes, answer.value);
+	const { rulings, decide } = ruled(disputes, answer.value, shared.manual, shared.contributor !== null);
 	return {
 		...reviewed,
 		advisor: { ...answer.entry, session: answer.session },
 		skipped,
 		rulings,
+		verdict: answer.value.verdict,
+		approaches: answer.value.approaches,
 		recommendation: answer.value.recommendation,
-		redesign: answer.value.redesign,
+		rationale: answer.value.rationale,
+		steps: answer.value.steps,
 		decide,
 	};
 }
@@ -5260,6 +5434,7 @@ export function tallied(tallies: Tally[], rounds: { round: Round; settles?: Seat
 		own.session = round.session;
 		own.rounds++;
 		for (const finding of round.findings) own.findings[finding.severity]++;
+		own.refuted += round.closed?.length ?? 0;
 		if (own.rounds === 1) {
 			own.first = { high: 0, medium: 0, low: 0 };
 			for (const finding of round.findings) own.first[finding.severity]++;
@@ -5706,6 +5881,7 @@ export function nextStep(
 	enforced = true,
 	tiebreak?: Tiebreak,
 	decisions = 0,
+	accepted?: string,
 ): string {
 	const locked = enforced
 		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds (an unattended /quest-afk coordinator may instead prefix one round or --new with QUEST_AFK_UNLOCK=1, never --accept)"
@@ -5716,11 +5892,27 @@ export function nextStep(
 				.filter(needsDecision)
 				.map(
 					(each) =>
-						`${each.verdict === "uphold" ? "upheld" : "dismissed"} ${each.irreversible ? "irreversible " : ""}${each.severity} ${located(each)} ${each.title}`,
+						`${each.verdict === "uphold" ? "upheld" : "dismissed"} ${each.severity} ${located(each)} ${each.title}`,
 				),
-			...(tiebreak.redesign.needed ? [`redesign: ${flat(tiebreak.redesign.reason)}`] : []),
+			...(tiebreak.verdict === "drop"
+				? [`drop (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")}`]
+				: tiebreak.verdict && tiebreak.verdict !== "keep"
+					? [`${tiebreak.verdict} (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")}`]
+					: []),
 		];
-		return `next decide: the reviewers disputed findings only the maintainer may settle, and the tiebreaker's ruling is attached (${why.join("; ")}): run no further round until the user picks to fix them as ruled, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
+		const dropLocked = enforced
+			? "; the branch is locked, and only the user's pick (QUEST_USER_ASKED=1) unlocks another round, --new, or --accept"
+			: "";
+		return `next decide: the advisor handed this PR back to the maintainer (${why.join("; ")}): run no further round until the user picks to drop, revise, or accept it, as /quest-review describes${dropLocked}`;
+	}
+	if (accepted !== undefined) {
+		const done = `next done: the advisor accepted the findings left open on this head (${flat(accepted)})`;
+		return decisions === 0
+			? done
+			: `${done}; settle the ${decisions} flagged decision(s) via \`quest advise\` (or ask the user on \`quest-plan/*\` / \`quest-import/*\`)`;
+	}
+	if (tiebreak?.verdict === "revise" && tiebreak.body === undefined && !locks(rounds, at.round, at.until)) {
+		return `next revise: the advisor recommends revising this PR (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")} — apply its recommendation and steps directly (record \`Advisor:\` in PR \`## Decisions\`), commit, rerun affected checks, push, and run the next review round (\`--new\` if changing approach, or \`--responses\` for open findings)`;
 	}
 	if (rounds.every((round) => openFindings(round).length === 0)) {
 		const done = rounds.some((round) => round.notes.length > 0)
@@ -5728,10 +5920,10 @@ export function nextStep(
 			: "next done: no findings remain on this head";
 		return decisions === 0
 			? done
-			: `${done}; list the ${decisions} flagged decision(s) for the maintainer's pick, which holds automatic merge selection, but fix nothing for them`;
+			: `${done}; settle the ${decisions} flagged decision(s) via \`quest advise\` (or ask the user on \`quest-plan/*\` / \`quest-import/*\`), but fix nothing for them before advising`;
 	}
 	if (locks(rounds, at.round, at.until))
-		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
+		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as recommended, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
 	return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 }
 
@@ -5752,6 +5944,7 @@ export function roundLines({
 	base,
 	sized,
 	accepted,
+	acceptedBy,
 	tiebreak,
 	decisions = [],
 }: Reviewed): string[] {
@@ -5767,30 +5960,40 @@ export function roundLines({
 	];
 	let number = 0;
 	for (const round of rounds) {
+		// An unchanged reviewer has no outstanding responses, even when another seat has new findings.
+		const open = openFindings(round).length;
+		const replayed = round.unchanged && acceptedBy !== "maintainer" && open > 0;
 		lines.push(
 			"",
 			`reviewer ${round.reviewer} ${round.model} ${round.effort}${round.seat ? ` ${round.seat}` : ""}`,
 			`session ${round.session}`,
 			`round ${round.round}`,
-			...(accepted !== undefined
+			...(accepted !== undefined && acceptedBy === "maintainer"
 				? [
 						`accepted round ${round.round} of ${round.head === head ? "this head" : round.head}, for the maintainer's reason; no reviewer ran`,
 					]
 				: round.unchanged
-					? [`unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`]
+					? [
+							replayed || acceptedBy === "advisor"
+								? `accepted round ${round.round} of this head (by advisor); no reviewer ran`
+								: `unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`,
+						]
 					: []),
 			...round.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 			`score ${round.score} ${flat(round.rationale)}`,
 			...(round.recommendation === null ? [] : [`recommendation ${flat(round.recommendation)}`]),
 			// Only open findings take a number and need a response.
-			`findings ${openFindings(round).length}${round.closed?.length ? ` closed ${round.closed.length}` : ""}`,
+			`findings ${replayed ? 0 : open}${round.closed?.length ? ` closed ${round.closed.length}` : ""}`,
 		);
 		for (const [index, finding] of round.findings.entries()) {
-			// A closed finding takes no number, since the next round's responses answer only the open ones.
-			const closed = round.closed?.some((each) => each.finding === index + 1) === true;
+			const settled = round.closed?.some((each) => each.finding === index + 1)
+				? " (refuted by the tiebreaker)"
+				: replayed
+					? " (accepted by the advisor)"
+					: "";
 			lines.push(
 				"",
-				`${closed ? "-" : `${++number}.`} ${finding.severity} ${located(finding)} ${finding.title}${closed ? " (refuted by the tiebreaker)" : ""}`,
+				`${settled ? "-" : `${++number}.`} ${finding.severity} ${located(finding)} ${finding.title}${settled}`,
 				...finding.body.split("\n").map((l) => `  ${l}`),
 			);
 		}
@@ -5839,14 +6042,18 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 		...(tiebreak.advisor === null
 			? []
 			: [`tiebreaker ${tiebreak.advisor.harness} ${tiebreak.advisor.model} ${tiebreak.advisor.effort}`]),
+		...(tiebreak.verdict === null ? [] : [`verdict ${tiebreak.verdict}`]),
+		...(tiebreak.recommendation ? [`recommendation ${flat(tiebreak.recommendation)}`] : []),
 		...tiebreak.rulings.flatMap((each) => [
 			"",
 			`ruling ${each.verdict}${each.irreversible ? " irreversible" : ""}${each.closed ? " closed" : ""} ${each.severity} ${located(each)} ${each.title}`,
 			`  refutation: ${flat(each.refutation)}`,
 			`  ruling: ${flat(each.reason)}`,
 		]),
-		...(tiebreak.recommendation ? ["", `recommendation ${flat(tiebreak.recommendation)}`] : []),
-		...(tiebreak.redesign.needed ? ["", `redesign ${flat(tiebreak.redesign.reason)}`] : []),
+		...(tiebreak.rationale ? ["", `rationale ${flat(tiebreak.rationale)}`] : []),
+		...(tiebreak.steps.length > 0
+			? ["", ...tiebreak.steps.map((step, index) => `step ${index + 1}. ${flat(step)}`)]
+			: []),
 	];
 }
 

@@ -17,7 +17,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	records: "experiments";
-	reviews: "risk";
+	reviews: "acceptedBy" | "risk";
 };
 
 /**
@@ -33,6 +33,7 @@ type Unemitted = {
 	records: `breakages.culprit.tier=${string}`;
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
+		| `runs.acceptedBy=${string}`
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`

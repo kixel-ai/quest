@@ -127,6 +127,23 @@ fakes("a pass never contacts ingest, and a refused flush retries without changin
 	expect(writes.statuses).toHaveLength(1);
 });
 
+fakes("an unchanged clean round gets its first order when GitHub accepts the retry", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const run = () => quest("--root", repo, "review");
+	writes.pushAccess["acme/widget"] = true;
+	writes.forbidden = true;
+	expect((await run()).code).toBe(1);
+	expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
+
+	writes.forbidden = false;
+	const retry = await run();
+	expect(retry.code, retry.stderr).toBe(0);
+	expect(retry.stdout).toContain("unchanged round");
+	expect(writes.posts[1]!.runs[0]).toMatchObject({ status: "SC_1", order: 1 });
+});
+
 fakes("a decision hold flushes synchronously with the choices and seats", async () => {
 	const { repo } = setup();
 	const writes = onGitHub(repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);

@@ -78,7 +78,7 @@ try {
 
 /** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
 const IDS = (tag: string) =>
-	`[...stdin.split("<${tag}>")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1])`;
+	`(stdin.includes("<${tag}>\\n") ? [...stdin.split("<${tag}>\\n")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1]) : [])`;
 
 /**
  * A cross-check's reply: `agree` with each peer finding, or the verdict FAKE_CROSS, a JSON object, names for its id.
@@ -86,16 +86,17 @@ const IDS = (tag: string) =>
 const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) })`;
 
 /**
- * A tiebreaker's reply: each disputed finding dismissed as reversible, no recommendation, and no redesign, or as
- * FAKE_TIEBREAK, a JSON object of `verdict`, `irreversible`, `recommendation`, and `redesign`, says for every one.
+ * A tiebreaker-advisor's reply: each disputed finding dismissed as reversible with verdict `keep`, or as FAKE_TIEBREAK,
+ * a JSON object of `verdict`, `irreversible`, `adviceVerdict`, `recommendation`, `rationale`, `approaches`, and
+ * `steps`, says.
  */
-const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), recommendation: t.recommendation ?? null, redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
+const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); const rec = t.recommendation ?? "Keep current design"; const approaches = t.approaches ?? [{ name: rec, summary: "Recommended path.", tradeoffs: "Low churn." }, { name: "Alternative", summary: "Other path.", tradeoffs: "Higher churn." }]; return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), approaches, recommendation: rec, verdict: t.adviceVerdict ?? "keep", rationale: t.rationale ?? "The current design fits the goal.", steps: t.steps ?? ["Keep the current implementation."] }); })()`;
 
 /**
  * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
  * advisor's.
  */
-const ASK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? "{}")`;
+const ASK_REPLY = `(stdin.includes("<peer-findings>\\n") ? ${CROSS_REPLY} : (stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n")) ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? "{}")`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -370,7 +371,7 @@ if (argv[1] === "review") {
 	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
-	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-ask";
+	const threadId = stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n") ? "thread-tiebreak" : stdin.includes("<peer-findings>\\n") ? "thread-crosscheck" : "thread-ask";
 	event({ type: "thread.started", thread_id: threadId });
 	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });

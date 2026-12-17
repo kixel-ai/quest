@@ -4,6 +4,7 @@
 // and neither guesses. Writes go to the forge itself, so they have no wire.
 import { SIZES, storedSize } from "./doc";
 import {
+	ACCEPTED_BY,
 	type CarriedRun,
 	type FindingOutcome,
 	type FindingRef,
@@ -854,6 +855,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 		}),
 	),
 	outcome: oneOf(RUN_OUTCOMES),
+	acceptedBy: maybe(oneOf(ACCEPTED_BY)),
 	rounds: list(
 		shape<PostedRound>({
 			harness: name,
