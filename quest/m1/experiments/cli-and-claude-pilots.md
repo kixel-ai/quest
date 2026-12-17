@@ -27,10 +27,6 @@ Implementation guidance:
 
 Tests: unit and fake-CLI review tests in `test/review.test.ts`, `test/review-rounds.test.ts`, `test/review-checkouts.test.ts`, and `test/send.test.ts` verifying deterministic 75/25 draws, `claude-ask` arm B calling `ask` instead of `/code-review`, `xl-opus-xhigh` arm B running `opus("xhigh")` only on XL, and multi-experiment `routing.experiments` round-tripping through `send` and `server-skew`.
 
-## Required
-
-- [Verify server accepts multi-experiment session telemetry before CLI emits it](/quest/m1/experiments/rollout.md) - ensures deployed server accepts `routing.experiments` before CLI emits it
-
 ## Related
 
 - [Read out Claude review pilots (claude-ask and xl-opus-xhigh)](/quest/m1/experiments/claude-review-readout.md) - evaluates both pilots once mature
