@@ -37,6 +37,7 @@ import {
 	unitNameSegment,
 } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
+import { pathExecutable } from "../packages/cli/src/program";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../packages/cli/src/task-cache";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
 import { writeObject } from "../packages/cli/src/user-config";
@@ -82,6 +83,13 @@ function write(dir: string, files: Record<string, string>): void {
 }
 
 /**
+ * A shebang for stub scripts whose environment a test asserts: the `sh` on `PATH`, such as the dev shell's, rather than
+ * `/bin/sh`, which on NixOS-WSL is a wrapper that exports the system's session variables (such as `TERM`) and runs Bash
+ * outside POSIX mode, so it also reads `BASH_ENV`.
+ */
+const SH = `#!${pathExecutable("sh", process.env, process.platform) ?? "/bin/sh"}`;
+
+/**
  * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
  * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session
  * `TMPDIR`, `QUEST_DEV_SHELL` and `out` in the checkout, a Cargo home of its own in the repository's `.git/cargo-home`
@@ -94,7 +102,7 @@ function write(dir: string, files: Record<string, string>): void {
 function stubs(): { bin: string; log: string } {
 	const bin = tempDir();
 	const log = join(bin, "log");
-	const script = (body: string) => `#!/bin/sh\necho "$(basename "$0") $*" >> ${quote(log)}\n${body}\n`;
+	const script = (body: string) => `${SH}\necho "$(basename "$0") $*" >> ${quote(log)}\n${body}\n`;
 	writeFileSync(join(bin, "quest"), script('[ "$1" = gate ] || exit 99\nshift\nexec "$@"'), { mode: 0o755 });
 	writeFileSync(
 		join(bin, "nix"),

@@ -45,7 +45,13 @@ export async function lockFile(path: string): Promise<(() => Promise<void>) | nu
 	try {
 		// On macOS a contended locker can exit before node:child_process lets the caller attach a close listener.
 		child = spawnPiped(command, {
-			env: windows ? { ...process.env, QUEST_LOCK_PATH: resolve(path) } : process.env,
+			// The holder's shell inherits only the caller's PATH: a `/bin/sh` that runs Bash outside POSIX mode, as
+			// NixOS-WSL's wrapper does, would otherwise run the caller's BASH_ENV, which a review must never do.
+			env: windows
+				? { ...process.env, QUEST_LOCK_PATH: resolve(path) }
+				: process.env.PATH === undefined
+					? {}
+					: { PATH: process.env.PATH },
 			stdin: "pipe",
 			detached: !windows,
 		});

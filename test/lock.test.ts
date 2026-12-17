@@ -1,11 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { lockFile } from "../packages/cli/src/lock";
-import { waitFor } from "./stubs";
+import { pathExecutable } from "../packages/cli/src/program";
+import { stubEnv, waitFor } from "./stubs";
+import { tempDir } from "./teardown";
 
 test("a lock refuses a second holder until released, and a killed holder leaves none behind", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "quest-lock-"));
@@ -64,3 +66,28 @@ test("a lock refuses a second holder until released, and a killed holder leaves 
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// Any host's /bin/sh may run Bash outside POSIX mode, as NixOS-WSL's wrapper does, so the holder's shell must not see
+// the startup files a caller's BASH_ENV or ENV names. A locker on PATH records what the holder inherits.
+test.skipIf(process.platform === "win32")(
+	"a lock's holder inherits none of the caller's variables but PATH",
+	async () => {
+		const dir = tempDir();
+		const tool = process.platform === "darwin" ? "lockf" : "flock";
+		const real = pathExecutable(tool, process.env, process.platform);
+		if (real === undefined) throw new Error(`${tool} is not installed`);
+		const seen = join(dir, "env");
+		writeFileSync(join(dir, tool), `#!/bin/sh\nenv > '${seen}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+		stubEnv("PATH", `${dir}:${process.env.PATH}`);
+		stubEnv("BASH_ENV", join(dir, "startup"));
+		stubEnv("ENV", join(dir, "startup"));
+		stubEnv("QUEST_LOCK_CALLER", "caller");
+		const release = await lockFile(join(dir, "held.lock"));
+		await release!();
+		const names = readFileSync(seen, "utf8")
+			.split("\n")
+			.map((line) => line.split("=", 1)[0]);
+		expect(names).toContain("PATH");
+		for (const name of ["BASH_ENV", "ENV", "QUEST_LOCK_CALLER"]) expect(names).not.toContain(name);
+	},
+);
