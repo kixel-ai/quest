@@ -3096,13 +3096,19 @@ reviewer seats before returning. The upload also includes author access,
 changes to agent rules and merge gates, and the review checkpoint before
 any acceptance. Later passes reuse locally saved choices for the exact
 statuses they cover. A fresh checkout uses
-the host's ingest token at `GET /ingest/review-decisions` with `repositoryId`
-and `number`. The server verifies current push access before returning this PR's
-verified lists. Deploy the server with migration 0062 before releasing CLIs
-with this reader to writer hosts. A missing endpoint reports HTTP 404.
+the host's ingest token at `GET /ingest/review-decisions` with `repositoryId`,
+`number`, and `unrecorded=1`. The server verifies current push access before
+returning this PR's verified lists. `unrecorded=1` additionally returns
+verified rows without a recorded list (other than `findings open`) as
+`decisions: null`. Deploy the server
+with migration 0062 before releasing CLIs with this reader to writer hosts. A
+missing endpoint reports HTTP 404.
 An explicit empty list only repeats an earlier hold. If a list is unavailable,
 the hold stays in place and the review reports
-`next stop: decision list incomplete`. Keep the review
+`next stop: decision list incomplete`, naming each affected head and status.
+A `null` row matching a flagged hold's head and status marks it a historical
+pre-upload review; any other unrecovered hold is a missing upload (older servers
+ignore `unrecorded=1`, so they cannot tell the two apart). Keep the review
 handoff in the writer PR's `## Review` or the contributor review summary.
 Without `--pr`, `quest review` finds the open PR from the branch into the base,
 among the upstream's PRs: the one from the repository the base's remote pushes

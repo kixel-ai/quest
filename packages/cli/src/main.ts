@@ -102,6 +102,7 @@ import {
 	ReviewOutageError,
 	TiebreakOutageError,
 	type Started,
+	type UnrecoveredDecisionHold,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -177,6 +178,31 @@ export interface Output {
 
 /** A failure the user caused rather than the command, reported as a usage error. */
 class UsageError extends Error {}
+
+/** Format `next stop: decision list incomplete`, naming each unrecovered hold's head, status, and cause. */
+function incompleteDecisionsNext(holds: UnrecoveredDecisionHold[]): string {
+	const format = (items: UnrecoveredDecisionHold[]) =>
+		items.map(({ head, status }) => `${head} (${status})`).join(", ");
+	const historical = holds.filter((hold) => hold.cause === "historical");
+	const missing = holds.filter((hold) => hold.cause === "missing");
+	const unreadable = holds.filter((hold) => hold.cause === "unreadable");
+	const parts: string[] = [];
+	if (historical.length)
+		parts.push(
+			`historical pre-upload review(s) without recorded decisions: ${format(historical)} (flushing uploads cannot recover them; settle from the PR review handoff at maintainer pick)`,
+		);
+	if (missing.length)
+		parts.push(
+			`missing verified upload(s): ${format(missing)} (flush queued review records or check the review handoff)`,
+		);
+	if (unreadable.length)
+		parts.push(
+			`unreadable verified upload(s): ${format(unreadable)} (check the warning above and verified uploads)`,
+		);
+	return parts.length
+		? `next stop: decision list incomplete; keep the hold — ${parts.join("; ")}`
+		: "next stop: decision list incomplete; keep the hold and check the review handoff and verified uploads";
+}
 
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
 export function main(argv: string[], out: Output): number | Promise<number> {
@@ -2549,8 +2575,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							explicitAccept || unattestedAdvisor ? undefined : reviewed.accepted,
 						);
 						const next =
-							reviewed.incompleteDecisions && attested
-								? "next stop: decision list incomplete; keep the hold and check the review handoff and verified uploads"
+							reviewed.incompleteDecisions !== undefined && attested
+								? incompleteDecisionsNext(reviewed.incompleteDecisions)
 								: explicitAccept
 									? attested
 										? "next done: the maintainer accepted the findings left open on this head"

@@ -56,6 +56,7 @@ import {
 	type Round,
 	SEVERITIES,
 	type Tally,
+	type UnrecoveredDecisionHold,
 	ReviewFailure,
 	ReviewInputError,
 	openFindings,
@@ -749,38 +750,60 @@ async function recoverDecisions(
 	deps: { env: NodeJS.ProcessEnv; fetch: typeof fetch } & Pick<ClaimDependencies, "warn">,
 ) {
 	const recovered: Flagged[] = [];
+	const historical = new Map<string, string>();
 	let holds: Map<string, string> | undefined;
+	let lookupFailed = false;
 	try {
 		holds = await flaggedDecisions(pull.reader, { ...repository, number: pull.number, base: pull.base });
 		if (!holds.size) return;
 		for (const id of reviewed.decisionStatuses ?? []) holds.delete(id);
 		if (!holds.size) {
-			if (!reviewed.decisions?.length) reviewed.incompleteDecisions = true;
+			if (!reviewed.decisions?.length) reviewed.incompleteDecisions = [];
 			return;
 		}
 		const target = requireIngest(deps.env);
-		const params = new URLSearchParams({ repositoryId: String(pull.repositoryId), number: String(pull.number) });
+		const params = new URLSearchParams({
+			repositoryId: String(pull.repositoryId),
+			number: String(pull.number),
+			unrecorded: "1",
+		});
 		const response = await ingestGet(target, REVIEW_DECISIONS + "?" + params, deps.fetch, 5000);
 		const rows: unknown = await response.json();
 		if (!Array.isArray(rows)) throw new Error("invalid decision response");
 		for (const value of rows) {
 			const row = object(value);
 			const status = string(row.status);
-			if (holds.get(status) !== string(row.head)) continue;
+			const head = string(row.head);
+			if (holds.get(status) !== head) continue;
+			if (row.decisions === null) {
+				historical.set(status, head);
+				continue;
+			}
 			if (!Array.isArray(row.decisions)) throw new Error("invalid decision list");
 			const choices = row.decisions.map((choice) => parseReviewDecision(choice));
 			for (const { path, start, title, body, seats } of choices)
 				recovered.push({ file: path, line: start, title, body, seats });
 			reviewed.decisionStatuses?.push(status);
 			holds.delete(status);
+			historical.delete(status);
 		}
 	} catch (error) {
 		// With no known hold, an unreadable history must still prevent publishing a plain pass.
 		if (!holds && !reviewed.decisions?.length) throw error;
+		lookupFailed = true;
 		deps.warn(`cannot recover review decisions: ${String(error)}`);
 	}
 	if (recovered.length) reviewed.decisions = mergeDecisions(reviewed.decisions ?? [], recovered);
-	if (!holds || holds.size || !reviewed.decisions?.length) reviewed.incompleteDecisions = true;
+	if (!holds || holds.size || !reviewed.decisions?.length) {
+		const missing: UnrecoveredDecisionHold[] = [];
+		if (holds) {
+			for (const [status, head] of holds) {
+				const cause = historical.has(status) ? "historical" : lookupFailed ? "unreadable" : "missing";
+				missing.push({ head, status, cause });
+			}
+		}
+		reviewed.incompleteDecisions = missing;
+	}
 }
 
 /** Publish the final GitHub verdict once, then hand the telemetry to the records queue. */
@@ -835,7 +858,7 @@ export async function recordRounds(
 	// token that cannot push sets no status that counts, so it reads none.
 	if (outcome !== "findings open" && pull.canPush !== false)
 		await recoverDecisions(pull, { owner, repo }, reviewed, deps);
-	const decisions = reviewed.incompleteDecisions || !!reviewed.decisions?.length;
+	const decisions = reviewed.incompleteDecisions !== undefined || !!reviewed.decisions?.length;
 	const verdict =
 		pull.canPush === false
 			? { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` }

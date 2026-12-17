@@ -255,6 +255,7 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	const params = new URL(request.url).searchParams;
 	const id = params.get("repositoryId") ?? "";
 	const number = params.get("number") ?? "";
+	const unrecorded = params.get("unrecorded");
 	if (
 		!/^[1-9]\d*$/.test(id) ||
 		!Number.isSafeInteger(Number(id)) ||
@@ -262,6 +263,7 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 		Number(number) > 0xffffffff
 	)
 		return refuse(400, "expected a repositoryId and PR number");
+	if (unrecorded !== null && unrecorded !== "1") return refuse(400, "expected unrecorded=1");
 	const repository = Number(id);
 	const admitted = [...(await repositories(config.db)).values()].find((row) => row.repository_id === repository);
 	if (!admitted || poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
@@ -280,17 +282,24 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	} catch {
 		return refuse(503, "GitHub could not confirm push access");
 	}
-	const rows = await query<{ head: string; status: string; decisions: string }>(
+	const rows = await query<{ head: string; status: string; decisions: string; recorded: boolean }>(
 		config.db,
-		`SELECT head, review_status AS status, decisions FROM verified_review_runs FINAL
+		`SELECT head, review_status AS status, decisions,
+			toBool(propagated OR decisions != '[]') AS recorded
+		FROM verified_review_runs FINAL
 		WHERE repository_id = {id:UInt64} AND number = {number:UInt32}
-		AND review_status IS NOT NULL AND (propagated OR decisions != '[]')
+		AND review_status IS NOT NULL
+		AND (recorded OR ({includeUnrecorded:Bool} AND outcome != 'findings open'))
 		ORDER BY ingested_at, review_status`,
-		{ param_id: id, param_number: number },
+		{ param_id: id, param_number: number, param_includeUnrecorded: String(unrecorded === "1") },
 	);
 	return json(
 		200,
-		rows.map(({ head, status, decisions }) => ({ head, status, decisions: JSON.parse(decisions) })),
+		rows.map(({ head, status, decisions, recorded }) => ({
+			head,
+			status,
+			decisions: recorded ? JSON.parse(decisions) : null,
+		})),
 		{ "Cache-Control": "no-store" },
 	);
 }

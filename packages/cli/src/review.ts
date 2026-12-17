@@ -800,8 +800,8 @@ export interface Reviewed {
 	decisions?: Flagged[];
 	/** Status node IDs whose choices are in this list, including known propagation-only holds. */
 	decisionStatuses?: string[];
-	/** At least one writer hold has no recoverable list. */
-	incompleteDecisions?: true;
+	/** Holds whose decision lists could not be recovered; empty when only propagation holds exist with no choices. */
+	incompleteDecisions?: UnrecoveredDecisionHold[];
 	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
 	/** The original diff of an acceptance applied to a new head. */
@@ -814,6 +814,13 @@ export interface Reviewed {
 	outcomes: (at: PostedOn, attested?: boolean) => FindingOutcome[];
 	/** Save a queued round, or an attested acceptance even when no upload was queued. */
 	recorded?: (at: PostedOn | null, reviewed: Reviewed, order?: number) => void;
+}
+
+/** A flagged GitHub status whose decision list could not be recovered. */
+export interface UnrecoveredDecisionHold {
+	head: string;
+	status: string;
+	cause: "historical" | "missing" | "unreadable";
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */

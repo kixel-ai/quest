@@ -328,10 +328,14 @@ fakes("a fresh checkout recovers multiple rounds from a moved acceptance and rep
 				.map(({ head, status, decisions }) => ({ head, status, decisions })),
 		);
 	});
+	const head = git(repo, "rev-parse", "HEAD");
 	stubEnv("FAKE_REPLY", PASS);
 	const unsupported = await run();
 	expect(unsupported.stdout).toContain("decision list incomplete");
-	expect(unsupported.stderr).toContain("/ingest/review-decisions?repositoryId=3001&number=7 answered HTTP 404");
+	expect(unsupported.stdout).toContain(`unreadable verified upload(s): ${head} (SC_2)`);
+	expect(unsupported.stderr).toContain(
+		"/ingest/review-decisions?repositoryId=3001&number=7&unrecorded=1 answered HTTP 404",
+	);
 	expect(writes.posts.at(-1)!.runs[0]!.decisions).toEqual([]);
 	forget();
 	outage = 503;
@@ -347,7 +351,7 @@ fakes("a fresh checkout recovers multiple rounds from a moved acceptance and rep
 			.sort(),
 	).toEqual(["First", "Second"]);
 	expect(JSON.parse(result.stdout).next).toContain("next done");
-	expect(reads.at(-1)).toBe("?repositoryId=3001&number=7");
+	expect(reads.at(-1)).toBe("?repositoryId=3001&number=7&unrecorded=1");
 	const count = reads.length;
 	stubEnv("FAKE_REPLY", PASS);
 	outage = 503;
@@ -364,7 +368,80 @@ fakes("a fresh checkout recovers multiple rounds from a moved acceptance and rep
 	expect(recovered.stdout).toContain("pick,second src/lib.ts:1 Second");
 	forget();
 	missing = true;
-	expect((await run()).stdout).toContain("decision list incomplete");
+	const missingRun = await run();
+	expect(missingRun.stdout).toContain("decision list incomplete");
+	expect(missingRun.stdout).toContain(`missing verified upload(s): ${head} (SC_2)`);
+	expect(missingRun.stdout).not.toContain("historical pre-upload");
 	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
 	expect(writes).toHaveLength(0);
+});
+
+fakes("decision recovery distinguishes historical pre-upload reviews from missing uploads", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
+	const forget = () =>
+		rmSync(join(repo, ".git", "quest", "review"), {
+			recursive: true,
+			force: true,
+		});
+	const flag = (title: string) =>
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({
+				...JSON.parse(PASS),
+				decisions: [{ file: "src/lib.ts", line: 1, title, body: "Choose." }],
+			}),
+		);
+	flag("Legacy");
+	expect((await run()).code).toBe(0);
+	const legacyHead = git(repo, "rev-parse", "HEAD");
+	const legacyStatus = writes.posts.at(-1)!.runs[0]!.status!;
+	// Add a second commit with a complete decision upload.
+	write(repo, "src/lib.ts", "export const v = 2;\n");
+	git(repo, "commit", "-qam", "second");
+	flag("Current");
+	expect((await run()).code).toBe(0);
+	const currentHead = git(repo, "rev-parse", "HEAD");
+	const currentStatus = writes.posts.at(-1)!.runs[0]!.status!;
+	const missing = new Set<string>();
+	const historical = new Set<string>([legacyStatus]);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const url = new URL(input);
+		if (url.pathname !== "/ingest/review-decisions") return github(input, init);
+		return Response.json(
+			writes.posts
+				.flatMap((post) => post.runs)
+				.filter((r) => r.status && !missing.has(r.status))
+				.map(({ head, status, decisions }) => ({
+					head,
+					status,
+					decisions: status && historical.has(status) ? null : decisions,
+				})),
+		);
+	});
+	// Historical pre-upload row alongside a complete newer upload in a fresh checkout.
+	forget();
+	stubEnv("FAKE_REPLY", PASS);
+	const historicalRun = await run();
+	expect(historicalRun.code, historicalRun.stderr).toBe(0);
+	expect(historicalRun.stdout).toContain("decision list incomplete");
+	expect(historicalRun.stdout).toContain(
+		`historical pre-upload review(s) without recorded decisions: ${legacyHead} (${legacyStatus})`,
+	);
+	expect(historicalRun.stdout).not.toContain("missing verified upload");
+	expect(historicalRun.stdout).toContain("pick,second src/lib.ts:1 Current");
+	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
+	// Both a historical pre-upload hold and a missing/unflushed hold in the same pass.
+	forget();
+	missing.add(currentStatus);
+	const bothRun = await run();
+	expect(bothRun.code, bothRun.stderr).toBe(0);
+	expect(bothRun.stdout).toContain(
+		`historical pre-upload review(s) without recorded decisions: ${legacyHead} (${legacyStatus})`,
+	);
+	expect(bothRun.stdout).toContain(`missing verified upload(s): ${currentHead} (${currentStatus})`);
+	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
 });

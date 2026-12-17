@@ -368,8 +368,8 @@ test("only admitted runs require a push decision and a failed lookup writes noth
 });
 
 test("only current writers recover verified decisions scoped to an admitted PR", async () => {
-	const get = (token: string, id = QUEST_ID, number = 73) =>
-		fetch(`${origin}/ingest/review-decisions?repositoryId=${id}&number=${number}`, {
+	const get = (token: string, id = QUEST_ID, number = 73, query = "") =>
+		fetch(`${origin}/ingest/review-decisions?repositoryId=${id}&number=${number}${query}`, {
 			headers: { Authorization: `Bearer ${token}` },
 		});
 	expect((await get(QUERY_TOKEN)).status).toBe(401);
@@ -377,6 +377,7 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 	expect((await get(OUTAGE_TOKEN)).status).toBe(503);
 	expect((await get(TOKEN, 1)).status).toBe(403);
 	expect((await get(TOKEN, QUEST_ID, 0)).status).toBe(400);
+	expect((await get(TOKEN, QUEST_ID, 73, "&unrecorded=0")).status).toBe(400);
 	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];
 	const run = {
 		repository: "kixel-ai/quest",
@@ -398,9 +399,18 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 	await send("propagated", { decisions: [] });
 	await send("known", { decisions });
 	await send("other", { number: 74, decisions });
+	// Existing CLIs omit `unrecorded=1` and never see pre-upload rows.
 	const response = await get(TOKEN);
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
 	expect(await response.json()).toEqual([
+		{ head: run.head, status: "propagated", decisions: [] },
+		{ head: run.head, status: "known", decisions },
+	]);
+	// Upgraded CLIs pass `unrecorded=1` to also see pre-upload verified rows.
+	const withHistorical = await get(TOKEN, QUEST_ID, 73, "&unrecorded=1");
+	expect(withHistorical.headers.get("Cache-Control")).toBe("no-store");
+	expect(await withHistorical.json()).toEqual([
+		{ head: run.head, status: "old", decisions: null },
 		{ head: run.head, status: "propagated", decisions: [] },
 		{ head: run.head, status: "known", decisions },
 	]);
@@ -1602,4 +1612,49 @@ test("session ingest merges legacy, concurrent and mixed assignments without cha
 			{ arm: "A", cohort: routing.cohort, experiments: { ...legacy, ...concurrent } },
 		]);
 	}
+});
+
+// Last, since its rounds would otherwise show up in earlier whole-table reads.
+test("review-decisions?unrecorded=1 only adds non-open runs without recorded decisions", async () => {
+	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];
+	const run = { repository: "kixel-ai/quest", number: 75, head: sha(75), base: { ref: "main", sha: sha(1) } };
+	const open = (session: string) => ({
+		outcome: "findings open",
+		rounds: [
+			{
+				harness: "codex",
+				model: "gpt-5",
+				effort: "high",
+				seat: "pick",
+				session,
+				round: 1,
+				score: 6,
+				rationale: "bug",
+				findings: [{ path: "a.ts", start: 1, end: 1, severity: "high", title: "Bug", body: "Fix." }],
+				notes: [],
+			},
+		],
+	});
+	const carried = { outcome: "findings accepted", rounds: [], carried: { from: sha(70), reason: "same diff" } };
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [
+			{ ...run, ...carried, status: "old" },
+			{ ...run, ...open("open-75"), status: "open", decisions },
+			{ ...run, ...open("open-old-75"), status: "open-old" },
+		],
+		outcomes: [],
+	});
+	const get = async (query: string) => {
+		const response = await fetch(`${origin}/ingest/review-decisions?repositoryId=${QUEST_ID}&number=75${query}`, {
+			headers: { Authorization: `Bearer ${TOKEN}` },
+		});
+		expect(response.status).toBe(200);
+		return response.json();
+	};
+	expect(await get("")).toEqual([{ head: run.head, status: "open", decisions }]);
+	expect(await get("&unrecorded=1")).toEqual([
+		{ head: run.head, status: "old", decisions: null },
+		{ head: run.head, status: "open", decisions },
+	]);
 });
