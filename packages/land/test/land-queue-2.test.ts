@@ -5,8 +5,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { QUEUE_CHECK } from "../../core/src/github/land";
-import { REPOSITORY, git, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
+import { REPOSITORY, git, queued, report, queueSetup, questOnPath } from "./land-shared";
 import { GitHub } from "../../core/src/github/client";
 import { landedComment, mergedPulls } from "../../core/src/github/claims";
 import { readRemoval } from "../src/land-recovery";
@@ -37,7 +36,8 @@ describe("the watcher's own queue", () => {
 		refuse.push((url, init) => url.endsWith("/issues/1/comments") && init?.method === "POST");
 		await expect(pass()).rejects.toThrow();
 		expect(forge.main()).toBe(tested);
-		expect(one.merged).toBeFalsy();
+		// GitHub marked it merged as the base push brought in the head the queue moved first.
+		expect(one.merged).toBe(true);
 		expect(existsSync(join(queue.state, "queue.json"))).toBe(true);
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(forge.main()).toBe(tested);
@@ -141,28 +141,54 @@ describe("the watcher's own queue", () => {
 		},
 	);
 
-	test("a writer's push before the landing comment keeps the PR open with its newer work", async () => {
-		const { forge, pass, intercept } = setup();
+	test("a writer's push between the landing's checks and its head move gives the candidate up, keeping their work", async () => {
+		const { forge, pass, hooks, intercept } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const pin = one.head!;
+		await pass();
+		const base = forge.main();
+		report(forge, "SUCCESS");
+		// GitHub still shows the tested head to the queue's GraphQL reads after the writer's push.
+		intercept.push((url, real) =>
+			url.endsWith("/graphql")
+				? real().then(async (response) => {
+						const body = (await response.json()) as { data?: { node?: { headRefOid?: string } } };
+						if (body.data?.node?.headRefOid !== undefined) body.data.node.headRefOid = pin;
+						return Response.json(body);
+					})
+				: undefined,
+		);
+		let writer: string | undefined;
+		// The writer pushes as the queue mints the token for its first push, the head move's.
+		hooks.token = () => {
+			if (writer !== undefined) return;
+			writer = git(forge.origin, "commit-tree", `${pin}^{tree}`, "-p", pin, "-m", "writer");
+			git(forge.origin, "update-ref", "refs/heads/topic-1", writer);
+		};
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(forge.main()).toBe(base);
+		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(writer!);
+		expect([one.closed, one.head, one.comments]).toEqual([undefined, writer, undefined]);
+	});
+
+	test("a writer's push to a fork's branch before its PR closes keeps the PR open with its newer work", async () => {
+		const { forge, pass, intercept } = setup();
+		const fork = forge.pull("Fork", { "f.txt": "f\n" }, { contributor: "friend", edits: true });
+		const pin = fork.head!;
 		await pass();
 		const tested = queued(forge)!;
 		report(forge, "SUCCESS");
 		intercept.push((url, real) => {
-			if (!(url.endsWith("/issues/1/comments") && one.comments === undefined)) return;
-			const writer = git(forge.origin, "commit-tree", `${one.head!}^{tree}`, "-p", one.head!, "-m", "writer");
-			git(forge.origin, "update-ref", "refs/heads/topic-1", writer);
+			if (!(url.endsWith("/issues/1/comments") && fork.comments === undefined)) return;
+			const repository = join(forge.hub, "friend", "project.git");
+			const writer = git(repository, "commit-tree", `${pin}^{tree}`, "-p", pin, "-m", "writer");
+			git(repository, "update-ref", "refs/heads/topic-1", writer);
 			return real();
 		});
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(forge.main()).toBe(tested);
-		expect(one.closed).toBeFalsy();
-		expect(one.head).not.toBe(tested);
-		expect(forge.comment(1)).toContain(`<!-- quest land: landed ${tested} `);
-		// The newer head was never tested, so the Landed check stays on the head that was.
-		expect(shown(forge)[1]).toBeUndefined();
-		const runs = forge.repo.checkRuns!.filter((run) => run.name === QUEUE_CHECK && run.head_sha === pin);
-		expect(runs.at(-1)!.output.title).toBe("Landed");
+		expect(fork.closed).toBeFalsy();
+		expect(fork.head).not.toBe(pin);
 	});
 
 	test("a pass mid-settlement finishes it first, ejecting no landed member", async () => {
@@ -210,18 +236,22 @@ describe("the watcher's own queue", () => {
 		}
 	});
 
-	test("a same-repository PR GitHub shows at its old head just after the branch moves still lands merged", async () => {
-		const { forge, pass, hooks } = setup();
+	test("waits for GitHub to show a moved head before the base push, so the PR still lands merged", async () => {
+		const { forge, pass, intercept, pauses } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		await pass();
 		const tested = queued(forge)!;
 		report(forge, "SUCCESS");
-		// GitHub has not caught up on the branch's move when the queue reads the PR right after it.
-		hooks.token = () => {
-			if (forge.main() === tested && forge.ref("upstream/project", "refs/heads/topic-1") !== tested)
-				forge.lag = 1;
-		};
+		// GitHub has not caught up on the branch's move when the queue first reads the PR after it.
+		let lagged = false;
+		intercept.push((url) => {
+			if (lagged || !url.endsWith("/graphql") || forge.ref("upstream/project", "refs/heads/topic-1") !== tested)
+				return;
+			lagged = true;
+			forge.lag = 1;
+		});
 		expect(await pass()).toEqual(["landed 1"]);
+		expect(pauses).toContain(500);
 		expect([one.merged, one.head]).toEqual([true, tested]);
 	});
 

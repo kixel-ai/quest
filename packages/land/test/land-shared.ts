@@ -2,6 +2,7 @@
 // with real squash and merge commits behind the fake merge API. test/land.test.ts, and land-queue-*
 // are one suite split so `bun test --parallel` runs its files in separate workers.
 
+import { watchPermissions } from "../src/land-watch";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, relative } from "node:path";
@@ -125,6 +126,12 @@ export class Forge {
 	constructor() {
 		forge(this.dir);
 		this.configure(this.work);
+		// Each ref update upstream, in order, as GitHub processes pushes.
+		writeFileSync(
+			join(this.origin, "hooks", "reference-transaction"),
+			`#!/bin/sh\n[ "$1" = committed ] || exit 0\ncat >> '${join(this.origin, "ref-log")}'\n`,
+			{ mode: 0o755 },
+		);
 		this.world = {
 			app: { id: 1, slug: "gate" },
 			installation: 5,
@@ -323,18 +330,53 @@ export class Forge {
 	/** Whether GitHub marks a PR merged once a push brings its head into main, before each request. */
 	indirect = false;
 
-	/** GitHub's view after a landing: a PR whose head it had synced and that reached main merged. */
+	/** How much of the upstream's ref log `settle` has replayed. */
+	private replayed = 0;
+	/** Each upstream branch's tip as of the replayed ref log. */
+	private readonly tips = new Map<string, string>();
+
+	/**
+	 * GitHub's view after a landing, replaying upstream ref updates in order: a move of main marks merged each open PR
+	 * whose head, as its branch stood then, it brings in, and closes the issues it links as closing. A head moved onto
+	 * main after main already holds it is never marked merged, as on GitHub.
+	 */
 	settle(): void {
-		// It runs before every request in `indirect` mode, so it reads main's ref from disk and remembers each
-		// ancestry answer (immutable for a pair of commits) instead of spawning git per request and open PR.
-		const main = this.main();
-		this.repo.branches.main = main;
-		for (const pull of this.repo.pulls) {
-			if (!pull.closed && this.reached(pull.head!, main)) {
+		const path = join(this.origin, "ref-log");
+		const log = existsSync(path) ? readFileSync(path, "utf8") : "";
+		const updates = log.slice(this.replayed).split("\n").filter(Boolean);
+		this.replayed = log.length;
+		for (const update of updates) {
+			const [, after, ref] = update.split(" ");
+			if (!ref.startsWith("refs/heads/")) continue;
+			const branch = ref.slice("refs/heads/".length);
+			this.tips.set(branch, after);
+			if (branch !== "main") continue;
+			// Pushes to the default branch close the issues their new commits name in `Closes` lines.
+			const before = update.split(" ")[0];
+			const range = /^0+$/.test(before) ? after : `${before}..${after}`;
+			for (const [, holder, number] of git(this.origin, "log", "--format=%B", range).matchAll(
+				/^Closes (\S+)#(\d+)$/gm,
+			)) {
+				const issue = this.repo.issues.find((issue) => issue.number === Number(number));
+				if (holder === "upstream/project" && issue && !issue.closed) {
+					issue.closed = true;
+					issue.reason = "completed";
+				}
+			}
+			for (const pull of this.repo.pulls) {
+				const head = pull.contributor ? pull.head! : (this.tips.get(pull.branch) ?? pull.head!);
+				if (pull.closed || !this.reached(head, after)) continue;
 				pull.closed = pull.merged = true;
-				pull.mergeCommit ??= pull.head;
+				pull.head = head;
+				pull.mergeCommit ??= head;
+				for (const issue of this.repo.issues)
+					if (pull.closes?.includes(issue.number) && !issue.closed) {
+						issue.closed = true;
+						issue.reason = "completed";
+					}
 			}
 		}
+		this.repo.branches.main = this.main();
 	}
 
 	private readonly ancestry = new Map<string, boolean>();
@@ -356,21 +398,24 @@ export class Forge {
 	stranger?: number;
 
 	/** A token for the gate, with `permissions` beyond reading and writing the queue. */
-	async deps(permissions: Record<string, string> = {}): Promise<GitHubDependencies> {
+	async deps(permissions: Record<string, string> = {}, exact = false): Promise<GitHubDependencies> {
 		const fetch = fakeGitHub(this.world);
 		const minted = await fetch("https://api.github.com/app/installations/5/access_tokens", {
 			method: "POST",
 			headers: { Authorization: "Bearer a.b.c" },
 			body: JSON.stringify({
 				repositories: ["project"],
-				permissions: {
-					contents: "write",
-					pull_requests: "write",
-					issues: "write",
-					metadata: "read",
-					actions: "read",
-					...permissions,
-				},
+				// `exact` grants only `permissions`, as a production App token does, beyond the metadata every one has.
+				permissions: exact
+					? { metadata: "read", ...permissions }
+					: {
+							contents: "write",
+							pull_requests: "write",
+							issues: "write",
+							metadata: "read",
+							actions: "read",
+							...permissions,
+						},
 			}),
 		});
 		const { token } = (await minted.json()) as { token: string };
@@ -549,7 +594,7 @@ export function queueSetup(
 	const hooks: { token?: (workflows: boolean) => void; pause?: () => void } = {};
 	/** One pass at `minutes` after the first, as the daemon runs it, and GitHub's view after it. */
 	const pass = async (minutes = 0) => {
-		const forged = await forge.deps({ checks: "write", actions: "write", statuses: "read" });
+		const forged = await forge.deps(watchPermissions(true).api, true);
 		const deps: GitHubDependencies = {
 			...forged,
 			now: () => now + minutes * 60_000,

@@ -1159,6 +1159,8 @@ export function watchPermissions(own = false): {
 				actions: "write",
 				checks: "write",
 				statuses: "read",
+				// A landing reads the issues each pick links as closing, to name them in its commit.
+				issues: "read",
 			},
 			push,
 			pushWorkflows: { ...push, workflows: "write" },

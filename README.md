@@ -1153,16 +1153,22 @@ The base's required checks other than `quest land`, reported on the
 candidate's tip, decide it. Once they pass, and the base is still the one it
 tested, the watcher checks each pick again live: still open, armed with the
 same pick at the same head, with no changes requested, unheld, and cleared; a
-pick that fails this gives the candidate up, and the next pass ejects it. It then records the landing
-and fast-forwards the base to the tip in one push leased on the tested base, so
-every pick lands as exactly the tested tree or none does. It comments on each
-PR with the commit that landed and the head it tested, then, for a squash of a
-topic branch in the repository still at that head, pushes the branch to that
-commit, now on the base, so GitHub marks the PR merged, as a merge commit's
-push already does. It never moves the default branch, or one with classic
-protection or rules guarding its history, such as `main` as the head of a PR
-into `release`. A PR GitHub does not mark merged within about 15 seconds, as a
-fork's, is closed, unless it was pushed to since. Its `quest queue` check shows
+pick that fails this gives the candidate up, and the next pass ejects it. It then records the landing,
+pushes each squash pick's topic branch in the repository, still at the tested
+head, to its landed commit (leased on that head, so a writer's push is never
+replaced), and fast-forwards the base to the tip in one push leased on the
+tested base, so every pick lands as exactly the tested tree or none does.
+GitHub marks a PR merged only when a base push brings in the head it already
+shows, so the heads move first. It never moves the default branch, or one with
+classic protection or rules guarding its history, such as `main` as the head
+of a PR into `release`. If the base push fails, or a pick was closed in the
+meantime, it puts each moved branch back on its tested head before giving up.
+It comments on each PR with the commit that landed and the head it tested. A PR
+GitHub does not mark merged within about 15 seconds, as a fork's, is closed,
+unless it was pushed to since. On the default branch, each squash commit names
+the issues its PR links as closing in `Closes` lines, so GitHub closes them as
+it lands, merged or not; a change to those links before the landing rebuilds
+the candidate. Its `quest queue` check shows
 `Landed` on the PR's head, or on the head it tested once the PR was pushed to
 since. An interrupted landing
 resumes from its record: a fast-forward whose answer was lost settles, and one
@@ -1218,7 +1224,8 @@ queue workflow's required check, since GitHub's queue never reports
 
 The own queue's token asks for `contents: write` and `pull_requests: write`,
 to arm and disarm auto-merge and comment, `actions: write` to read logs and
-cancel runs, `checks: write` for its check runs, and `statuses: read`. Its
+cancel runs, `checks: write` for its check runs, `statuses: read`, and
+`issues: read` for the issues each pick links as closing. Its
 pushes ask for `contents: write`, and `workflows: write` for one that carries a
 workflow change.
 
@@ -1232,6 +1239,11 @@ over; a daemon finding either refuses to start a pass. Upgrade a squash daemon
 with an explicit `--batch-size 1` first, and drop the flag once it runs clean so
 the default of 8 takes over; passing `--batch-size 1` rolls back, and
 downgrading the binary needs `queue.json` removed first.
+
+Before upgrading to a daemon that names closing issues in its squash commits,
+grant the App `Issues: read` on the installation: GitHub refuses to mint the
+own queue's token without it, which stops every pass. Upgrade with the queue
+idle, as above, since a `queue.json` from an older daemon is refused.
 
 ### Downstream pins
 

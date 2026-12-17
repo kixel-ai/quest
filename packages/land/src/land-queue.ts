@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
+	array,
 	GitHub,
 	type GitHubDependencies,
 	link,
@@ -120,6 +121,11 @@ interface Member {
 	message: string;
 	commit: string;
 	tree: string;
+	/**
+	 * The issues it links as closing, `owner/repo#N`, named in its commit's `Closes` lines on the default branch, so
+	 * GitHub closes them as the base push lands it even when it does not mark the PR merged; empty elsewhere.
+	 */
+	closes: string[];
 }
 
 /** The candidate under test, in `queue.json`, from its push until it lands or is given up. */
@@ -137,7 +143,25 @@ interface Candidate {
 	/** Whether it was already pushed again, intact, after a runner failed before its code ran. */
 	infraRetried?: true;
 	/** Record progress before the fast-forward, so a restart can finish the landing. */
-	landing?: { settled: number[] };
+	landing?: Landing;
+}
+
+/** A landing in progress: the PRs told so far, and the head branches moved to their landed commits ahead of the base. */
+interface Landing {
+	settled: number[];
+	/**
+	 * Same-repository head branches recorded before their push to the member's landed commit, as GitHub marks a PR
+	 * merged only when the base push brings in the head it already has. Restored, by lease, if the base never moves.
+	 */
+	heads: Head[];
+}
+
+/** A PR's head branch the landing moves from the tested head to its landed commit. */
+interface Head {
+	number: number;
+	ref: string;
+	from: string;
+	to: string;
 }
 
 /** A drop being recorded, so a restart finishes it: the watcher's removal, and the PR's comment and its jobs. */
@@ -197,6 +221,13 @@ function readState(state: string): QueueState {
 	if (!existsSync(path)) return { suspects: [] };
 	const data = JSON.parse(readFileSync(path, "utf8")) as QueueState;
 	if (!Array.isArray(data.suspects)) throw older(path);
+	const active = data.active;
+	if (
+		active &&
+		(!active.members.every((member) => Array.isArray(member.closes)) ||
+			(active.landing && !Array.isArray(active.landing.heads)))
+	)
+		throw older(path);
 	return data;
 }
 
@@ -577,17 +608,19 @@ class Queue {
 				}
 				for (const readme of merged.emptied) emptied.add(readme);
 				const { pick, author } = await this.pickOf(entry);
+				const closes = await this.closing(entry);
 				const notes =
 					(merged.pruned.length
 						? `\n\nDropped links to quests the base finished from ${merged.pruned.join(", ")}.`
 						: "") +
-					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "");
+					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "") +
+					(closes.length ? `\n\n${closes.map((reference) => `Closes ${reference}`).join("\n")}` : "");
 				const message = unskipped(
 					`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
 				);
 				const parents = this.queue.method === "merge" ? [tip, entry.approved] : [tip];
 				const commit = this.commit(merged.tree, parents, author, message, date);
-				members.push({ entry, pick, author, message, commit, tree: merged.tree });
+				members.push({ entry, pick, author, message, commit, tree: merged.tree, closes });
 				tip = commit;
 			}
 		} finally {
@@ -823,26 +856,22 @@ class Queue {
 	 */
 	async land(): Promise<void> {
 		const active = this.data.active!;
-		// Actions may wait for quota. Revalidate the picks after that wait, just before pushing.
-		for (const { entry } of active.members) {
-			const pull = await readPull(this.github, entry.id);
-			const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
-			const standing =
-				pull.state === "OPEN" &&
-				request !== null &&
-				string(request.enabledAt) === entry.enabledAt &&
-				string(pull.headRefOid) === entry.approved &&
-				pull.reviewDecision !== "CHANGES_REQUESTED" &&
-				!isHeld(pull);
-			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
-			if (standing && (causedByRefusal(pull) ?? (await this.uncleared(entry))) === null) continue;
-			// The next pass's checks eject a pick that no longer qualifies, and rebuild the rest.
-			this.lines.push(`refused ${entry.number}`);
-			this.settled = true;
-			return this.abandon();
-		}
-		active.landing = { settled: [] };
+		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head.
+		for (const member of active.members)
+			if (!(await this.standsAt(member, member.entry.approved))) return this.giveUp(member.entry);
+		active.landing = { settled: [], heads: [] };
 		this.save();
+		for (const member of active.members) if (!(await this.moveHead(member))) return this.giveUp(member.entry);
+		// GitHub must show each moved head before the base push, or it never marks the PR merged.
+		for (const head of active.landing.heads) {
+			const member = active.members.find(({ entry }) => entry.number === head.number)!;
+			if (!(await this.shows(member.entry, head.to))) return this.giveUp(member.entry);
+		}
+		// Then revalidate them all again just before it, as one may have been closed or pushed to while the heads moved.
+		for (const member of active.members) {
+			const moved = active.landing.heads.find((head) => head.number === member.entry.number);
+			if (!(await this.standsAt(member, moved?.to ?? member.entry.approved))) return this.giveUp(member.entry);
+		}
 		const { root, read, token } = this.queue;
 		const touches = touchesWorkflows(root, active.base, active.tip);
 		const pushed = await push(this.github, root, {
@@ -853,6 +882,7 @@ class Queue {
 			token: (more) => token(more || touches),
 		});
 		if (pushed.status !== 0 && !(await this.reached())) {
+			await this.restoreHeads();
 			active.landing = undefined;
 			this.save();
 			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, this.base]);
@@ -867,6 +897,126 @@ class Queue {
 		await this.settle();
 	}
 
+	/** Whether GitHub shows open PR `entry` at the head the landing moved it to, once it catches up on the push. */
+	async shows(entry: Entry, head: string): Promise<boolean> {
+		for (let attempt = 0; ; attempt++) {
+			const pull = await readPull(this.github, entry.id);
+			if (pull.state !== "OPEN" || string(pull.headRefOid) !== entry.approved)
+				return string(pull.headRefOid) === head;
+			if (attempt >= SETTLE_RETRIES) return false;
+			await this.github.pause(500 * 2 ** attempt);
+		}
+	}
+
+	/**
+	 * Whether `member` may still land with GitHub showing its PR at `head`: open, armed by the same request, with no
+	 * changes requested, unheld, cleared, and linking the issues its commit closes.
+	 */
+	async standsAt({ entry, closes }: Member, head: string): Promise<boolean> {
+		const pull = await readPull(this.github, entry.id);
+		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
+		return (
+			pull.state === "OPEN" &&
+			request !== null &&
+			string(request.enabledAt) === entry.enabledAt &&
+			string(pull.headRefOid) === head &&
+			pull.reviewDecision !== "CHANGES_REQUESTED" &&
+			!isHeld(pull) &&
+			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
+			(causedByRefusal(pull) ?? (await this.uncleared(entry))) === null &&
+			// The issues it closes are in its commit, so a change since gives the candidate up for one that names them.
+			(await this.closing(entry)).join("\n") === closes.join("\n")
+		);
+	}
+
+	/**
+	 * Give the active candidate up at its landing for `entry`, which no longer stands, putting back any head it moved;
+	 * the next pass's checks eject a pick that no longer qualifies, and rebuild the rest.
+	 */
+	async giveUp(entry: Entry): Promise<void> {
+		const active = this.data.active!;
+		if (active.landing) {
+			await this.restoreHeads();
+			active.landing = undefined;
+			this.save();
+		}
+		this.lines.push(`refused ${entry.number}`);
+		this.settled = true;
+		return this.abandon();
+	}
+
+	/**
+	 * Before the base moves, push a squash pick's same-repository topic branch, still at the tested head, to its landed
+	 * commit, leased so a writer's push is never replaced: GitHub marks a PR merged only when a base push brings in the
+	 * head it already shows, never when the head moves onto the base after. A long-lived branch never moves. False when
+	 * a writer's push beat the move, so the pick no longer stands.
+	 */
+	async moveHead({ entry, commit }: Member): Promise<boolean> {
+		if (this.queue.method !== "squash") return true;
+		const pull = object(await (await this.github.request(`/repos/${this.name}/pulls/${entry.number}`)).json());
+		if (pull.state !== "open") return true;
+		const holder = object(pull.head).repo == null ? null : object(object(pull.head).repo);
+		if (holder === null || string(holder.full_name).toLowerCase() !== this.name.toLowerCase()) return true;
+		if (string(object(pull.head).sha) !== entry.approved) return true;
+		const ref = string(object(pull.head).ref);
+		if (await this.longLived(ref)) return true;
+		const landing = this.data.active!.landing!;
+		const head: Head = { number: entry.number, ref, from: entry.approved, to: commit };
+		// Recorded first, so a restart before the base moves restores a branch whose push's answer was lost.
+		landing.heads.push(head);
+		this.save();
+		if ((await this.pushHead(head.from, head.to, ref)).status === 0) return true;
+		// A push GitHub took whose answer was lost keeps its record; a read that fails keeps it too, for a later restore.
+		const at = await remoteHead(this.queue.root, this.remote, `refs/heads/${ref}`, this.queue.read);
+		if (at === head.to) return true;
+		landing.heads = landing.heads.filter((other) => other !== head);
+		this.save();
+		// Refused at the tested head, as for a rule the App does not bypass, the PR is closed once it lands; moved by a
+		// writer, or deleted, it no longer stands, though GitHub may not show it yet.
+		return at === head.from;
+	}
+
+	/** Push head branch `ref` from `from` to `to`, leased on `from`. */
+	pushHead(from: string, to: string, ref: string) {
+		const workflows = touchesWorkflows(this.queue.root, from, to);
+		return push(this.github, this.queue.root, {
+			remote: this.remote,
+			from,
+			to,
+			ref: `refs/heads/${ref}`,
+			token: (more) => this.queue.token(more || workflows),
+		});
+	}
+
+	/**
+	 * Put each head branch the landing moved back on its tested head once the base did not move, so none is left on a
+	 * commit that never landed. A branch a writer pushed since keeps their push; one still on the unlanded commit fails
+	 * loud, keeping the landing for the next pass to restore.
+	 */
+	async restoreHeads(): Promise<void> {
+		const landing = this.data.active!.landing!;
+		for (const head of landing.heads) {
+			if ((await this.pushHead(head.to, head.from, head.ref)).status === 0) continue;
+			const at = await remoteHead(this.queue.root, this.remote, `refs/heads/${head.ref}`, this.queue.read);
+			if (at === head.to) throw new Error(`restoring ${head.ref} to ${head.from} failed`);
+		}
+		// Kept until GitHub shows each open PR off the unlanded commit, which the next pass's checks would take for a
+		// writer's push.
+		for (const head of landing.heads) {
+			const id = this.data.active!.members.find(({ entry }) => entry.number === head.number)!.entry.id;
+			const stale = async () => {
+				const pull = await readPull(this.github, id);
+				return pull.state === "OPEN" && string(pull.headRefOid) === head.to;
+			};
+			for (let attempt = 0; await stale(); attempt++) {
+				if (attempt >= SETTLE_RETRIES) throw new Error(`GitHub still shows #${head.number} at ${head.to}`);
+				await this.github.pause(500 * 2 ** attempt);
+			}
+		}
+		landing.heads = [];
+		this.save();
+	}
+
 	/** Whether the base holds the active candidate's tip, as after a fast-forward whose answer was lost. */
 	async reached(): Promise<boolean> {
 		const { root, read } = this.queue;
@@ -876,10 +1026,12 @@ class Queue {
 
 	/**
 	 * Finish a landing a restart or a failed request interrupted: settle it once the base holds the tip, or forget it
-	 * when the fast-forward never happened, for this pass to land or rebuild the candidate as it stands.
+	 * when the fast-forward never happened, restoring any head branch it moved, for this pass to land or rebuild the
+	 * candidate as it stands.
 	 */
 	async resume(): Promise<void> {
 		if (await this.reached()) return this.settle();
+		await this.restoreHeads();
 		this.data.active!.landing = undefined;
 		this.save();
 	}
@@ -892,7 +1044,8 @@ class Queue {
 			const number = member.entry.number;
 			this.ended.add(number);
 			if (landing.settled.includes(number)) continue;
-			const head = await this.settleMember(member);
+			const moved = landing.heads.some((head) => head.number === number);
+			const head = await this.settleMember(member, moved);
 			await this.show(
 				number,
 				head,
@@ -917,12 +1070,12 @@ class Queue {
 
 	/**
 	 * Tell PR `member` it landed, each step safe to repeat: the landing comment, which names the commit and the head the
-	 * queue tested; then, for a squash of a same-repository topic branch still at that head, a leased push of the branch
-	 * to the landed commit, now on the base, so GitHub marks it merged, as a merge commit's push already did. A PR GitHub
-	 * does not mark merged is closed, unless it was pushed to since. Returns the head to show the landing on: the PR's,
-	 * unless it was pushed to since, when it is the head the queue tested.
+	 * queue tested; then wait for GitHub to mark it merged, as it does for a merge commit or a head branch `moved` to
+	 * its squash before the base. A PR GitHub does not mark merged is closed, unless it was pushed to since; on the
+	 * default branch its commit's `Closes` lines closed its issues. Returns the head to show the landing on: the
+	 * PR's, unless it was pushed to since, when it is the head the queue tested.
 	 */
-	async settleMember({ entry, commit }: Member): Promise<string> {
+	async settleMember({ entry, commit }: Member, moved: boolean): Promise<string> {
 		const issue = `/repos/${this.name}/issues/${entry.number}`;
 		const url = `https://github.com/${this.name}/commit/${commit}`;
 		const receipt = landedComment(this.base, commit, entry.approved, url);
@@ -937,36 +1090,44 @@ class Queue {
 		// A head at either holds nothing that did not land; one pushed since holds newer work, which stays open.
 		const landed = [entry.approved, commit];
 		const shown = () => (landed.includes(head()) ? head() : entry.approved);
-		if (pull.state !== "open" || !landed.includes(head())) return shown();
-		const holder = object(pull.head).repo == null ? null : object(object(pull.head).repo);
-		const own = holder !== null && string(holder.full_name).toLowerCase() === this.name.toLowerCase();
-		const ref = string(object(pull.head).ref);
-		let moved = false;
-		if (this.queue.method === "squash" && own && head() === entry.approved && !(await this.longLived(ref))) {
-			const workflows = touchesWorkflows(this.queue.root, entry.approved, commit);
-			const pushed = await push(this.github, this.queue.root, {
-				remote: this.remote,
-				from: entry.approved,
-				to: commit,
-				ref: `refs/heads/${ref}`,
-				token: (more) => this.queue.token(more || workflows),
-			});
-			moved = pushed.status === 0;
-			// Refused, as for a rule the App does not bypass or a writer's push, it is closed as a fork's is.
-			if (!moved) {
-				pull = await read();
-				if (pull.state !== "open" || !landed.includes(head())) return shown();
+		if (pull.state === "open" && landed.includes(head())) {
+			// GitHub records a moved head after the push answers, so a read right after it can still show the old one.
+			if (this.queue.method === "merge" || moved || head() === commit) {
+				if (await this.markedMerged(entry)) return this.queue.method === "merge" ? entry.approved : commit;
 			}
+			await this.github.request(path, { method: "PATCH", body: { state: "closed" } });
+			// GitHub's close takes no expected head, so a push that beat it is found after, and the PR opened again.
+			pull = await read();
+			if (!landed.includes(head())) await this.github.request(path, { method: "PATCH", body: { state: "open" } });
 		}
-		// GitHub records a pushed head after the push answers, so a read right after it can still show the old one.
-		if (this.queue.method === "merge" || moved || head() === commit) {
-			if (await this.markedMerged(entry)) return this.queue.method === "merge" ? entry.approved : commit;
-		}
-		await this.github.request(path, { method: "PATCH", body: { state: "closed" } });
-		// GitHub's close takes no expected head, so a push that beat it is found after, and the PR opened again.
-		pull = await read();
-		if (!landed.includes(head())) await this.github.request(path, { method: "PATCH", body: { state: "open" } });
 		return shown();
+	}
+
+	/**
+	 * The issues PR `entry` links as closing, as `owner/repo#N` sorted, when it lands on the default branch, the only
+	 * one whose pushes close issues; none elsewhere.
+	 */
+	async closing(entry: Entry): Promise<string[]> {
+		if (this.base !== (await this.defaultBranchName())) return [];
+		const data = await this.github.graphql(
+			`query($id: ID!) { node(id: $id) { ... on PullRequest {
+				closingIssuesReferences(first: 100) { totalCount nodes { number repository { nameWithOwner } } }
+			} } }`,
+			{ id: entry.id },
+		);
+		const references = object(object(data.node).closingIssuesReferences);
+		if (Number(references.totalCount) > 100) throw new Error(`#${entry.number} links more than 100 closing issues`);
+		return array(references.nodes)
+			.map((node) => `${string(object(node.repository).nameWithOwner)}#${Number(node.number)}`)
+			.sort();
+	}
+
+	/** The repository's default branch, read once. */
+	async defaultBranchName(): Promise<string> {
+		this.defaultBranch ??= string(
+			object(await (await this.github.request(`/repos/${this.name}`)).json()).default_branch,
+		);
+		return this.defaultBranch;
 	}
 
 	/**
@@ -975,10 +1136,7 @@ class Queue {
 	 * into `release`.
 	 */
 	async longLived(ref: string): Promise<boolean> {
-		this.defaultBranch ??= string(
-			object(await (await this.github.request(`/repos/${this.name}`)).json()).default_branch,
-		);
-		if (ref === this.defaultBranch) return true;
+		if (ref === (await this.defaultBranchName())) return true;
 		const { classic, rules } = await requirements(this.github, this.repository, ref);
 		return classic || rules.some((rule) => GUARDED_RULES.has(string(rule.type)));
 	}

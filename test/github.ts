@@ -15,6 +15,8 @@ export type Issue = {
 	body?: string;
 	comments?: Comment[];
 	closed?: boolean;
+	/** The `state_reason` it was last closed with. */
+	reason?: string;
 	/** When GitHub last saw activity on it; a fixed past date when absent. */
 	updatedAt?: string;
 };
@@ -65,6 +67,8 @@ export type Pull = Issue & {
 	editor?: string;
 	/** Closed by merging it; set with `closed`. */
 	merged?: boolean;
+	/** The repository's issues its body links as closing, GitHub's `closingIssuesReferences`. */
+	closes?: number[];
 	/** Optional squash result supplied by fixtures that model real git merges. */
 	squash?: string;
 	/** The commit a REST merge made. */
@@ -684,6 +688,11 @@ export function fakeGitHub(world: World) {
 						if (nodeId(repo, pull) === variables.id) {
 							if (!scope.repositories.has(`${repo.owner}/${repo.name}`))
 								return json({ errors: [{ type: "NOT_FOUND" }] });
+							// Linked issues need the token's issues permission, as GitHub's do.
+							if (query.includes("closingIssuesReferences") && !scope.permissions.issues)
+								return json({
+									errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }],
+								});
 							if (query.includes("node(id:"))
 								return json({
 									data: {
@@ -712,6 +721,16 @@ export function fakeGitHub(world: World) {
 												? null
 												: { nameWithOwner: holderOf(repo, pull) },
 											autoMergeRequest: autoMergeRequest(pull),
+											closingIssuesReferences: {
+												totalCount: (pull.closes ?? []).length,
+												nodes: (pull.closes ?? []).map((number) => ({
+													number,
+													state: repo.issues.find((issue) => issue.number === number)?.closed
+														? "CLOSED"
+														: "OPEN",
+													repository: { nameWithOwner: `${repo.owner}/${repo.name}` },
+												})),
+											},
 											reviewThreads: page(
 												(pull.threads ?? []).map((thread) => ({
 													isResolved: !!thread.resolved,
@@ -1095,7 +1114,10 @@ export function fakeGitHub(world: World) {
 			if (item[1] === "issues") {
 				if (method === "PATCH") {
 					if (!writes("issues")) return forbidden();
-					if (body.state === "closed") found.closed = true;
+					if (body.state === "closed") {
+						found.closed = true;
+						found.reason = typeof body.state_reason === "string" ? body.state_reason : "completed";
+					}
 				}
 				return json({ number: found.number, title: found.title, state: found.closed ? "closed" : "open" });
 			}
