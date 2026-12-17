@@ -36,10 +36,6 @@ Implementation notes:
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 
-## Required
-
-- [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - provides the warm hosted nightly and remote task-cache hits that `main -> stable` reuses
-
 ## Related
 
 - [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - generalizes the validated `rind` workflow into Quest's shared contract
