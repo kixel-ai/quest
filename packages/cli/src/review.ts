@@ -84,6 +84,7 @@ import {
 	weaker,
 } from "./models";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
+import { localQuotaLimit, recordObservedLimit } from "./provider-quota";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
@@ -2585,6 +2586,8 @@ interface Cli {
 	codexRoute?: CodexRoute;
 	/** Stops the review's CLI turns. */
 	signal?: AbortSignal;
+	/** Clock used for local quota checks and observed-limit timestamps. */
+	now?: () => number;
 	/** The session a failed or cancelled turn had already opened, which spent tokens before it ended. */
 	failed?: string;
 	/** What that failed turn reported spending before it ended, where its CLI reports it. */
@@ -2624,11 +2627,18 @@ async function prepare(
 	cwd: string,
 	userEnv: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
+	model?: string,
+	now: () => number = Date.now,
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
 	const reviewer = CLIS[harness];
 	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
 	installed(reviewer.status[0]!, userEnv);
+	// Skip an exhausted local agy account before spawning status checks or sandboxed turns.
+	if (harness === "agy" && model !== undefined) {
+		const limited = localQuotaLimit(harness, model, userEnv, now());
+		if (limited !== null) throw new ReviewLimitError(harness, limited.until, model);
+	}
 	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
@@ -2702,7 +2712,7 @@ async function prepare(
 	);
 	const withCredentials = { ...connected, ...pick(env, credentials) };
 	const rejected = `${harness} rejected ${names(credentials)}${through}; replace it, or run \`${reviewer.login}\``;
-	const carried = codexRoute && { codexRoute };
+	const carried = { ...(codexRoute && { codexRoute }), now };
 	if (provider && !provider.login)
 		return {
 			harness,
@@ -2777,6 +2787,13 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 	if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
 	if (code !== 0 || reply.error !== undefined) {
 		const error = failure(cli, call, model, reply, stderr, ran, phase);
+		if (error instanceof ReviewLimitError && cli.harness === "agy" && error.until !== null) {
+			try {
+				recordObservedLimit(cli.harness, model, error.until, cli.env, (cli.now ?? Date.now)());
+			} catch {
+				// Best-effort cache: never mask the limit error that drives failover.
+			}
+		}
 		// A rejected login spent nothing; a limit or any other failure may have.
 		const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
 		if (reply.session !== undefined && !rejected) {
@@ -4059,7 +4076,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 		let reply: Reply;
 		let cli: Cli | undefined;
 		try {
-			cli = await prepare(entry.harness, question.cwd, question.env, question.signal);
+			cli = await prepare(entry.harness, question.cwd, question.env, question.signal, entry.model, question.now);
 			const context: Context = {
 				// A question reviews no range.
 				mergeBase: "",
@@ -5890,7 +5907,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	}
 
 	await shared.spendCheck();
-	const cli = await prepare(harness, root, shared.env, shared.signal);
+	const cli = await prepare(harness, root, shared.env, shared.signal, picked.model);
 	await shared.ready();
 
 	const replySchema = schema(earlier.length);

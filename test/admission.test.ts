@@ -332,3 +332,20 @@ test("a probe counts future reservations without repairing the clock or recordin
 	expect(deps.agents.ledger()).toEqual(before);
 	expect([...notices, ...sleeps]).toEqual([]);
 });
+
+test("probe exposes fresh provider quota headroom while keeping ready compute-only", () => {
+	const { deps } = host();
+	deps.quota = () => ({});
+	expect(probe(deps)).not.toHaveProperty("quota");
+
+	const quota = {
+		agy: {
+			remainingPercent: 0,
+			resetsAt: "2030-03-17T17:46:40.000Z",
+			models: { "gemini-4-neon": { remainingPercent: 0, resetsAt: "2030-03-17T17:46:40.000Z" } },
+			updatedAt: "2026-12-17T12:00:00.000Z",
+		},
+	};
+	deps.quota = () => quota;
+	expect(probe(deps)).toMatchObject({ ready: true, reason: null, quota });
+});

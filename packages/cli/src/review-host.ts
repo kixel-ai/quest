@@ -161,7 +161,7 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 	try {
 		// The login check runs in the workspace, not the head's files, and before the head is written, so a reviewer
 		// that cannot run fails first.
-		const cli = await prepare(picked.harness, dir, env);
+		const cli = await prepare(picked.harness, dir, env, undefined, picked.model);
 		const checkout = cli.reviewer.isolated ? root : join(dir, "checkout");
 		if (!cli.reviewer.isolated) exportHead(root, head, checkout, "keep");
 		const replySchema = schema(0);

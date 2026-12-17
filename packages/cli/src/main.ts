@@ -310,7 +310,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"after reserving that much for each agent admitted in the last " +
 				`${PENDING_MS / 60_000} minutes. On macOS the first agent skips the memory check. ` +
 				`Admission also waits while queued CPU charges exceed ${BACKLOG} CPU budgets and the queue head cannot fit. ` +
-				"Use `quest gate admit --probe` for read-only JSON host capabilities, memory in bytes, pending agents, CPU backlog, cpu.pressure (Linux PSI some avg10 and avg60 percentages or null) and readiness. Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
+				"Use `quest gate admit --probe` for read-only JSON host capabilities, memory in bytes, pending agents, CPU backlog, cpu.pressure (Linux PSI some avg10 and avg60 percentages or null), readiness, and optional fresh provider quota headroom (from $XDG_STATE_HOME/quest/provider-quota.json or QUEST_PROVIDER_QUOTA_PATH and active observed 429 limits; ready stays compute-only). Use `quest gate admit --try` to exit 3 when busy instead of waiting. Use `quest gate -- admit` to run an executable named admit.\n\n" +
 				"Wait until the command's CPU charge fits the host's CPU budget, twice its logical CPUs, beside every running " +
 				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +

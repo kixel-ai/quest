@@ -627,6 +627,7 @@ export function setup(
 		"FAKE_TIEBREAK",
 		"FAKE_CROSS_CRASH",
 		"ANTIGRAVITY_CONVERSATION_ID",
+		"QUEST_PROVIDER_QUOTA_PATH",
 	]) {
 		stubEnv(name, undefined);
 	}

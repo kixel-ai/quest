@@ -3935,6 +3935,25 @@ charges `runningCpu` and `queuedCpu`, `backlog`, and `pressure` (Linux CPU PSI
 still exits zero with `ready: false` and `reason` of `memory`, `load` (sustained
 CPU pressure) or `queue` (null when ready).
 
+When fresh local provider quota readings exist, `--probe` also includes an
+optional `quota` map keyed by harness (`claude`, `codex`, `agy`) with
+`remainingPercent` (`0`–`100`), optional `resetsAt`, optional per-model
+`models` entries (`{ remainingPercent, resetsAt? }`), and `updatedAt`. `ready`
+stays scoped to host compute capacity so an exhausted `agy` account still
+accepts Codex and Claude tasks. External host tooling writes
+`$XDG_STATE_HOME/quest/provider-quota.json` (overridable via
+`QUEST_PROVIDER_QUOTA_PATH`) atomically with
+`{ "updatedAt": "<ISO>", "providers": { "<harness>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>", "models"?: { "<model>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>" } } } } }`.
+Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
+expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
+Live `agy` `ReviewLimitError` responses naming an explicit `resetsAt` are also
+cached in `$XDG_STATE_HOME/quest/provider-quota-observed.json` until `resetsAt`
+(unknown-reset throttles are never cached). Before spawning an `agy` backup
+reviewer, tiebreaker, or advisor turn, `quest review` and `quest advise` check
+this combined fresh quota state and short-circuit with `ReviewLimitError` when
+the target model or harness is at `0%`, failing over immediately instead of
+paying a 429 round-trip.
+
 Before dispatch, run `quest gate admit --try` on the target host. On busy
 (exit 3), leave one `quest gate admit` waiting in the background there while
 other work continues. Each success admits one dispatch for five minutes. Admission waits for CPU pressure to ease and the gate queue backlog to drain. The host needs one command's memory budget, min(4 GiB, RAM/4),
@@ -3973,7 +3992,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions including `AFK (unsure)`, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS, architecture and Nix constraints, available models, placement rules and `quest gate admit --probe` capacity, and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS, architecture and Nix constraints, available models, placement rules, `quest gate admit --probe` capacity and fresh provider quota headroom (preferring `agy` headroom for `agy`-led work), and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
 | `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |

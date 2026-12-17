@@ -23,11 +23,13 @@ import { ADVICE as LADDER } from "../packages/cli/src/models";
 import {
 	ABORT_GRACE_MS,
 	ReviewInputError,
+	ReviewLimitError,
 	STATUS_TIMEOUT_MS,
 	UnansweredError,
 	UnrunError,
 	review,
 } from "../packages/cli/src/review";
+import { PROVIDER_QUOTA_PATH_ENV, readProviderQuota, recordObservedLimit } from "../packages/cli/src/provider-quota";
 import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
@@ -651,4 +653,80 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	expect(run.stdout).toContain("recommendation Redesign");
 	writeFileSync(path, "{");
 	expect((await quest("--root", s.repo, "advise", "again")).code).toBe(2);
+});
+
+fakes("quest advise skips exhausted local agy from snapshot or observed 429 without spawning agy", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	const now = Date.parse("2026-11-28T10:00:00Z");
+	const resets = "2026-11-29T00:00:00Z";
+	const snapshot = join(s.bin, "..", "provider-quota.json");
+	writeFileSync(
+		snapshot,
+		JSON.stringify({
+			updatedAt: new Date(now - 60_000).toISOString(),
+			providers: {
+				agy: {
+					remainingPercent: 0,
+					resetsAt: resets,
+					models: { "gemini-4-neon": { remainingPercent: 0, resetsAt: resets } },
+				},
+			},
+		}),
+	);
+	stubEnv(PROVIDER_QUOTA_PATH_ENV, snapshot);
+
+	const fromSnapshot = await asked(s);
+	expect(fromSnapshot.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(fromSnapshot.advised.call.skipped).toEqual([
+		expect.objectContaining({
+			harness: "agy",
+			model: "gemini-4-neon",
+			reason: `usage limit, resets ${resets}`,
+		}),
+	]);
+	expect(s.calls().some((call) => call.argv[0] === "models" || call.argv.includes("--agent"))).toBe(false);
+
+	// Observed 429 cache without snapshot also short-circuits and preserves resetsAt on --harness agy.
+	stubEnv(PROVIDER_QUOTA_PATH_ENV, undefined);
+	expect(recordObservedLimit("agy", "gemini-4-neon", Date.parse(resets), process.env, now)).toBe(true);
+	const fromObserved = await asked(s);
+	expect(fromObserved.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(fromObserved.advised.call.skipped[0]).toMatchObject({
+		harness: "agy",
+		reason: `usage limit, resets ${resets}`,
+	});
+	const direct = await asked(s, { harness: "agy" }).catch((error: unknown) => error);
+	expect(direct).toBeInstanceOf(ReviewLimitError);
+	expect((direct as ReviewLimitError).until).toBe(Date.parse(resets));
+	expect(s.calls().some((call) => call.argv[0] === "models" || call.argv.includes("--agent"))).toBe(false);
+});
+
+agyFakes("a live agy advise 429 caches the observed reset so the next advise skips agy instantly", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_FAILS", "agy");
+	stubEnv("FAKE_LIMITED", "1");
+
+	const first = await asked(s);
+	expect(first.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(first.advised.call.skipped[0]).toMatchObject({
+		harness: "agy",
+		reason: "usage limit, resets 2030-03-17T17:46:40Z",
+	});
+	const agyCallsAfterFirst = s
+		.calls()
+		.filter((call) => call.argv[0] === "models" || call.argv.includes("--agent")).length;
+	expect(agyCallsAfterFirst).toBeGreaterThan(0);
+	expect(readProviderQuota(process.env, Date.parse("2026-11-28T10:00:00Z"))).toMatchObject({
+		agy: { remainingPercent: 0, resetsAt: "2030-03-17T17:46:40.000Z" },
+	});
+
+	// Next call fails over immediately with zero new agy subprocesses.
+	const second = await asked(s);
+	expect(second.advised.entry).toEqual(LADDER.M.models[1]);
+	const agyCallsAfterSecond = s
+		.calls()
+		.filter((call) => call.argv[0] === "models" || call.argv.includes("--agent")).length;
+	expect(agyCallsAfterSecond).toBe(agyCallsAfterFirst);
 });

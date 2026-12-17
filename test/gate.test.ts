@@ -2858,13 +2858,21 @@ test("gate logs CPU pressure waits against the existing host metrics schema", as
 });
 
 test("gate admit --probe prints capacity without reserving, and excludes --try", async () => {
-	const output: string[] = [];
-	const stdout = (line: string) => {
-		output.push(line);
+	const state = tempDir();
+	const quotaFile = join(state, "provider-quota.json");
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("QUEST_PROVIDER_QUOTA_PATH", undefined);
+	const runProbe = async () => {
+		const output: string[] = [];
+		const code = await main(["gate", "admit", "--probe"], {
+			stdout: (line) => output.push(line),
+			stderr: () => {},
+		});
+		return { code, json: JSON.parse(output.join("")) };
 	};
-	const stderr = () => {};
-	expect(await main(["gate", "admit", "--probe"], { stdout, stderr })).toBe(0);
-	expect(JSON.parse(output.join(""))).toMatchObject({
+	const plain = await runProbe();
+	expect(plain.code).toBe(0);
+	expect(plain.json).toMatchObject({
 		os: expect.any(String),
 		arch: expect.any(String),
 		nix: expect.any(Boolean),
@@ -2872,5 +2880,34 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 		pending: expect.any(Number),
 		cpu: { budget: expect.any(Number) },
 	});
-	expect(await main(["gate", "admit", "--probe", "--try"], { stdout, stderr })).toBe(2);
+	expect(plain.json.quota).toBeUndefined();
+
+	const future = new Date(Date.now() + 3_600_000).toISOString();
+	const updatedAt = new Date().toISOString();
+	writeFileSync(
+		quotaFile,
+		JSON.stringify({
+			updatedAt,
+			providers: {
+				agy: {
+					remainingPercent: 82,
+					resetsAt: future,
+					models: { "gemini-4-neon": { remainingPercent: 82, resetsAt: future } },
+				},
+			},
+		}),
+	);
+	stubEnv("QUEST_PROVIDER_QUOTA_PATH", quotaFile);
+	const withQuota = await runProbe();
+	expect(withQuota.code).toBe(0);
+	expect(withQuota.json.quota).toEqual({
+		agy: {
+			remainingPercent: 82,
+			resetsAt: future,
+			models: { "gemini-4-neon": { remainingPercent: 82, resetsAt: future } },
+			updatedAt,
+		},
+	});
+
+	expect(await main(["gate", "admit", "--probe", "--try"], { stdout: () => {}, stderr: () => {} })).toBe(2);
 });

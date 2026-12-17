@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { hostCaller, isoTime, logHostRun } from "./host-runs";
+import { type ProviderQuotaMap, readProviderQuota } from "./provider-quota";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
 import {
@@ -55,6 +56,8 @@ export interface AdmissionDependencies {
 	notice(text: string): void;
 	/** Record a wait, with what held it longest, when this caller opted in to host metrics. */
 	waited?(start: number, end: number, reason: keyof Waited): Promise<void>;
+	/** Fresh per-provider quota headroom exposed by `--probe` without affecting compute `ready`. */
+	quota?(): ProviderQuotaMap;
 }
 
 /** A launcher holds its admission until it exits. A coordinator can decline to wait. */
@@ -65,7 +68,9 @@ export interface AdmissionOptions {
 
 /** Read current capacity without claiming a slot or repairing ledger timestamps. */
 export function probe(deps: AdmissionDependencies) {
-	return capacity(deps, pendingAgents(deps.agents).length);
+	const result = capacity(deps, pendingAgents(deps.agents).length);
+	const quota = deps.quota?.();
+	return quota !== undefined && Object.keys(quota).length > 0 ? { ...result, quota } : result;
 }
 
 function capacity(deps: AdmissionDependencies, pending: number) {
@@ -173,6 +178,7 @@ export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) 
 		limits,
 		agents: entryHost(agentsDirectory(gate)),
 		notice,
+		quota: () => readProviderQuota(env, Date.now()),
 		waited: consent
 			? (start, end, reason) =>
 					consent(() =>
