@@ -3,6 +3,7 @@
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
 import { SIZES, storedSize } from "./doc";
+import type { SpendStatus } from "./spend";
 import {
 	ACCEPTED_BY,
 	type CarriedRun,
@@ -198,6 +199,8 @@ export interface Status {
 	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
 	 */
 	afkUnsure?: number;
+	/** Non-coordinator lifetime PR spend against its per-size cap, when Kixel Quest query access is configured. */
+	spend?: SpendStatus;
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
@@ -766,6 +769,20 @@ const statusFields = shape<Status>({
 	signals: list(shape<Signal>({ kind: oneOf(["finding", "decision"]), url: string, author: string, text: string })),
 	// A server older than this field sends none, which prints no `afk-unsure` line.
 	afkUnsure: maybe(count),
+	spend: maybe(
+		shape<SpendStatus>({
+			usd: (value, at) =>
+				typeof value === "number" && Number.isFinite(value) && value >= 0
+					? value
+					: fail(at, "a non-negative number"),
+			cap: (value, at) =>
+				typeof value === "number" && Number.isFinite(value) && value > 0
+					? value
+					: fail(at, "a positive number"),
+			size: nullable(oneOf(SIZES)),
+			exceeded: boolean,
+		}),
+	),
 	holds: list(
 		shape<HoldFact>({
 			label: string,

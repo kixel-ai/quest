@@ -159,7 +159,8 @@ import { waitForActivity, waitForLanding, WaitTimeout } from "./wait";
 import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
-import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
+import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query, queryConfigured } from "./query";
+import { readPullSpends, spendKey } from "./spend";
 import { ciPost } from "./ci-post";
 import { ciRun } from "./ci-run";
 import { iterateEntry, knownWriters, readPullWriters } from "./writers";
@@ -216,8 +217,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		quota,
 	});
 	const postingDeps = { env: process.env, fetch: globalThis.fetch, now: Date.now };
+	const spendDeps = { env: process.env, fetch: globalThis.fetch, warn };
 	const forge = (quota?: GitHubDependencies["quota"], signal?: AbortSignal) =>
-		new GitHubForge(reading({ ...cancellable(github(quota), signal), localHistory: localHistory(root()) }));
+		new GitHubForge(
+			reading({
+				...cancellable(github(quota), signal),
+				localHistory: localHistory(root()),
+				...(queryConfigured(spendDeps.env) && { spend: (pulls) => readPullSpends(pulls, spendDeps) }),
+			}),
+		);
 	/** `deps` with its waits and requests ended by `signal`, so an interrupt stops a lookup backing off at once. */
 	const cancellable = <D extends { fetch: typeof fetch; sleep(milliseconds: number): Promise<unknown> }>(
 		deps: D,
@@ -1316,7 +1324,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
-				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them. " +
+				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them; and, when Kixel Quest query access is configured, a spend line `<usd>/<cap> ok|exceeded` comparing non-coordinator PR spend against its per-size cap (XS $15, S $25, M $60, L $100, XL $150, plus maintainer cap approvals). " +
 				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -2480,6 +2488,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								identify: (dir: string, base: string, branch: string) =>
 									pullOn(dir, base, branch, github).catch(() => null),
 							}),
+							spend: async (pull) => {
+								const found = await readPullSpends(
+									[
+										{
+											repository: pull.repository,
+											repositoryId: pull.repositoryId,
+											number: pull.number,
+										},
+									],
+									spendDeps,
+								);
+								return found.get(spendKey(pull.repository, pull.number)) ?? null;
+							},
 							queue: (session) => started.push(session),
 						},
 					);

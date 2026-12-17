@@ -369,13 +369,60 @@ async function readRequiredPosters(
  * reviewed, which a carried head keeps after a push; an optional reviewer's, and one posted under a person's account,
  * are left out.
  */
+/**
+ * Conversation comments, review bodies, and inline review comments on `pull` posted by verified non-bot accounts in
+ * `writers`, sorted chronologically (oldest first) before any prompt truncation.
+ */
+export function verifiedWriterComments(
+	pull: Activity,
+	writers: ReadonlySet<string>,
+): { login: string; at: string; on?: string; body: string }[] {
+	const rows: { row: ObjectValue; at: unknown; on?: string }[] = [
+		...pull.comments.map((row) => ({ row, at: row.createdAt })),
+		...pull.reviews.map((row) => ({ row, at: row.submittedAt })),
+	];
+	for (const thread of pull.reviewThreads) {
+		const path = typeof thread.path === "string" && thread.path !== "" ? thread.path : undefined;
+		const on = path === undefined ? undefined : typeof thread.line === "number" ? `${path}:${thread.line}` : path;
+		for (const row of array(object(thread.comments).nodes)) rows.push({ row, at: row.createdAt, on });
+	}
+	const found: { login: string; at: string; on?: string; body: string }[] = [];
+	for (const { row, at, on } of rows) {
+		const body = typeof row.body === "string" ? row.body.trim() : "";
+		const user = row.author == null ? null : object(row.author);
+		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
+		const who = string(user.login);
+		if (!writers.has(who)) continue;
+		found.push({ login: who, at, ...(on !== undefined && { on }), body });
+	}
+	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/**
+ * Raw top-level conversation comment bodies on `pull` posted by verified non-bot accounts in `writers`, sorted
+ * chronologically (oldest first). Preserves leading indentation (so indented code examples cannot match) and excludes
+ * review bodies and inline review comments (including pending review drafts).
+ */
+export function verifiedWriterConversationBodies(pull: Activity, writers: ReadonlySet<string>): string[] {
+	const found: { at: string; body: string }[] = [];
+	for (const row of pull.comments) {
+		const body = typeof row.body === "string" ? row.body : "";
+		const at = row.createdAt;
+		const user = row.author == null ? null : object(row.author);
+		if (body.trim() === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
+		if (!writers.has(string(user.login))) continue;
+		found.push({ at, body });
+	}
+	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((entry) => entry.body);
+}
+
 export async function readSignals(
 	client: GitHubReader,
 	repository: Repository,
 	numbers: number[],
 	carried?: ReadonlyMap<number, Carried>,
 	options?: { unreadable?: UnreadableAccess },
-): Promise<Map<number, { head: string; signals: Signal[] }>> {
+): Promise<Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>> {
 	const pulls = await readActivity(client, repository, numbers);
 	for (const [number, pull] of pulls)
 		if (pull.moved) throw new Error(`the head of PR #${number} changed while it was read; retry`);
@@ -390,12 +437,13 @@ export async function readSignals(
 		),
 	]);
 	const writers = await writersOf(client, repository, actors, options?.unreadable);
-	const read = new Map<number, { head: string; signals: Signal[] }>();
-	const byPull = new Map<number, { pull: Activity; found: Found[] }>();
+	const read = new Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>();
+	const byPull = new Map<number, { pull: Activity; found: Found[]; writerBodies: string[] }>();
 	const needed = new Map<string, { key: string; number: number; commit: string }>();
 	for (const [number, pull] of pulls) {
 		const found = signals(pull, writers, carried?.get(number));
-		byPull.set(number, { pull, found });
+		const writerBodies = verifiedWriterConversationBodies(pull, writers);
+		byPull.set(number, { pull, found, writerBodies });
 		// Only a commit with a bot's finding pays for reading which accounts post the checks its base requires.
 		for (const { poster, commit } of found) {
 			if (!poster || !commit) continue;
@@ -404,7 +452,7 @@ export async function readSignals(
 		}
 	}
 	const required = await readRequiredPosters(client, repository, [...needed.values()]);
-	for (const [number, { pull, found }] of byPull) {
+	for (const [number, { pull, found, writerBodies }] of byPull) {
 		read.set(number, {
 			head: pull.head,
 			signals: found
@@ -414,6 +462,7 @@ export async function readSignals(
 						(!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster)),
 				)
 				.map(({ kind, url, author, text }) => ({ kind, url, author, text })),
+			writerBodies,
 		});
 	}
 	return read;

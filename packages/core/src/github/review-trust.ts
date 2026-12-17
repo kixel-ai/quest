@@ -24,7 +24,7 @@ import {
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { history } from "./history";
-import { pullAuthor, writersOf } from "./signals";
+import { pullAuthor, verifiedWriterComments, verifiedWriterConversationBodies, writersOf } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -223,52 +223,37 @@ export function boundComments(comments: WriterComment[], budget = WRITER_COMMENT
 
 /**
  * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
- * now, oldest first: what the shared review rules count as settling a decision, read here since a reviewer's sandbox
- * has no network to verify them.
+ * now, oldest first, before prompt truncation, alongside raw top-level conversation comment bodies for spend approvals.
  */
-export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
+export async function rawWriterComments(
+	github: GitHubReader,
+	pr: PullRequest,
+): Promise<{ comments: WriterComment[]; spendBodies: string[] }> {
 	const activity = (await readActivity(github, pr, [pr.number])).get(pr.number)!;
 	if (activity.moved) throw new Error(`the head of PR #${pr.number} changed while it was read; retry`);
-	const rows: { row: ObjectValue; at: unknown; on?: string }[] = [
-		...activity.comments.map((row) => ({ row, at: row.createdAt })),
-		...activity.reviews.map((row) => ({ row, at: row.submittedAt })),
+	const actors = [
+		...activity.comments.map((row) => ({ actor: row.author, association: row.authorAssociation })),
+		...activity.reviews.map((row) => ({ actor: row.author, association: row.authorAssociation })),
+		...activity.reviewThreads.flatMap((thread) =>
+			array(object(thread.comments).nodes).map((row) => ({
+				actor: row.author,
+				association: row.authorAssociation,
+			})),
+		),
 	];
-	for (const thread of activity.reviewThreads) {
-		const path = string(thread.path);
-		const on = typeof thread.line === "number" ? `${path}:${thread.line}` : path;
-		for (const row of array(object(thread.comments).nodes)) rows.push({ row, at: row.createdAt, on });
-	}
-	const eligible: {
-		login: string;
-		at: string;
-		on?: string;
-		body: string;
-		actor: ObjectValue;
-		association: unknown;
-	}[] = [];
-	for (const { row, at, on } of rows) {
-		const body = typeof row.body === "string" ? row.body.trim() : "";
-		const user = row.author == null ? null : object(row.author);
-		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
-		eligible.push({
-			login: string(user.login),
-			at,
-			...(on !== undefined && { on }),
-			body,
-			actor: user,
-			association: row.authorAssociation,
-		});
-	}
-	const writers = await writersOf(
-		github,
-		pr,
-		eligible.map(({ actor, association }) => ({ actor, association })),
-		"contributor",
-	);
-	const found = eligible
-		.filter(({ login }) => writers.has(login))
-		.map(({ login, at, on, body }) => ({ login, at, ...(on !== undefined && { on }), body }));
-	return boundComments(found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)));
+	const writers = await writersOf(github, pr, actors, "contributor");
+	return {
+		comments: verifiedWriterComments(activity, writers),
+		spendBodies: verifiedWriterConversationBodies(activity, writers),
+	};
+}
+
+/**
+ * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
+ * now, oldest first, bounded for reviewer prompts.
+ */
+export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
+	return boundComments((await rawWriterComments(github, pr)).comments);
 }
 
 /** The most files GitHub's compare API lists. */

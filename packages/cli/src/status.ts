@@ -52,6 +52,11 @@ function statusRecords(status: Status): string[] {
 		),
 		...status.signals.map((s) => `signal ${s.kind} ${s.url} ${s.author}: ${s.text}`),
 		...(status.afkUnsure ? [`afk-unsure ${status.afkUnsure}`] : []),
+		...(status.spend === undefined
+			? []
+			: [
+					`spend ${status.spend.usd.toFixed(2)}/${status.spend.cap.toFixed(2)} ${status.spend.exceeded ? "exceeded" : "ok"}${status.spend.size ? ` (${status.spend.size})` : ""}`,
+				]),
 		...(status.holds.length
 			? status.holds.map(
 					(hold) =>

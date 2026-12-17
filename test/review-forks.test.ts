@@ -750,7 +750,9 @@ fakes(
 			expect(url.pathname).toBe("/api/query");
 			if (new Headers(init?.headers).get("authorization") !== "Bearer reader")
 				return new Response("unauthorized\n", { status: 401 });
-			asked.push(String(init?.body));
+			const sql = String(init?.body);
+			if (sql.includes("FROM v_session_pulls")) return new Response("");
+			asked.push(sql);
 			return new Response(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
 		});
 		const sonnet = ["--root", s.repo, "review", "--new", "--harness", "claude", "--model", "claude-sonnet-5-5"];
