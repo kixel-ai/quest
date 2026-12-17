@@ -2773,8 +2773,7 @@ held within `XS`..`XL`:
 the first byte of `sha256("review:<owner/repo>#<number>")` below 64 moves down, 64
 to 127 up, so every round and host of a PR draws the same, and the report names
 the move on an `explored -1` or `explored +1` line. A branch with no PR yet draws
-none. Readouts credit each round to the level it posts, so no field goes on the
-wire. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
+none. Session records include the draw in `routing.experiments`. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
 later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
@@ -2793,8 +2792,8 @@ its usage limit) or explicitly declines with `reviewed=false`:
 | `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` high |
 | `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` high | `gemini-4-neon` high |
 
-Each primary rung is stronger than the one below, and no level runs Opus at
-`low`.
+At effective level `XL`, an independent quarter of PRs run Opus at `xhigh`
+unless the run specifies `--harness` or `--effort`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -2924,7 +2923,8 @@ review rules (`assets/REVIEW.md`), the base's `REVIEW.md`, if any (which adds to
 them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. `codex exec --output-schema`
-reads the change and reports the verdict in the same turn. Claude Code runs
+reads the change and reports the verdict in the same turn. Claude Code does
+the same on an independent quarter of PRs. Otherwise it runs
 `/code-review <effort> <merge-base>...HEAD`, then reports in the same session
 without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative

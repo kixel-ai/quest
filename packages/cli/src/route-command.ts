@@ -57,6 +57,7 @@ export function routeOptions({
 		picked: { harness, model, effort },
 		arm,
 		cohort,
+		...(arm !== null && cohort !== null && { experiments: { [cohort]: arm } }),
 		passed,
 	};
 }

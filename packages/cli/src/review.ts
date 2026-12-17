@@ -1,7 +1,7 @@
 // `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
 // picked by the PR's size from the lists in `models.ts`, in its own session.
 //
-// The first round reviews the full range and reports findings in one Codex turn,
+// The first round reviews the full range and reports findings in one turn,
 // or Claude Code's /code-review followed by a report in that session.
 // Later rounds start a fresh session with the new head, the rules, the open
 // findings, and the author's responses, checking only
@@ -27,6 +27,10 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
+	CLAUDE_ASK,
+	XL_OPUS_XHIGH,
+	REVIEW_SHIFT,
+	drawExperiment,
 	SIZES,
 	type Size,
 	type SeatRole,
@@ -72,6 +76,7 @@ import {
 	fill,
 	higher,
 	outrankable,
+	reviewLadder,
 	reviewShift,
 	shifted,
 	unfit,
@@ -467,8 +472,8 @@ export function pickReviewer(
 	level: Size,
 	choice: Choice,
 	avoided: (entry: Model) => boolean,
+	list = REVIEWS[level].models,
 ): { picked: ReviewModel; at: number } {
-	const list = REVIEWS[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
 	const first = choice.harness === undefined ? undefined : ours[0];
@@ -503,15 +508,14 @@ interface Lineup {
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
  * avoided ones are, to fill its seats, is a usage error.
  */
-function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
-	const ladder = REVIEWS[level];
+function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean, ladder = REVIEWS[level]): Lineup {
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
 			const { picked } = pickReviewer(level, choice, avoided);
 			return { ladder: { seats: 1, models: [picked] }, named: picked };
 		}
 		if (choice.model === undefined && choice.effort === undefined) return { ladder };
-		const { picked, at } = pickReviewer(level, choice, avoided);
+		const { picked, at } = pickReviewer(level, choice, avoided, ladder.models);
 		const rest = ladder.models.filter((_, i) => i !== at);
 		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, named: picked };
 	})();
@@ -4211,7 +4215,8 @@ async function reviewHead(
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
 	// Drawn from the PR, so every round and host of it reviews at the same level; a branch with no PR yet draws none.
-	const explored: Shift = pull === undefined ? 0 : reviewShift(`${pull.repository}#${pull.number}`);
+	const draw = pull && reviewShift(`${pull.repository}#${pull.number}`);
+	const explored = draw?.shift ?? 0;
 
 	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const {
@@ -4623,7 +4628,8 @@ async function reviewHead(
 		};
 	}
 
-	const lineup = seating(level, options, avoided);
+	const { ladder, xl } = reviewLadder(level, auto && options.effort === undefined ? draw?.key : undefined);
+	const lineup = seating(level, options, avoided, ladder);
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: Model) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -4650,11 +4656,20 @@ async function reviewHead(
 	};
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
-	const routing = (entry: ReviewModel): Routing => ({
+	const routing = (entry: ReviewModel, opening: Opening): Routing => ({
 		size: level,
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
+		...(draw && {
+			experiments: {
+				[REVIEW_SHIFT.id]: draw.arm,
+				...(entry.harness === "claude" && {
+					...(xl && { [XL_OPUS_XHIGH.id]: xl }),
+					...("full" in opening && { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, draw.key) }),
+				}),
+			},
+		}),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
@@ -5505,7 +5520,7 @@ interface Shared {
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
 	/** What a seat running `entry` was routed for. */
-	routing?: (entry: ReviewModel) => Routing;
+	routing?: (entry: ReviewModel, opening: Opening) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
@@ -5569,6 +5584,7 @@ interface FreshRound {
 	/** Where the reviewer reads the head. */
 	cwd: string;
 	opening: Opening;
+	direct?: boolean;
 	/** The findings the round settles, numbered from `first`. */
 	earlier: Finding[];
 	first: number;
@@ -5615,7 +5631,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	try {
 		let prompt: string;
 		if ("later" in opening) prompt = opening.later;
-		else if (reviewer.review) {
+		else if (reviewer.review && !round.direct) {
 			await step(reviewer.review(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
 			prompt = reportPrompt(opening.full.head, earlier, first);
 		} else prompt = reviewPrompt(opening.full, "schema");
@@ -5782,7 +5798,9 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				}),
 			};
 		}
+		const routing = shared.routing?.(picked, opening);
 		ran = await freshRound({
+			direct: routing?.experiments?.[CLAUDE_ASK.id] === "B",
 			cli,
 			harness,
 			context,
@@ -5807,7 +5825,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 							end: Math.max(started, Date.now()),
 						},
 					}),
-					...(shared.routing && { routing: shared.routing(picked) }),
+					...(routing && { routing }),
 				}),
 		});
 	} finally {

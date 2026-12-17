@@ -641,6 +641,7 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 		arm: "B",
 		cohort: "m-writer-effort",
+		experiments: { "m-writer-effort": "B" },
 		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
 	});
 	expect(readRouting(env, "codex", "parent")).toBeNull();

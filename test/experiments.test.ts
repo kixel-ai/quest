@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { EXPERIMENTS, WRITER_EXPERIMENTS, parse, parseRouting, SIZES } from "@kixel-ai/quest-core/core";
+import {
+	CLAUDE_ASK,
+	XL_OPUS_XHIGH,
+	drawExperiment,
+	EXPERIMENTS,
+	WRITER_EXPERIMENTS,
+	parse,
+	parseRouting,
+	SIZES,
+} from "@kixel-ai/quest-core/core";
 import { HARNESSES } from "../packages/cli/src/harness";
 import { WRITER_MODELS, questWriters, reviewShift } from "../packages/cli/src/models";
 
@@ -31,7 +40,7 @@ test("routing accepts independent assignments and rejects malformed maps", () =>
 
 test("every first byte preserves the original writer and reviewer draws", () => {
 	const byte = (key: string) => createHash("sha256").update(key).digest()[0]!;
-	const seen = [new Set<number>(), new Set<number>()] as const;
+	const seen = [new Set<number>(), new Set<number>(), new Set<number>(), new Set<number>()] as const;
 	for (let i = 0; seen.some((s) => s.size < 256); i++) {
 		const path = `quest/m1/π-${i}.md`,
 			key = `owner/repo#${i + 1}`;
@@ -42,7 +51,15 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 				expect(questWriters(parse(path, `# [${size}] Test\n`)).arm).toBe(
 					WRITER_EXPERIMENTS.some((e) => e.sizes[0] === size) ? (writer < 64 ? "B" : "A") : null,
 				);
-		expect(reviewShift(key)).toBe(review < 64 ? -1 : review < 128 ? 1 : 0);
+		expect(reviewShift(key).shift).toBe(review < 64 ? -1 : review < 128 ? 1 : 0);
+		for (const [pilot, prefix, bytes] of [
+			[CLAUDE_ASK, "claude-ask", seen[2]],
+			[XL_OPUS_XHIGH, "xl-opus-xhigh", seen[3]],
+		] as const) {
+			const digest = byte(`${prefix}:${key}`);
+			expect(drawExperiment(pilot, key)).toBe(digest < 64 ? "B" : "A");
+			bytes.add(digest);
+		}
 		seen[0].add(writer);
 		seen[1].add(review);
 	}

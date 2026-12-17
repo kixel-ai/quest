@@ -441,4 +441,12 @@ export {
 } from "./queue";
 export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";
-export { type Experiment, EXPERIMENTS, WRITER_EXPERIMENTS, REVIEW_SHIFT, drawExperiment } from "./experiments";
+export {
+	type Experiment,
+	EXPERIMENTS,
+	WRITER_EXPERIMENTS,
+	REVIEW_SHIFT,
+	CLAUDE_ASK,
+	XL_OPUS_XHIGH,
+	drawExperiment,
+} from "./experiments";

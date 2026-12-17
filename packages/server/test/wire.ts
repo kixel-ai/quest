@@ -16,7 +16,6 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
-	records: "experiments";
 	reviews: "risk";
 };
 
@@ -236,6 +235,7 @@ export const CANONICAL = {
 						picked: seat,
 						arm: "A",
 						cohort: "m-writer-effort",
+						experiments: { "m-writer-effort": "A" },
 						planAdvice: true,
 						passed: [{ harness: "codex", model: "gpt-6.2-astra", effort: "high", reason: "limited" }],
 					},

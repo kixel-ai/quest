@@ -796,6 +796,14 @@ test.each([
 			branch: "fix/y",
 			role: "reviewing",
 			base: { repository: "ann/proj", id: 9 },
+			routing: {
+				size: "M",
+				picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+				arm: null,
+				cohort: null,
+				passed: [],
+				experiments: { "review-shift": "nominal", "claude-ask": "B" },
+			},
 		},
 		env,
 	);
@@ -819,6 +827,7 @@ test.each([
 	if (now !== "ann/proj") expect(read).not.toContain("/repos/ann/proj/pulls");
 	const upload = parseUpload(pass.uploads[0]!.body);
 	expect(upload.repositoryId).toBe(9);
+	expect(upload.records[0]?.routing?.experiments).toEqual({ "review-shift": "nominal", "claude-ask": "B" });
 	expect(upload.records.map((r) => [r.repository, r.session, r.pulls])).toEqual([[now, "rev", [3]]]);
 });
 
@@ -2337,8 +2346,14 @@ test.each([
 			{ harness: "agy", model: "gemini-4-neon", effort: "high", reason: "missing" },
 		],
 	},
-	{ flags: ["--arm", "B", "--cohort", "m-writer-effort"], arm: "B", cohort: "m-writer-effort", passed: [] },
-] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed">)[])(
+	{
+		flags: ["--arm", "B", "--cohort", "m-writer-effort"],
+		arm: "B",
+		cohort: "m-writer-effort",
+		experiments: { "m-writer-effort": "B" },
+		passed: [],
+	},
+] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed" | "experiments">)[])(
 	"a delegated child records its brief's routing and the sender attaches it to that child's record",
 	async ({ flags, ...assignment }) => {
 		const env = home();

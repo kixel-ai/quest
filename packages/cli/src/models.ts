@@ -2,7 +2,7 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import { REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core/core";
+import { XL_OPUS_XHIGH, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core/core";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
@@ -77,7 +77,7 @@ export interface Ladder<T extends Model = Model> {
 /**
  * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
  * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
- * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra, and Opus caps at
+ * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra, and Opus defaults to
  * `high` for reviews (`xhigh` `/code-review` runs burned disproportionate Claude quota). Neon has very low refute
  * rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were refuted, so
  * it never reviews.
@@ -90,12 +90,26 @@ export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XL: { seats: 2, models: [astra("xhigh"), opus("high"), neon("high")] },
 };
 
+/** The treatment seat advertised to reviewer hosts. */
+export const XL_OPUS = opus("xhigh");
+
+/** Apply the effort pilot to the effective ladder before ranking and choosing seats. */
+export function reviewLadder(level: Size, key?: string) {
+	const ladder = REVIEWS[level];
+	const xl = key && XL_OPUS_XHIGH.sizes.includes(level) ? drawExperiment(XL_OPUS_XHIGH, key) : undefined;
+	if (xl !== "B") return { ladder, xl };
+	const models = ladder.models.map((entry) => (entry.harness === "claude" ? XL_OPUS : entry));
+	return { ladder: { ...ladder, models }, xl };
+}
+
 /** How many rungs a PR's review moves from its nominal level, to measure the rungs beside it. */
 export type Shift = -1 | 0 | 1;
 
 /** Draw once per PR across rounds and hosts. */
-export const reviewShift = (key: string): Shift =>
-	(({ down: -1, nominal: 0, up: 1 }) as const)[drawExperiment(REVIEW_SHIFT, key)];
+export function reviewShift(key: string) {
+	const arm = drawExperiment(REVIEW_SHIFT, key);
+	return { key, arm, shift: ({ down: -1, nominal: 0, up: 1 } as const)[arm] };
+}
 
 /** `level` moved `shift` rungs, held within XS..XL. */
 export const shifted = (level: Size, shift: Shift): Size =>

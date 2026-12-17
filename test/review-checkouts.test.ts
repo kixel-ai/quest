@@ -691,3 +691,66 @@ fakes.each([
 		expect(prompt).not.toContain("Check only what changed since");
 	},
 );
+
+fakes.each([
+	{
+		number: 1,
+		size: "XL",
+		shift: "nominal",
+		ask: "A",
+		xl: null,
+		effort: "high",
+		override: "medium",
+	},
+	{ number: 41, size: "L", shift: "up", ask: "B", xl: "B", effort: "xhigh" },
+	{
+		number: 7,
+		size: "XL",
+		shift: "nominal",
+		ask: "A",
+		xl: "A",
+		effort: "high",
+	},
+	{ number: 14, size: "XL", shift: "down", ask: "B", xl: null, effort: "high" },
+	{
+		number: 1,
+		size: "XL",
+		shift: "nominal",
+		ask: "A",
+		xl: null,
+		effort: "high",
+		harness: "claude",
+	},
+] as const)("Claude pilots run and record only eligible treatments %p", async (row) => {
+	const s = setup(null);
+	const queued: Started[] = [];
+	const { number, size, shift, ask, xl, effort } = row;
+	await review(
+		{
+			root: s.repo,
+			size,
+			...("override" in row && { effort: row.override }),
+			...("harness" in row && { harness: row.harness }),
+		},
+		{
+			env: process.env,
+			queue: (session) => queued.push(session),
+			posting: async () => ({
+				repository: "acme/widget",
+				repositoryId: 1,
+				number,
+			}),
+		},
+	);
+	const turns = at(s.calls(), effort, "claude");
+	expect(turns).toHaveLength(ask === "B" ? 1 : 2);
+	expect(turns[0]!.stdin.startsWith("/code-review ")).toBe(ask === "A");
+	expect(turns[0]!.argv.includes("--json-schema")).toBe(ask === "B");
+	expect(queued.find((q) => q.harness === "claude")?.routing?.experiments).toEqual({
+		"review-shift": shift,
+		"claude-ask": ask,
+		...(xl && { "xl-opus-xhigh": xl }),
+	});
+	if (!("harness" in row))
+		expect(queued.find((q) => q.harness === "codex")?.routing?.experiments).toEqual({ "review-shift": shift });
+});

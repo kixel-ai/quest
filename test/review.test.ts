@@ -89,7 +89,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 
 	// A quarter of PRs review a rung down and a quarter a rung up, drawn per PR so every round of it draws the same.
 	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
-	const share = (shift: number) => pulls.filter((pull) => reviewShift(pull) === shift).length / pulls.length;
+	const share = (shift: number) => pulls.filter((pull) => reviewShift(pull).shift === shift).length / pulls.length;
 	for (const [shift, expected] of [
 		[-1, 0.25],
 		[1, 0.25],
@@ -99,9 +99,9 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	}
 	// The first byte of sha256("review:<PR>"), as `sha256sum` gives it: #1002's 0x0c moves down, acme/widget#6's
 	// 0x71 up, and #999's 0xb2 stays.
-	expect(reviewShift("kixel-ai/quest#1002")).toBe(-1);
-	expect(reviewShift("acme/widget#6")).toBe(1);
-	expect(reviewShift("kixel-ai/quest#999")).toBe(0);
+	expect(reviewShift("kixel-ai/quest#1002").shift).toBe(-1);
+	expect(reviewShift("acme/widget#6").shift).toBe(1);
+	expect(reviewShift("kixel-ai/quest#999").shift).toBe(0);
 	expect(SIZES.map((level) => [shifted(level, -1), shifted(level, 1)])).toEqual([
 		["XS", "S"],
 		["XS", "M"],

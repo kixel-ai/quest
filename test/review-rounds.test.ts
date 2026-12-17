@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
 import type { Size } from "../packages/core/src/core";
-import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
+import { type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -1160,4 +1160,31 @@ fakes("an acceptance no status attests leaves the checkpoint locked", async () =
 	} finally {
 		unstubAllGlobals();
 	}
+});
+
+fakes("a later Claude round keeps the effort draw and skips the whole-change draw", async () => {
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
+	const s = setup(null);
+	const queued: Started[] = [];
+	const run = () =>
+		review(
+			{ root: s.repo, size: "XL" },
+			{
+				env: process.env,
+				queue: (session) => queued.push(session),
+				posting: async () => ({
+					repository: "acme/widget",
+					repositoryId: 1,
+					number: 1,
+				}),
+			},
+		);
+	await run();
+	write(s.repo, "src/lib.ts", "export const x = 10;\n");
+	git(s.repo, "commit", "-qam", "update");
+	await run();
+	expect(queued.filter((q) => q.harness === "claude").map((q) => q.routing?.experiments)).toEqual([
+		{ "review-shift": "nominal", "claude-ask": "A", "xl-opus-xhigh": "B" },
+		{ "review-shift": "nominal", "xl-opus-xhigh": "B" },
+	]);
 });

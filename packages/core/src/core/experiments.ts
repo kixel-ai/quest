@@ -56,8 +56,28 @@ export const REVIEW_SHIFT = {
 	],
 } as const satisfies Experiment;
 
-/** All active draws, including those a legacy client cannot record. */
-export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_SHIFT] as const;
+const reviewer = <const Id extends string>(id: Id, sizes: readonly Size[], treatment: string, control: string) =>
+	({
+		id,
+		surface: "reviewer",
+		sizes,
+		control: "A",
+		hashPrefix: id,
+		start: "2026-12-17",
+		arms: [
+			{ arm: "B", share: 64, label: treatment },
+			{ arm: "A", share: 192, label: control },
+		],
+	}) as const satisfies Experiment;
+
+/** How Claude reads the whole change on its first round. */
+export const CLAUDE_ASK = reviewer("claude-ask", SIZES, "direct ask", "/code-review");
+
+/** Claude effort on the effective XL review ladder. */
+export const XL_OPUS_XHIGH = reviewer("xl-opus-xhigh", ["XL"], "opus xhigh", "opus high");
+
+/** All active draws. */
+export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_SHIFT, CLAUDE_ASK, XL_OPUS_XHIGH] as const;
 
 /** Draw from the bare quest path or a domain-separated PR key. */
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {
