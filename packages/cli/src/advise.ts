@@ -384,7 +384,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		const state = loadState(path, branch);
 		const dir = join(common, "quest", "advise", "schema");
 		mkdirSync(dir, { recursive: true });
-		// The diff files the Codex advisor reads, kept out of the checkout.
+		// The diff files the Claude advisor reads, kept out of the checkout.
 		const scratch = mkdtempSync(join(dir, "diffs-"));
 		const now = deps.now ?? Date.now;
 		const start = now();
@@ -410,17 +410,31 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 					task: "advise",
 					// A failed turn, as agy's on a dropped connection, leaves the next advisor to answer, unless interrupted.
 					failover: true,
+					now,
 					...(deps.signal !== undefined && { signal: deps.signal }),
 					parse: parseAdvice,
 				});
 			} finally {
 				// A clock stepped back mid-call would otherwise end the record before it starts, which the store refuses.
 				const end = Math.max(start, now());
-				const sessions: AdviseSession[] = spent.flatMap(({ entry, usage, session }) =>
-					session === undefined
+				const attempted = spent.flatMap((each) =>
+					each.session === undefined
 						? []
-						: [{ harness: entry.harness, model: entry.model, effort: entry.effort, session, usage }],
+						: [
+								{
+									session: {
+										harness: each.entry.harness,
+										model: each.entry.model,
+										effort: each.entry.effort,
+										session: each.session,
+										usage: each.usage,
+									} satisfies AdviseSession,
+									start: each.start,
+									end: Math.max(each.start, each.end),
+								},
+							],
 				);
+				const sessions = attempted.map((each) => each.session);
 				if (sessions.length > 0) {
 					const call: Call = {
 						start: new Date(start).toISOString(),
@@ -437,17 +451,17 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 					state.calls.push(call);
 					save(path, state);
 					kept = call;
-					for (const session of sessions)
+					for (const { session, start: sessionStart, end: sessionEnd } of attempted)
 						deps.queue({
 							harness: session.harness,
 							session: session.session,
 							cwd: root,
-							start,
+							start: sessionStart,
 							branch,
 							pull: call.pull,
 							...(pull?.fork && { base: pull.fork }),
 							role: "advising",
-							...(session.harness === "agy" && { untracked: untracked(session, end) }),
+							...(session.harness === "agy" && { untracked: untracked(session, sessionEnd) }),
 						});
 				}
 			}

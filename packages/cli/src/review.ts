@@ -91,16 +91,20 @@ import type { Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
 	type CrossRuling,
+	DISPUTE_SCHEMA,
 	TIEBREAK_SCHEMA,
 	type Tiebreak,
 	crossPrompt,
+	disputePrompt,
 	disputed,
 	findingId,
 	needsDecision,
 	openIndexed,
 	parseCross,
+	parseDispute,
 	parseTiebreak,
 	ruled,
+	ruledDisputes,
 	tiebreakPrompt,
 } from "./tiebreak";
 import { type WriterComment, securityFinding } from "@kixel-ai/quest-core/github/review-trust";
@@ -3983,6 +3987,8 @@ export interface Question<T = unknown, E extends Model = ReviewModel> {
 	skipped?: Skip[];
 	/** Whether a turn that fails, as on a dropped connection, passes the question to the next model, as an unusable reply does. */
 	failover?: boolean;
+	/** Clock for per-attempt timestamps; defaults to `Date.now`. */
+	now?: () => number;
 	/** The reply's value, throwing when it is unusable, which passes the question to the next model. */
 	parse(value: unknown): T;
 }
@@ -3996,7 +4002,7 @@ export interface Answer<T = unknown, E extends Model = ReviewModel> {
 	session: string;
 	value: T;
 	usage: Omit<Usage, "turn"> | null;
-	spent: { entry: E; usage: Omit<Usage, "turn"> | null; session?: string }[];
+	spent: { entry: E; usage: Omit<Usage, "turn"> | null; session?: string; start: number; end: number }[];
 }
 
 /**
@@ -4026,7 +4032,9 @@ export async function ask<T, E extends Model = ReviewModel>(
 	const failures: (ReviewInputError | ReviewerUnavailableError)[] = [];
 	const skipped = question.skipped ?? [];
 	const spent = question.spent ?? [];
+	const now = question.now ?? Date.now;
 	for (const entry of entries) {
+		const attemptStart = now();
 		let reply: Reply;
 		let cli: Cli | undefined;
 		try {
@@ -4060,10 +4068,14 @@ export async function ask<T, E extends Model = ReviewModel>(
 				question.who,
 			);
 		} catch (error) {
-			// A turn that failed after opening its session still spent tokens there.
+			// A turn that failed after opening its session still spent tokens (or has unknown spend), except an isolated
+			// `agy` 429 quota rejection that reported no tokens and leaves no transcript to recover.
 			if (cli?.failed !== undefined) {
 				const usage = reported(cli.failedUsage) ? cli.failedUsage : null;
-				spent.push({ entry, usage, session: cli.failed });
+				if (!(entry.harness === "agy" && error instanceof ReviewLimitError && usage === null)) {
+					const attemptEnd = Math.max(attemptStart, now());
+					spent.push({ entry, usage, session: cli.failed, start: attemptStart, end: attemptEnd });
+				}
 			}
 			if (error instanceof ReviewerUnavailableError) {
 				failures.push(error);
@@ -4079,7 +4091,14 @@ export async function ask<T, E extends Model = ReviewModel>(
 			continue;
 		}
 		const usage = reported(reply.usage) ? reply.usage : null;
-		spent.push({ entry, usage, ...(reply.session !== undefined && { session: reply.session }) });
+		const attemptEnd = Math.max(attemptStart, now());
+		spent.push({
+			entry,
+			usage,
+			start: attemptStart,
+			end: attemptEnd,
+			...(reply.session !== undefined && { session: reply.session }),
+		});
 		// A model that answered with no session, or unusably, passes the question on like one that could not run.
 		let value: T;
 		try {
@@ -5100,11 +5119,10 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for a records flush.
-	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
-		// A clock stepped back mid-turn would otherwise end the session before it starts.
-		const end = Math.max(start, Date.now());
-		for (const { entry, usage, session } of spent) {
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush with its own start/end.
+	const queue = (spent: Answer<unknown, Model>["spent"], fallbackStart: number, role: "reviewing" | "advising") => {
+		const fallbackEnd = Math.max(fallbackStart, Date.now());
+		for (const { entry, usage, session, start = fallbackStart, end = fallbackEnd } of spent) {
 			if (session === undefined) continue;
 			shared.queued({
 				harness: entry.harness,
@@ -5118,7 +5136,7 @@ async function crossCheck(
 						input: usage?.input ?? 0,
 						cached: usage?.cached ?? 0,
 						output: usage?.output ?? 0,
-						end,
+						end: Math.max(start, end),
 					},
 				}),
 			});
@@ -5222,6 +5240,47 @@ async function crossCheck(
 	const spent: Answer<unknown, Model>["spent"] = [];
 	const skipped: Skip[] = [];
 	const start = Date.now();
+	if (!shared.checkpointAdvise) {
+		// Round 1-2 disputes (and non-checkpoint disputes) run a focused ruling-only tiebreaker; whole-PR adversarial
+		// advice is saved for Round 3 checkpoints.
+		let answer: Answer<ReturnType<typeof parseDispute>, Model>;
+		try {
+			answer = await question(ADVICE[shared.level].models, {
+				schema: DISPUTE_SCHEMA,
+				prompt: disputePrompt({ context, disputes, responses }),
+				who: "tiebreaker",
+				task: "rule on the disputed findings",
+				// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
+				failover: true,
+				parse: (value) => parseDispute(value, ids),
+				spent,
+				skipped,
+				...(shared.signal !== undefined && { signal: shared.signal }),
+			});
+		} catch (error) {
+			if (shared.signal?.aborted) throw error;
+			if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
+				throw new TiebreakOutageError(
+					`no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`,
+				);
+			throw error;
+		} finally {
+			queue(spent, start, "advising");
+		}
+		const { rulings, decide } = ruledDisputes(disputes, answer.value);
+		return {
+			...reviewed,
+			advisor: { ...answer.entry, session: answer.session },
+			skipped,
+			rulings,
+			verdict: null,
+			approaches: [],
+			recommendation: null,
+			rationale: null,
+			steps: [],
+			decide,
+		};
+	}
 	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
 		// Contributor commit bodies are untrusted, so pass subjects only on contributor PRs.
@@ -5611,6 +5670,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
+	let failedLimited = false;
 	// A repair counts as findings usage.
 	const step = async (call: Turn, name: Usage["turn"] | "repair") => {
 		phase = name;
@@ -5662,12 +5722,14 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 			}
 		}
 	} catch (error) {
+		failedLimited = error instanceof ReviewLimitError;
 		if (error instanceof UnreviewedError)
 			error.message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
 		throw error;
 	} finally {
 		if (context.isolatedDir?.path !== undefined) rmSync(context.isolatedDir.path, { recursive: true, force: true });
-		// A failed turn may have spent tokens in a different session.
+		// A failed turn may have spent tokens in a different session, except an isolated `agy` 429 quota rejection
+		// that reported no tokens.
 		for (const id of new Set([session, cli.failed])) {
 			if (id === undefined) continue;
 			const tokens =
@@ -5676,6 +5738,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 					: reported(cli.failedUsage)
 						? [cli.failedUsage]
 						: [];
+			if (harness === "agy" && id !== session && failedLimited && tokens.length === 0) continue;
 			round.opened?.(id, tokens);
 		}
 	}

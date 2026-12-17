@@ -8,11 +8,11 @@ Each milestone, audit `quest`'s built-in model tables (`packages/cli/src/models.
 
 Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December frozen trials and baselines stay in git history and the [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)).
 
-Current ladders in `packages/cli/src/models.ts` (as of 2026-12-16, calibrated for $200/mo subscriptions):
+Current ladders in `packages/cli/src/models.ts` (as of 2026-12-17, calibrated for $200/mo subscriptions):
 
-- **`WRITERS`:** `XS`: Opus 5.5 med → Astra 6.3 med → Neon med; `S`: Opus 5.5 med → Astra 6.3 med → Neon med; `M`: Astra 6.3 med → Opus 5.5 high → Neon high; `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high. **Active 75/25 writer pilots (`WRITER_EXPERIMENTS` in core, `WRITER_MODELS` in the CLI):** `s-neon-opus` (B: Neon med; A: Opus 5.5 med; from 2026-12-16), `m-neon-writer` (B: Neon high), `l-astra-medium` (B: Astra 6.3 med), `xl-astra-high` (B: Astra 6.3 high).
+- **`WRITERS`:** `XS`: Astra 6.3 med → Opus 5.5 med → Neon med; `S`: Astra 6.3 med → Opus 5.5 med → Neon med; `M`: Astra 6.3 med → Opus 5.5 high → Neon high; `L`: Astra 6.3 high → Opus 5.5 xhigh → Neon high; `XL`: Astra 6.3 xhigh → Opus 5.5 xhigh → Neon high. **Active 75/25 writer pilots (`WRITER_EXPERIMENTS` in core, `WRITER_MODELS` in the CLI):** `s-neon-astra` (B: Neon med; A: Astra 6.3 med; from 2026-12-17), `m-neon-writer` (B: Neon high), `l-astra-medium` (B: Astra 6.3 med), `xl-astra-high` (B: Astra 6.3 high).
 - **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, Neon backup 3rd, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med (fallback Neon med); `S`: Astra 6.3 med + Opus med (fallback Neon med); `M`: Astra 6.3 med + Opus high (fallback Neon high); `L`: Astra 6.3 high + Opus high (fallback Neon high); `XL`: Astra 6.3 xhigh + Opus high (fallback Neon high).
-- **`ADVICE`** (also the review tiebreaker): Neon → Astra 6.3 (`XS`/`S`: Neon med, Astra high; `M`-`XL`: Neon high, Astra xhigh). Pre-start `quest advise --quest` was removed on 2026-12-15.
+- **`ADVICE`** (also the review tiebreaker): Neon → Fable (`XS`/`S`: Neon med, Fable high; `M`-`XL`: Neon high, Fable xhigh). Pre-start `quest advise --quest` was removed on 2026-12-15.
 
 What to check each milestone:
 
@@ -23,7 +23,7 @@ What to check each milestone:
    - Any proposal to relax or remove a gate needs a preregistered minimum sample size and confidence bounds per decision category, plus maintainer sign-off before changing the gate. Use `quest query` over `decisions` and `v_landed`, left-joining `v_escaped_bugs`, to compute the lower bound on maintainer agreement and the upper bound on 7-day escapes, counting each PR once after seven days and including only decisions made by landing in that escape calculation ([Maintainer decision](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)).
    - Recommend any order, harness, or effort change as a maintainer decision in the PR; never change policy unasked.
 2. **Vendor model pins & cloud provider IDs (`packages/cli/src/models.ts`):**
-   - Compare pinned IDs (`claude-opus-5-5`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
+   - Compare pinned IDs (`claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
    - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up issue if any provider lacks the new ID).
    - Refresh external benchmark rows (only suites with stated effort and cost/task) if comparing a new model generation against the PR frontier.
 3. **Sandbox check:**

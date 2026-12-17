@@ -147,11 +147,11 @@ export const CROSS_SCHEMA = {
 	},
 } as const;
 
-/** The tiebreaker-advisor reply's schema. */
-export const TIEBREAK_SCHEMA = {
+/** A Round 1-2 dispute tiebreaker's reply schema: rulings only, saving whole-PR advice for Round 3 checkpoints. */
+export const DISPUTE_SCHEMA = {
 	type: "object",
 	additionalProperties: false,
-	required: ["rulings", "approaches", "recommendation", "verdict", "rationale", "steps"],
+	required: ["rulings"],
 	properties: {
 		rulings: {
 			type: "array",
@@ -167,6 +167,16 @@ export const TIEBREAK_SCHEMA = {
 				},
 			},
 		},
+	},
+} as const;
+
+/** The tiebreaker-advisor reply's schema. */
+export const TIEBREAK_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["rulings", "approaches", "recommendation", "verdict", "rationale", "steps"],
+	properties: {
+		rulings: DISPUTE_SCHEMA.properties.rulings,
 		approaches: {
 			type: "array",
 			minItems: 2,
@@ -210,6 +220,28 @@ export function parseCross(value: unknown, ids: string[]): CrossRuling[] {
 	return rulings as CrossRuling[];
 }
 
+function validRulings(rulings: unknown): rulings is Ruling[] {
+	return (
+		Array.isArray(rulings) &&
+		rulings.every(
+			(each) =>
+				text(each?.id) &&
+				(RULINGS as readonly unknown[]).includes(each.verdict) &&
+				typeof each.irreversible === "boolean" &&
+				text(each.reason),
+		)
+	);
+}
+
+/** A ruling-only dispute reply ruling on each of `ids` once; throws on any other, passing the question to the next model. */
+export function parseDispute(value: unknown, ids: string[]): Ruling[] {
+	const rulings = (value as { rulings?: unknown } | null)?.rulings;
+	if (!validRulings(rulings)) throw new Error("the tiebreaker's reply does not match the schema");
+	if (!coversOnce(rulings, ids))
+		throw new Error(`the tiebreaker's reply does not rule on each of ${ids.join(", ")} once`);
+	return rulings;
+}
+
 /** A tiebreaker-advisor reply ruling on each of `ids` once; throws on any other, which passes the question to the next model. */
 export function parseTiebreak(value: unknown, ids: string[]): TiebreakReply {
 	const fields = value as Partial<TiebreakReply> | null;
@@ -220,14 +252,7 @@ export function parseTiebreak(value: unknown, ids: string[]): TiebreakReply {
 	const rationale = fields?.rationale;
 	const steps = fields?.steps;
 	if (
-		!Array.isArray(rulings) ||
-		!rulings.every(
-			(each) =>
-				text(each?.id) &&
-				(RULINGS as readonly unknown[]).includes(each.verdict) &&
-				typeof each.irreversible === "boolean" &&
-				text(each.reason),
-		) ||
+		!validRulings(rulings) ||
 		!Array.isArray(approaches) ||
 		approaches.length < 2 ||
 		!approaches.every((a) => text(a?.name) && text(a?.summary) && typeof a?.tradeoffs === "string") ||
@@ -295,10 +320,46 @@ export function crossPrompt(input: {
 }
 
 /**
- * The tiebreaker-advisor's turn: uses the adversarial `quest advise` framing to evaluate the whole PR (its goal,
- * commits, quest, and EVERY open finding — both disputed findings to rule on and agreed findings for context),
- * returning a decisive verdict and steps that the workflow applies automatically on non-plan/non-import writer PRs
- * (handing back only on `drop` or a disputed `Security pass:` finding, or non-`keep` on `quest-plan/*`/`quest-import/*`).
+ * A Round 1-2 dispute tiebreaker's turn: rules `uphold` or `dismiss` on each disputed finding strictly against the
+ * review rules and code, without whole-PR advice or redesign bias (saved for Round 3 checkpoints).
+ */
+function formatDisputes(disputes: Dispute[]): string {
+	return disputes
+		.map(
+			(each) =>
+				`${listed([each])}\n  Refutation by the other reviewer: ${each.refutation.replace(/\s+/g, " ").trim()}`,
+		)
+		.join("\n");
+}
+
+const RULING_GUIDANCE =
+	"strictly against the review rules and the code, citing a `path:line` or concrete behavior: " +
+	"`uphold` when it is a real defect the change should fix, `dismiss` when the refutation holds. Set `irreversible` when the finding, " +
+	"if real, is an irreversible loss as the review rules define it: data, money, secrets, a security boundary breached, or a bad merge.";
+
+/**
+ * The focused ruling-only dispute prompt (used outside Round 3 checkpoints): asks the tiebreaker only to rule
+ * `uphold` or `dismiss` on each disputed finding without running whole-PR adversarial advice.
+ */
+export function disputePrompt(input: {
+	context: string[];
+	disputes: Dispute[];
+	responses: string | undefined;
+}): string {
+	return [
+		...input.context,
+		`Two independent reviewers disagree on the findings below. Rule on each disputed finding ${RULING_GUIDANCE} Do not edit code.`,
+		`<disputed-findings>\n${formatDisputes(input.disputes)}\n</disputed-findings>`,
+		...responsesPart(input.responses),
+		"Reply with one ruling per disputed finding, by its id.",
+	].join("\n\n");
+}
+
+/**
+ * The Round 3 checkpoint tiebreaker-advisor's turn: uses the adversarial `quest advise` framing to evaluate the whole
+ * PR (its goal, commits, quest, and EVERY open finding — both disputed findings to rule on and agreed findings for
+ * context), returning a decisive verdict and steps that the workflow applies automatically on eligible writer PRs
+ * (handing back only on `drop` or a disputed `Security pass:` finding).
  */
 export function tiebreakPrompt(input: {
 	context: string[];
@@ -309,12 +370,7 @@ export function tiebreakPrompt(input: {
 	agreed?: { id: string; finding: Finding }[];
 	responses: string | undefined;
 }): string {
-	const disputed = input.disputes
-		.map(
-			(each) =>
-				`${listed([each])}\n  Refutation by the other reviewer: ${each.refutation.replace(/\s+/g, " ").trim()}`,
-		)
-		.join("\n");
+	const disputed = formatDisputes(input.disputes);
 	const agreed = input.agreed ?? [];
 	const opening =
 		input.disputes.length > 0
@@ -334,9 +390,7 @@ export function tiebreakPrompt(input: {
 			"whenever reality in the codebase clashes with them or a meaningfully simpler long-term alternative exists: call out any such reversal " +
 			"explicitly with concrete evidence. Be adversarial and biased toward `revise` whenever a meaningfully simpler design, scope cut, or real defect exists.\n\n" +
 			(input.disputes.length > 0
-				? "1. **Rule on each disputed finding** in `<disputed-findings>` strictly against the review rules and the code, citing a `path:line` or concrete behavior: " +
-					"`uphold` when it is a real defect the change should fix, `dismiss` when the refutation holds. Set `irreversible` when the finding, " +
-					"if real, is an irreversible loss as the review rules define it: data, money, secrets, a security boundary breached, or a bad merge. " +
+				? `1. **Rule on each disputed finding** in \`<disputed-findings>\` ${RULING_GUIDANCE} ` +
 					"Return rulings ONLY for IDs in `<disputed-findings>` (never for `<agreed-findings>`).\n\n"
 				: "1. **Disputed findings:** none — return an empty `rulings` array `[]`.\n\n") +
 			"2. **Give the adversarial advice verdict for the PR as a whole** weighing ALL open findings below (both disputed and agreed): compare two or three concrete approaches grounded in the change " +
@@ -378,19 +432,9 @@ export function disputed(rounds: Pick<Round, "findings" | "closed">[], checks: (
 /** A disputed `Security pass:` finding, which only the maintainer can settle and the tiebreaker never closes. */
 export const needsDecision = (ruling: Pick<Ruled, "title">) => securityFinding(ruling.title);
 
-/**
- * What the tiebreaker-advisor's `reply` does to `disputes`: every dismissed non-security finding closes as refuted,
- * and `decide` hands back to the maintainer on `drop`, a disputed `Security pass:` finding, (when `manual` is true,
- * as on `quest-plan/*` / `quest-import/*` branches) any non-`keep` verdict, or (when `contributor` is true) `accept`.
- */
-export function ruled(
-	disputes: Dispute[],
-	reply: TiebreakReply,
-	manual = false,
-	contributor = false,
-): { rulings: Ruled[]; decide: boolean } {
-	const rulings = disputes.map((each): Ruled => {
-		const ruling = reply.rulings.find((r) => r.id === each.id)!;
+function mapRulings(disputes: Dispute[], rulings: Ruling[]): Ruled[] {
+	return disputes.map((each): Ruled => {
+		const ruling = rulings.find((r) => r.id === each.id)!;
 		return {
 			round: each.round,
 			finding: each.index + 1,
@@ -405,6 +449,26 @@ export function ruled(
 			closed: ruling.verdict === "dismiss" && !securityFinding(each.finding.title),
 		};
 	});
+}
+
+/** What a ruling-only dispute reply does to `disputes`: dismissed non-security findings close; disputed `Security pass:` hands back. */
+export function ruledDisputes(disputes: Dispute[], rulings: Ruling[]): { rulings: Ruled[]; decide: boolean } {
+	const mapped = mapRulings(disputes, rulings);
+	return { rulings: mapped, decide: mapped.some(needsDecision) };
+}
+
+/**
+ * What the tiebreaker-advisor's `reply` does to `disputes`: every dismissed non-security finding closes as refuted,
+ * and `decide` hands back to the maintainer on `drop`, a disputed `Security pass:` finding, (when `manual` is true,
+ * as on `quest-plan/*` / `quest-import/*` branches) any non-`keep` verdict, or (when `contributor` is true) `accept`.
+ */
+export function ruled(
+	disputes: Dispute[],
+	reply: TiebreakReply,
+	manual = false,
+	contributor = false,
+): { rulings: Ruled[]; decide: boolean } {
+	const rulings = mapRulings(disputes, reply.rulings);
 	return {
 		rulings,
 		decide:

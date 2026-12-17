@@ -173,7 +173,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-neon-astra","models":[{"harness":"agy","model":"gemini-4-neon","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -2662,14 +2662,14 @@ nix = false
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Code
-Opus leads XS and S, and Codex Astra leads M and up, saving Codex quota for the
-sizes where Astra's edge is largest; the other one follows, then Antigravity's
+Codex Astra leads every code size (lowest review rounds and round-1 findings on
+XS/S and even larger gains on M and up); Claude Opus follows, then Antigravity's
 Neon.
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| XS | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
 | M | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
@@ -2684,11 +2684,11 @@ the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
 Running writer A/B cohorts split each size's code quests 75/25 by path hash
-between arm A (the size's first entry) and arm B: `s-neon-opus` (`S`: B
+between arm A (the size's first entry) and arm B: `s-neon-astra` (`S`: B
 Antigravity `gemini-4-neon` medium), `m-neon-writer` (`M`: B Antigravity
 `gemini-4-neon` high), `l-astra-medium` (`L`: B Codex `gpt-6.3-astra` medium),
 and `xl-astra-high` (`XL`: B Codex `gpt-6.3-astra` high). PRs enrolled in ended
-cohorts such as `m-backup-writer`, `xs-astra-low`, and `s-neon-writer` retain their recorded arms
+cohorts such as `m-backup-writer`, `xs-astra-low`, `s-neon-writer`, and `s-neon-opus` retain their recorded arms
 for attribution, while iterates on them use the current size's ladder.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
@@ -2700,13 +2700,13 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 
 ```console
 $ quest models XS
-claude	claude-opus-5-5	medium
 codex	gpt-6.3-astra	medium
+claude	claude-opus-5-5	medium
 agy	gemini-4-neon	medium
 
 $ quest models M --role advice
 agy	gemini-4-neon	high
-codex	gpt-6.3-astra	xhigh
+claude	claude-fable-5-2	high
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -2984,26 +2984,25 @@ either still holds a finding, each seat judges the other's findings in a fresh
 read-only turn of its own model: anonymized, with no word of which model raised
 them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
-defer. A finding both seats hold stays open. Any finding one seat refuted (or
-agreed open findings at an eligible Round 3 checkpoint) goes to the adversarial
-tiebreaker-advisor, the first that can run of the level's advice ladder (Neon,
-then Astra), which runs the adversarial `quest advise` prompt over the PR's
-diff, commits (subjects only on contributor PRs), quest, and ALL open findings
-(disputed and agreed): it rules `uphold` or `dismiss` on each dispute and
-returns a `keep`, `revise`, `accept`, or `drop` verdict with approaches,
-recommendation, rationale, and steps; with none able to run, the run fails as an
-outage. Every dismissed non-security finding closes as refuted (posted with its
+defer. A finding both seats hold stays open. Outside an eligible Round 3 checkpoint (Rounds 1–2, Rounds 4–5, plan/import/contributor PRs, and reviews with no PR), any finding one seat refuted goes to a focused ruling-only
+tiebreaker, the first that can run of the level's advice ladder (Neon, then
+Fable), which rules `uphold` or `dismiss` on each dispute strictly against the
+review rules and code (no whole-PR advice or redesign bias). At an eligible
+Round 3 checkpoint (non-`quest-plan/*`, non-`quest-import/*` writer PRs), the
+same advice ladder runs the full adversarial `quest advise` prompt over the
+PR's diff, commits, quest, and ALL open findings (disputed and agreed): it
+rules `uphold` or `dismiss` on any disputes and returns a `keep`, `revise`,
+`accept`, or `drop` verdict with approaches, recommendation, rationale, and
+steps; with none able to run, the run fails as an outage. Every dismissed non-security finding closes as refuted (posted with its
 reviewer's score for calibration, printed unnumbered, and refuted in the same
-post). On non-`quest-plan/*`, non-`quest-import/*` writer PRs, `revise` blocks
+post). At a Round 3 checkpoint, `revise` blocks
 passing and prints `next revise` so the writer applies its steps directly
 without prompting the user; `keep` lets the head pass if no open findings remain
 (or prints `next respond` for remaining findings); `accept` automatically accepts
 and defers remaining non-security open findings and passes as `findings
 accepted` once GitHub attests the status; only `drop` or a disputed `Security
 pass:` finding prints `next decide` and locks the branch for the maintainer
-(`QUEST_USER_ASKED=1` required). On `quest-plan/*` and `quest-import/*` PRs, any
-non-`keep` verdict prints `next decide` and locks for the maintainer;
-contributor PRs never auto-accept and hand back on `accept`. On the same diff a
+(`QUEST_USER_ASKED=1` required). On the same diff a
 `drop` or `Security pass:` lock requires an attested `--accept`, with one
 exception. After a contributor edits the PR body, a two-seat review with no open
 findings retires a hand-back if the verdict was not `drop` and the raising seats
@@ -3090,8 +3089,9 @@ on later runs in this checkout, `--new` included. A run
 that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, or `failed` and why when an unusable reply left its peer's
 findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
-`tiebreaker` line, `verdict` and `recommendation` lines, a `ruling` line per
-disputed finding over its refutation and ruling, `rationale`, and numbered
+`tiebreaker` line, a `ruling` line per
+disputed finding over its refutation and ruling, and at Round 3 checkpoints also
+`verdict`, `recommendation`, `rationale`, and numbered
 `step` lines; a round's `findings` line counts its open
 findings and adds `closed` and the count of those the tiebreaker closed. Last
 come a `record` line and a `next` line. `--json` prints one object with
@@ -3306,12 +3306,12 @@ or whose login check did not answer within 60s, each named in a `skipped` line
 
 | Levels | First | Then |
 |---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Codex `gpt-6.3-astra` high |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Codex `gpt-6.3-astra` xhigh |
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high |
 
-Codex runs one effort step above Neon, and neither runs at `low`.
+Neither runs at `low`.
 
-`agy` runs read-only here (as it does as the backup reviewer in `quest review` and on `advice` quests via `delegate_task`). Codex runs as `quest review` runs its reviewers.
+`agy` runs read-only here (as it does as the backup reviewer in `quest review` and on `advice` quests via `delegate_task`). Claude Code runs as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3340,7 +3340,7 @@ refuses while another runs on the branch, which holds an OS lock (`flock`
 from util-linux on Linux, the base system's `lockf` on macOS, either of which
 must be on `PATH`) that the kernel drops however the call ends. Ctrl-C
 stops the call at once, even mid PR lookup, and asks no further advisor. An advisor whose turn fails passes the question
-on, and Codex reads the change from diff files written as a review's
+on, and Claude Code reads the change from diff files written as a review's
 are. Calls are kept under the clone's common Git directory in
 `quest/advise/` with their level and the models passed over, and each session is
 queued for Kixel Quest with the role
@@ -3465,7 +3465,8 @@ flush takes over what it infers, so a session from the runner's review checkout 
 fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout. A round that recorded on no PR is sent on a PR its branch heads in the checkout's own repository, never
 on a stranger fork's of the same name.
 
-`quest advise` queues each session it starts the same way, with the role advising, answered or not. An `agy` session's
+`quest advise` queues each session it starts the same way, with the role advising, answered or not (skipping only
+verified 0-token `agy` quota rejections). An `agy` session's
 queue entry also carries the tokens its turns reported, which a flush prices at the model's API list rate, marking the
 cost incomplete where quest knows none, only where token-max lists no transcript for it; token-max's record, priced from
 the whole transcript, wins, so a session never counts twice. It keeps such a session until a PR opens on its branch.

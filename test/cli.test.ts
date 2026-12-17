@@ -202,7 +202,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-neon-opus","models":[${neonMedium},${opusMedium},${astraMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-neon-astra","models":[${neonMedium},${astraMedium},${opusMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -229,7 +229,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 		path: "quest/m0/epic/one.md",
 		size: "S",
 		arm: "B",
-		cohort: "s-neon-opus",
+		cohort: "s-neon-astra",
 		models: [WRITERS.S[2]!, WRITERS.S[0]!, WRITERS.S[1]!],
 	});
 	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
@@ -280,25 +280,27 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 	});
 });
 
-test("no role routes work to Sol, Fable, or Sonnet", () => {
-	const entries = [
+test("no role routes work to Sol or Sonnet, Fable is advice-only, and advice never routes to Astra", () => {
+	const nonAdvice = [
 		...Object.values(WRITERS).flat(),
 		...Object.values(WRITER_MODELS).flatMap((arms) => Object.values(arms)),
 		...Object.values(REVIEWS).flatMap(({ models }) => models),
-		...Object.values(ADVICE).flatMap(({ models }) => models),
 	];
-	expect(entries.filter(({ model }) => /\b(sol|fable|sonnet)\b/i.test(model))).toEqual([]);
+	const advice = Object.values(ADVICE).flatMap(({ models }) => models);
+	expect([...nonAdvice, ...advice].filter(({ model }) => /\b(sol|sonnet)\b/i.test(model))).toEqual([]);
+	expect(nonAdvice.filter(({ model }) => /\bfable\b/i.test(model))).toEqual([]);
+	expect(advice.filter(({ model }) => /astra/i.test(model))).toEqual([]);
 });
 
 test("models ranks each role's list, serves running writer cohorts, and rejects ended ones", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-5\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-opus-5-5\tmedium\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect(tree.run("models", "S").stdout).toBe(
-		"claude\tclaude-opus-5-5\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		"codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-opus-5-5\tmedium\nagy\tgemini-4-neon\tmedium\n",
 	);
 	expect(JSON.parse(tree.run("models", "M", "--json").stdout)).toEqual([
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
@@ -318,7 +320,7 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	expect(tree.run("models", "XXL").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "advice")).toEqual({
 		code: 0,
-		stdout: "agy\tgemini-4-neon\thigh\ncodex\tgpt-6.3-astra\txhigh\n",
+		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\n",
 		stderr: "",
 	});
 	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
@@ -327,17 +329,17 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
-	for (const ended of ["xs-astra-low", "s-neon-writer"])
+	for (const ended of ["xs-astra-low", "s-neon-writer", "s-neon-opus"])
 		expect(arm("XS", "B", ended)).toMatchObject({
 			code: 2,
 			stderr: expect.stringContaining(`cohort ${ended} has ended`),
 		});
-	expect(arm("M", "B", "s-neon-opus")).toEqual({
+	expect(arm("M", "B", "s-neon-astra")).toEqual({
 		code: 0,
 		stdout: "agy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
-	expect(arm("S", "B", "s-neon-opus")).toEqual({
+	expect(arm("S", "B", "s-neon-astra")).toEqual({
 		code: 0,
 		stdout: "agy\tgemini-4-neon\tmedium\n",
 		stderr: "",

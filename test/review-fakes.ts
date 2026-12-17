@@ -85,6 +85,8 @@ const IDS = (tag: string) =>
  */
 const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) })`;
 
+const DISPUTE_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })) }); })()`;
+
 /**
  * A tiebreaker-advisor's reply: each disputed finding dismissed as reversible with verdict `keep`, or as FAKE_TIEBREAK,
  * a JSON object of `verdict`, `irreversible`, `adviceVerdict`, `recommendation`, `rationale`, `approaches`, and
@@ -93,10 +95,10 @@ const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) 
 const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); const rec = t.recommendation ?? "Keep current design"; const approaches = t.approaches ?? [{ name: rec, summary: "Recommended path.", tradeoffs: "Low churn." }, { name: "Alternative", summary: "Other path.", tradeoffs: "Higher churn." }]; return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), approaches, recommendation: rec, verdict: t.adviceVerdict ?? "keep", rationale: t.rationale ?? "The current design fits the goal.", steps: t.steps ?? ["Keep the current implementation."] }); })()`;
 
 /**
- * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
- * advisor's.
+ * A one-turn question's reply: a cross-check's, checkpoint tiebreaker-advisor's, or Round 1-2 ruling-only
+ * tiebreaker's, by the sections its prompt lists; else FAKE_ASK, as an advisor's.
  */
-const ASK_REPLY = `(stdin.includes("<peer-findings>\\n") ? ${CROSS_REPLY} : (stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n")) ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? "{}")`;
+const ASK_REPLY = `(stdin.includes("<peer-findings>\\n") ? ${CROSS_REPLY} : (stdin.includes("<commits>\\n") && (stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n"))) ? ${TIEBREAK_REPLY} : stdin.includes("<disputed-findings>\\n") ? ${DISPUTE_REPLY} : process.env.FAKE_ASK ?? "{}")`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -148,13 +150,20 @@ const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileS
 // The checkout's src/lib.ts, so a test sees which head the turn read.
 const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
 logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
+// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
+const effort = argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : undefined;
 const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("claude") || only.includes(model) ? process.env[name] : undefined);
+const fake = (name) => (!only || only.includes("claude") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
 const credential = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((k) => process.env[k]);
 const provider = Object.entries(process.env).some(([k, v]) => k.startsWith("CLAUDE_CODE_USE_") && v === "1");
 const loggedIn = !fake("FAKE_LOGGED_OUT") || credential || provider;
+if (argv[0] === "auth" && fake("FAKE_HANG_STATUS")) {
+	const hold = 'const [fifo, escape] = process.argv.slice(1); const fs = require("node:fs"); if (escape) fs.writeFileSync(fifo + ".pid", String(process.pid)); fs.openSync(fifo, "w"); setInterval(() => {}, 1000);';
+	require("node:child_process").spawn(process.execPath, ["-e", hold, fake("FAKE_HANG_STATUS"), process.env.FAKE_ESCAPE ?? ""], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
+	setInterval(() => {}, 1000);
+	return;
+}
 if (argv[0] === "auth") process.exit(loggedIn ? 0 : 1);
 const at = (flag) => argv[argv.indexOf(flag) + 1];
 if (process.env.FAKE_HANG_CLAUDE && argv.includes("--session-id") && !argv.includes("--json-schema")) {

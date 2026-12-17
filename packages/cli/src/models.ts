@@ -26,18 +26,19 @@ export interface ReviewModel extends Model {
 export const DEFAULT_SIZE: Size = "M";
 
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
+const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Opus leads XS and S, where it writes a PR for ~30% less than Astra with the smallest review-round gap, saving Codex
- * quota (the tightest pool) for M and up, where Astra roughly halves review rounds. The other leading model and then
- * Neon cover outages and usage limits. XS shares S's ladder since XS is <3% of writer spend, and no size runs Opus at
- * low, which misses too much.
+ * Astra leads every code size: on XS and S it averages fewer review rounds and round-1 findings than Opus while
+ * drawing from the larger OpenAI quota pool, and on M and up its edge grows further. Opus and then Neon cover outages
+ * and usage limits. XS shares S's ladder since XS is <3% of writer spend, and no size runs Opus at low, which misses
+ * too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [opus("medium"), astra("medium"), neon("medium")],
-	S: [opus("medium"), astra("medium"), neon("medium")],
+	XS: [astra("medium"), opus("medium"), neon("medium")],
+	S: [astra("medium"), opus("medium"), neon("medium")],
 	M: [astra("medium"), opus("high"), neon("high")],
 	L: [astra("high"), opus("xhigh"), neon("high")],
 	XL: [astra("xhigh"), opus("xhigh"), neon("high")],
@@ -123,14 +124,15 @@ export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boo
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
-const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high")] };
-const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh")] };
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high")] };
 
 /**
  * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
  * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
  * logged out, at its usage limit, or unable to run sandboxed on this host.
- * Astra runs one effort step above Neon. Both raise effort at M, where mistakes cost more.
+ * Neon then Fable, never Astra (whose tiebreaker rulings showed strong self-preference); both raise effort at M, where
+ * mistakes cost more.
  * A tiebreak neither can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {
@@ -145,7 +147,7 @@ type Writer = (typeof WRITER_EXPERIMENTS)[number];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
 export const WRITER_MODELS = {
-	"s-neon-opus": { A: WRITERS.S[0]!, B: neon("medium") },
+	"s-neon-astra": { A: WRITERS.S[0]!, B: neon("medium") },
 	"m-neon-writer": { A: WRITERS.M[0]!, B: neon("high") },
 	"l-astra-medium": { A: WRITERS.L[0]!, B: astra("medium") },
 	"xl-astra-high": { A: WRITERS.XL[0]!, B: astra("high") },

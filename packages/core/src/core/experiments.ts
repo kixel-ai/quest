@@ -35,7 +35,7 @@ const writer = <const Id extends string>(
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS = [
-	writer("s-neon-opus", "S", "Opus medium", "Neon medium", "2026-12-16"),
+	writer("s-neon-astra", "S", "Astra medium", "Neon medium", "2026-12-17"),
 	writer("m-neon-writer", "M", "Astra medium", "Neon high"),
 	writer("l-astra-medium", "L", "Astra high", "Astra medium"),
 	writer("xl-astra-high", "XL", "Astra xhigh", "Astra high"),
