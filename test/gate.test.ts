@@ -61,6 +61,7 @@ import {
 	waitNotice,
 	job,
 	scope,
+	bound,
 	workingSet,
 	accountHome,
 	LIBC,
@@ -90,6 +91,8 @@ import { admission } from "../packages/cli/src/admission";
 import { argumentBoundary, main } from "../packages/cli/src/main";
 import {
 	cgroupUsage,
+	ciSlice,
+	cpuDelegated,
 	measuredRun,
 	alive as ownerAlive,
 	questScope,
@@ -1749,6 +1752,63 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		expect(await result).toBe(0);
 		expect(owned.cpu()).toBeGreaterThanOrEqual(Math.floor(seen / 1000));
 	});
+
+	test.if(cpuDelegated())(
+		"shares CPU per scope, and weighs a CI stage's slice by its running gate scopes",
+		async () => {
+			const dir = tempDir();
+			const read = (file: string) => readFileSync(file, "utf8").trim();
+			const stage = `quest-ci-${randomUUID()}.scope`;
+			const slice = ciSlice(stage)!;
+			let stageGroup = "";
+			const stageRun = measuredRun(
+				stage,
+				process.cwd(),
+				["/bin/sh", "-c", `while [ ! -e ${quote(join(dir, "stage"))} ]; do sleep 0.02; done`],
+				{ cancel: cancellation().cancel, within: null, slice, entered: (group) => (stageGroup = group) },
+			);
+			try {
+				await until(() => stageGroup !== "");
+				const sliceGroup = join(stageGroup, "..");
+				const gates = [0, 1].map((i) => {
+					const unit = `quest-gate-${randomUUID()}.scope`;
+					const started = join(dir, `started${i}`);
+					const run = bound(unit, stage)(
+						[
+							"/bin/sh",
+							"-c",
+							`: > ${quote(started)}; while [ ! -e ${quote(join(dir, "gates"))} ]; do sleep 0.02; done`,
+						],
+						process.env,
+						cancellation().cancel,
+					);
+					return { unit, started, run };
+				});
+				try {
+					await until(() => gates.every(({ started }) => existsSync(started)));
+					// Fair sharing needs `cpu` in each parent: the stage's slice and the background slice above it.
+					for (const parent of [sliceGroup, join(sliceGroup, "..")])
+						expect(read(join(parent, "cgroup.subtree_control")).split(" ")).toContain("cpu");
+					expect(read(join(sliceGroup, gates[0]!.unit, "cpu.weight"))).toBe("100");
+					// Gates reweigh the slice without waiting for systemd.
+					await until(() => read(join(sliceGroup, "cpu.weight")) === "200");
+				} finally {
+					writeFileSync(join(dir, "gates"), "");
+					// The test's directory goes once it ends, which would leave the scopes waiting.
+					await Promise.allSettled(gates.map(({ run }) => run));
+				}
+				expect(await Promise.all(gates.map(({ run }) => run))).toEqual([0, 0]);
+				await until(() => read(join(sliceGroup, "cpu.weight")) === "100");
+			} finally {
+				writeFileSync(join(dir, "stage"), "");
+				await Promise.allSettled([stageRun]);
+				// As `quest ci run` does once the stage ends.
+				spawnSync("systemctl", ["--user", "stop", "--no-block", slice]);
+				spawnSync("systemctl", ["--user", "revert", "--no-reload", slice]);
+			}
+			expect((await stageRun).status).toBe(0);
+		},
+	);
 
 	test("keeps a successful command's exit status when its CPU cannot be read", async () => {
 		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

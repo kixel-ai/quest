@@ -1,10 +1,17 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ciResources } from "../packages/cli/src/ci-run";
 import { readStages } from "../packages/cli/src/ci-post";
 import { main } from "../packages/cli/src/main";
-import { cgroupMetrics, ciSlice } from "../packages/cli/src/supervise";
+import {
+	cgroupMetrics,
+	ciSlice,
+	ciSliceWeight,
+	cpuDelegated,
+	userManagerGroup,
+	weighCiSlice,
+} from "../packages/cli/src/supervise";
 import { tempDir } from "./fixture";
 import { stubEnv } from "./stubs";
 
@@ -67,4 +74,40 @@ test("each CI measurement has one slice below background shared by its gate scop
 	expect(ciSlice("quest-ci-abcd-1234.scope")).toBe("background-questciabcd1234.slice");
 	expect(ciSlice("quest-gate-abcd-1234.scope")).toBeUndefined();
 	expect(ciSlice(null)).toBeUndefined();
+});
+
+test("a CI stage's slice weighs one consumer per running gate scope, and at least its own", () => {
+	const slice = tempDir();
+	const child = (name: string, populated: 0 | 1) => {
+		mkdirSync(join(slice, name));
+		writeFileSync(join(slice, name, "cgroup.events"), `populated ${populated}\nfrozen 0\n`);
+	};
+	expect(ciSliceWeight(slice)).toBe(100);
+	child("quest-ci-a.scope", 1);
+	child("quest-gate-a.scope", 1);
+	expect(ciSliceWeight(slice)).toBe(100);
+	child("quest-gate-b.scope", 1);
+	child("quest-gate-c.scope", 0);
+	expect(ciSliceWeight(slice)).toBe(200);
+	for (let i = 0; i < 120; i++) child(`quest-gate-many${i}.scope`, 1);
+	expect(ciSliceWeight(slice)).toBe(10_000);
+	expect(ciSliceWeight(join(slice, "gone"))).toBe(100);
+});
+
+test("scopes get CPU weights only where the user manager holds the cpu controller", () => {
+	const root = tempDir();
+	expect(cpuDelegated(1000, root)).toBe(false);
+	const manager = join(root, userManagerGroup(1000));
+	mkdirSync(manager, { recursive: true });
+	writeFileSync(join(manager, "cgroup.controllers"), "io memory pids\n");
+	expect(cpuDelegated(1000, root)).toBe(false);
+	writeFileSync(join(manager, "cgroup.controllers"), "cpu io memory pids\n");
+	expect(cpuDelegated(1000, root)).toBe(true);
+});
+
+test("reweighing a CI stage's slice never throws, even when its cgroup cannot be read", () => {
+	const file = join(tempDir(), "not-a-directory");
+	writeFileSync(file, "");
+	expect(() => ciSliceWeight(file)).toThrow();
+	expect(() => weighCiSlice("background-questcinever.slice", file)).not.toThrow();
 });

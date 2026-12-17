@@ -42,7 +42,17 @@ import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { type CommandMetrics, type GateWaited, type WaitReason, argvName, unwrap } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import { cgroupMetrics, ciSlice, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
+import {
+	cgroupMetrics,
+	ciSlice,
+	measuredRun,
+	questScope,
+	startTime,
+	subgroup,
+	systemdScopes,
+	userManagerGroup,
+	weighCiSlice,
+} from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 import { type Charge, charge, deadline, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
 import { privateTmpfs, type Tmpfs, TMPFS_ENV } from "./gate-tmpfs";
@@ -340,7 +350,7 @@ export function linuxMemory({
 }
 
 /** The cgroup of user `uid`'s `background.slice`, below the cgroup v2 root. */
-const slicePath = (uid: number) => `/user.slice/user-${uid}.slice/user@${uid}.service/${BACKGROUND_SLICE}`;
+const slicePath = (uid: number) => `${userManagerGroup(uid)}/${BACKGROUND_SLICE}`;
 
 type Pressure = { avg10: number; avg60: number };
 type PressureOptions = Pick<LinuxMemoryOptions, "proc" | "cgroups" | "uid">;
@@ -1249,15 +1259,23 @@ function background(unit: string, enclosing: string | null, tmpfs: number | unde
 				process.stderr.write(`quest gate: cannot sample the command's memory: ${message(error)}\n`);
 			}
 		};
+		// Inside a CI stage, its slice weighs as many consumers as the gate scopes in it (see `ciSliceWeight`).
+		const stage = ciSlice(enclosing);
+		let stageGroup: string | undefined;
+		const weigh = () => {
+			if (stage !== undefined && stageGroup !== undefined) weighCiSlice(stage, stageGroup, env);
+		};
 		try {
 			const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
 				env: { ...env, [GROUP]: undefined },
 				cancel,
 				within: enclosing,
-				slice: ciSlice(enclosing) ?? BACKGROUND_SLICE,
+				slice: stage ?? BACKGROUND_SLICE,
 				// Not sampled on entry, which would read the launcher's shell before the command starts. A run too short
 				// for one sample has no peak here, so the gate falls back to the cgroup's `memory.peak`.
 				entered(group) {
+					stageGroup = dirname(group);
+					weigh();
 					sampler = setInterval(() => sample(group), SAMPLE_MS);
 				},
 				resources: report && ((group) => report(cgroupMetrics(group))),
@@ -1267,6 +1285,7 @@ function background(unit: string, enclosing: string | null, tmpfs: number | unde
 		} finally {
 			clearInterval(sampler);
 			if (failed) peak = null;
+			weigh();
 		}
 	};
 	return Object.assign(run, { cpu: () => used, peak: () => peak });
