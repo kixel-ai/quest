@@ -3396,7 +3396,10 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
   `/quest-finish`, `/quest-yolo`, `/quest-back`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
-  is coordinating; a session on its sub-agents' PRs only is coordinating; one
+  is coordinating; a session on its sub-agents' PRs only, or a PR-less session
+  outside a `quest/` branch that delegates work via `delegate_task`, is
+  coordinating (Antigravity `transcript.jsonl` `tool_calls` are also scanned for
+  `quest skill <name>` commands and `delegate_task`); one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
   branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
   came before the PR opened, else iterating.

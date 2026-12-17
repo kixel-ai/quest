@@ -438,6 +438,7 @@ describe("transcriptFacts", () => {
 				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z"), blocking: true },
 			],
 			turns: [],
+			delegated: false,
 		});
 	});
 
@@ -505,6 +506,7 @@ describe("transcriptFacts", () => {
 				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
 				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
 			],
+			delegated: false,
 		});
 	});
 
@@ -933,5 +935,68 @@ describe("buildRecords", () => {
 		expect(records.get(plan)).toMatchObject({ role: "planning", branch: "quest-import/issue-1" });
 		expect(records.get(impl)).toMatchObject({ role: "implementing", pulls: [10] });
 		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [10] });
+	});
+
+	test("Codex delegate_task sessions and Antigravity transcript.jsonl coordinators classify as coordinating", () => {
+		const dir = tempDir();
+		const codexLog = join(dir, "codex.jsonl");
+		writeFileSync(
+			codexLog,
+			`${JSON.stringify({
+				timestamp: "2026-11-06T10:05:00.000Z",
+				type: "response_item",
+				payload: { type: "function_call", name: "delegate_task", call_id: "c1", arguments: "{}" },
+			})}\n`,
+		);
+		const agySkillLog = join(dir, "agy-skill.jsonl");
+		writeFileSync(
+			agySkillLog,
+			`${JSON.stringify({
+				step_index: 1,
+				source: "MODEL",
+				type: "PLANNER_RESPONSE",
+				status: "DONE",
+				tool_calls: [{ name: "run_command", args: { CommandLine: '"quest skill yolo"' } }],
+			})}\n`,
+		);
+
+		const agyDelegateLog = join(dir, "agy-delegate.jsonl");
+		writeFileSync(
+			agyDelegateLog,
+			`${JSON.stringify({
+				step_index: 1,
+				source: "MODEL",
+				type: "PLANNER_RESPONSE",
+				status: "DONE",
+				tool_calls: [{ name: "mcp_t3-code_delegate_task", args: { task: '"run"' } }],
+			})}\n`,
+		);
+
+		const codexCoord = session("c-coord", { harness: "codex", files: [codexLog] });
+		const agySkillCoord = session("a-skill", { harness: "agy", files: [agySkillLog] });
+		const agyDelCoord = session("a-del", { harness: "agy", files: [agyDelegateLog] });
+		// A session that owns a PR or sits on a PR-less `quest/` branch still classifies as implementing.
+		const codexWriter = session("c-writer", { harness: "codex", files: [codexLog], start: at("10:00:00") });
+		const questBranchDelegator = session("c-quest-branch", {
+			harness: "codex",
+			files: [codexLog],
+			branches: [{ name: "quest/m0/wip", first: at("10:00:00"), last: at("10:10:00") }],
+		});
+		const pr = pull(20, "quest/m0/x", "10:30:00");
+		const records = buildRecords({
+			repository: "acme/proj",
+			sessions: [codexCoord, agySkillCoord, agyDelCoord, codexWriter, questBranchDelegator],
+			own: new Map([[codexWriter, pr]]),
+			reviewers: new Set(),
+			waits: [],
+			emit: new Set([codexCoord, agySkillCoord, agyDelCoord, codexWriter, questBranchDelegator]),
+			since: 0,
+		});
+		expect(records.get(codexCoord)).toMatchObject({ role: "coordinating", pulls: [] });
+		expect(records.get(agySkillCoord)).toMatchObject({ role: "coordinating", pulls: [], waits: null });
+		expect(records.get(agySkillCoord)!.turns).toBeUndefined();
+		expect(records.get(agyDelCoord)).toMatchObject({ role: "coordinating", pulls: [], waits: null });
+		expect(records.get(codexWriter)).toMatchObject({ role: "implementing", pulls: [20] });
+		expect(records.get(questBranchDelegator)).toMatchObject({ role: "implementing", pulls: [] });
 	});
 });
