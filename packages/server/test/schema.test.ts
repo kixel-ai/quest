@@ -560,6 +560,8 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 		session({ repository: a, session: "w", role: "implementing", pulls: [1], cost: 2 }),
 		session({ repository: a, session: "r", role: "reviewing", pulls: [1, 3], cost: 1 }),
 		session({ repository: a, session: "i", role: "iterating", pulls: [1], cost: 0.25 }),
+		// An ad-hoc session on the PR counts in its total spend but in no role column.
+		session({ repository: a, session: "ad", role: "interactive", pulls: [1], cost: 0.5 }),
 		session({ repository: a, session: "f", role: "implementing", pulls: [2], cost: 3 }),
 		session({ repository: b, session: "x", role: "implementing", pulls: [7], cost: 4 }),
 	]);
@@ -580,14 +582,14 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 		{
 			number: 1,
 			title: "culprit",
-			sessions: 3,
-			cost: 2.75,
+			sessions: 4,
+			cost: 3.25,
 			writing_cost: 2,
 			review_cost: 0.5,
 			iterate_cost: 0.25,
 			fixes: 2,
 			fix_cost: 5,
-			total_cost: 7.75,
+			total_cost: 8.25,
 		},
 		{
 			number: 2,
@@ -1523,6 +1525,7 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			models: [spent("writer-d", 5)],
 		}),
 		session({ repository, session: "rl-r", role: "reviewing", pulls: [1], model: "not-a-writer", cost: 50 }),
+		session({ repository, session: "rl-x", role: "interactive", pulls: [1], model: "not-a-writer", cost: 50 }),
 	]);
 	expect(
 		await read(`SELECT number, path, ruled_by, sided_with, ruled_at, round_harness, round_session, round_number, seat,

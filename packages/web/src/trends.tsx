@@ -34,6 +34,7 @@ const ROLES: readonly string[] = [
 	"coordinating",
 	"advising",
 	"auditing",
+	"interactive",
 ];
 
 const DAY = 24 * 60 * 60 * 1000;

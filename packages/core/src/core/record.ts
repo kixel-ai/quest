@@ -20,6 +20,8 @@ export const ROLES = [
 	"merging",
 	"coordinating",
 	"breaking",
+	// An ad-hoc session outside any quest workflow: total spend counts it, writer-spend and writer-cohort views do not.
+	"interactive",
 ] as const;
 export type Role = (typeof ROLES)[number];
 

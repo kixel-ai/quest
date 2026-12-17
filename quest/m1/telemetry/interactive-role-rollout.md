@@ -12,10 +12,6 @@ Enforces `server-skew` expand-before-contract deploy order for [#2166](https://g
 
 - Host configuration: deploy `packages/server` accepting `interactive` in `ROLES` on live `kixel.quest` and verify `/ingest/records` and `/ingest/decisions` accept `role: "interactive"` (and that `ui_spend` / writer views behave as expected).
 
-## Required
-
-- [Accept interactive role in core, server ingest, and dashboards](/quest/m1/telemetry/interactive-role-server.md) - lands server acceptance first
-
 ## Related
 
 - [Emit interactive role for ad-hoc CLI sessions](/quest/m1/telemetry/interactive-role-cli.md) - unblocks once deploy is confirmed

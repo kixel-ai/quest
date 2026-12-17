@@ -262,6 +262,17 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
+test("an interactive session lands and reads back through v_priced_sessions", async () => {
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "ad-hoc", role: "interactive", routing: null })],
+		breakages: [],
+	});
+	expect(await select("SELECT role FROM v_priced_sessions WHERE session = 'ad-hoc'")).toEqual([
+		{ role: "interactive" },
+	]);
+});
+
 test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
 	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
 	await postTwice(INGEST.records.path, {
@@ -944,6 +955,10 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 	expect(await select("SELECT dialog_id FROM decisions FINAL WHERE ordinal = 3")).toEqual([
 		{ dialog_id: "toolu_01" },
 	]);
+	// An ad-hoc session's decision lands under the interactive role.
+	const interactive = { ...decision, index: 4, actor: { ...decision.actor, role: "interactive" } };
+	expect(await postTwice(INGEST.decisions.path, { decisions: [interactive] })).toEqual({ rows: { decisions: 1 } });
+	expect(await select("SELECT role FROM decisions FINAL WHERE ordinal = 4")).toEqual([{ role: "interactive" }]);
 	expect((await post(INGEST.decisions.path, { decisions: [{ ...decision, dialogId: "" }] })).status).toBe(400);
 	const unasked = {
 		...decision,
