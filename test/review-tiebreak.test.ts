@@ -914,9 +914,19 @@ agyFakes("an advisor acceptance without deferrals keeps its original order on re
 	await run("M", [HIGH], "--new");
 	await run("M", []);
 	const [fresh, replay] = github.posts.slice(-2);
-	expect(fresh!.runs[0]).toMatchObject({ outcome: "findings accepted", status: "SC_2", order: 2 });
+	expect(fresh!.runs[0]).toMatchObject({
+		outcome: "findings accepted",
+		acceptedBy: "advisor",
+		status: "SC_2",
+		order: 2,
+	});
 	expect(replay!.outcomes.every((o) => o.outcome !== "deferred")).toBe(true);
-	expect(replay!.runs[0]).toMatchObject({ outcome: "findings accepted", status: "SC_3", order: 2 });
+	expect(replay!.runs[0]).toMatchObject({
+		outcome: "findings accepted",
+		acceptedBy: "advisor",
+		status: "SC_3",
+		order: 2,
+	});
 });
 
 agyFakes("advisor deferrals keep each reviewer's reason across a resize and replay", async () => {

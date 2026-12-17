@@ -541,6 +541,7 @@ fakes(
 						...run(2, 9),
 						head: kept,
 						outcome: "findings accepted",
+						acceptedBy: "maintainer",
 						status: "SC_3",
 						rounds: secondRounds,
 						disputes,

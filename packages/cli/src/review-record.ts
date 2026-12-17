@@ -893,6 +893,7 @@ export async function recordRounds(
 			...(order !== undefined && { order }),
 		}),
 		outcome: recordedOutcome,
+		...(recordedOutcome === "findings accepted" && reviewed.acceptedBy && { acceptedBy: reviewed.acceptedBy }),
 	};
 	const hold = attested && recordedOutcome !== "findings open" && decisions;
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
@@ -919,6 +920,8 @@ export async function recordRounds(
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
 						outcome: "findings accepted",
+						// Only an explicit `--accept` carries an acceptance to a moved head.
+						acceptedBy: "maintainer",
 						rulesVersion: version,
 						rounds: [],
 						carried: { from: moved.head, reason: reviewed.accepted! },

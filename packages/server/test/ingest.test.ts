@@ -724,6 +724,34 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		{ review_status: "SC_manual", accepted_by: "maintainer" },
 		{ review_status: "SC_resolved", accepted_by: "advisor" },
 	]);
+
+	// A sender's explicit acceptor wins over the order the fallback infers from.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [
+			{
+				...seated("explicit-maintainer", 600, ["deferred"]),
+				outcome: "findings accepted",
+				acceptedBy: "maintainer",
+				status: "SC_explicit_maintainer",
+			},
+			{
+				...seated("explicit-advisor", undefined, ["dismissed"]),
+				outcome: "findings accepted",
+				acceptedBy: "advisor",
+				status: "SC_explicit_advisor",
+			},
+		],
+		outcomes: [],
+	});
+	expect(
+		await read(
+			"SELECT review_status, accepted_by FROM v_review_runs WHERE review_status LIKE 'SC_explicit_%' ORDER BY review_status",
+		),
+	).toEqual([
+		{ review_status: "SC_explicit_advisor", accepted_by: "advisor" },
+		{ review_status: "SC_explicit_maintainer", accepted_by: "maintainer" },
+	]);
 });
 
 test("a run's calibration fields and disputes read back through /api/query, its own refutation passing it", async () => {

@@ -17,7 +17,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	records: "experiments";
-	reviews: "acceptedBy" | "risk";
+	reviews: "risk";
 };
 
 /**
@@ -34,7 +34,6 @@ type Unemitted = {
 	records: `breakages.culprit.tier=${string}` | "records.role=interactive";
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
-		| `runs.acceptedBy=${string}`
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
@@ -318,6 +317,7 @@ export const CANONICAL = {
 					head: sha(1),
 					base: { ref: "main", sha: sha(2) },
 					outcome: "findings accepted",
+					acceptedBy: "advisor",
 					decisions: [
 						{
 							path: "a.ts",
@@ -820,8 +820,10 @@ const ran = {
 	})),
 };
 const [reviews, unreviewed, fixed] = CANONICAL.reviews;
+/** The first reviews body naming no acceptor, as only an accepted run may name one. */
+const unaccepted = { ...reviews, runs: reviews.runs.map(({ acceptedBy: _, ...run }) => run) };
 /** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
-const refuted = { ...reviews, outcomes: fixed.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
+const refuted = { ...unaccepted, outcomes: fixed.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
 const SIZES = { XS: null, S: null, M: null, L: null, XL: null } as const;
 const TIERS = { low: null, medium: null, high: null } as const;
 const ROLES = {
@@ -879,10 +881,11 @@ const ENUMS = {
 		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at an older quest's low tier.
 		"runs.outcome": {
 			"findings accepted": null,
-			"findings open": null,
+			"findings open": unaccepted,
 			passed: refuted,
 			"passed with no local reviewer": unreviewed,
 		},
+		"runs.acceptedBy": { advisor: null, maintainer: null },
 		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },

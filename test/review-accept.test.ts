@@ -54,7 +54,12 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);
 		expect(writes.posts[0]!.runs[0]?.number).toBe(7);
-		expect(writes.posts[1]!.runs[0]).toMatchObject({ number: 8, outcome: "findings accepted", status: "SC_2" });
+		expect(writes.posts[1]!.runs[0]).toMatchObject({
+			number: 8,
+			outcome: "findings accepted",
+			acceptedBy: "maintainer",
+			status: "SC_2",
+		});
 		expect(writes.posts[1]!.runs[0]).not.toHaveProperty("order");
 		expect(writes.posts[1]!.outcomes.map((o) => o.number).sort()).toEqual([7, 7, 8, 8]);
 		expect(writes.posts[1]!.outcomes.every((o) => o.outcome === "deferred" && o.reason === "Fine.")).toBe(true);
@@ -120,6 +125,7 @@ for (const scenario of [
 						number: 7,
 						head,
 						outcome: "findings accepted",
+						acceptedBy: "maintainer",
 						rounds: [],
 						carried: { from: reviewed, reason: "Fine." },
 					},
@@ -127,6 +133,7 @@ for (const scenario of [
 						number: 7,
 						head: reviewed,
 						outcome: "findings accepted",
+						acceptedBy: "maintainer",
 						rounds: writes.posts[0]!.runs[0]!.rounds,
 					},
 				]);
