@@ -429,13 +429,7 @@ async function snapshotAuthor(client: GitHub, repository: Repository, data: Obje
 }
 
 /** Resolve --pr from one GitHub snapshot, without looking for a branch the checkout holds. */
-export async function selectPull(
-	root: string,
-	value: string,
-	baseRef: string | undefined,
-	deps: ClaimDependencies,
-	checkAccess?: (writer: boolean) => void,
-) {
+export async function selectPull(root: string, value: string, baseRef: string | undefined, deps: ClaimDependencies) {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const base = baseRef === undefined ? undefined : parseBase(top, baseRef);
 	const numeric = /^[1-9]\d*$/.test(value);
@@ -463,7 +457,6 @@ export async function selectPull(
 	if (!data || data.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 	if (data.number !== number) throw new Error(`GitHub returned a different PR for ${url}`);
 	const author = await snapshotAuthor(github.client, repository, data);
-	checkAccess?.(author.writer);
 	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
 	const selected = {
 		head: string(data.headRefOid),

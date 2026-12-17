@@ -5,7 +5,7 @@ import { SIZES, type Size } from "./doc";
 /** An active experiment. Ordered shares partition the 256 possible first digest bytes. */
 export interface Experiment<A extends string = string> {
 	id: string;
-	surface: "writer" | "reviewer" | "breaker";
+	surface: "writer" | "reviewer";
 	sizes: readonly Size[];
 	control: string;
 	arms: readonly { arm: A; share: number; label: string }[];
@@ -56,22 +56,8 @@ export const REVIEW_SHIFT = {
 	],
 } as const satisfies Experiment;
 
-/** Additive breaker pass on large PRs. */
-export const BREAKER = {
-	id: "breaker",
-	surface: "breaker",
-	sizes: ["L", "XL"],
-	control: "control",
-	hashPrefix: "breaker",
-	start: "2026-12-14",
-	arms: [
-		{ arm: "breaker", share: 64, label: "Breaker pass" },
-		{ arm: "control", share: 192, label: "No breaker" },
-	],
-} as const satisfies Experiment;
-
 /** All active draws, including those a legacy client cannot record. */
-export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_SHIFT, BREAKER] as const;
+export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_SHIFT] as const;
 
 /** Draw from the bare quest path or a domain-separated PR key. */
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {

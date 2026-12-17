@@ -2,7 +2,7 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import { BREAKER, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core/core";
+import { REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core/core";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
@@ -96,10 +96,6 @@ export type Shift = -1 | 0 | 1;
 /** Draw once per PR across rounds and hosts. */
 export const reviewShift = (key: string): Shift =>
 	(({ down: -1, nominal: 0, up: 1 }) as const)[drawExperiment(REVIEW_SHIFT, key)];
-
-/** Independent quarter of eligible PRs for the additive breaker pass. */
-export const breakerPilot = (key: string, size: Size): boolean =>
-	BREAKER.sizes.some((s) => s === size) && drawExperiment(BREAKER, key) === "breaker";
 
 /** `level` moved `shift` rungs, held within XS..XL. */
 export const shifted = (level: Size, shift: Shift): Size =>

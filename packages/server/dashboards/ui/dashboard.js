@@ -1113,7 +1113,6 @@ function paged(id, rows, label, fields, thin = false) {
 function experimentArm(x, control, total) {
 	const catches = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US", { maximumSignificantDigits: 3 })),
 		writer = x.surface === "writer",
-		reviewer = x.surface === "reviewer",
 		base = x.arm === x.control,
 		color = base ? "blue" : "gold",
 		cost = writer ? "mean_usd" : "per_pr_usd",
@@ -1130,18 +1129,13 @@ function experimentArm(x, control, total) {
 				`28d escapes ${escapes(x, "28d")}`,
 				`Ran: ${e(x.writers.join(", "))}`,
 			]
-		: reviewer
-			? [
-					`${api(cost)} API · ${sub("sub_per_pr_usd")} est. / PR`,
-					`${api("per_fix_usd")} API · ${sub("sub_per_fix_usd")} est. / fix`,
-					`${num(x.rounds)} rounds · ${num(x.findings_per_pr)} findings / PR`,
-					`${pct(x.fixed_pct)} fixed · ${pct(x.refuted_pct)} refuted · ${catches(x.unique_per_pr)} unique catches / shared PR`,
-					`${num(x.wrong_approach_prs)} wrong-approach PRs · ${num(x.missed_bugs)} missed bugs`,
-				]
-			: [
-					`${api(cost)} added / PR · ${catches(x.reproduced_per_pr)} reproduced / PR`,
-					`${num(x.clean)} clean · ${num(x.outages)} outages`,
-				];
+		: [
+				`${api(cost)} API · ${sub("sub_per_pr_usd")} est. / PR`,
+				`${api("per_fix_usd")} API · ${sub("sub_per_fix_usd")} est. / fix`,
+				`${num(x.rounds)} rounds · ${num(x.findings_per_pr)} findings / PR`,
+				`${pct(x.fixed_pct)} fixed · ${pct(x.refuted_pct)} refuted · ${catches(x.unique_per_pr)} unique catches / shared PR`,
+				`${num(x.wrong_approach_prs)} wrong-approach PRs · ${num(x.missed_bugs)} missed bugs`,
+			];
 	if (!base && control?.prs) {
 		const delta = (key, format) => {
 			if (x[key] == null || control[key] == null) return "—";
@@ -1975,7 +1969,7 @@ function sources() {
 							[
 								"models",
 								"Experiments",
-								"Writer, reviewer and breaker arms. Recent unassigned writes and reviews show as unknown.",
+								"Writer and reviewer arms. Recent unassigned writes and reviews show as unknown.",
 								"#models/experiments",
 							],
 						],

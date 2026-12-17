@@ -276,7 +276,7 @@ test("Reviewer ROI can link an open PR to its quest without loading Projects", a
 });
 
 test("experiment cards show empty arms, surface metrics and differences from the named control", async () => {
-	const designs = ["reviewer", "writer", "breaker"].flatMap((surface) =>
+	const designs = ["reviewer", "writer"].flatMap((surface) =>
 		["pilot", "base"].map((arm) => ({
 			surface,
 			cohort: surface + "-test",
@@ -301,10 +301,7 @@ test("experiment cards show empty arms, surface metrics and differences from the
 			mean_usd: 4,
 			writers: ["Actual writer"],
 			rounds: 5,
-			clean: 7,
-			reproduced_per_pr: 0.04,
 			unique_per_pr: 0.001,
-			outages: 1,
 		}));
 	const { html } = await render("#models/experiments", {
 		"models/experiments": { designs, experiments },
@@ -314,8 +311,6 @@ test("experiment cards show empty arms, surface metrics and differences from the
 		"Baseline",
 		"No assigned PRs",
 		"5 rounds",
-		"7 clean",
-		"0.04 reproduced",
 		"0.001 unique",
 		"Actual writer",
 		"-50 pp",

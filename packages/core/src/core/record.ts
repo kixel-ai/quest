@@ -24,8 +24,8 @@ export const ROLES = [
 export type Role = (typeof ROLES)[number];
 
 /**
- * How a `quest break` session ended: it ran a failing reproducer against the PR head, found none, or could not run one
- * (its model or toolchain failed), which counts as neither.
+ * How a historical `quest break` session ended: it ran a failing reproducer against the PR head, found none, or could
+ * not run one (its model or toolchain failed), which counts as neither.
  */
 export const BREAKER_VERDICTS = ["reproduced", "clean", "outage"] as const;
 export type BreakerVerdict = (typeof BREAKER_VERDICTS)[number];

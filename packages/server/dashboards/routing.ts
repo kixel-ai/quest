@@ -110,10 +110,9 @@ const subscriptions = `SELECT dest.1 AS id, dest.2 AS unresolved, dest.3 AS numb
 		arrayMap(c -> (c.1, '', c.2, length(culprits)), culprits)) AS dest
 	GROUP BY id, unresolved, number`;
 
-// Collapse all seats (including restarts) before expanding a PR into concurrent experiments. The reviewer map
-// supplies breaker controls even when no probe ran. Probe telemetry alone also records a draw.
+// Collapse all seats (including restarts) before expanding a PR into concurrent review experiments.
 // Draws are deterministic per PR key, so overlapping seats agree on their common keys.
-const reviewed = `WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
+const reviewed = `WITH
 	reviews AS (
 		SELECT repository_id, repository, number, any(size) AS review_size, maxMap(experiments) AS draws, sum(cost) AS usd,
 			sumOrNull(sub_cost) AS sub, sum(incomplete_rounds)=0 AS priced, priced AND countIf(sub_cost IS NULL)=0 AS sub_complete,
@@ -121,14 +120,6 @@ const reviewed = `WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 			sum(fixed+refuted+deferred) AS settled, sum(unique_fixed) AS catches, max(shared) AS shared_head,
 			max(wrong_approach) AS wrong, max(missed_bugs) AS missed
 		FROM ui_reviewer_pulls GROUP BY repository_id, repository, number
-	), probes AS (
-		SELECT if(repository_id!=0, repository_id, arrayLast(x -> x.1<=named_at,aliases[repository]).2) AS id,
-			if(id=0,repository,'') AS unresolved, number, sum(cost/length(pulls)) AS usd, min(cost_complete) AS priced,
-			mapApply((k,v)->(k,v.3), minMap(mapApply((k,v)->(k,(start,session,v)),experiments))) AS draws,
-			countIf(breaker_verdict='reproduced') AS reproduced, countIf(breaker_verdict='clean') AS clean,
-			countIf(breaker_verdict='outage') AS outages
-		FROM v_priced_sessions ARRAY JOIN pulls AS number WHERE role='breaking'
-		GROUP BY id, unresolved, number
 	), outcomes AS (
 		SELECT repository_id, repository, number, minOrNull(landed_at) AS landed, max(mature_7d) AS mature,
 			max(mature_7d AND escaped_7d) AS escaped FROM v_merge_outcomes GROUP BY repository_id, repository, number
@@ -136,16 +127,14 @@ const reviewed = `WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	SELECT p.repository AS repository, p.number AS number, p.title AS title,
 		if(position(p.repository,' ')=0,concat('https://github.com/',p.repository,'/pull/',toString(p.number)),NULL) AS pr_url,
 		coalesce(p.size,r.review_size) AS size, p.opened_at AS started_at, l.landed AS landed_at, l.mature AS mature_7d, l.escaped AS escaped_7d,
-		mapUpdate(b.draws,r.draws) AS experiments, r.usd AS review_cost, r.priced AS review_complete,
+		r.draws AS experiments, r.usd AS review_cost, r.priced AS review_complete,
 		r.sub AS sub_cost, r.sub_complete AS sub_complete, r.n AS rounds, r.found AS findings, r.fixes AS fixed,
 		r.rejected AS refuted, r.settled AS settled, r.catches AS catches, r.shared_head AS shared, r.wrong AS wrong,
-		r.missed AS missed, b.usd AS probe_cost, (b.number=0 OR b.priced) AS probe_complete,
-		b.reproduced AS reproduced, b.clean AS clean, b.outages AS outages
+		r.missed AS missed
 	FROM v_pulls AS p
-	LEFT JOIN reviews AS r USING (repository_id,repository,number)
+	INNER JOIN reviews AS r USING (repository_id,repository,number)
 	LEFT JOIN outcomes AS l USING (repository_id,repository,number)
-	LEFT JOIN probes AS b ON (p.repository_id,if(p.repository_id=0,p.repository,''),p.number)=(b.id,b.unresolved,b.number)
-	WHERE r.n>0 OR b.number!=0`;
+	WHERE r.n>0`;
 
 /** Expand each source once for all its active draws, shared by the report and the drill-down. */
 export function experimentQueries(active: readonly Experiment[]) {
@@ -158,10 +147,7 @@ export function experimentQueries(active: readonly Experiment[]) {
 				const id = quote(x.id);
 				// Recorded draws already incorporate review level upgrades beyond the PR body size.
 				const eligible = `size IN (${list(x.sizes)})`;
-				const recent =
-					x.surface === "breaker"
-						? "false"
-						: `${writer ? "quest IS NOT NULL" : "rounds>0"} AND ${eligible} AND started_at >= ${since(x)}`;
+				const recent = `${writer ? "quest IS NOT NULL" : "rounds>0"} AND ${eligible} AND started_at >= ${since(x)}`;
 				return `(${id}, ${quote(x.surface)}, multiIf(${x.surface === "reviewer" ? "rounds>0" : "true"} AND experiments[${id}] IN (${list(x.arms.map((a) => a.arm))}), experiments[${id}], ${recent}, 'unknown', ''), ${since(x)})`;
 			});
 	const writing = draws(true),
@@ -170,7 +156,7 @@ export function experimentQueries(active: readonly Experiment[]) {
 		SELECT repository, number, title, pr_url, landed_at, mature_7d, escaped_7d, mature_28d, escaped_28d,
 			total_cost, total_cost_complete, sub_cost, sub_complete, concat(model,' ',effort) AS ran_writer,
 			0 AS rounds, 0 AS findings, 0 AS fixed, 0 AS refuted, 0 AS settled, 0 AS catches, false AS shared,
-			false AS wrong, 0 AS missed, 0 AS reproduced, 0 AS clean, 0 AS outages,
+			false AS wrong, 0 AS missed,
 			a.1 AS in_cohort, a.2 AS surface, a.3 AS in_arm, a.4 AS since_at
 		FROM (SELECT w.*, s.sub_cost AS sub_cost, s.sub_complete AS sub_complete FROM ui_writer_pulls AS w
 			LEFT JOIN (${subscriptions}) AS s ON (w.repository_id,if(w.repository_id=0,w.repository,''),w.number)=(s.id,s.unresolved,s.number))
@@ -178,11 +164,8 @@ export function experimentQueries(active: readonly Experiment[]) {
 		${
 			reviewing.length
 				? `UNION ALL SELECT repository, number, title, pr_url, landed_at, mature_7d, escaped_7d, false, false,
-			if(a.2='breaker',probe_cost,review_cost), if(a.2='breaker',probe_complete,review_complete), if(a.2='reviewer',sub_cost,NULL), sub_complete, '',
-			if(a.2='reviewer',rounds,0), if(a.2='reviewer',findings,0), if(a.2='reviewer',fixed,0),
-			if(a.2='reviewer',refuted,0), if(a.2='reviewer',settled,0), if(a.2='reviewer',catches,0),
-			a.2='reviewer' AND shared, a.2='reviewer' AND wrong, if(a.2='reviewer',missed,0),
-			if(a.2='breaker',reproduced,0), if(a.2='breaker',clean,0), if(a.2='breaker',outages,0),a.1,a.2,a.3,a.4
+			review_cost, review_complete, sub_cost, sub_complete, '',
+			rounds, findings, fixed, refuted, settled, catches, shared, wrong, missed, a.1, a.2, a.3, a.4
 		FROM (${reviewed}) ARRAY JOIN [${reviewing.join(",")}] AS a`
 				: ""
 		}
@@ -209,7 +192,6 @@ export function experimentQueries(active: readonly Experiment[]) {
 	sum(total_cost)/nullIf(fixed_findings,0) AS per_fix_usd, sumOrNull(sub_cost)/nullIf(fixed_findings,0) AS sub_per_fix_usd,
 	100*fixed_findings/nullIf(sum(settled),0) AS fixed_pct, 100*sum(refuted)/nullIf(sum(settled),0) AS refuted_pct,
 	sum(catches)/nullIf(countIf(shared),0) AS unique_per_pr, countIf(wrong) AS wrong_approach_prs, sum(missed) AS missed_bugs,
-	sum(t.reproduced)/prs AS reproduced_per_pr, sum(t.clean) AS clean, sum(t.outages) AS outages,
 	${MERGED_COST}, ${ESCAPES},
 	arrayMap(w -> concat(w, ' ×', toString(countEqual(ran, w))), arrayDistinct(groupArrayIf(ran_writer,surface='writer') AS ran))
 		AS writers,

@@ -4,7 +4,7 @@
 
 import { beforeAll, expect, test } from "bun:test";
 
-import { BREAKER, REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
+import { REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";
@@ -494,13 +494,13 @@ test("historical writer arms and restarted seats retain the first assignment per
 	]);
 });
 
-test("concurrent review draws collapse restarts and breaker controls need no probe", async () => {
+test("concurrent review draws collapse restarts", async () => {
 	const review = {
 		...syntheticWriter,
 		surface: "reviewer",
 		id: "second-review",
 	} as const;
-	const query = experimentQueries([REVIEW_SHIFT, review, BREAKER]);
+	const query = experimentQueries([REVIEW_SHIFT, review]);
 	const arms = await rows<Record<string, unknown>>(reader, query.experiments(`repository = '${REPOSITORY}'`), {
 		output_format_json_quote_64bit_integers: "0",
 	});
@@ -528,89 +528,5 @@ test("concurrent review draws collapse restarts and breaker controls need no pro
 		unique_per_pr: 2,
 		missed_bugs: 1,
 	});
-	expect(arm("arm:breaker:control")).toMatchObject({ prs: 1, per_pr_usd: 0 });
 	expect((await data("cellPulls", { cell: "arm:review-shift:up" })).map((x) => x.number)).toEqual([3]);
-});
-
-test("breakers charge only probes and keep unprobed controls in the denominator", async () => {
-	const repository = "routing/breaker";
-	await admit(db, repository);
-	await insert(
-		db,
-		"pulls",
-		[1, 2].map((number) =>
-			pull({
-				repository,
-				number,
-				size: number === 1 ? null : "M",
-				opened_at: iso(NOW - 10 * DAY),
-				state: "merged",
-				merged_at: iso(NOW - 9 * DAY),
-			}),
-		),
-	);
-	await insert(
-		db,
-		"sessions",
-		[1, 2]
-			.map((number) =>
-				session({
-					repository,
-					harness: "codex",
-					session: "control" + number,
-					role: "reviewing",
-					pulls: [number],
-					complete: false,
-					size: "L",
-					experiments: number === 1 ? { breaker: "control" } : { "review-shift": "up" },
-				}),
-			)
-			.concat(
-				["reproduced", "clean", "outage"].map((breaker_verdict, i) =>
-					session({
-						repository,
-						session: "probe" + i,
-						role: "breaking",
-						pulls: [2],
-						cost: 1,
-						breaker_verdict,
-						experiments: { breaker: "breaker" },
-					}),
-				),
-			),
-	);
-	await insert(
-		db,
-		"review_rounds",
-		[1, 2].map((number) => round({ repository, number, ...SOL, session: "control" + number })),
-	);
-	await insert(db, "breakage_reports", [
-		breakage({
-			repository,
-			culprit: 2,
-			fix: 0,
-			incident: "breaker-test",
-			at: iso(NOW - 8 * DAY),
-		}),
-	]);
-	const arms = await data("experiments", { repo: repository });
-	expect(arms.find((x) => x.cell === "arm:review-shift:up")?.sub_usd_complete).toBe(0);
-	expect(arms.find((x) => x.cell === "arm:review-shift:unknown")).toMatchObject({ prs: 1 });
-	expect(arms.find((x) => x.cell === "arm:breaker:control")).toMatchObject({
-		prs: 1,
-		per_pr_usd: 0,
-		merged_7d: 1,
-		escaped_7d: 0,
-	});
-	expect(arms.find((x) => x.cell === "arm:breaker:breaker")).toMatchObject({
-		prs: 1,
-		per_pr_usd: 3,
-		reproduced_per_pr: 1,
-		clean: 1,
-		outages: 1,
-		escape_7d_pct: 100,
-	});
-	expect((await data("cellPulls", { repo: repository, cell: "arm:breaker:breaker" })).map((x) => x.number)).toEqual([
-		2,
-	]);
 });

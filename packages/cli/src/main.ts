@@ -50,7 +50,6 @@ import {
 	type CiStatus,
 } from "@kixel-ai/quest-core/core";
 import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
-import { breakPull, BreakIncomplete, BreakRefusal } from "./break";
 import { cancelled, interrupts } from "./interrupt";
 import type { Hold, PullRequest } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
@@ -1970,7 +1969,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send queued reviews, session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
 		)
 		.description(
-			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, quest break, and quest advise start " +
+			"Run a flush at low priority, as the Stop, SubagentStop, and SessionEnd hooks, quest review, and quest advise start " +
 				"in the background after queuing a record. Scheduled passes start at least " +
 				`${RECORDS_INTERVAL / 60_000} minutes apart, so a flush started sooner after the last pass waits, saying until when. One scheduler runs per user at a time; a scheduled flush that finds another running exits at once, and ` +
 				"the running one passes again for it. The running one stays until no queued stop asks for another pass, so a record waits at most that interval " +
@@ -2140,54 +2139,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			warn(`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	};
-	program
-		.command("break")
-		.summary("Check a writer PR with a gated reproducer after read-only review")
-		.description(
-			"Run the nominal Codex reviewer on the independent 25% L/XL pilot. A separate runner executes generated commands with a temporary HOME in a disposable worktree. No OS confinement. Only live GitHub writers qualify. Exit 0 for clean, inconclusive or skipped, 1 for a verified defect or refusal, 2 for invalid input, 3 for an incomplete check.",
-		)
-		.argument("[pr]", PR_ARGUMENT)
-		.option("--base <remote/branch>", "Check the PR against this base")
-		.addOption(new Option("--auto", "Check the current head, skipping non-writers").conflicts("force"))
-		.option("--force", "Bypass pilot selection and the local cache")
-		.option(
-			"--evidence",
-			"Show an upheld reproducer only after excluding the calling Codex session from transcript uploads",
-		)
-		.action(
-			(
-				pr: string | undefined,
-				options: { auto?: boolean; force?: boolean; base?: string; evidence?: boolean },
-			) => {
-				const cancel = interrupts();
-				pending = breakPull({ ...options, pr, root: root() }, claimDependencies(cancel.signal), {
-					signal: cancel.signal,
-					entry: out.entry ?? [process.argv[1], process.execPath],
-					queue: enqueue,
-					cleanupFailed: (reason) => warn("breaker cleanup: " + reason),
-				})
-					.then((result) => {
-						print(result.verdict + " " + result.summary);
-						return result.verdict === "reproduced" ? 1 : 0;
-					})
-					.catch((error) => {
-						if (cancel.signal.aborted) return cancelled(cancel.signal);
-						if (error instanceof BreakRefusal) {
-							warn(error.message);
-							return 1;
-						}
-						if (error instanceof ReviewInputError || error instanceof InputError) {
-							warn(error.message);
-							return 2;
-						}
-						warn(
-							(error instanceof BreakIncomplete ? error : new BreakIncomplete("PR setup", error)).message,
-						);
-						return 3;
-					})
-					.finally(() => cancel.close());
-			},
-		);
 	program
 		.command("review")
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")

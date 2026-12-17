@@ -1707,10 +1707,6 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 			await write().catch(warnHostMetrics);
 		}
 		if (failure !== undefined) throw failure;
-		// The breaker needs to distinguish a command exiting 1 from the gate itself failing.
-		// On Windows the job stub reports resources only after the command actually ran.
-		if (process.env.QUEST_BREAK_GATE === "1" && (process.platform !== "win32" || observed.resources))
-			process.send?.(status);
 		return status;
 	} finally {
 		cancel.close();
@@ -1789,7 +1785,6 @@ async function gated(
 			)
 		: undefined;
 	const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
-	delete env.QUEST_BREAK_GATE;
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
 	if (tmpfs !== undefined) env[TMPFS_ENV] = tmpfs.path;

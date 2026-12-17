@@ -254,16 +254,3 @@ export function noteClaim(env: NodeJS.ProcessEnv, branch: string, now = Date.now
 export function privateTranscript(env: NodeJS.ProcessEnv, harness: string, session: string): boolean {
 	return read(env, "private", harness, session) !== undefined;
 }
-
-/** Exclude the receiving session before printing a probe. An inherited Claude ID can name its parent. */
-export function protectCaller(env: NodeJS.ProcessEnv): boolean {
-	const id = env.CODEX_THREAD_ID;
-	if (!id || env.CLAUDE_CODE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID) return false;
-	try {
-		if (!readStarted(env, "codex", id)) return false;
-		writeObject(path(env, "private", "codex", id), { private: true });
-		return privateTranscript(env, "codex", id);
-	} catch {
-		return false;
-	}
-}
