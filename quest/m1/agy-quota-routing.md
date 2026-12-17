@@ -33,4 +33,4 @@ Implementation steps:
 ## Related
 
 - Host-side collector integration: [kixel-ai/dotfiles#1227](https://github.com/kixel-ai/dotfiles/issues/1227) — update host quota timers/LaunchAgents to write `provider-quota.json`.
-- [Review outage classification](/quest/m0/review-outage-classification.md) — recognizes additional Antigravity quota-limit message forms in `limit.ts` and `review.ts`.
+- [kixel-ai/quest#2187](https://github.com/kixel-ai/quest/pull/2187) — recognizes Antigravity's subscription quota message in `limit.ts` (`AGY_LIMIT`, `agyReset`).

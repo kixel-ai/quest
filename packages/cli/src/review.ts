@@ -22,6 +22,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
@@ -63,7 +64,7 @@ import {
 } from "./harness";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
-import { AGY_LIMIT, LIMIT, RETRIED_429, agyReset, codexReset } from "./limit";
+import { AGY_LIMIT, LIMIT, RATE_LIMITED, RETRIED_429, agyReset, agyRetry, codexReset, retryAfter } from "./limit";
 import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
 	ADVICE,
@@ -182,12 +183,17 @@ export class UnrunError extends ReviewerUnavailableError {
 	}
 }
 
-/** The reviewer's account hit its usage limit on `model`, which resets at `until` (epoch milliseconds) if the CLI named it. */
+/**
+ * The reviewer's account hit its usage limit on `model`, which resets at `until` (epoch milliseconds) if the CLI named
+ * it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry or Antigravity's
+ * throttle, lets the same turn run again; null for any other limit.
+ */
 export class ReviewLimitError extends ReviewerUnavailableError {
 	constructor(
 		harness: HarnessName,
 		readonly until: number | null,
 		readonly model: string,
+		readonly retry: number | null = null,
 	) {
 		const resets = until === null ? "unknown" : new Date(until).toISOString().replace(/\.\d{3}Z$/, "Z");
 		super(harness, `usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`);
@@ -1173,7 +1179,7 @@ interface Reply {
 	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
 	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
-	limited?: { until: number | null; outranksLogin: boolean };
+	limited?: { until: number | null; outranksLogin: boolean; retry?: number };
 }
 
 interface Reader {
@@ -1510,10 +1516,15 @@ const codex: Reviewer = {
 		let reply: string | undefined;
 		let usage: Omit<Usage, "turn"> | undefined;
 		let error: string | undefined;
+		// Codex already retried a failure it announced with a "Reconnecting... 1/5 (...)" `error` event, unlike the
+		// terminal `error` event it sends with the turn's failure.
+		let retried = false;
 		return {
 			line(line) {
 				const event = json(line);
 				if (event === undefined) return;
+				if (event.type === "error" && /^Reconnecting\.\.\. \d+\/\d+/.test(text(event.message) ?? ""))
+					retried = true;
 				const item = record(event.item);
 				if (event.type === "thread.started") session = text(event.thread_id) ?? session;
 				// A turn may narrate before its last message, which holds the answer.
@@ -1537,18 +1548,24 @@ const codex: Reviewer = {
 				}
 			},
 			reply(_code, stderr) {
-				const failure = `${error ?? ""}\n${stderr}`;
-				// The turn's own error settles it first: a limit there, even one quoting a 401, else a credential
-				// refusal there, before any earlier attempt's message left on stderr.
+				const own = error ?? "";
+				const failure = `${own}\n${stderr}`;
+				// The turn's own error settles it first: a limit or rate limit there, even one quoting a 401, else a
+				// credential refusal there, before any earlier attempt's message left on stderr.
 				const now = new Date();
-				const limited: Reply["limited"] = LIMIT.test(failure)
-					? {
-							until: codexReset(error ?? "", now) ?? codexReset(stderr, now),
-							outranksLogin: LIMIT.test(error ?? "") || !LOGINS.codex.unauthorized.test(error ?? ""),
-						}
-					: route !== undefined && RETRIED_429.test(failure)
-						? { until: null, outranksLogin: false }
-						: undefined;
+				const explicit = LIMIT.test(own) || RATE_LIMITED.test(own);
+				// Only a rate limit, never a usage limit or cooldown, that Codex gave up on at once may run again.
+				const retry = RATE_LIMITED.test(own) && !LIMIT.test(own) && !retried ? retryAfter(own, now) : null;
+				const limited: Reply["limited"] =
+					explicit || LIMIT.test(failure)
+						? {
+								until: codexReset(own, now) ?? retryAfter(own, now) ?? codexReset(stderr, now),
+								outranksLogin: explicit || !LOGINS.codex.unauthorized.test(own),
+								...(retry !== null && { retry }),
+							}
+						: route !== undefined && RETRIED_429.test(failure)
+							? { until: null, outranksLogin: false }
+							: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
 		};
@@ -2329,10 +2346,12 @@ const agy: Reviewer = {
 				if (usage !== undefined) steps.set(step!.step_index, usage);
 			},
 			reply(code, stderr) {
-				const limit = (failure: string) =>
-					AGY_LIMIT.test(failure)
-						? { until: agyReset(failure, new Date()), outranksLogin: false }
-						: undefined;
+				const limit = (failure: string) => {
+					if (!AGY_LIMIT.test(failure)) return undefined;
+					const now = new Date();
+					const retry = agyRetry(failure, now);
+					return { until: agyReset(failure, now), outranksLogin: false, ...(retry !== null && { retry }) };
+				};
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
 				const cached = sum("cache_read_tokens");
 				// Its input tokens leave out the cached ones; its output tokens include thinking.
@@ -2799,10 +2818,12 @@ function failure(
 	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
 	// cooldown whose output also carries an earlier "401 Unauthorized".
 	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited?.outranksLogin) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	if (reply.limited?.outranksLogin)
+		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	if (reply.limited)
+		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
 	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
 	if (reply.noResult)
 		return new ReviewFailure(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
@@ -4701,6 +4722,17 @@ async function reviewHead(
 			done = await runSeats({ ...shared, level, routing }, planned.seats, options.responses, options.signal);
 			break;
 		} catch (error) {
+			if (error instanceof SeatFailure) {
+				// A seat failing once others were passed over leaves too few reviewers, so the run is an outage naming
+				// every model that could not run, not this last failure alone, by its shareable summary.
+				if (skipped.length === 0) throw error.failure;
+				const { harness, model, effort } = error.seat.reviewer;
+				throw new ReviewOutageError(
+					level,
+					[...skipped, { harness, model, effort, reason: "failed" }],
+					[...messages, error.summary],
+				);
+			}
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
 			if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
 				down.set(error.harness, error);
@@ -5424,6 +5456,22 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 }
 
 /**
+ * A seat's reviewer that ran but gave no usable verdict, as {@link runSeats} reports it: `summary` is safe to share,
+ * unlike the failure's own message, which may quote stderr or model output.
+ */
+class SeatFailure extends Error {
+	readonly summary: string;
+
+	constructor(
+		readonly seat: Seat,
+		readonly failure: ReviewFailure | UnreviewedError,
+	) {
+		super(failure.message);
+		this.summary = failure instanceof ReviewFailure ? failure.summary : `no completed verdict (${failure.reason})`;
+	}
+}
+
+/**
  * Every seat's round at once, none spending a turn until every seat's CLI is ready, and the first failure stopping the
  * others and failing the whole.
  */
@@ -5457,6 +5505,13 @@ async function runSeats(
 				if (error instanceof UnreviewedError && error.reason === "reviewed=false")
 					error = new ReviewDeclinedError(seat.reviewer.harness, error.message, error.rationale);
 				if (error instanceof ReviewerUnavailableError) error.seat = seat.seat;
+				// A policy refusal ends the run whatever else could not run.
+				else if (
+					!stop?.aborted &&
+					((error instanceof ReviewFailure && !(error instanceof ProviderRefusal)) ||
+						error instanceof UnreviewedError)
+				)
+					error = new SeatFailure(seat, error);
 				controller.abort(error);
 				throw error;
 			}),
@@ -5633,6 +5688,10 @@ function roundDiff(context: Context, empty: string, name: string, range: string)
 	return `\`${file}\``;
 }
 
+/** How many times, and how long after its first failure, a model waits out a rate limit that lifts within seconds. */
+const SHORT_RETRIES = 3;
+const SHORT_RETRY_BUDGET_MS = 60_000;
+
 /** What a round asks its new CLI session: to review the whole change, or a later round's `laterPrompt`. */
 type Opening = { full: FullRound } | { later: string };
 
@@ -5670,21 +5729,56 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
+	let retries = 0;
+	let limitedAt: number | undefined;
 	let failedLimited = false;
 	// A repair counts as findings usage.
-	const step = async (call: Turn, name: Usage["turn"] | "repair") => {
+	const step = async (call: () => Turn, name: Usage["turn"] | "repair") => {
 		phase = name;
-		cli.failed = undefined;
-		cli.failedUsage = undefined;
-		const done = await turn(cli, call, cwd, context.model, phase);
-		if (done.session === undefined) throw new Error(`${harness} ${context.model} ${phase} turn: missing session`);
+		let done: Reply;
+		for (;;) {
+			cli.failed = undefined;
+			cli.failedUsage = undefined;
+			try {
+				done = await turn(cli, call(), cwd, context.model, phase);
+				break;
+			} catch (error) {
+				// A seat cancelled by a sibling's failure must not mistake that abort, or a limit racing it, for its own.
+				if (cli.signal?.aborted) throw error;
+				// A transient rate limit that lifts within seconds, as a shared org's TPM, is contention to wait out, not a
+				// reason to lose the seat; any other limit fails at once. The budget is this round's alone: a seat that
+				// exhausts it is passed over, and a sibling's failure reseats it at most once on the ladder, so carrying
+				// state across seats would only leak one seat's history into another.
+				const retry = error instanceof ReviewLimitError ? error.retry : null;
+				if (retry === null) throw error;
+				limitedAt ??= Date.now();
+				if (retries >= SHORT_RETRIES || retry - limitedAt > SHORT_RETRY_BUDGET_MS) throw error;
+				retries++;
+				// The failed attempt may have spent tokens, which the retry's own session would otherwise drop.
+				// `turn` sets these, which the narrowing from clearing them above misses.
+				const spent = cli.failedUsage as Reply["usage"];
+				const failed = cli.failed as string | undefined;
+				const tokens = spent !== undefined && reported(spent) ? [spent] : [];
+				// As below, an `agy` 429 that reported no tokens opened no session worth recording.
+				if (failed !== undefined && failed !== session && (harness !== "agy" || tokens.length > 0))
+					round.opened?.(failed, tokens);
+				else if (spent !== undefined && reported(spent))
+					usage.push({ turn: phase === "repair" ? "findings" : phase, ...spent });
+				// Recorded once here, so a cancelled wait never records it again.
+				cli.failed = undefined;
+				cli.failedUsage = undefined;
+				await sleep(Math.max(0, retry - Date.now()), undefined, { signal: cli.signal });
+			}
+		}
+		if (done.session === undefined)
+			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: missing session`);
 		if (session !== undefined && done.session !== session) {
 			cli.failed = done.session;
-			throw new Error(`${harness} ${context.model} ${phase} turn: session mismatch`);
+			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: session mismatch`);
 		}
 		session = done.session;
 		if (done.structured === undefined && !done.text?.trim())
-			throw new Error(`${harness} ${context.model} ${phase} turn: no review output`);
+			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: no review output`);
 		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
 		return done;
 	};
@@ -5692,13 +5786,14 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		let prompt: string;
 		if ("later" in opening) prompt = opening.later;
 		else if (reviewer.review && !round.direct) {
-			await step(reviewer.review(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
+			await step(() => reviewer.review!(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
 			prompt = reportPrompt(opening.full.head, earlier, first);
 		} else prompt = reviewPrompt(opening.full, "schema");
 		const reply = await step(
-			session === undefined
-				? reviewer.ask(context, randomUUID(), prompt)
-				: reviewer.resume(context, session, prompt),
+			() =>
+				session === undefined
+					? reviewer.ask(context, randomUUID(), prompt)
+					: reviewer.resume(context, session, prompt),
 			"findings",
 		);
 		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
@@ -5709,7 +5804,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		} catch (error) {
 			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
 			const repair = repairPrompt(error.message, context.schema, earlier.length, first);
-			const repairedReply = await step(reviewer.resume(context, session!, repair), "repair");
+			const repairedReply = await step(() => reviewer.resume(context, session!, repair), "repair");
 			try {
 				return {
 					checked: verdict(repairedReply, earlier.length, first, round.responses),
@@ -5718,7 +5813,10 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 				};
 			} catch (repaired) {
 				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
-				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
+				throw new ReviewFailure(
+					`${harness} ${context.model} reply broke the schema after a repair turn`,
+					`${repaired.message} after a repair turn (first reply: ${error.message})`,
+				);
 			}
 		}
 	} catch (error) {

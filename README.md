@@ -2833,8 +2833,13 @@ empty), the run fails as an outage, exiting 3 with its error. Besides explicit d
 Quest recognizes failures reported by the CLI or provider before any finding
 is saved, including a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
-credential or one it cannot reach, or a model at its usage limit. The error
-names each reviewer that could not run, such as
+credential or one it cannot reach, or a model at its usage limit or provider
+rate limit. A turn whose rate limit lifts within seconds, such as a shared
+org's tokens-per-minute limit that Codex did not already retry or an
+Antigravity throttle's retry delay, is retried in-process first, within a minute of the round's first such failure. Any
+reviewer failure but a policy refusal, once another model was passed over, is
+an outage too.
+The error names each reviewer that could not run, such as
 `too few level S reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
 
 A seat's new model, as when a higher level seats another, settles the open
@@ -3170,8 +3175,9 @@ The command exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
 seats or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
-rejected, at its usage limit, or unable to run on this host, and 1 for other
-failures. A reviewer named with `--harness`, `--model`, or `--effort` that
+rejected, at its usage limit or rate limit, or unable to run on this host, or
+failing any other way but a policy refusal once another model was passed over,
+and 1 for other failures. A reviewer named with `--harness`, `--model`, or `--effort` that
 cannot run prints its own error, such as
 `error: <harness> hit its usage limit; resets <time>`, where `<time>` is the
 reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none;

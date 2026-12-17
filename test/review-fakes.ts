@@ -126,7 +126,8 @@ const logged = (call) => {
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
- * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_UNREACHABLE has Codex's provider refuse
+ * gives up on a 429, then sleeps through a routed pool's Retry-After; its `tpm` fails each turn on a TPM rate limit
+ * that lifts in 0.05s, `tpm-once` only the first, and `tpm-retried` after Codex's own retry. Antigravity's `individual` fails on a subscription's quota, and `throttle` on a throttle lifting in 0.05s. FAKE_UNREACHABLE has Codex's provider refuse
  * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
@@ -343,7 +344,24 @@ if (fake("FAKE_UNREACHABLE")) {
 	}
 	return;
 }
-if (fake("FAKE_LIMITED")) {
+// A shared org's TPM limit, lifting in a fraction of a second: "tpm" every turn, "tpm-once" only the first.
+const tpmMarker = require("node:path").join(process.env.FAKE_LOG, "tpm-once");
+if (fake("FAKE_LIMITED") === "tpm" || fake("FAKE_LIMITED") === "tpm-retried" || (fake("FAKE_LIMITED") === "tpm-once" && !fs.existsSync(tpmMarker))) {
+	if (fake("FAKE_LIMITED") === "tpm-once") fs.writeFileSync(tpmMarker, "");
+	const launches = require("node:path").join(process.env.FAKE_LOG, "tpm-launches");
+	fs.appendFileSync(launches, "1");
+	// The first launch fails only once Claude's review turn is running, so the limit cancels it mid-turn.
+	if (process.env.FAKE_HANG_CLAUDE && fs.readFileSync(launches, "utf8").length === 1) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
+	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
+	const message = "rate limit exceeded: Rate limit reached for " + model + " in organization org-1 on tokens per min (TPM): Limit 30000, Used 29500, Requested 1200. Please try again in 0.05s. Visit https://platform.openai.com/account/rate-limits to learn more.";
+	event({ type: "thread.started", thread_id: "thread-1" });
+	if (fake("FAKE_LIMITED") === "tpm-retried") event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
+	// Like every failure, Codex reports it as a terminal error event too.
+	event({ type: "error", message });
+	event({ type: "turn.failed", error: { message } });
+	process.exit(1);
+}
+if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 	// A read of the FIFO blocks until Claude's review turn is running, with nothing to poll.
 	if (process.env.FAKE_HANG_CLAUDE) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
 	// An earlier attempt's credential error left in the output, which an explicit limit outranks and a bare 429 does not.
@@ -449,6 +467,10 @@ const fail = (error) => {
 };
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
+// Antigravity alone crashes before its result, whatever FAKE_FAILS names.
+if (process.env.FAKE_AGY_CRASH) process.exit(1);
+if (fake("FAKE_LIMITED") === "throttle") fail("Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:0.05s]]");
+if (fake("FAKE_LIMITED") === "individual") fail("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 54h23m13s.");
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
 // A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
 const endsWithoutResult = () => {
@@ -600,6 +622,7 @@ export function setup(
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
+		"FAKE_AGY_CRASH",
 		"FAKE_CROSS",
 		"FAKE_TIEBREAK",
 		"FAKE_CROSS_CRASH",
