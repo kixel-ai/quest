@@ -2616,8 +2616,10 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 				"windows / arm64": `${red("render")}\nquest: soak failed`,
 				lint: null,
 			}),
+			{ ...scheduled(11, base, {}), conclusion: "cancelled" },
 		);
 		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
+		github.runs.pop();
 		const pull = github.pulls.find((item) => item.number === 2)!;
 		expect(pull.branch).toMatch(/^quest-land\/red-unit-[0-9a-f]{12}$/);
 		const head = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);

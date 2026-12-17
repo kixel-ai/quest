@@ -1,0 +1,75 @@
+name: Nightly batch
+
+on:
+  workflow_call:
+    inputs:
+      suites:
+        description: JSON array of required suite ids, one per platform or external suite.
+        required: true
+        type: string
+      only:
+        description: Single task for a manual bisect. Never records or reuses a checkpoint.
+        type: string
+        default: ""
+      head:
+        description: First-parent main SHA for a release-check dispatch only.
+        type: string
+        default: ""
+      promote:
+        description: Leave cached schedules running for promote.yml to reconcile and cancel.
+        type: boolean
+        default: false
+    outputs:
+      pending:
+        value: ${{ jobs.select.outputs.pending }}
+      head:
+        value: ${{ jobs.select.outputs.head }}
+      suites:
+        value: ${{ jobs.select.outputs.suites }}
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      pending: ${{ steps.batch.outputs.pending }}
+      head: ${{ steps.batch.outputs.head }}
+      suites: ${{ inputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - id: batch
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ inputs.head }}
+          ONLY: ${{ inputs.only }}
+          SUITES: ${{ inputs.suites }}
+        run: bun --no-env-file ../quest/scripts/nightly/batch.ts
+  cancel:
+    needs: select
+    if: github.event_name == 'schedule' && !inputs.promote && needs.select.outputs.pending == '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"

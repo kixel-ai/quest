@@ -3,6 +3,7 @@
 // running at once, and a task whose inputs this host already saw pass taking that pass instead of running.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
+	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -598,7 +599,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			),
 		).catch(warnHostMetrics);
 	};
+	const nightly = io.env.QUEST_NIGHTLY_CHECKPOINT;
 	if (tasks.length === 0) {
+		if (nightly) throw new Error("Empty nightly suite");
 		io.stderr("quest: no task to run\n");
 		await logSavings([]);
 		return 0;
@@ -612,6 +615,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const caching = (local || remote) && tasks.some((task) => task.cache);
 	// No child process, cached or not, can read the cache token or mint an Actions OIDC token.
 	const taskEnv = taskCacheEnvironment(io.env);
+	delete taskEnv.QUEST_NIGHTLY_CHECKPOINT;
 	// What the run's Nix substitutes, by cache; the repository's own caches keep their names.
 	if (capture && tasks.some((task) => task.nix))
 		nixStats = nixLog(nixSetting(readFileSync(join(top, "flake.nix"), "utf8"), "substituters").values);
@@ -811,6 +815,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	});
 	const units = selections.flat();
 	if (units.length === 0) {
+		if (nightly) throw new Error("Empty nightly suite");
 		io.stderr("quest: no unit to run\n");
 		await logSavings([]);
 		return 0;
@@ -1108,6 +1113,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const results = new Map<Unit, "hit" | string>();
 	/** Each malformed report, by unit, which fails the run once its tasks finish. */
 	const refused: string[] = [];
+	let gateFailed = false;
 	const writes: Promise<void>[] = [];
 	let writeFailure: unknown;
 	const publishPass = async (unit: Unit, key: string, pass: TaskResult, measured: UnitMetrics | null) => {
@@ -1497,6 +1503,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					};
 					// A malformed report fails the run, not the task, so the tasks after it still run.
 					for (const each of malformed) {
+						if (task.releaseGate) gateFailed = true;
 						refused.push(`${label}: ${each}`);
 						io.stderr(`quest: ${label} left out ${each}\n`);
 					}
@@ -1589,11 +1596,22 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		);
 
 	const counts = new Map<Outcome, number>();
+	const nightlySummary: string[] = [];
+	let incomplete = false;
 	for (const unit of units) {
 		if (omitSetup(unit)) continue;
 		const outcome = outcomes.get(unit) ?? "skipped";
 		counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
 		const result = results.get(unit);
+		if (nightly) {
+			if (unit.task.releaseGate) {
+				if (outcome === "failed") gateFailed = true;
+				else if (outcome !== "passed") incomplete = true;
+			}
+			nightlySummary.push(
+				`- ${result === "hit" ? "cached" : result === undefined ? "skipped" : "ran"} \`${unit.name}\` · ${outcome}`,
+			);
+		}
 		if (result === "hit") io.stderr(`quest: cached (hit) ${unit.name}\n`);
 		else if (result !== undefined)
 			io.stderr(`quest: ran ${unit.name} (${result}${outcome === "passed" ? "" : `, ${outcome}`})\n`);
@@ -1611,6 +1629,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			`quest: ${refused.length} malformed ${refused.length === 1 ? "report" : "reports"} left out:\n${refused.map((each) => `  ${each}\n`).join("")}`,
 		);
 	if (cancel.signal.aborted) return cancelled(cancel.signal);
+	if (nightly) {
+		appendFileSync(io.env.GITHUB_STEP_SUMMARY!, nightlySummary.join("\n") + "\n");
+		if (gateFailed || !incomplete)
+			appendFileSync(
+				io.env.GITHUB_OUTPUT!,
+				`checkpoint=${nightly} ${gateFailed ? "red" : "green"} ${io.now()}\n`,
+			);
+	}
 	return counts.has("failed") || counts.has("cancelled") || refused.length > 0 ? 1 : 0;
 }
 

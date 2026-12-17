@@ -1002,7 +1002,7 @@ the others running. The watcher logs and sets aside a publication after three
 failed attempts at least a minute apart.
 
 The watcher also files the merge branch's red release-gating
-suites, keeping its state in `red.json`. Each pass reads the newest completed
+suites, keeping its state in `red.json`. Each pass ignores cancelled and skipped runs, then reads the newest completed
 `schedule` run of each workflow on the merge branch from the last week, and
 each failed attempt it has not read before: the `quest: <unit> failed` lines
 in its failed jobs' logs, mapped to the `quest.toml` tests of the revision it
@@ -2456,9 +2456,7 @@ jobs:
 
 ### Shared GitHub Actions
 
-Linux tasks run on the repository's own hosts. For what those cannot run yet,
-Quest ships two actions and two reusable workflows, which a repository calls at
-a release tag's commit, never a branch:
+Pin shared actions and reusable workflows to a release tag's commit.
 
 - `.github/actions/setup-nix` installs Nix trusting the flake's `nixConfig`,
   so `nix.kixel.quest` serves the dev shell. On Windows, where Nix does not
@@ -2483,24 +2481,21 @@ a release tag's commit, never a branch:
   checkouts. Only the setup probe uses `probe-retries` (0–6, default 6) for
   transient HTTP failures with jitter. The action refuses self-hosted runners,
   which keep their own cache.
-- `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
+- `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks and Linux nightly batches on
   GitHub's runners, one job per operating system, with `quest` built from the
   workflow's own commit. Each job uploads its `--report` directory as is, even
   when a task failed, as `kixel-metrics-<os>-<arch>`. A small `post` job per
   operating system then posts that job's result and reports with
   [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
-  unless set) as the job `<os>-<arch>`. Its caller grants `id-token: write`,
-  which only the `post` jobs hold by default, so no task can mint a token.
-  Setting `no-cache: false` opts macOS into Kixel Quest's remote task cache
-  (when `quest.toml` sets `[repo] task_cache`): protected `main`, `nightly`,
-  and `stable` pushes and schedules run macOS in a separate `macos-cache` job with
-  `id-token: write` (stripped from task subprocesses by `quest test`, though
-  same-user code on macOS can still read it from an ancestor process, so code
-  merged to those branches and its dependencies can mint a token there), while
-  Windows, `merge_group`, and uncached runs keep `contents: read` only, and
-  those other cache-enabled macOS runs record no passes on disk and read the
-  remote cache only in public repositories, since they hold neither an OIDC token
-  nor `QUEST_TASK_CACHE_TOKEN`. A
+  unless set) as the job `<os>-<arch>`. Its caller grants `actions: read` for
+  checkpoint lookups and `id-token: write` for reporting and protected caches.
+  Windows and uncached macOS tests have only contents and Actions read
+  permissions. Protected Linux batches and weekly jobs plus opted-in macOS
+  jobs can mint OIDC tokens. This includes manual batch dispatches on main.
+  `quest test` strips OIDC from task environments, but code with access to
+  its parent process can still mint a token. Pass `no-cache: false` to use
+  the task cache. When the tested SHA differs from the authenticated
+  workflow SHA, post only run status and omit the metrics artifact. A
   `post` job never fails the run, and re-running one alone posts nothing, since
   its token covers only its own attempt. Without `base` it runs every task
   (`--all`).
@@ -2515,6 +2510,7 @@ jobs:
     uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
+      actions: read
       id-token: write # only for the post jobs' OIDC token
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
@@ -2540,8 +2536,70 @@ jobs:
       - run: nix develop --command cargo test
 ```
 
-This repository's nightly `windows.yml` calls `platform.yml` for its own
-`quest.toml`.
+### Nightly batches
+
+Copy [Windows](.github/workflows/windows.yml) for the six-hour schedule, concurrency
+group, manual inputs and matrix. Call [batch.yml](.github/workflows/batch.yml)
+with the JSON array of required suite ids. Give each architecture its own id.
+Run [platform.yml](.github/workflows/platform.yml) once per pending suite,
+passing its id, a single OS and the same optional `head`. A named dispatch
+tests a full SHA on main's first-parent history up to the workflow SHA.
+An ordinary dispatch runs without checkpointing. For a bisect, dispatch
+with `only` and one architecture to run just that task and its prerequisites.
+
+On protected main, use `os: '["linux"]'` or `os: '["macos"]'` with
+`no-cache: false`. Public batches use the flake's Nix caches, read-only
+mbx and the task cache configured in `quest.toml`. Scheduled runs may
+publish passes. Windows tests hold no OIDC token. Use a separate weekly
+schedule with `tier: weekly` and no batch inputs for signal-only work.
+
+A suite rechecks history at startup. The post job's name records
+`quest-v1 schedule <suite> <base>..<head> green <finished-ms>` (or `callback` and/or
+`red`, with `root` for the first interval). The last field is the test completion time in Unix milliseconds. This keeps the tested commit
+separate from the workflow SHA used for OIDC. The verdict covers release
+tasks only. A failing signal-only task still fails its job. External suites
+can use the same marker in a downstream job name once the test really ran.
+Use the suite mode of [batch.ts](scripts/nightly/batch.ts) on the selected
+checkout for the fresh range and marker prefix. Never mark an ordinary
+dispatch, a setup failure, a skipped test or a signal-only suite.
+
+For promotion, set `promote: true` on the batch and call
+[promote.yml](.github/workflows/promote.yml) after all suite jobs, including
+when they fail or skip. In this example the suite matrix job is `tests`.
+
+```yaml
+  promote:
+    needs: [batch, tests]
+    if: "!cancelled() && github.event_name == 'schedule' && needs.batch.result == 'success'"
+    uses: kixel-ai/quest/.github/workflows/promote.yml@<sha>
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write # only the cancellation job
+    with:
+      suites: ${{ needs.batch.outputs.suites }}
+      pending: ${{ needs.batch.outputs.pending }}
+```
+
+Restrict the `promotion` environment to protected main and give it
+`PROMOTION_TOKEN` with repository contents and pull request write access.
+Only the publisher receives it. It rechecks the suite evidence and the
+stable and bot tips before updating `quest-sync/main-to-stable`. Merge
+manually. A failed refresh retries on the next schedule.
+
+- Stock promotion uses the verified SHA without bumps. Repositories that
+  version packages must pass `preview: ./path`. The executable receives
+  main SHA, stable SHA and latest published release label (or `none`).
+  Print a nonempty JSON array of `{name, version, breaking}` from the
+  release tool's dry run. Each breaking flag is a boolean.
+- For a cut, pass `cut: ./path`. The executable's `lookup MAIN STABLE`
+  prints a JSON object mapping gitlink paths to full resolved SHAs.
+  Its `build MAIN STABLE INPUTS_JSON` prints `{inputs, candidate, body?}`
+  or `{inputs, noChange: true}`. The candidate is a local commit with
+  stable and main as parents in that order. Keep diagnostics on stderr,
+  exit nonzero on error and never push. Cuts start as drafts. Mark the PR
+  ready after review to retain that tip on main or pin drift. A stable-only
+  backport requires a fresh draft.
 
 ## Share flake boilerplate with quest.lib.mkFlake
 

@@ -266,7 +266,7 @@ export interface RedContext {
 }
 
 /**
- * Read the merge branch's newest completed scheduled run of each workflow, and for each failed attempt not read
+ * Read the merge branch's newest completed, non-cancelled scheduled run of each workflow, and for each failed attempt not read
  * before, file each release-gating suite it shows failing that its open quest or pending filing does not already
  * list: a new filing adds its quest, an open one is rebuilt with the failures merged, and a quest already on the base
  * is updated by a new filing. Each attempt is read once, so a restart, or a rescan after a maintainer deleted the
@@ -290,6 +290,7 @@ export async function scanRed(
 	const runs = array(((await (await github.request(path)).json()) as ObjectValue).workflow_runs);
 	const newest = new Map<number, ObjectValue>();
 	for (const run of runs.sort((a, b) => string(b.created_at).localeCompare(string(a.created_at)))) {
+		if (run.conclusion === "cancelled" || run.conclusion === "skipped") continue;
 		const workflow = Number(run.workflow_id);
 		if (!newest.has(workflow)) newest.set(workflow, run);
 	}

@@ -1,41 +1,58 @@
 name: Windows
 
-# The native Windows suite, quest.toml's nightly `windows-*` tests, runs nightly on
-# main through platform.yml, outside pull requests and the merge queue, so a
-# Windows regression may land and the next run catches it. GitHub reports a
-# failed scheduled run only to the account that last changed the cron schedule
-# (with Actions notifications on), not to the repository's watchers; that is
-# the maintainer, whose account lands the workflow.
 on:
   schedule:
-    - cron: "23 8 * * *"
+    - cron: "23 2,8,14,20 * * *"
   workflow_dispatch:
+    inputs:
+      only:
+        description: Bisect one task without advancing a checkpoint.
+        type: string
+        default: ""
+      arch:
+        description: Platform for a single-task bisect.
+        type: choice
+        options: [x64, arm64]
+        default: x64
+      head:
+        description: Release check on a first-parent main SHA. Empty runs both suites without recording checkpoints.
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ inputs.only && github.run_id || inputs.head || github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  # This repository's own copy, so a change to it runs here first.
-  x64:
-    uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
+  batch:
+    uses: ./.github/workflows/batch.yml # zizmor: ignore[self-repository] actionlint cannot read `$/`.
     permissions:
       contents: read
+      actions: write
+    with:
+      suites: ${{ inputs.only && format('[{0}]', toJSON(inputs.arch)) || '["x64","arm64"]' }}
+      only: ${{ inputs.only || '' }}
+      head: ${{ inputs.head || '' }}
+  windows:
+    needs: batch
+    if: needs.batch.outputs.pending != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.batch.outputs.pending) }}
+    uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint cannot read `$/`.
+    permissions:
+      contents: read
+      actions: read
       id-token: write
     with:
       tier: nightly
       os: '["windows"]'
-      timeout-minutes: 20
-  arm64:
-    uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      tier: nightly
-      os: '["windows"]'
-      windows-runner: windows-11-arm
+      suite: ${{ matrix.arch }}
+      only: ${{ inputs.only || '' }}
+      head: ${{ inputs.head || '' }}
+      windows-runner: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
       timeout-minutes: 20

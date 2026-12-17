@@ -27,6 +27,8 @@ test("ships what a release builds, checks, or publishes", () => {
 		".github/workflows/install-check.yml",
 		".github/workflows/gate-macos.yml",
 		".github/workflows/platform.yml",
+		".github/workflows/batch.yml",
+		".github/workflows/promote.yml",
 		".github/workflows/npm-publish.yml",
 		".github/actions/setup-nix/action.yml",
 	])
