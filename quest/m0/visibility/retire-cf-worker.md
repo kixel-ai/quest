@@ -2,7 +2,7 @@
 
 ## Goal
 
-Once the stateless B2 cache Worker (`packages/cache`) serves `nix.kixel.quest`, `/mbx/credentials`, and `/tasks/*`, hosts have upgraded past the CLI ingest cutover so nothing calls `GET /forge`, and the self-hosted ClickHouse visibility server serves `https://kixel.quest` with the final frozen backfill, remove the legacy Cloudflare D1/DO monolith (`packages/web` Worker, 68 D1 migrations, Durable Objects, R2 log replay, DO RPC skew deploy scripts) and its repository configuration.
+Once the stateless cache Worker (`packages/cache`) serves `nix.kixel.quest`, `/mbx/credentials`, and `/tasks/*`, hosts have upgraded past the CLI ingest cutover so nothing calls `GET /forge`, and the self-hosted ClickHouse visibility server serves `https://kixel.quest` with the final frozen backfill, remove the legacy Cloudflare D1/DO monolith (`packages/web` Worker, 68 D1 migrations, Durable Objects, R2 log replay, DO RPC skew deploy scripts) and its repository configuration.
 
 Non-goals: deleting the frozen R2 `kixel-quest-raw` bucket (keep cold until explicitly retired) or breaking `packages/cache` routes.
 

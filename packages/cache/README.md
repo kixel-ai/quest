@@ -29,7 +29,7 @@ Public repositories write only to `public-ci` on branches and only to `public-re
 
 Public GitHub Actions jobs use `POST https://kixel.quest/mbx/credentials` with their OIDC token as a bearer credential. With no body or `{}`, only protected `main` push or schedule runs receive read-write mbx credentials. All other public runs, including `stable`, receive read-only credentials. Send `{"mode":"read-only"}` to request `object-read-only` even on protected `main`. The Worker rejects other modes. setup-mbx sends this mode for `mbx-write: false` and refuses a write key in response.
 
-The Worker returns six-hour R2 credentials including `sessionToken`. Update pinned setup-mbx consumers before deploying this Worker so jobs mask and export `AWS_SESSION_TOKEN`. Only B2 remotes disable conditional writes. R2's `object-read-write` includes deletion with no hidden versions to recover. Keep the bucket private and expire rebuildable objects after 30 days.
+The Worker returns six-hour R2 credentials including `sessionToken`. Pin setup-mbx consumers to a commit that masks and exports `AWS_SESSION_TOKEN`. Only B2 remotes disable conditional writes. R2's `object-read-write` includes deletion with no hidden versions to recover. Keep the bucket private and expire rebuildable objects after 30 days.
 
 ## Task results
 
