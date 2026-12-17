@@ -23,7 +23,3 @@ Implementation guidance:
 ## Closes
 
 - [#2166](https://github.com/kixel-ai/quest/issues/2166)
-
-## Related
-
-- [Resolve unrouted quest-branch session sizes in ClickHouse views](/quest/m1/telemetry/session-quest-size-views.md) - resolves sizes for hand-started quest-branch writers

@@ -144,15 +144,15 @@ export const queries = {
 	breakdown: {
 		title: "Spend by dimension",
 		description:
-			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model.",
+			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model. Size is a session's routed size (a reviewer's review level), else its quest's size when it started, else its only PR's size.",
 		sql: byTime(
 			`SELECT day, multiIf({dimension:String} = 'repository', repository, {dimension:String} = 'role', role,
-				{dimension:String} = 'harness', harness, {dimension:String} = 'model', model,
+				{dimension:String} = 'size', size, {dimension:String} = 'harness', harness, {dimension:String} = 'model', model,
 				{dimension:String} = 'effort', effort, host) AS series,
 			uniqExactMerge(sessions_state) AS sessions, sum(spend) AS spend_usd,
 			sum(if({dimension:String} IN ('model', 'effort'), incomplete_parts, incomplete_count)) AS incomplete_costs
 			FROM ui_spend WHERE ${WINDOW} AND ${REPO} AND throwIf({dimension:String} NOT IN
-				('repository', 'role', 'harness', 'model', 'effort', 'host'), 'Unknown spend dimension') = 0
+				('repository', 'role', 'size', 'harness', 'model', 'effort', 'host'), 'Unknown spend dimension') = 0
 			GROUP BY day, series ORDER BY series, day WITH FILL`,
 			"day, series",
 		),

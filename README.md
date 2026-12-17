@@ -3731,7 +3731,9 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
-their price is complete), and `v_session_pulls`. The dashboard's Models & Spend tab
+their price is complete), `v_sized_sessions` (priced sessions with their routed
+size, else their quest's size when they started, else their only PR's size),
+and `v_session_pulls`. The dashboard's Models & Spend tab
 reads one row per PR from `ui_writer_pulls` (the writer that ran, its A/B
 assignments, lifetime cost with later fixes, hand-backs, and mature 7- and
 28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost, finding

@@ -2002,7 +2002,7 @@ function showReport(id) {
 	const report = D.reports.find((x) => x.id === id);
 	const choices = {
 		days: ["1", "7", "30"],
-		dimension: ["repository", "role", "harness", "model", "effort", "host"],
+		dimension: ["repository", "role", "size", "harness", "model", "effort", "host"],
 		lookups: ["authenticated", "all"],
 	};
 	const controls = join(report.filters, (key) => {
