@@ -276,6 +276,14 @@ describe("sessionDecisions", () => {
 		expect(read([join(tempDir(), "gone.jsonl")])).toEqual([]);
 	});
 
+	test("an ad-hoc answer keeps its interactive actor without a PR", () => {
+		const path = transcript(...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], { "Q?": "A" }));
+		const decisions = build([path], "interactive", {}, { record: record("interactive", []), pulls: [] });
+		expect(parseDecisions({ decisions }).decisions).toMatchObject([
+			{ actor: { role: "interactive" }, number: null },
+		]);
+	});
+
 	test("a session on several PRs names none, and counts no PR's waiting items", () => {
 		const path = transcript(...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], { "Q?": "A" }));
 		const [found] = build([path], "coordinating", {}, { record: record("coordinating", [7, 8]) });
@@ -431,7 +439,7 @@ describe("sessionDecisions", () => {
 		const pulls = [pull(7, BODY), { ...pull(8, ""), branch: "quest/m0/b" }];
 		const on = (role: Role) =>
 			build([path], role, { branches }, { record: record(role, [7]), pulls }).map((d) => d.number);
-		for (const role of ["coordinating", "merging", "advising", "auditing"] as const)
+		for (const role of ["coordinating", "merging", "advising", "auditing", "interactive"] as const)
 			expect(on(role)).toEqual([8, null, null, null, 8, null, null]);
 		for (const role of ["implementing", "planning", "breaking", "iterating", "reviewing"] as const)
 			expect(on(role)).toEqual([8, 7, 7, 7, 8, 7, 7]);

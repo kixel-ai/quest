@@ -75,8 +75,8 @@ const iso = (ms: number) => new Date(ms).toISOString();
  * names it, else the one its first quest skill gives (including `quest skill <name>` commands in Antigravity
  * `transcript.jsonl`), else its parent's unless that is coordinating, else coordinating for a session whose PRs are
  * only its sub-agents' or that delegated work via `delegate_task` outside a `quest/` branch, planning on a planning
- * skill's branch, and implementing or iterating by whether it started before its PR opened. Transcripts and waits are
- * read only for this host's sessions.
+ * skill's branch, and implementing or iterating by whether it started before its PR opened. Without a PR, quest/
+ * writers implement and other ad-hoc sessions are interactive. Only local sessions supply transcripts and waits.
  */
 export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	const named = input.sessions.filter((s): s is Session & { id: string } => s.id !== null);
@@ -158,11 +158,10 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
 		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
-		if (!own)
-			return pullsOf(s).via === "children" || (factsOf(s)?.delegated && !branch?.startsWith("quest/"))
-				? "coordinating"
-				: "implementing";
-		return s.start < own.created ? "implementing" : "iterating";
+		if (own) return s.start < own.created ? "implementing" : "iterating";
+		if (pullsOf(s).via === "children") return "coordinating";
+		if (branch?.startsWith("quest/")) return "implementing";
+		return factsOf(s)?.delegated ? "coordinating" : "interactive";
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);

@@ -21,6 +21,8 @@ export interface QueueEvent {
 	number: number;
 	/** The PR head the queue is testing or landed, as a full SHA. */
 	candidate: string;
+	/** The commit of every landing, even when equal to the candidate. Older senders omit it. */
+	commit?: string;
 	state: QueueState;
 	/** When it entered `state`, ISO 8601 UTC. */
 	at: string;
@@ -52,16 +54,24 @@ const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository, sh
 
 function event(value: unknown): QueueEvent {
 	if (!isObject(value)) return fail("an event");
-	exact(value, ["repository", "base", "number", "candidate", "state", "at", "durationMs", "reason"], "an event");
+	exact(
+		value,
+		["repository", "base", "number", "candidate", "commit", "state", "at", "durationMs", "reason"],
+		"an event",
+	);
 	const reason = maybe(value.reason, "an event's reason");
 	if (reason !== null && reason.length > QUEUE_REASON_LIMIT)
 		fail(`an event's reason is longer than ${QUEUE_REASON_LIMIT} characters`);
+	const state = oneOf(value.state, QUEUE_STATES, "an event's state");
+	const commit = "commit" in value && value.commit !== undefined ? sha(value.commit, "an event's commit") : undefined;
+	if (commit !== undefined && state !== "landed") fail("an event carries a landed commit without state landed");
 	return {
 		repository: repository(value.repository, "an event's repository"),
 		base: text(value.base, "an event's base"),
 		number: pull(value.number, "an event's number"),
 		candidate: sha(value.candidate, "an event's candidate"),
-		state: oneOf(value.state, QUEUE_STATES, "an event's state"),
+		...(commit !== undefined && { commit }),
+		state,
 		at: instant(value.at, "an event's time"),
 		durationMs: value.durationMs === null ? null : whole(value.durationMs, "an event's duration"),
 		reason,

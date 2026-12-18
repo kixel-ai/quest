@@ -3477,8 +3477,10 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   coordinating (Antigravity `transcript.jsonl` `tool_calls` are also scanned for
   `quest skill <name>` commands and `delegate_task`); one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
-  branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
-  came before the PR opened, else iterating.
+  branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself.
+  Of the remaining sessions, those with a PR are implementing if their first request
+  came before the PR opened, otherwise iterating. Those without a PR are implementing
+  on a `quest/` branch and interactive elsewhere.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
   outermost `quest gate`, `pull` for `quest wait` with the first activity it
   printed as `until` (null on timeout), `merge-queue` for `quest wait --land`
@@ -3741,8 +3743,8 @@ The call's start time stays local to the calculation. The decision also includes
 harness, main model and effort, the question category, and how the answer compared with the recommendation.
 A typed "whatever you recommend" counts as agreement. Other answers distinguish another option from a typed reply.
 It names the one PR its question or header links by URL, if
-that PR is among those read; otherwise a coordinating, merging, advising, or auditing session's names none, and
-another role's names the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
+that PR is among those read; otherwise decisions from coordinating, merging, advising, auditing,
+or interactive sessions name no PR. Decisions from other roles name the PR the branch the session was on when the person answered heads from the session's own repositories, opened by the answer and open when the session reached that
 branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch
 heading no PR yet or where the session's repositories are unknown), and that PR's open
 `## Waiting` items as its body stood then, read from GitHub's record of the body's edits, a writing session's A/B arm

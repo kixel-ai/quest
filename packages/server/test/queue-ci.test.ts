@@ -66,13 +66,23 @@ const health = async (status: number) => {
 test("both land hosts confirm landings, and only they can post or clear a snapshot", async () => {
 	expect(() => queueSenders("dev@one, two")).toThrow(/QUEST_QUEUE_SENDER/);
 	const snapshot = { repository, base, at: ago(2), entries: [] };
-	const landing = (number: number) => ({ ...CANONICAL.queue[0].events[0], repository, number, at: ago(1) });
-	for (const [index, token] of ["one", "two", "other"].entries())
-		await post("queue", { repositoryId: id, events: [landing(10 + index)] }, token);
+	const landing = (number: number, commit?: string) => ({
+		...CANONICAL.queue[0].events[0],
+		repository,
+		number,
+		...(commit !== undefined && { commit }),
+		at: ago(1),
+	});
+	await post("queue", { repositoryId: id, events: [landing(10, sha(100))] }, "one");
+	await post("queue", { repositoryId: id, events: [landing(11)] }, "two");
+	await post("queue", { repositoryId: id, events: [landing(12)] }, "other");
 	await post("queue", { repositoryId: id, events: [landing(13)], snapshot }, "other", 403);
 	// A broken daemon clock must not keep every later refresh from replacing this row.
 	await post("queue", { repositoryId: id, events: [], snapshot: { ...snapshot, at: ago(-60) } }, "one", 400);
-	expect(await read("SELECT number FROM queue_landings ORDER BY number")).toEqual([{ number: 10 }, { number: 11 }]);
+	expect(await read("SELECT number, commit FROM queue_landings ORDER BY number")).toEqual([
+		{ number: 10, commit: sha(100) },
+		{ number: 11, commit: null },
+	]);
 	expect(await read("SELECT number FROM queue_events ORDER BY number")).toEqual([
 		{ number: 10 },
 		{ number: 11 },
