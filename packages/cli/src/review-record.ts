@@ -865,11 +865,12 @@ export async function recordRounds(
 	// Explicit --accept and moved-head carries have no review order. A new head's status cannot order source rounds.
 	const order = attested && !explicitAccept && !moved ? (reviewed.replayOrder ?? verdict.id) : undefined;
 	const result = attested ? on : { ...on, status: verdict };
-	// Explicit `--accept` ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
-	if (!attested && explicitAccept) return result;
+	// A refused status means the acceptance was rejected before any record can be useful. A skipped status still
+	// records the rounds so a later status can reconcile the attempt.
+	if (!attested && explicitAccept && pull.canPush === false) return result;
 	// For an advisor-accepted run whose status could not be attested, upload the real rounds as `findings open` without
 	// deferring findings, and commit acceptance to local state only when attested.
-	const recordedOutcome: RunOutcome = !attested && reviewed.acceptedBy === "advisor" ? "findings open" : outcome;
+	const recordedOutcome: RunOutcome = !attested && reviewed.acceptedBy !== undefined ? "findings open" : outcome;
 	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
 	const run = {
 		...reviewRun(root, reviewed, {
@@ -878,12 +879,13 @@ export async function recordRounds(
 			mergeBase: moved?.mergeBase ?? mergeBase,
 			...(order !== undefined && { order }),
 		}),
+		...(explicitAccept && !attested && { checkpoint: undefined }),
 		outcome: recordedOutcome,
 		...(recordedOutcome === "findings accepted" && reviewed.acceptedBy && { acceptedBy: reviewed.acceptedBy }),
 	};
 	const hold = explicitAccept || reviewed.rounds.every((round) => round.unchanged) || (attested && recordedOutcome !== "findings open" && decisions);
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
-	if (hold || reviewed.decisions?.length) {
+	if (reviewed.decisions?.length || reviewed.incompleteDecisions?.length) {
 		// An explicit empty list on a hold attests propagation only.
 		recorded.decisions = (reviewed.decisions ?? []).map(({ file, line, title, body, seats }) => ({
 			path: file,
@@ -905,8 +907,8 @@ export async function recordRounds(
 						head: reviewed.head,
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
-						outcome: explicitAccept ? "findings accepted" : "passed",
-						...(explicitAccept && { acceptedBy: "maintainer" as const }),
+						outcome: explicitAccept && attested ? "findings accepted" : "passed",
+						...(explicitAccept && attested && { acceptedBy: "maintainer" as const }),
 						rulesVersion: version,
 						rounds: [],
 						carried: {
@@ -920,7 +922,7 @@ export async function recordRounds(
 		outcomes: reviewed.outcomes(at, attested),
 	};
 	const skipped = await deps.enqueue(upload, hold);
-	if (skipped === null || (attested && reviewed.accepted !== undefined) || hold)
+	if ((skipped === null && (!explicitAccept || attested)) || (attested && reviewed.accepted !== undefined) || (attested && hold))
 		reviewed.recorded?.(skipped === null ? at : null, reviewed, order);
 	return skipped === null ? result : { ...result, post: { skipped } };
 }
