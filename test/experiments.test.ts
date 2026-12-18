@@ -47,10 +47,16 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 		const writer = byte(path),
 			review = byte("review:" + key);
 		if (!seen[0].has(writer))
-			for (const size of SIZES)
-				expect(questWriters(parse(path, `# [${size}] Test\n`)).arm).toBe(
-					WRITER_EXPERIMENTS.some((e) => e.sizes[0] === size) ? (writer < 64 ? "B" : "A") : null,
+			for (const size of SIZES) {
+				const { arm } = questWriters(parse(path, `# [${size}] Test\n`));
+				expect(arm).toBe(
+					WRITER_EXPERIMENTS.some((experiment) => experiment.sizes[0] === size)
+						? writer < 64
+							? "B"
+							: "A"
+						: null,
 				);
+			}
 		expect(reviewShift(key).shift).toBe(review < 64 ? -1 : review < 128 ? 1 : 0);
 		for (const [pilot, prefix, bytes] of [
 			[CLAUDE_ASK, "claude-ask", seen[2]],

@@ -173,7 +173,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-neon-astra","models":[{"harness":"agy","model":"gemini-4-neon","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -2723,10 +2723,8 @@ nix = false
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Claude Code
-Codex Astra leads every code size (lowest review rounds and round-1 findings on
-XS/S and even larger gains on M and up); Claude Opus follows, then Antigravity's
-Neon.
+the same for every repository unless its `AGENTS.md` names others. Codex Astra
+leads every code size, followed by Claude Opus and then Antigravity's Neon.
 
 | Size | Writers, in order |
 |---|---|
@@ -2745,13 +2743,12 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-Running writer A/B cohorts split each size's code quests 75/25 by path hash
-between arm A (the size's first entry) and arm B: `s-neon-astra` (`S`: B
-Antigravity `gemini-4-neon` medium), `m-neon-writer` (`M`: B Antigravity
-`gemini-4-neon` high), `l-astra-medium` (`L`: B Codex `gpt-6.3-astra` medium),
-and `xl-astra-high` (`XL`: B Codex `gpt-6.3-astra` high). PRs enrolled in ended
-cohorts such as `m-backup-writer`, `xs-astra-low`, `s-neon-writer`, and `s-neon-opus` retain their recorded arms
-for attribution, while iterates on them use the current size's ladder.
+`XS`, `L`, and `XL` code quests vary Astra's effort by path hash. Arm A (75%)
+uses the effort above. Arm B (25%) uses low for `XS` (`xs-astra-effort`),
+medium for `L` (`l-astra-medium`), and high for `XL` (`xl-astra-high`).
+PRs in ended cohorts, including `s-neon-astra`
+and `m-neon-writer`, retain their recorded arms for attribution. Iterates on
+those PRs use the current size's ladder.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than

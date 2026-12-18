@@ -147,8 +147,7 @@ type Writer = (typeof WRITER_EXPERIMENTS)[number];
 
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
 export const WRITER_MODELS = {
-	"s-neon-astra": { A: WRITERS.S[0]!, B: neon("medium") },
-	"m-neon-writer": { A: WRITERS.M[0]!, B: neon("high") },
+	"xs-astra-effort": { A: WRITERS.XS[0]!, B: astra("low") },
 	"l-astra-medium": { A: WRITERS.L[0]!, B: astra("medium") },
 	"xl-astra-high": { A: WRITERS.XL[0]!, B: astra("high") },
 } satisfies { [E in Writer as E["id"]]: Record<E["arms"][number]["arm"], Model> };

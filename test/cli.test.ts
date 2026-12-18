@@ -202,7 +202,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"B","cohort":"s-neon-astra","models":[${neonMedium},${astraMedium},${opusMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${astraMedium},${opusMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -228,9 +228,9 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0]).toMatchObject({
 		path: "quest/m0/epic/one.md",
 		size: "S",
-		arm: "B",
-		cohort: "s-neon-astra",
-		models: [WRITERS.S[2]!, WRITERS.S[0]!, WRITERS.S[1]!],
+		arm: null,
+		cohort: null,
+		models: WRITERS.S,
 	});
 	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
 	expect(paths(tree)).toEqual([]);
@@ -274,9 +274,9 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 	});
 	expect(byPath.get("quest/m0/epic/plain.md")).toMatchObject({
 		role: "code",
-		arm: "B",
-		cohort: "m-neon-writer",
-		models: [WRITERS.M[2]!, WRITERS.M[0]!, WRITERS.M[1]!],
+		arm: null,
+		cohort: null,
+		models: WRITERS.M,
 	});
 });
 
@@ -325,28 +325,23 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	});
 	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
 	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
-	expect(tree.run("models", "M", "--role", "advice", "--arm", "A", "--cohort", "m-neon-writer").code).toBe(2);
+	expect(tree.run("models", "L", "--role", "advice", "--arm", "A", "--cohort", "l-astra-medium").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
-	for (const ended of ["xs-astra-low", "s-neon-writer", "s-neon-opus"])
+	for (const ended of ["xs-astra-low", "s-neon-writer", "s-neon-opus", "s-neon-astra", "m-neon-writer"])
 		expect(arm("XS", "B", ended)).toMatchObject({
 			code: 2,
 			stderr: expect.stringContaining(`cohort ${ended} has ended`),
 		});
-	expect(arm("M", "B", "s-neon-astra")).toEqual({
+	expect(arm("XS", "B", "xs-astra-effort")).toEqual({
 		code: 0,
-		stdout: "agy\tgemini-4-neon\tmedium\n",
+		stdout: "codex\tgpt-6.3-astra\tlow\n",
 		stderr: "",
 	});
-	expect(arm("S", "B", "s-neon-astra")).toEqual({
+	expect(arm("S", "A", "l-astra-medium")).toEqual({
 		code: 0,
-		stdout: "agy\tgemini-4-neon\tmedium\n",
-		stderr: "",
-	});
-	expect(arm("M", "B", "m-neon-writer")).toEqual({
-		code: 0,
-		stdout: "agy\tgemini-4-neon\thigh\n",
+		stdout: "codex\tgpt-6.3-astra\thigh\n",
 		stderr: "",
 	});
 	expect(arm("L", "B", "l-astra-medium")).toEqual({
@@ -378,7 +373,7 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	expect(arm("S", "C").code).toBe(2);
 });
 
-test("unblocked enrolls every code size in its 75/25 writer cohort", () => {
+test("unblocked reports the assigned arm for each active writer cohort", () => {
 	const tree = Tree.baseline();
 	for (const size of Object.keys(WRITERS)) {
 		tree.write(`quest/m0/epic/${size}.md`, `# [${size}] Work\n\n## Goal\n\nWork.\n`);
