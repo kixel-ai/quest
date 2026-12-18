@@ -803,7 +803,7 @@ export async function recordRounds(
 	// A clean or accepted lone retry cannot supersede a full review's status or settle its posted findings.
 	if (
 		reviewed.partial &&
-		(reviewed.accepted !== undefined || reviewed.rounds.every((round) => openFindings(round).length === 0))
+		reviewed.rounds.every((round) => openFindings(round).length === 0)
 	)
 		return { skipped: "complete the review without --harness to record it" };
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
