@@ -803,7 +803,7 @@ export async function recordRounds(
 	// A clean or accepted lone retry cannot supersede a full review's status or settle its posted findings.
 	if (
 		reviewed.partial &&
-		(reviewed.accepted !== undefined || reviewed.rounds.every((round) => openFindings(round).length === 0))
+		reviewed.rounds.every((round) => openFindings(round).length === 0)
 	)
 		return { skipped: "complete the review without --harness to record it" };
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
@@ -881,7 +881,7 @@ export async function recordRounds(
 		outcome: recordedOutcome,
 		...(recordedOutcome === "findings accepted" && reviewed.acceptedBy && { acceptedBy: reviewed.acceptedBy }),
 	};
-	const hold = explicitAccept || (attested && recordedOutcome !== "findings open" && decisions);
+	const hold = explicitAccept || reviewed.rounds.every((round) => round.unchanged) || (attested && recordedOutcome !== "findings open" && decisions);
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
 	if (hold || reviewed.decisions?.length) {
 		// An explicit empty list on a hold attests propagation only.
