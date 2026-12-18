@@ -6,7 +6,20 @@ import { afterEach, expect } from "bun:test";
 import type { Size } from "../packages/core/src/core";
 import { type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, KIXEL, afk, agyFakes, asked, fakes, git, quest, questFrom, setup, without, write } from "./review-fakes";
+import {
+	FINDING,
+	KIXEL,
+	afk,
+	agyFakes,
+	asked,
+	fakes,
+	git,
+	quest,
+	questFrom,
+	setup,
+	without,
+	write,
+} from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
@@ -1252,7 +1265,8 @@ for (const moved of [false, true])
 			let posted = failed;
 			let carries = failedCarry ? [[failedCarry.head, failedCarry.base.sha]] : [];
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-				if (new URL(input).pathname.startsWith("/ingest/")) return fetching(new URL(new URL(input).pathname, KIXEL), init);
+				if (new URL(input).pathname.startsWith("/ingest/"))
+					return fetching(new URL(new URL(input).pathname, KIXEL), init);
 				if (new URL(input).origin !== "https://query.test") return fetching(input, init);
 				if ("carried" in posted) throw new Error("unexpected carry");
 				const { repository, head, status, level, checkpoint, base, outcome, rounds } = posted;

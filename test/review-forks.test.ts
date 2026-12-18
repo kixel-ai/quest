@@ -1734,7 +1734,8 @@ fakes("posted seat scores lock a fresh checkout and preserve its highest level t
 	stubEnv("QUEST_INGEST_URL", "https://query.test");
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname.startsWith("/ingest/")) return github(new URL(new URL(input).pathname, KIXEL), init);
+		if (new URL(input).pathname.startsWith("/ingest/"))
+			return github(new URL(new URL(input).pathname, KIXEL), init);
 		if (new URL(input).origin !== "https://query.test") return github(input, init);
 		expect(String(init?.body)).toContain("verified_review_runs");
 		return new Response(

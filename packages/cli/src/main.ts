@@ -2493,8 +2493,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						{
 							env: process.env,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							progress: (pull) =>
-								postedProgress(pull, { env: process.env, fetch, warn }),
+							progress: (pull) => postedProgress(pull, { env: process.env, fetch, warn }),
 							writers: (pull) =>
 								knownWriters(pull, invokingSession(process.env, options.claudeSession), {
 									warn,

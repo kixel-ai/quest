@@ -79,7 +79,6 @@ const ATTESTED =
 
 /** The outcome named by an interim, unrecorded review status. */
 
-
 // A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
 // keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
 const REWRITES = `query ReviewRewrites($owner: String!, $repo: String!, $number: Int!, $before: String) {

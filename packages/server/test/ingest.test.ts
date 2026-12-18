@@ -1629,9 +1629,6 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		await postedProgress(pull, {
 			env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN },
 			fetch,
-			github: () => {
-				throw new Error("an unverified acceptance cannot trigger attestation");
-			},
 		}),
 	).toEqual([
 		{ level: null, handBack: false, seats: [{ id: "codex:verified:1", seat: "pick", score: 6, open: true }] },
