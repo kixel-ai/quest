@@ -242,3 +242,14 @@ test("non-plan/non-import PR decisions auto-apply quest advise verdicts and ask 
 	expect(skill("iterate")!.body).toContain("At `next revise`");
 	expect(skill("advice")!.body).toContain("`drop`: stop and ask the user");
 });
+
+test("coordinators fall through per quest/PR after two consecutive capacity, 429, or disconnect failures", () => {
+	const coord = guideSections(["Coordination"]);
+	expect(coord).toMatch(
+		/2 consecutive capacity\/429\/disconnect failures on one quest\/PR[^\n]*next runnable `quest models` entry for that quest\/PR/,
+	);
+	expect(coord).toContain("`--passed <entry>=limited`, no arm/cohort off `models[0]`");
+	expect(skill("run")!.body).toContain("2 consecutive capacity/429/disconnect failures on that quest");
+	expect(skill("run")!.body).toContain("Wait out rate/usage limits per Quests.");
+	expect(skill("yolo")!.instructions).toContain("for that quest/PR");
+});
