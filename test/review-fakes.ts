@@ -422,7 +422,8 @@ if (argv[1] === "review") {
 	// and the turn's directory is logged as it stood, since quest removes it after the turn.
 	agy: `
 const fs = require("node:fs");
-const path = require("node:path");${LOG}
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");${LOG}
 const argv = process.argv.slice(2);
 // FAKE_AGY_VERSION stands for an install too old for quest to confine.
 if (argv[0] === "--version") {
@@ -461,8 +462,24 @@ const conversation = resumeAt >= 0
 		: "conversation-ask";
 const event = (value) => console.log(JSON.stringify(value));
 const result = (fields, ...steps) => {
-	for (const [index, step] of steps.entries())
-		event({ event: "step_update", step_update: { conversation_id: conversation, step_index: index + 1, state: "DONE", usage: step } });
+	const dir = path.dirname(process.cwd());
+	const reads = process.env.FAKE_AGY_READS ? JSON.parse(process.env.FAKE_AGY_READS) : [];
+	let stepIndex = 1;
+	for (const read of reads) {
+		const target = path.isAbsolute(read.path) ? read.path : path.join(dir, read.path);
+		event({
+			event: "step_update",
+			step_update: {
+				conversation_id: conversation,
+				step_index: stepIndex++,
+				tool_name: "read_file",
+				state: read.state,
+				tool_info: { parameters: { Path: read.uri ? pathToFileURL(target).href : target } },
+			},
+		});
+	}
+	for (const step of steps)
+		event({ event: "step_update", step_update: { conversation_id: conversation, step_index: stepIndex++, state: "DONE", usage: step } });
 	event({ event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "", ...fields } });
 };
 const fail = (error) => {

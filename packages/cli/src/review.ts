@@ -11,19 +11,27 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+	appendFileSync,
+	closeSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	realpathSync,
+	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
+	writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -1122,7 +1130,7 @@ export interface Context {
 	 * repair) so the resumed turn sees the same exported head/diffs and, on macOS, the same isolated HOME. The caller
 	 * removes `path` once the round ends.
 	 */
-	isolatedDir?: { path?: string };
+	isolatedDir?: { path?: string; diffs?: string[] };
 }
 
 /** A custom model provider the user's CLI config selects, carried into a CLI that skips that config. */
@@ -1159,10 +1167,10 @@ interface Turn {
 	stdin: string;
 	env: NodeJS.ProcessEnv;
 	/**
-	 * A private directory outside any repository, removed once the turn ends, and the directory in it the turn runs in
-	 * instead of the checkout.
+	 * A private directory outside any repository, removed once the turn ends, the directory in it the turn runs in
+	 * instead of the checkout, and any diff files exported into it, by their paths inside it.
 	 */
-	workspace?: { dir: string; cwd: string; keep?: true };
+	workspace?: { dir: string; cwd: string; keep?: true; diffs?: string[] };
 	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
 	sandbox?: string;
 }
@@ -1185,6 +1193,8 @@ interface Reply {
 	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
 	limited?: { until: number | null; outranksLogin: boolean; retry?: number };
+	/** Each file read the turn finished, by the path as the CLI gave it, where the CLI reports its reads, as agy does. */
+	reads?: { path: string; read: boolean }[];
 }
 
 interface Reader {
@@ -2191,11 +2201,13 @@ export function agyTurn(context: Context, prompt: string, schema: boolean, sessi
 	let dir: string;
 	let settings: string;
 	let sandbox: Sandbox | undefined;
+	let diffs: string[] | undefined;
 	if (reused !== undefined) {
 		dir = reused;
 		settings = join(dir, AGY_SETTINGS);
 		if (schema) writeFileSync(join(dir, AGY_SCHEMA), JSON.stringify(context.schema), { mode: 0o600 });
 		sandbox = agySandbox(dir, context.env, true);
+		diffs = context.isolatedDir?.diffs;
 	} else {
 		const files: Record<string, string> = {
 			[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
@@ -2210,12 +2222,15 @@ export function agyTurn(context: Context, prompt: string, schema: boolean, sessi
 			// The rules first, since they refuse a host agy cannot be confined on before any export.
 			writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
 			sandbox = agySandbox(dir, context.env);
-			exported(context, dir);
+			diffs = exported(context, dir);
 		} catch (error) {
 			rmSync(dir, { recursive: true, force: true });
 			throw error;
 		}
-		if (context.isolatedDir !== undefined) context.isolatedDir.path = dir;
+		if (context.isolatedDir !== undefined) {
+			context.isolatedDir.path = dir;
+			context.isolatedDir.diffs = diffs;
+		}
 	}
 	return {
 		argv: [
@@ -2244,6 +2259,7 @@ export function agyTurn(context: Context, prompt: string, schema: boolean, sessi
 		workspace: {
 			dir,
 			cwd: join(dir, "workspace"),
+			...(diffs !== undefined && { diffs }),
 			...(context.isolatedDir !== undefined && { keep: true as const }),
 		},
 		sandbox: sandbox?.profile,
@@ -2271,23 +2287,229 @@ function headList(context: Context): Record<string, string> {
 
 /**
  * Write into a turn's directory `dir` what `git` would show a CLI with no shell: an export of the reviewed head and
- * the diff of each range the prompt names, written by Git itself with no attributes, since a head that adds large
- * binaries makes a patch no string holds, and the head could mark its own hunks binary.
+ * the diff of each range the prompt names, written by {@link exportDiff}. Returns the diff paths relative to `dir`.
  */
-function exported(context: Context, dir: string): void {
+function exported(context: Context, dir: string): string[] {
 	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"), "drop");
 	const ranges = context.ranges ?? [];
 	const empty = ranges.length > 0 ? emptyTree(context.root) : "";
-	for (const [index, range] of ranges.entries())
-		git(context.root, [
+	return ranges.flatMap((range, index) =>
+		exportDiff(context.root, empty, range, join(dir, `diff-${index + 1}`)).map((file) => relative(dir, file)),
+	);
+}
+
+/** How an escaped diff writes its bytes, which a reviewer reading one is told. */
+const ESCAPES = "with each byte outside printable ASCII, and each backslash, written as \\xHH";
+
+/**
+ * `bytes` with each byte outside printable ASCII, and each backslash, written as `\xHH`, so an escape reads apart from
+ * the same text in the source; tabs and newlines stay unless `controls`.
+ */
+function escaped(bytes: Buffer, controls = false): Buffer {
+	const out = Buffer.alloc(bytes.length * 4);
+	let at = 0;
+	for (const byte of bytes) {
+		if ((!controls && (byte === 9 || byte === 10)) || (byte >= 32 && byte < 127 && byte !== 92)) out[at++] = byte;
+		else at += out.write(`\\x${byte.toString(16).padStart(2, "0")}`, at, "latin1");
+	}
+	return out.subarray(0, at);
+}
+
+/**
+ * Whether `file` holds any NUL byte or invalid UTF-8 sequence, read a chunk at a time. `agy`'s `read_file` rejects
+ * both as binary, even when a NUL or non-UTF-8 byte appears past Git's 8,000-byte binary sniff or the MIME probe's
+ * first 512 bytes.
+ */
+function needsEscape(file: string): boolean {
+	const input = openSync(file, "r");
+	try {
+		const chunk = Buffer.alloc(1 << 20);
+		const decoder = new TextDecoder("utf-8", { fatal: true });
+		for (let read; (read = readSync(input, chunk)) > 0;) {
+			const slice = chunk.subarray(0, read);
+			if (slice.includes(0)) return true;
+			try {
+				decoder.decode(slice, { stream: true });
+			} catch {
+				return true;
+			}
+		}
+		try {
+			decoder.decode();
+		} catch {
+			return true;
+		}
+		return false;
+	} finally {
+		closeSync(input);
+	}
+}
+
+/**
+ * Copy `from` to `to` {@link escaped} a chunk at a time, since a patch of large binaries outgrows a string.
+ * Returns whether the written file is non-empty and ends with a newline.
+ */
+function escapeFile(from: string, to: string): { size: number; endsWithNewline: boolean } {
+	const input = openSync(from, "r");
+	let size = 0;
+	let endsWithNewline = false;
+	try {
+		const output = openSync(to, "wx", 0o600);
+		try {
+			const chunk = Buffer.alloc(1 << 20);
+			for (let read; (read = readSync(input, chunk)) > 0;) {
+				const out = escaped(chunk.subarray(0, read));
+				if (out.length > 0) {
+					writeSync(output, out);
+					size += out.length;
+					endsWithNewline = out[out.length - 1] === 10;
+				}
+			}
+		} finally {
+			closeSync(output);
+		}
+	} finally {
+		closeSync(input);
+	}
+	return { size, endsWithNewline };
+}
+
+/** Whether a non-empty file lacks a trailing newline, so appended lines stay separated. */
+function trailingBreak(file: string): string {
+	const size = statSync(file).size;
+	if (size === 0) return "";
+	const input = openSync(file, "r");
+	try {
+		const last = Buffer.alloc(1);
+		readSync(input, last, 0, 1, size - 1);
+		return last[0] === 10 ? "" : "\n";
+	} finally {
+		closeSync(input);
+	}
+}
+
+/**
+ * Write `range`'s diff, as a model reads it, to `${to}.diff` in a form `agy`'s `read_file` accepts (valid UTF-8 with
+ * no NUL bytes). Each path Git finds binary by its content leaves the main diff for a summary stub naming its own
+ * escaped file under `to`, holding its forced-text patch {@link escaped}; a main diff still holding a NUL byte or
+ * invalid UTF-8 (past Git's 8,000-byte binary sniff) is escaped whole. Git writes each patch itself with no
+ * attributes, since a head that adds large binaries makes a patch no string holds and could mark its own hunks binary.
+ * Returns the files written.
+ */
+export function exportDiff(root: string, empty: string, range: string, to: string): string[] {
+	const args = range.split(" ");
+	const noTextFlags = DIFF_FLAGS.filter((flag) => flag !== "--text");
+	const diff = (output: string, pathspecs: string[]) =>
+		git(root, [
 			"-c",
 			"core.quotePath=false",
 			`--attr-source=${empty}`,
 			"diff",
 			...DIFF_FLAGS,
-			`--output=${join(dir, `diff-${index + 1}.diff`)}`,
-			...range.split(" "),
+			`--output=${output}`,
+			...args,
+			...(pathspecs.length > 0 ? ["--", ...pathspecs] : []),
 		]);
+	// Without `--text`, so Git counts a binary path's lines as `-`; with no renames, so each side is a path of its own.
+	const binary = git(root, [
+		"-c",
+		"core.quotePath=false",
+		`--attr-source=${empty}`,
+		"diff",
+		...noTextFlags,
+		"--numstat",
+		"--no-renames",
+		"-z",
+		...args,
+	])
+		.split("\0")
+		.flatMap((line) => /^-\t-\t([\s\S]+)$/.exec(line)?.[1] ?? []);
+	const file = `${to}.diff`;
+	diff(file, binary.length === 0 ? [] : [":(top)", ...binary.map((path) => `:(top,literal,exclude)${path}`)]);
+	// Git judges a path binary by its first 8,000 bytes alone, and does not flag non-UTF-8 text without NULs.
+	if (needsEscape(file)) {
+		const { size, endsWithNewline } = escapeFile(file, `${file}.escaped`);
+		renameSync(`${file}.escaped`, file);
+		appendFileSync(file, `${size > 0 && !endsWithNewline ? "\n" : ""}This diff is written ${ESCAPES}.\n`);
+	}
+	if (binary.length === 0) return [file];
+	const statusParts = git(root, [
+		"-c",
+		"core.quotePath=false",
+		`--attr-source=${empty}`,
+		"diff",
+		...noTextFlags,
+		"--name-status",
+		"--no-renames",
+		"-z",
+		...args,
+		"--",
+		...binary.map((path) => `:(top,literal)${path}`),
+	]).split("\0");
+	const statuses = new Map<string, string>();
+	for (let i = 0; i + 1 < statusParts.length; i += 2) {
+		const code = statusParts[i];
+		const path = statusParts[i + 1];
+		if (code && path !== undefined) statuses.set(path, code);
+	}
+	mkdirSync(to, { mode: 0o700 });
+	const written: string[] = [file];
+	const stubs = binary.map((path, index) => {
+		const readable = join(to, `${index + 1}.diff`);
+		const raw = `${readable}.raw`;
+		diff(raw, [`:(top,literal)${path}`]);
+		escapeFile(raw, readable);
+		rmSync(raw);
+		written.push(readable);
+		const named = escaped(Buffer.from(path), true).toString("latin1");
+		const code = statuses.get(path);
+		const summary =
+			code === "A"
+				? `Binary file b/${named} added`
+				: code === "D"
+					? `Binary file a/${named} deleted`
+					: `Binary files a/${named} and b/${named} differ`;
+		return `diff --git a/${named} b/${named}\n${summary}; ${readable} holds its diff, ${ESCAPES}\n`;
+	});
+	appendFileSync(file, `${trailingBreak(file)}${stubs.join("")}`);
+	return written;
+}
+
+/** `path` as a filesystem path, which a reviewer's read tool may give as a `file:` URI. */
+function filePath(path: string): string {
+	if (!path.startsWith("file:")) return path;
+	try {
+		return fileURLToPath(path);
+	} catch {
+		return path;
+	}
+}
+
+/**
+ * The diff files an exported turn was given that `reply` reports it tried to read and never could, by their paths
+ * inside its directory, however the reads spelled them.
+ */
+export function unreadDiffs(call: Turn, reply: Reply): string[] {
+	const ws = call.workspace;
+	if (ws?.diffs === undefined) return [];
+	let base = ws.dir;
+	try {
+		base = realpathSync(base);
+	} catch {
+		// Keep the given directory path when it has already been removed.
+	}
+	const read = new Map<string, boolean>();
+	for (const each of reply.reads ?? []) {
+		let target = resolve(ws.cwd, filePath(each.path));
+		try {
+			target = realpathSync(target);
+		} catch {
+			// A missing path still matches by resolved path.
+		}
+		const inside = relative(base, target);
+		read.set(inside, read.get(inside) === true || each.read);
+	}
+	return ws.diffs.filter((file) => read.get(file) === false);
 }
 
 /**
@@ -2342,6 +2564,8 @@ const agy: Reviewer = {
 		let session: string | undefined;
 		let result: Record<string, unknown> | undefined;
 		const steps = new Map<unknown, Record<string, unknown>>();
+		// Each read_file step that ended, by its path as given and whether it returned the file.
+		const reads: { path: string; read: boolean }[] = [];
 		return {
 			line(line) {
 				const event = json(line);
@@ -2350,6 +2574,13 @@ const agy: Reviewer = {
 				const step = record(event?.step_update);
 				const usage = record(step?.usage);
 				if (usage !== undefined) steps.set(step!.step_index, usage);
+				const path = text(record(record(step?.tool_info)?.parameters)?.Path);
+				if (
+					step?.tool_name === "read_file" &&
+					path !== undefined &&
+					(step.state === "DONE" || step.state === "ERROR")
+				)
+					reads.push({ path, read: step.state === "DONE" });
 			},
 			reply(code, stderr) {
 				const limit = (failure: string) => {
@@ -2369,6 +2600,7 @@ const agy: Reviewer = {
 						noResult: true,
 						session,
 						...(steps.size > 0 && { usage }),
+						reads,
 						limited: limit(stderr),
 					};
 				const denied = (Array.isArray(result.denied_actions) ? result.denied_actions : []).map(
@@ -2386,6 +2618,7 @@ const agy: Reviewer = {
 					structured: result.structured_output,
 					usage,
 					error,
+					reads,
 					limited: error === undefined && code === 0 ? undefined : limit(`${error ?? ""}\n${stderr}`),
 				};
 			},
@@ -2816,62 +3049,73 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 		);
 	const idle = setTimeout(() => expire("idle timeout after 10 minutes"), 10 * 60_000);
 	const limit = setTimeout(() => expire("turn timeout after 20 minutes"), 20 * 60_000);
-	let ran: Awaited<ReturnType<typeof run>>;
 	try {
-		const at = call.workspace?.cwd ?? cwd;
-		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
-			reader: {
-				...reader,
-				line(line) {
-					idle.refresh();
-					return reader.line(line);
+		let ran: Awaited<ReturnType<typeof run>>;
+		try {
+			const at = call.workspace?.cwd ?? cwd;
+			ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
+				reader: {
+					...reader,
+					line(line) {
+						idle.refresh();
+						return reader.line(line);
+					},
 				},
-			},
-			signal,
-			sandbox: call.sandbox,
-		});
-	} catch (error) {
-		// A cancelled or timed-out turn may have spent tokens in the session it opened.
-		if (signal.aborted) {
-			const cut = reader.reply(1, "");
-			cli.failed = cut.session;
-			cli.failedUsage = cut.usage;
+				signal,
+				sandbox: call.sandbox,
+			});
+		} catch (error) {
+			// A cancelled or timed-out turn may have spent tokens in the session it opened.
+			if (signal.aborted) {
+				const cut = reader.reply(1, "");
+				cli.failed = cut.session;
+				cli.failedUsage = cut.usage;
+			}
+			throw error;
+		} finally {
+			clearTimeout(idle);
+			clearTimeout(limit);
 		}
-		throw error;
+		// Codex warns before starting an untrusted turn. Its suggestion to persist trust is never a remedy.
+		const stderr =
+			cli.harness === "codex"
+				? ran.stderr.replace(/^warning: Untrusted project-local configuration is disabled\..*$/gm, "")
+				: ran.stderr;
+		// A CLI ended by a signal has no exit code, and fails.
+		const code = ran.code ?? 1;
+		const reply = reader.reply(code, stderr);
+		// Some CLIs report provider failures as ordinary messages on successful exits.
+		const message = reply.text?.trim() ?? "";
+		if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
+		if (code !== 0 || reply.error !== undefined) {
+			const error = failure(cli, call, model, reply, stderr, ran, phase);
+			if (error instanceof ReviewLimitError && cli.harness === "agy" && error.until !== null) {
+				try {
+					recordObservedLimit(cli.harness, model, error.until, cli.env, (cli.now ?? Date.now)());
+				} catch {
+					// Best-effort cache: never mask the limit error that drives failover.
+				}
+			}
+			// A rejected login spent nothing; a limit or any other failure may have.
+			const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
+			if (reply.session !== undefined && !rejected) {
+				cli.failed = reply.session;
+				cli.failedUsage = reply.usage;
+			}
+			throw error;
+		}
+		const missed = unreadDiffs(call, reply);
+		if (missed.length > 0) {
+			if (reply.session !== undefined) {
+				cli.failed = reply.session;
+				cli.failedUsage = reply.usage;
+			}
+			throw new UnreviewedError("reviewed=false", `${model} could not read ${missed.join(", ")}`);
+		}
+		return reply;
 	} finally {
-		clearTimeout(idle);
-		clearTimeout(limit);
 		if (call.workspace && !call.workspace.keep) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
-	// Codex warns before starting an untrusted turn. Its suggestion to persist trust is never a remedy.
-	const stderr =
-		cli.harness === "codex"
-			? ran.stderr.replace(/^warning: Untrusted project-local configuration is disabled\..*$/gm, "")
-			: ran.stderr;
-	// A CLI ended by a signal has no exit code, and fails.
-	const code = ran.code ?? 1;
-	const reply = reader.reply(code, stderr);
-	// Some CLIs report provider failures as ordinary messages on successful exits.
-	const message = reply.text?.trim() ?? "";
-	if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
-	if (code !== 0 || reply.error !== undefined) {
-		const error = failure(cli, call, model, reply, stderr, ran, phase);
-		if (error instanceof ReviewLimitError && cli.harness === "agy" && error.until !== null) {
-			try {
-				recordObservedLimit(cli.harness, model, error.until, cli.env, (cli.now ?? Date.now)());
-			} catch {
-				// Best-effort cache: never mask the limit error that drives failover.
-			}
-		}
-		// A rejected login spent nothing; a limit or any other failure may have.
-		const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
-		if (reply.session !== undefined && !rejected) {
-			cli.failed = reply.session;
-			cli.failedUsage = reply.usage;
-		}
-		throw error;
-	}
-	return reply;
 }
 
 // Match provider diagnostics, not a finding that quotes one from the diff.
@@ -4202,6 +4446,10 @@ export async function ask<T, E extends Model = ReviewModel>(
 			if (error instanceof ReviewerUnavailableError) {
 				failures.push(error);
 				skipped.push(skipFor(entry, error));
+			} else if (error instanceof UnreviewedError) {
+				const declined = new ReviewDeclinedError(entry.harness, error.message, error.rationale);
+				failures.push(declined);
+				skipped.push(skipFor(entry, declined));
 			} else if (!(error instanceof ProviderRefusal) && question.failover && !question.signal?.aborted) {
 				failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
 				skipped.push({
@@ -4493,6 +4741,7 @@ async function reviewHead(
 				REVIEW,
 				rules?.text ?? null,
 				DIFF_FLAGS,
+				ESCAPES,
 				// The body is shown afresh each round, so editing it restarts no session.
 				contributor === null ? null : contributorPrompt({ login: contributor.login, body: "" }),
 			]),
