@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "bun:test";
+import { nativeOs } from "../../packages/cli/src/test";
 import { scratchDir } from "../../test/state";
 import { mock, run } from "../shell";
 import { select } from "./batch";
@@ -210,21 +211,23 @@ esac`,
 	expect(readFileSync(bisect.GITHUB_OUTPUT, "utf8")).toBe(`head=${previous}\npending=["arm64"]\n`);
 });
 
-test("real nightly runner on a clean origin/main attributes a signal failure without poisoning the gate", () => {
-	const cwd = scratchDir("nightly-");
-	const tmp = scratchDir("reports-");
-	const env = {
-		...process.env,
-		GITHUB_OUTPUT: join(tmp, "out"),
-		GITHUB_STEP_SUMMARY: join(tmp, "summary"),
-		QUEST_NIGHTLY_CHECKPOINT: "test",
-		OS: "linux",
-		TIER: "nightly",
-		RUNNER_TEMP: tmp,
-	};
-	writeFileSync(
-		join(cwd, "quest.toml"),
-		`[tests.required]
+test.skipIf(process.platform === "win32")(
+	"real nightly runner on a clean origin/main attributes a signal failure without poisoning the gate",
+	() => {
+		const cwd = scratchDir("nightly-");
+		const tmp = scratchDir("reports-");
+		const env = {
+			...process.env,
+			GITHUB_OUTPUT: join(tmp, "out"),
+			GITHUB_STEP_SUMMARY: join(tmp, "summary"),
+			QUEST_NIGHTLY_CHECKPOINT: "test",
+			OS: nativeOs(),
+			TIER: "nightly",
+			RUNNER_TEMP: tmp,
+		};
+		writeFileSync(
+			join(cwd, "quest.toml"),
+			`[tests.required]
 tier="nightly"
 nix=false
 run="true"
@@ -238,33 +241,33 @@ tier="weekly"
 nix=false
 run="false"
 `,
-	);
-	const script = workflow("platform").jobs["platform-cache"].steps.find(
-		(step: { id: string }) => step.id === "run",
-	)!.run;
-	const launch = run(
-		"bash",
-		[
-			"-ec",
-			`
+		);
+		const script = workflow("platform").jobs["platform-cache"].steps.find(
+			(step: { id: string }) => step.id === "run",
+		)!.run;
+		const launch = run(
+			"bash",
+			[
+				"-ec",
+				`
 git init -q -b main
 git add .
 git -c user.name=Test -c user.email=test@example.org commit -qm initial
 git update-ref refs/remotes/origin/main HEAD
 quest() { "${process.execPath}" "--config=${resolve("bunfig.toml")}" "${cli}" "$@"; }
 ${script}`,
-		],
-		env,
-		{ cwd },
-	);
-	expect(launch.status).toBe(1);
-	expect(launch.stderr).toContain("ran required");
-	expect(launch.stderr).not.toContain("weekly");
-	expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain("checkpoint=test green");
-	expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain("ran `signal` · failed");
-	writeFileSync(
-		join(cwd, "quest.toml"),
-		`[setup.install]
+			],
+			env,
+			{ cwd },
+		);
+		expect(launch.status).toBe(1);
+		expect(launch.stderr).toContain("ran required");
+		expect(launch.stderr).not.toContain("weekly");
+		expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain("checkpoint=test green");
+		expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain("ran `signal` · failed");
+		writeFileSync(
+			join(cwd, "quest.toml"),
+			`[setup.install]
 nix=false
 run="false"
 [tests.required]
@@ -273,14 +276,15 @@ nix=false
 after=["install"]
 run="true"
 `,
-	);
-	writeFileSync(env.GITHUB_OUTPUT, "");
-	const blocked = run(
-		process.execPath,
-		["--config=" + resolve("bunfig.toml"), cli, "test", "--tier", "nightly", "--all"],
-		env,
-		{ cwd },
-	);
-	expect(blocked.stderr).toContain("install failed");
-	expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toBe("");
-});
+		);
+		writeFileSync(env.GITHUB_OUTPUT, "");
+		const blocked = run(
+			process.execPath,
+			["--config=" + resolve("bunfig.toml"), cli, "test", "--tier", "nightly", "--all"],
+			env,
+			{ cwd },
+		);
+		expect(blocked.stderr).toContain("install failed");
+		expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toBe("");
+	},
+);
