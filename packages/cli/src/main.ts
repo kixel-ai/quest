@@ -2241,7 +2241,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"when the base moved on, the same applicable AGENTS.md, CLAUDE.md, shipped shared review rules, and " +
 				"REVIEW.md, and the last round's head still in the clone, which an amend and a prune can remove. Otherwise it " +
 				"starts a new review session that audits the whole change and still weighs --responses. A round that would " +
-				"check the head the last round reviewed, when that round found nothing, runs no reviewer and " +
+				"check the head the last round reviewed — or, on a local branch or verified writer PR with no unresolved advisor hold, a moved head whose raw diff from its merge base is identical — when that round found nothing, runs no reviewer and " +
 				"repeats that round, marked unchanged, so on the same head only a reviewer with findings to settle runs. " +
 				"Every prompt lists the findings the branch's rounds refuted or the maintainer accepted, with their reasons, so " +
 				"no reviewer reports them again, and the open PR's comments, review bodies, and inline review comments by accounts GitHub shows with write access, read when the token can push, so a choice a writer settled is not flagged as a decision. " +

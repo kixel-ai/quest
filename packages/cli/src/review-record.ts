@@ -59,6 +59,7 @@ import {
 	type UnrecoveredDecisionHold,
 	ReviewFailure,
 	ReviewInputError,
+	openCount,
 	openFindings,
 	parseBase,
 } from "./review";
@@ -96,21 +97,6 @@ export function severityText(findings: Tally["findings"]): string {
 export function findingsText(counts: Omit<Counts, "rounds">): string {
 	return `${counts.first === null ? "" : `first round ${severityText(counts.first)}; `}findings ${severityText(counts.findings)}: fixed ${counts.fixed}, refuted ${counts.refuted}${counts.settled > 0 ? `, settled ${counts.settled}` : ""}, open ${counts.open}`;
 }
-
-/** A tally's counts, where a finding neither fixed, refuted, nor accepted is open. */
-const counted = ({ first, accepted, ...tally }: Tally): Counts => {
-	const settled = accepted ?? 0;
-	return {
-		...tally,
-		first: first ?? null,
-		settled,
-		open:
-			SEVERITIES.reduce((sum, severity) => sum + tally.findings[severity], 0) -
-			tally.fixed -
-			tally.refuted -
-			settled,
-	};
-};
 
 /** What a PR body's `## Review` record says of one reviewer, as `reviewRecord` writes it. */
 export interface ReviewSummary {
@@ -254,7 +240,7 @@ export const passed = ({
 		(tiebreak?.decide !== true &&
 			!(tiebreak?.verdict === "revise" && tiebreak.body === undefined) &&
 			rounds.every((round) => openFindings(round).length === 0) &&
-			tallies.every((tally) => counted(tally).open === 0)));
+			tallies.every((tally) => openCount(tally) === 0)));
 
 /**
  * Where a run's record went: the PR it was posted for, and why its status was not set, skipped for a token that cannot
@@ -876,8 +862,8 @@ export async function recordRounds(
 	};
 	const explicitAccept = reviewed.acceptedBy === "maintainer";
 	const attested = "id" in verdict;
-	// An advisor replay must retain its original order. Only explicit --accept has no review order.
-	const order = attested && !explicitAccept ? (reviewed.replayOrder ?? verdict.id) : undefined;
+	// Explicit --accept and moved-head carries have no review order. A new head's status cannot order source rounds.
+	const order = attested && !explicitAccept && !moved ? (reviewed.replayOrder ?? verdict.id) : undefined;
 	const result = attested ? on : { ...on, status: verdict };
 	// Explicit `--accept` ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
 	if (!attested && explicitAccept) return result;
@@ -919,12 +905,14 @@ export async function recordRounds(
 						head: reviewed.head,
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
-						outcome: "findings accepted",
-						// Only an explicit `--accept` carries an acceptance to a moved head.
-						acceptedBy: "maintainer",
+						outcome: explicitAccept ? "findings accepted" : "passed",
+						...(explicitAccept && { acceptedBy: "maintainer" as const }),
 						rulesVersion: version,
 						rounds: [],
-						carried: { from: moved.head, reason: reviewed.accepted! },
+						carried: {
+							from: moved.head,
+							reason: reviewed.accepted ?? "Identical diff from the merge base.",
+						},
 					},
 					{ ...run, ...recorded },
 				]

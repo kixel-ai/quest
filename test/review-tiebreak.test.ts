@@ -7,7 +7,7 @@ import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseDispute, parseTiebreak, ruled, ruledDisputes } from "../packages/cli/src/tiebreak";
 import { parseReviews } from "../packages/core/src/core";
 import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
-import { type FakePull, onGitHub } from "./review-shared";
+import { type FakePull, moveBase, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
@@ -468,7 +468,7 @@ fakes("an upheld reversible medium needs a fix without a checkpoint", async () =
 });
 
 agyFakes("verdict revise blocks passing without locking, holds same-head reruns, and escapes commits", async () => {
-	const { s, github, third } = await threeRounds(
+	const { s, github, third, responses } = await threeRounds(
 		MEDIUM,
 		{
 			FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
@@ -514,11 +514,28 @@ agyFakes("verdict revise blocks passing without locking, holds same-head reruns,
 	expect(plain.stdout).toContain("recommendation Collapse helpers");
 	expect(plain.stdout).toContain("step 1. Inline helper B into A.");
 
+	// A diff-identical base move must not replay the revise-held round into a passing review without running reviewers.
+	const callsBeforeMove = s.calls().length;
+	moveBase(s.repo, (dir) => write(dir, "unrelated.txt", "main moved\n"));
+	git(s.repo, "fetch", "origin");
+	git(s.repo, "rebase", "origin/main");
+	// Round 4 uses a ruling-only tiebreaker. Have both reviewers agree on a fresh defect so the run stays open.
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [HIGH] }));
+	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "agree", B1: "agree" }));
+	const moved = await quest("--root", s.repo, "review", "--size", "M", "--json");
+	expect(moved.code, moved.stderr).toBe(0);
+	const movedOut = JSON.parse(moved.stdout);
+	expect(movedOut.rounds.every((r: { unchanged?: boolean }) => !r.unchanged)).toBe(true);
+	expect(s.calls().length).toBeGreaterThan(callsBeforeMove);
+	expect(movedOut.next).not.toStartWith("next done");
+	expect(github.statuses.at(-1)).not.toMatchObject({ state: "success" });
+
 	// Once the writer revises and commits a new head that reviews clean, the old revise verdict no longer holds it.
 	write(s.repo, "src/lib.ts", "export const x = 3;\n");
 	git(s.repo, "commit", "-qam", "collapse helpers per advisor");
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Clean.", findings: [] }));
-	const revised = await quest("--root", s.repo, "review", "--size", "M", "--json");
+	stubEnv("FAKE_DISPOSITION", "fixed");
+	const revised = await quest("--root", s.repo, "review", "--size", "M", "--responses", responses, "--json");
 	expect(revised.code, revised.stderr).toBe(0);
 	expect(JSON.parse(revised.stdout).next).toStartWith("next done");
 	expect(github.statuses.at(-1)).toMatchObject({ state: "success" });

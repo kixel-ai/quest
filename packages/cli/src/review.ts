@@ -777,6 +777,10 @@ export interface Tally {
 	accepted?: number;
 }
 
+/** Findings still open across a reviewer's rounds. */
+export const openCount = ({ findings, fixed, refuted, accepted }: Tally): number =>
+	SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) - fixed - refuted - (accepted ?? 0);
+
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
 export interface Reviewed {
 	/** The level requires a seat absent from this run. */
@@ -820,7 +824,7 @@ export interface Reviewed {
 	incompleteDecisions?: UnrecoveredDecisionHold[];
 	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
-	/** The original diff of an acceptance applied to a new head. */
+	/** The original diff of a pass or acceptance applied to a new head. */
 	moved?: { head: string; mergeBase: string };
 	/**
 	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
@@ -3162,6 +3166,21 @@ export function descends(root: string, earlier: string, later: string): boolean 
 	return present(root, earlier) && covers(root, earlier, later);
 }
 
+/** Quote paths to compare even non-UTF-8 names losslessly, checking both modes and full object IDs. */
+function rawDiff(root: string, base: string, tip: string): string {
+	return git(root, [
+		"-c",
+		"core.quotePath=true",
+		"diff",
+		"--raw",
+		"--no-abbrev",
+		"--no-renames",
+		"--ignore-submodules=none",
+		base,
+		tip,
+	]);
+}
+
 /** Whether a change from `earlier`'s merge base spans one from `later`'s: `later` descends from it, as when the base moved on. */
 function covers(root: string, earlier: string, later: string): boolean {
 	try {
@@ -4437,6 +4456,19 @@ async function reviewHead(
 		})());
 	};
 
+	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
+	const tiebreaks = prior?.tiebreaks ?? [];
+	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
+	let flagged = prior?.decisions ?? [];
+	const decisionStatuses = prior?.decisionStatuses ?? [];
+	// Another cross-check of the same diff does not settle a hand-back or a writer PR's `revise` verdict by itself.
+	// On contributor PRs (`each.body !== undefined`), `revise` stays advisory since the writer cannot push there.
+	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
+		(each.decide || (each.verdict === "revise" && each.body === undefined)) &&
+		each.head === at &&
+		each.mergeBase === from &&
+		each.accepted === undefined &&
+		!each.retired;
 	const shared = {
 		root,
 		branch,
@@ -4467,19 +4499,6 @@ async function reviewHead(
 	const past = prior?.history ?? [];
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
-	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
-	const tiebreaks = prior?.tiebreaks ?? [];
-	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
-	let flagged = prior?.decisions ?? [];
-	const decisionStatuses = prior?.decisionStatuses ?? [];
-	// Another cross-check of the same diff does not settle a hand-back or a writer PR's `revise` verdict by itself.
-	// On contributor PRs (`each.body !== undefined`), `revise` stays advisory since the writer cannot push there.
-	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
-		(each.decide || (each.verdict === "revise" && each.body === undefined)) &&
-		each.head === at &&
-		each.mergeBase === from &&
-		each.accepted === undefined &&
-		!each.retired;
 	// Capture the predecessor before this round updates its tallies and tiebreaks in place.
 	const continuedFrom =
 		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
@@ -4544,23 +4563,10 @@ async function reviewHead(
 				throw new ReviewInputError(
 					`the review rules, diff settings, base instructions or REVIEW.md changed; ${retry}`,
 				);
-			// Quote paths to compare even non-UTF-8 names losslessly. Compare both modes and both full object IDs.
-			const raw = (base: string, tip: string) =>
-				git(root, [
-					"-c",
-					"core.quotePath=true",
-					"diff",
-					"--raw",
-					"--no-abbrev",
-					"--no-renames",
-					"--ignore-submodules=none",
-					base,
-					tip,
-				]);
 			if (
 				!present(root, reviewedHead) ||
 				!present(root, from) ||
-				raw(from, reviewedHead) !== raw(mergeBase, head)
+				rawDiff(root, from, reviewedHead) !== rawDiff(root, mergeBase, head)
 			)
 				throw new ReviewInputError(`the change differs from the last reviewed head; ${retry}`);
 			original = { head: reviewedHead, mergeBase: from };
@@ -4743,7 +4749,45 @@ async function reviewHead(
 	});
 	let planned = plan(seat());
 	let done: Seated[];
+	let replay: Reviewed["moved"];
 	for (;;) {
+		// A carry has one source diff. Never mix rounds read on different heads in one upload.
+		const source = planned.seats[0]?.session?.rounds.at(-1);
+		if (
+			source &&
+			source.head !== head &&
+			planned.seats.length === REVIEWS[level].seats &&
+			(pull === undefined || writerPR) &&
+			tallies.every((tally) => openCount(tally) === 0) &&
+			!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
+			planned.seats.every((seat) => {
+				const previous = seat.session?.rounds.at(-1);
+				return (
+					previous?.head === source.head &&
+					previous.mergeBase === source.mergeBase &&
+					previous.findings.length === 0 &&
+					previous.accepted === undefined &&
+					seat.session!.given.body === given.body &&
+					openFindings(seat.session!.last).length === 0 &&
+					matchesSeat(shared, seat)
+				);
+			}) &&
+			present(root, source.mergeBase) &&
+			rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
+		) {
+			replay = { head: source.head, mergeBase: source.mergeBase };
+			done = planned.seats.map(({ session }) => ({
+				session: session!,
+				round: {
+					...session!.last,
+					size: sized.size,
+					sizeFrom: sized.from,
+					usage: [],
+					unchanged: true,
+				},
+			}));
+			break;
+		}
 		try {
 			done = await runSeats({ ...shared, level, routing }, planned.seats, options.responses, options.signal);
 			break;
@@ -5007,6 +5051,7 @@ async function reviewHead(
 		postedCheckpoint: snapshot(initialGate),
 		checkpoint: initialGate.lockedTurns.length > 0,
 		runSeat,
+		...(replay && { moved: replay }),
 		...(accepted !== undefined && { accepted, acceptedBy: "advisor" as const }),
 		...(!reviewed && canReplay && { replayOrder: done[0]!.session.advisorOrder }),
 		...(flagged.length > 0 && { decisions: flagged }),
@@ -5885,6 +5930,25 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	}
 }
 
+function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, seat: Seat): boolean {
+	const { reviewer: picked, session: stored, seat: role } = seat;
+	const { root, given } = shared;
+	const previous = stored?.rounds.at(-1);
+	const last = stored?.last;
+	return (
+		previous !== undefined &&
+		last !== undefined &&
+		!unread(last) &&
+		sameSeat(stored!, { reviewer: picked.harness, seat: role }) &&
+		stored!.given.instructions === given.instructions &&
+		stored!.given.rules === given.rules &&
+		sameModel(last.model, picked.model) &&
+		last.effort === picked.effort &&
+		last.base.ref === shared.base.ref &&
+		present(root, previous.head)
+	);
+}
+
 /** One reviewer's round, running a fresh scoped check when nothing but the head changed. */
 async function reviewWith(shared: Shared, seat: Seat, responses: string | undefined): Promise<Seated> {
 	const { root, change, given, rules } = shared;
@@ -5898,21 +5962,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything
 	// else starts a new review session that audits the whole change under the new rules, model, or base.
 	const last = stored?.last;
-	const same =
-		previous !== undefined &&
-		last !== undefined &&
-		!unread(last) &&
-		sameSeat(stored!, { reviewer: harness, seat: role }) &&
-		stored!.given.instructions === given.instructions &&
-		stored!.given.rules === given.rules &&
-		sameModel(last.model, picked.model) &&
-		last.effort === picked.effort &&
-		last.base.ref === shared.base.ref &&
-		covers(root, previous.mergeBase, change.mergeBase) &&
-		present(root, previous.head);
-
-	// The last round already passed this head, and has nothing left to settle; it repeats against the run's base
-	// and size, running no CLI, so wherever its CLI would run.
+	const same = matchesSeat(shared, seat) && covers(root, previous!.mergeBase, change.mergeBase);
 	if (
 		same &&
 		previous!.head === change.head &&
@@ -5925,10 +5975,22 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		// The same model and effort reviewed this head, so the repeat covers it at this run's level, which a resize
 		// may have raised; `--accept` checks each round's level.
 		const { alone: _, ...kept } = stored!.rounds.at(-1)!;
-		const stamped = { ...kept, level: shared.level, ...(shared.alone && { alone: true as const }) };
+		const stamped = {
+			...kept,
+			level: shared.level,
+			...(shared.alone && { alone: true as const }),
+		};
+		const replayed: Round = {
+			...last!,
+			base: shared.base,
+			size,
+			sizeFrom,
+			usage: [],
+			unchanged: true,
+		};
 		return {
-			round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true },
-			session: { ...stored!, given, rounds: [...stored!.rounds.slice(0, -1), stamped] },
+			round: replayed,
+			session: { ...stored!, given, last: replayed, rounds: [...stored!.rounds.slice(0, -1), stamped] },
 		};
 	}
 
@@ -6215,20 +6277,19 @@ export function roundLines({
 		// An unchanged reviewer has no outstanding responses, even when another seat has new findings.
 		const open = openFindings(round).length;
 		const replayed = round.unchanged && acceptedBy !== "maintainer" && open > 0;
+		const reviewedHead = round.head === head ? "this head" : round.head;
 		lines.push(
 			"",
 			`reviewer ${round.reviewer} ${round.model} ${round.effort}${round.seat ? ` ${round.seat}` : ""}`,
 			`session ${round.session}`,
 			`round ${round.round}`,
 			...(accepted !== undefined && acceptedBy === "maintainer"
-				? [
-						`accepted round ${round.round} of ${round.head === head ? "this head" : round.head}, for the maintainer's reason; no reviewer ran`,
-					]
+				? [`accepted round ${round.round} of ${reviewedHead}, for the maintainer's reason; no reviewer ran`]
 				: round.unchanged
 					? [
 							replayed || acceptedBy === "advisor"
-								? `accepted round ${round.round} of this head (by advisor); no reviewer ran`
-								: `unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`,
+								? `accepted round ${round.round} of ${reviewedHead} (by advisor); no reviewer ran`
+								: `unchanged round ${round.round} reviewed ${reviewedHead} and found nothing; no reviewer ran`,
 						]
 					: []),
 			...round.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),

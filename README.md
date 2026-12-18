@@ -3099,8 +3099,11 @@ model, effort, and base, a merge base the last round's covers, as when the base 
 the same applicable `AGENTS.md`, `CLAUDE.md`, shipped shared review rules, and `REVIEW.md`,
 and the last round's head still in the clone, which an amend and a prune can remove.
 Otherwise it starts a new review session that audits the whole change and still weighs the
-responses. A round that would check the head the last round reviewed, when that round found
-nothing, runs no reviewer and repeats that round, marked `unchanged`. A refutation stands only
+responses. A round that would check the head the last round reviewed — or, on a local branch
+or verified writer PR with no unresolved advisor hold, a clean rebase or base merge whose raw
+diff from its merge base is identical (with matching instructions and `REVIEW.md`) — when that
+round found nothing, runs no reviewer and repeats that round, marked `unchanged` (contributor
+PRs always run a fresh security pass on any moved head). A refutation stands only
 when it cites evidence the reviewer can check. Findings are numbered across the
 reviewers, in the order the round printed them. The prompt numbers the last
 round's findings, and the reply settles each by its number as fixed, refuted,

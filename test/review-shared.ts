@@ -347,9 +347,13 @@ export const reviewersOf = (out: string) => out.split("\n").filter((line) => lin
 export function moveBase(repo: string, change: (dir: string) => void): string {
 	const base = join(repo, "..", "base");
 	git(repo, "worktree", "add", "-q", base, "origin/main");
-	change(base);
-	git(base, "add", "-A");
-	git(base, "commit", "-qm", "move the base");
-	git(base, "push", "-q", "origin", "HEAD:main");
-	return git(base, "rev-parse", "HEAD");
+	try {
+		change(base);
+		git(base, "add", "-A");
+		git(base, "commit", "-qm", "move the base");
+		git(base, "push", "-q", "origin", "HEAD:main");
+		return git(base, "rev-parse", "HEAD");
+	} finally {
+		git(repo, "worktree", "remove", "--force", base);
+	}
 }
