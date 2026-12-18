@@ -55,8 +55,8 @@ quest unblocked
 
 Review the plan before setting out. `/quest-start` claims one quest and opens a
 pull request; `/quest-run` runs several agents when your session supports them,
-starting each once your host has room, auto-merging clean write-access PRs, and
-asking before merging PRs that need your pick.
+starting each once your host has room, auto-merging clean write-access and reviewed `security-pass exempt` bot PRs, and
+asking only when a PR genuinely needs your attention.
 Use `$quest-start` and `$quest-run` in Codex.
 Both claim through `quest start`, which pushes the quest's branch and opens a
 draft PR right away, and refuses a quest whose branch or PR, including one from
@@ -66,12 +66,14 @@ nobody holds.
 Standalone `/quest-review` has a model no weaker than its writers review a
 draft locally, marks it ready, and asks for your pick; `/quest-merge`
 (`$quest-merge` in Codex) queues it once a review covers its head, and the merge
-queue lands it once its checks pass. `/quest-run` queues a write-access author's
-ready, cleanly reviewed PR without asking (unless your `CONTRIBUTING.md` opts
-out), and still asks before merging external-contributor, release,
-agent-instruction or merge-gate (`CODEOWNERS`, `.github/`),
-untracked feature/API, standalone `quest-plan/*`, `quest-import/*`,
-disputed-decision, or verification-gap PRs. Trivial
+queue lands it once its checks pass. `/quest-run` queues a write-access author's or reviewed `security-pass exempt`
+bot's ready PR without asking (unless your `CONTRIBUTING.md` opts out), and
+asks only when landing genuinely needs you: irreversible/high-blast-radius
+changes (releases, destructive production data/schema changes, `CODEOWNERS` or
+merge-gate/workflow-permission widenings), dramatic changes in direction
+(overriding a settled plan/goal, major API/wire/architecture pivots, untracked
+feature/API PRs), non-bot external PRs, spend caps, review locks, or unsettled
+decisions. Trivial
 post-review edits skip re-review, except on a PR changing `.github/workflows/`
 or `.github/actions/`, which still requires a review covering the head.
 The quest is complete, its plan leaves the tree, and the quests that required it
