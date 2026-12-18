@@ -2609,6 +2609,48 @@ function profile(reviewer: Asker, env: NodeJS.ProcessEnv): string {
 const pick = (env: NodeJS.ProcessEnv, names: string[]) =>
 	Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
 
+/** Whether Linux's default Secret Service collection is unlocked on this user D-Bus session. */
+function linuxKeyringUnlocked(env: NodeJS.ProcessEnv): boolean {
+	const result = spawnSync(
+		"busctl",
+		[
+			"--user",
+			"get-property",
+			"org.freedesktop.secrets",
+			"/org/freedesktop/secrets/aliases/default",
+			"org.freedesktop.Secret.Collection",
+			"Locked",
+		],
+		{ env: programEnvironment(env), encoding: "utf8", timeout: 2_000 },
+	);
+	return result.status === 0 && result.stdout?.trim() === "b false";
+}
+
+/**
+ * Over SSH on Linux, `agy` forces file-based token storage whenever `SSH_*` is set,
+ * skipping an unlocked GNOME Keyring. Strip those markers only when a user D-Bus
+ * session has an unlocked default Secret Service collection and no token file exists,
+ * so SSH invocations on keyring hosts authenticate without hanging or probing locked
+ * keyrings on headless or file-token hosts. (`agy` turns have no shell, so stripping
+ * affects only `agy` itself.)
+ */
+export function agyEnvironment(
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform = process.platform,
+	keyringUnlocked: (env: NodeJS.ProcessEnv) => boolean = linuxKeyringUnlocked,
+): NodeJS.ProcessEnv {
+	const home = env.HOME;
+	if (platform !== "linux" || !set(env.DBUS_SESSION_BUS_ADDRESS) || !home || !set(home)) return env;
+	if (env.SSH_CONNECTION === undefined && env.SSH_CLIENT === undefined && env.SSH_TTY === undefined) return env;
+	if (existsSync(agyToken(home))) return env;
+	if (!keyringUnlocked(env)) return env;
+	const next = { ...env };
+	delete next.SSH_CONNECTION;
+	delete next.SSH_CLIENT;
+	delete next.SSH_TTY;
+	return next;
+}
+
 /**
  * Prepare the reviewer: the user's environment minus `STRIPPED`, so the CLI
  * uses its stored login, as any launched agent does, plus the variables that
@@ -2654,11 +2696,12 @@ async function prepare(
 			"logged out",
 			`${harness}'s ${provider.name} reads its key from ${provider.key}, which is unset`,
 		);
-	const connected = {
+	const baseConnected = {
 		...strippedEnvironment(env),
 		...pick(env, reviewer.connection),
 		...pick(env, provider?.credentials ?? []),
 	};
+	const connected = harness === "agy" ? agyEnvironment(baseConnected) : baseConnected;
 	const through = routes.length > 0 ? ` through ${names(routes)}` : provider ? ` through ${provider.name}` : "";
 	const host = managed ? ", ignoring the host-managed provider's route" : "";
 	const loggedOut = `${harness} is not logged in${profile(reviewer, env)}${through}${host}; run \`${reviewer.login}\``;

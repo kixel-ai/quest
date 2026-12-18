@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterEach, expect, test, vi } from "bun:test";
@@ -27,11 +27,13 @@ import {
 	STATUS_TIMEOUT_MS,
 	UnansweredError,
 	UnrunError,
+	agyEnvironment,
 	review,
 } from "../packages/cli/src/review";
 import { PROVIDER_QUOTA_PATH_ENV, readProviderQuota, recordObservedLimit } from "../packages/cli/src/provider-quota";
 import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
+import { tempDir } from "./fixture";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllGlobals, unstubAllEnvs } from "./stubs";
@@ -730,3 +732,70 @@ agyFakes("a live agy advise 429 caches the observed reset so the next advise ski
 		.filter((call) => call.argv[0] === "models" || call.argv.includes("--agent")).length;
 	expect(agyCallsAfterSecond).toBe(agyCallsAfterFirst);
 });
+
+test("agyEnvironment strips SSH markers on Linux only when keyring is unlocked and no token file exists", () => {
+	const home = tempDir();
+	const sshEnv: NodeJS.ProcessEnv = {
+		HOME: home,
+		DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+		SSH_CONNECTION: "100.64.0.1 12345 100.64.0.2 22",
+		SSH_CLIENT: "100.64.0.1 12345 22",
+		SSH_TTY: "/dev/pts/0",
+		SSH_AUTH_SOCK: "/tmp/agent.sock",
+	};
+
+	const stripped = agyEnvironment(sshEnv, "linux", () => true);
+	expect(stripped.SSH_CONNECTION).toBeUndefined();
+	expect(stripped.SSH_CLIENT).toBeUndefined();
+	expect(stripped.SSH_TTY).toBeUndefined();
+	expect(stripped.SSH_AUTH_SOCK).toBe("/tmp/agent.sock");
+	expect(stripped.DBUS_SESSION_BUS_ADDRESS).toBe(sshEnv.DBUS_SESSION_BUS_ADDRESS);
+
+	// Locked or absent keyring keeps SSH markers untouched (prevents headless hangs/prompts).
+	expect(agyEnvironment(sshEnv, "linux", () => false)).toBe(sshEnv);
+
+	// Non-SSH sessions skip probing the keyring altogether.
+	const probe = vi.fn(() => true);
+	const localEnv = { HOME: home, DBUS_SESSION_BUS_ADDRESS: sshEnv.DBUS_SESSION_BUS_ADDRESS };
+	expect(agyEnvironment(localEnv, "linux", probe)).toBe(localEnv);
+	expect(probe).not.toHaveBeenCalled();
+
+	// Non-Linux platforms keep SSH markers untouched.
+	expect(agyEnvironment(sshEnv, "darwin", () => true)).toBe(sshEnv);
+	expect(agyEnvironment(sshEnv, "win32", () => true)).toBe(sshEnv);
+
+	// Linux without a D-Bus session keeps SSH markers untouched.
+	const noDbus = { ...sshEnv, DBUS_SESSION_BUS_ADDRESS: "" };
+	expect(agyEnvironment(noDbus, "linux", () => true)).toBe(noDbus);
+
+	// Linux with a file-based token keeps SSH markers without probing the keyring.
+	const token = agyToken(home);
+	mkdirSync(dirname(token), { recursive: true });
+	writeFileSync(token, "token\n");
+	expect(agyEnvironment(sshEnv, "linux", probe)).toBe(sshEnv);
+	expect(probe).not.toHaveBeenCalled();
+});
+
+agyFakes(
+	"on Linux over SSH with an unlocked keyring and no token file, agy receives no SSH_* session markers",
+	async () => {
+		const s = setup();
+		const busctl = join(s.bin, "busctl");
+		writeFileSync(busctl, "#!/bin/sh\necho 'b false'\n");
+		chmodSync(busctl, 0o755);
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus");
+		stubEnv("SSH_CONNECTION", "100.64.0.1 12345 100.64.0.2 22");
+		stubEnv("SSH_CLIENT", "100.64.0.1 12345 22");
+		stubEnv("SSH_TTY", "/dev/pts/0");
+
+		await asked(s);
+		const agyCalls = s.calls().filter((call) => call.argv[0] === "models" || call.argv.includes("--agent"));
+		expect(agyCalls.length).toBeGreaterThan(0);
+		for (const call of agyCalls) {
+			expect(call.env.SSH_CONNECTION).toBeUndefined();
+			expect(call.env.SSH_CLIENT).toBeUndefined();
+			expect(call.env.SSH_TTY).toBeUndefined();
+		}
+	},
+);
