@@ -924,7 +924,7 @@ export async function recordRounds(
 	const skipped = await deps.enqueue(upload, hold);
 	if ((skipped === null && (!explicitAccept || attested)) || (attested && reviewed.accepted !== undefined) || (attested && hold))
 		reviewed.recorded?.(skipped === null ? at : null, reviewed, order);
-	return skipped === null ? result : { ...result, post: { skipped } };
+	return skipped === null || skipped === "review upload permanently skipped" ? result : { ...result, post: { skipped } };
 }
 
 /**
