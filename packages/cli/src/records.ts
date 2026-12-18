@@ -72,9 +72,11 @@ const iso = (ms: number) => new Date(ms).toISOString();
 /**
  * A record for each session that `emit` names, or that worked on a PR. A session's PRs are its own, else its parent's, else, for one that spawned
  * sub-agents, every PR they worked on. Its role is reviewing when Codex marks it a review or a PR's review record
- * names it, else the one its first quest skill gives, else its parent's unless that is coordinating, else coordinating for a
- * session whose PRs are only its sub-agents', planning on a planning skill's branch, and implementing or iterating
- * by whether it started before its PR opened. Transcripts and waits are read only for this host's sessions.
+ * names it, else the one its first quest skill gives (including `quest skill <name>` commands in Antigravity
+ * `transcript.jsonl`), else its parent's unless that is coordinating, else coordinating for a session whose PRs are
+ * only its sub-agents' or that delegated work via `delegate_task` outside a `quest/` branch, planning on a planning
+ * skill's branch, and implementing or iterating by whether it started before its PR opened. Transcripts and waits are
+ * read only for this host's sessions.
  */
 export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	const named = input.sessions.filter((s): s is Session & { id: string } => s.id !== null);
@@ -156,7 +158,10 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
 		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
-		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";
+		if (!own)
+			return pullsOf(s).via === "children" || (factsOf(s)?.delegated && !branch?.startsWith("quest/"))
+				? "coordinating"
+				: "implementing";
 		return s.start < own.created ? "implementing" : "iterating";
 	};
 
@@ -170,7 +175,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			own?.branch ??
 			pinOf(s)?.branch ??
 			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
-		const local = factsOf(s);
+		// Antigravity transcript reading only recovers skills and delegation, so waits and turns stay unknown.
+		const local = s.harness === "agy" ? null : factsOf(s);
 		const person: SessionWait[] = (local?.questions ?? [])
 			.filter((q) => q.blocking)
 			.map((q) => ({
@@ -204,6 +210,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			quest: branch?.startsWith("quest/") ? branchQuest(branch) : null,
 			pulls: pulls.map((p) => p.number),
 			role: roleOf(s),
+			...(pinOf(s)?.breakerVerdict && { breakerVerdict: pinOf(s)!.breakerVerdict }),
 			...spendOf(s),
 			start: iso(s.start),
 			end: iso(s.end),
@@ -221,8 +228,9 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 }
 
 /** A record's pricing and token fields, as token-max priced `s`. */
-export function spendOf(s: Session): Pick<SessionRecord, "models" | "cost" | "complete"> {
+export function spendOf(s: Session): Pick<SessionRecord, "models" | "catalogRevision" | "cost" | "complete"> {
 	return {
+		...(s.catalogRevision === undefined ? {} : { catalogRevision: s.catalogRevision }),
 		models: s.models.map((m) => ({
 			model: m.model,
 			effort: m.effort,
@@ -232,6 +240,7 @@ export function spendOf(s: Session): Pick<SessionRecord, "models" | "cost" | "co
 			output: m.output,
 			cost: m.cost,
 			complete: m.complete,
+			...(m.unpricedCodes === undefined ? {} : { unpricedCodes: m.unpricedCodes }),
 		})),
 		cost: s.cost,
 		complete: s.complete,
@@ -255,8 +264,6 @@ function timedWaits(w: LoggedWait): SessionWait[] {
  * quest does not know, and throws.
  */
 function readFacts(s: Session): TranscriptFacts | null {
-	// Quest reads no Antigravity transcript facts yet, so an agy session's waits and turns stay unknown.
-	if (s.harness === "agy") return null;
 	try {
 		return transcriptFacts(s.harness, s.files);
 	} catch (error) {

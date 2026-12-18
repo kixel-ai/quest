@@ -16,6 +16,7 @@ import { enabledHead } from "./activity";
 import { EJECTED, LAND_CHECK } from "./land";
 import {
 	afkUnsure,
+	spendStatus,
 	type Check,
 	type PullRequest,
 	type Reaction,
@@ -38,6 +39,14 @@ import {
 	securityPass,
 } from "./review-trust";
 
+/** Timeline items that end landing: merge-queue removals, disabled auto-merge, and `quest-land` ejection comments. */
+export const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
+		__typename
+		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
+		... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
+		... on IssueComment { createdAt body authorAssociation author { __typename login } }
+	} }`;
+
 /**
  * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
  * read in full is skipped; otherwise each reads its first page.
@@ -46,16 +55,11 @@ function stateOf(number: string, paged: boolean): string {
 	const page = (cursor: string, more: string) => (paged ? `, after: $${cursor}) @include(if: $${more})` : ")");
 	return `{
 	url body author { __typename login } authorAssociation baseRefName baseRefOid state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
-	baseRepository { id }
+	baseRepository { id databaseId nameWithOwner }
 	headRepository { id nameWithOwner }
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
 	mergeQueueEntry { state position enqueuedAt }
-	timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
-		__typename
-		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
-		... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
-		... on IssueComment { createdAt body authorAssociation author { __typename login } }
-	} }
+	${LANDING_TIMELINE}
 	reactions(last: 100) { nodes { ...reaction } }
 	commits(last: 1) { nodes { commit { oid statusCheckRollup { __typename
 		contexts(first: 100${page("checks", "moreChecks")} {
@@ -117,8 +121,10 @@ export interface Known {
 	snapshot?: Snapshot;
 	/** The PR's {@link reviewStatuses}, read with `snapshot` and again along with it. */
 	reviews?: ReviewStatus[];
-	/** The PR's signals and the head they were read on, read again when the head has moved since. */
-	signals?: { head: string; signals: Signal[] };
+	/** The PR's signals, verified writer comment bodies, and the head they were read on, read again when the head has moved since. */
+	signals?: { head: string; signals: Signal[]; writerBodies: string[] };
+	/** Pre-fetched non-coordinator lifetime spend (USD) for this PR, or null if unavailable. */
+	spendUsd?: number | null;
 }
 
 /** Read the paged PR state, then the state commands’ ownership snapshot, reusing what `known` holds. */
@@ -225,11 +231,7 @@ export async function pullRequestStatus(
 	const where = `${pr.owner}/${pr.repo}#${pr.number}`;
 	if (skipped.length > 0) deps.warn(`${where}: a quest review status does not count: ${skipped.join("; ")}`);
 	if (counted !== null && !counted.passed) {
-		const { outcome, unrecorded } = counted.attested;
-		// GitHub cannot tell whether Kixel Quest stored its post; Kixel Quest's answer says.
-		if (unrecorded && outcome !== "findings open")
-			status.unrecorded = { oid: counted.oid, outcome, status: string(counted.status.id), stored: null };
-		else deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
+		deps.warn(`${where}: the newest quest review status on the head's diff, on ${counted.oid}, did not pass`);
 	}
 	if (counted?.passed) {
 		status.reviewRecord = {
@@ -253,7 +255,7 @@ export async function pullRequestStatus(
 	const signaled =
 		known.signals?.head === first!.headRefOid
 			? known.signals
-			: (await readSignals(github, pr, [pr.number])).get(pr.number)!;
+			: (await readSignals(github, pr, [pr.number], undefined, { unreadable: "contributor" })).get(pr.number)!;
 	if (signaled.head !== first!.headRefOid)
 		throw new Error("the PR head changed while reading its signals; rerun quest status");
 	status.signals = signaled.signals;
@@ -264,7 +266,21 @@ export async function pullRequestStatus(
 			required.has(login({ __typename: "Bot", login: due.reviewer })!),
 		);
 	}
-	return { ...status, holds: ownership.holds, starterHold: ownership.starter, duplicates: [] };
+	let spend: Status["spend"];
+	if (status.state === "open" && (known.spendUsd !== undefined || deps.spend !== undefined)) {
+		const target = spendTargetOf(pr, first!);
+		const key = `${target.repository.toLowerCase()}#${target.number}`;
+		const usd = known.spendUsd !== undefined ? known.spendUsd : ((await deps.spend!([target])).get(key) ?? null);
+		if (usd !== null)
+			spend = spendStatus(usd, typeof first!.body === "string" ? first!.body : "", signaled.writerBodies);
+	}
+	return {
+		...status,
+		...(spend === undefined ? {} : { spend }),
+		holds: ownership.holds,
+		starterHold: ownership.starter,
+		duplicates: [],
+	};
 }
 
 /**
@@ -282,19 +298,32 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 	const snapshots = await readSnapshots(github, pulls);
 	const reviews = await reviewStatusesOf(github, pulls);
 	// Signals batch per repository too, sharing the reads of who can push.
-	const signals = new Map<string, Map<number, { head: string; signals: Signal[] }>>();
+	const signals = new Map<string, Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>>();
 	for (const pull of pulls) {
 		const key = `${pull.owner}/${pull.repo}`.toLowerCase();
 		if (signals.has(key)) continue;
 		const numbers = pulls
 			.filter((each) => `${each.owner}/${each.repo}`.toLowerCase() === key)
 			.map((each) => each.number);
-		signals.set(key, await readSignals(github, pull, [...new Set(numbers)]));
+		signals.set(
+			key,
+			await readSignals(github, pull, [...new Set(numbers)], undefined, { unreadable: "contributor" }),
+		);
 	}
+	const openSpends =
+		deps.spend === undefined
+			? null
+			: await deps.spend(
+					pulls.flatMap((pull, index) =>
+						lower(states[index]!.state) === "open" ? [spendTargetOf(pull, states[index]!)] : [],
+					),
+				);
 	const required = new Map<string, Promise<Needs>>();
 	const access = new Map<string, Promise<Author | null>>();
 	const statuses: Status[] = [];
 	for (const [index, pull] of pulls.entries()) {
+		const target = spendTargetOf(pull, states[index]!);
+		const spendKey = `${target.repository.toLowerCase()}#${target.number}`;
 		const known: Known = {
 			state: states[index]!,
 			access,
@@ -302,6 +331,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 			snapshot: snapshots[index]!,
 			reviews: reviews[index]!,
 			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,
+			...(openSpends === null ? {} : { spendUsd: openSpends.get(spendKey) ?? null }),
 		};
 		statuses.push(await pullRequestStatus(pull, deps, known));
 	}
@@ -456,16 +486,6 @@ function summarize(
 
 	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
 	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
-	const last = array(object(pull.timelineItems).nodes)
-		.filter((node) => node.__typename !== "IssueComment" || ejection(node) !== null)
-		.at(-1);
-	// Entering the merge queue or auto-merge at or after the latest exit supersedes it. `quest land`'s
-	// enqueue disables auto-merge just before enabling it again, often within the same second.
-	const entered = [autoMerge?.enabledAt, queue?.enqueuedAt].flatMap((at) =>
-		at == null ? [] : [Date.parse(string(at))],
-	);
-	const stopped =
-		last !== undefined && !entered.some((at) => at >= Date.parse(string(last.createdAt))) ? last : undefined;
 	return {
 		url,
 		author: null,
@@ -488,14 +508,7 @@ function summarize(
 			queue === null
 				? null
 				: { state: lower(queue.state), position: Number(queue.position), enqueuedAt: string(queue.enqueuedAt) },
-		landingStopped:
-			stopped === undefined
-				? null
-				: {
-						reason: ejection(stopped) ?? lower(stopped.reason ?? stopped.reasonCode),
-						actor: actor(stopped.actor ?? stopped.author),
-						at: string(stopped.createdAt),
-					},
+		landingStopped: landingStoppedOf(pull),
 		checks,
 		reviews: [...latest.values()],
 		checkpoints: checkpoints(head, submitted),
@@ -545,6 +558,49 @@ function checkpoints(head: string, submitted: ObjectValue[]): Status["checkpoint
 		if (round % 3 === 0) due.push({ reviewer, round, url: string(last.url) });
 	}
 	return due;
+}
+
+/**
+ * The latest exit from the merge queue, auto-merge, or `quest land`'s queue on `pull` (selecting {@link LANDING_TIMELINE}),
+ * or null while the PR has entered the queue or auto-merge at or after it.
+ */
+export function landingStoppedOf(pull: ObjectValue): Status["landingStopped"] {
+	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
+	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
+	const last = array(object(pull.timelineItems).nodes)
+		.filter((node) => node.__typename !== "IssueComment" || ejection(node) !== null)
+		.at(-1);
+	// Entering the merge queue or auto-merge at or after the latest exit supersedes it. `quest land`'s
+	// enqueue disables auto-merge just before enabling it again, often within the same second.
+	const entered = [autoMerge?.enabledAt, queue?.enqueuedAt].flatMap((at) =>
+		at == null ? [] : [Date.parse(string(at))],
+	);
+	const stopped =
+		last !== undefined && !entered.some((at) => at >= Date.parse(string(last.createdAt))) ? last : undefined;
+	return stopped === undefined
+		? null
+		: {
+				reason: ejection(stopped) ?? lower(stopped.reason ?? stopped.reasonCode),
+				actor: actor(stopped.actor ?? stopped.author),
+				at: string(stopped.createdAt),
+			};
+}
+
+/** Canonical base repository identity and PR number from GitHub's returned PR state. */
+function spendTargetOf(
+	pr: PullRequest,
+	state: ObjectValue,
+): { repository: string; repositoryId: number | null; number: number } {
+	const baseRepo = state.baseRepository == null ? null : object(state.baseRepository);
+	const repositoryId =
+		typeof baseRepo?.databaseId === "number" && Number.isSafeInteger(baseRepo.databaseId) && baseRepo.databaseId > 0
+			? baseRepo.databaseId
+			: null;
+	const repository =
+		typeof baseRepo?.nameWithOwner === "string" && baseRepo.nameWithOwner !== ""
+			? baseRepo.nameWithOwner
+			: `${pr.owner}/${pr.repo}`;
+	return { repository, repositoryId, number: pr.number };
 }
 
 /**

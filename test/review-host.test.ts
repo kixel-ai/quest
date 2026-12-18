@@ -139,6 +139,15 @@ fakes(
 	},
 );
 
+fakes("a declined offline review is an incomplete verdict, not a harness outage", async () => {
+	const { bare } = mirror("claude");
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: false, rationale: "Declined." }));
+	const run = await quest("--root", bare, "review", "--head", "feature", "--base", "main", ...REVIEWER, "--json");
+	expect(run.code).toBe(1);
+	expect(run.stdout).toBe("");
+	expect(run.stderr).toContain("reviewed=false");
+});
+
 fakes("a range reviewer at its usage limit prints its reset as a field", async () => {
 	const { bare, home } = mirror("claude");
 	const before = files(home);
@@ -168,7 +177,7 @@ fakes("--reviewers lists every level's reviewers and whether each harness can ru
 	const named = SIZES.flatMap((level) => REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`));
 	expect(
 		reviewers.map((e: { harness: string; model: string; effort: string }) => `${e.harness} ${e.model} ${e.effort}`),
-	).toEqual([...new Set(named)]);
+	).toEqual([...new Set([...named, "claude claude-opus-5-5 xhigh"])]);
 	expect(harnesses.map((h: { harness: string }) => h.harness)).toEqual([...REVIEW_HARNESSES]);
 	expect(harnesses).toEqual([
 		{ harness: "claude", state: "ready" },

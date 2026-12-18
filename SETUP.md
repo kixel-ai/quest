@@ -81,14 +81,15 @@ the `Quests: ` line), and run it with consent. Codex then asks the user to
 trust the hooks once through `/hooks`. It keeps the files' other settings and
 prints what it changed.
 
-On a terminal, setup asks about host-wide metrics and per-origin transcript
-uploads when each preference is unset. Both default to no. Use
-`quest setup --reconfigure` to answer again, or give `--host-metrics` or
-`--no-host-metrics` and `--transcripts` or `--no-transcripts` to answer
-explicitly. In a script, unanswered preferences stay unset. If the host is
-already signed in with transcripts disabled, use `quest login --transcripts`
-to enable uploads for that origin. Disabling host metrics deletes their local
-queue and logs. `quest setup --remove` keeps both preferences.
+Setup asks about host metrics on a terminal. Use `quest setup --reconfigure`
+to answer again, or pass `--host-metrics` or `--no-host-metrics`. Disabling
+metrics deletes their local queue and logs. Use `--decisions` or
+`--no-decisions` for decision records. Both preferences default off and
+survive `quest setup --remove`. Transcripts stay local.
+
+For uploads, set `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` for hooks and
+flushes, or leave both unset and store `{"url":"https://…","token":"…"}`
+in `$XDG_CONFIG_HOME/quest/ingest.json` (mode 600).
 
 ## Check agent settings
 

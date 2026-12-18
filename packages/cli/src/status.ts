@@ -5,11 +5,11 @@ import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/ques
  * Stable plain lines: a record type, then space-separated fields, with any free text last. A line break inside a value,
  * which GitHub's check names and texts may hold, prints as `\n`, so every record stays one line.
  */
-export function statusLines(status: Status, shortUrl?: string): string[] {
-	return statusRecords(status, shortUrl).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
+export function statusLines(status: Status): string[] {
+	return statusRecords(status).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
 }
 
-function statusRecords(status: Status, shortUrl?: string): string[] {
+function statusRecords(status: Status): string[] {
 	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
@@ -26,7 +26,6 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 			? "review-record -"
 			: `review-record ${status.reviewRecord.state} ${status.reviewRecord.head} ${status.reviewRecord.localReview ? "local-review" : "no-local-review"}`,
 		...(status.decisions === undefined ? [] : [`decisions ${status.decisions}`]),
-		unrecordedLine(status.unrecorded),
 		...(status.author?.access === "write"
 			? []
 			: [`security-pass ${status.securityPassExempt ? "exempt" : (status.securityPass ?? "missing")}`]),
@@ -53,6 +52,11 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 		),
 		...status.signals.map((s) => `signal ${s.kind} ${s.url} ${s.author}: ${s.text}`),
 		...(status.afkUnsure ? [`afk-unsure ${status.afkUnsure}`] : []),
+		...(status.spend === undefined
+			? []
+			: [
+					`spend ${status.spend.usd.toFixed(2)}/${status.spend.cap.toFixed(2)} ${status.spend.exceeded ? "exceeded" : "ok"}${status.spend.size ? ` (${status.spend.size})` : ""}`,
+				]),
 		...(status.holds.length
 			? status.holds.map(
 					(hold) =>
@@ -64,37 +68,14 @@ function statusRecords(status: Status, shortUrl?: string): string[] {
 					`starter-hold ${status.starterHold.lastActive} ${status.starterHold.url} last active ${status.starterHold.age}`,
 				]
 			: []),
-		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 	];
-}
-
-/** The review command that can finish recording an unrecorded review. */
-export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
-	const review = "quest review --base <remote>/<base>";
-	if (outcome === "findings accepted") {
-		return `in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 ${review} --accept <reason> if the saved review still applies to the current diff. Otherwise run ${review} for a fresh review`;
-	}
-	return `rerun ${review} in the checkout that reviewed it`;
-}
-
-/** The `review-unrecorded` line: the commit, whether its post is stored, then free text: the outcome and the fix. */
-function unrecordedLine(unrecorded: Status["unrecorded"]): string {
-	if (unrecorded === null) return "review-unrecorded -";
-	const { oid, outcome, stored } = unrecorded;
-	const [state, fix] =
-		stored === true
-			? ["recorded", "recorded, success status not set"]
-			: stored === false
-				? ["awaiting-record", "awaiting its record"]
-				: ["unknown", "awaiting its record or its success status"];
-	return `review-unrecorded ${oid} ${state} ${outcome}, ${fix}; ${rerunUnrecorded(outcome)}`;
 }
 
 /**
  * A PR's title, body, and discussion as plain text: `field value` lines, then the body, then each comment and review
  * by time and each review thread with its comments, every post after a `--` line and a header line.
  */
-export function viewLines(view: PullView, shortUrl?: string): string[] {
+export function viewLines(view: PullView): string[] {
 	const post = (header: string, body: string) => ["--", header, ...(body === "" ? [] : [body])];
 	const comment = (c: Comment) => post(`comment ${c.author} ${c.createdAt} ${c.url}`, c.body);
 	const dated = [
@@ -110,7 +91,6 @@ export function viewLines(view: PullView, shortUrl?: string): string[] {
 		`draft ${view.draft}`,
 		`author ${view.author}`,
 		`title ${view.title}`,
-		...(shortUrl ? [`short-url ${shortUrl}`] : []),
 		...post("body", view.body),
 		...dated.flatMap((item) => item.lines),
 		...view.threads.flatMap((t) => [

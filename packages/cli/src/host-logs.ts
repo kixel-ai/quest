@@ -10,7 +10,6 @@ import { join } from "node:path";
 import {
 	HOST_METRICS_LIMITS,
 	INGEST,
-	INGEST_REPOSITORIES,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostSpec,
@@ -22,7 +21,7 @@ import {
 import { cacheSavingsDirectory } from "./cache-savings";
 import { stateDirectory } from "./send";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
-import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
+import { coverage, INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 import { logDays, logDirectory } from "./waits";
 
 const HOUR = 3_600_000;
@@ -202,17 +201,7 @@ async function coveredRepositories(
 	target: { url: string; token: string },
 ): Promise<Set<string> | null> {
 	try {
-		const response = await deps.fetch(target.url + INGEST_REPOSITORIES, {
-			headers: { authorization: `Bearer ${target.token}` },
-			redirect: "error",
-		});
-		if (!response.ok) {
-			await response.body?.cancel();
-			return null;
-		}
-		const { repositories } = (await response.json()) as { repositories?: unknown };
-		if (!Array.isArray(repositories) || !repositories.every((each) => typeof each === "string")) return null;
-		return new Set(repositories.map((each: string) => each.toLowerCase()));
+		return await coverage(target, deps.fetch)();
 	} catch {
 		return null;
 	}

@@ -1,14 +1,14 @@
 name: Queue build
 
-# The build of what a queue tests, on the host's self-hosted `public` runners:
-# GitHub's merge group, or the candidate Kixel Quest's queue pushes to
-# `quest-queue/main/candidate`, its picks squashed in order onto `main`. Only
-# queue.yml calls it. Once queue.yml calls it at main and the `public` runner
-# group's allowlist admits this workflow at refs/heads/main, no other workflow
-# of this repository can reach the runners, an approved fork run's included; a
-# PR's edit to this file then runs only after it lands. The runners' state, the
-# task cache included, persists across jobs and is shared only with the other
-# kixel-ai workflows the allowlist admits, each at its own repository's main.
+# The build of a Kixel Quest queue candidate on `quest-queue/main/candidate`
+# (picks squashed in order onto `main`), on the host's self-hosted `public`
+# runners. Only queue.yml calls it. Because queue.yml calls it at `main` and
+# the `public` runner group's allowlist admits this workflow at
+# refs/heads/main, no other workflow of this repository can reach the runners,
+# an approved fork run's included; a PR's edit to this file then runs only
+# after it lands. The runners' state, the task cache included, persists across
+# jobs and is shared only with the other kixel-ai workflows the allowlist
+# admits, each at its own repository's `main`.
 on:
   workflow_call:
 
@@ -17,63 +17,59 @@ permissions:
   pull-requests: read
 
 jobs:
+  # Its context, `Queue build / Build`, is required by `main`'s ruleset, so a
+  # failed, cancelled, or timed-out build fails the candidate directly.
   build:
     name: Build
     # GitHub's allowlist matches this called workflow, not its caller, and the
     # `public` pool also serves other repositories, so this admits only this
-    # repository's caller. A caller's own event and ref decide the rest, so a
-    # pull request's workflow, or a push to any other branch, that calls this
-    # file still gets no runner.
+    # repository's protected candidate branch. A caller's own event and ref
+    # decide the rest, so a pull request's workflow, or a push to any other
+    # branch, that calls this file still gets no runner.
     if: >-
-      github.repository == 'kixel-ai/quest' && (github.event_name == 'merge_group' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate'))
+      github.repository == 'kixel-ai/quest' &&
+      github.event_name == 'push' && !github.event.deleted &&
+      github.ref == 'refs/heads/quest-queue/main/candidate'
     runs-on: [self-hosted, public]
-    # Below GitHub's queue's 90-minute response window, so a hung build reports
-    # before the group expires; Kixel Quest's queue waits for the report.
+    # Backstop a hang so Kixel Quest's queue drops a stalled candidate.
     timeout-minutes: 60
     steps:
       # The base the build diffs against and, for each pick, its commit, the
-      # commit before it, and its head branch. A merge group holds one PR:
-      # build concurrency and group size are both one in main's ruleset. A
-      # candidate holds one squash commit per pick, each titled
-      # `<title> (#<number>)`, on the base it was built on, which stays its
-      # merge base with main: only the queue moves main, by fast-forwarding it
-      # to a tested candidate. The runner has no jq of its own, so gh's parses.
+      # commit before it, and its head branch. A candidate holds one squash
+      # commit per pick, each titled `<title> (#<number>)`, on the base it was
+      # built on, which stays its merge base with `main`: only the queue moves
+      # `main`, by fast-forwarding it to a tested candidate. The runner has no
+      # jq of its own, so gh's parses.
       - name: Find the base and the picks
         id: picks
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != 'refs/heads/quest-queue/main/candidate' ]]; then
+            echo "::error::queue-build.yml requires push to refs/heads/quest-queue/main/candidate, got event '$GITHUB_EVENT_NAME' ref '$GITHUB_REF'" >&2
+            exit 1
+          fi
           echo "QUEST_CI_METRICS_DIR=$RUNNER_TEMP/quest-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
           picks=()
-          if [[ "$EVENT" == merge_group ]]; then
-            base=$GROUP_BASE
-            [[ "$GROUP_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)- ]] || { echo "::error::unexpected merge group ref" >&2; exit 1; }
-            picks=("$SHA $GROUP_BASE ${BASH_REMATCH[1]}")
-          else
-            # The merge base, then `<commit> <parent> <number>` per commit, `-`
-            # for any part a pick's squash commit would not have. GitHub lists
-            # at most 250 commits; a candidate never holds that many picks.
-            listed=$(gh api "repos/$REPO/compare/main...$SHA" --jq '
-              if .total_commits > 0 and .total_commits == (.commits | length) then
-                .merge_base_commit.sha,
-                (.commits[] | "\(.sha) \(if (.parents | length) == 1 then .parents[0].sha else "-" end) \(
-                  (.commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n) // "-")")
-              else "-" end')
-            mapfile -t lines <<<"$listed"
-            base=${lines[0]}
-            [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the candidate is not a short run of commits on main" >&2; exit 1; }
-            for line in "${lines[@]:1}"; do
-              # Anything but the queue's squash commits would build a tree no pick names.
-              [[ "$line" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}\ [0-9]+$ ]] || { echo "::error::candidate commit ${line%% *} is not one pick's squash commit" >&2; exit 1; }
-              picks+=("$line")
-            done
-          fi
+          # The merge base, then `<commit> <parent> <number>` per commit, `-`
+          # for any part a pick's squash commit would not have. GitHub lists
+          # at most 250 commits; a candidate never holds that many picks.
+          listed=$(gh api "repos/$REPO/compare/main...$SHA" --jq '
+            if .total_commits > 0 and .total_commits == (.commits | length) then
+              .merge_base_commit.sha,
+              (.commits[] | "\(.sha) \(if (.parents | length) == 1 then .parents[0].sha else "-" end) \(
+                (.commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n) // "-")")
+            else "-" end')
+          mapfile -t lines <<<"$listed"
+          base=${lines[0]}
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the candidate is not a short run of commits on main" >&2; exit 1; }
+          for line in "${lines[@]:1}"; do
+            # Anything but the queue's squash commits would build a tree no pick names.
+            [[ "$line" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}\ [0-9]+$ ]] || { echo "::error::candidate commit ${line%% *} is not one pick's squash commit" >&2; exit 1; }
+            picks+=("$line")
+          done
           echo "base=$base" >>"$GITHUB_OUTPUT"
           # A branch name holds no whitespace, so one pick per line keeps each
           # whole, and a fork's branch name cannot guess the delimiter to end
@@ -94,7 +90,7 @@ jobs:
           persist-credentials: false
       - name: Build quest from the base
         run: nix build --out-link "$RUNNER_TEMP/quest-base" .#quest
-      - name: Check out the merge group or candidate
+      - name: Check out the candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -116,7 +112,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
       - name: Install dependencies
         run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage install -- nix develop --command just install'
-      # The gate tests in quest.toml that the group changes since the base affects, run in parallel; a test that
+      # The gate tests in quest.toml that the candidate changes since the base affects, run in parallel; a test that
       # already passed on the same files here is not run again.
       - name: Check and test
         env:
@@ -132,34 +128,3 @@ jobs:
           name: queue-stages-${{ github.run_attempt }}
           path: ${{ env.QUEST_CI_METRICS_DIR }}/stages.jsonl
           retention-days: 1
-
-  # The required `Queue` context, reported on the same runner class, on the merge
-  # group's or candidate's commit. A reusable workflow's jobs report as
-  # `Queue build / <job>`, so this job posts `Queue` as a check run, which
-  # GitHub attributes to GitHub Actions as main's ruleset requires. It runs even
-  # when the build fails or is cancelled, so the group or candidate drops at
-  # once instead of at its queue's timeout. It succeeds once it has reported, so
-  # the build's own failing jobs are the only ones `quest land watch` reads.
-  report:
-    name: Report Queue
-    needs: build
-    if: >-
-      always() && github.repository == 'kixel-ai/quest' && (github.event_name == 'merge_group' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate'))
-    runs-on: [self-hosted, public]
-    timeout-minutes: 5
-    permissions:
-      checks: write
-    steps:
-      - name: Report the build's result as Queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          RESULT: ${{ needs.build.result }}
-        run: |
-          conclusion=failure
-          [[ "$RESULT" == success ]] && conclusion=success
-          gh api "repos/$REPO/check-runs" -f name=Queue -f head_sha="$SHA" -f status=completed -f conclusion="$conclusion" \
-            -f 'output[title]=Queue' -f "output[summary]=The queue build ended $RESULT." --silent
-          [[ "$RESULT" == success ]] || echo "::warning::the queue build ended $RESULT"

@@ -70,7 +70,7 @@ export const queries = {
 			FROM (SELECT countIf(host_status = 'active') AS active_hosts, countIf(host_status IN ('stale', 'no heartbeat')) AS quiet_hosts
 				FROM ui_host_coverage WHERE ${WINDOW}) AS h,
 				(SELECT countIf(status = 'never-seen') AS missing_streams, countIf(status = 'partial') AS partial_streams
-					FROM ui_ingestion_health WHERE ${WINDOW} AND stream NOT IN ('workflow_jobs', 'workflow_runs')) AS i`,
+					FROM ui_ingestion_health WHERE ${WINDOW}) AS i`,
 	},
 	attribution: {
 		title: "Spend attribution",
@@ -78,7 +78,7 @@ export const queries = {
 			"The window's spend on sessions naming a PR or quest, the unclaimed rest, and sessions whose spend is a lower bound.",
 		sql: `SELECT 100 * sum(attributed_spend) / nullIf(sum(spend), 0) AS attributed_pct,
 			sum(attributed_spend) AS attributed_usd, sum(spend) - attributed_usd AS unclaimed_usd,
-			sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
+			sum(incomplete_count) AS incomplete_sessions, sumMap(incomplete_reasons) AS incomplete_reasons FROM ui_spend WHERE ${WINDOW} AND ${REPO}`,
 	},
 	ingestion: {
 		title: "Stream freshness",
@@ -137,24 +137,31 @@ export const queries = {
 		description:
 			"Attributed sessions name a quest or PR. Other sessions count toward unclaimed spend. A day with incomplete sessions is a lower bound.",
 		sql: `SELECT day, sum(attributed_spend) AS attributed_usd,
-			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions
+			sum(spend) - attributed_usd AS unclaimed_usd, sum(incomplete_count) AS incomplete_sessions,
+			sumMap(incomplete_reasons) AS incomplete_reasons
 			FROM ui_spend WHERE ${WINDOW} AND ${REPO} GROUP BY day ${FILL}`,
 	},
 	breakdown: {
 		title: "Spend by dimension",
 		description:
-			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model.",
+			"Model and effort spend follow each session's recorded per-model costs. Cost they leave unexplained has no model. Size is a session's routed size (a reviewer's review level), else its quest's size when it started, else its only PR's size.",
 		sql: byTime(
 			`SELECT day, multiIf({dimension:String} = 'repository', repository, {dimension:String} = 'role', role,
-				{dimension:String} = 'harness', harness, {dimension:String} = 'model', model,
+				{dimension:String} = 'size', size, {dimension:String} = 'harness', harness, {dimension:String} = 'model', model,
 				{dimension:String} = 'effort', effort, host) AS series,
 			uniqExactMerge(sessions_state) AS sessions, sum(spend) AS spend_usd,
 			sum(if({dimension:String} IN ('model', 'effort'), incomplete_parts, incomplete_count)) AS incomplete_costs
 			FROM ui_spend WHERE ${WINDOW} AND ${REPO} AND throwIf({dimension:String} NOT IN
-				('repository', 'role', 'harness', 'model', 'effort', 'host'), 'Unknown spend dimension') = 0
+				('repository', 'role', 'size', 'harness', 'model', 'effort', 'host'), 'Unknown spend dimension') = 0
 			GROUP BY day, series ORDER BY series, day WITH FILL`,
 			"day, series",
 		),
+	},
+	merges: {
+		title: "Merge modes and Ask first exclusions",
+		description:
+			"Landed PRs by explicit pick. Unknown means no matching pick. Reasons overlap. Escape rates include only PRs at least seven days old.",
+		sql: outcomes.merges(DAYS, REPO),
 	},
 	decisions: {
 		title: "Weekly decision convergence",
@@ -187,8 +194,8 @@ export const queries = {
 		sql: routing.reviewers(REPO),
 	},
 	experiments: {
-		title: "A/B cohorts",
-		description: `Lifetime, by running cohort and the arm each PR was assigned, whichever writer ran it. Target PRs are the mature merged PRs each arm needs, in one design per cohort sized by its shares, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts quest PRs at the cohort's size started in that window with no assignment on record.`,
+		title: "Active experiments",
+		description: `Lifetime by assigned arm. Writers include follow-up fixes and reviewers aggregate seats per PR. Subscription estimates use $200/mo plans. Target PRs are the mature merged PRs each arm needs, sized pairwise by share against control, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts size-matched quest writes or reviewed PRs opened in that window without a recorded draw.`,
 		sql: routing.experiments(REPO),
 	},
 	prCoverage: {
@@ -200,7 +207,7 @@ export const queries = {
 	cellPulls: {
 		title: "PRs behind a cell",
 		description:
-			"The PRs behind a writer, reviewer or A/B cell (as writer:M:claude:claude-opus-5-5:high), newest landing first. Spend is the PR's lifetime cost for writers and arms, and the seat's own for reviewers.",
+			"The PRs behind a writer, reviewer or A/B cell (as writer:M:claude:claude-opus-5-5:high), newest landing first. Spend covers lifetime cost for writers, seat cost for reviewers, and all seats for review experiments.",
 		sql: routing.cellPulls(REPO, "{cell:String}"),
 	},
 	questCost: {
@@ -362,7 +369,7 @@ export const queries = {
 			decision_wait_ms, person_wait_ms, queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
 	},
 	prBugs: {
-		title: "Culprits and fixes",
+		title: "PR culprits and fixes",
 		description: "Breakages this PR caused or fixed, across its lifetime.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
 			FROM ui_bugs WHERE days = 0 AND (

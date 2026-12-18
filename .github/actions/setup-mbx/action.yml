@@ -1,7 +1,7 @@
 name: Set up mbx
 description: >-
   Put mbx's Cargo shim on PATH against a remote S3 cache, whose key every later step sees as AWS_ACCESS_KEY_ID and
-  AWS_SECRET_ACCESS_KEY. `auth: oidc` trades the job's OIDC token at kixel.quest for a short-lived key to the shared
+  AWS_SECRET_ACCESS_KEY, plus AWS_SESSION_TOKEN for temporary R2 credentials. `auth: oidc` trades the job's OIDC token at kixel.quest for a short-lived key to the shared
   public bucket; `auth: static` takes the bucket and its key as inputs. For GitHub-hosted runners only.
 
 inputs:

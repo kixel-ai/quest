@@ -9,7 +9,7 @@ import { CI_NAME_LIMIT, type CommandMetrics } from "@kixel-ai/quest-core/core";
 
 import { follow, forwards, interrupts, requested } from "./interrupt";
 import { NIX_JSON_LOG, nixLog } from "./nix-log";
-import { cgroupMetrics, ciSlice, measuredRun, systemdScopes } from "./supervise";
+import { cgroupMetrics, ciSlice, cpuDelegated, measuredRun, systemdScopes } from "./supervise";
 
 /** CI fields from a private scope, or counter differences in a reused runner cgroup. */
 export function ciResources(end: Partial<CommandMetrics>, start?: Partial<CommandMetrics>) {
@@ -113,6 +113,17 @@ export async function ciRun(name: string, command: string[], env: NodeJS.Process
 					process.stderr.write(
 						`quest ci run: cannot stop ${slice}: ${stop.error ?? stop.status ?? stop.signal}\n`,
 					);
+				// Drop the runtime CPUWeight its gates set (see `weighCiSlice`), which systemd keeps past the slice.
+				if (cpuDelegated()) {
+					const revert = spawnSync("systemctl", ["--user", "revert", "--no-reload", slice], {
+						env,
+						stdio: ["ignore", "ignore", "inherit"],
+					});
+					if (revert.status !== 0)
+						process.stderr.write(
+							`quest ci run: cannot revert ${slice}: ${revert.error ?? revert.status ?? revert.signal}\n`,
+						);
+				}
 			}
 		} else {
 			const before = counters();

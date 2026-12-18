@@ -5,7 +5,7 @@ import { collaborator } from "./collaborator";
 import { join } from "node:path";
 import { expect } from "bun:test";
 
-import { type WorkerReviewUpload, parseWorkerReviews } from "../packages/core/src/core";
+import { type ReviewUpload, parseReviews } from "../packages/core/src/core";
 import { gitRoutes } from "./git-history";
 import { KIXEL, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
@@ -56,8 +56,6 @@ export function onGitHub(
 	forkBaseTip: string | undefined;
 	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
 	forbidden: boolean;
-	/** How many of the newest statuses GitHub's listing leaves out, as a read just after a write can. */
-	lagging: number;
 	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
 	pushAccess: Record<string, boolean>;
 	privateFork: boolean;
@@ -67,7 +65,7 @@ export function onGitHub(
 	listing: ((count: number) => void) | undefined;
 	/** The repositories Kixel Quest serves. */
 	served: string[];
-	posts: WorkerReviewUpload[];
+	posts: ReviewUpload[];
 	/** Each login's permission on the repository, as GitHub answers its lookup; unnamed ones are refused. */
 	permissions: Record<string, string>;
 	/** Who GitHub's GraphQL names as having set every status. */
@@ -87,11 +85,10 @@ export function onGitHub(
 	const writes = Object.assign([] as { body: string }[], {
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
 		attestedIn: [] as string[],
-		posts: [] as WorkerReviewUpload[],
+		posts: [] as ReviewUpload[],
 		liveForkTip: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
-		lagging: 0,
 		privateFork: false,
 		pushAccess: {} as Record<string, boolean>,
 		upstreamLists: 0,
@@ -121,17 +118,15 @@ export function onGitHub(
 			: {}),
 	});
 	stubEnv("GH_TOKEN", "token");
-	stubEnv("QUEST_FORGE", "github");
 	const objects = gitRoutes(repo, "acme/widget");
 	const baseTip = git(repo, "rev-parse", "origin/main");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
 		if (url.origin === KIXEL) {
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
-			// It serves the repository, whose reads QUEST_FORGE keeps on GitHub.
-			if (url.pathname === "/forge") return json({ login: "agent", repositories: writes.served });
-			if (url.pathname === "/reviews" && init?.method === "POST") {
-				const upload = parseWorkerReviews(JSON.parse(String(init.body)));
+			if (url.pathname === "/ingest/repositories") return json({ repositories: writes.served });
+			if (url.pathname === "/ingest/reviews" && init?.method === "POST") {
+				const upload = parseReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);
 				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
 			}
@@ -144,7 +139,7 @@ export function onGitHub(
 			return url.pathname.endsWith("/contents/quest/README.md") ? json({}) : json({}, 404);
 		if (url.pathname === "/graphql") {
 			const { query, variables } = JSON.parse(String(init?.body));
-			const { owner: at, number, sha } = variables;
+			const { owner: at, number } = variables;
 			const pulls = at === owner ? upstreamPulls : forkPulls;
 			const listed = (): FakePull[] => [
 				...pulls,
@@ -182,27 +177,6 @@ export function onGitHub(
 			if (query.includes("query QuestParent(")) return result({ object: { oid: baseTip } });
 			if (query.includes("query ReviewBase("))
 				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
-			if (query.includes("query LatestReview(")) {
-				let i = writes.statuses.length - writes.lagging - 1;
-				while (i >= 0 && (writes.statuses[i]!.sha !== sha || writes.statuses[i]!.context !== "quest review"))
-					i--;
-				const item = writes.statuses[i];
-				return result({
-					object: {
-						status: item
-							? {
-									context: {
-										id: `SC_${i + 1}`,
-										state: item.state.toUpperCase(),
-										targetUrl: item.target_url,
-										description: item.description,
-										createdAt: created[i] ?? new Date().toISOString(),
-									},
-								}
-							: null,
-					},
-				});
-			}
 			if (query.includes("query ReviewPull(")) {
 				const pr = pulls.find((p) => p.number === number);
 				return result({
@@ -267,7 +241,7 @@ export function onGitHub(
 		if (statusList && (init?.method ?? "GET") === "GET")
 			return json(
 				writes.statuses
-					.slice(0, writes.statuses.length - writes.lagging)
+					.slice()
 					.map((status, i) => ({
 						...status,
 						id: i + 1,

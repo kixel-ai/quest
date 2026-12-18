@@ -90,6 +90,10 @@ export function session(
 		effort: r.routing?.picked.effort ?? null,
 		arm: r.routing?.arm ?? null,
 		cohort: r.routing?.cohort ?? null,
+		experiments: {
+			...(r.routing?.cohort && r.routing.arm ? { [r.routing.cohort]: r.routing.arm } : {}),
+			...r.routing?.experiments,
+		},
 		rules_version: r.rulesVersion,
 		breaker_verdict: r.breakerVerdict ?? null,
 		models: r.models.map((m) => ({
@@ -108,6 +112,8 @@ export function session(
 		output_tokens: total((m) => m.output, "output tokens"),
 		cost: r.cost,
 		complete: r.complete,
+		unpriced_codes: [...new Set(r.models.flatMap((m) => m.unpricedCodes ?? []))],
+		catalog_revision: r.catalogRevision ?? null,
 		start: instant(r.start, "a session's start"),
 		end: instant(r.end, "a session's end"),
 		waits: (r.waits ?? []).map((w) => ({
@@ -225,7 +231,7 @@ export function reviews(
 		upload.runs.length === 2
 			? upload.runs.find((r) => "carried" in r && r.outcome === "findings accepted" && r.status)
 			: undefined;
-	const accepted = new Map<string, number>();
+	const accepted = new Map<string, { findings: number; by: "maintainer" | "advisor" }>();
 	const roundKey = ({
 		repository,
 		number,
@@ -263,12 +269,22 @@ export function reviews(
 			outcome: r.outcome,
 			rules_version: r.rulesVersion ?? null,
 			disputes: JSON.stringify(reviewed?.disputes ?? []),
+			decisions: JSON.stringify(r.decisions ?? []),
+			author_access: r.authorAccess ?? null,
+			changed_codeowners: r.changedCodeowners ?? null,
+			changed_github: r.changedGithub ?? null,
+			changed_rules: r.changedRules ?? null,
 			checkpoint: reviewed?.checkpoint ? JSON.stringify(reviewed.checkpoint) : null,
 			review_status: r.status ?? null,
 			carried_from: carried?.from ?? null,
 		};
+		// Older senders omit `acceptedBy`; until they drain, advisor acceptances are the ones with a review order, even on replay.
+		// Explicit --accept sends no order, regardless of the maintainer's reason.
+		const runAcceptedBy =
+			r.acceptedBy ?? (r.status !== undefined && r.order !== undefined ? "advisor" : "maintainer");
 		rows.review_runs!.push({
 			...attempt,
+			accepted_by: r.outcome === "findings accepted" ? runAcceptedBy : null,
 			push_verified: verified,
 			// A run with no tier leaves these empty, which the views read as null.
 			tier: r.risk?.tier ?? "",
@@ -284,6 +300,7 @@ export function reviews(
 		});
 		// A later upload may replace any telemetry row, including a seat, finding or order.
 		// Capture the gating facts together while they still belong to this verified attempt.
+		const ordered = r.outcome !== "findings accepted" || runAcceptedBy === "advisor";
 		if (verified) {
 			const seats = r.rounds
 				.filter((round) => round.seat !== "shadow")
@@ -304,9 +321,10 @@ export function reviews(
 				});
 			(rows.verified_review_runs ??= []).push({
 				...attempt,
+				propagated: r.decisions?.length === 0,
 				sender: sender.githubId,
 				seats,
-				review_order: r.outcome === "findings accepted" ? null : (r.order ?? null),
+				review_order: ordered ? (r.order ?? null) : null,
 			});
 		}
 		for (const round of r.rounds) {
@@ -327,7 +345,7 @@ export function reviews(
 						carry.number === number &&
 						carry.carried.from === r.head))
 			)
-				accepted.set(roundKey(key), round.findings.length);
+				accepted.set(roundKey(key), { findings: round.findings.length, by: runAcceptedBy });
 			rows.review_rounds!.push({
 				...key,
 				...named,
@@ -341,9 +359,9 @@ export function reviews(
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
 			});
-			// An acceptance runs no reviewer, so its order would move a round it only repeats.
+			// Only an advisor acceptance preserves the original review's order.
 			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
-			if (r.order !== undefined && r.outcome !== "findings accepted" && sender.githubId !== null)
+			if (r.order !== undefined && ordered && sender.githubId !== null)
 				rows.review_round_orders!.push({
 					...key,
 					seat: round.seat,
@@ -378,10 +396,12 @@ export function reviews(
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
 		};
-		if (o.outcome === "deferred" && o.finding <= (accepted.get(roundKey(key)) ?? 0))
+		const acceptance = accepted.get(roundKey(key));
+		if (o.outcome === "deferred" && acceptance !== undefined && o.finding <= acceptance.findings)
 			(rows.finding_acceptances ??= []).push({
 				...key,
 				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
+				accepted_by: acceptance.by,
 				named_at: namedAt,
 			});
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
@@ -409,34 +429,30 @@ export function reviews(
 /** A decision post's decisions. */
 export function decisions(upload: DecisionUpload): Rows {
 	return {
-		decisions: upload.decisions.map((d) => {
-			// The table no longer stores rulings, and nothing produces one, so refuse any rather than drop it.
-			if (d.disputes?.length) throw new Unfit("a decision's disputes are no longer stored");
-			return {
-				repository: d.repository,
-				number: d.number === null ? null : u32(d.number, "a decision's number"),
-				harness: d.actor.harness,
-				session: d.session,
-				surfaced: d.surfaced,
-				ordinal: u16(d.index, "a decision's index"),
-				at: instant(d.at, "a decision's time"),
-				title: d.title,
-				role: d.actor.role,
-				model: d.actor.model,
-				effort: d.actor.effort,
-				arm: d.actor.arm,
-				cohort: d.actor.cohort,
-				category: d.category,
-				recommended: d.recommended,
-				picked: d.picked,
-				answer: d.answer,
-				prompts: u32(d.load.prompts, "the load's prompts"),
-				waiting: u32(d.load.waiting, "the load's waiting items"),
-				answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
-				dialog_id: d.dialogId ?? null,
-				rules_version: d.rulesVersion,
-			};
-		}),
+		decisions: upload.decisions.map((d) => ({
+			repository: d.repository,
+			number: d.number === null ? null : u32(d.number, "a decision's number"),
+			harness: d.actor.harness,
+			session: d.session,
+			surfaced: d.surfaced,
+			ordinal: u16(d.index, "a decision's index"),
+			at: instant(d.at, "a decision's time"),
+			title: d.title,
+			role: d.actor.role,
+			model: d.actor.model,
+			effort: d.actor.effort,
+			arm: d.actor.arm,
+			cohort: d.actor.cohort,
+			category: d.category,
+			recommended: d.recommended,
+			picked: d.picked,
+			answer: d.answer,
+			prompts: u32(d.load.prompts, "the load's prompts"),
+			waiting: u32(d.load.waiting, "the load's waiting items"),
+			answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
+			dialog_id: d.dialogId ?? null,
+			rules_version: d.rulesVersion,
+		})),
 	};
 }
 

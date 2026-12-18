@@ -1,5 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afkUnsure, handBackWaits, onMaintainer, parse, waits } from "@kixel-ai/quest-core/core";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { type Lookups, lookups } from "../src/culprits";
@@ -11,9 +12,10 @@ import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { pins } from "../src/shared/releases";
 import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
+import { pullRow } from "../src/shared/webhook";
 import { ingestTokens } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, pull as seedPull, repositoryId, session, sha } from "./seed";
+import { admit, snapshot as seedSnapshot, pull as seedPull, repositoryId, session, sha } from "./seed";
 
 let db: Connection;
 let reader: Connection;
@@ -320,7 +322,7 @@ const event = (pr: object, action: string, review?: object) =>
 test("PR and review deliveries deduplicate, older payloads lose and a merged cross-repository fix records both repositories", async () => {
 	const merged = {
 		...fix,
-		body: fix.body + "\n- org/base#5 - wrong (found by queue)",
+		body: fix.body.replace("## Waiting", "## Settled") + "\n- org/base#5 - wrong (found by queue)",
 		state: "closed",
 		merged_at: newer,
 		closed_at: newer,
@@ -359,6 +361,11 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	for (const [kind, data, id] of [
 		["pull_request", event(merged, "closed"), "merge"],
 		["pull_request", event(merged, "closed"), "merge"],
+		[
+			"pull_request",
+			event({ ...fix, body: fix.body + "\n\n## Decisions\n- AFK (unsure): choose" }, "edited"),
+			"held",
+		],
 		["pull_request_review", event(fix, "submitted", { state: "APPROVED", submitted_at: old }), "review"],
 	] as const)
 		expect((await deliver(kind, data, id)).status).toBe(204);
@@ -367,10 +374,16 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 			db,
 			"SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL WHERE number = 9",
 		),
-	).toEqual([{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 1 }]);
-	expect(await rows(db, "SELECT delivery,review_state FROM pull_events FINAL ORDER BY delivery")).toEqual([
-		{ delivery: "merge", review_state: "" },
-		{ delivery: "review", review_state: "approved" },
+	).toEqual([{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 0 }]);
+	expect(
+		await rows(
+			db,
+			"SELECT delivery,review_state,afk_unsure,waiting,toUInt32(repository_id) AS id FROM pull_events FINAL ORDER BY delivery",
+		),
+	).toEqual([
+		{ delivery: "held", review_state: "", afk_unsure: 1, waiting: 1, id: repositoryId(repo) },
+		{ delivery: "merge", review_state: "", afk_unsure: 0, waiting: 0, id: repositoryId(repo) },
+		{ delivery: "review", review_state: "approved", afk_unsure: 0, waiting: 1, id: repositoryId(repo) },
 	]);
 	expect(
 		await rows(
@@ -1089,11 +1102,14 @@ test("signed issue deliveries update seeded repositories through label changes a
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
 	await sendIssue("labeled", 2, { labels: [{ name: "Quest" }] });
 	expect(await open()).toEqual([{ number: 3, labels: ["quest"] }]);
-	await sendIssue("closed", 3, { state: "closed" });
+	await sendIssue("unlabeled", 3, { labels: [] });
+	await sendIssue("labeled", 2, { labels: [{ name: "Quest" }] });
+	expect(await open()).toEqual([{ number: 3, labels: [] }]);
+	await sendIssue("closed", 4, { state: "closed" });
 	expect(await open()).toEqual([]);
-	await sendIssue("reopened", 4);
+	await sendIssue("reopened", 5);
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
-	await sendIssue("transferred", 5, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
+	await sendIssue("transferred", 6, {}, { new_repository: next, new_issue: { ...issue, number: 7 } });
 	expect(await open()).toEqual([{ number: 7, labels: ["bug"] }]);
 });
 
@@ -1139,7 +1155,7 @@ test("signed releases and complete pin snapshots track the latest stable tag", a
 			sha(n),
 			`2025-02-0${n}T00:00:00Z`,
 			"test",
-			async () => files,
+			{ read: async () => files },
 		);
 	};
 	const read = () =>
@@ -1199,4 +1215,115 @@ test("lockfile edges select root inputs and reject missing nodes", () => {
 		{ input_name: "alias", upstream_repository: "org/lib", locked_rev: sha(1), locked_ref: "" },
 	]);
 	expect(() => pins(lock("missing"))).toThrow();
+});
+
+test("signed PR updates carry auto-merge and native membership through review and close", async () => {
+	const number = 106;
+	let tick = 0;
+	async function update(action: string, change: object = {}) {
+		const pull = {
+			...fix,
+			number,
+			draft: false,
+			updated_at: new Date(Date.parse(old) + ++tick * 1000).toISOString(),
+			...change,
+		};
+		const review = action === "submitted" ? { state: "APPROVED", submitted_at: pull.updated_at } : undefined;
+		expect(
+			(
+				await deliver(
+					review ? "pull_request_review" : "pull_request",
+					event(pull, action, review),
+					"state-" + tick,
+				)
+			).status,
+		).toBe(204);
+		return rows(db, "SELECT draft,auto_merge,merge_queue FROM v_open_prs WHERE number=106");
+	}
+	const ready = { draft: false, auto_merge: false, merge_queue: false };
+	expect(await update("opened", { draft: true })).toEqual([{ ...ready, draft: true }]);
+	expect(await update("ready_for_review")).toEqual([ready]);
+	expect(await update("auto_merge_enabled", { auto_merge: {} })).toEqual([{ ...ready, auto_merge: true }]);
+	expect(await update("auto_merge_disabled", { auto_merge: null })).toEqual([ready]);
+	expect(await update("enqueued")).toEqual([{ ...ready, merge_queue: true }]);
+	await exec(db, "OPTIMIZE TABLE pulls FINAL");
+	expect(await update("submitted")).toEqual([{ ...ready, merge_queue: true }]);
+	expect(await update("dequeued")).toEqual([ready]);
+	expect(await update("closed", { state: "closed" })).toEqual([]);
+	await culprits.schedule();
+});
+
+const waitingBody = `# [S] Choose a target
+
+## Waiting
+
+- Maintainer: Which branch?
+  - Main (Recommended) - ships first
+  - Stable
+- Maintainer: What should we call it?
+- Maintainer (action): approve
+- Maintainer (PC): connect the device
+- org/lib: publish
+
+## Decisions
+
+- AFK (unsure): first
+- AFK (unsure): second`;
+
+test("PR rows serialize structured waits and store AFK uncertainty as a flag", () => {
+	const row = pullRow(repo, repositoryId(repo), { ...fix, body: waitingBody }, null);
+	expect(row.waits).toEqual([]);
+	expect(row.afk_unsure).toBe(true);
+	expect(row.wait_items).toEqual([
+		{
+			party: "Maintainer",
+			kind: "decision",
+			pc: false,
+			text: "Which branch?",
+			choices: JSON.stringify([
+				{ label: "Main", description: "ships first", recommended: true },
+				{ label: "Stable", description: null, recommended: false },
+			]),
+		},
+		{ party: "Maintainer", kind: "prose", pc: false, text: "What should we call it?", choices: "[]" },
+		{ party: "Maintainer", kind: "action", pc: false, text: "approve", choices: "[]" },
+		{ party: "Maintainer", kind: "action", pc: true, text: "connect the device", choices: "[]" },
+		{ party: "org/lib", kind: "prose", pc: false, text: "publish", choices: "[]" },
+	]);
+});
+
+test("structured waits refresh open PRs and a previously stored tree at the same SHA", async () => {
+	const name = "org/waits";
+	const self = { name, id: repositoryId(name), created: null };
+	const path = "quest/m0/a.md";
+	const legacy = seedSnapshot(name, 1, Date.parse(old), [{ path, waits: ["legacy"] }]);
+	await insert(db, "quest_trees", [legacy.tree]);
+	await insert(db, "quest_snapshots", legacy.quests);
+	const read = async () => new Map([[path, waitingBody]]);
+	const args = [db, self, sha(1), old, "test"] as const;
+	await syncSnapshot(...args, { read });
+	expect(await rows(db, "SELECT waits FROM v_quests WHERE repository='org/waits'")).toEqual([{ waits: ["legacy"] }]);
+	await syncSnapshot(...args, { read, force: true });
+	const pr = pullRow(name, self.id, { ...fix, body: waitingBody }, false);
+	await insert(db, "pulls", [{ ...pr, wait_items: [], waits: ["legacy"], afk_unsure: false }]);
+	await insert(db, "pulls", [pr]);
+	for (const view of ["v_pulls", "v_open_prs", "v_quests"]) {
+		const quest = view === "v_quests";
+		const items = quest ? waits(parse(path, waitingBody)) : handBackWaits(waitingBody);
+		expect(
+			await rows(
+				db,
+				`SELECT waits, waiting, wait_items, maintainer_waiting${quest ? "" : ", afk_unsure"}
+			FROM ${view} WHERE repository='org/waits'`,
+			),
+		).toEqual([
+			{
+				waits: items.map((w) => w.text),
+				waiting: items.length,
+				wait_items: pr.wait_items,
+				maintainer_waiting: items.filter(onMaintainer).length,
+				...(quest ? {} : { afk_unsure: afkUnsure(waitingBody) > 0 }),
+			},
+		]);
+	}
 });

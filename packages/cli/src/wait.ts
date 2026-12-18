@@ -2,6 +2,8 @@
 import type { Forge, PullRequest, Repository, Watch } from "@kixel-ai/quest-core/core";
 
 const POLL = 5 * 60_000;
+/** Batched landing watches read one GraphQL query per 20 PRs, so polling every 2 minutes catches handbacks promptly. */
+export const LAND_POLL = 2 * 60_000;
 /**
  * The last poll before a timeout starts this long before it, leaving time for its few requests;
  * activity after it is left for the returned cursor. Polling only on the 5-minute schedule left
@@ -43,11 +45,53 @@ export interface ForgeChoice {
  * Wait until activity, returning plain output lines: each event, the last followed by its resume cursor. The timeout
  * covers choosing the forge too.
  */
-export async function waitForActivity(
+export function waitForActivity(
 	pr: PullRequest,
 	options: WaitOptions,
 	choice: ForgeChoice,
 	clock: Clock,
+): Promise<string[]> {
+	return pollUntil(
+		pr,
+		options,
+		choice,
+		clock,
+		POLL,
+		(forge, deadline, started) => forge.watch(pr, { since: options.since, deadline, started }),
+		true,
+	);
+}
+
+/**
+ * Wait until any queued PR in `prs` merges, closes, leaves the merge queue and auto-merge, or keeps a `quest land`
+ * pin on another head. Prints one plain line per settled or stopped PR without a resume cursor.
+ */
+export function waitForLanding(
+	prs: PullRequest[],
+	options: Pick<WaitOptions, "timeout">,
+	choice: ForgeChoice,
+	clock: Clock,
+): Promise<string[]> {
+	if (prs.length === 0) throw new Error("waitForLanding requires at least one pull request");
+	return pollUntil(
+		prs[0]!,
+		options,
+		choice,
+		clock,
+		LAND_POLL,
+		(forge, deadline) => forge.watchLanding(prs, { deadline }),
+		false,
+	);
+}
+
+async function pollUntil(
+	repository: Repository,
+	options: WaitOptions,
+	choice: ForgeChoice,
+	clock: Clock,
+	interval: number,
+	open: (forge: Forge, deadline: number, started: number) => Watch,
+	appendCursor: boolean,
 ): Promise<string[]> {
 	const started = clock.now();
 	const deadline = options.timeout === undefined ? Infinity : started + options.timeout * 1000;
@@ -66,8 +110,8 @@ export async function waitForActivity(
 		if (clock.now() >= deadline) throw timedOut();
 	};
 	try {
-		forge = await choice.choose(pr, deadline);
-		watch = forge.watch(pr, { since: options.since, deadline, started });
+		forge = await choice.choose(repository, deadline);
+		watch = open(forge, deadline, started);
 		for (;;) {
 			const answer = await watch.poll();
 			asOf = answer.asOf;
@@ -75,12 +119,12 @@ export async function waitForActivity(
 			if (events.length)
 				return events.map(
 					(event, index) =>
-						`${event.point} ${event.type} ${event.actor} ${event.url}${index === events.length - 1 ? ` ${cursor}` : ""}`,
+						`${event.point} ${event.type} ${event.actor} ${event.url}${appendCursor && index === events.length - 1 ? ` ${cursor}` : ""}`,
 				);
 			// The forge's poll interval is a floor: the final poll shortens only the default schedule,
 			// and is skipped when that interval runs past it.
 			const remaining = deadline - clock.now();
-			const next = Math.min(Math.max(POLL, pollInterval), remaining - FINAL_POLL);
+			const next = Math.min(Math.max(interval, pollInterval), remaining - FINAL_POLL);
 			await pause(next > 0 && next >= pollInterval ? next : remaining);
 		}
 	} catch (error) {

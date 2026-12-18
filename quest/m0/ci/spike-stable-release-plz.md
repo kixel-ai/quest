@@ -27,7 +27,7 @@ Implementation notes:
 
 - In `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
   - Create `stable` from the latest released commit and configure `stable`'s merge queue to run `release-gate` on every candidate.
-  - Run the scheduled publish on `stable` with warm B2 `mbx` and pinned `CARGO_TARGET_DIR` (never on `main` pushes), admitting the release App as `stable`'s only bypass actor (a `repo-settings` change), and drop rind's `release_always = false`, which would skip a bump that did not come from a Release PR.
+  - Run the scheduled publish on `stable` with warm shared `mbx` (`mbx-public`, on R2 since [#2144](https://github.com/kixel-ai/quest/issues/2144)) and pinned `CARGO_TARGET_DIR` (never on `main` pushes), admitting the release App as `stable`'s only bypass actor (a `repo-settings` change), and drop rind's `release_always = false`, which would skip a bump that did not come from a Release PR.
   - Wire the green coalesced nightly on `main` to check exact tip-tree equality (`main^{tree} == stable^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree stable main` against `stable^{tree}`, with no `git diff --quiet` precheck): if it conflicts or differs, advance `quest-sync/main-to-stable` to the verified green SHA and ensure one `quest-sync/main-to-stable -> stable` Promotion PR is open (with a required `release-plz` dry-run version preview in the PR body, breaking bumps marked, without committing bumps); otherwise close any stale open Promotion PR from an earlier SHA.
   - Wire a workflow on every push to `stable`, App bypass pushes included, to check exact tip-tree equality (`stable^{tree} == main^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree main stable` against `main^{tree}`, with no `git diff --quiet` precheck so submodule bumps are never skipped): open/update a low-risk `quest-sync/stable-to-main -> main` merge-commit PR if it conflicts or differs, or close any stale open back-sync PR otherwise.
   - Exercise the [back-sync decision](https://github.com/kixel-ai/quest/pull/1978#issuecomment-7677219460) on the bot branch. Carry published crate versions into merged manifests, keep unreleased notes and add each released `CHANGELOG.md` entry once, then regenerate the lockfile and derived hashes. Repeat against the same tips to verify identical output. A competing manifest edit or code conflict must reach `/quest-iterate` without a partial push.
@@ -35,10 +35,6 @@ Implementation notes:
 - Record measured timings, cache hit rates, and any edge cases in [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
-
-## Required
-
-- [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - provides the warm hosted nightly and remote task-cache hits that `main -> stable` reuses
 
 ## Related
 

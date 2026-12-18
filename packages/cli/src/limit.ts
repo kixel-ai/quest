@@ -38,6 +38,23 @@ export const LIMIT = new RegExp(
 	"i",
 );
 
+/** One amount and unit of a Go duration; `ms` before `m` and `s`, so `500ms` is not read as minutes. */
+const GO_DURATION_PART = "(?:\\d+(?:\\.\\d+)?(?:ns|us|µs|ms|h|m|s))";
+
+/**
+ * An OpenAI-style rate limit the failing turn itself names, such as a gateway's `rate_limit_exceeded` code or
+ * "Rate limit reached for gpt-6.3-astra ... on tokens per min (TPM)", shown by Codex as "rate limit exceeded: ...".
+ * Only a turn's own error counts, since Codex retries such 429s and leaves each attempt's message behind.
+ */
+export const RATE_LIMITED = /rate_limit_exceeded|\brate limit exceeded\b|\btokens per min \(TPM\)/i;
+
+/** When a rate limit's "Please try again in 1.845s" (any Go-style duration) ends, in epoch milliseconds, or null. */
+export function retryAfter(message: string, now: Date): number | null {
+	const delay = new RegExp(`\\btry again in (${GO_DURATION_PART}+)`, "i").exec(message)?.[1];
+	const ms = delay === undefined ? null : goDuration(delay);
+	return ms === null ? null : now.getTime() + ms;
+}
+
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /**
@@ -78,22 +95,36 @@ function proxyReset(message: string, now: Date): number | null {
 
 /**
  * Antigravity's failure for a spent quota or a throttled account, as its Go harness renders a Google API error:
- * `Error 429, Message: ..., Status: RESOURCE_EXHAUSTED, Details: [... reason:QUOTA_EXHAUSTED]`.
+ * `Error 429, Message: ..., Status: RESOURCE_EXHAUSTED, Details: [... reason:QUOTA_EXHAUSTED]`, or as a subscription's
+ * `Individual quota reached. ... Resets in 54h23m13s.`
  */
-export const AGY_LIMIT = /\breason:QUOTA_EXHAUSTED\b|\bStatus: RESOURCE_EXHAUSTED\b|\bError 429,/;
+export const AGY_LIMIT =
+	/\breason:QUOTA_EXHAUSTED\b|\bStatus: RESOURCE_EXHAUSTED\b|\bError 429,|\bIndividual quota reached\b/;
 
 /** A Go duration such as `1h2m3.5s`, as the error's details print one. */
-const GO_DURATION = /^(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|h|m|s))+$/;
+const GO_DURATION = new RegExp(`^${GO_DURATION_PART}+$`);
 const GO_UNITS: Record<string, number> = { ns: 1e-6, us: 1e-3, µs: 1e-3, ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
 
 /**
  * When an Antigravity quota resets, in epoch milliseconds: the error's `quotaResetTimeStamp`, else `now` plus its
- * `quotaResetDelay` or a throttle's `retryDelay`, or null when it names none.
+ * `quotaResetDelay`, a throttle's `retryDelay`, or a subscription quota's `Resets in`, or null when it names none.
  */
 export function agyReset(message: string, now: Date): number | null {
 	const stamp = Date.parse(/\bquotaResetTimeStamp:([^\s\]]+)/.exec(message)?.[1] ?? "");
 	if (!Number.isNaN(stamp)) return stamp;
-	const delay = /\b(?:quotaResetDelay|retryDelay):([^\s\]]+)/.exec(message)?.[1];
+	const delay = new RegExp(`\\b(?:quotaResetDelay:|retryDelay:|Resets in )(${GO_DURATION_PART}+)`).exec(message)?.[1];
+	const ms = delay === undefined ? null : goDuration(delay);
+	return ms === null ? null : now.getTime() + ms;
+}
+
+/**
+ * When an Antigravity throttle lets the same turn run again, in epoch milliseconds: `now` plus a `retryDelay` that comes
+ * with no spent quota (`QUOTA_EXHAUSTED`, a quota reset, or a subscription's `Individual quota reached`), or null.
+ */
+export function agyRetry(message: string, now: Date): number | null {
+	if (/\breason:QUOTA_EXHAUSTED\b|\bquotaReset(?:Delay|TimeStamp):|\bIndividual quota reached\b/.test(message))
+		return null;
+	const delay = new RegExp(`\\bretryDelay:(${GO_DURATION_PART}+)`).exec(message)?.[1];
 	const ms = delay === undefined ? null : goDuration(delay);
 	return ms === null ? null : now.getTime() + ms;
 }

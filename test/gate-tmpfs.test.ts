@@ -47,6 +47,7 @@ function testHost(state: { now: number; memory: number; filled: Record<string, n
 		...fileHost(tempDir(), () => state.now),
 		memory: () => state.memory,
 		idleFloor: true,
+		cpuPressure: () => null,
 		pressure: () => 0,
 		tmpfsUsed: (group) => state.filled[group] ?? 0,
 		sleep: async () => {

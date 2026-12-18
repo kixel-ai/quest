@@ -1,3 +1,4 @@
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,7 +26,7 @@ import {
 import { parseRouting } from "../packages/core/src/core";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 
@@ -39,31 +40,29 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 	const writes = onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname === "/reviews"
+		new URL(input).pathname === "/ingest/reviews"
 			? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 			: github(input, init),
 	);
 	try {
-		expect((await quest("--root", s.repo, "review")).code).toBe(1);
+		expect((await questFrom(undefined, "--root", s.repo, "review")).code).toBe(0);
+		await expect(flushReviews({ env: process.env, fetch, now: Date.now })).rejects.toThrow("HTTP 503");
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
 		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
-		expect(writes.posts).toHaveLength(1);
-		expect(writes.posts[0]!.runs).toMatchObject([
-			{
-				number: 8,
-				outcome: "findings accepted",
-				status: "SC_2",
-				rounds: [{ round: 1 }, { round: 1, seat: "second" }],
-			},
-		]);
-		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
-		expect(writes.posts[0]!.outcomes).toMatchObject([
-			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
-			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
-		]);
+		expect(writes.posts).toHaveLength(2);
+		expect(writes.posts[0]!.runs[0]?.number).toBe(7);
+		expect(writes.posts[1]!.runs[0]).toMatchObject({
+			number: 8,
+			outcome: "findings accepted",
+			acceptedBy: "maintainer",
+			status: "SC_2",
+		});
+		expect(writes.posts[1]!.runs[0]).not.toHaveProperty("order");
+		expect(writes.posts[1]!.outcomes.map((o) => o.number).sort()).toEqual([7, 7, 8, 8]);
+		expect(writes.posts[1]!.outcomes.every((o) => o.outcome === "deferred" && o.reason === "Fine.")).toBe(true);
 	} finally {
 		unstubAllGlobals();
 	}
@@ -126,6 +125,7 @@ for (const scenario of [
 						number: 7,
 						head,
 						outcome: "findings accepted",
+						acceptedBy: "maintainer",
 						rounds: [],
 						carried: { from: reviewed, reason: "Fine." },
 					},
@@ -133,6 +133,7 @@ for (const scenario of [
 						number: 7,
 						head: reviewed,
 						outcome: "findings accepted",
+						acceptedBy: "maintainer",
 						rounds: writes.posts[0]!.runs[0]!.rounds,
 					},
 				]);
@@ -166,13 +167,13 @@ for (const scenario of [
 	});
 }
 
-fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since it would store no round", async () => {
+fakes("a repository Kixel Quest does not serve can still run a review", async () => {
 	const s = setup();
 	const pulls: FakePull[] = [];
 	onGitHub(s.repo, pulls);
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname === "/forge"
+		new URL(input).pathname === "/ingest/repositories"
 			? new Response(JSON.stringify({ login: "agent", repositories: [] }))
 			: github(input, init),
 	);
@@ -183,22 +184,20 @@ fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since 
 		expect(local.stdout).toContain("record skipped: no open PR from feature into main");
 		const calls = s.calls().length;
 		pulls.push({ number: 7, body: "" });
-		const result = await quest("--root", s.repo, "review");
-		expect(result.code).toBe(1);
-		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
-		expect(s.calls()).toHaveLength(calls);
+		const result = await quest("--root", s.repo, "review", "--new");
+		expect(result.code, result.stderr).toBe(0);
+		expect(s.calls().length).toBeGreaterThan(calls);
 	} finally {
 		unstubAllGlobals();
 	}
 });
 
-fakes("a host not signed in to Kixel Quest runs no reviewer, since it could not post the round", async () => {
+fakes("a host not signed in to Kixel Quest can review locally", async () => {
 	const s = setup();
 	stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
 	const result = await quest("--root", s.repo, "review");
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain(`this host is not signed in to ${KIXEL}; run \`quest login\``);
-	expect(s.calls()).toEqual([]);
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(0);
 });
 
 fakes("a reply that does not match the schema fails rather than reads as clean", async () => {
@@ -475,7 +474,7 @@ test("the branch's decisions are a union naming every seat that flagged each, wh
 	// The earlier union is left as it was.
 	expect(first).toEqual([{ ...decision, seats: ["pick", "second"] }]);
 	expect(nextStep([{ ...round([]), findings: [], notes: [] } as Round], undefined, true, undefined, 2)).toBe(
-		"next done: no findings remain on this head; list the 2 flagged decision(s) for the maintainer's pick, which holds automatic merge selection, but fix nothing for them",
+		"next done: no findings remain on this head; settle the 2 flagged decision(s) via `quest advise` (or ask the user on `quest-plan/*` / `quest-import/*`), but fix nothing for them before advising",
 	);
 });
 
@@ -586,10 +585,19 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
 		{ sessions: [{ ...session, given: undefined }] },
 		{ sessions: [{ ...session, session: undefined }] },
-		// Saved before tallies, or with a session no tally counts.
+		// Saved before tallies, or with a session no tally counts, or a pre-advisor tiebreak shape.
 		{ branch: "feature", floor, sessions: [session] },
 		{ branch: "feature", floor, sessions: [session], tallies: [] },
 		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
+		{
+			branch: "feature",
+			floor,
+			sessions: [session],
+			tallies: [tally],
+			tiebreaks: [
+				{ head: "a", mergeBase: "m", checks: [], advisor: null, skipped: [], rulings: [], decide: false },
+			],
+		},
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
 });

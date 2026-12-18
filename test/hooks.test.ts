@@ -581,8 +581,7 @@ test("Claude's Bash hook denies a session-naming quest call it cannot name, and 
 		"quest records flush && echo ok",
 		"echo quest review | cat",
 		"grep -n 'quest implementer' README.md",
-		// A carry, an acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
-		"quest review --carry abc --reason 'docs only' --json | jq .",
+		// An acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
 		`${USER_ASKED} quest review --accept ok && echo ok`,
 		"quest review --exclude-model=x | tail",
 		"quest review --reviewers --json | jq .harnesses",
@@ -626,14 +625,12 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		`${command} --claude-session parent`,
 		`${command} --harness claude`,
 		`${command} --arm B`,
-		`${command} --plan-advice null`,
 		`${command} --help`,
 	])
 		expect(JSON.parse(run(invalid)).hookSpecificOutput.permissionDecision).toBe("deny");
 	expect(run(`echo ${command}`)).toBe("");
 	expect(readRouting(env, "codex", "child")).toBeNull();
-	const args =
-		"--plan-advice control --arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
+	const args = "--arm B --cohort m-writer-effort --passed claude/claude-opus-5-5/high=logged-out";
 	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
 		permissionDecision: "allow",
@@ -644,7 +641,7 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		picked: { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 		arm: "B",
 		cohort: "m-writer-effort",
-		planAdvice: false,
+		experiments: { "m-writer-effort": "B" },
 		passed: [{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "logged-out" }],
 	});
 	expect(readRouting(env, "codex", "parent")).toBeNull();

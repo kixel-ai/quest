@@ -12,6 +12,8 @@ import {
 	string,
 } from "./client";
 import { BRANCH_UPDATES, enabledHead } from "./activity";
+import { eachPull } from "./batch";
+import { pinned } from "./land";
 import { classifyCheck, type Needs, type Reported, reported, requiredOf, unreported } from "./status";
 
 /** The REST page size. A full last page cannot show by itself that a next page has appeared. */
@@ -104,6 +106,182 @@ interface Check extends Reported {
 /** Names the person waiting. */
 interface Viewer {
 	viewer(): Promise<string>;
+}
+
+const landingFields = (number: number) => `{
+	url state baseRefName headRefOid headRefName mergeable mergedAt closedAt mergedBy { login }
+	headRepository { nameWithOwner }
+	autoMergeRequest { enabledAt commitBody enabledBy { login } }
+	mergeQueueEntry { state }
+	commits(last: 1) { nodes { commit { oid statusCheckRollup {
+		contexts(first: 100) {
+			pageInfo { hasNextPage endCursor }
+			nodes {
+				__typename
+				... on CheckRun {
+					databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: ${number})
+					checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } }
+				}
+				... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: ${number}) }
+			}
+		}
+	} } } }
+}`;
+
+/**
+ * Polls of `pulls`' landing state in batched GraphQL queries until any PR merges, closes, leaves both the merge queue
+ * and auto-merge (`unqueued`), keeps auto-merge on a moved head (`auto-merge:moved`), or — for an unpinned auto-merge
+ * PR not yet in the merge queue — hits a merge conflict (`merge_conflict`) or required check failure (`checks:failed`).
+ */
+export function watchLanding(github: GitHubReader, deps: GitHubReadDependencies, pulls: PullRequest[]): Watch {
+	const seen = new Set<string>();
+	const unique = pulls.filter((pull) => {
+		const key = `${pull.owner.toLowerCase()}/${pull.repo.toLowerCase()}#${pull.number}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
+	/** The head each auto-merge request was enabled on, cached per PR and enable timestamp. */
+	const enabledHeads = new Map<string, string>();
+	/** What each repository's base branch requires, read once per wait. */
+	const knownNeeds = new Map<string, Needs>();
+	const warned = new Set<string>();
+	const warnOnce = (message: string) => {
+		if (!warned.has(message)) deps.warn(message);
+		warned.add(message);
+	};
+	const required = async (pull: PullRequest, branch: string): Promise<Needs> => {
+		const key = `${pull.owner.toLowerCase()}/${pull.repo.toLowerCase()}\0${branch}`;
+		const cached = knownNeeds.get(key);
+		if (cached) return cached;
+		const needs = await requiredOf(github, pull, branch);
+		knownNeeds.set(key, needs);
+		return needs;
+	};
+	const moreContexts = async (pull: PullRequest, head: string, first: ObjectValue): Promise<ObjectValue[] | null> => {
+		const contexts = [...array(first.nodes)];
+		let info = first.pageInfo == null ? null : object(first.pageInfo);
+		while (info?.hasNextPage === true) {
+			const data = await github.graphql(CHECKS, {
+				owner: pull.owner,
+				repo: pull.repo,
+				number: pull.number,
+				after: string(info.endCursor),
+			});
+			const nextPull = object(object(data.repository).pullRequest);
+			const commit = object(array(object(nextPull.commits).nodes)[0]?.commit);
+			if (commit.oid !== head || nextPull.headRefOid !== head) return null;
+			if (commit.statusCheckRollup == null) break;
+			const page = object(object(commit.statusCheckRollup).contexts);
+			contexts.push(...array(page.nodes));
+			info = object(page.pageInfo);
+		}
+		return contexts;
+	};
+	return {
+		resume: undefined,
+		async poll(): Promise<Answer<WatchPoll>> {
+			github.pollInterval = 0;
+			const rows = await eachPull(github, unique, {
+				operation: "WaitLanding",
+				select: landingFields,
+			});
+			const events: WaitEvent[] = [];
+			const now = new Date(deps.now()).toISOString();
+			for (const [index, row] of rows.entries()) {
+				const pull = unique[index]!;
+				const url = string(row.url);
+				const state = string(row.state);
+				if (state === "MERGED") {
+					events.push({
+						point: typeof row.mergedAt === "string" ? row.mergedAt : now,
+						type: "merged",
+						actor: row.mergedBy == null ? "-" : actor(row.mergedBy),
+						url,
+					});
+					continue;
+				}
+				if (state === "CLOSED") {
+					events.push({
+						point: typeof row.closedAt === "string" ? row.closedAt : now,
+						type: "closed",
+						actor: "-",
+						url,
+					});
+					continue;
+				}
+				const autoMerge = row.autoMergeRequest == null ? null : object(row.autoMergeRequest);
+				const queue = row.mergeQueueEntry == null ? null : object(row.mergeQueueEntry);
+				if (autoMerge === null && queue === null) {
+					events.push({ point: now, type: "unqueued", actor: "-", url });
+					continue;
+				}
+				if (autoMerge !== null) {
+					const enabledAt = string(autoMerge.enabledAt);
+					const head = string(row.headRefOid);
+					const cacheKey = `${pull.owner.toLowerCase()}/${pull.repo.toLowerCase()}#${pull.number}\0${enabledAt}`;
+					const enabled = enabledHeads.get(cacheKey) ?? (await enabledHead(github, row, warnOnce));
+					if (enabled !== null) {
+						enabledHeads.set(cacheKey, enabled);
+						if (enabled.toLowerCase() !== head.toLowerCase()) {
+							events.push({
+								point: enabledAt,
+								type: "auto-merge:moved",
+								actor: actor(autoMerge.enabledBy),
+								url: `${url}/commits/${enabled}`,
+							});
+							continue;
+						}
+					}
+					// An unpinned auto-merge request not yet in the merge queue stays armed when checks fail or the PR conflicts;
+					// a quest-land pinned request is handled by the queue daemon, which disarms it on handback.
+					const body = typeof autoMerge.commitBody === "string" ? autoMerge.commitBody : "";
+					if (queue === null && pinned(body) === null) {
+						if (row.mergeable === "CONFLICTING") {
+							events.push({ point: now, type: "merge_conflict", actor: "-", url });
+							continue;
+						}
+						const node = array(object(row.commits).nodes)[0];
+						const commit = node == null ? null : object(node.commit);
+						if (commit !== null && commit.oid === head && commit.statusCheckRollup != null) {
+							const contexts = await moreContexts(
+								pull,
+								head,
+								object(object(commit.statusCheckRollup).contexts),
+							);
+							if (contexts === null) continue;
+							const { checks: current } = await currentChecks(github, pull, head, contexts);
+							const failing = current.flatMap((entry) => {
+								const { check: classified, outcome } = classifyCheck(entry);
+								return outcome === "failing" ? [{ entry, classified }] : [];
+							});
+							if (failing.length > 0) {
+								const needs = await required(pull, string(row.baseRefName));
+								const requireAll = needs.checks.length === 0 && needs.workflows.length === 0;
+								const failed = failing.find(({ entry, classified }) => {
+									const workflow = reported(entry).workflow;
+									return (
+										requireAll ||
+										classified.required ||
+										(workflow !== undefined && needs.workflows.includes(workflow))
+									);
+								});
+								if (failed !== undefined) {
+									events.push({
+										point: now,
+										type: "checks:failed",
+										actor: failed.classified.name.replace(/\s/g, "_"),
+										url: failed.classified.url ?? `${url}/checks`,
+									});
+								}
+							}
+						}
+					}
+				}
+			}
+			return { value: { events, cursor: "", pollInterval: github.pollInterval }, asOf: null };
+		},
+	};
 }
 
 /**

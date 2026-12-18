@@ -53,7 +53,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		["S", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
 		["M", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
 		["L", 2, ["codex gpt-6.3-astra high", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
-		["XL", 2, ["codex gpt-6.3-astra xhigh", "claude claude-opus-5-5 xhigh", "agy gemini-4-neon high"]],
+		["XL", 2, ["codex gpt-6.3-astra xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
 	]);
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
@@ -89,7 +89,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 
 	// A quarter of PRs review a rung down and a quarter a rung up, drawn per PR so every round of it draws the same.
 	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
-	const share = (shift: number) => pulls.filter((pull) => reviewShift(pull) === shift).length / pulls.length;
+	const share = (shift: number) => pulls.filter((pull) => reviewShift(pull).shift === shift).length / pulls.length;
 	for (const [shift, expected] of [
 		[-1, 0.25],
 		[1, 0.25],
@@ -99,9 +99,9 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	}
 	// The first byte of sha256("review:<PR>"), as `sha256sum` gives it: #1002's 0x0c moves down, acme/widget#6's
 	// 0x71 up, and #999's 0xb2 stays.
-	expect(reviewShift("kixel-ai/quest#1002")).toBe(-1);
-	expect(reviewShift("acme/widget#6")).toBe(1);
-	expect(reviewShift("kixel-ai/quest#999")).toBe(0);
+	expect(reviewShift("kixel-ai/quest#1002").shift).toBe(-1);
+	expect(reviewShift("acme/widget#6").shift).toBe(1);
+	expect(reviewShift("kixel-ai/quest#999").shift).toBe(0);
 	expect(SIZES.map((level) => [shifted(level, -1), shifted(level, 1)])).toEqual([
 		["XS", "S"],
 		["XS", "M"],
@@ -466,18 +466,20 @@ fakes.each([
 		stubEnv("FAKE_REJECTED", variant);
 		const result = await quest("--root", s.repo, "review");
 		expect(result.stderr).toContain(message);
+		expect(result.stderr).toContain("agy is not installed");
 		expect(result.code).toBe(3);
-		// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and it never
-		// resumes after its first turn failed. The other seat runs concurrently, so the abort may stop it before its CLI
-		// logs, before it spawns at all, or after it resumed; only the rejected seat's turns are asserted on.
+
+		// Both seats passed status before the first turn. Only the healthy seat can check again
+		// while the replacement pair discovers that agy is missing.
 		const calls = s.calls();
-		const checks = calls.filter((c) => effortOf(c) === null).length;
-		expect(checks).toBeGreaterThanOrEqual(1);
-		expect(checks).toBeLessThanOrEqual(2);
-		// Codex's turns run `codex exec`, and Claude Code's never do.
+		const checks = calls.filter((c) => effortOf(c) === null).map((c) => c.argv.join(" "));
+		expect(checks).toContain("login status");
+		expect(checks).toContain("auth status");
+		const rejected = fails === "codex" ? "login status" : "auth status";
+		expect(checks.filter((check) => check === rejected)).toHaveLength(1);
 		const turns = calls.filter((c) => effortOf(c) !== null && (c.argv[0] === "exec") === (fails === "codex"));
-		expect(turns.length).toBeGreaterThanOrEqual(1);
-		expect(turns.every((c) => !c.argv.includes("--resume") && !c.argv.includes("resume"))).toBe(true);
+		expect(turns).toHaveLength(1);
+		expect(turns[0]!.argv).not.toContain(fails === "codex" ? "resume" : "--resume");
 	},
 );
 
@@ -707,6 +709,8 @@ fakes(
 		const before = Date.now();
 		const cooled = await quest("--root", s.repo, "review");
 		expect(cooled.code).toBe(3);
+		// A cooldown hours away is no contention to wait out, so its turn is never retried.
+		expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(1);
 		const reset = /codex hit its usage limit; resets (\S+)\)/.exec(cooled.stderr)?.[1];
 		const window = (65 * 3600 + 14 * 60 + 10) * 1000;
 		expect(Date.parse(reset ?? "")).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000 + window);
@@ -722,6 +726,123 @@ fakes(
 		stubEnv("FAKE_STDERR_401", undefined);
 		stubEnv("FAKE_REJECTED", "after-cooldown");
 		expect((await quest("--root", s.repo, "review")).stderr).toContain(rejected);
+	},
+);
+
+fakes(
+	"a failing turn's own TPM rate limit is a usage limit, whatever credential error stderr also carries",
+	async () => {
+		const s = setup();
+		without(s, "agy");
+		stubEnv("FAKE_FAILS", "codex");
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		stubEnv("CODEX_API_KEY", "proxy-key");
+		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+		stubEnv("FAKE_STDERR_401", "1");
+		stubEnv("FAKE_LIMITED", "tpm");
+		const limited = await quest("--root", s.repo, "review");
+		expect(limited.code).toBe(3);
+		expect(limited.stderr).toMatch(
+			/too few level M reviewers could run: gpt-6\.3-astra medium \(codex hit its usage limit; resets \d{4}-\d\d-\d\dT/,
+		);
+		expect(limited.stderr).not.toContain("rejected");
+		// The limit lifts within seconds, so the turn is retried within its budget before the seat is given up.
+		expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(4);
+		// Once Codex retried it itself, the same limit fails at once.
+		stubEnv("FAKE_LIMITED", "tpm-retried");
+		expect((await quest("--root", s.repo, "review")).code).toBe(3);
+		expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(5);
+	},
+);
+
+fakes("a TPM rate limit that lifts within seconds is waited out in-process", async () => {
+	const s = setup();
+	without(s, "agy");
+	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_LIMITED", "tpm-once");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.stderr).toBe("");
+	expect(result.code).toBe(0);
+	expect(s.calls().filter((c) => c.argv[0] === "exec").length).toBeGreaterThan(1);
+});
+
+agyFakes("a seat a sibling's usage limit reseats still waits out a TPM rate limit in-process", async () => {
+	const s = setup(null);
+	// Claude hits its limit once Codex's first turn is running, cancelling it and rerunning the round with Antigravity,
+	// where Codex's first turn hits a TPM limit that lifts within seconds.
+	stubEnv("FAKE_FAILS", "codex,claude-opus-5-5");
+	stubEnv("FAKE_LIMITED", "tpm-once");
+	const ready = join(s.bin, "..", "codex-ready");
+	execFileSync("mkfifo", [ready]);
+	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
+	stubEnv("FAKE_HANG_CODEX", ready);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.stderr).toBe("");
+	expect(result.code).toBe(0);
+	// The cancelled launch, the rate-limited one, and the retry's review and findings turns.
+	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(4);
+});
+
+fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", async () => {
+	const s = setup();
+	without(s, "agy");
+	// Codex exhausts its TPM retries while Claude's review turn hangs, so the limit's own retry deadline cancels Claude.
+	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_LIMITED", "tpm");
+	const started = join(s.bin, "..", "claude-turn");
+	execFileSync("mkfifo", [started]);
+	stubEnv("FAKE_HANG_CLAUDE", started);
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("codex hit its usage limit");
+	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(4);
+	// Claude's cancelled turn is never relaunched.
+	expect(s.calls().filter((c) => c.argv.includes("--session-id") && !c.argv.includes("--json-schema"))).toHaveLength(
+		1,
+	);
+});
+
+agyFakes("an Antigravity throttle's retry delay is waited out in-process, and a spent quota never is", async () => {
+	const s = setup(null);
+	stubEnv("FAKE_FAILS", "claude-opus-5-5,agy");
+	stubEnv("FAKE_LIMITED", "throttle");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("gemini-4-neon high (agy hit its usage limit; resets ");
+	// One launch and three retries before the seat is given up.
+	const agy = () => s.calls().filter((c) => c.argv.includes("gemini-4-neon")).length;
+	expect(agy()).toBe(4);
+	stubEnv("FAKE_LIMITED", "reset");
+	expect((await quest("--root", s.repo, "review")).code).toBe(3);
+	expect(agy()).toBe(5);
+});
+
+agyFakes("a primary at its limit and Antigravity at its subscription quota exit 3 naming both", async () => {
+	const s = setup(null);
+	stubEnv("FAKE_FAILS", "claude-opus-5-5,agy");
+	stubEnv("FAKE_LIMITED", "individual");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"error: too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit",
+	);
+	const reset = /gemini-4-neon high \(agy hit its usage limit; resets (\S+)\)/.exec(result.stderr)?.[1];
+	expect(Date.parse(reset ?? "") - Date.now()).toBeGreaterThan(54 * 3_600_000);
+});
+
+agyFakes(
+	"a backup that fails once a primary was passed over exits 3 naming every seat that could not run",
+	async () => {
+		const s = setup(null);
+		stubEnv("FAKE_FAILS", "claude-opus-5-5");
+		stubEnv("FAKE_LIMITED", "unknown");
+		stubEnv("FAKE_AGY_CRASH", "1");
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code).toBe(3);
+		expect(result.stderr).toContain(
+			"error: too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit; resets unknown), gemini-4-neon high (",
+		);
+		expect(result.stderr).toContain("printed no result");
 	},
 );
 

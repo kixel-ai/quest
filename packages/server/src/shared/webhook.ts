@@ -1,9 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
+import { afkUnsure, branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
 import { releaseEvent } from "./releases";
+import { waitItem } from "./tree";
 import { issueEvent } from "./issues";
 import { id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
 
@@ -27,8 +28,8 @@ export interface Webhook {
 	culprits: () => void;
 }
 
-/** The PR row used by both the initial seed and payload-only updates, in the repository with ID `repositoryId`. */
-export function pullRow(repository: string, repositoryId: number, pull: ObjectValue) {
+/** The PR row used by both the initial seed and signed updates, in the repository with ID `repositoryId`. */
+export function pullRow(repository: string, repositoryId: number, pull: ObjectValue, merge_queue: boolean | null) {
 	const head = object(pull.head);
 	const ref = string(head.ref);
 	const claimed = claimBranch(ref);
@@ -42,6 +43,8 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 		title: pull.title,
 		state: pull.merged_at ? "merged" : pull.state,
 		draft: pull.draft,
+		auto_merge: pull.auto_merge != null,
+		merge_queue,
 		head_ref: ref,
 		head_sha: head.sha,
 		head_repository: headRepository?.name ?? "",
@@ -52,7 +55,9 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 		default_branch: string(object(object(pull.base).repo).default_branch),
 		quest: claimed === null ? null : branchQuest(claimed),
 		size: recordedSize(body),
-		waits: handBackWaits(body).map((w) => w.text),
+		waits: [],
+		wait_items: handBackWaits(body).map(waitItem),
+		afk_unsure: afkUnsure(body) > 0,
 		body,
 		opened_at: pull.created_at,
 		merged_at: pull.merged_at,
@@ -64,7 +69,15 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 async function pullEvent(db: Connection, payload: ObjectValue, event: string, delivery: string) {
 	const signed = identity(payload.repository);
 	const repository = signed.name;
-	const row = pullRow(repository, signed.id, object(payload.pull_request));
+	const pull = object(payload.pull_request);
+	// Reviews and ordinary edits carry no native queue evidence.
+	const action = event === "pull_request" ? payload.action : null;
+	const reset =
+		["opened", "reopened", "closed", "dequeued", "synchronize", "converted_to_draft", "ready_for_review"].includes(
+			String(action),
+		) ||
+		(action === "edited" && payload.changes != null && object(payload.changes).base != null);
+	const row = pullRow(repository, signed.id, pull, action === "enqueued" ? true : reset ? false : null);
 	const review = event === "pull_request_review" ? object(payload.review) : null;
 	// The delivery's repository is as GitHub sent it, so it held the name by the latest instant the payload dates: its
 	// PR's update, a review's submission, or the repository's own update, which a rename moves. v_repository_aliases drops
@@ -77,6 +90,9 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 	await insert(db, "pull_events", [
 		{
 			repository,
+			repository_id: signed.id,
+			afk_unsure: afkUnsure(row.body),
+			waiting: row.wait_items.length,
 			number: row.number,
 			head_sha: row.head_sha,
 			delivery,

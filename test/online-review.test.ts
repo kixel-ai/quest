@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { GitHub } from "../packages/core/src/github/client";
 import type { Repository } from "../packages/core/src/core";
 import { bodyFindings, readActivity } from "../packages/core/src/github/online-review";
+import { points } from "../packages/core/src/github/points";
 import { readSignals } from "../packages/core/src/github/signals";
 
 const HEAD = "h".repeat(40);
@@ -50,10 +51,10 @@ test("a head pushed while later pages are read marks the read moved, which fails
 		({
 			graphql: async (query: string) => {
 				// The reviewer posts a check the base requires, so its findings hold.
-				if (query.includes("query RequiredPosters("))
+				if (query.includes("query RequiredPostersBatch("))
 					return {
 						repository: {
-							object: {
+							c0: {
 								statusCheckRollup: {
 									contexts: page(
 										[{ __typename: "StatusContext", isRequired: true, creator: bot("rabbit") }],
@@ -93,6 +94,59 @@ test("a head pushed while later pages are read marks the read moved, which fails
 	expect((await readSignals(client(false), repository, [1])).get(1)!.signals.map((signal) => signal.text)).toEqual([
 		"new",
 	]);
+});
+
+test("readSignals batches requiredPosters across 10 PRs into 1 GraphQL point", async () => {
+	const page = (nodes: object[], next = false) => ({
+		pageInfo: { hasNextPage: next, endCursor: next ? "next" : null },
+		nodes,
+	});
+	const queries: { query: string; variables: Record<string, unknown> }[] = [];
+	const client = {
+		graphql: async (query: string, variables: Record<string, unknown>) => {
+			queries.push({ query, variables });
+			if (query.includes("query RequiredPostersBatch(")) {
+				const entries: Record<string, unknown> = {};
+				for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o(\d+)\)/g)) {
+					const alias = match[1]!;
+					const index = match[2]!;
+					const number = variables[`n${index}`];
+					// PR #1 requires rabbit[bot], PR #2..#10 do not.
+					entries[alias] = {
+						statusCheckRollup: {
+							contexts: page(
+								number === 1
+									? [{ __typename: "StatusContext", isRequired: true, creator: bot("rabbit") }]
+									: [{ __typename: "StatusContext", isRequired: false, creator: bot("rabbit") }],
+							),
+						},
+					};
+				}
+				return { repository: entries };
+			}
+			const numbers = [...query.matchAll(/\bp(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
+			return {
+				repository: Object.fromEntries(
+					numbers.map((n) => [
+						`p${n}`,
+						{
+							headRefOid: HEAD,
+							commits: { nodes: [{ commit: { oid: HEAD, committedDate: "2026-11-10T17:00:00Z" } }] },
+							reviews: page([review(`r${n}`, bot("rabbit"), `[P1] Issue ${n}`, "2026-11-10T17:05:00Z")]),
+							reviewThreads: page([]),
+							comments: page([]),
+						},
+					]),
+				),
+			};
+		},
+	} as unknown as GitHub;
+	const repository = { owner: "acme", repo: "proj" } as Repository;
+	const result = await readSignals(client, repository, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+	expect(queries).toHaveLength(2);
+	expect(points(JSON.stringify(queries[1]))).toBe(1);
+	expect(result.get(1)!.signals).toHaveLength(1);
+	expect(result.get(2)!.signals).toHaveLength(0);
 });
 
 test("a head pushed while a long thread's later comments are read marks the read moved", async () => {

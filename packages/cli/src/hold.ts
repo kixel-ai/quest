@@ -2,12 +2,7 @@
 // a time. It holds the `quest:active` label, and the ID of the timeline event
 // that added the label is its hold token, since sessions often share an account.
 // `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
-import {
-	REVIEW_CONTEXT,
-	contributorClearance,
-	unrecordedOutcome,
-	unreviewedProtected,
-} from "@kixel-ai/quest-core/github/review-trust";
+import { REVIEW_CONTEXT, contributorClearance, unreviewedProtected } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
 	afkUnsure,
@@ -39,7 +34,6 @@ import {
 	repositoryPath,
 } from "@kixel-ai/quest-core/github/client";
 import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
-import { rerunUnrecorded } from "./status";
 import { retire } from "./retire";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
@@ -162,6 +156,7 @@ export interface LandRequest {
 	/** Merge at once on an ungated base with auto-merge disabled. */
 	direct?: boolean;
 	check: LandingCheck;
+	picked?(repositoryId: number, repository: string, head: string): void;
 }
 
 /**
@@ -259,6 +254,11 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		);
 	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 	const trunk = string(repository.default_branch);
+	const picked = (receipt: LandingReceipt) => {
+		if (typeof repository.id === "number" && typeof repository.full_name === "string")
+			request.picked?.(repository.id, repository.full_name.toLowerCase(), receipt.head);
+		return receipt;
+	};
 	const needs = await requirements(labels.github, pr, snapshot.base);
 	const gated = needs.checks.some((check) => check.name === LAND_CHECK);
 	const readyToLand = async () => {
@@ -295,14 +295,14 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
 		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
 		await prepare();
-		return enqueue(labels.github, snapshot.id, snapshot.head, method);
+		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method));
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {
 		if (named !== undefined && named !== "merge")
 			deps.warn(`${snapshot.url} lands through a merge queue, which applies its own merge method`);
 		const fresh = await prepare();
-		return pick(labels, fresh, named ?? "merge");
+		return picked(await pick(labels, fresh, named ?? "merge"));
 	}
 	const method = mergeMethod(repository, named, snapshot.url);
 	if (!direct) {
@@ -335,9 +335,9 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const submit = (action: "merge" | "arm") => labels.github.land({ action, id: fresh.id, head: fresh.head, method });
 	// Only --direct reaches here without auto-merge on; it merges at once rather than arm what GitHub refuses.
 	if (!fresh.unapproved && (repository.allow_auto_merge !== true || immediateMerge(fresh.mergeState, fresh.queue)))
-		return submit("merge");
+		return picked(await submit("merge"));
 	try {
-		return await submit("arm");
+		return picked(await submit("arm"));
 	} catch (error) {
 		if (!cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;
 		// GitHub may finish computing UNKNOWN while it handles auto-merge. Reread once, without polling.
@@ -358,7 +358,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared) throw error;
 		await unsignaled(labels.github, pr, snapshot.url, sha);
-		return submit("merge");
+		return picked(await submit("merge"));
 	}
 }
 
@@ -374,16 +374,9 @@ async function passing(github: GitHub, pr: PullRequest, url: string, sha: string
 		.filter(({ outcome }) => outcome === "failing");
 	const failing = failed.map(({ check }) => (check.url === null ? check.name : `${check.name} (${check.url})`));
 	// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
-	const review = failed.find(
-		({ context }) => context.__typename === "StatusContext" && context.context === REVIEW_CONTEXT,
-	);
-	const unrecorded = unrecordedOutcome(review?.context.description);
-	const reviewed =
-		unrecorded !== null
-			? `; the quest review status says ${unrecorded}, unrecorded; ${rerunUnrecorded(unrecorded)}`
-			: failed.some(({ check }) => check.name === REVIEW_CONTEXT)
-				? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
-				: "";
+	const reviewed = failed.some(({ check }) => check.name === REVIEW_CONTEXT)
+		? "; a failing quest review needs another quest review round (including advisor settlement) or the user's QUEST_USER_ASKED=1 quest review --accept"
+		: "";
 	if (failing.length > 0)
 		throw new Refusal(
 			`${url} head ${sha} failed ${failing.length === 1 ? "a check" : "checks"}: ${failing.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,

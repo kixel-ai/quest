@@ -20,7 +20,7 @@ import {
 	repositoryPath,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { finish, land, release, take } from "./hold";
+import { type LandRequest, finish, land, release, take } from "./hold";
 import type { LandingCheck } from "./landed";
 
 /** The review thread a node ID names, with the PR it belongs to. */
@@ -110,8 +110,8 @@ export class GitHubWrites implements ForgeWrites {
 		return release(pull, token, this.deps);
 	}
 
-	pick(pull: PullRequest, { head, method, direct }: Pick): Promise<LandingReceipt> {
-		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check }, this.deps);
+	pick(pull: PullRequest, { head, method, direct }: Pick, picked?: LandRequest["picked"]): Promise<LandingReceipt> {
+		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, picked }, this.deps);
 	}
 
 	async #id({ owner, repo, number }: PullRequest): Promise<string> {

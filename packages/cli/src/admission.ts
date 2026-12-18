@@ -1,10 +1,9 @@
-// Agent admission: a coordinator starts or resumes an agent only while the host's memory has room for it and the
-// gate's queue holds no CPU backlog: an agent mostly waits on its model, and its builds wait in the gate, but agents
-// started faster than the gate drains only lengthen every build's queue wait. It only delays the next start: agents
-// already running are never paused or stopped.
+// Defer new agents while memory is tight, CPU stalls persist or builds are backed up.
+// Agents already running are never paused or stopped.
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { hostCaller, isoTime, logHostRun } from "./host-runs";
+import { type ProviderQuotaMap, readProviderQuota } from "./provider-quota";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
 import {
@@ -16,6 +15,7 @@ import {
 	gateSnapshot,
 	claimDirectory,
 	commandMemory,
+	cpuStarved,
 	entryHost,
 	fileHost,
 	hostLimits,
@@ -37,6 +37,7 @@ export const AGENT_POLL_MS = 5000;
 
 /** What a waiting coordinator tells the user, by what holds it. */
 const NOTICES: Record<keyof Waited, string> = {
+	load: "waiting for CPU pressure to ease before starting an agent",
 	memory: "waiting for free memory before starting an agent",
 	queue: "waiting for gate queue backlog to drain before starting an agent",
 };
@@ -55,6 +56,8 @@ export interface AdmissionDependencies {
 	notice(text: string): void;
 	/** Record a wait, with what held it longest, when this caller opted in to host metrics. */
 	waited?(start: number, end: number, reason: keyof Waited): Promise<void>;
+	/** Fresh per-provider quota headroom exposed by `--probe` without affecting compute `ready`. */
+	quota?(): ProviderQuotaMap;
 }
 
 /** A launcher holds its admission until it exits. A coordinator can decline to wait. */
@@ -65,7 +68,9 @@ export interface AdmissionOptions {
 
 /** Read current capacity without claiming a slot or repairing ledger timestamps. */
 export function probe(deps: AdmissionDependencies) {
-	return capacity(deps, pendingAgents(deps.agents).length);
+	const result = capacity(deps, pendingAgents(deps.agents).length);
+	const quota = deps.quota?.();
+	return quota !== undefined && Object.keys(quota).length > 0 ? { ...result, quota } : result;
 }
 
 function capacity(deps: AdmissionDependencies, pending: number) {
@@ -80,7 +85,7 @@ function evaluate(
 ) {
 	const headroom = available - pending * need;
 	const memory = (!idleFloor && pending === 0) || headroom >= need;
-	const reason = !memory ? "memory" : cpu.backlog ? "queue" : null;
+	const reason = !memory ? "memory" : cpuStarved(cpu.pressure) ? "load" : cpu.backlog ? "queue" : null;
 	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
 }
 
@@ -89,7 +94,7 @@ function evaluate(
  * The host has room while its available memory leaves
  * one agent's `need` after taking that much for each agent admitted in the last PENDING_MS whose launcher, if it has
  * one, still runs. With none pending, the memory check passes where `gate.idleFloor` is false, as on macOS. With
- * memory to spare, the agent also waits while the gate's queue has a CPU backlog, so builds already queued drain first.
+ * memory to spare, the agent also waits on sustained CPU stalls or a gate backlog.
  *
  * `held` is the process that runs the agent; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
@@ -101,9 +106,9 @@ export async function admit(
 ): Promise<boolean> {
 	const holder = held === undefined ? {} : { pid: held, start: processStart(held) };
 	const started = deps.agents.now();
-	const waited: Waited = { memory: 0, queue: 0 };
+	const waited: Waited = { load: 0, memory: 0, queue: 0 };
 	const shown = new Set<keyof Waited>();
-	let last: keyof Waited = "memory";
+	let longest: keyof Waited = "memory";
 	try {
 		for (;;) {
 			signal.throwIfAborted();
@@ -133,18 +138,17 @@ export async function admit(
 				shown.add(reason);
 				deps.notice(NOTICES[reason]);
 			}
-			last = reason;
 			try {
 				await deps.agents.sleep(AGENT_POLL_MS, signal);
 			} finally {
 				// Counted even when cancelled mid-sleep. A clock stepped backward measures no wait.
 				waited[reason] += Math.max(0, deps.agents.now() - now);
+				// On a tie, report the most recent of the longest waits.
+				if (waited[reason] >= waited[longest]) longest = reason;
 			}
 		}
 	} finally {
-		// What held the wait longest, or on a tie, as a wait cancelled before any time passed, what held it last.
-		const reason = waited.queue === waited.memory ? last : waited.queue > waited.memory ? "queue" : "memory";
-		if (shown.size > 0) await deps.waited?.(started, deps.agents.now(), reason);
+		if (shown.size > 0) await deps.waited?.(started, deps.agents.now(), longest);
 	}
 }
 
@@ -174,6 +178,7 @@ export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) 
 		limits,
 		agents: entryHost(agentsDirectory(gate)),
 		notice,
+		quota: () => readProviderQuota(env, Date.now()),
 		waited: consent
 			? (start, end, reason) =>
 					consent(() =>

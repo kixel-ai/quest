@@ -23,6 +23,7 @@ if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
 fi
 case "$WRITE" in "" | true | false) ;; *) fail "mbx-write must be true or false, not '$WRITE'" ;; esac
 
+session_token=
 case "$AUTH" in
     oidc)
         if [ -n "$REMOTE$ENDPOINT$REGION$KEY_ID$SECRET" ]; then
@@ -45,6 +46,8 @@ case "$AUTH" in
             -H "Authorization: Bearer $token" "$url") ||
             fail "$url refused the job: $creds"
         # Masked before anything else can print it.
+        session_token=$(field '.sessionToken // ""') || fail "$url answered an invalid sessionToken"
+        if [ -n "$session_token" ]; then echo "::add-mask::$session_token"; fi
         SECRET=$(field .secretAccessKey) || fail "$url answered no secretAccessKey"
         echo "::add-mask::$SECRET"
         KEY_ID=$(field .accessKeyId) || fail "$url answered no accessKeyId"
@@ -81,6 +84,7 @@ fi
 {
     echo "AWS_ACCESS_KEY_ID=$KEY_ID"
     echo "AWS_SECRET_ACCESS_KEY=$SECRET"
+    if [ -n "$session_token" ]; then echo "AWS_SESSION_TOKEN=$session_token"; fi
     if [ -n "$ENDPOINT" ]; then echo "MBX_REMOTE_S3_ENDPOINT=$ENDPOINT"; fi
     if [ -n "$REGION" ]; then echo "MBX_REMOTE_S3_REGION=$REGION"; fi
     # B2 answers conditional writes with 501, which mbx's `auto` learns only after the first refusal; only the task

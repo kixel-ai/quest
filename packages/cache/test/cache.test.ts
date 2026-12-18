@@ -14,7 +14,8 @@ const SITE = "https://kixel.quest";
 const NIX = "https://nix.kixel.quest";
 const R2 = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
 const B2 = "https://s3.us-east-005.backblazeb2.com";
-const B2_API = "https://api005.backblazeb2.com/b2api/v4";
+const MINT =
+	"https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/r2/temp-access-credentials";
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const KID = "oidc-test";
 const OWNER_ID = env.GITHUB_OWNER_IDS["moq-dev"];
@@ -241,22 +242,19 @@ beforeEach(() => {
 				});
 			}
 		}
-		if (request.url === "https://api.backblazeb2.com/b2api/v4/b2_authorize_account") {
-			expect(request.headers.get("Authorization")).toBe(`Basic ${btoa("MBX:test-mbx-key")}`);
-			return Response.json({
-				accountId: "account",
-				authorizationToken: "session",
-				apiInfo: { storageApi: { apiUrl: "https://api005.backblazeb2.com" } },
-			});
-		}
-		if (request.url === `${B2_API}/b2_create_key`) {
-			expect(request.headers.get("Authorization")).toBe("session");
+		if (request.url === MINT) {
+			expect(request.method).toBe("POST");
+			expect(request.headers.get("Authorization")).toBe("Bearer test-mbx-token");
 			minting.push(await request.json());
-			return Response.json({
-				applicationKeyId: "id",
-				applicationKey: "secret",
-				expirationTimestamp: NOW + 21600_000,
-			});
+			const fault = faults.get(MINT)?.shift();
+			if (fault instanceof Error) throw fault;
+			return (
+				fault ??
+				Response.json({
+					success: true,
+					result: { accessKeyId: "id", secretAccessKey: "secret", sessionToken: "session" },
+				})
+			);
 		}
 		throw new Error(`Unexpected outbound request to ${url.origin}${url.pathname}`);
 	});
@@ -976,17 +974,41 @@ test("non-v Nix tags use the personal account's configured installation and requ
 	expect(outbound.filter((url) => url.endsWith("/rulesets/1"))).toHaveLength(2);
 });
 
-test("mbx accepts a bodyless writer request and can narrow the actual B2 key", async () => {
+test("mbx accepts a bodyless writer request and can narrow the actual R2 permissions", async () => {
 	const url = `${SITE}/mbx/credentials`;
 	const writer = await token();
 	const original = await route(url, { method: "POST", headers: { Authorization: `Bearer ${writer}` } });
-	expect(await original.json()).toMatchObject({ mode: "read-write" });
+	expect(await original.json()).toEqual({
+		mode: "read-write",
+		bucket: "mbx-public",
+		endpoint: R2,
+		region: "auto",
+		accessKeyId: "id",
+		secretAccessKey: "secret",
+		sessionToken: "session",
+		expires: new Date(NOW + 21600_000).toISOString(),
+	});
 	const narrowed = await post(url, { mode: "read-only" }, writer);
 	expect(await narrowed.json()).toMatchObject({ mode: "read-only" });
-	expect(minting).toMatchObject([
-		{ keyName: "mbx-321-rw", capabilities: ["listBuckets", "listFiles", "readFiles", "writeFiles"] },
-		{ keyName: "mbx-321-ro", capabilities: ["listBuckets", "listFiles", "readFiles"] },
+	const scope = { bucket: "mbx-public", parentAccessKeyId: "MBX", ttlSeconds: 21600 };
+	expect(minting).toEqual([
+		{ ...scope, permission: "object-read-write" },
+		{ ...scope, permission: "object-read-only" },
 	]);
+});
+
+test("mbx fails closed on R2 errors and incomplete credentials", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	faults.set(MINT, [
+		new Response("upstream detail", { status: 403 }),
+		Response.json({ success: true, result: { accessKeyId: "id", secretAccessKey: "secret" } }),
+	]);
+	for (let i = 0; i < 2; i++) {
+		const response = await post(`${SITE}/mbx/credentials`, {}, await token());
+		expect(response.status).toBe(500);
+		expect(await response.json()).toEqual({ error: "Cache request failed." });
+	}
+	expect(minting).toHaveLength(2);
 });
 
 test("mbx refuses write requests and malformed restrictions before minting", async () => {
@@ -1013,6 +1035,7 @@ test("mbx returns scoped read or write keys for public GitHub jobs under the all
 	const url = `${SITE}/mbx/credentials`;
 	expect((await post(url, {}, await token({ repository_owner_id: "999" }))).status).toBe(403);
 	expect((await post(url, {}, await token({ repository_visibility: "internal" }))).status).toBe(403);
+	expect((await post(url, {}, await token({ repository_visibility: "private" }))).status).toBe(403);
 	const read = await post(url, {}, await token({ event_name: "pull_request" }));
 	expect(read.headers.get("Cache-Control")).toBe("no-store");
 	expect(await read.json()).toMatchObject({ bucket: "mbx-public", mode: "read-only" });
@@ -1021,9 +1044,9 @@ test("mbx returns scoped read or write keys for public GitHub jobs under the all
 	const stable = await post(url, {}, await token({ ref: "refs/heads/stable" }));
 	expect(await stable.json()).toMatchObject({ bucket: "mbx-public", mode: "read-only" });
 	expect(minting).toMatchObject([
-		{ capabilities: ["listBuckets", "listFiles", "readFiles"], validDurationInSeconds: 21600 },
-		{ capabilities: ["listBuckets", "listFiles", "readFiles", "writeFiles"], validDurationInSeconds: 21600 },
-		{ capabilities: ["listBuckets", "listFiles", "readFiles"], validDurationInSeconds: 21600 },
+		{ permission: "object-read-only" },
+		{ permission: "object-read-write" },
+		{ permission: "object-read-only" },
 	]);
 });
 

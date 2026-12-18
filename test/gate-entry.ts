@@ -12,7 +12,12 @@ const argv = process.argv.slice(2);
 if (argv[0] === "gate") {
 	const state = process.env.XDG_STATE_HOME;
 	if (state === undefined) throw new Error("gate-entry needs XDG_STATE_HOME for its ledger");
-	const host = { ...fileHost(join(state, "ledger")), memory: () => Infinity, pressure: () => 0 };
+	const host = {
+		...fileHost(join(state, "ledger")),
+		memory: () => Infinity,
+		cpuPressure: () => null,
+		pressure: () => 0,
+	};
 	// Leading `--metrics-out <path>` and `--tmpfs <size>`, as the CLI takes them.
 	const options: { host: typeof host; metricsOut?: string; tmpfs?: number } = { host };
 	let index = 1;

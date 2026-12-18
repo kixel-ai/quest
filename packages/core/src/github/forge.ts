@@ -18,7 +18,7 @@ import { GitHubReader, type GitHubReadDependencies, object, string } from "./cli
 import { openPullFiles } from "./files";
 import { pullRequestStatus, pullRequestStatuses } from "./status";
 import { pullView } from "./view";
-import { watchPull } from "./wait";
+import { watchLanding, watchPull } from "./wait";
 
 /** Reads from GitHub with the dependencies' token. */
 export class GitHubForge implements Forge {
@@ -71,6 +71,11 @@ export class GitHubForge implements Forge {
 	watch(pull: PullRequest, options: WatchOptions): Watch {
 		const github = new GitHubReader(this.deps, options.deadline);
 		return watchPull(github, this.deps, pull, options.since, { viewer: () => this.#viewerOn(github) });
+	}
+
+	watchLanding(pulls: PullRequest[], options: { deadline: number }): Watch {
+		const github = new GitHubReader(this.deps, options.deadline);
+		return watchLanding(github, this.deps, pulls);
 	}
 
 	async view(pull: PullRequest): Promise<Answer<PullView>> {

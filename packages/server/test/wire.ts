@@ -14,14 +14,9 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// Every sender stopped posting `outcome` and `disputes`; the strict parser drops them once every host has upgraded.
-// `quest break` posts its sessions' outcome once this server has deployed.
 // quest classifies no risk tier, so no run carries one.
-// `quest review` names a carried finding's carrier once this server has deployed (quest/m0/telemetry/carried-dispute-sender.md).
 type Unsent = {
-	records: "breakerVerdict";
-	reviews: "risk" | "carriedTo";
-	decisions: "outcome" | "disputes";
+	reviews: "risk";
 };
 
 /**
@@ -32,21 +27,17 @@ type Unsent = {
  * the PR whose sender starts emitting it, and add it in the one whose senders stop.
  */
 type Unemitted = {
-	// `quest break` sends `breaking` sessions, and an actor in that role, once this server has deployed.
+	// The breaker emits sessions only, never decisions.
 	// quest reads no culprit's tier.
-	records: "records.role=breaking" | `records.breakerVerdict=${string}` | `breakages.culprit.tier=${string}`;
+	// quest emits no interactive role until kixel.quest accepts it.
+	records: `breakages.culprit.tier=${string}` | "records.role=interactive";
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
 		| `runs.risk.classified=${string}`;
-	// The CLI posts every decision with a null outcome and no disputes, so never in the category that needs them.
-	decisions:
-		| `decisions.outcome=${string}`
-		| `decisions.disputes.${string}`
-		| "decisions.category=review-dispute"
-		| "decisions.actor.role=breaking";
+	decisions: "decisions.actor.role=breaking" | "decisions.actor.role=interactive";
 };
 
 /**
@@ -193,6 +184,7 @@ export const CANONICAL = {
 					quest: "quest/m0/a.md",
 					pulls: [7],
 					role: "implementing",
+					breakerVerdict: null,
 					models: [
 						{
 							model: seat.model,
@@ -202,11 +194,13 @@ export const CANONICAL = {
 							cacheRead: 30,
 							output: 40,
 							cost: 1.25,
-							complete: true,
+							complete: false,
+							unpricedCodes: ["missing_catalog_rate"],
 						},
 					],
+					catalogRevision: "0123456789abcdef",
 					cost: 1.25,
-					complete: true,
+					complete: false,
 					start: iso(NOW - HOUR),
 					end: iso(NOW - MINUTE),
 					waits: [
@@ -241,6 +235,7 @@ export const CANONICAL = {
 						picked: seat,
 						arm: "A",
 						cohort: "m-writer-effort",
+						experiments: { "m-writer-effort": "A" },
 						planAdvice: true,
 						passed: [{ harness: "codex", model: "gpt-6.2-astra", effort: "high", reason: "limited" }],
 					},
@@ -322,6 +317,17 @@ export const CANONICAL = {
 					head: sha(1),
 					base: { ref: "main", sha: sha(2) },
 					outcome: "findings accepted",
+					acceptedBy: "advisor",
+					decisions: [
+						{
+							path: "a.ts",
+							start: 1,
+							end: 1,
+							title: "Default",
+							body: "Choose.",
+							seats: ["pick", "second", "third", "shadow"],
+						},
+					],
 					rounds: [
 						{
 							...seat,
@@ -370,6 +376,18 @@ export const CANONICAL = {
 					],
 					rulesVersion: "v0.37.0",
 					order: 42,
+					authorAccess: "write",
+					changedCodeowners: false,
+					changedGithub: false,
+					changedRules: true,
+					checkpoint: {
+						round: 3,
+						locked: true,
+						remaining: 0,
+						afkUnlocked: false,
+						answered: ["claude:prior:1"],
+						scores: { pick: 8, second: 7, third: 6 },
+					},
 					status: "SC_kwDOA",
 				},
 			],
@@ -378,11 +396,12 @@ export const CANONICAL = {
 					repository: REPOSITORY,
 					number: 7,
 					harness: "claude",
-					session: "r1",
+					session: "previous",
 					round: 1,
 					finding: 1,
-					outcome: "fixed",
-					reason: "Fixed.",
+					outcome: "superseded",
+					reason: "Still open.",
+					carriedTo: { harness: "claude", session: "r1", round: 1, finding: 1 },
 				},
 			],
 		},
@@ -429,7 +448,18 @@ export const CANONICAL = {
 					status: "SC_kwDOB",
 				},
 			],
-			outcomes: [],
+			outcomes: [
+				{
+					repository: REPOSITORY,
+					number: 7,
+					harness: "claude",
+					session: "r1",
+					round: 1,
+					finding: 1,
+					outcome: "fixed",
+					reason: "Fixed.",
+				},
+			],
 		},
 	],
 	decisions: [
@@ -740,6 +770,21 @@ export const CANONICAL = {
 			],
 		},
 	],
+	merges: [
+		{
+			repositoryId: REPOSITORY_ID,
+			picks: [
+				{
+					repository: REPOSITORY,
+					number: 7,
+					head: sha(1),
+					mode: "manual",
+					at: iso(NOW - MINUTE),
+					rulesVersion: "dev",
+				},
+			],
+		},
+	],
 	transcripts: [],
 	"subscription-quota": [
 		{
@@ -771,6 +816,7 @@ export const CANONICAL = {
 
 const [records, unfound] = CANONICAL.records;
 const [record] = records.records;
+const breaking: Body<"records"> = { ...records, records: [{ ...record, role: "breaking", routing: null }] };
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
 const [metrics] = CANONICAL["host-metrics"];
@@ -781,9 +827,11 @@ const ran = {
 		units: run.units.map((unit) => ({ ...unit, passed: true, finishedAt: iso(NOW - 18 * MINUTE) })),
 	})),
 };
-const [reviews, unreviewed] = CANONICAL.reviews;
+const [reviews, unreviewed, fixed] = CANONICAL.reviews;
+/** The first reviews body naming no acceptor, as only an accepted run may name one. */
+const unaccepted = { ...reviews, runs: reviews.runs.map(({ acceptedBy: _, ...run }) => run) };
 /** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
-const refuted = { ...reviews, outcomes: reviews.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
+const refuted = { ...unaccepted, outcomes: fixed.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
 const SIZES = { XS: null, S: null, M: null, L: null, XL: null } as const;
 const TIERS = { low: null, medium: null, high: null } as const;
 const ROLES = {
@@ -811,7 +859,8 @@ const gemini = quota({ provider: "antigravity", pool: "gemini" });
 /** Each endpoint's variants; tsc fails here until each enum value a sender emits has one. */
 const ENUMS = {
 	records: {
-		"records.role": ROLES,
+		"records.role": { ...ROLES, breaking: null },
+		"records.breakerVerdict": { clean: breaking, reproduced: breaking, outage: breaking },
 		"records.routing.arm": { A: null, B: null },
 		"records.routing.passed.reason": { limited: null, "logged-out": null, missing: null },
 		"records.routing.size": SIZES,
@@ -836,18 +885,20 @@ const ENUMS = {
 	},
 	reviews: {
 		"runs.level": SIZES,
+		"runs.authorAccess": { write: null, read: null },
 		// Exactly a run whose every round sat in the shadow seat passes with no local reviewer, and only at an older quest's low tier.
 		"runs.outcome": {
 			"findings accepted": null,
-			"findings open": null,
+			"findings open": unaccepted,
 			passed: refuted,
 			"passed with no local reviewer": unreviewed,
 		},
+		"runs.acceptedBy": { advisor: null, maintainer: null },
 		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },
 		"runs.disputes.ruling.verdict": { dismiss: null, uphold: null },
-		"outcomes.outcome": { deferred: null, fixed: null, refuted: null, superseded: null },
+		"outcomes.outcome": { deferred: refuted, fixed: refuted, refuted, superseded: null },
 	},
 	decisions: {
 		"decisions.actor.role": ROLES,
@@ -902,6 +953,7 @@ const ENUMS = {
 		"cacheScrapes.source": { mbx: null, nix: null },
 	},
 	"task-cache": {},
+	merges: { "picks.mode": { auto_merge: null, manual: null } },
 	transcripts: {},
 	// A pool belongs to one provider, so each value starts from a body of its own provider.
 	"subscription-quota": {

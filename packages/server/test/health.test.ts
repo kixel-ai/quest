@@ -348,3 +348,161 @@ test("a sharp cache hit-rate drop degrades only above the minimum lookup floor",
 		host: { sampled: false },
 	});
 });
+
+test("prSpend reports active and idle over-cap PRs informationally and ignores coordinating spend", async () => {
+	const now = Date.now();
+	const iso = (ms: number) => new Date(ms).toISOString();
+	await exec(db, "TRUNCATE TABLE pulls");
+	await exec(db, "TRUNCATE TABLE sessions");
+	await exec(db, "TRUNCATE TABLE cache_savings");
+	await exec(db, "TRUNCATE TABLE task_cache_events");
+	try {
+		await insert(db, "pulls", [
+			{
+				repository_id: 99,
+				repository: "org/app",
+				number: 10,
+				title: "Small PR",
+				state: "open",
+				draft: false,
+				author: "kixelated",
+				head_ref: "feat/a",
+				head_sha: "a".repeat(40),
+				base: "main",
+				size: "S",
+				opened_at: iso(now - 3 * HOUR),
+				updated_at: iso(now - 5 * 60_000),
+			},
+			{
+				repository_id: 99,
+				repository: "org/app",
+				number: 11,
+				title: "Coordinator only",
+				state: "open",
+				draft: false,
+				author: "kixelated",
+				head_ref: "feat/b",
+				head_sha: "b".repeat(40),
+				base: "main",
+				size: "XS",
+				opened_at: iso(now - 3 * HOUR),
+				updated_at: iso(now - 5 * 60_000),
+			},
+			{
+				repository_id: 99,
+				repository: "org/app",
+				number: 12,
+				title: "Older high-spend PR",
+				state: "open",
+				draft: false,
+				author: "kixelated",
+				head_ref: "feat/c",
+				head_sha: "c".repeat(40),
+				base: "main",
+				size: "S",
+				opened_at: iso(now - 5 * HOUR),
+				updated_at: iso(now - 3 * HOUR),
+			},
+		]);
+		// Coordinator spend on PR #11 never trips the cap; active PR #10 ($30) sorts ahead of idle PR #12 ($80).
+		await insert(db, "sessions", [
+			{
+				harness: "claude",
+				session: "coord-11",
+				repository_id: 99,
+				repository: "org/app",
+				named_at: iso(now - 10 * 60_000),
+				pulls: [11],
+				role: "coordinating",
+				cost: 200,
+				complete: true,
+				start: iso(now - 20 * 60_000),
+				end: iso(now - 10 * 60_000),
+				host: "fedora",
+			},
+			{
+				harness: "codex",
+				session: "iter-10",
+				repository_id: 99,
+				repository: "org/app",
+				named_at: iso(now - 10 * 60_000),
+				pulls: [10],
+				role: "iterating",
+				cost: 30,
+				complete: true,
+				start: iso(now - 20 * 60_000),
+				end: iso(now - 10 * 60_000),
+				host: "fedora",
+			},
+			{
+				harness: "codex",
+				session: "iter-12",
+				repository_id: 99,
+				repository: "org/app",
+				named_at: iso(now - 3 * HOUR),
+				pulls: [12],
+				role: "iterating",
+				cost: 80,
+				complete: true,
+				start: iso(now - 4 * HOUR),
+				end: iso(now - 3 * HOUR),
+				host: "fedora",
+			},
+		]);
+		const check = (at: number) =>
+			handleHealth(
+				new Request("http://server/api/health", {
+					headers: { Authorization: `Bearer ${TOKEN}` },
+				}),
+				{ readonly, tokens },
+				{
+					expectedHosts: [],
+					staleMinutes: 120,
+					disabledStreams: ["queue_snapshots"],
+					redelivery: unconfigured,
+				},
+				() => at,
+			);
+		const active = await check(now);
+		expect(active.status).toBe(200);
+		const activeBody = (await active.json()) as Health;
+		expect(activeBody.checks.prSpend).toEqual({
+			ok: true,
+			activeMinutes: 60,
+			exceeded: [
+				{
+					repository: "org/app",
+					number: 10,
+					size: "S",
+					spendUsd: 30,
+					capUsd: 25,
+					active: true,
+					url: "https://github.com/org/app/pull/10",
+				},
+				{
+					repository: "org/app",
+					number: 12,
+					size: "S",
+					spendUsd: 80,
+					capUsd: 25,
+					active: false,
+					url: "https://github.com/org/app/pull/12",
+				},
+			],
+		});
+		// Once PR #10 has been idle for over an hour, both are idle and ordered by spend_usd DESC.
+		const idle = await check(now + 2 * HOUR);
+		expect(idle.status).toBe(200);
+		const idleBody = (await idle.json()) as Health;
+		expect(idleBody.checks.prSpend).toMatchObject({
+			ok: true,
+			exceeded: [
+				{ repository: "org/app", number: 12, active: false },
+				{ repository: "org/app", number: 10, active: false },
+			],
+		});
+	} finally {
+		await exec(db, "TRUNCATE TABLE pulls");
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});

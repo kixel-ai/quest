@@ -1,18 +1,17 @@
 name: Platform
 
-# Runs a repository's macOS and Windows tests from its quest.toml on
+# Runs a repository's tests from its quest.toml on
 # GitHub-hosted runners, one job per operating system, uploading each job's
 # reports as `kixel-metrics-<os>-<arch>`. A small `post` job per operating
 # system then posts that job's result, JUnit results, and benchmark points to
 # Kixel Quest's /ingest/ci with its own OIDC token. Only `post` holds
-# `id-token: write`, except when a caller explicitly opts macOS into the
+# `id-token: write`, except for Linux batches or when a caller opts macOS into the
 # remote task cache (`no-cache: false`) on a protected `main`, `nightly`, or
 # `stable` push or schedule, which runs macOS in its own job where `quest test`
 # strips OIDC request variables from every task subprocess. That keeps the
 # token out of task environments, not out of reach: macOS lets a process read
 # the environment of its same-user ancestors, so code merged to those branches,
-# and its dependencies, can mint a token in that job. Linux stays on the
-# repository's own hosts; this covers only what they cannot run yet.
+# and its dependencies, can mint a token in that job.
 #
 # Call it at a release tag or commit, never a branch, so a repository runs only
 # reviewed code it chose, granting the OIDC token the post job needs:
@@ -22,6 +21,7 @@ name: Platform
 #       uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
 #       permissions:
 #         contents: read
+#         actions: read
 #         id-token: write
 #       with:
 #         tier: nightly
@@ -34,16 +34,31 @@ name: Platform
 on:
   workflow_call:
     inputs:
+      suite:
+        description: One nightly batch suite id for a single operating system. Recheck coverage before testing.
+        type: string
+        default: ""
+      only:
+        description: Single task for a manual bisect. Never records or reuses a checkpoint.
+        type: string
+        default: ""
+      head:
+        description: Same optional release-check input as batch.yml. Empty tests github.sha.
+        type: string
+        default: ""
+      linux-runner:
+        type: string
+        default: ubuntu-latest
       tier:
-        description: The quest.toml tier to run, nightly or release-gate.
+        description: The quest.toml tier to run, nightly, weekly or release-gate.
         required: true
         type: string
       no-cache:
-        description: Bypass the task-result caches. Set false to opt in on macOS when quest.toml sets [repo] task_cache.
+        description: Bypass the task-result caches. Set false to opt in on Linux and macOS when quest.toml sets [repo] task_cache.
         default: true
         type: boolean
       os:
-        description: A JSON list of the operating systems to run, macos and windows.
+        description: A JSON list of the operating systems to run, macos and windows, or linux alone for a batch.
         default: '["macos", "windows"]'
         type: string
       base:
@@ -98,8 +113,10 @@ jobs:
   platform:
     name: ${{ matrix.os }}
     if: >-
-      ${{ !(!inputs.no-cache && github.ref_protected &&
-          (github.event_name == 'push' || github.event_name == 'schedule') &&
+      ${{ !(join(fromJSON(inputs.os), ',') == 'linux' && (inputs.suite != '' || inputs.tier == 'weekly') && github.ref_protected &&
+          github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) &&
+          !(!inputs.no-cache && github.ref_protected &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || (inputs.suite != '' && github.event_name == 'workflow_dispatch')) &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/stable') &&
           join(fromJSON(inputs.os), ',') == 'macos') }}
     strategy:
@@ -107,7 +124,7 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON((!inputs.no-cache && github.ref_protected &&
-              (github.event_name == 'push' || github.event_name == 'schedule') &&
+              (github.event_name == 'push' || github.event_name == 'schedule' || (inputs.suite != '' && github.event_name == 'workflow_dispatch')) &&
               (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/stable') &&
               (join(fromJSON(inputs.os), ',') == 'macos,windows' || join(fromJSON(inputs.os), ',') == 'windows,macos'))
               && '["windows"]' || inputs.os) }}
@@ -116,8 +133,10 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
+      actions: read
     # Each leg sets only its own operating system's output, and GitHub merges a matrix's outputs.
     outputs:
+      checkpoint: ${{ steps.run.outputs.checkpoint }}
       macos: ${{ steps.outcome.outputs.macos }}
       windows: ${{ steps.outcome.outputs.windows }}
     defaults:
@@ -136,12 +155,12 @@ jobs:
             exit 1
           fi
           case "$OS" in macos | windows) ;; *)
-            echo "::error::platform.yml runs macos and windows, not '$OS'; Linux runs on the repository's own hosts" >&2
+            echo "::error::platform.yml runs macos and windows, not '$OS'; Linux batches require protected main" >&2
             exit 1
             ;;
           esac
-          case "$TIER" in nightly | release-gate) ;; *)
-            echo "::error::platform.yml runs the nightly and release-gate tiers, not '$TIER'" >&2
+          case "$TIER" in nightly | weekly | release-gate) ;; *)
+            echo "::error::platform.yml runs the nightly, weekly and release-gate tiers, not '$TIER'" >&2
             exit 1
             ;;
           esac
@@ -149,9 +168,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
+          ref: ${{ inputs.head || github.sha }}
           persist-credentials: false
           # Both the merge base and a writer's previous Cargo.lock revisions need full history.
-          fetch-depth: ${{ inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
+          fetch-depth: ${{ inputs.suite == '' && inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
       # This workflow's own commit, so the quest that runs the tasks is the
       # version the caller pinned, outside the tree it diffs.
       - name: Check out quest
@@ -179,7 +199,21 @@ jobs:
       - uses: $/.github/actions/setup-bun
         with:
           package-json: quest/package.json
+      - name: Recheck the suite checkpoint
+        id: select
+        if: inputs.suite != '' || inputs.head != '' || inputs.only != ''
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ inputs.head }}
+          ONLY: ${{ inputs.only }}
+          SUITES: ${{ format('[{0}]', toJSON(inputs.suite)) }}
+          TIER: ${{ inputs.tier }}
+          BASE: ${{ inputs.base }}
+          SYSTEMS: ${{ inputs.os }}
+        run: bun --no-env-file ../quest/scripts/nightly/batch.ts suite
       - name: Build quest
+        if: steps.select.outputs.pending != '[]'
         working-directory: quest
         run: |
           bun install --frozen-lockfile
@@ -193,23 +227,27 @@ jobs:
         run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
       - name: Run the tests
         id: run
+        if: steps.select.outputs.pending != '[]'
         working-directory: repo
         env:
           OS: ${{ matrix.os }}
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
+          ONLY: ${{ inputs.only }}
+          QUEST_NIGHTLY_CHECKPOINT: ${{ steps.select.outputs.checkpoint }}
           NO_CACHE: ${{ inputs.no-cache }}
         run: |
           args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
           # A hosted runner never sees a pass again, so an uncached-for-writing run only reads Kixel Quest's cache.
-          if [ "$NO_CACHE" = true ] || [ "$OS" = windows ]; then args+=(--no-cache); else args+=(--no-local-cache); fi
+          if [ -n "$ONLY" ] || [ "$NO_CACHE" = true ] || [ "$OS" = windows ]; then args+=(--no-cache); else args+=(--no-local-cache); fi
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           quest test "${args[@]}"
       # The post job reads the reports from this artifact, as the legacy Worker
       # does until it retires. A run whose tasks declare none uploads nothing.
       - name: Upload the reports
         id: upload
-        if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.run.outcome != 'skipped' && (inputs.head == '' || inputs.head == github.sha) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kixel-metrics-${{ matrix.os }}-${{ runner.arch }}
@@ -236,27 +274,34 @@ jobs:
           printf '%s={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s,"attempt":"%s"}\n' \
             "$OS" "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" "$ATTEMPT" >> "$GITHUB_OUTPUT"
 
-  # Protected macOS pushes and schedules with no-cache: false run in their own job so only they receive id-token: write
-  # to publish task-cache passes; Windows, merge_group, and uncached runs stay in `platform` with contents: read only.
-  # Its name differs from `platform`'s `macos` leg, so neither job's skipped check can stand in for the other's result.
+  # Only protected Linux batches and opted-in macOS jobs can mint cache tokens.
+  # The distinct name keeps a skipped matrix check from standing in for this job.
   platform-cache:
-    name: macos-cache
+    name: ${{ matrix.os }}-cache
     if: >-
-      ${{ !inputs.no-cache && github.ref_protected &&
-          (github.event_name == 'push' || github.event_name == 'schedule') &&
+      ${{ (join(fromJSON(inputs.os), ',') == 'linux' && (inputs.suite != '' || inputs.tier == 'weekly') && github.ref_protected &&
+           github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) ||
+          (!inputs.no-cache && github.ref_protected &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || (inputs.suite != '' && github.event_name == 'workflow_dispatch')) &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/stable') &&
           (join(fromJSON(inputs.os), ',') == 'macos' ||
            join(fromJSON(inputs.os), ',') == 'macos,windows' ||
-           join(fromJSON(inputs.os), ',') == 'windows,macos') }}
-    runs-on: ${{ inputs.macos-runner }}
+           join(fromJSON(inputs.os), ',') == 'windows,macos')) }}
+    strategy:
+      matrix:
+        os: ${{ fromJSON(join(fromJSON(inputs.os), ',') == 'linux' && '["linux"]' || '["macos"]') }}
+    runs-on: ${{ matrix.os == 'linux' && inputs.linux-runner || inputs.macos-runner }}
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
-      # Only for `quest test`'s task-cache OIDC lookup and upload on this protected branch; stripped from task subprocesses.
+      actions: read
+      # Read-only mbx and the task cache. Quest strips OIDC from task subprocesses.
       id-token: write
     outputs:
+      checkpoint: ${{ steps.run.outputs.checkpoint }}
       macos: ${{ steps.outcome.outputs.macos }}
+      linux: ${{ steps.outcome.outputs.linux }}
     defaults:
       run:
         shell: bash
@@ -271,8 +316,8 @@ jobs:
             echo "::error::mbx-write needs an environment that holds the write key and admits only trusted refs" >&2
             exit 1
           fi
-          case "$TIER" in nightly | release-gate) ;; *)
-            echo "::error::platform.yml runs the nightly and release-gate tiers, not '$TIER'" >&2
+          case "$TIER" in nightly | weekly | release-gate) ;; *)
+            echo "::error::platform.yml runs the nightly, weekly and release-gate tiers, not '$TIER'" >&2
             exit 1
             ;;
           esac
@@ -280,8 +325,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
+          ref: ${{ inputs.head || github.sha }}
           persist-credentials: false
-          fetch-depth: ${{ inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
+          fetch-depth: ${{ inputs.suite == '' && inputs.base == '' && !inputs.mbx-write && 1 || 0 }}
       - name: Check out quest
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -290,6 +336,12 @@ jobs:
           path: quest
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
+      - if: inputs.suite != '' && github.event.repository.private == false && inputs.mbx-remote == ''
+        uses: $/.github/actions/setup-mbx
+        with:
+          auth: oidc
+          mbx-write: "false"
+          path: repo
       - if: ${{ inputs.mbx-remote != '' }}
         uses: $/.github/actions/setup-mbx
         with:
@@ -304,7 +356,21 @@ jobs:
       - uses: $/.github/actions/setup-bun
         with:
           package-json: quest/package.json
+      - name: Recheck the suite checkpoint
+        id: select
+        if: inputs.suite != '' || inputs.head != '' || inputs.only != ''
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ inputs.head }}
+          ONLY: ${{ inputs.only }}
+          SUITES: ${{ format('[{0}]', toJSON(inputs.suite)) }}
+          TIER: ${{ inputs.tier }}
+          BASE: ${{ inputs.base }}
+          SYSTEMS: ${{ inputs.os }}
+        run: bun --no-env-file ../quest/scripts/nightly/batch.ts suite
       - name: Build quest
+        if: steps.select.outputs.pending != '[]'
         working-directory: quest
         run: |
           bun install --frozen-lockfile
@@ -315,26 +381,34 @@ jobs:
         run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
       - name: Run the tests
         id: run
+        if: steps.select.outputs.pending != '[]'
         working-directory: repo
         env:
           TIER: ${{ inputs.tier }}
+          ONLY: ${{ inputs.only }}
+          QUEST_NIGHTLY_CHECKPOINT: ${{ steps.select.outputs.checkpoint }}
+          OS: ${{ matrix.os }}
+          NO_CACHE: ${{ inputs.no-cache }}
           BASE: ${{ inputs.base }}
         run: |
-          args=(--tier "$TIER" --os macos --report "$RUNNER_TEMP/quest-report")
+          args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -n "$ONLY" ] || [ "$NO_CACHE" = true ]; then args+=(--no-cache); fi
           quest test "${args[@]}"
       - name: Upload the reports
         id: upload
-        if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.run.outcome != 'skipped' && (inputs.head == '' || inputs.head == github.sha) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kixel-metrics-macos-${{ runner.arch }}
+          name: kixel-metrics-${{ matrix.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/quest-report
           if-no-files-found: ignore
       - name: Hand the outcome to the post job
         id: outcome
         if: ${{ always() && steps.run.outcome != 'skipped' }}
         env:
+          OS: ${{ matrix.os }}
           ARCH: ${{ runner.arch }}
           STATUS: ${{ job.status }}
           STARTED: ${{ steps.start.outputs.at }}
@@ -346,8 +420,8 @@ jobs:
             report=true
           fi
           ended=$(bun -e 'console.log(new Date().toISOString())')
-          printf 'macos={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s,"attempt":"%s"}\n' \
-            "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" "$ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf '%s={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s,"attempt":"%s"}\n' \
+            "$OS" "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" "$ATTEMPT" >> "$GITHUB_OUTPUT"
 
   # Posts each platform job as job `<os>-<arch>`, so a run calling this
   # workflow once per platform keeps each job's results apart. It runs no
@@ -355,7 +429,7 @@ jobs:
   # OIDC token. Kixel Quest being down or refusing the post fails only the
   # post step, and any other failure here only this job, never the run.
   post:
-    name: post ${{ matrix.os }}
+    name: ${{ needs.platform.outputs.checkpoint || needs.platform-cache.outputs.checkpoint || format('post {0}', matrix.os) }}
     needs: [platform, platform-cache]
     if: ${{ always() }}
     continue-on-error: true
@@ -378,7 +452,7 @@ jobs:
         env:
           LEG: >-
             ${{ needs.platform.outputs[matrix.os] ||
-                (matrix.os == 'macos' && needs.platform-cache.outputs.macos || '') }}
+                needs.platform-cache.outputs[matrix.os] || '' }}
           OS: ${{ matrix.os }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |

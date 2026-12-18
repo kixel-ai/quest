@@ -54,7 +54,24 @@ export {
 } from "./doc";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
-export { PROTECTED, type ProtectedPath, matches, names, patternError, protectedHits, protectedReason } from "./paths";
+export {
+	DEFAULT_PR_SPEND_CAP,
+	PR_SPEND_CAP,
+	type SpendStatus,
+	effectiveSpendCap,
+	prSpendCap,
+	spendStatus,
+} from "./spend";
+export {
+	INSTRUCTIONS,
+	PROTECTED,
+	type ProtectedPath,
+	matches,
+	names,
+	patternError,
+	protectedHits,
+	protectedReason,
+} from "./paths";
 export {
 	CARGO_SHARED,
 	JS_SHARED,
@@ -196,6 +213,8 @@ export {
 	parseRouting,
 	parseUpload,
 	parseWorkerUpload,
+	UNPRICED_CODE,
+	CATALOG_REVISION,
 } from "./record";
 export {
 	type DecisionCategory,
@@ -236,7 +255,10 @@ export {
 	type OutcomesRefused,
 	outcomeKey,
 	parseOutcomesRefused,
+	parseReviewDecision,
 	parseReviews,
+	ACCEPTED_BY,
+	type AcceptedBy,
 	parseWorkerReviews,
 } from "./reviews";
 export {
@@ -374,7 +396,14 @@ export {
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
-export { INGEST, INGEST_REPOSITORIES, type IngestKind } from "./ingest";
+export {
+	INGEST,
+	INGEST_REPOSITORIES,
+	REVIEW_DECISIONS,
+	type IngestKind,
+	type MergeUpload,
+	parseMerges,
+} from "./ingest";
 export {
 	CI_BENCHMARK_LIMIT,
 	CI_MESSAGE_LIMIT,
@@ -412,3 +441,12 @@ export {
 } from "./queue";
 export { TRANSCRIPT_LINE_LIMIT, TRANSCRIPT_NAME_LIMIT, type TranscriptUpload, parseTranscript } from "./transcript";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";
+export {
+	type Experiment,
+	EXPERIMENTS,
+	WRITER_EXPERIMENTS,
+	REVIEW_SHIFT,
+	CLAUDE_ASK,
+	XL_OPUS_XHIGH,
+	drawExperiment,
+} from "./experiments";

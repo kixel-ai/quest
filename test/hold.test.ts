@@ -1,4 +1,7 @@
-import { collaborator } from "./collaborator";
+import { tempDir } from "./fixture";
+import { flushReviews } from "../packages/cli/src/review-queue";
+import { parseMerges } from "../packages/core/src/core";
+import { collaborator, collaboratorPermission } from "./collaborator";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
@@ -150,6 +153,8 @@ class FakePull {
 		const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
 		if (url.pathname === "/repos/example/project")
 			return json(200, {
+				id: 123,
+				full_name: "Example/Renamed",
 				default_branch: "main",
 				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
@@ -187,6 +192,8 @@ class FakePull {
 			}
 			return json(200, result);
 		}
+		if (/^\/repos\/example\/project\/collaborators\/[^/]+\/permission$/.test(url.pathname))
+			return collaboratorPermission(404);
 		if (/^\/repos\/example\/project\/branches\/[\w-]+$/.test(url.pathname)) return json(200, { protection: {} });
 		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
@@ -335,6 +342,16 @@ class FakePull {
 		if (query.includes("node(id: $id)")) {
 			if (query.includes("headRefOid merged")) this.confirmations++;
 			return { data: { node: this.landing() } };
+		}
+		if (query.includes("query RequiredPostersBatch(")) {
+			const rollup = {
+				statusCheckRollup: {
+					contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: this.checks },
+				},
+			};
+			const entries: Record<string, unknown> = {};
+			for (const match of query.matchAll(/\b(c\d+): object\(oid: \$o\d+\)/g)) entries[match[1]!] = rollup;
+			return { data: { repository: entries } };
 		}
 		if (query.includes("statusCheckRollup"))
 			return {
@@ -1058,11 +1075,66 @@ describe("merge --land", () => {
 		expect(error).toMatchObject({ message: "GitHub GraphQL error: Resource not accessible by integration" });
 	});
 
+	for (const auto of [false, true])
+		test("merge queues a " + (auto ? "coordinator" : "manual") + " pick through an offline flush", async () => {
+			const pull = new FakePull();
+			pull.queue = true;
+			pull.mergeState = "CLEAN";
+			stubEnv("GH_TOKEN", "token");
+			stubEnv("XDG_STATE_HOME", tempDir());
+			stubEnv("QUEST_INGEST_URL", "https://example.org");
+			stubEnv("QUEST_INGEST_TOKEN", "test");
+			stubGlobal("fetch", pull.deps().fetch);
+			try {
+				const code = await main(["merge", URL_, "--land", HEAD, ...(auto ? ["--auto"] : [])], {
+					stdout: () => undefined,
+					stderr: () => undefined,
+				});
+				expect(code).toBe(0);
+				const sent: unknown[] = [];
+				const deps = {
+					env: process.env,
+					now: Date.now,
+					fetch: (async (input: string, init?: RequestInit) => {
+						if (input === "https://example.org/ingest/repositories")
+							return Response.json({ repositories: ["example/renamed"] });
+						expect(input).toBe("https://example.org/ingest/merges");
+						sent.push(parseMerges(JSON.parse(String(init?.body))));
+						if (sent.length === 1) throw new Error("offline");
+						return Response.json({});
+					}) as typeof fetch,
+				};
+				await expect(flushReviews(deps)).rejects.toThrow("offline");
+				await flushReviews(deps);
+				await flushReviews(deps);
+				expect(sent).toHaveLength(2);
+				expect(sent[1]).toEqual(sent[0]);
+				expect(sent[0]).toEqual({
+					repositoryId: 123,
+					picks: [
+						{
+							repository: "example/renamed",
+							number: 7,
+							head: HEAD,
+							mode: auto ? "auto_merge" : "manual",
+							at: expect.any(String),
+							rulesVersion: "dev",
+						},
+					],
+				});
+			} finally {
+				unstubAllEnvs();
+				unstubAllGlobals();
+			}
+		});
+
 	test("--direct explicitly permits a clean merge with auto-merge off", async () => {
 		const pull = new FakePull();
 		pull.allowAutoMerge = false;
 		pull.mergeState = "CLEAN";
 		stubEnv("GH_TOKEN", "token");
+		stubEnv("QUEST_INGEST_URL", "https://example.org");
+		stubEnv("QUEST_INGEST_TOKEN", "");
 		stubGlobal("fetch", pull.deps().fetch);
 		try {
 			let stdout = "";
@@ -1828,7 +1900,7 @@ describe("merge --land of a head changing a protected path", () => {
 			pull.author = { login: "stranger", association: "NONE" };
 			review(pull, HEAD);
 			pull.statuses[HEAD]!.state = "FAILURE";
-			pull.statuses[HEAD]!.description = attestation("findings open", false, {
+			pull.statuses[HEAD]!.description = attestation("findings open", {
 				body: await bodyDigest(body),
 				pass,
 			});
@@ -1925,13 +1997,7 @@ describe("merge --land of a head changing a protected path", () => {
 			);
 			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
 			const refusal = await refused(land_(pull));
-			expect(refusal).toContain(`the quest review status says ${outcome}, unrecorded`);
-			if (outcome === "findings accepted") {
-				expect(refusal).toContain("if the saved review still applies to the current diff");
-				expect(refusal).toContain("Otherwise run quest review --base <remote>/<base> for a fresh review");
-			} else {
-				expect(refusal).toContain("rerun quest review --base <remote>/<base> in the checkout that reviewed it");
-			}
+			expect(refusal).toContain("a failing quest review needs another quest review round");
 			expect(pull.writes).toEqual([]);
 		},
 	);

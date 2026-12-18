@@ -12,6 +12,8 @@ export interface TranscriptFacts {
 	questions: (Interval & { blocking: boolean })[];
 	/** Turns with both a prompt or start event and a matching completion, epoch ms. */
 	turns: Interval[];
+	/** Whether the session delegated work to a child via `delegate_task`. */
+	delegated: boolean;
 }
 
 const timestamp = (record: Record<string, unknown>): number | undefined => {
@@ -30,16 +32,21 @@ const time = (record: Record<string, unknown>, path: string): number => {
  * transcript has no wait yet; the next record, sent when the session stops again, holds it.
  */
 export function transcriptFacts(harness: string, files: string[]): TranscriptFacts {
-	const facts: TranscriptFacts = { skills: [], questions: [], turns: [] };
+	const facts: TranscriptFacts = { skills: [], questions: [], turns: [], delegated: false };
 	for (const path of files) {
 		if (harness === "claude") readClaude(path, facts);
 		else if (harness === "codex") readCodex(path, facts);
+		else if (harness === "agy") readAgy(path, facts);
 		else throw new Error(`quest cannot read a ${harness} transcript`);
 	}
 	facts.questions.sort((a, b) => a.start - b.start);
 	facts.turns.sort((a, b) => a.start - b.start);
 	return facts;
 }
+
+const isDelegateTool = (name: unknown): boolean =>
+	typeof name === "string" &&
+	(name === "delegate_task" || name.endsWith("__delegate_task") || name.endsWith("_delegate_task"));
 
 const addQuestSkill = (facts: TranscriptFacts, skill: string | null) => {
 	if (skill?.startsWith("quest-")) facts.skills.push(skill);
@@ -51,9 +58,11 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 	let stopBlocked = false;
 	eachLine(path, (line, complete) => {
 		const ask = line.includes('"AskUserQuestion"');
+		const delegate = line.includes("delegate_task");
 		const user = /"type"\s*:\s*"user"/.test(line);
 		const stop = line.includes('"stop_hook_summary"');
-		const prior = ask || line.includes("Base directory for this skill") || line.includes('"tool_use_id"');
+		const prior =
+			ask || delegate || line.includes("Base directory for this skill") || line.includes('"tool_use_id"');
 		if (!user && !stop && !prior) return;
 		const record = parseLine(
 			path,
@@ -112,6 +121,8 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		for (const block of content as Record<string, unknown>[]) {
 			if (record.type === "assistant" && block?.type === "tool_use" && block.name === "AskUserQuestion")
 				asked.set(String(block.id), time(record, path));
+			else if (record.type === "assistant" && block?.type === "tool_use" && isDelegateTool(block.name))
+				facts.delegated = true;
 			else if (record.type === "user" && block?.type === "tool_result") {
 				const start = asked.get(String(block.tool_use_id));
 				if (start === undefined) continue;
@@ -130,6 +141,7 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 		const prior =
 			line.includes("request_user_input") ||
 			line.includes("send_user_message_question_reply") ||
+			line.includes("delegate_task") ||
 			line.includes('"skills"') ||
 			(call !== undefined && asked.get(call)?.blocking);
 		if (
@@ -163,6 +175,10 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 			return;
 		}
 		if (record.type !== "response_item") return;
+		if ((item.type === "function_call" || item.type === "custom_tool_call") && isDelegateTool(item.name)) {
+			facts.delegated = true;
+			return;
+		}
 		if (item.type === "function_call" && CODEX_ASK.has(item.name as string)) {
 			asked.set(String(item.call_id), {
 				start: time(record, path),
@@ -197,4 +213,44 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 
 function completeTurn(facts: TranscriptFacts, start: number | undefined, end: number | undefined): void {
 	if (start !== undefined && end !== undefined && end > start) facts.turns.push({ start, end });
+}
+
+const AGY_SKILL_COMMAND = /\bquest\s+skill\s+([a-z][a-z0-9-]*)\b/;
+
+/** Unwrap a JSON-quoted argument value as Antigravity writes in `transcript.jsonl`, or keep a plain string as-is. */
+function unwrapAgyArg(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	if (value.startsWith('"') && value.endsWith('"')) {
+		try {
+			const parsed: unknown = JSON.parse(value);
+			if (typeof parsed === "string") return parsed;
+		} catch {}
+	}
+	return value;
+}
+
+/**
+ * Antigravity exports each conversation step as a JSONL record in `transcript.jsonl`, with `tool_calls` on
+ * `PLANNER_RESPONSE` rows. Extract loaded `quest skill <name>` commands and `delegate_task` invocations for role
+ * classification; turn and wait timings stay unknown.
+ */
+function readAgy(path: string, facts: TranscriptFacts): void {
+	eachLine(path, (line, complete) => {
+		if (!line.includes('"tool_calls"') || (!line.includes("quest skill") && !line.includes("delegate_task")))
+			return;
+		const record = parseLine(path, line, complete);
+		const calls = record?.tool_calls;
+		if (!Array.isArray(calls)) return;
+		for (const call of calls as Record<string, unknown>[]) {
+			if (isDelegateTool(call?.name)) {
+				facts.delegated = true;
+				continue;
+			}
+			if (call?.name === "run_command" && call.args && typeof call.args === "object") {
+				const cmd = unwrapAgyArg((call.args as Record<string, unknown>).CommandLine);
+				const skill = cmd ? AGY_SKILL_COMMAND.exec(cmd)?.[1] : undefined;
+				if (skill) addQuestSkill(facts, `quest-${skill}`);
+			}
+		}
+	});
 }

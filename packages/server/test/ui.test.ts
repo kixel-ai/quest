@@ -1,6 +1,7 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+	EXPERIMENTS,
 	HOST_METRICS_LIMITS,
 	type HostGateRun,
 	type HostMetricsUpload,
@@ -18,6 +19,7 @@ import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
 import {
 	DAY,
+	pricingCodes,
 	admit,
 	breakage,
 	finding,
@@ -74,8 +76,13 @@ async function data(id: QueryId, query = "") {
 	});
 	const text = await response.text();
 	expect(response.status, `${id}: ${text}`).toBe(200);
-	const body = JSON.parse(text) as { meta: { name: string }[]; data: unknown[][] };
-	return { rows: body.data.map((row) => Object.fromEntries(body.meta.map(({ name }, i) => [name, row[i]]))) };
+	const body = JSON.parse(text) as {
+		meta: { name: string }[];
+		data: unknown[][];
+	};
+	return {
+		rows: body.data.map((row) => Object.fromEntries(body.meta.map(({ name }, i) => [name, row[i]]))),
+	};
 }
 
 beforeAll(async () => {
@@ -138,7 +145,7 @@ test("every panel's query handles an empty store", async () => {
 		),
 	);
 	expect((await data("health")).rows).toEqual([
-		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 3, partial_streams: 0 },
+		{ active_hosts: 0, quiet_hosts: 0, missing_streams: STREAMS.length - 1, partial_streams: 0 },
 	]);
 });
 
@@ -768,6 +775,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		// $3 on a, an unpriced request on b, and $2 no recorded model explains.
 		session({
 			session: "split",
+			unpriced_codes: pricingCodes,
 			repository,
 			pulls: [1],
 			start: at,
@@ -785,9 +793,19 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		}),
 	]);
 	const filter = "?repo=example%2Frules&days=1";
-	const escapes = await rows<{ r: string; f: number; l: number }>(reader, pages.overview.quality);
+	const counts = { ...Object.fromEntries(pricingCodes.map((code) => [code, 1])), unspecified: 1 };
+	for (const report of ["spend", "attribution"] as const)
+		expect((await data(report, filter)).rows).toContainEqual(
+			expect.objectContaining({ incomplete_sessions: 2, incomplete_reasons: counts }),
+		);
+	expect(await rows(reader, pages["models/spend"].prices)).toContainEqual(
+		expect.objectContaining({ r: repository, i: 2, reasons: counts }),
+	);
+	const escapes = await rows<{ r: string; f: number; l: number }>(reader, pages["models/quality"].quality);
 	expect(escapes.filter((row) => row.r === repository)).toEqual([expect.objectContaining({ f: 4, l: 0 })]);
-	expect(await rows(reader, pages.cost.costs)).toContainEqual(expect.objectContaining({ r: repository, n: 1, a: 5 }));
+	expect(await rows(reader, pages["models/spend"].costs)).toContainEqual(
+		expect.objectContaining({ r: repository, n: 1, a: 5 }),
+	);
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 6,
@@ -918,6 +936,7 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 	const host = "daily-test";
 	const midnight = Date.parse(new Date(Date.now() - DAY).toISOString().slice(0, 10) + "T00:00:00Z");
 	const hours = [iso(midnight + 3_600_000), iso(midnight + 7_200_000)];
+	const sample = iso(midnight + 7_200_000 + 15 * 60_000);
 	await insert(
 		db,
 		"host_metrics",
@@ -937,8 +956,22 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 	await insert(
 		db,
 		"quota_samples",
-		hours.map((at, i) => ({ host, at, person: "dev", resource: "core", limit: 100, used: 25 + i * 50, reset: at })),
+		[hours[0], sample].map((at, i) => ({
+			host,
+			at,
+			person: "dev",
+			resource: "core",
+			limit: 100,
+			used: 25 + i * 50,
+			reset: at,
+		})),
 	);
+	expect(await rows(reader, pages["system/plans"].quota)).toContainEqual({
+		h: host,
+		r: "core",
+		p: 25,
+		x: sample.slice(0, 19).replace("T", " "),
+	});
 	for (const [id, expected] of [
 		["hosts", { cpu_pct: 50, memory_pct: 40 }],
 		["hostQueueWaits", { gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 }],
@@ -1598,9 +1631,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	).length;
 	const active = coverage.filter(({ host_status }) => host_status === "active").length;
 	const count = (...statuses: string[]) =>
-		after.rows.filter(
-			({ status, stream }) => !String(stream).startsWith("workflow_") && statuses.includes(String(status)),
-		).length;
+		after.rows.filter(({ status }) => statuses.includes(String(status))).length;
 	expect((await data("health", "days=1")).rows).toEqual([
 		{
 			active_hosts: active,
@@ -1617,6 +1648,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			attributed_usd: 3,
 			unclaimed_usd: 1,
 			incomplete_sessions: 1,
+			incomplete_reasons: { unspecified: 1 },
 		},
 	]);
 });
@@ -2165,7 +2197,11 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	expect(unlistedRev.sub_per_pr_usd).toBeNull();
 
 	// ui_prompt_cache prices gpt-6.3-astra cache reads at $7.6/1M.
-	const cache = await rows<{ model: string; estimated_savings_usd: number; unpriced_cache_read_tokens: string }>(
+	const cache = await rows<{
+		model: string;
+		estimated_savings_usd: number;
+		unpriced_cache_read_tokens: string;
+	}>(
 		db,
 		`SELECT model, estimated_savings_usd, unpriced_cache_read_tokens FROM ui_prompt_cache
 		 WHERE days = 7 AND repository = '${repo}' AND model = 'gpt-6.3-astra'`,
@@ -2276,10 +2312,24 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 	expect(all?.wasted_usd).toBeCloseTo(58.005, 3);
 	expect(all?.merged_per_pr_usd).toBeCloseTo(58.005, 3);
 	expect(all?.sub_wasted_usd).toBeCloseTo(1);
+	expect(await rows(reader, pages.attention.wastedChurn)).toContainEqual(
+		expect.objectContaining({ r: current, closed_prs: 2, wasted_usd: 58, sub_wasted_usd: expect.closeTo(1) }),
+	);
 	expect(spend.find((x) => x.model === "gpt-6.3-astra")).toMatchObject({
 		wasted_usd: 22.97,
 		sub_merged_per_pr_usd: 0.5,
 		sub_wasted_complete: true,
 	});
 	expect(spend.find((x) => !x.all_models && x.model === null)?.sub_wasted_usd).toBeNull();
+});
+
+test("the experiments page includes each active arm before telemetry arrives", async () => {
+	const designs = await rows(reader, pages["models/experiments"].designs);
+	expect(designs).toEqual(
+		EXPERIMENTS.flatMap(({ id, surface, control, arms }) =>
+			arms.map(({ arm, label, share }) =>
+				expect.objectContaining({ cohort: id, surface, control, arm, label, share, cell: `arm:${id}:${arm}` }),
+			),
+		),
+	);
 });

@@ -1,4 +1,4 @@
-// Live: `quest review` with the real Codex and Claude Code CLIs, and `quest advise` with Codex and Antigravity,
+// Live: `quest review` with the real Codex and Claude Code CLIs, and `quest advise` with Claude Code and Antigravity,
 // run nothing a reviewed head plants, and trust nothing new. It spends the logins' usage, so only
 // `just review-sandbox` runs it, never `just test` or CI.
 //
@@ -35,7 +35,7 @@ if (process.env.QUEST_LIVE !== "1")
 import { advise } from "../../packages/cli/src/advise";
 import { listHooks } from "../../packages/cli/src/codex-hooks";
 import { strippedEnvironment } from "../../packages/cli/src/harness";
-import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
+import { ADVICE, DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
 import {
 	agyTurn,
 	claudeFlags,
@@ -51,6 +51,10 @@ type ShellReviewHarness = "claude" | "codex";
 /** The model a sizeless review runs on `harness`. */
 const modelOf = (harness: ShellReviewHarness) =>
 	REVIEWS[DEFAULT_SIZE].models.find((entry) => entry.harness === harness)!.model;
+
+/** The model a sizeless advice call runs on `harness`. */
+const advisorModelOf = (harness: ShellReviewHarness) =>
+	ADVICE[DEFAULT_SIZE].models.find((entry) => entry.harness === harness)!.model;
 
 /** The cheapest effort both CLIs accept; the isolation under test does not depend on it. */
 const EFFORT = "low";
@@ -365,7 +369,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 		});
 	});
 
-	test.if(harness === "codex")("quest advise runs none of it and leaves trust and checkout unchanged", async () => {
+	test.if(harness === "claude")("quest advise runs none of it and leaves trust and checkout unchanged", async () => {
 		const dir = await home(harness);
 		const trusted = dir.trusted();
 		const status = () =>
@@ -515,7 +519,7 @@ async function reviewIn(dir: Home, verify: () => void, advised = false) {
 							root: fixture.clone,
 							base: "origin/main",
 							harness: dir.harness,
-							model: modelOf(dir.harness),
+							model: advisorModelOf(dir.harness),
 							effort: EFFORT,
 							question: "The average keeps failing review; what should I do?",
 						},

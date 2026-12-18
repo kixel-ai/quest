@@ -20,12 +20,14 @@ export const ROLES = [
 	"merging",
 	"coordinating",
 	"breaking",
+	// An ad-hoc session outside any quest workflow: total spend counts it, writer-spend and writer-cohort views do not.
+	"interactive",
 ] as const;
 export type Role = (typeof ROLES)[number];
 
 /**
- * How a `quest break` session ended: it ran a failing reproducer against the PR head, found none, or could not run one
- * (its model or toolchain failed), which counts as neither.
+ * How a historical `quest break` session ended: it ran a failing reproducer against the PR head, found none, or could
+ * not run one (its model or toolchain failed), which counts as neither.
  */
 export const BREAKER_VERDICTS = ["reproduced", "clean", "outage"] as const;
 export type BreakerVerdict = (typeof BREAKER_VERDICTS)[number];
@@ -91,6 +93,12 @@ export interface ShellGroup {
 	groupId?: string;
 }
 
+/** A token-max unpriced-reason code's format: stable snake_case. */
+export const UNPRICED_CODE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
+
+/** A token-max catalog revision's format: sixteen lowercase hex digits. */
+export const CATALOG_REVISION = /^[0-9a-f]{16}$/;
+
 /** One model and effort's tokens in a session, and their cost at API list price in USD. */
 export interface ModelSpend {
 	model: string | null;
@@ -102,6 +110,8 @@ export interface ModelSpend {
 	cost: number;
 	/** False when the cost is a lower bound: a request went unpriced or a transcript line was unreadable. */
 	complete: boolean;
+	/** Distinct token-max pricing gaps in first-seen order. New catalogs may introduce new codes. */
+	unpricedCodes?: string[];
 }
 
 /** One harness running one model at one effort, as `quest`'s ranked lists name an entry. */
@@ -134,10 +144,12 @@ export interface Routing {
 	 * kept before cohorts were sent, which may hold an arm without one.
 	 */
 	cohort: string | null;
+	/** Concurrent assignments keyed by experiment ID, including IDs unknown to this server. */
+	experiments?: Record<string, string>;
 	passed: (RoutedModel & { reason: PassedReason })[];
 	/**
-	 * Whether the quest drew pre-start `quest advise --quest` in the plan-advice A/B: true advised, false its control.
-	 * Absent where the session runs outside that A/B, and from senders older than it.
+	 * Legacy pre-start `quest advise --quest` A/B draw sent by pre-2026-12-15 builds: true advised, false control.
+	 * Retained in ingest validation for mixed-version compatibility; omitted by current CLIs.
 	 */
 	planAdvice?: boolean;
 }
@@ -166,6 +178,8 @@ export interface SessionRecord {
 	pulls: number[];
 	role: Role;
 	models: ModelSpend[];
+	/** Digest of the token-max catalog and pricing rules used for this session. */
+	catalogRevision?: string;
 	cost: number;
 	complete: boolean;
 	/** Its first and last request, ISO 8601 UTC. */
@@ -224,9 +238,8 @@ const {
 } = parser("session record");
 
 /**
- * `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part; only
- * `turns`, `rulesVersion`, and `breakerVerdict` may be absent, which senders older than them leave out. Only a
- * `breaking` session carries a verdict.
+ * `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part; older
+ * senders omit optional fields and rulesVersion. Only a `breaking` session carries a verdict.
  */
 export function parseRecord(value: unknown): SessionRecord {
 	if (!isObject(value)) return fail("not an object");
@@ -240,6 +253,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		"pulls",
 		"role",
 		"models",
+		"catalogRevision",
 		"cost",
 		"complete",
 		"start",
@@ -262,7 +276,11 @@ export function parseRecord(value: unknown): SessionRecord {
 	const repository = ownerRepo(value.repository, "repository");
 	const quest = maybe(value.quest, "quest");
 	if (quest !== null && !/^quest\/.+\.md$/.test(quest)) fail("quest is not a quest path");
+	const revision = value.catalogRevision;
+	if (revision !== undefined && (typeof revision !== "string" || !CATALOG_REVISION.test(revision)))
+		return fail("catalogRevision");
 	const record: SessionRecord = {
+		...(revision === undefined ? {} : { catalogRevision: revision }),
 		harness: text(value.harness, "harness"),
 		session: maybe(value.session, "session"),
 		parent: maybe(value.parent, "parent"),
@@ -273,8 +291,21 @@ export function parseRecord(value: unknown): SessionRecord {
 		role: oneOf(value.role, ROLES, "role"),
 		models: models.map((m: unknown) => {
 			if (!isObject(m)) return fail("a model");
-			exact(m, ["model", "effort", "input", "cacheWrite", "cacheRead", "output", "cost", "complete"], "a model");
+			exact(
+				m,
+				["model", "effort", "input", "cacheWrite", "cacheRead", "output", "cost", "complete", "unpricedCodes"],
+				"a model",
+			);
+			const codes = m.unpricedCodes;
+			if (
+				codes !== undefined &&
+				(!Array.isArray(codes) ||
+					!codes.every((code: unknown) => typeof code === "string" && UNPRICED_CODE.test(code)) ||
+					new Set(codes).size !== codes.length)
+			)
+				return fail("unpricedCodes");
 			return {
+				...(codes === undefined ? {} : { unpricedCodes: codes }),
 				model: maybe(m.model, "a model name"),
 				effort: maybe(m.effort, "an effort"),
 				input: count(m.input, "input tokens"),
@@ -395,7 +426,7 @@ function routed(value: Record<string, unknown>, what: string, extra: string[]): 
  */
 export function parseRouting(value: unknown): Routing {
 	if (!isObject(value)) return fail("the routing");
-	exact(value, ["size", "picked", "arm", "cohort", "passed", "planAdvice"], "the routing");
+	exact(value, ["size", "picked", "arm", "cohort", "passed", "planAdvice", "experiments"], "the routing");
 	if (!Array.isArray(value.passed)) return fail("the routing's passed entries");
 	const picked = isObject(value.picked) ? value.picked : fail("the routed entry");
 	const routing: Routing = {
@@ -410,6 +441,14 @@ export function parseRouting(value: unknown): Routing {
 		}),
 		...(value.planAdvice === undefined ? {} : { planAdvice: flag(value.planAdvice, "the routing's plan advice") }),
 	};
+	if (value.experiments !== undefined) {
+		if (!isObject(value.experiments)) return fail("the routing's experiments");
+		routing.experiments = {};
+		for (const [id, arm] of Object.entries(value.experiments)) {
+			if (!id || id === "prototype" || id in Object.prototype) return fail("the routing's experiment ID");
+			routing.experiments[id] = text(arm, "the routing's experiment arm");
+		}
+	}
 	if ((routing.arm === null) !== (routing.cohort === null)) fail("the routing's arm and cohort go together");
 	const key = (e: RoutedModel) => `${e.harness}\0${e.model}\0${e.effort}`;
 	const passed = new Set(routing.passed.map(key));

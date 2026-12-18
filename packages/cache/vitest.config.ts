@@ -38,8 +38,8 @@ export default defineConfig({
 					}),
 					TASKS_RUNNER_TOKEN_SHA256: `${hash("runner")}\n`,
 					TASK_CACHE_EVENTS_TOKEN: "cache-test-token",
-					MBX_B2_KEY_ID: "MBX",
-					MBX_B2_KEY: "test-mbx-key",
+					MBX_R2_PARENT_KEY_ID: "MBX",
+					MBX_R2_API_TOKEN: "test-mbx-token",
 					NIX_SIGNING_KEY_PUBLIC:
 						"nix.test-1:OIcrHhDzzL2WqsV++6ETgBD4koUkHG5paGeNaCY+VnaLeHp3riERyN3avcSEjvzDzLWHopHaNY3hRM2R1EXThA==",
 					...signingKeys,

@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 
-import { AGY_LIMIT, EXHAUSTED, LIMIT, agyReset, codexReset } from "../packages/cli/src/limit";
+import {
+	AGY_LIMIT,
+	EXHAUSTED,
+	LIMIT,
+	RATE_LIMITED,
+	agyReset,
+	agyRetry,
+	codexReset,
+	retryAfter,
+} from "../packages/cli/src/limit";
 
 test("usage limits and spent balances match, and other limits do not", () => {
 	for (const message of [
@@ -81,6 +90,36 @@ test("Antigravity's quota reads from its API error: the reset's timestamp, else 
 	expect(agyReset(quota("quotaResetDelay:1h30m0.5s"), now)).toBe(now.getTime() + 5_400_500);
 	// A throttle names a retry delay instead.
 	expect(agyReset("Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:42s]]", now)).toBe(now.getTime() + 42_000);
+	// Only a throttle's delay is a retry; a spent quota waits for its reset.
+	expect(agyRetry("Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:1.5s]]", now)).toBe(now.getTime() + 1_500);
+	expect(agyRetry(quota("retryDelay:1s quotaResetDelay:3600s"), now)).toBeNull();
+	expect(agyRetry(quota("retryDelay:1s"), now)).toBeNull();
+	expect(agyRetry("Individual quota reached. retryDelay:1s Resets in 1h.", now)).toBeNull();
+	expect(agyRetry("Status: RESOURCE_EXHAUSTED", now)).toBeNull();
 	expect(agyReset(quota("quotaResetTimeStamp:soon"), now)).toBeNull();
 	expect(agyReset(quota(""), now)).toBeNull();
+});
+
+test("Antigravity's subscription quota is a limit, which resets its delay from now", () => {
+	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
+	const message =
+		"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 54h23m13s.";
+	expect(AGY_LIMIT.test(message)).toBe(true);
+	expect(agyReset(message, now)).toBe(now.getTime() + (54 * 3600 + 23 * 60 + 13) * 1000);
+});
+
+test("an OpenAI-style rate limit matches with its retry-after, and a bare retried 429 does not", () => {
+	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
+	const tpm =
+		"rate limit exceeded: Rate limit reached for gpt-6.3-astra in organization org-1 on tokens per min (TPM): Limit 30000, Used 29500, Requested 1200. Please try again in 1.845s. Visit https://platform.openai.com/account/rate-limits to learn more.";
+	expect(RATE_LIMITED.test(tpm)).toBe(true);
+	expect(RATE_LIMITED.test('{"error":{"code":"rate_limit_exceeded","message":"slow down"}}')).toBe(true);
+	expect(RATE_LIMITED.test("exceeded retry limit, last status: 429 Too Many Requests")).toBe(false);
+	expect(RATE_LIMITED.test("unexpected status 401 Unauthorized")).toBe(false);
+	expect(retryAfter(tpm, now)).toBe(now.getTime() + 1845);
+	expect(retryAfter("Please try again in 4.89s.", now)).toBe(now.getTime() + 4890);
+	expect(retryAfter("Please try again in 6m0s.", now)).toBe(now.getTime() + 360_000);
+	expect(retryAfter("Please try again later.", now)).toBeNull();
+	expect(retryAfter('{"message":"Please try again in 1.845s."}}', now)).toBe(now.getTime() + 1845);
+	expect(retryAfter("Please try again in 500ms", now)).toBe(now.getTime() + 500);
 });

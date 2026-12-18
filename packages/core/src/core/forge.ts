@@ -3,11 +3,14 @@
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
 import { SIZES, storedSize } from "./doc";
+import type { SpendStatus } from "./spend";
 import {
+	ACCEPTED_BY,
 	type CarriedRun,
 	type FindingOutcome,
 	type FindingRef,
 	parseCheckpoint,
+	parseReviewDecision,
 	type PostedCarry,
 	type PostedDispute,
 	type PostedRuling,
@@ -196,6 +199,8 @@ export interface Status {
 	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
 	 */
 	afkUnsure?: number;
+	/** Non-coordinator lifetime PR spend against its per-size cap, when Kixel Quest query access is configured. */
+	spend?: SpendStatus;
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
@@ -316,7 +321,7 @@ export interface PullTriage {
 export interface PullFiles extends Partial<PullTriage> {
 	number: number;
 	url: string;
-	/** Every path the PR adds, changes, or removes; a rename lists its new path. */
+	/** Every path the PR adds, changes, or removes; renames list the new path and, at GitHub's REST cap, the old path too. */
 	files: string[];
 }
 
@@ -447,6 +452,8 @@ export interface Forge {
 	held(sources: ClaimSources, branches: string[]): Promise<Answer<Holdings>>;
 	/** Polls of a PR's activity, starting from `options.since`. */
 	watch(pull: PullRequest, options: WatchOptions): Watch;
+	/** Polls of queued PRs' landing state until any merges, closes, leaves the queue, or moves its pinned head. */
+	watchLanding(pulls: PullRequest[], options: { deadline: number }): Watch;
 	/** A PR's title, body, comments, reviews, and review threads. */
 	view(pull: PullRequest): Promise<Answer<PullView>>;
 }
@@ -762,6 +769,20 @@ const statusFields = shape<Status>({
 	signals: list(shape<Signal>({ kind: oneOf(["finding", "decision"]), url: string, author: string, text: string })),
 	// A server older than this field sends none, which prints no `afk-unsure` line.
 	afkUnsure: maybe(count),
+	spend: maybe(
+		shape<SpendStatus>({
+			usd: (value, at) =>
+				typeof value === "number" && Number.isFinite(value) && value >= 0
+					? value
+					: fail(at, "a non-negative number"),
+			cap: (value, at) =>
+				typeof value === "number" && Number.isFinite(value) && value > 0
+					? value
+					: fail(at, "a positive number"),
+			size: nullable(oneOf(SIZES)),
+			exceeded: boolean,
+		}),
+	),
 	holds: list(
 		shape<HoldFact>({
 			label: string,
@@ -827,6 +848,11 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	repository: name,
 	number: count,
 	head: sha,
+	authorAccess: maybe(oneOf(["read", "write"] as const)),
+	changedRules: maybe(boolean),
+	changedCodeowners: maybe(boolean),
+	changedGithub: maybe(boolean),
+	decisions: maybe(list((value, _at, strict) => parseReviewDecision(value, strict))),
 	base: shape<ReviewRun["base"]>({ ref: name, sha }),
 	// A run that set no tier has none.
 	risk: maybe(
@@ -846,6 +872,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 		}),
 	),
 	outcome: oneOf(RUN_OUTCOMES),
+	acceptedBy: maybe(oneOf(ACCEPTED_BY)),
 	rounds: list(
 		shape<PostedRound>({
 			harness: name,

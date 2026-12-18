@@ -119,8 +119,17 @@ export interface PostedRisk {
 	riskFile: string | null;
 }
 
+/** Who accepted a `findings accepted` run: the maintainer via `--accept` or the in-review advisor. */
+export const ACCEPTED_BY = ["maintainer", "advisor"] as const;
+export type AcceptedBy = (typeof ACCEPTED_BY)[number];
+
 /** What every `quest review` run on a PR's head holds, whether its seats reviewed the head or it carries an earlier pass. */
 interface RunFields {
+	authorAccess?: "write" | "read";
+	changedCodeowners?: boolean;
+	changedGithub?: boolean;
+	changedRules?: boolean;
+	decisions?: (Required<Omit<PostedFinding, "severity">> & { seats: SeatRole[] })[];
 	repository: string;
 	number: number;
 	head: string;
@@ -129,6 +138,8 @@ interface RunFields {
 	/** Present only on a run an older `quest` posted, since `quest` classifies no risk tier. */
 	risk?: PostedRisk;
 	outcome: RunOutcome;
+	/** Present only on `findings accepted` runs; omitted by older CLIs, which read as `"maintainer"`. */
+	acceptedBy?: AcceptedBy;
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
 	/** The rules the run reviewed under, as its sender names them. */
@@ -139,7 +150,7 @@ interface RunFields {
 	 */
 	order?: number;
 	/**
-	 * GitHub node ID of the interim `unrecorded` status. An acceptance checkpoint requires this ID.
+	 * GitHub node ID of the review status. An acceptance checkpoint requires this ID.
 	 * If the head moved, the reviewed run and its carry share the status set on the moved head.
 	 * The carry identifies that head and its base. Only the reviewed run holds the checkpoint.
 	 */
@@ -204,7 +215,7 @@ export interface ReviewedRun extends RunFields {
 }
 
 /**
- * A `quest review --carry` run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
+ * A carried run, which ran no reviewer: its head carries the pass of an earlier reviewed head, so it holds
  * no rounds, and its outcome and risk are that review's.
  */
 export interface CarriedRun extends RunFields {
@@ -414,6 +425,22 @@ function postedRisk(value: unknown): PostedRisk {
 	};
 }
 
+/** Parse a flagged choice in an upload or a forge response. */
+export function parseReviewDecision(d: unknown, strict = true): NonNullable<ReviewRun["decisions"]>[number] {
+	const { isObject, fail, exact, text, oneOf } = review;
+	if (!isObject(d)) return fail("a decision");
+	if (strict) exact(d, ["path", "start", "end", "title", "body", "seats"], "a decision");
+	if (!Array.isArray(d.seats) || !d.seats.length || new Set(d.seats).size !== d.seats.length)
+		return fail("a decision's seats");
+	return {
+		path: text(d.path, "decision path"),
+		...review.lines(d.start, d.end, "a decision"),
+		title: text(d.title, "decision title"),
+		body: text(d.body, "decision body"),
+		seats: d.seats.map((seat) => oneOf(seat, SEATS, "decision seat")),
+	};
+}
+
 function reviewRun(value: unknown): ReviewRun {
 	const { fail, isObject, text, oneOf, exact, pull, repository } = review;
 	if (!isObject(value)) return fail("a run");
@@ -430,10 +457,16 @@ function reviewRun(value: unknown): ReviewRun {
 			"level",
 			"disputes",
 			"checkpoint",
+			"authorAccess",
+			"changedCodeowners",
+			"changedGithub",
+			"changedRules",
+			"decisions",
 			"rulesVersion",
 			"order",
 			"status",
 			"carried",
+			"acceptedBy",
 		],
 		"a run",
 	);
@@ -448,17 +481,28 @@ function reviewRun(value: unknown): ReviewRun {
 		base: { ref: text(base.ref, "a run's base branch"), sha: sha(base.sha, "a run's merge base") },
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 	};
+	if (value.authorAccess !== undefined)
+		fields.authorAccess = oneOf(value.authorAccess, ["write", "read"] as const, "author access");
+	for (const key of ["changedCodeowners", "changedGithub", "changedRules"] as const)
+		if (value[key] !== undefined) fields[key] = review.flag(value[key], key);
+	if (value.decisions !== undefined) {
+		if (!Array.isArray(value.decisions)) return fail("a run's decisions");
+		fields.decisions = value.decisions.map((d: unknown) => parseReviewDecision(d));
+	}
 	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) fields.order = ordinal(value.order, "a run's order");
 	if (value.status !== undefined) fields.status = text(value.status, "a run's status");
+	if (value.acceptedBy !== undefined) {
+		if (fields.outcome !== "findings accepted") fail("only an accepted run names who accepted it");
+		fields.acceptedBy = oneOf(value.acceptedBy, ACCEPTED_BY, "a run's acceptedBy");
+	}
 	if (fields.outcome === "passed with no local reviewer" && fields.risk?.tier !== "low")
 		fail("only a low head passes with no local reviewer");
 	if (value.carried !== undefined) return carriedRun(fields, value);
 	const run: ReviewedRun = { ...fields, rounds: value.rounds.map(postedRound) };
 	if (value.checkpoint !== undefined) {
-		if (run.outcome === "findings accepted" && !run.status)
-			fail("an acceptance checkpoint needs its interim status");
+		if (run.outcome === "findings accepted" && !run.status) fail("an acceptance checkpoint needs its status");
 		if (run.outcome === "passed with no local reviewer") fail("a run without reviewers holds a checkpoint");
 		run.checkpoint = parseCheckpoint(value.checkpoint);
 		// A retry can reuse a seat. An acceptance, however, must await its own status.

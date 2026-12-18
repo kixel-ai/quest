@@ -263,6 +263,17 @@ test("a breaking session lands with its outcome, read back through v_priced_sess
 	expect(await refused.text()).toContain("breaker verdict on role implementing");
 });
 
+test("an interactive session lands and reads back through v_priced_sessions", async () => {
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		records: [record({ session: "ad-hoc", role: "interactive", routing: null })],
+		breakages: [],
+	});
+	expect(await select("SELECT role FROM v_priced_sessions WHERE session = 'ad-hoc'")).toEqual([
+		{ role: "interactive" },
+	]);
+});
+
 test("a writing session's plan-advice draw lands in its routing and reads back as the PR's draw", async () => {
 	const routing = (planAdvice: unknown) => ({ ...record().routing, planAdvice });
 	await postTwice(INGEST.records.path, {
@@ -368,6 +379,69 @@ test("only admitted runs require a push decision and a failed lookup writes noth
 	expect(await read("SELECT push_verified FROM v_review_runs WHERE number = 71")).toEqual([{ push_verified: false }]);
 });
 
+test("only current writers recover verified decisions scoped to an admitted PR", async () => {
+	const get = (token: string, id = QUEST_ID, number = 73, query = "") =>
+		fetch(`${origin}/ingest/review-decisions?repositoryId=${id}&number=${number}${query}`, {
+			headers: { Authorization: `Bearer ${token}` },
+		});
+	expect((await get(QUERY_TOKEN)).status).toBe(401);
+	expect((await get(READER_TOKEN)).status).toBe(403);
+	expect((await get(OUTAGE_TOKEN)).status).toBe(503);
+	expect((await get(TOKEN, 1)).status).toBe(403);
+	expect((await get(TOKEN, QUEST_ID, 0)).status).toBe(400);
+	expect((await get(TOKEN, QUEST_ID, 73, "&unrecorded=0")).status).toBe(400);
+	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 73,
+		head: sha(73),
+		base: { ref: "main", sha: sha(1) },
+		outcome: "findings accepted",
+		rounds: [],
+		carried: { from: sha(70), reason: "same diff" },
+	};
+	const send = (status: string, fields: object, token = TOKEN) =>
+		postTwice(
+			INGEST.reviews.path,
+			{ repositoryId: QUEST_ID, runs: [{ ...run, status, ...fields }], outcomes: [] },
+			token,
+		);
+	await send("private", { decisions }, READER_TOKEN);
+	await send("old", {});
+	await send("propagated", { decisions: [] });
+	await send("known", { decisions });
+	await send("other", { number: 74, decisions });
+	// Existing CLIs omit `unrecorded=1` and never see pre-upload rows.
+	const response = await get(TOKEN);
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(await response.json()).toEqual([
+		{ head: run.head, status: "propagated", decisions: [] },
+		{ head: run.head, status: "known", decisions },
+	]);
+	// Upgraded CLIs pass `unrecorded=1` to also see pre-upload verified rows.
+	const withHistorical = await get(TOKEN, QUEST_ID, 73, "&unrecorded=1");
+	expect(withHistorical.headers.get("Cache-Control")).toBe("no-store");
+	expect(await withHistorical.json()).toEqual([
+		{ head: run.head, status: "old", decisions: null },
+		{ head: run.head, status: "propagated", decisions: [] },
+		{ head: run.head, status: "known", decisions },
+	]);
+});
+
+test("merge picks are explicit, admitted by name and ID, and replaced in pick order", async () => {
+	const path = INGEST.merges.path;
+	const pick = { repository: "kixel-ai/quest", number: 7, head: sha(7), mode: "auto_merge", at: iso(NOW) };
+	const send = (...picks: unknown[]) => post(path, { repositoryId: QUEST_ID, picks });
+	expect((await send({ ...pick, mode: "unknown" })).status).toBe(400);
+	expect((await send({ ...pick, repository: "other/repo" })).status).toBe(422);
+	expect((await send(pick, { ...pick, repository: "other/repo" })).status).toBe(400);
+	expect((await send({ ...pick, mode: "manual", at: iso(NOW + 1), rulesVersion: "v2" })).status).toBe(200);
+	expect((await send(pick)).status).toBe(200);
+	expect(await read("SELECT mode,rules_version FROM merge_picks WHERE number=7")).toEqual([
+		{ mode: "manual", rules_version: "v2" },
+	]);
+});
+
 test("reviews land as runs, rounds, findings, notes, and outcomes", async () => {
 	const finding = (title: string, severity = "high") => ({
 		path: "src/a.ts",
@@ -389,6 +463,11 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		repository: "kixel-ai/quest",
 		number: 7,
 		head: sha(7),
+		decisions: [{ path: "src/a.ts", start: 3, end: 5, title: "Choose", body: "Which?", seats: ["pick", "second"] }],
+		authorAccess: "read",
+		changedRules: true,
+		changedGithub: false,
+		changedCodeowners: true,
 		base: { ref: "main", sha: sha(1) },
 		risk: { tier: "medium", reason: "touches the CLI", classified: "low", classifier: null, riskFile: "none" },
 		outcome: "findings open",
@@ -454,6 +533,21 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 			finding_supersessions: 1,
 		},
 	});
+	for (const table of ["v_review_runs", "verified_review_runs"]) {
+		expect(
+			await read(
+				`SELECT decisions,author_access,changed_rules,changed_github,changed_codeowners FROM ${table} WHERE number = 7 AND carried_from IS NULL`,
+			),
+		).toEqual([
+			{
+				decisions: JSON.stringify(run.decisions),
+				author_access: "read",
+				changed_rules: true,
+				changed_github: false,
+				changed_codeowners: true,
+			},
+		]);
+	}
 	expect(
 		await read(
 			"SELECT repository_id, run, tier, classified, level, risk_file, host FROM v_review_runs WHERE number = 7 AND carried_from IS NULL",
@@ -595,6 +689,69 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		{ session: "older", round: 1, finding: 1, outcome: "superseded" },
 		{ session: "older", round: 1, finding: 2, outcome: "fixed" },
 		{ session: "unordered", round: 1, finding: 1, outcome: "" },
+	]);
+
+	// The advisor can accept an earlier revision after dismissing every finding. No deferral names it.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [{ ...seated("resolved", 500, ["dismissed"]), outcome: "findings accepted", status: "SC_resolved" }],
+		outcomes: [{ ...outcome, number: 8, session: "resolved", round: 1, outcome: "refuted" }],
+	});
+	expect(
+		await read("SELECT review_order FROM verified_review_runs FINAL WHERE review_status = 'SC_resolved'"),
+	).toEqual([{ review_order: 500 }]);
+	expect((await effective(8)).find((row) => row.session === "newer")).toMatchObject({ outcome: "superseded" });
+
+	// Quoting advisor advice in --accept doesn't make it an advisor acceptance.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [{ ...seated("manual", undefined, ["deferred"]), outcome: "findings accepted", status: "SC_manual" }],
+		outcomes: [
+			{
+				...outcome,
+				number: 8,
+				session: "manual",
+				round: 1,
+				outcome: "deferred",
+				reason: "Advisor (Accept): benign.",
+			},
+		],
+	});
+	expect(
+		await read(
+			"SELECT review_status, accepted_by FROM v_review_runs WHERE number = 8 AND review_status IS NOT NULL ORDER BY review_status",
+		),
+	).toEqual([
+		{ review_status: "SC_manual", accepted_by: "maintainer" },
+		{ review_status: "SC_resolved", accepted_by: "advisor" },
+	]);
+
+	// A sender's explicit acceptor wins over the order the fallback infers from.
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [
+			{
+				...seated("explicit-maintainer", 600, ["deferred"]),
+				outcome: "findings accepted",
+				acceptedBy: "maintainer",
+				status: "SC_explicit_maintainer",
+			},
+			{
+				...seated("explicit-advisor", undefined, ["dismissed"]),
+				outcome: "findings accepted",
+				acceptedBy: "advisor",
+				status: "SC_explicit_advisor",
+			},
+		],
+		outcomes: [],
+	});
+	expect(
+		await read(
+			"SELECT review_status, accepted_by FROM v_review_runs WHERE review_status LIKE 'SC_explicit_%' ORDER BY review_status",
+		),
+	).toEqual([
+		{ review_status: "SC_explicit_advisor", accepted_by: "advisor" },
+		{ review_status: "SC_explicit_maintainer", accepted_by: "maintainer" },
 	]);
 });
 
@@ -808,19 +965,18 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		rulesVersion: "v1",
 	};
 	expect(await postTwice(INGEST.decisions.path, { decisions: [decision] })).toEqual({ rows: { decisions: 1 } });
-	expect(
-		await select("SELECT harness, ordinal, answer, prompts, answer_ms, dialog_id, disputes FROM decisions FINAL"),
-	).toEqual([
-		{
-			harness: "claude",
-			ordinal: 1,
-			answer: "agreed",
-			prompts: 2,
-			answer_ms: 5000,
-			dialog_id: null,
-			disputes: "[]",
-		},
-	]);
+	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, dialog_id FROM decisions FINAL")).toEqual(
+		[
+			{
+				harness: "claude",
+				ordinal: 1,
+				answer: "agreed",
+				prompts: 2,
+				answer_ms: 5000,
+				dialog_id: null,
+			},
+		],
+	);
 	// A sender naming the prompt stores it; an unasked decision names none, and an empty one is refused.
 	expect(
 		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, index: 3, dialogId: "toolu_01" }] }),
@@ -828,6 +984,10 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 	expect(await select("SELECT dialog_id FROM decisions FINAL WHERE ordinal = 3")).toEqual([
 		{ dialog_id: "toolu_01" },
 	]);
+	// An ad-hoc session's decision lands under the interactive role.
+	const interactive = { ...decision, index: 4, actor: { ...decision.actor, role: "interactive" } };
+	expect(await postTwice(INGEST.decisions.path, { decisions: [interactive] })).toEqual({ rows: { decisions: 1 } });
+	expect(await select("SELECT role FROM decisions FINAL WHERE ordinal = 4")).toEqual([{ role: "interactive" }]);
 	expect((await post(INGEST.decisions.path, { decisions: [{ ...decision, dialogId: "" }] })).status).toBe(400);
 	const unasked = {
 		...decision,
@@ -838,21 +998,14 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		load: { prompts: 2, waiting: 1, answerMs: null },
 	};
 	expect((await post(INGEST.decisions.path, { decisions: [{ ...unasked, dialogId: "toolu_01" }] })).status).toBe(400);
-	// Older senders' empty legacy fields still land; a ruling, which no column stores any more, is refused.
+	for (const legacy of [{ outcome: null }, { disputes: [] }, { category: "review-dispute" }]) {
+		expect((await post(INGEST.decisions.path, { decisions: [{ ...decision, ...legacy }] })).status).toBe(400);
+	}
 	expect(
-		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, outcome: null, disputes: [] }] }),
-	).toEqual({ rows: { decisions: 1 } });
-	const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
-	const ruling = {
-		roundId: "claude:s1:2",
-		finding: 1,
-		reviewer: seat,
-		writer: seat,
-		ruledBy: "level",
-		sidedWith: "writer",
-	};
-	const disputed = { ...decision, index: 2, category: "review-dispute", disputes: [ruling] };
-	expect((await post(INGEST.decisions.path, { decisions: [disputed] })).status).toBe(400);
+		await select(
+			"SELECT name FROM system.columns WHERE database = 'quest' AND table = 'decisions' AND name = 'disputes'",
+		),
+	).toEqual([]);
 
 	const at = NOW / 1000 - 60;
 	const quota = {
@@ -1504,4 +1657,80 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	]);
 	await postTwice(INGEST.reviews.path, upload("SC_retry", 6));
 	expect((await progress()).map((row) => row.status).sort()).toEqual(["SC_retry", "SC_writer", null]);
+});
+
+test("session ingest merges legacy, concurrent and mixed assignments without changing scalar arms", async () => {
+	const legacy = { "m-writer-effort": "A" };
+	const concurrent = { "review-shift": "nominal", breaker: "control" };
+	const routing = record().routing;
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		breakages: [],
+		records: [
+			record({ session: "exp1", pulls: [81] }),
+			record({
+				session: "exp2",
+				pulls: [82],
+				routing: { ...routing, arm: null, cohort: null, experiments: concurrent },
+			}),
+			record({ session: "exp3", pulls: [83], routing: { ...routing, experiments: concurrent } }),
+		],
+	});
+	for (const source of ["sessions FINAL", "v_sessions", "v_priced_sessions", "ui_writer_pulls"]) {
+		const writer = source === "ui_writer_pulls";
+		expect(
+			await select(
+				`SELECT arm,cohort,experiments FROM ${source} WHERE ${writer ? "number IN (81,82,83) ORDER BY number" : "session IN ('exp1','exp2','exp3') ORDER BY session"}`,
+			),
+		).toEqual([
+			{ arm: "A", cohort: routing.cohort, experiments: legacy },
+			{ arm: null, cohort: null, experiments: concurrent },
+			{ arm: "A", cohort: routing.cohort, experiments: { ...legacy, ...concurrent } },
+		]);
+	}
+});
+
+// Last, since its rounds would otherwise show up in earlier whole-table reads.
+test("review-decisions?unrecorded=1 only adds non-open runs without recorded decisions", async () => {
+	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];
+	const run = { repository: "kixel-ai/quest", number: 75, head: sha(75), base: { ref: "main", sha: sha(1) } };
+	const open = (session: string) => ({
+		outcome: "findings open",
+		rounds: [
+			{
+				harness: "codex",
+				model: "gpt-5",
+				effort: "high",
+				seat: "pick",
+				session,
+				round: 1,
+				score: 6,
+				rationale: "bug",
+				findings: [{ path: "a.ts", start: 1, end: 1, severity: "high", title: "Bug", body: "Fix." }],
+				notes: [],
+			},
+		],
+	});
+	const carried = { outcome: "findings accepted", rounds: [], carried: { from: sha(70), reason: "same diff" } };
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: QUEST_ID,
+		runs: [
+			{ ...run, ...carried, status: "old" },
+			{ ...run, ...open("open-75"), status: "open", decisions },
+			{ ...run, ...open("open-old-75"), status: "open-old" },
+		],
+		outcomes: [],
+	});
+	const get = async (query: string) => {
+		const response = await fetch(`${origin}/ingest/review-decisions?repositoryId=${QUEST_ID}&number=75${query}`, {
+			headers: { Authorization: `Bearer ${TOKEN}` },
+		});
+		expect(response.status).toBe(200);
+		return response.json();
+	};
+	expect(await get("")).toEqual([{ head: run.head, status: "open", decisions }]);
+	expect(await get("&unrecorded=1")).toEqual([
+		{ head: run.head, status: "old", decisions: null },
+		{ head: run.head, status: "open", decisions },
+	]);
 });

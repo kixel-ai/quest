@@ -1,0 +1,260 @@
+// How the own queue tells GitHub a squash landed: head branches moved before the base, so GitHub marks the PRs merged,
+// and the issues a closed PR links as closing closed on the default branch, against the shared fake GitHub
+// (test/land-shared.ts), whose upstream replays ref updates in order as GitHub does.
+
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { describe, expect, test } from "bun:test";
+
+import { git, queued, queueSetup, questOnPath, report } from "./land-shared";
+
+questOnPath();
+
+/** The upstream branches each push moved, in order, as the fake's ref log records them. */
+function moves(origin: string): string[] {
+	return readFileSync(join(origin, "ref-log"), "utf8")
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => line.split(" ")[2])
+		.filter((ref) => /^refs\/heads\/(main|topic-\d+)$/.test(ref));
+}
+
+/** Run passes until the queue lands nothing more, reporting each candidate's build as passing. */
+async function drain(context: ReturnType<typeof queueSetup>): Promise<void> {
+	for (let pass = 0; pass < 10; pass++) {
+		if (queued(context.forge)) report(context.forge, "SUCCESS");
+		const lines = await context.pass();
+		if (lines.length === 0 && !queued(context.forge)) return;
+	}
+	throw new Error("the queue did not settle");
+}
+
+describe("the own queue's landing on GitHub", () => {
+	test("moves a same-repository head to its squash before the base, so GitHub marks the PR merged", async () => {
+		const context = queueSetup();
+		const { forge, pass } = context;
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect([one.merged, one.head, forge.main()]).toEqual([true, tested, tested]);
+		expect(moves(forge.origin).slice(-2)).toEqual(["refs/heads/topic-1", "refs/heads/main"]);
+	});
+
+	test("marks every same-repository member of a batch merged at its own landed commit", async () => {
+		const context = queueSetup({ batch: 2 });
+		const { forge, pass } = context;
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const two = forge.pull("Two", { "two.txt": "2\n" });
+		await pass();
+		const tip = queued(forge)!;
+		const first = git(forge.origin, "rev-parse", `${tip}^`);
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1", "landed 2"]);
+		expect([one.merged, one.head]).toEqual([true, first]);
+		expect([two.merged, two.head]).toEqual([true, tip]);
+		expect(moves(forge.origin).slice(-3)).toEqual(["refs/heads/topic-1", "refs/heads/topic-2", "refs/heads/main"]);
+	});
+
+	test("puts moved heads back on their tested commits when the base moves under the landing", async () => {
+		const context = queueSetup();
+		const { forge, pass, hooks } = context;
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const pin = one.head!;
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		// The base moves after the head did, as the base push's token is minted.
+		let tokens = 0;
+		hooks.token = () => {
+			if (++tokens !== 2) return;
+			expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(tested);
+			forge.advance({ "race.txt": "new\n" });
+		};
+		expect(await pass()).toEqual(["rebuilding 1"]);
+		hooks.token = undefined;
+		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(pin);
+		expect([one.closed, one.merged]).toEqual([undefined, undefined]);
+		await drain(context);
+		expect(one.merged).toBe(true);
+	});
+
+	test("a restart between a head's move and the base push restores the head, then lands the candidate", async () => {
+		const { forge, pass, hooks } = queueSetup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		let tokens = 0;
+		hooks.token = () => {
+			if (++tokens === 2) throw new Error("stopped before the base push");
+		};
+		await expect(pass()).rejects.toThrow("stopped before the base push");
+		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(tested);
+		expect(forge.main()).not.toBe(tested);
+		hooks.token = undefined;
+		const moved = moves(forge.origin).length;
+		expect(await pass()).toEqual(["landed 1"]);
+		// The resumed pass first put the head back, then landed it again, head before base.
+		expect(moves(forge.origin).slice(moved)).toEqual([
+			"refs/heads/topic-1",
+			"refs/heads/topic-1",
+			"refs/heads/main",
+		]);
+		expect(git(forge.origin, "rev-parse", "refs/heads/topic-1")).toBe(tested);
+		expect(one.merged).toBe(true);
+	});
+
+	test("closes a fork PR's linked issues as completed when it lands on the default branch", async () => {
+		const { forge, pass } = queueSetup();
+		forge.repo.issues.push(
+			{ number: 50, title: "Bug", author: "friend" },
+			{ number: 51, title: "Done", author: "friend", closed: true, reason: "not_planned" },
+		);
+		const fork = forge.pull("Fork", { "f.txt": "f\n" }, { contributor: "friend", edits: false });
+		fork.closes = [50, 51];
+		await pass();
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect([fork.closed, fork.merged]).toEqual([true, undefined]);
+		expect(forge.repo.issues.map(({ closed, reason }) => [closed, reason])).toEqual([
+			[true, "completed"],
+			[true, "not_planned"],
+		]);
+	});
+
+	test("closes a long-lived head's linked issues, and a merged PR's through GitHub alone", async () => {
+		const { forge, pass } = queueSetup({ batch: 2 });
+		forge.repo.issues.push({ number: 50, title: "A", author: "a" }, { number: 51, title: "B", author: "b" });
+		const kept = forge.pull("Kept", { "k.txt": "k\n" });
+		const moved = forge.pull("Moved", { "m.txt": "m\n" });
+		kept.closes = [50];
+		moved.closes = [51];
+		forge.repo.branchRules = { "topic-1": [{ type: "non_fast_forward", ruleset_id: 2 }] };
+		await pass();
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1", "landed 2"]);
+		expect([kept.closed, kept.merged, moved.merged]).toEqual([true, undefined, true]);
+		expect(forge.repo.issues.map(({ closed }) => closed)).toEqual([true, true]);
+	});
+
+	test("never closes linked issues for a landing on another branch than the default", async () => {
+		const { forge, pass, intercept } = queueSetup();
+		// The queue watches main as a release branch, while another is the default.
+		intercept.push((url, real) =>
+			url.endsWith("/repos/upstream/project")
+				? real().then(async (response) =>
+						Response.json({ ...((await response.json()) as object), default_branch: "trunk" }),
+					)
+				: undefined,
+		);
+		forge.repo.issues.push({ number: 50, title: "Bug", author: "friend" });
+		const fork = forge.pull("Fork", { "f.txt": "f\n" }, { contributor: "friend", edits: false });
+		fork.closes = [50];
+		await pass();
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(fork.closed).toBe(true);
+		expect(forge.repo.issues[0].closed).toBeUndefined();
+	});
+
+	test("names a pick's closing issues in its squash, and rebuilds when they change before the landing", async () => {
+		const { forge, pass, hooks } = queueSetup();
+		forge.repo.issues.push({ number: 50, title: "A", author: "a" }, { number: 51, title: "B", author: "b" });
+		const fork = forge.pull("Fork", { "f.txt": "f\n" }, { contributor: "friend", edits: false });
+		fork.closes = [50];
+		await pass();
+		expect(git(forge.origin, "log", "-1", "--format=%B", queued(forge)!)).toContain(
+			"\n\nCloses upstream/project#50",
+		);
+		report(forge, "SUCCESS");
+		// The author links another issue after the build.
+		fork.closes = [50, 51];
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(forge.repo.issues.map(({ closed }) => closed)).toEqual([undefined, undefined]);
+		await pass();
+		expect(git(forge.origin, "log", "-1", "--format=%B", queued(forge)!)).toContain(
+			"Closes upstream/project#50\nCloses upstream/project#51",
+		);
+		report(forge, "SUCCESS");
+		hooks.token = undefined;
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(forge.repo.issues.map(({ closed }) => closed)).toEqual([true, true]);
+	});
+
+	test("a PR closed while the landing moves heads gives the candidate up, restoring the heads it moved", async () => {
+		const { forge, pass, hooks } = queueSetup({ batch: 2 });
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const two = forge.pull("Two", { "two.txt": "2\n" });
+		const pin = one.head!;
+		await pass();
+		const base = forge.main();
+		report(forge, "SUCCESS");
+		// A maintainer closes Two as One's head moves.
+		hooks.token = () => void (two.closed = true);
+		expect(await pass()).toEqual(["refused 2"]);
+		expect(forge.main()).toBe(base);
+		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(pin);
+		expect([one.closed, one.head]).toEqual([undefined, pin]);
+	});
+
+	test("a head push GitHub took whose answer was lost is still restored when the base never moves", async () => {
+		const { forge, queue, pass, hooks } = queueSetup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const pin = one.head!;
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		// The head's push reports a failure, though GitHub took it, as the queue finds when it reads the branch.
+		const hook = join(forge.origin, "hooks", "pre-receive");
+		writeFileSync(hook, `#!/bin/sh\ngrep -q ' refs/heads/topic-1$' && exit 1\nexit 0\n`, { mode: 0o755 });
+		const read = queue.read;
+		queue.read = async (root, args) => {
+			if (args[0] === "ls-remote" && args.includes("refs/heads/topic-1") && existsSync(hook)) {
+				rmSync(hook);
+				git(forge.origin, "update-ref", "refs/heads/topic-1", tested, pin);
+			}
+			return read(root, args);
+		};
+		// The base moves before its push.
+		let tokens = 0;
+		hooks.token = () => void (++tokens === 2 && forge.advance({ "race.txt": "new\n" }));
+		expect(await pass()).toEqual(["rebuilding 1"]);
+		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(pin);
+		expect([one.closed, one.head]).toEqual([undefined, pin]);
+	});
+
+	test("a PR closed while another's moved head is still lagging gives the candidate up", async () => {
+		const { forge, pass, intercept } = queueSetup({ batch: 2 });
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		const two = forge.pull("Two", { "two.txt": "2\n" });
+		const pins = [one.head!, two.head!];
+		await pass();
+		const base = forge.main();
+		const tip = queued(forge)!;
+		report(forge, "SUCCESS");
+		// GitHub shows Two at its old head once after its move, as a maintainer closes One.
+		let lagged = false;
+		intercept.push((url, real) => {
+			if (lagged || !url.endsWith("/graphql")) return;
+			return real().then(async (response) => {
+				const body = (await response.json()) as { data?: { node?: { number?: number; headRefOid?: string } } };
+				const node = body.data?.node;
+				if (node?.number === 2 && node.headRefOid === tip) {
+					lagged = true;
+					node.headRefOid = pins[1];
+					one.closed = true;
+				}
+				return Response.json(body);
+			});
+		});
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(lagged).toBe(true);
+		expect(forge.main()).toBe(base);
+		expect(["topic-1", "topic-2"].map((branch) => forge.ref("upstream/project", `refs/heads/${branch}`))).toEqual(
+			pins,
+		);
+	});
+});

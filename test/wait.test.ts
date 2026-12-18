@@ -7,7 +7,10 @@ import { expect, test } from "bun:test";
 import { main } from "../packages/cli/src/main";
 import { InputError } from "../packages/core/src/core";
 import { pullRequest } from "../packages/cli/src/github";
-import { WaitTimeout } from "../packages/cli/src/wait";
+import { LAND_POLL, waitForLanding, WaitTimeout } from "../packages/cli/src/wait";
+import { reading } from "../packages/core/src/github/client";
+import { GitHubForge } from "../packages/core/src/github/forge";
+import { pin } from "../packages/core/src/github/land";
 import {
 	A,
 	B,
@@ -1205,4 +1208,261 @@ test("a later failing optional check cannot name the aggregate required pass", a
 	expect(lines).toHaveLength(2);
 	expect(lines[0]).toMatch(/^2026-10-07T12:08:00Z check:failed optional /);
 	expect(lines[1]).toMatch(/^2026-10-07T12:08:00Z checks:passed check /);
+});
+
+function landingFixture(
+	polls: Record<string, Record<string, unknown>>[],
+	options: {
+		activity?: unknown[];
+		protected?: string[];
+		ruled?: string[];
+	} = {},
+) {
+	const sleeps: number[] = [];
+	const queries: string[] = [];
+	const restCalls: string[] = [];
+	let clock = Date.parse(POINT);
+	let index = 0;
+	const deps = reading({
+		token: "test-token",
+		quota: "wait",
+		now: () => clock,
+		warn: () => {},
+		sleep: async (ms: number) => {
+			sleeps.push(ms);
+			clock += ms;
+		},
+		fetch: async (url: string | URL | Request, init?: RequestInit) => {
+			const parsed = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
+			if (parsed.pathname === "/graphql") {
+				const body = JSON.parse(String(init?.body ?? "{}")) as { query?: string };
+				queries.push(body.query ?? "");
+				const data = polls[Math.min(index++, polls.length - 1)]!;
+				return response({ data: { repository: data } });
+			}
+			const path = `${parsed.pathname}${parsed.search}`;
+			restCalls.push(path);
+			if (parsed.pathname.endsWith("/activity")) {
+				return response(options.activity ?? []);
+			}
+			if (parsed.pathname.includes("/rules/branches/")) {
+				const rules = options.ruled?.length
+					? [
+							{
+								type: "required_status_checks",
+								parameters: {
+									required_status_checks: options.ruled.map((context) => ({
+										context,
+										integration_id: null,
+									})),
+								},
+							},
+						]
+					: [];
+				return response(rules);
+			}
+			if (parsed.pathname.includes("/branches/")) {
+				const checks = options.protected?.map((context) => ({ context, app_id: null })) ?? [];
+				return response({
+					protected: checks.length > 0,
+					protection: { required_status_checks: { checks } },
+				});
+			}
+			throw new Error(`unexpected landing fixture request: ${path}`);
+		},
+	});
+	return { deps, sleeps, queries, restCalls };
+}
+
+function landingPull(number: number, overrides: Record<string, unknown> = {}) {
+	const head = typeof overrides.headRefOid === "string" ? overrides.headRefOid : A;
+	return {
+		url: `https://github.com/example/project/pull/${number}`,
+		state: "OPEN",
+		baseRefName: "main",
+		headRefOid: head,
+		headRefName: `feature/p${number}`,
+		headRepository: { nameWithOwner: "contributor/fork" },
+		mergeable: "MERGEABLE",
+		mergedAt: null,
+		closedAt: null,
+		mergedBy: null,
+		autoMergeRequest: { enabledAt: POINT, commitBody: pin(head), enabledBy: { login: "maintainer" } },
+		mergeQueueEntry: null,
+		commits: { nodes: [{ commit: { oid: head, statusCheckRollup: null } }] },
+		...overrides,
+	};
+}
+
+function landingCheck(
+	name: string,
+	conclusion: string,
+	{ required = false, url = `https://github.com/example/project/actions/runs/1/job/${name}` } = {},
+) {
+	return {
+		__typename: "CheckRun",
+		databaseId: 1,
+		name,
+		status: "COMPLETED",
+		conclusion,
+		detailsUrl: url,
+		isRequired: required,
+		checkSuite: { databaseId: 10, app: { databaseId: 15368 }, workflowRun: null },
+	};
+}
+
+test("wait --land batches multiple PRs and wakes on merge and unqueued with no cursor", async () => {
+	const pr2 = { owner: "example", repo: "project", number: 2 };
+	const pr3 = { owner: "example", repo: "project", number: 3 };
+	const fixture = landingFixture([
+		{
+			p1: landingPull(1),
+			p2: landingPull(2, {
+				autoMergeRequest: null,
+				mergeQueueEntry: { state: "QUEUED" },
+			}),
+			p3: landingPull(3),
+		},
+		{
+			p1: landingPull(1, { state: "MERGED", mergedAt: LATER, mergedBy: { login: "moq-bot" } }),
+			p2: landingPull(2, {
+				autoMergeRequest: null,
+				mergeQueueEntry: { state: "QUEUED" },
+			}),
+			p3: landingPull(3, { autoMergeRequest: null }),
+		},
+	]);
+	const lines = await waitForLanding(
+		[pr, pr2, pr3, pr],
+		{},
+		{ choose: async () => new GitHubForge(fixture.deps) },
+		fixture.deps,
+	);
+	expect(fixture.queries).toHaveLength(2);
+	expect(fixture.queries[0]).toContain("p1: pullRequest(number: 1)");
+	expect(fixture.queries[0]).toContain("p2: pullRequest(number: 2)");
+	expect(fixture.queries[0]).toContain("p3: pullRequest(number: 3)");
+	expect(fixture.sleeps).toEqual([LAND_POLL]);
+	expect(fixture.restCalls).toEqual([]);
+	expect(lines).toEqual([
+		`${LATER} merged moq-bot https://github.com/example/project/pull/1`,
+		`${new Date(Date.parse(POINT) + LAND_POLL).toISOString()} unqueued - https://github.com/example/project/pull/3`,
+	]);
+});
+
+test("wait --land reports closed, unqueued, and moved auto-merge pins", async () => {
+	const prs = [1, 2, 3].map((number) => ({ owner: "example", repo: "project", number }));
+	const fixture = landingFixture([
+		{
+			p1: landingPull(1, { state: "CLOSED", closedAt: LATER }),
+			p2: landingPull(2, { autoMergeRequest: null }),
+			p3: landingPull(3, {
+				headRefOid: B,
+				autoMergeRequest: { enabledAt: POINT, commitBody: pin(A), enabledBy: { login: "alice" } },
+			}),
+		},
+	]);
+	const lines = await waitForLanding(prs, {}, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
+	expect(lines).toEqual([
+		`${LATER} closed - https://github.com/example/project/pull/1`,
+		`${new Date(Date.parse(POINT)).toISOString()} unqueued - https://github.com/example/project/pull/2`,
+		`${POINT} auto-merge:moved alice https://github.com/example/project/pull/3/commits/${A}`,
+	]);
+});
+
+test("wait --land detects moved heads on unpinned auto-merge using a cached activity lookup", async () => {
+	const unpinned = { enabledAt: POINT, commitBody: "", enabledBy: { login: "alice" } };
+	const fixture = landingFixture(
+		[
+			{ p1: landingPull(1, { headRefOid: A, autoMergeRequest: unpinned }) },
+			{ p1: landingPull(1, { headRefOid: B, autoMergeRequest: unpinned }) },
+		],
+		{
+			activity: [pushed(A, "2026-10-07T11:55:00Z")],
+		},
+	);
+	const lines = await waitForLanding([pr], {}, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
+	expect(fixture.sleeps).toEqual([LAND_POLL]);
+	expect(fixture.restCalls).toEqual(["/repos/contributor/fork/activity?ref=feature%2Fp1&per_page=100"]);
+	expect(lines).toEqual([`${POINT} auto-merge:moved alice https://github.com/example/project/pull/1/commits/${A}`]);
+});
+
+test("wait --land wakes unpinned armed PRs on conflicts and required check failures, but not optional failures or pinned PRs", async () => {
+	const prs = [1, 2, 3, 4].map((number) => ({ owner: "example", repo: "project", number }));
+	const unpinned = { enabledAt: POINT, commitBody: "", enabledBy: { login: "alice" } };
+	const rollup = (nodes: unknown[]) => ({
+		nodes: [{ commit: { oid: A, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes } } } }],
+	});
+	const fixture = landingFixture(
+		[
+			{
+				p1: landingPull(1, { autoMergeRequest: unpinned, mergeable: "CONFLICTING" }),
+				p2: landingPull(2, {
+					autoMergeRequest: unpinned,
+					commits: rollup([
+						landingCheck("lint", "FAILURE"),
+						landingCheck("check", "SUCCESS", { required: true }),
+					]),
+				}),
+				p3: landingPull(3, {
+					autoMergeRequest: unpinned,
+					commits: rollup([landingCheck("check", "FAILURE", { required: true })]),
+				}),
+				p4: landingPull(4, {
+					mergeable: "CONFLICTING",
+					commits: rollup([landingCheck("check", "FAILURE", { required: true })]),
+				}),
+			},
+		],
+		{
+			activity: [pushed(A, "2026-10-07T11:55:00Z")],
+			protected: ["check"],
+		},
+	);
+	const lines = await waitForLanding(prs, {}, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
+	const now = new Date(Date.parse(POINT)).toISOString();
+	expect(lines).toEqual([
+		`${now} merge_conflict - https://github.com/example/project/pull/1`,
+		`${now} checks:failed check https://github.com/example/project/actions/runs/1/job/check`,
+	]);
+	// Branch protection is read once per repository/branch across all unpinned PRs.
+	expect(fixture.restCalls.filter((path) => path.includes("/branches/"))).toEqual([
+		`${base}/branches/main`,
+		`${base}/rules/branches/main?per_page=100`,
+	]);
+});
+
+test("wait --land times out with no cursor", async () => {
+	const fixture = landingFixture([{ p1: landingPull(1) }]);
+	let caught: unknown;
+	try {
+		await waitForLanding(
+			[pr],
+			{ timeout: 60 },
+			{ choose: async () => new GitHubForge(fixture.deps) },
+			fixture.deps,
+		);
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(WaitTimeout);
+	expect((caught as WaitTimeout).cursor).toBeUndefined();
+});
+
+test("quest wait rejects multiple PRs without --land and --since with --land", async () => {
+	const run = async (args: string[]) => {
+		const err: string[] = [];
+		const code = await main(args, { stdout: () => {}, stderr: (line) => err.push(line) });
+		return { code, err: err.join("") };
+	};
+	const multi = await run([
+		"wait",
+		"https://github.com/example/project/pull/1",
+		"https://github.com/example/project/pull/2",
+	]);
+	expect(multi.code).toBe(2);
+	expect(multi.err).toContain("--land");
+	const since = await run(["wait", "--land", "--since", POINT, "https://github.com/example/project/pull/1"]);
+	expect(since.code).toBe(2);
+	expect(since.err).toContain("--since");
 });

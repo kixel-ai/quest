@@ -2,16 +2,22 @@
 // generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
 
 import { type Connection, exec } from "../src/shared/clickhouse";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 import { admit, repositoryId } from "./seed";
 
 /** A writer experiment available only to seeded dashboard queries. */
 export const syntheticWriter = {
-	cohort: "fixture-writer",
+	id: "fixture-writer",
+	surface: "writer",
+	hashPrefix: "",
 	control: "A",
-	arms: { A: 64, B: 192 },
+	arms: [
+		{ arm: "A", share: 64, label: "Control" },
+		{ arm: "B", share: 192, label: "Pilot" },
+	],
 	sizes: ["M"],
 	start: "2026-12-01",
-};
+} as const;
 
 const names = ["kixel-ai/quest", "kixel-ai/site", "moq-dev/moq", "kixelated/dotfiles"];
 const repos = `[${names.map((name) => `'${name}'`).join(", ")}]`;
@@ -56,7 +62,7 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if((q + t) % 5 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, ${questsPerTree}) AS t, number % ${questsPerTree} AS q FROM numbers(${4 * treesPerRepoDay * days * questsPerTree}))
 		WHERE q < ${questsPerTree} - intDiv(t, 16)`,
-		// Every tenth session, an iterate on a PR, runs a synthetic writer arm and records a plan-advice draw, and every
+		// Every tenth session, an iterate on a PR, runs a synthetic ended writer arm or an active cohort arm, and every
 		// thirteenth fell past a routed entry.
 		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, arm, cohort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)
 		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")}, ${pick(ids, "number")},
@@ -64,8 +70,10 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if(number % 5 = 0, [], [toUInt32(number % ${pulls} + 1)]),
 			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
-			${pick("['low', 'medium', 'high']", "number")}, if(number % 10 = 2, if(number % 20 = 2, 'A', 'B'), NULL),
-			if(number % 10 = 2, '${syntheticWriter.cohort}', NULL), ${pick(BUILDS, "intDiv(number, 7)")},
+			${pick("['low', 'medium', 'high']", "number")},
+			multiIf(number % 10 = 2, if(number % 20 = 2, 'A', 'B'), number % 10 = 7, if(number % 20 = 7, 'A', 'B'), NULL),
+			multiIf(number % 10 = 2, '${syntheticWriter.id}', number % 10 = 7, '${WRITER_EXPERIMENTS[0]!.id}', NULL),
+			${pick(BUILDS, "intDiv(number, 7)")},
 			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
 			(number % 97) / 10, number % 11 != 0,
 			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterEach, expect, test, vi } from "bun:test";
@@ -8,32 +8,32 @@ import {
 	type Advice,
 	type Advising,
 	AdviseBusyError,
-	type PlanAdvice,
 	advise,
-	adviseQuest,
 	adviceLines,
 	adviseFile,
 	advisors,
 	parseAdvice,
-	parsePlanAdvice,
-	planAdviceLines,
 	priced,
 	untrackedSession,
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
 import { lockFile } from "../packages/cli/src/lock";
 import { SIZES } from "../packages/core/src/core";
-import { ADVICE as LADDER, preStartAdvice } from "../packages/cli/src/models";
+import { ADVICE as LADDER } from "../packages/cli/src/models";
 import {
 	ABORT_GRACE_MS,
 	ReviewInputError,
+	ReviewLimitError,
 	STATUS_TIMEOUT_MS,
 	UnansweredError,
 	UnrunError,
+	agyEnvironment,
 	review,
 } from "../packages/cli/src/review";
+import { PROVIDER_QUOTA_PATH_ENV, readProviderQuota, recordObservedLimit } from "../packages/cli/src/provider-quota";
 import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
+import { tempDir } from "./fixture";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllGlobals, unstubAllEnvs } from "./stubs";
@@ -84,22 +84,22 @@ async function asked(
 	return { advised, queued };
 }
 
-test("the advice ladder asks Neon then Astra, raising effort at M", () => {
+test("the advice ladder asks Neon then Fable, raising effort at M", () => {
 	const ask = (level: (typeof SIZES)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
 	for (const level of ["XS", "S"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon medium", "gpt-6.3-astra high"]);
+		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-fable-5-2 medium"]);
 	for (const level of ["M", "L", "XL"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon high", "gpt-6.3-astra xhigh"]);
+		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-fable-5-2 high"]);
 	// No advisor ever runs at low.
 	for (const level of SIZES) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
 test("--harness asks only that harness's entry at the level, over which --model and --effort never fall through", () => {
-	expect(advisors({ harness: "codex", effort: "xhigh" }, "S")).toEqual([
-		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+	expect(advisors({ harness: "claude", effort: "high" }, "S")).toEqual([
+		{ harness: "claude", model: "claude-fable-5-2", effort: "high" },
 	]);
 	expect(advisors({ harness: "agy" }, "XL")).toEqual([{ harness: "agy", model: "gemini-4-neon", effort: "high" }]);
-	expect(() => advisors({ model: "gpt-6.3-astra" }, "M")).toThrow(ReviewInputError);
+	expect(() => advisors({ model: "claude-fable-5-2" }, "M")).toThrow(ReviewInputError);
 });
 
 test("advice must compare at least two approaches and recommend one of them", () => {
@@ -120,7 +120,7 @@ fakes("quest advise reads the current PR with REST core exhausted", async () => 
 	});
 	try {
 		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-		const run = await quest("--root", s.repo, "advise", "--harness", "codex", "check proposal");
+		const run = await quest("--root", s.repo, "advise", "--harness", "claude", "check proposal");
 		expect(run.code, run.stderr).toBe(0);
 		expect(s.calls().some((call) => call.stdin.includes("Current branch proposal"))).toBe(true);
 	} finally {
@@ -396,22 +396,22 @@ agyFakes("agy offline, too old, or on a host that cannot confine it, passes the 
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	stubEnv("FAKE_OFFLINE", "1");
 	const offline = await asked(s);
-	expect(offline.advised.entry.harness).toBe("codex");
-	// Codex reads the change from a diff written as a review's is, not a plain `git diff`.
-	const codex =
-		(await asked(s, { harness: "codex" })).advised && s.calls().find((call) => call.argv.includes("exec"));
-	expect(codex!.stdin).toMatch(/diff-1\.diff` holds `git diff [0-9a-f]+\.\.[0-9a-f]+`/);
+	expect(offline.advised.entry.harness).toBe("claude");
+	// Claude reads the change from a diff written as a review's is, not a plain `git diff`.
+	const claude =
+		(await asked(s, { harness: "claude" })).advised && s.calls().find((call) => call.argv.includes("--model"));
+	expect(claude!.stdin).toMatch(/diff-1\.diff` holds `git diff [0-9a-f]+\.\.[0-9a-f]+`/);
 	stubEnv("FAKE_OFFLINE", undefined);
 	// An agy older than 1.5.18 reads a `file://` URI past its read rules.
 	stubEnv("FAKE_AGY_VERSION", "1.5.17");
-	expect((await asked(s)).advised.entry.harness).toBe("codex");
+	expect((await asked(s)).advised.entry.harness).toBe("claude");
 	stubEnv("FAKE_AGY_VERSION", undefined);
 	// A workspace inside a repository would load that repository's agent configuration.
 	const inside = join(s.repo, ".tmp", "run");
 	mkdirSync(inside, { recursive: true, mode: 0o700 });
 	stubEnv("XDG_RUNTIME_DIR", inside);
 	const confined = await asked(s);
-	expect(confined.advised.entry.harness).toBe("codex");
+	expect(confined.advised.entry.harness).toBe("claude");
 	// agy never ran a turn in either case.
 	expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 });
@@ -422,7 +422,7 @@ test.if(!["win32", "darwin"].includes(process.platform) && caseInsensitive)(
 		const s = setup();
 		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 		const { advised } = await asked(s);
-		expect(advised.entry.harness).toBe("codex");
+		expect(advised.entry.harness).toBe("claude");
 		expect(advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
 	},
 );
@@ -435,7 +435,7 @@ test.if(process.platform === "darwin")(
 		// Seatbelt confines the status check too, which starts the fake script's interpreter, so the check fails
 		// rather than the volume's case refusing agy.
 		const confined = await asked(s);
-		expect(confined.advised.entry.harness).toBe("codex");
+		expect(confined.advised.entry.harness).toBe("claude");
 		expect(confined.advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "unavailable" });
 		expect(s.calls().filter((call) => call.argv[0] === "models")).toHaveLength(0);
 		// agy must read a login kept in a file, which its file tool could then read under another spelling.
@@ -443,7 +443,7 @@ test.if(process.platform === "darwin")(
 		mkdirSync(dirname(token), { recursive: true });
 		writeFileSync(token, "token\n");
 		const filed = await asked(s);
-		expect(filed.advised.entry.harness).toBe("codex");
+		expect(filed.advised.entry.harness).toBe("claude");
 		expect(filed.advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
 		expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 	},
@@ -454,12 +454,38 @@ agyFakes("an agy turn cut off mid-stream passes the question on and keeps what i
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	stubEnv("FAKE_CUT", "1");
 	const { advised, queued } = await asked(s);
-	expect(advised.entry.harness).toBe("codex");
+	expect(advised.entry.harness).toBe("claude");
+	expect(queued).toHaveLength(2);
 	expect(queued[0]).toMatchObject({
 		harness: "agy",
 		session: "conversation-ask",
-		untracked: expect.objectContaining({ input: 300, cached: 0, output: 20 }),
+		untracked: { input: 300, cached: 0, output: 20 },
 	});
+	expect(queued[0]!.untracked!.end).toBeLessThanOrEqual(queued[1]!.start);
+});
+
+agyFakes("a 0-token agy 429 limit passes the question on without queueing an incomplete agy session", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_FAILS", "agy");
+	stubEnv("FAKE_LIMITED", "1");
+	const { advised, queued } = await asked(s);
+	expect(advised.entry).toEqual(LADDER.M.models[1]);
+	expect(advised.call.skipped).toMatchObject([{ harness: "agy", reason: expect.stringContaining("usage limit") }]);
+	expect(advised.call.sessions.map((each) => each.harness)).toEqual(["claude"]);
+	expect(queued.map((each) => each.harness)).toEqual(["claude"]);
+});
+
+agyFakes("a non-limit failed agy turn with no reported tokens is still queued as incomplete", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_FAILS", "agy");
+	stubEnv("FAKE_NO_RESULT", "1");
+	const { advised, queued } = await asked(s);
+	expect(advised.entry).toEqual(LADDER.M.models[1]);
+	expect(advised.call.sessions.map((each) => each.harness)).toEqual(["agy", "claude"]);
+	expect(queued.map((each) => each.harness)).toEqual(["agy", "claude"]);
+	expect(queued[0]).toMatchObject({ harness: "agy", untracked: { input: 0, cached: 0, output: 0 } });
 });
 
 agyFakes.each([
@@ -490,34 +516,36 @@ fakes("a call on a fork's own PR queues its sessions for that fork", async () =>
 	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
 });
 
-fakes("when Neon is missing, Astra advises read-only or reports an outage", async () => {
+fakes("when Neon is missing, Fable advises read-only or reports an outage", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	without(s, "agy");
-	// With agy missing, Astra answers.
-	const astra = await asked(s);
-	expect(astra.advised.entry).toEqual(LADDER.M.models[1]);
-	expect(astra.advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy"]);
-	const codex = s.calls().find((call) => call.argv[0] === "exec")!;
-	expect(codex.argv).toEqual(expect.arrayContaining(['sandbox_mode="read-only"', 'approval_policy="never"']));
-	// The answer's session is queued; Codex's transcript is token-max's to read.
-	expect(astra.queued.map((each) => [each.harness, each.role, each.untracked])).toContainEqual([
-		"codex",
+	// With agy missing, Fable answers.
+	const fable = await asked(s);
+	expect(fable.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(fable.advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy"]);
+	const claude = s.calls().find((call) => call.argv.includes("--model"))!;
+	expect(claude.argv).toEqual(
+		expect.arrayContaining(["--model", "claude-fable-5-2", "--effort", "high", "--permission-mode", "dontAsk"]),
+	);
+	// The answer's session is queued; Claude's transcript is token-max's to read.
+	expect(fable.queued.map((each) => [each.harness, each.role, each.untracked])).toContainEqual([
+		"claude",
 		"advising",
 		undefined,
 	]);
-	// No advisor remains when Codex is also logged out.
+	// No advisor remains when Claude is also logged out.
 	stubEnv("FAKE_LOGGED_OUT", "1");
-	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_FAILS", "claude");
 	await expect(asked(s)).rejects.toBeInstanceOf(UnrunError);
 });
 
-/** Hang Codex's status check, resolving `started` once its descendant holds the FIFO and `gone` once every holder exits. */
+/** Hang Claude's status check, resolving `started` once its descendant holds the FIFO and `gone` once every holder exits. */
 function hangStatus(s: Setup) {
 	const fifo = join(s.bin, "..", "hang");
 	execFileSync("mkfifo", [fifo]);
 	stubEnv("FAKE_HANG_STATUS", fifo);
-	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_FAILS", "claude");
 	const reader = createReadStream(fifo);
 	const started = new Promise<void>((done) => reader.once("open", () => done()));
 	const gone = new Promise<void>((done) => reader.once("close", () => done()));
@@ -540,11 +568,11 @@ fakes("a status check that never answers counts its model unavailable, stopping 
 	} finally {
 		vi.useRealTimers();
 	}
-	// Codex is the last advisor, so with agy missing too, no advisor remains.
+	// Claude is the last advisor, so with agy missing too, no advisor remains.
 	const error = await asking;
 	expect(error).toBeInstanceOf(UnrunError);
 	expect((error as Error).message).toContain(
-		`\`codex login status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s`,
+		`\`claude auth status\` did not finish within ${STATUS_TIMEOUT_MS / 1000}s`,
 	);
 	// The descendant holding the check's pipes went with it.
 	await gone;
@@ -629,161 +657,145 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	expect((await quest("--root", s.repo, "advise", "again")).code).toBe(2);
 });
 
-const PLAN_ADVICE: PlanAdvice = {
-	verdict: "revise",
-	challenge_settled_decision: true,
-	headline: "Cut the legacy glue layer before coding",
-	risks: [
-		{
-			kind: "settled_decision_clash",
-			summary: "The 2026-11-01 shim conflicts with current track state",
-			evidence: "src/lib.ts:2",
-			impact: "High: forces multi-round rework",
-		},
-	],
-	proposed_changes: "Drop the legacy shim and update callers directly.",
-	rationale: "Deleting the shim removes the race outright.",
-};
+fakes("quest advise skips exhausted local agy from snapshot or observed 429 without spawning agy", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	const now = Date.parse("2026-11-28T10:00:00Z");
+	const resets = "2026-11-29T00:00:00Z";
+	const snapshot = join(s.bin, "..", "provider-quota.json");
+	writeFileSync(
+		snapshot,
+		JSON.stringify({
+			updatedAt: new Date(now - 60_000).toISOString(),
+			providers: {
+				agy: {
+					remainingPercent: 0,
+					resetsAt: resets,
+					models: { "gemini-4-neon": { remainingPercent: 0, resetsAt: resets } },
+				},
+			},
+		}),
+	);
+	stubEnv(PROVIDER_QUOTA_PATH_ENV, snapshot);
 
-test("parsePlanAdvice validates every required field and enum", () => {
-	expect(parsePlanAdvice(PLAN_ADVICE)).toEqual(PLAN_ADVICE);
-	expect(parsePlanAdvice({ ...PLAN_ADVICE, verdict: "proceed", proposed_changes: null, risks: [] })).toMatchObject({
-		verdict: "proceed",
-		proposed_changes: null,
+	const fromSnapshot = await asked(s);
+	expect(fromSnapshot.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(fromSnapshot.advised.call.skipped).toEqual([
+		expect.objectContaining({
+			harness: "agy",
+			model: "gemini-4-neon",
+			reason: `usage limit, resets ${resets}`,
+		}),
+	]);
+	expect(s.calls().some((call) => call.argv[0] === "models" || call.argv.includes("--agent"))).toBe(false);
+
+	// Observed 429 cache without snapshot also short-circuits and preserves resetsAt on --harness agy.
+	stubEnv(PROVIDER_QUOTA_PATH_ENV, undefined);
+	expect(recordObservedLimit("agy", "gemini-4-neon", Date.parse(resets), process.env, now)).toBe(true);
+	const fromObserved = await asked(s);
+	expect(fromObserved.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(fromObserved.advised.call.skipped[0]).toMatchObject({
+		harness: "agy",
+		reason: `usage limit, resets ${resets}`,
 	});
-	expect(() => parsePlanAdvice({ ...PLAN_ADVICE, verdict: "keep" })).toThrow("schema");
-	expect(() => parsePlanAdvice({ ...PLAN_ADVICE, challenge_settled_decision: "yes" })).toThrow("schema");
-	expect(() => parsePlanAdvice({ ...PLAN_ADVICE, risks: [{ ...PLAN_ADVICE.risks[0]!, kind: "bogus" }] })).toThrow(
-		"schema",
-	);
+	const direct = await asked(s, { harness: "agy" }).catch((error: unknown) => error);
+	expect(direct).toBeInstanceOf(ReviewLimitError);
+	expect((direct as ReviewLimitError).until).toBe(Date.parse(resets));
+	expect(s.calls().some((call) => call.argv[0] === "models" || call.argv.includes("--agent"))).toBe(false);
 });
 
-test("preStartAdvice draws 75% on M/L/XL and excludes XS/S and advice quests", () => {
-	const paths = Array.from({ length: 400 }, (_, i) => `quest/m1/item-${i}.md`);
-	for (const size of ["XS", "S"] as const) expect(preStartAdvice(paths[0]!, size, "code")).toBeUndefined();
-	for (const size of ["M", "L", "XL"] as const) {
-		expect(preStartAdvice(paths[0]!, size, "advice")).toBeUndefined();
-		const draws = paths.map((p) => preStartAdvice(p, size, "code"));
-		expect(new Set(draws)).toEqual(new Set([true, false]));
-		const rate = draws.filter(Boolean).length / paths.length;
-		expect(rate).toBeGreaterThan(0.65);
-		expect(rate).toBeLessThan(0.85);
-	}
-});
-
-fakes("quest advice identifies a split remote by the isolated repository name", async () => {
+agyFakes("a live agy advise 429 caches the observed reset so the next advise skips agy instantly", async () => {
 	const s = setup();
-	git(s.repo, "checkout", "main");
-	write(s.repo, "quest/m1/a.md", "# [S] Check\n\n## Goal\n\nCheck.\n");
-	git(s.repo, "add", "quest/m1/a.md");
-	git(s.repo, "commit", "-m", "plan");
-	git(s.repo, "push", "origin", "main");
-	onGitHub(s.repo, [], true).privateFork = true;
-	try {
-		git(s.repo, "remote", "set-url", "origin", "https://github.com/upstream/widget.git");
-		git(s.repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git");
-		stubEnv("FAKE_ASK", JSON.stringify(PLAN_ADVICE));
-		const cli = await quest("--root", s.repo, "advise", "--quest", "quest/m1/a.md", "--harness", "codex");
-		expect(cli.code, cli.stderr).toBe(0);
-		expect(s.calls().at(-1)!.stdin).toContain("against `acme/widget`");
-	} finally {
-		unstubAllGlobals();
-	}
-});
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	stubEnv("FAKE_FAILS", "agy");
+	stubEnv("FAKE_LIMITED", "1");
 
-agyFakes("quest advise --quest critiques a base quest plan against the base tree and prints text or JSON", async () => {
-	const s = setup();
-	// Put a sized quest and epic README on origin/main.
-	git(s.repo, "checkout", "main");
-	write(s.repo, "quest/m1/epic/README.md", "# Epic\n\n## Goal\n\nEpic goal.\n");
-	write(s.repo, "quest/m1/epic/big.md", "# [L] Big refactor\n\n## Goal\n\nSimplify the cache.\n");
-	git(s.repo, "add", "quest/m1/epic/README.md", "quest/m1/epic/big.md");
-	git(s.repo, "commit", "-m", "plan big refactor");
-	git(s.repo, "push", "origin", "main");
-
-	stubEnv("FAKE_ASK", JSON.stringify(PLAN_ADVICE));
-	const queued: Advising[] = [];
-	const advised = await adviseQuest(
-		{ root: s.repo, quest: "/quest/m1/epic/big.md", question: "Check legacy callers." },
-		{ env: process.env, queue: (session) => queued.push(session), now: () => Date.parse("2026-12-09T10:00:00Z") },
-	);
-	expect(advised.entry).toEqual(LADDER.L.models[0]);
-	expect(advised.call.branch).toBe("quest/m1/epic/big");
-	expect(advised.call.pull).toBeNull();
-	expect(advised.call.advice).toEqual(PLAN_ADVICE);
-	expect(queued[0]).toMatchObject({ harness: "agy", role: "advising", branch: "quest/m1/epic/big", pull: null });
-	expect(planAdviceLines(advised).join("\n")).toContain("challenge_settled_decision true");
-
-	const turn = s.calls().find((call) => call.argv[0] !== "models")!;
-	expect(turn.stdin).toContain('<quest path="quest/m1/epic/big.md">');
-	expect(turn.stdin).toContain('<epic-readme path="quest/m1/epic/README.md">');
-	expect(turn.stdin).toContain("Challenge settled maintainer decisions freely");
-	expect(turn.stdin).toContain("Check legacy callers.");
-
-	const cli = await quest("--root", s.repo, "advise", "--quest", "quest/m1/epic/big.md", "--json");
-	expect(cli.code, cli.stderr).toBe(0);
-	expect(JSON.parse(cli.stdout)).toMatchObject({
-		level: "L",
-		branch: "quest/m1/epic/big",
-		advice: PLAN_ADVICE,
+	const first = await asked(s);
+	expect(first.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(first.advised.call.skipped[0]).toMatchObject({
+		harness: "agy",
+		reason: "usage limit, resets 2030-03-17T17:46:40Z",
+	});
+	const agyCallsAfterFirst = s
+		.calls()
+		.filter((call) => call.argv[0] === "models" || call.argv.includes("--agent")).length;
+	expect(agyCallsAfterFirst).toBeGreaterThan(0);
+	expect(readProviderQuota(process.env, Date.parse("2026-11-28T10:00:00Z"))).toMatchObject({
+		agy: { remainingPercent: 0, resetsAt: "2030-03-17T17:46:40.000Z" },
 	});
 
-	// Flag and path validation.
-	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/epic/big.md", "--branch", "foo")).code).toBe(
-		2,
-	);
-	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/epic/big.md", "--limit", "x")).code).toBe(2);
-	expect((await quest("--root", s.repo, "advise", "--quest", "../escape.md")).code).toBe(2);
-	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/missing.md")).code).toBe(2);
+	// Next call fails over immediately with zero new agy subprocesses.
+	const second = await asked(s);
+	expect(second.advised.entry).toEqual(LADDER.M.models[1]);
+	const agyCallsAfterSecond = s
+		.calls()
+		.filter((call) => call.argv[0] === "models" || call.argv.includes("--agent")).length;
+	expect(agyCallsAfterSecond).toBe(agyCallsAfterFirst);
+});
 
-	// Windows separators, leading `./`, and epic READMEs (without duplicating `<epic-readme>`).
-	const winRun = await adviseQuest(
-		{ root: s.repo, quest: ".\\quest\\m1\\epic\\README.md" },
-		{ env: process.env, queue: () => {} },
-	);
-	expect(winRun.call.quest).toBe("quest/m1/epic/README.md");
-	expect(winRun.call.kind).toBe("quest");
-	const epicTurn = s.calls().at(-1)!;
-	expect(epicTurn.stdin).toContain('<quest path="quest/m1/epic/README.md">');
-	expect(epicTurn.stdin).not.toContain("<epic-readme");
+test("agyEnvironment strips SSH markers on Linux only when keyring is unlocked and no token file exists", () => {
+	const home = tempDir();
+	const sshEnv: NodeJS.ProcessEnv = {
+		HOME: home,
+		DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+		SSH_CONNECTION: "100.64.0.1 12345 100.64.0.2 22",
+		SSH_CLIENT: "100.64.0.1 12345 22",
+		SSH_TTY: "/dev/pts/0",
+		SSH_AUTH_SOCK: "/tmp/agent.sock",
+	};
+
+	const stripped = agyEnvironment(sshEnv, "linux", () => true);
+	expect(stripped.SSH_CONNECTION).toBeUndefined();
+	expect(stripped.SSH_CLIENT).toBeUndefined();
+	expect(stripped.SSH_TTY).toBeUndefined();
+	expect(stripped.SSH_AUTH_SOCK).toBe("/tmp/agent.sock");
+	expect(stripped.DBUS_SESSION_BUS_ADDRESS).toBe(sshEnv.DBUS_SESSION_BUS_ADDRESS);
+
+	// Locked or absent keyring keeps SSH markers untouched (prevents headless hangs/prompts).
+	expect(agyEnvironment(sshEnv, "linux", () => false)).toBe(sshEnv);
+
+	// Non-SSH sessions skip probing the keyring altogether.
+	const probe = vi.fn(() => true);
+	const localEnv = { HOME: home, DBUS_SESSION_BUS_ADDRESS: sshEnv.DBUS_SESSION_BUS_ADDRESS };
+	expect(agyEnvironment(localEnv, "linux", probe)).toBe(localEnv);
+	expect(probe).not.toHaveBeenCalled();
+
+	// Non-Linux platforms keep SSH markers untouched.
+	expect(agyEnvironment(sshEnv, "darwin", () => true)).toBe(sshEnv);
+	expect(agyEnvironment(sshEnv, "win32", () => true)).toBe(sshEnv);
+
+	// Linux without a D-Bus session keeps SSH markers untouched.
+	const noDbus = { ...sshEnv, DBUS_SESSION_BUS_ADDRESS: "" };
+	expect(agyEnvironment(noDbus, "linux", () => true)).toBe(noDbus);
+
+	// Linux with a file-based token keeps SSH markers without probing the keyring.
+	const token = agyToken(home);
+	mkdirSync(dirname(token), { recursive: true });
+	writeFileSync(token, "token\n");
+	expect(agyEnvironment(sshEnv, "linux", probe)).toBe(sshEnv);
+	expect(probe).not.toHaveBeenCalled();
 });
 
 agyFakes(
-	"adviseQuest gives fallback advisors a detached base tree, resolves upstream base, and honors --root subdirs",
+	"on Linux over SSH with an unlocked keyring and no token file, agy receives no SSH_* session markers",
 	async () => {
 		const s = setup();
-		git(s.repo, "checkout", "main");
-		write(s.repo, "sub/quest/m1/sub.md", "# [L] Subdir quest\n\n## Goal\n\nWork.\n");
-		write(s.repo, "sub/code.txt", "clean-base\n");
-		git(s.repo, "add", "sub/quest/m1/sub.md", "sub/code.txt");
-		git(s.repo, "commit", "-m", "add subdir quest");
-		git(s.repo, "push", "origin", "main");
-		const baseSha = git(s.repo, "rev-parse", "origin/main");
+		const busctl = join(s.bin, "busctl");
+		writeFileSync(busctl, "#!/bin/sh\necho 'b false'\n");
+		chmodSync(busctl, 0o755);
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus");
+		stubEnv("SSH_CONNECTION", "100.64.0.1 12345 100.64.0.2 22");
+		stubEnv("SSH_CLIENT", "100.64.0.1 12345 22");
+		stubEnv("SSH_TTY", "/dev/pts/0");
 
-		// Make the working checkout dirty and on another branch, and skip agy so Codex (fallback) runs.
-		git(s.repo, "checkout", "feature");
-		write(s.repo, "sub/code.txt", "dirty-feature\n");
-		stubEnv("FAKE_ASK", JSON.stringify(PLAN_ADVICE));
-		without(s, "agy");
-
-		let resolvedUpstream = false;
-		const advised = await adviseQuest(
-			{ root: join(s.repo, "sub"), quest: "quest/m1/sub.md" },
-			{
-				env: process.env,
-				queue: () => {},
-				resolveBase: async () => {
-					resolvedUpstream = true;
-					return { ref: "upstream/main", sha: baseSha };
-				},
-			},
-		);
-		expect(resolvedUpstream).toBe(true);
-		expect(advised.entry).toEqual(LADDER.L.models[1]);
-		const codexCall = s.calls().find((call) => call.argv[0] === "exec")!;
-		expect(codexCall.stdin).toContain('<quest path="sub/quest/m1/sub.md">');
-		// Fallback ran in a detached worktree at baseSha (not the dirty feature checkout), and cleaned it up.
-		expect(codexCall.cwd).not.toBe(s.repo);
-		expect(git(s.repo, "worktree", "list")).not.toContain("base-");
+		await asked(s);
+		const agyCalls = s.calls().filter((call) => call.argv[0] === "models" || call.argv.includes("--agent"));
+		expect(agyCalls.length).toBeGreaterThan(0);
+		for (const call of agyCalls) {
+			expect(call.env.SSH_CONNECTION).toBeUndefined();
+			expect(call.env.SSH_CLIENT).toBeUndefined();
+			expect(call.env.SSH_TTY).toBeUndefined();
+		}
 	},
 );

@@ -1,5 +1,5 @@
 // Repository path patterns, and the paths every repository protects: a head changing one lands only once a `quest review`
-// of its own diff passes, which the land gate and `quest review --carry` all hold to.
+// of its own diff passes, which the land gate enforces.
 
 /** A path pattern whose change a head never lands without a review of its own, and why. */
 export interface ProtectedPath {
@@ -99,3 +99,21 @@ function patternSource(pattern: string): string {
 	});
 	return source;
 }
+
+/**
+ * The agent-instruction paths every repository holds at least medium, whatever its risk file says: agents load them in
+ * every later session with no person reading them, so any change, a deletion or either side of a rename included, steers
+ * work no one reviews. Ordinary docs such as `README.md` stay out.
+ */
+export const INSTRUCTIONS: readonly string[] = [
+	"**/AGENTS.md",
+	"**/CLAUDE.md",
+	"**/REVIEW.md",
+	"**/SKILL.md",
+	"**/AGENTS.override.md",
+	"**/.claude/settings.json",
+	"**/.claude/settings.local.json",
+	...[".claude", ".agents"].flatMap((dir) =>
+		["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
+	),
+];

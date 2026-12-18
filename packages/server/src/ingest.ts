@@ -5,14 +5,16 @@
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
+// reviews, merges and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
 	INGEST,
 	INGEST_REPOSITORIES,
+	REVIEW_DECISIONS,
 	TASK_CACHE_EVENTS_PATH,
 	type FindingOutcome,
 	type IngestKind,
+	type MergeUpload,
 	type OutcomesRefused,
 	type RecordUpload,
 	type ReviewUpload,
@@ -58,7 +60,7 @@ type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims
 /** A post's rows and the repository references to check before storing any of them. */
 interface Post {
 	rows: rows.Rows | ((writers: ReadonlySet<number>) => rows.Rows);
-	admit: number | RecordUpload | ReviewUpload | null;
+	admit: number | RecordUpload | MergeUpload | ReviewUpload | null;
 }
 
 /** Rows any repository may store. */
@@ -73,6 +75,19 @@ const ENDPOINTS: {
 		queueSenders?: ReadonlySet<string>,
 	) => Post | string;
 } = {
+	merges: (body) => {
+		const upload = PARSERS.merges(body);
+		return {
+			admit: upload,
+			rows: {
+				merge_picks: upload.picks.map(({ rulesVersion, ...pick }) => ({
+					...pick,
+					repository_id: upload.repositoryId,
+					rules_version: rulesVersion ?? null,
+				})),
+			},
+		};
+	},
 	records: (body, sender, now) => {
 		const upload = PARSERS.records(body);
 		return { rows: rows.records(upload, sender, now), admit: upload };
@@ -132,7 +147,7 @@ const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { p
 
 /** Whether `path` is an ingest endpoint. */
 export const isIngest = (path: string): boolean =>
-	path === INGEST_REPOSITORIES || path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
+	path === REVIEW_DECISIONS || path === INGEST_REPOSITORIES || path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
 	json(status, { error }, headers);
@@ -193,7 +208,12 @@ const roundKey = (r: RoundRef) => JSON.stringify([r.repository, r.number, r.harn
 async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<Admission> {
 	if (typeof upload === "number") return (await admitted(db, upload)) ? null : { repository: String(upload) };
 	const eligible = await repositories(db);
-	const primary = "runs" in upload ? upload.runs[0] : (upload.records[0] ?? upload.breakages[0]);
+	const primary =
+		"picks" in upload
+			? upload.picks[0]
+			: "runs" in upload
+				? upload.runs[0]
+				: (upload.records[0] ?? upload.breakages[0]);
 	const target = primary && eligible.get(primary.repository);
 	if (primary) {
 		if (target?.repository_id !== upload.repositoryId)
@@ -231,10 +251,63 @@ function unavailable(path: string, error: unknown) {
 	return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
 }
 
+async function reviewDecisions(request: Request, poster: Poster, config: IngestConfig) {
+	const params = new URL(request.url).searchParams;
+	const id = params.get("repositoryId") ?? "";
+	const number = params.get("number") ?? "";
+	const unrecorded = params.get("unrecorded");
+	if (
+		!/^[1-9]\d*$/.test(id) ||
+		!Number.isSafeInteger(Number(id)) ||
+		!/^[1-9]\d*$/.test(number) ||
+		Number(number) > 0xffffffff
+	)
+		return refuse(400, "expected a repositoryId and PR number");
+	if (unrecorded !== null && unrecorded !== "1") return refuse(400, "expected unrecorded=1");
+	const repository = Number(id);
+	const admitted = [...(await repositories(config.db)).values()].find((row) => row.repository_id === repository);
+	if (!admitted || poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
+	if (!config.canPush) return refuse(503, "GitHub App unavailable");
+	try {
+		if (
+			!(await config.canPush({
+				installation: admitted.installation,
+				repository,
+				sender: poster.sender.githubId,
+				now: config.now(),
+				fresh: true,
+			}))
+		)
+			return refuse(403, "writer access required");
+	} catch {
+		return refuse(503, "GitHub could not confirm push access");
+	}
+	const rows = await query<{ head: string; status: string; decisions: string; recorded: boolean }>(
+		config.db,
+		`SELECT head, review_status AS status, decisions,
+			toBool(propagated OR decisions != '[]') AS recorded
+		FROM verified_review_runs FINAL
+		WHERE repository_id = {id:UInt64} AND number = {number:UInt32}
+		AND review_status IS NOT NULL
+		AND (recorded OR ({includeUnrecorded:Bool} AND outcome != 'findings open'))
+		ORDER BY ingested_at, review_status`,
+		{ param_id: id, param_number: number, param_includeUnrecorded: String(unrecorded === "1") },
+	);
+	return json(
+		200,
+		rows.map(({ head, status, decisions, recorded }) => ({
+			head,
+			status,
+			decisions: recorded ? JSON.parse(decisions) : null,
+		})),
+		{ "Cache-Control": "no-store" },
+	);
+}
+
 /** Serve one `/ingest/*` request. */
 export async function handleIngest(request: Request, path: string, config: IngestConfig): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
-	const kind = path === INGEST_REPOSITORIES ? "repositories" : KINDS.get(path);
+	const kind = path === REVIEW_DECISIONS || path === INGEST_REPOSITORIES ? "repositories" : KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
 	const method = kind === "repositories" ? "GET" : "POST";
 	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });
@@ -242,6 +315,7 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	if (poster instanceof Response) return poster;
 	if (kind === "repositories") {
 		try {
+			if (path === REVIEW_DECISIONS) return await reviewDecisions(request, poster, config);
 			return json(
 				200,
 				{ repositories: [...(await repositories(config.db)).keys()] },

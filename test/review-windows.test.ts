@@ -171,12 +171,12 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 		server.once("error", reject);
 		server.listen(0, "127.0.0.1", resolve);
 	});
-	write(s.bin, "codex.cmd", npm9);
-	write(s.bin, "probe.cjs", FAKES.codex!);
+	write(s.bin, "claude.cmd", npm9);
+	write(s.bin, "probe.cjs", FAKES.claude!);
 	write(
 		s.bin,
 		"review fixture.cjs",
-		"if (process.argv[2] !== 'exec') return require('./probe.cjs');\n" +
+		"if (!process.argv.includes('-p')) return require('./probe.cjs');\n" +
 			"const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });\n" +
 			"const socket = require('node:net').connect(" +
 			(server.address() as AddressInfo).port +
@@ -186,7 +186,7 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 	const controller = new AbortController();
 	const reason = new Error("advise aborted");
 	const running = advise(
-		{ root: s.repo, question: "Why do fixes keep failing?", harness: "codex", base: "origin/main" },
+		{ root: s.repo, question: "Why do fixes keep failing?", harness: "claude", base: "origin/main" },
 		{ env: process.env, pull: async () => null, queue: () => {}, signal: controller.signal },
 	);
 	running.catch(() => {});
@@ -209,7 +209,7 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 		await running.catch(() => {});
 	}
 	// The interrupted call finished cleaning up, so a second reaches the advisor.
-	write(s.bin, "review fixture.cjs", FAKES.codex!);
+	write(s.bin, "review fixture.cjs", FAKES.claude!);
 	stubEnv(
 		"FAKE_ASK",
 		JSON.stringify({
@@ -224,6 +224,6 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 			steps: ["Fix the loop."],
 		}),
 	);
-	const again = await quest("--root", s.repo, "advise", "--base", "origin/main", "--harness", "codex", "What next?");
+	const again = await quest("--root", s.repo, "advise", "--base", "origin/main", "--harness", "claude", "What next?");
 	expect(again.code, again.stderr).toBe(0);
 });

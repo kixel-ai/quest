@@ -16,7 +16,7 @@ export async function permission(github: GitHubReader, repository: Repository, l
 		data = await github.graphql(
 			`query PushPermission($owner: String!, $repo: String!, $login: String!) {
 				repository(owner: $owner, name: $repo) {
-					collaborators(query: $login, first: 100) { pageInfo { hasNextPage } edges { permission node { login } } }
+					collaborators(query: $login, first: 100) { edges { permission node { login } } }
 				}
 			}`,
 			{ owner, repo, login },
@@ -29,17 +29,16 @@ export async function permission(github: GitHubReader, repository: Repository, l
 			return { unreadable: error.message };
 		throw error;
 	}
+	// Refusals (`FORBIDDEN`, `INSUFFICIENT_SCOPES`, or withheld `null`) mean the token cannot read collaborators at
+	// all (REST returns 403 for the same tokens), so they return `unreadable` without a redundant REST call.
 	const result = object(data.repository).collaborators;
 	if (result === null) return { unreadable: "GitHub withheld collaborators" };
-	const connection = object(result);
-	const match = array(connection.edges).find(
+	const match = array(object(result).edges).find(
 		(edge) => string(object(edge.node).login).toLowerCase() === login.toLowerCase(),
 	);
 	if (match) return access(match.permission);
-	// Search also matches names and partial logins. Only a truncated miss needs a direct lookup.
-	const next = object(connection.pageInfo).hasNextPage;
-	if (next === false) return access("no");
-	if (next !== true) throw new Error("missing collaborator page info");
+	// A GraphQL miss is inconclusive: search matches names and partial logins (truncating at 100), and repo-scoped
+	// GitHub App tokens without org `members: read` silently omit org owners and team members from `collaborators`.
 	const response = await github.request(
 		`${repositoryPath(repository)}/collaborators/${encodeURIComponent(login)}/permission`,
 		{ allow: [403, 404] },

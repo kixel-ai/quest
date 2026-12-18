@@ -161,16 +161,35 @@ export interface Account {
 }
 
 /**
- * Whether `account` can push to `repository`. An author association of OWNER can; MEMBER and COLLABORATOR may only
- * read, so their permission is read; any other association, and any bot, cannot. A failed read throws, so no failure
- * makes an account a writer.
+ * How {@link canPush} handles an unreadable collaborator lookup (such as HTTP 403 from a token without push access):
+ * `"throw"` (the default, used by landing gates) always throws; `"contributor"` fails closed to false for associations
+ * other than MEMBER and COLLABORATOR so read-only contributor commands keep working, while still throwing for MEMBER
+ * and COLLABORATOR.
  */
-export async function canPush(client: GitHubReader, repository: Repository, account: Account): Promise<boolean> {
-	if (account.bot) return false;
+export type UnreadableAccess = "throw" | "contributor";
+
+/**
+ * Whether `account` can push to `repository`. Bots and deleted (`ghost`) accounts never can; an author association of
+ * OWNER always can. Every other association — including MEMBER, COLLABORATOR, CONTRIBUTOR, and NONE — queries
+ * {@link permission}, because repo-scoped GitHub App tokens without org `members: read` mask org owners and team
+ * members as CONTRIBUTOR or NONE on repositories where they are not direct collaborators, while MEMBER and
+ * COLLABORATOR may only hold read access. Server and transport errors always throw; unreadable lookups follow
+ * `unreadable`, defaulting to `"throw"` so no failure silently drops a writer on landing gates.
+ */
+export async function canPush(
+	client: GitHubReader,
+	repository: Repository,
+	account: Account,
+	unreadable: UnreadableAccess = "throw",
+): Promise<boolean> {
+	if (account.bot || !account.login || account.login.toLowerCase() === "ghost") return false;
 	if (account.association === "OWNER") return true;
-	if (account.association !== "MEMBER" && account.association !== "COLLABORATOR") return false;
 	const result = await permission(client, repository, account.login);
-	if ("unreadable" in result) throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
+	if ("unreadable" in result) {
+		if (unreadable === "contributor" && account.association !== "MEMBER" && account.association !== "COLLABORATOR")
+			return false;
+		throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
+	}
 	return result.kind === "write";
 }
 
@@ -180,50 +199,105 @@ export interface Author {
 	access: "write" | "read";
 }
 
-/** The access of a PR's GraphQL `author`, or null when GitHub shows none, as for a deleted account. */
+/**
+ * The access of a PR's GraphQL `author`, or null when GitHub shows none, as for a deleted account. Defaults to
+ * `unreadable = "contributor"` so contributor-facing reads fail closed to `"read"` for non-MEMBER/COLLABORATOR authors
+ * when the token cannot read collaborators.
+ */
 export async function authorAccess(
 	client: GitHubReader,
 	repository: Repository,
 	author: unknown,
 	association: unknown,
+	unreadable: UnreadableAccess = "contributor",
 ): Promise<Author | null> {
 	const name = login(author);
 	if (name === null) return null;
-	const writer = await canPush(client, repository, { login: name, bot: isBot(author), association });
+	const writer = await canPush(client, repository, { login: name, bot: isBot(author), association }, unreadable);
 	return { login: name, access: writer ? "write" : "read" };
 }
 
-/** Which of `actors` can push to `repository`. */
-async function writersOf(
+const associationRank = (association: unknown): number => {
+	if (association === "OWNER") return 2;
+	if (association === "MEMBER" || association === "COLLABORATOR") return 1;
+	return 0;
+};
+
+/**
+ * Which of `actors` can push to `repository`. Bots never can; human logins are deduplicated case-insensitively,
+ * keeping the strongest association seen (`OWNER` > `MEMBER`/`COLLABORATOR` > other) so a weaker entry never hides an
+ * OWNER short-circuit or a MEMBER/COLLABORATOR unreadable-permission failure.
+ */
+export async function writersOf(
 	client: GitHubReader,
 	repository: Repository,
 	actors: { actor: unknown; association: unknown }[],
+	unreadable: UnreadableAccess = "throw",
 ): Promise<Set<string>> {
 	const writers = new Set<string>();
-	const asked = new Set<string>();
+	const byLogin = new Map<string, { names: Set<string>; association: unknown; rank: number }>();
 	for (const { actor, association } of actors) {
 		const name = login(actor);
-		const key = `${name}\0${String(association)}`;
-		if (name === null || asked.has(key)) continue;
-		asked.add(key);
-		if (await canPush(client, repository, { login: name, bot: isBot(actor), association })) writers.add(name);
+		if (name === null || isBot(actor)) continue;
+		const key = name.toLowerCase();
+		const rank = associationRank(association);
+		const prior = byLogin.get(key);
+		if (!prior) {
+			byLogin.set(key, { names: new Set([name]), association, rank });
+		} else {
+			prior.names.add(name);
+			if (rank > prior.rank) {
+				prior.association = association;
+				prior.rank = rank;
+			}
+		}
+	}
+	for (const { names, association } of byLogin.values()) {
+		const canonical = names.values().next().value!;
+		if (await canPush(client, repository, { login: canonical, bot: false, association }, unreadable))
+			for (const name of names) writers.add(name);
 	}
 	return writers;
 }
 
 /** The head's check contexts, each with whether the PR's base requires it and the account that posts it. */
-const REQUIRED = `query RequiredPosters($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!, $after: String) {
-	repository(owner: $owner, name: $name) { object(oid: $oid) { ... on Commit { statusCheckRollup {
-		contexts(first: 100, after: $after) {
+const REQUIRED_CONTEXTS = (numberExpr: string, after: string) => `statusCheckRollup {
+		contexts(first: 100${after}) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
 				__typename
-				... on CheckRun { isRequired(pullRequestNumber: $number) checkSuite { app { slug } } }
-				... on StatusContext { isRequired(pullRequestNumber: $number) creator { __typename login } }
+				... on CheckRun { isRequired(pullRequestNumber: ${numberExpr}) checkSuite { app { slug } } }
+				... on StatusContext { isRequired(pullRequestNumber: ${numberExpr}) creator { __typename login } }
 			}
 		}
-	} } } }
+	}`;
+
+const REQUIRED = `query RequiredPosters($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!, $after: String) {
+	repository(owner: $owner, name: $name) { object(oid: $oid) { ... on Commit { ${REQUIRED_CONTEXTS("$number", ", after: $after")} } } }
 }`;
+
+/** Maximum commits checked per batched `RequiredPostersBatch` query (10 × 100 contexts = 1 GraphQL point). */
+const REQUIRED_BATCH = 10;
+
+function collectPosters(commit: unknown, number: number, head: string, posters: Set<string>): string | null {
+	if (commit === null || commit === undefined) throw new Error(`commit ${head} of PR #${number} is missing`);
+	const rollup = object(commit).statusCheckRollup;
+	if (rollup === null || rollup === undefined) return null;
+	const page = object(object(rollup).contexts);
+	for (const context of array(page.nodes)) {
+		if (context.isRequired !== true) continue;
+		const app = object(object(context.checkSuite ?? {}).app ?? {});
+		const poster =
+			context.__typename === "CheckRun"
+				? typeof app.slug === "string"
+					? `${app.slug}[bot]`
+					: null
+				: login(context.creator);
+		if (poster !== null) posters.add(poster);
+	}
+	const info = object(page.pageInfo);
+	return info.hasNextPage === true ? string(info.endCursor) : null;
+}
 
 /**
  * The accounts that post a check `number`'s base requires on `head`, as GitHub judges it for the PR: a check run's app
@@ -236,36 +310,57 @@ export async function requiredPosters(
 	repository: Repository,
 	number: number,
 	head: string,
+	after: string | null = null,
 ): Promise<Set<string>> {
 	const posters = new Set<string>();
-	for (let after: string | null = null; ;) {
+	for (let cursor = after; ;) {
 		const data = await client.graphql(REQUIRED, {
 			owner: repository.owner,
 			name: repository.repo,
 			number,
 			oid: head,
-			after,
+			after: cursor,
 		});
-		const commit = object(data.repository).object;
-		if (commit === null || commit === undefined) throw new Error(`commit ${head} of PR #${number} is missing`);
-		const rollup = object(commit).statusCheckRollup;
-		if (rollup === null || rollup === undefined) return posters;
-		const page = object(object(rollup).contexts);
-		for (const context of array(page.nodes)) {
-			if (context.isRequired !== true) continue;
-			const app = object(object(context.checkSuite ?? {}).app ?? {});
-			const poster =
-				context.__typename === "CheckRun"
-					? typeof app.slug === "string"
-						? `${app.slug}[bot]`
-						: null
-					: login(context.creator);
-			if (poster !== null) posters.add(poster);
-		}
-		const info = object(page.pageInfo);
-		if (info.hasNextPage !== true) return posters;
-		after = string(info.endCursor);
+		const next = collectPosters(object(data.repository).object, number, head, posters);
+		if (next === null) return posters;
+		cursor = next;
 	}
+}
+
+/** Read {@link requiredPosters} for many `(number, commit)` pairs in batches, paging any commit past 100 contexts. */
+async function readRequiredPosters(
+	client: GitHubReader,
+	repository: Repository,
+	pairs: { key: string; number: number; commit: string }[],
+): Promise<Map<string, Set<string>>> {
+	const results = new Map<string, Set<string>>();
+	for (let start = 0; start < pairs.length; start += REQUIRED_BATCH) {
+		const batch = pairs.slice(start, start + REQUIRED_BATCH);
+		const varDecls = batch.map((_, i) => `$n${i}: Int!, $o${i}: GitObjectID!`).join(", ");
+		const fields = batch
+			.map((_, i) => `c${i}: object(oid: $o${i}) { ... on Commit { ${REQUIRED_CONTEXTS(`$n${i}`, "")} } }`)
+			.join(" ");
+		const variables: ObjectValue = { owner: repository.owner, name: repository.repo };
+		for (let i = 0; i < batch.length; i++) {
+			variables[`n${i}`] = batch[i]!.number;
+			variables[`o${i}`] = batch[i]!.commit;
+		}
+		const data = await client.graphql(
+			`query RequiredPostersBatch($owner: String!, $name: String!, ${varDecls}) { repository(owner: $owner, name: $name) { ${fields} } }`,
+			variables,
+		);
+		const repo = object(data.repository);
+		for (let i = 0; i < batch.length; i++) {
+			const { key, number, commit } = batch[i]!;
+			const posters = new Set<string>();
+			const next = collectPosters(repo[`c${i}`], number, commit, posters);
+			if (next !== null)
+				for (const poster of await requiredPosters(client, repository, number, commit, next))
+					posters.add(poster);
+			results.set(key, posters);
+		}
+	}
+	return results;
 }
 
 /**
@@ -274,12 +369,60 @@ export async function requiredPosters(
  * reviewed, which a carried head keeps after a push; an optional reviewer's, and one posted under a person's account,
  * are left out.
  */
+/**
+ * Conversation comments, review bodies, and inline review comments on `pull` posted by verified non-bot accounts in
+ * `writers`, sorted chronologically (oldest first) before any prompt truncation.
+ */
+export function verifiedWriterComments(
+	pull: Activity,
+	writers: ReadonlySet<string>,
+): { login: string; at: string; on?: string; body: string }[] {
+	const rows: { row: ObjectValue; at: unknown; on?: string }[] = [
+		...pull.comments.map((row) => ({ row, at: row.createdAt })),
+		...pull.reviews.map((row) => ({ row, at: row.submittedAt })),
+	];
+	for (const thread of pull.reviewThreads) {
+		const path = typeof thread.path === "string" && thread.path !== "" ? thread.path : undefined;
+		const on = path === undefined ? undefined : typeof thread.line === "number" ? `${path}:${thread.line}` : path;
+		for (const row of array(object(thread.comments).nodes)) rows.push({ row, at: row.createdAt, on });
+	}
+	const found: { login: string; at: string; on?: string; body: string }[] = [];
+	for (const { row, at, on } of rows) {
+		const body = typeof row.body === "string" ? row.body.trim() : "";
+		const user = row.author == null ? null : object(row.author);
+		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
+		const who = string(user.login);
+		if (!writers.has(who)) continue;
+		found.push({ login: who, at, ...(on !== undefined && { on }), body });
+	}
+	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/**
+ * Raw top-level conversation comment bodies on `pull` posted by verified non-bot accounts in `writers`, sorted
+ * chronologically (oldest first). Preserves leading indentation (so indented code examples cannot match) and excludes
+ * review bodies and inline review comments (including pending review drafts).
+ */
+export function verifiedWriterConversationBodies(pull: Activity, writers: ReadonlySet<string>): string[] {
+	const found: { at: string; body: string }[] = [];
+	for (const row of pull.comments) {
+		const body = typeof row.body === "string" ? row.body : "";
+		const at = row.createdAt;
+		const user = row.author == null ? null : object(row.author);
+		if (body.trim() === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
+		if (!writers.has(string(user.login))) continue;
+		found.push({ at, body });
+	}
+	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((entry) => entry.body);
+}
+
 export async function readSignals(
 	client: GitHubReader,
 	repository: Repository,
 	numbers: number[],
 	carried?: ReadonlyMap<number, Carried>,
-): Promise<Map<number, { head: string; signals: Signal[] }>> {
+	options?: { unreadable?: UnreadableAccess },
+): Promise<Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>> {
 	const pulls = await readActivity(client, repository, numbers);
 	for (const [number, pull] of pulls)
 		if (pull.moved) throw new Error(`the head of PR #${number} changed while it was read; retry`);
@@ -293,23 +436,33 @@ export async function readSignals(
 			})),
 		),
 	]);
-	const writers = await writersOf(client, repository, actors);
-	const read = new Map<number, { head: string; signals: Signal[] }>();
+	const writers = await writersOf(client, repository, actors, options?.unreadable);
+	const read = new Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>();
+	const byPull = new Map<number, { pull: Activity; found: Found[]; writerBodies: string[] }>();
+	const needed = new Map<string, { key: string; number: number; commit: string }>();
 	for (const [number, pull] of pulls) {
 		const found = signals(pull, writers, carried?.get(number));
+		const writerBodies = verifiedWriterConversationBodies(pull, writers);
+		byPull.set(number, { pull, found, writerBodies });
 		// Only a commit with a bot's finding pays for reading which accounts post the checks its base requires.
-		const required = new Map<string, Set<string>>();
-		for (const { poster, commit } of found)
-			if (poster && commit && !required.has(commit))
-				required.set(commit, await requiredPosters(client, repository, number, commit));
+		for (const { poster, commit } of found) {
+			if (!poster || !commit) continue;
+			const key = `${number}\0${commit}`;
+			if (!needed.has(key)) needed.set(key, { key, number, commit });
+		}
+	}
+	const required = await readRequiredPosters(client, repository, [...needed.values()]);
+	for (const [number, { pull, found, writerBodies }] of byPull) {
 		read.set(number, {
 			head: pull.head,
 			signals: found
 				.filter(
 					({ kind, poster, commit }) =>
-						kind !== "finding" || (!!poster && !!commit && required.get(commit)!.has(poster)),
+						kind !== "finding" ||
+						(!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster)),
 				)
 				.map(({ kind, url, author, text }) => ({ kind, url, author, text })),
+			writerBodies,
 		});
 	}
 	return read;

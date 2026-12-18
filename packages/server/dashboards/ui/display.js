@@ -136,11 +136,8 @@ const table = (heads, rows, cls = "") =>
 		? empty("No records in this view.")
 		: `<div class="scroller"><table class="${cls}"><thead><tr>${join(heads, (h) => `<th>${h}</th>`)}</tr></thead><tbody>${join(rows, (row) => `<tr>${join(row, (cell) => `<td>${cell ?? "—"}</td>`)}</tr>`)}</tbody></table></div>`;
 function action(i, c, title, sub, act) {
-	return button(
-		act,
-		`<span class="tile ${c}">${icon(i, 17)}</span><span style="min-width:0"><b>${title}</b><small>${sub}</small></span><span class="end">${icon("chev", 14)}</span>`,
-		"action",
-	);
+	const content = `<span class="tile ${c}">${icon(i, 17)}</span><span style="min-width:0"><b>${title}</b><small>${sub}</small></span><span class="end">${icon("chev", 14)}</span>`;
+	return act.startsWith("#") ? `<a href="${e(act)}" class="action">${content}</a>` : button(act, content, "action");
 }
 const meter = (p, c = "green") =>
 	`<span class="track ${c}">${p == null ? "" : `<i style="width:${Math.max(0, Math.min(p, 100))}%"></i>`}</span>`;
@@ -244,3 +241,83 @@ export {
 	chart,
 	scatter,
 };
+
+/** Compact cache counter with a decimal scale. */
+export function bytes(n) {
+	if (n == null || !Number.isFinite(Number(n))) return "—";
+	const units = ["B", "KB", "MB", "GB", "TB"];
+	let i = 0;
+	while (n >= 1000 && i < units.length - 1) {
+		n /= 1000;
+		i++;
+	}
+	return num(n) + " " + units[i];
+}
+
+/** A count followed by its unit. */
+export const plural = (n, unit) => num(n) + " " + unit + (n === 1 ? "" : "s");
+
+/** Humanize durations embedded in timeline descriptions, leaving sub-second detail intact. */
+export const formatMsText = (text) =>
+	text?.replace(/(?<!\.)\b(\d+(?:\.\d+)?)\s*ms\b/g, (match, ms) =>
+		Number(ms) >= 1000 ? duration(Number(ms) / 1000) : match,
+	);
+
+/** Compare milestone components in the same numeric order as MILESTONE_ORDER. */
+export function sortMilestones(a, b) {
+	const key = (name) => name.replace(/\d+/g, (digits) => digits.padStart(20, "0"));
+	const x = key(a),
+		y = key(b);
+	if (x !== y) return x < y ? -1 : 1;
+	return a === b ? 0 : a < b ? -1 : 1;
+}
+
+/** Canonical route names and labels, with the default tab first. */
+export const sections = {
+	projects: { quests: "Quests", queue: "PRs & Queue", ci: "CI & Trends" },
+	models: {
+		summary: "By model",
+		reviewers: "Reviewer ROI",
+		decisions: "Decisions",
+		experiments: "Experiments",
+		coverage: "Coverage",
+		spend: "Spend",
+		quality: "Quality",
+	},
+	system: {
+		fleet: "Fleet",
+		ci: "CI",
+		caches: "Caches",
+		commands: "CPU & waits",
+		plans: "Limits & Plans",
+		sources: "Sources",
+	},
+};
+
+/** Parse a bookmark without allowing arbitrary endpoint names or repository parameters. */
+export function parseRoute(hash) {
+	const [page, ...parts] = hash.replace(/^#/, "").split("/");
+	if (page === "projects") {
+		const [owner, name, tab = "quests"] = parts;
+		if (
+			parts.length >= 2 &&
+			parts.length <= 3 &&
+			/^[a-zA-Z0-9-]{1,39}$/.test(owner) &&
+			/^[a-zA-Z0-9_.-]{1,100}$/.test(name) &&
+			Object.hasOwn(sections.projects, tab)
+		)
+			return { page, repo: owner + "/" + name, tab };
+		return { page };
+	}
+	if (page === "models" || page === "system") {
+		const tabs = sections[page];
+		return {
+			page,
+			tab: parts.length === 1 && Object.hasOwn(tabs, parts[0]) ? parts[0] : Object.keys(tabs)[0],
+		};
+	}
+	return { page: "attention" };
+}
+
+/** Link to a dashboard view. */
+export const routeHash = ({ page, repo, tab }) => "#" + [page, repo, tab].filter(Boolean).join("/");

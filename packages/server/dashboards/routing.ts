@@ -1,3 +1,4 @@
+import { EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/core";
 // The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the running A/B
 // arms, merged PR coverage by host, and the PRs behind a cell. Reports filter them by `where`; the Models tab reads
 // them across every repository.
@@ -13,60 +14,36 @@ const DETECTED_ESCAPE = 0.15;
 /** An arm's ETA extrapolates its merges over the last two weeks, or since its A/B started if later. */
 const RATE_DAYS = 14;
 
-/**
- * One running A/B: its name, its control arm, each arm's share of the draw in 256ths, the writer PR sizes it
- * enrolls, and the UTC date it started drawing. Writer cohorts read the arm a PR's first armed writing session recorded; plan-advice reads the draw its
- * routing recorded, apart by size since M changed shares. `routing.test.ts` holds these to
- * `COHORTS` and `preStartAdvice` in packages/cli/src/models.ts.
- */
-export interface Experiment {
-	cohort: string;
-	control: string;
-	arms: Record<string, number>;
-	sizes: string[];
-	start: string;
-}
-
-/** The A/Bs `quest` runs now, so an ended cohort's arms leave the table. */
-export const EXPERIMENTS: readonly Experiment[] = [
-	{
-		cohort: "plan-advice-M",
-		control: "control",
-		arms: { advised: 192, control: 64 },
-		sizes: ["M"],
-		start: "2026-12-13",
-	},
-	{
-		cohort: "plan-advice-L/XL",
-		control: "control",
-		arms: { advised: 192, control: 64 },
-		sizes: ["L", "XL"],
-		start: "2026-12-09",
-	},
-];
+const shares = (experiment: Experiment): Record<string, number> =>
+	Object.fromEntries(experiment.arms.map(({ arm, share }) => [arm, share]));
 
 /**
- * Each arm's mature merged PRs for one design per A/B: the control arm at a {@link BASE_ESCAPE} 7-day escape rate
- * against {@link DETECTED_ESCAPE} in the other, at 5% two-sided significance and 80% power, with the arms' sizes in
- * the ratio of their shares.
+ * Size each comparison against control by share at 5% two-sided significance and 80% power.
+ * The shared control needs enough mature PRs for the most demanding comparison.
  */
-export function targets({ control, arms }: Experiment): Record<string, number> {
-	const [treated, ...rest] = Object.keys(arms).filter((arm) => arm !== control);
-	if (treated === undefined || rest.length > 0 || arms[control] === undefined)
-		throw new Error("an A/B has one control arm and one treated arm");
-	const k = arms[treated]! / arms[control]!;
-	const [p1, p2] = [BASE_ESCAPE, DETECTED_ESCAPE];
-	const pooled = (p1 + k * p2) / (1 + k);
-	const n =
-		(Z * Math.sqrt(pooled * (1 - pooled) * (1 + 1 / k)) +
-			Z_POWER * Math.sqrt(p1 * (1 - p1) + (p2 * (1 - p2)) / k)) **
-			2 /
-		(p2 - p1) ** 2;
-	return { [control]: Math.ceil(n), [treated]: Math.ceil(k * n) };
+export function targets(experiment: Experiment): Record<string, number> {
+	const { control } = experiment;
+	const controlShare = shares(experiment)[control];
+	if (!controlShare || experiment.arms.length < 2) throw new Error("An experiment needs a control and a treatment");
+	const result: Record<string, number> = { [control]: 0 };
+	for (const { arm: treated, share } of experiment.arms) {
+		if (treated === control) continue;
+		const k = share / controlShare;
+		const [p1, p2] = [BASE_ESCAPE, DETECTED_ESCAPE];
+		const pooled = (p1 + k * p2) / (1 + k);
+		const n =
+			(Z * Math.sqrt(pooled * (1 - pooled) * (1 + 1 / k)) +
+				Z_POWER * Math.sqrt(p1 * (1 - p1) + (p2 * (1 - p2)) / k)) **
+				2 /
+			(p2 - p1) ** 2;
+		result[control] = Math.max(result[control]!, Math.ceil(n));
+		result[treated] = Math.ceil(k * n);
+	}
+	return result;
 }
 
 const quote = (s: string) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
-const list = (values: string[]) => values.map(quote).join(", ");
+const list = (values: readonly string[]) => values.map(quote).join(", ");
 const literal = (entries: [string, number][]) => `map(${entries.map(([k, v]) => `${quote(k)}, ${v}`).join(", ")})`;
 
 /** `hits` of `n` as a percentage, and its 95% Wilson interval's bounds; null without a sample. */
@@ -116,58 +93,88 @@ export const reviewers = (where: string) => `SELECT cell, size, harness, model, 
 	FROM ui_reviewer_pulls WHERE ${where} GROUP BY cell, size, harness, model, effort, seat
 	ORDER BY size, harness, model, effort, seat`;
 
-const previousM: Experiment = {
-	cohort: "plan-advice-M-25%",
-	control: "control",
-	arms: { advised: 64, control: 192 },
-	sizes: ["M"],
-	start: "2026-12-09",
-};
-const unknownM = "plan-advice-M-unknown";
+/** Keep unobserved arms visible on the dashboard without manufacturing observations in reports. */
+export const designs = `SELECT a.1 AS cohort, a.2 AS surface, a.3 AS control, a.4 AS arm, a.5 AS label,
+	a.6 AS share, a.7 AS target_prs, concat('arm:', cohort, ':', arm) AS cell
+	FROM (SELECT arrayJoin([${EXPERIMENTS.flatMap((x) => x.arms.map((a) => `(${list([x.id, x.surface, x.control, a.arm, a.label])}, ${a.share}, ${targets(x)[a.arm]})`)).join(",")}]) AS a)`;
 
-/** Build both reads from the same designs so every arm drills down to its own PRs. */
+// Charge model-priced subscription spend to the original PR and divide each follow-up among distinct culprits,
+// just as v_pr_cost does for API dollars.
+const subscriptions = `SELECT dest.1 AS id, dest.2 AS unresolved, dest.3 AS number,
+	sumOrNull(sub_spend_usd / dest.4) AS sub_cost, min(sub_spend_usd_complete) AS sub_complete
+	FROM v_wasted_spend AS s LEFT JOIN (
+		SELECT fix_repository_id, fix, groupUniqArray((repository_id, culprit)) AS culprits
+		FROM v_breakages WHERE fix != 0 AND culprit != 0 GROUP BY fix_repository_id, fix
+	) AS f ON s.repository_id = f.fix_repository_id AND s.number = f.fix AND s.repository_id != 0
+	ARRAY JOIN arrayConcat([(s.repository_id, if(s.repository_id=0,s.repository,''), s.number, toUInt64(1))],
+		arrayMap(c -> (c.1, '', c.2, length(culprits)), culprits)) AS dest
+	GROUP BY id, unresolved, number`;
+
+// Collapse all seats (including restarts) before expanding a PR into concurrent review experiments.
+// Draws are deterministic per PR key, so overlapping seats agree on their common keys.
+const reviewed = `WITH
+	reviews AS (
+		SELECT repository_id, repository, number, any(size) AS review_size, maxMap(experiments) AS draws, sum(cost) AS usd,
+			sumOrNull(sub_cost) AS sub, sum(incomplete_rounds)=0 AS priced, priced AND countIf(sub_cost IS NULL)=0 AS sub_complete,
+			sum(rounds) AS n, sum(findings) AS found, sum(fixed) AS fixes, sum(refuted) AS rejected,
+			sum(fixed+refuted+deferred) AS settled, sum(unique_fixed) AS catches, max(shared) AS shared_head,
+			max(wrong_approach) AS wrong, max(missed_bugs) AS missed
+		FROM ui_reviewer_pulls GROUP BY repository_id, repository, number
+	), outcomes AS (
+		SELECT repository_id, repository, number, minOrNull(landed_at) AS landed, max(mature_7d) AS mature,
+			max(mature_7d AND escaped_7d) AS escaped FROM v_merge_outcomes GROUP BY repository_id, repository, number
+	)
+	SELECT p.repository AS repository, p.number AS number, p.title AS title,
+		if(position(p.repository,' ')=0,concat('https://github.com/',p.repository,'/pull/',toString(p.number)),NULL) AS pr_url,
+		coalesce(p.size,r.review_size) AS size, p.opened_at AS started_at, l.landed AS landed_at, l.mature AS mature_7d, l.escaped AS escaped_7d,
+		r.draws AS experiments, r.usd AS review_cost, r.priced AS review_complete,
+		r.sub AS sub_cost, r.sub_complete AS sub_complete, r.n AS rounds, r.found AS findings, r.fixes AS fixed,
+		r.rejected AS refuted, r.settled AS settled, r.catches AS catches, r.shared_head AS shared, r.wrong AS wrong,
+		r.missed AS missed
+	FROM v_pulls AS p
+	INNER JOIN reviews AS r USING (repository_id,repository,number)
+	LEFT JOIN outcomes AS l USING (repository_id,repository,number)
+	WHERE r.n>0`;
+
+/** Expand each source once for all its active draws, shared by the report and the drill-down. */
 export function experimentQueries(active: readonly Experiment[]) {
-	const writerCohorts = active.filter((x) => !x.cohort.startsWith("plan-advice-"));
-	const adviceCohorts = active.filter((x) => x.cohort.startsWith("plan-advice-"));
-	const designs = [...active, previousM];
-	const windows = [...designs, { cohort: unknownM, start: previousM.start }];
-	/** When each running A/B's recent window opens: the last {@link RATE_DAYS} days, or since it started if later. */
-	const since = (cohort: string) =>
-		`greatest(map(${windows.map((x) => `${quote(x.cohort)}, toDateTime64(${quote(x.start)}, 3, 'UTC')`).join(", ")})[${cohort}],
-		now64(3) - INTERVAL ${RATE_DAYS} DAY)`;
-	/** The running cohort a quest PR of `size` would enroll in, from `experiments`, or ''. */
-	const enrolled = (experiments: readonly Experiment[], size: string) =>
-		experiments.length === 0
-			? "''"
-			: `multiIf(${experiments.map((x) => `${size} IN (${list(x.sizes)}), ${quote(x.cohort)}`).join(", ")}, '')`;
-
-	const advice = `multiIf(coalesce(advice_size, size, '') != 'M', ${enrolled(adviceCohorts, "ifNull(advice_size, size)")},
-		advice_phase = 1, '${previousM.cohort}', advice_phase = 2, 'plan-advice-M', '${unknownM}')`;
-
-	/**
-	 * Each written PR once per running A/B it belongs to, by the arm it was assigned, never the writer that ran: a
-	 * writer cohort's arm from its first armed writing session, and plan-advice's recorded draw. A quest PR at a running
-	 * cohort's size whose first writing session started in its recent window with no assignment on record counts under
-	 * arm `unknown`, never control; it may be ineligible, as an advice-role quest is.
-	 */
-	const assigned = (where: string) => `SELECT repository, number, title, pr_url, harness, model, effort, landed_at,
-	total_cost, total_cost_complete, mature_7d, escaped_7d, mature_28d, escaped_28d, tupleElement(a, 1) AS in_cohort,
-	tupleElement(a, 2) AS in_arm, concat('arm:', in_cohort, ':', in_arm) AS cell
-	FROM ui_writer_pulls ARRAY JOIN [
-		multiIf(arm IS NOT NULL, (ifNull(cohort, ''), assumeNotNull(arm)),
-			quest IS NOT NULL AND started_at >= ${since(enrolled(writerCohorts, "size"))},
-			(${enrolled(writerCohorts, "size")}, 'unknown'), ('', '')),
-		multiIf(plan_advice IS NOT NULL, (${advice}, if(plan_advice, 'advised', 'control')),
-			quest IS NOT NULL AND started_at >= ${since(advice)},
-			(${advice}, 'unknown'), ('', ''))
-	] AS a
-	WHERE in_cohort IN (${list(windows.map((x) => x.cohort))}) AND ${where}`;
-
+	const since = (x: Experiment) =>
+		`greatest(toDateTime64(${quote(x.start)},3,'UTC'),now64(3)-INTERVAL ${RATE_DAYS} DAY)`;
+	const draws = (writer: boolean) =>
+		active
+			.filter((x) => (x.surface === "writer") === writer)
+			.map((x) => {
+				const id = quote(x.id);
+				// Recorded draws already incorporate review level upgrades beyond the PR body size.
+				const eligible = `size IN (${list(x.sizes)})`;
+				const recent = `${writer ? "quest IS NOT NULL" : "rounds>0"} AND ${eligible} AND started_at >= ${since(x)}`;
+				return `(${id}, ${quote(x.surface)}, multiIf(${x.surface === "reviewer" ? "rounds>0" : "true"} AND experiments[${id}] IN (${list(x.arms.map((a) => a.arm))}), experiments[${id}], ${recent}, 'unknown', ''), ${since(x)})`;
+			});
+	const writing = draws(true),
+		reviewing = draws(false);
+	const assigned = (where: string) => `SELECT *, concat('arm:', in_cohort, ':', in_arm) AS cell FROM (
+		SELECT repository, number, title, pr_url, landed_at, mature_7d, escaped_7d, mature_28d, escaped_28d,
+			total_cost, total_cost_complete, sub_cost, sub_complete, concat(model,' ',effort) AS ran_writer,
+			0 AS rounds, 0 AS findings, 0 AS fixed, 0 AS refuted, 0 AS settled, 0 AS catches, false AS shared,
+			false AS wrong, 0 AS missed,
+			a.1 AS in_cohort, a.2 AS surface, a.3 AS in_arm, a.4 AS since_at
+		FROM (SELECT w.*, s.sub_cost AS sub_cost, s.sub_complete AS sub_complete FROM ui_writer_pulls AS w
+			LEFT JOIN (${subscriptions}) AS s ON (w.repository_id,if(w.repository_id=0,w.repository,''),w.number)=(s.id,s.unresolved,s.number))
+		ARRAY JOIN [${writing.length ? writing.join(",") : "('','','',now64(3))"}] AS a
+		${
+			reviewing.length
+				? `UNION ALL SELECT repository, number, title, pr_url, landed_at, mature_7d, escaped_7d, false, false,
+			review_cost, review_complete, sub_cost, sub_complete, '',
+			rounds, findings, fixed, refuted, settled, catches, shared, wrong, missed, a.1, a.2, a.3, a.4
+		FROM (${reviewed}) ARRAY JOIN [${reviewing.join(",")}] AS a`
+				: ""
+		}
+	) WHERE in_arm!='' AND ${where}`;
 	/** Each running arm's value from `pick`, keyed by its cell. */
 	const byArm = (pick: (x: Experiment) => Record<string, number>) =>
 		literal(
-			designs.flatMap((x) =>
-				Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.cohort}:${arm}`, n]),
+			active.flatMap((x) =>
+				Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.id}:${arm}`, n]),
 			),
 		);
 
@@ -176,21 +183,33 @@ export function experimentQueries(active: readonly Experiment[]) {
 	 * when its target-th merged PR matures, extrapolating its merges over its recent window (at least a day) until it
 	 * has them.
 	 */
-	const experiments = (where: string) => `SELECT in_cohort AS cohort, in_arm AS arm, cell, count() AS prs,
+	const experiments = (where: string) => `SELECT in_cohort AS cohort, in_arm AS arm, surface, cell, count() AS prs,
+	sum(total_cost) / prs AS per_pr_usd, min(total_cost_complete)::Bool AS spend_usd_complete,
+	sumOrNull(sub_cost) / prs AS sub_per_pr_usd,
+	sumOrNullIf(sub_cost,landed_at IS NOT NULL) / nullIf(merged_prs,0) AS sub_mean_usd,
+	countIf((surface!='writer' OR landed_at IS NOT NULL) AND NOT sub_complete)=0 AS sub_usd_complete,
+	sum(t.rounds) AS rounds, sum(t.findings)/prs AS findings_per_pr, sum(t.fixed) AS fixed_findings,
+	sum(total_cost)/nullIf(fixed_findings,0) AS per_fix_usd, sumOrNull(sub_cost)/nullIf(fixed_findings,0) AS sub_per_fix_usd,
+	100*fixed_findings/nullIf(sum(settled),0) AS fixed_pct, 100*sum(refuted)/nullIf(sum(settled),0) AS refuted_pct,
+	sum(catches)/nullIf(countIf(shared),0) AS unique_per_pr, countIf(wrong) AS wrong_approach_prs, sum(missed) AS missed_bugs,
 	${MERGED_COST}, ${ESCAPES},
-	arrayMap(w -> concat(w, ' ×', toString(countEqual(ran, w))), arrayDistinct(groupArray(concat(model, ' ', effort)) AS ran))
+	arrayMap(w -> concat(w, ' ×', toString(countEqual(ran, w))), arrayDistinct(groupArrayIf(ran_writer,surface='writer') AS ran))
 		AS writers,
-	if(in_arm = 'unknown' OR in_cohort = '${unknownM}', NULL, ${byArm((x) => x.arms)}[cell]) AS share,
-	if(in_arm = 'unknown' OR in_cohort = '${unknownM}', NULL, ${byArm(targets)}[cell]) AS target_prs,
-	countIf(landed_at >= ${since("in_cohort")}) / (greatest(dateDiff('second', ${since("in_cohort")}, now64(3)), 86400) / 86400)
+	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(shares)}[cell]`}) AS share,
+	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(targets)}[cell]`}) AS target_prs,
+	countIf(landed_at >= since_at) / (greatest(dateDiff('second', since_at, now64(3)), 86400) / 86400)
 		AS merged_per_day,
-	multiIf(target_prs IS NULL, NULL, merged_prs >= target_prs,
+	${
+		active.length === 0
+			? "CAST(NULL, 'Nullable(DateTime64(3, \\'UTC\\'))') AS eta_at"
+			: `multiIf(target_prs IS NULL, NULL, merged_prs >= target_prs,
 		arraySort(groupArrayIf(landed_at, landed_at IS NOT NULL))[assumeNotNull(target_prs)] + INTERVAL 7 DAY,
 		merged_per_day = 0, NULL,
 		now64(3) + toIntervalSecond(toInt64(86400 * (toInt64(target_prs) - toInt64(merged_prs)) / merged_per_day))
-			+ INTERVAL 7 DAY) AS eta_at,
+			+ INTERVAL 7 DAY) AS eta_at`
+	},
 	(prs < ${THIN})::Bool AS thin
-	FROM (${assigned(where)}) GROUP BY in_cohort, in_arm, cell ORDER BY cohort, arm = 'unknown', arm`;
+	FROM (${assigned(where)}) AS t GROUP BY in_cohort, in_arm, surface, cell, since_at ORDER BY cohort, arm = 'unknown', arm`;
 
 	return { assigned, experiments };
 }

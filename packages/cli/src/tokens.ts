@@ -1,45 +1,7 @@
-// This host's Kixel Quest sign-ins, which `quest login` writes, and the Kixel Quest they pair with: one built-in URL,
-// or the one `QUEST_KIXEL_URL` names. The forge reads and a records flush both send a token only to the URL the
-// user's file pairs it with.
-import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { INGEST_REPOSITORIES } from "@kixel-ai/quest-core/core";
 import { SERVER_URL } from "./query";
-import {
-	type Target,
-	configDirectory,
-	httpsOrigin,
-	isObject,
-	readObject,
-	readTarget,
-	writeObject,
-} from "./user-config";
-import { acquire, unlock, waiting } from "./state-io";
-
-/** Kixel Quest's own URL. */
-const KIXEL_QUEST = "https://kixel.quest";
-/** The variable naming another Kixel Quest, such as one running locally. */
-export const KIXEL_QUEST_URL = "QUEST_KIXEL_URL";
-
-/** One origin's transcript choice, and its token when this host is signed in. */
-export interface Login {
-	token: string | null;
-	transcripts: boolean;
-	/** The latest setup decline, so repeating a saved no supersedes a pending yes. */
-	decline?: string;
-}
-
-/** The host's sign-ins and choices, by Kixel Quest origin. */
-export function tokensPath(env: NodeJS.ProcessEnv = process.env): string {
-	return join(configDirectory(env), "login.json");
-}
-
-/**
- * The Kixel Quest `env` names, as its origin; a malformed or clear-text URL, or one with a path, throws.
- */
-export function kixelUrl(env: NodeJS.ProcessEnv): string {
-	return httpsOrigin(KIXEL_QUEST_URL, env[KIXEL_QUEST_URL] || KIXEL_QUEST, KIXEL_QUEST);
-}
+import { type Target, configDirectory, httpsOrigin, readTarget } from "./user-config";
 
 /** The variable naming the visibility server, which ingest posts and `quest query` share. */
 export const INGEST_URL = SERVER_URL;
@@ -66,159 +28,63 @@ export function ingestTarget(env: NodeJS.ProcessEnv): Target | null {
 	return named === "" ? readTarget(ingestPath(env)) : null;
 }
 
-/**
- * The telemetry endpoint prefix also keys local queues to the credential's intended destination. A caller deciding
- * from several reads passes one `target`, so an `ingest.json` edit between them cannot split its decision.
- */
-export function telemetryUrl(env: NodeJS.ProcessEnv, target = ingestTarget(env)): string {
-	return target ? target.url + "/ingest" : kixelUrl(env);
+/** Require a configured destination before starting work that must be recorded. */
+export function requireIngest(env: NodeJS.ProcessEnv): Target {
+	const target = ingestTarget(env);
+	if (!target) throw new Error("set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json");
+	return target;
 }
 
-/** How to replace a refused telemetry credential for this destination. */
-export const telemetryRecovery = (url: string) =>
-	url.endsWith("/ingest")
-		? "the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes"
-		: "`quest login` signs in again";
-
-/** Resolve the token for `url`, allowing production Worker records to move to configured ingest. */
-export function telemetryToken(
-	url: string,
-	env: NodeJS.ProcessEnv,
-	queuedFor = url,
-	target = ingestTarget(env),
-): string | null {
-	if (target)
-		return url === target.url + "/ingest" && (queuedFor === url || queuedFor === KIXEL_QUEST) ? target.token : null;
-	return queuedFor !== url || url.endsWith("/ingest") ? null : tokenFor(url, env);
+/** Check that the destination and credential still match before discarding a refused queue. */
+export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {
+	const target = ingestTarget(env);
+	return target && target.url + "/ingest" === url ? target.token : null;
 }
 
-/** The token this host signed in to `url` with, or null. */
-export function tokenFor(url: string, env: NodeJS.ProcessEnv = process.env): string | null {
-	return loginFor(url, env)?.token ?? null;
-}
+/** How to resume uploads after a token refusal. */
+export const telemetryRecovery = "the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes";
 
-/** This host's sign-in or pre-login choice for `url`, or null. */
-export function loginFor(url: string, env: NodeJS.ProcessEnv = process.env): Login | null {
-	const logins = readLogins(env);
-	return effectiveLogin(logins[url] ?? null, readDeclines(env)[url]);
-}
-
-/** The token this host signed in to `url` with, failing with what to run when it has none. */
-export function requireToken(url: string, env: NodeJS.ProcessEnv = process.env): string {
-	const token = tokenFor(url, env);
-	if (token === null) throw new Error(notSignedIn(url));
-	return token;
-}
-
-/** What a host holding no token for `url` is told. */
-export const notSignedIn = (url: string) => `this host is not signed in to ${url}; run \`quest login\``;
-
-/** Read and update one origin together, preserving changes from other Quest commands. */
-export function updateLogin(
-	url: string,
-	env: NodeJS.ProcessEnv,
-	update: (current: Login | null) => Login | null,
-): Promise<void> {
-	return holdingLogins(env, () =>
-		waiting(() =>
-			changeDeclines(env, (declines) => {
-				const current = applyLogin(url, env, update, declines[url]);
-				if (current !== null || !Object.hasOwn(declines, url)) return false;
-				delete declines[url];
-				return true;
-			}),
-		),
-	);
-}
-
-/** Save a transcript decline without waiting for any in-flight collection. */
-export function declineTranscripts(url: string, env: NodeJS.ProcessEnv): Promise<void> {
-	readLogins(env);
-	return waiting(() =>
-		changeDeclines(env, (declines) => {
-			declines[url] = randomUUID();
-			return true;
-		}),
-	);
-}
-
-/** Hold the sign-ins lock across a collection so its replacement token can always be saved. */
-export async function holdingLogins<T>(
-	env: NodeJS.ProcessEnv,
-	action: (change: (url: string, update: (current: Login | null) => Login | null) => void) => Promise<T>,
-): Promise<T> {
-	const lock = lockPath(tokensPath(env));
-	const owner = await waiting(() => acquire(lock, "sign-ins file"));
-	try {
-		return await action((url, update) => applyLogin(url, env, update, readDeclines(env)[url]));
-	} finally {
-		unlock(lock, owner);
+/** A repository lookup refused this host's credential. */
+export class Refused extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message);
 	}
 }
 
-function lockPath(path: string): string {
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	return `${path}.lock`;
-}
-
-function applyLogin(
-	url: string,
-	env: NodeJS.ProcessEnv,
-	update: (current: Login | null) => Login | null,
-	decline: string | undefined,
-): Login | null {
-	const logins = readLogins(env);
-	const current = effectiveLogin(logins[url] ?? null, decline);
-	const next = update(current);
-	if (next === current) return next;
-	if (next === null) delete logins[url];
-	else logins[url] = { ...next, decline: decline ?? next.decline };
-	writeObject(tokensPath(env), logins);
-	return next;
-}
-
-const declinesPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "transcript-declines.json");
-
-function readDeclines(env: NodeJS.ProcessEnv): Record<string, string> {
-	const path = declinesPath(env);
-	const declines = readObject(path);
-	if (Object.values(declines).some((value) => typeof value !== "string"))
-		throw new Error(`${path}: each decline marker must be a string`);
-	return declines as Record<string, string>;
-}
-
-function changeDeclines(env: NodeJS.ProcessEnv, update: (declines: Record<string, string>) => boolean): void {
-	const path = declinesPath(env);
-	const lock = lockPath(path);
-	const owner = acquire(lock, "transcript declines file");
-	try {
-		const declines = readDeclines(env);
-		if (update(declines)) writeObject(path, declines);
-	} finally {
-		unlock(lock, owner);
+/** Read from the configured ingest origin without forwarding the host token on redirects. */
+export async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout?: number) {
+	const endpoint = target.url + path;
+	const response = await fetch(endpoint, {
+		method: "GET",
+		headers: { authorization: `Bearer ${target.token}` },
+		redirect: "error",
+		signal: timeout === undefined ? undefined : AbortSignal.timeout(timeout),
+	});
+	if (!response.ok) {
+		const message = `${endpoint} answered HTTP ${response.status}`;
+		await response.body?.cancel();
+		if (response.status === 401 || response.status === 403) throw new Refused(message, response.status);
+		throw new Error(message);
 	}
+	return response;
 }
 
-// A decline can land between a sign-in's read and write. A token can only acknowledge the marker it saw.
-function effectiveLogin(login: Login | null, decline: string | undefined): Login | null {
-	if (decline === undefined || decline === login?.decline) return login;
-	return { token: login?.token ?? null, transcripts: false, decline };
-}
-
-function readLogins(env: NodeJS.ProcessEnv): Record<string, Login> {
-	const path = tokensPath(env);
-	const logins = readObject(path);
-	for (const [url, login] of Object.entries(logins)) {
+/** Lazily read coverage once per pass, including a failed lookup. */
+export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout?: number) {
+	let cached: Promise<Set<string>> | undefined;
+	async function read() {
+		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, timeout);
+		const body = (await response.json()) as { repositories?: unknown } | null;
+		const names = body?.repositories;
 		if (
-			!isObject(login) ||
-			(login.token !== null && (typeof login.token !== "string" || login.token === "")) ||
-			typeof login.transcripts !== "boolean"
+			!Array.isArray(names) ||
+			!names.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name))
 		)
-			throw new Error(
-				`${path}: the sign-in to ${url} is not {"token": "..." or null, "transcripts": true or false}`,
-			);
-		if (login.decline !== undefined && typeof login.decline !== "string")
-			throw new Error(`${path}: the decline revision for ${url} must be a string`);
+			throw new Error(`${target.url + INGEST_REPOSITORIES} returned invalid repositories`);
+		return new Set(names.map((name: string) => name.toLowerCase()));
 	}
-	return logins as Record<string, Login>;
+	return () => (cached ??= read());
 }

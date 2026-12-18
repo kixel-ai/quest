@@ -1,4 +1,4 @@
-import { collaborator } from "./collaborator";
+import { collaborator, collaboratorPermission } from "./collaborator";
 // A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
 
@@ -214,6 +214,8 @@ export function setup(
 					? Response.json({ message: "No diff" }, { status: diff })
 					: new Response(diff);
 			}
+			if (/^\/repos\/example\/project\/collaborators\/[^/]+\/permission$/.test(path.pathname))
+				return collaboratorPermission(404);
 			if (path.pathname !== "/graphql") {
 				expect(path.pathname).toBe("/repos/example/project/issues/1/events");
 				eventRequests.push(String(url));
@@ -255,6 +257,20 @@ export function setup(
 						},
 					},
 				});
+			}
+			if (request.query.includes("query RequiredPostersBatch(")) {
+				const nodes = (options.requiredBy ?? []).map((login) => ({
+					__typename: "StatusContext",
+					isRequired: true,
+					creator: login.endsWith("[bot]")
+						? { __typename: "Bot", login: login.slice(0, -5) }
+						: { __typename: "User", login },
+				}));
+				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
+				const entries: Record<string, unknown> = {};
+				for (const match of request.query.matchAll(/\b(c\d+): object\(oid: \$o\d+\)/g))
+					entries[match[1]!] = { statusCheckRollup: { contexts } };
+				return Response.json({ data: { repository: entries } });
 			}
 			if (request.query.includes("query RequiredPosters(")) {
 				const nodes = (options.requiredBy ?? []).map((login) => ({

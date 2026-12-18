@@ -1,7 +1,7 @@
 // `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
 // picked by the PR's size from the lists in `models.ts`, in its own session.
 //
-// The first round reviews the full range and reports findings in one Codex turn,
+// The first round reviews the full range and reports findings in one turn,
 // or Claude Code's /code-review followed by a report in that session.
 // Later rounds start a fresh session with the new head, the rules, the open
 // findings, and the author's responses, checking only
@@ -22,15 +22,24 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
+	CLAUDE_ASK,
+	XL_OPUS_XHIGH,
+	REVIEW_SHIFT,
+	drawExperiment,
 	SIZES,
 	type Size,
+	type SeatRole,
 	storedSize,
+	spendStatus,
 	type FindingOutcome,
+	type FindingRef,
+	type PostedCheckpoint,
 	type PostedDispute,
 	matches,
 	type Doc,
@@ -55,7 +64,7 @@ import {
 } from "./harness";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
-import { AGY_LIMIT, LIMIT, RETRIED_429, agyReset, codexReset } from "./limit";
+import { AGY_LIMIT, LIMIT, RATE_LIMITED, RETRIED_429, agyReset, agyRetry, codexReset, retryAfter } from "./limit";
 import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
 	ADVICE,
@@ -68,12 +77,14 @@ import {
 	fill,
 	higher,
 	outrankable,
+	reviewLadder,
 	reviewShift,
 	shifted,
 	unfit,
 	weaker,
 } from "./models";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
+import { localQuotaLimit, recordObservedLimit } from "./provider-quota";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
@@ -82,16 +93,20 @@ import type { Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
 	type CrossRuling,
+	DISPUTE_SCHEMA,
 	TIEBREAK_SCHEMA,
 	type Tiebreak,
 	crossPrompt,
+	disputePrompt,
 	disputed,
 	findingId,
 	needsDecision,
 	openIndexed,
 	parseCross,
+	parseDispute,
 	parseTiebreak,
 	ruled,
+	ruledDisputes,
 	tiebreakPrompt,
 } from "./tiebreak";
 import { type WriterComment, securityFinding } from "@kixel-ai/quest-core/github/review-trust";
@@ -100,8 +115,18 @@ import { advance, recover, snapshot, unlock, type Attempt, type Checkpoint } fro
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
 
+/** A short diagnostic safe to share even when the full error quotes private output. */
+export class ReviewFailure extends Error {
+	constructor(
+		readonly summary: string,
+		message = summary,
+	) {
+		super(message);
+	}
+}
+
 /** A policy refusal ends the run, including a question that normally tries another provider. */
-class ProviderRefusal extends Error {}
+class ProviderRefusal extends ReviewFailure {}
 
 /** No model could answer a question, with the turns that replied unusably, which the caller may still count. */
 export class UnansweredError extends ReviewInputError {
@@ -115,8 +140,8 @@ export class UnansweredError extends ReviewInputError {
 
 /**
  * A model cannot run, as its CLI or provider reported before it saved any finding: the CLI is not installed or
- * logged out, which rules out every model of `harness`, or, as a {@link ReviewLimitError}, one model hit its usage
- * limit. `reason` is the short form the review record names it by.
+ * logged out, which rules out every model of `harness`, or one model hit its usage limit or declined the review.
+ * `reason` is the short form the review record names it by.
  */
 export class ReviewerUnavailableError extends Error {
 	/** The seat whose reviewer could not run, when it is not the pick. */
@@ -128,6 +153,17 @@ export class ReviewerUnavailableError extends Error {
 		message: string,
 	) {
 		super(message);
+	}
+}
+
+/** Only the model that explicitly declined is out for this run. */
+class ReviewDeclinedError extends ReviewerUnavailableError {
+	constructor(
+		harness: HarnessName,
+		message: string,
+		readonly detail: string,
+	) {
+		super(harness, "reviewed=false", message);
 	}
 }
 
@@ -149,12 +185,17 @@ export class UnrunError extends ReviewerUnavailableError {
 	}
 }
 
-/** The reviewer's account hit its usage limit on `model`, which resets at `until` (epoch milliseconds) if the CLI named it. */
+/**
+ * The reviewer's account hit its usage limit on `model`, which resets at `until` (epoch milliseconds) if the CLI named
+ * it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry or Antigravity's
+ * throttle, lets the same turn run again; null for any other limit.
+ */
 export class ReviewLimitError extends ReviewerUnavailableError {
 	constructor(
 		harness: HarnessName,
 		readonly until: number | null,
 		readonly model: string,
+		readonly retry: number | null = null,
 	) {
 		const resets = until === null ? "unknown" : new Date(until).toISOString().replace(/\.\d{3}Z$/, "Z");
 		super(harness, `usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`);
@@ -176,7 +217,7 @@ function passedReason(error: ReviewerUnavailableError | undefined): PassedReason
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Model {
 	reason: string;
-	/** What timed out, for a status check that never answered. */
+	/** The status timeout, a question failure summary or the declining reviewer’s rationale. */
 	detail?: string;
 }
 
@@ -184,11 +225,12 @@ export interface Skip extends Model {
 export const skipLine = (skip: Skip) =>
 	`${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}${skip.detail === undefined ? "" : ` (${skip.detail})`}`;
 
-/** A skip for `error`, keeping what timed out when it was a status check. */
+/** A skip for `error`, keeping diagnostics local to the run. */
 const skipFor = (entry: Model, error: ReviewerUnavailableError): Skip => ({
 	...entry,
 	reason: error.reason,
 	...(error instanceof StatusTimeoutError && { detail: error.message }),
+	...(error instanceof ReviewDeclinedError && error.detail && { detail: error.detail }),
 });
 
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
@@ -232,7 +274,7 @@ export type Decision = Pick<Finding, "file" | "line" | "title" | "body">;
 
 /** A decision the branch's reviewers flagged, with each seat that flagged it, the pick's as `pick`. */
 export interface Flagged extends Decision {
-	seats: string[];
+	seats: SeatRole[];
 }
 
 /** A finding of the last round, with what became of it by this one. */
@@ -250,7 +292,9 @@ export interface Settled extends Finding {
  */
 export interface Past extends Finding {
 	disposition: "refuted" | "accepted";
-	/** The reviewer's reason the refutation holds, or the maintainer's for accepting it. */
+	/** Who accepted the finding, when `disposition` is `accepted`. */
+	by?: "maintainer" | "advisor";
+	/** The reviewer's reason the refutation holds, or the maintainer's / advisor's for accepting it. */
 	reason: string;
 }
 
@@ -301,7 +345,7 @@ export interface Round {
 	decisions?: Decision[];
 	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
 	earlier: { head: string; findings: Settled[] } | null;
-	/** No reviewer ran: the head is the last round's, which found nothing, so this repeats that round. */
+	/** No reviewer ran. A same-head replay can still display findings the advisor already accepted. */
 	unchanged: boolean;
 	/**
 	 * The findings the tiebreaker closed as refuted, each by its place in `findings` from 1, which stay listed for
@@ -440,8 +484,8 @@ export function pickReviewer(
 	level: Size,
 	choice: Choice,
 	avoided: (entry: Model) => boolean,
+	list = REVIEWS[level].models,
 ): { picked: ReviewModel; at: number } {
-	const list = REVIEWS[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
 	const first = choice.harness === undefined ? undefined : ours[0];
@@ -476,15 +520,14 @@ interface Lineup {
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
  * avoided ones are, to fill its seats, is a usage error.
  */
-function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
-	const ladder = REVIEWS[level];
+function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean, ladder = REVIEWS[level]): Lineup {
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
 			const { picked } = pickReviewer(level, choice, avoided);
 			return { ladder: { seats: 1, models: [picked] }, named: picked };
 		}
 		if (choice.model === undefined && choice.effort === undefined) return { ladder };
-		const { picked, at } = pickReviewer(level, choice, avoided);
+		const { picked, at } = pickReviewer(level, choice, avoided, ladder.models);
 		const rest = ladder.models.filter((_, i) => i !== at);
 		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, named: picked };
 	})();
@@ -663,7 +706,7 @@ export interface ReviewDependencies {
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
 	 */
-	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<PostingCheck | null>;
+	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<IdentifiedPull | null>;
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
 	identify?: (root: string, base: string, branch: string) => Promise<IdentifiedPull | null>;
 	/**
@@ -681,7 +724,9 @@ export interface ReviewDependencies {
 		root: string,
 		base: string,
 		branch: string,
-	) => Promise<(Contributor & { writer: boolean; comments?: WriterComment[] }) | null>;
+	) => Promise<(Contributor & { writer: boolean; comments?: WriterComment[]; spendComments?: string[] }) | null>;
+	/** Non-coordinator lifetime API spend (USD) recorded for `pull`, or null when unavailable. */
+	spend?: (pull: IdentifiedPull) => Promise<number | null>;
 	/**
 	 * Queues a session for a records flush, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
@@ -728,6 +773,8 @@ export interface Tally {
 	first?: Record<(typeof SEVERITIES)[number], number>;
 	fixed: number;
 	refuted: number;
+	/** Findings settled by an attested advisor acceptance on the branch. */
+	accepted?: number;
 }
 
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
@@ -752,19 +799,32 @@ export interface Reviewed {
 	sized: { size: Size; from: string };
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
-	/** Set when preflight decided this run is local-only: the caller cannot push and Kixel Quest records nothing of theirs. */
-	localOnly?: true;
-	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
+	/** The reason for accepting the open findings of `rounds` (explicit `--accept` or an advisor `accept` verdict). */
 	accepted?: string;
+<<<<<<< HEAD
 	/** Whether the current review reached a design checkpoint. */
 	checkpoint: boolean;
 	/** An acceptance posts the preceding state until GitHub confirms the unlock. */
 	progress: ReturnType<typeof snapshot>;
+=======
+	/** Who authorized `accepted`: explicit maintainer `--accept` or an automated advisor `accept` verdict. */
+	acceptedBy?: "maintainer" | "advisor";
+	/** The original status order when replaying an advisor acceptance without running a reviewer. */
+	replayOrder?: number;
+	/** The branch's review round after this run and the last one open findings could reach without locking it. */
+	checkpoint: { round: number; until: number; runSeat?: ExtraSeat };
+	/** The gate before any acceptance unlock, for the review post. */
+	postedCheckpoint: PostedCheckpoint;
+>>>>>>> origin/main
 	/** What the cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
 	tiebreak?: Tiebreak;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */
 	decisions?: Flagged[];
-	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
+	/** Status node IDs whose choices are in this list, including known propagation-only holds. */
+	decisionStatuses?: string[];
+	/** Holds whose decision lists could not be recovered; empty when only propagation holds exist with no choices. */
+	incompleteDecisions?: UnrecoveredDecisionHold[];
+	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
 	/** The original diff of an acceptance applied to a new head. */
 	moved?: { head: string; mergeBase: string };
@@ -773,18 +833,16 @@ export interface Reviewed {
 	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
 	 * acceptance posts its rounds to; and those a failed post left for a later one.
 	 */
-	outcomes: (at: PostedOn) => FindingOutcome[];
-	/**
-	 * Keeps the accepted findings among those the branch settled; for the caller to run once the acceptance is attested.
-	 * `unposted` says nothing was posted where it was attested, so the outcomes are kept for a later post; else `left`, the
-	 * outcomes the post left out, are.
-	 */
-	remember?: (unposted: boolean, left: FindingOutcome[]) => void;
-	/**
-	 * Marks the run's rounds as posted on PR `at`, so the next run settles their findings there, keeping `left`, the
-	 * outcomes the post left out, for a later one; for the caller to run once they are.
-	 */
-	posted?: (at: PostedOn, left: FindingOutcome[]) => void;
+	outcomes: (at: PostedOn, attested?: boolean) => FindingOutcome[];
+	/** Save a queued round, or an attested acceptance even when no upload was queued. */
+	recorded?: (at: PostedOn | null, reviewed: Reviewed, order?: number) => void;
+}
+
+/** A flagged GitHub status whose decision list could not be recovered. */
+export interface UnrecoveredDecisionHold {
+	head: string;
+	status: string;
+	cause: "historical" | "missing" | "unreadable";
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */
@@ -802,13 +860,17 @@ export interface PostedOn {
 /** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */
 export type IdentifiedPull = PostedOn & { repositoryId: number };
 
-/** What preflight `posting` returns: the open PR, with `localOnly` when recording skips Kixel Quest. */
-export type PostingCheck = IdentifiedPull & { localOnly?: true };
-
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
 /** A posted copy of a finding: the PR and round that hold it, and its place in that round from 1. */
-type Copy = Omit<FindingOutcome, "outcome" | "reason">;
+type Copy = PostedOn & FindingRef;
+
+const findingRef = (round: Round, finding: number): FindingRef => ({
+	harness: round.reviewer,
+	session: round.session,
+	round: round.round,
+	finding,
+});
 
 const sameFinding = (a: Copy, b: Copy) =>
 	samePull(a, b) &&
@@ -948,8 +1010,11 @@ interface State {
 	 * selection, until the maintainer picks the PR.
 	 */
 	decisions?: Flagged[];
+	/** Status node IDs whose choices are in this list, including known propagation-only holds. */
+	decisionStatuses?: string[];
 }
 
+<<<<<<< HEAD
 const CHECKPOINT: Checkpoint = {
 	round: 0,
 	lockedTurns: [],
@@ -959,6 +1024,35 @@ const CHECKPOINT: Checkpoint = {
 	scores: {},
 	seen: [],
 };
+=======
+/**
+ * The branch's `next decide` checkpoint. `round` counts the branch's runs that ran a reviewer since it started or its
+ * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. On non-plan,
+ * non-import writer branches, the first Round 3 checkpoint with open findings runs the advisor turn directly inside
+ * `quest review` (unlocking Rounds 4–5 on `revise`/`keep`, auto-accepting on `accept`, or locking on `drop`); Round 5+
+ * and `quest-plan/*`/`quest-import/*`/contributor checkpoints lock for the maintainer (`QUEST_USER_ASKED=1`). An
+ * unattended `/quest-afk` session may unlock a non-`drop` lock once with `QUEST_AFK_UNLOCK=1`.
+ */
+export interface Checkpoint {
+	/** First seat that ran, retained for replays and acceptance. Omitted for the pick. */
+	runSeat?: ExtraSeat;
+	round: number;
+	lockedAtRound: number | null;
+	unlockedUntilRound: number;
+	/** Locked by an advisor `drop` verdict or a disputed `Security pass:` finding: only `QUEST_USER_ASKED=1` unlocks it. */
+	lockedDrop?: true;
+	/** An AFK unlock spent since the user's last unlock, kept across `--new`, which refuses another. */
+	afkUnlocked?: true;
+}
+
+/** The checkpoint a branch starts with, and `--new` starts over at. */
+const CHECKPOINT: Checkpoint = { round: 0, lockedAtRound: null, unlockedUntilRound: 3 };
+
+/** Whether `rounds`, run as the branch's review round `round`, reach the checkpoint `until` with findings open. */
+export function locks(rounds: Round[], round: number, until: number): boolean {
+	return round >= until && rounds.some((each) => !each.unchanged && openFindings(each).length > 0);
+}
+>>>>>>> origin/main
 
 /** One reviewer's session on a branch. */
 interface Session {
@@ -980,11 +1074,15 @@ interface Session {
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
+		/** Set once an advisor acceptance is attested on this round so same-head replays stay accepted. */
+		accepted?: string;
 	}[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
 	last: Round;
 	/** The first seat keeps the entire run's disputes because its round keys the run in ClickHouse. */
 	disputes?: PostedDispute[];
+	/** The first seat also keeps the run's advisor acceptance order, even when only another seat had findings. */
+	advisorOrder?: number;
 	/**
 	 * The PR `last` was posted on. Kixel Quest refuses an outcome for a finding it never stored, as one a failed post or
 	 * an older quest left unposted, and takes one only for the PR that holds it.
@@ -1102,7 +1200,7 @@ interface Reply {
 	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
 	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
-	limited?: { until: number | null; outranksLogin: boolean };
+	limited?: { until: number | null; outranksLogin: boolean; retry?: number };
 }
 
 interface Reader {
@@ -1439,10 +1537,15 @@ const codex: Reviewer = {
 		let reply: string | undefined;
 		let usage: Omit<Usage, "turn"> | undefined;
 		let error: string | undefined;
+		// Codex already retried a failure it announced with a "Reconnecting... 1/5 (...)" `error` event, unlike the
+		// terminal `error` event it sends with the turn's failure.
+		let retried = false;
 		return {
 			line(line) {
 				const event = json(line);
 				if (event === undefined) return;
+				if (event.type === "error" && /^Reconnecting\.\.\. \d+\/\d+/.test(text(event.message) ?? ""))
+					retried = true;
 				const item = record(event.item);
 				if (event.type === "thread.started") session = text(event.thread_id) ?? session;
 				// A turn may narrate before its last message, which holds the answer.
@@ -1466,18 +1569,24 @@ const codex: Reviewer = {
 				}
 			},
 			reply(_code, stderr) {
-				const failure = `${error ?? ""}\n${stderr}`;
-				// The turn's own error settles it first: a limit there, even one quoting a 401, else a credential
-				// refusal there, before any earlier attempt's message left on stderr.
+				const own = error ?? "";
+				const failure = `${own}\n${stderr}`;
+				// The turn's own error settles it first: a limit or rate limit there, even one quoting a 401, else a
+				// credential refusal there, before any earlier attempt's message left on stderr.
 				const now = new Date();
-				const limited: Reply["limited"] = LIMIT.test(failure)
-					? {
-							until: codexReset(error ?? "", now) ?? codexReset(stderr, now),
-							outranksLogin: LIMIT.test(error ?? "") || !LOGINS.codex.unauthorized.test(error ?? ""),
-						}
-					: route !== undefined && RETRIED_429.test(failure)
-						? { until: null, outranksLogin: false }
-						: undefined;
+				const explicit = LIMIT.test(own) || RATE_LIMITED.test(own);
+				// Only a rate limit, never a usage limit or cooldown, that Codex gave up on at once may run again.
+				const retry = RATE_LIMITED.test(own) && !LIMIT.test(own) && !retried ? retryAfter(own, now) : null;
+				const limited: Reply["limited"] =
+					explicit || LIMIT.test(failure)
+						? {
+								until: codexReset(own, now) ?? retryAfter(own, now) ?? codexReset(stderr, now),
+								outranksLogin: explicit || !LOGINS.codex.unauthorized.test(own),
+								...(retry !== null && { retry }),
+							}
+						: route !== undefined && RETRIED_429.test(failure)
+							? { until: null, outranksLogin: false }
+							: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
 		};
@@ -2258,10 +2367,12 @@ const agy: Reviewer = {
 				if (usage !== undefined) steps.set(step!.step_index, usage);
 			},
 			reply(code, stderr) {
-				const limit = (failure: string) =>
-					AGY_LIMIT.test(failure)
-						? { until: agyReset(failure, new Date()), outranksLogin: false }
-						: undefined;
+				const limit = (failure: string) => {
+					if (!AGY_LIMIT.test(failure)) return undefined;
+					const now = new Date();
+					const retry = agyRetry(failure, now);
+					return { until: agyReset(failure, now), outranksLogin: false, ...(retry !== null && { retry }) };
+				};
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
 				const cached = sum("cache_read_tokens");
 				// Its input tokens leave out the cached ones; its output tokens include thinking.
@@ -2495,6 +2606,8 @@ interface Cli {
 	codexRoute?: CodexRoute;
 	/** Stops the review's CLI turns. */
 	signal?: AbortSignal;
+	/** Clock used for local quota checks and observed-limit timestamps. */
+	now?: () => number;
 	/** The session a failed or cancelled turn had already opened, which spent tokens before it ended. */
 	failed?: string;
 	/** What that failed turn reported spending before it ended, where its CLI reports it. */
@@ -2516,6 +2629,48 @@ function profile(reviewer: Asker, env: NodeJS.ProcessEnv): string {
 const pick = (env: NodeJS.ProcessEnv, names: string[]) =>
 	Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
 
+/** Whether Linux's default Secret Service collection is unlocked on this user D-Bus session. */
+function linuxKeyringUnlocked(env: NodeJS.ProcessEnv): boolean {
+	const result = spawnSync(
+		"busctl",
+		[
+			"--user",
+			"get-property",
+			"org.freedesktop.secrets",
+			"/org/freedesktop/secrets/aliases/default",
+			"org.freedesktop.Secret.Collection",
+			"Locked",
+		],
+		{ env: programEnvironment(env), encoding: "utf8", timeout: 2_000 },
+	);
+	return result.status === 0 && result.stdout?.trim() === "b false";
+}
+
+/**
+ * Over SSH on Linux, `agy` forces file-based token storage whenever `SSH_*` is set,
+ * skipping an unlocked GNOME Keyring. Strip those markers only when a user D-Bus
+ * session has an unlocked default Secret Service collection and no token file exists,
+ * so SSH invocations on keyring hosts authenticate without hanging or probing locked
+ * keyrings on headless or file-token hosts. (`agy` turns have no shell, so stripping
+ * affects only `agy` itself.)
+ */
+export function agyEnvironment(
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform = process.platform,
+	keyringUnlocked: (env: NodeJS.ProcessEnv) => boolean = linuxKeyringUnlocked,
+): NodeJS.ProcessEnv {
+	const home = env.HOME;
+	if (platform !== "linux" || !set(env.DBUS_SESSION_BUS_ADDRESS) || !home || !set(home)) return env;
+	if (env.SSH_CONNECTION === undefined && env.SSH_CLIENT === undefined && env.SSH_TTY === undefined) return env;
+	if (existsSync(agyToken(home))) return env;
+	if (!keyringUnlocked(env)) return env;
+	const next = { ...env };
+	delete next.SSH_CONNECTION;
+	delete next.SSH_CLIENT;
+	delete next.SSH_TTY;
+	return next;
+}
+
 /**
  * Prepare the reviewer: the user's environment minus `STRIPPED`, so the CLI
  * uses its stored login, as any launched agent does, plus the variables that
@@ -2534,11 +2689,18 @@ async function prepare(
 	cwd: string,
 	userEnv: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
+	model?: string,
+	now: () => number = Date.now,
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
 	const reviewer = CLIS[harness];
 	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
 	installed(reviewer.status[0]!, userEnv);
+	// Skip an exhausted local agy account before spawning status checks or sandboxed turns.
+	if (harness === "agy" && model !== undefined) {
+		const limited = localQuotaLimit(harness, model, userEnv, now());
+		if (limited !== null) throw new ReviewLimitError(harness, limited.until, model);
+	}
 	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
@@ -2554,11 +2716,12 @@ async function prepare(
 			"logged out",
 			`${harness}'s ${provider.name} reads its key from ${provider.key}, which is unset`,
 		);
-	const connected = {
+	const baseConnected = {
 		...strippedEnvironment(env),
 		...pick(env, reviewer.connection),
 		...pick(env, provider?.credentials ?? []),
 	};
+	const connected = harness === "agy" ? agyEnvironment(baseConnected) : baseConnected;
 	const through = routes.length > 0 ? ` through ${names(routes)}` : provider ? ` through ${provider.name}` : "";
 	const host = managed ? ", ignoring the host-managed provider's route" : "";
 	const loggedOut = `${harness} is not logged in${profile(reviewer, env)}${through}${host}; run \`${reviewer.login}\``;
@@ -2612,7 +2775,7 @@ async function prepare(
 	);
 	const withCredentials = { ...connected, ...pick(env, credentials) };
 	const rejected = `${harness} rejected ${names(credentials)}${through}; replace it, or run \`${reviewer.login}\``;
-	const carried = codexRoute && { codexRoute };
+	const carried = { ...(codexRoute && { codexRoute }), now };
 	if (provider && !provider.login)
 		return {
 			harness,
@@ -2687,6 +2850,13 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 	if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
 	if (code !== 0 || reply.error !== undefined) {
 		const error = failure(cli, call, model, reply, stderr, ran, phase);
+		if (error instanceof ReviewLimitError && cli.harness === "agy" && error.until !== null) {
+			try {
+				recordObservedLimit(cli.harness, model, error.until, cli.env, (cli.now ?? Date.now)());
+			} catch {
+				// Best-effort cache: never mask the limit error that drives failover.
+			}
+		}
 		// A rejected login spent nothing; a limit or any other failure may have.
 		const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
 		if (reply.session !== undefined && !rejected) {
@@ -2728,17 +2898,20 @@ function failure(
 	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
 	// cooldown whose output also carries an earlier "401 Unauthorized".
 	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited?.outranksLogin) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	if (reply.limited?.outranksLogin)
+		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	if (reply.limited)
+		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
 	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
-	if (reply.noResult) return new Error(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
+	if (reply.noResult)
+		return new ReviewFailure(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
-	return new Error(message);
+	return new ReviewFailure(`${cli.harness} failed (${ended(exit)})`, message);
 }
 
 /** The most of a reviewer's own rationale an error quotes, since it is model output of any length. */
@@ -2749,14 +2922,17 @@ const UNREVIEWED_RATIONALE = 500;
  * reply's rationale, flattened and cut to {@link UNREVIEWED_RATIONALE} characters, since that usually names the cause.
  */
 export class UnreviewedError extends Error {
+	readonly rationale: string;
+
 	constructor(
-		reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings",
+		readonly reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings",
 		rationale: unknown,
 	) {
 		const said = typeof rationale === "string" ? flat(rationale) : "";
 		const quoted =
 			said.length > UNREVIEWED_RATIONALE ? `${said.slice(0, UNREVIEWED_RATIONALE - 1).trimEnd()}…` : said;
 		super(`no completed verdict (${reason})${quoted ? `: ${quoted}` : ""}`);
+		this.rationale = quoted;
 	}
 }
 
@@ -2900,15 +3076,26 @@ export function verdict(
 
 /** `known` with each of `rounds`' decisions it lacks added, and the seat of each round that flagged one added to it. */
 export function flaggedUnion(known: readonly Flagged[], rounds: readonly Round[]): Flagged[] {
+	return mergeDecisions(
+		known,
+		rounds.flatMap((round) =>
+			round.unchanged
+				? []
+				: (round.decisions ?? []).map((decision) => ({
+						...decision,
+						seats: [round.seat ?? "pick"],
+					})),
+		),
+	);
+}
+
+/** Keep the first report of each choice and every seat that flagged it. */
+export function mergeDecisions(known: readonly Flagged[], added: readonly Flagged[]): Flagged[] {
 	const union = known.map((each) => ({ ...each, seats: [...each.seats] }));
-	for (const round of rounds) {
-		if (round.unchanged) continue;
-		const seat = round.seat ?? "pick";
-		for (const decision of round.decisions ?? []) {
-			const found = union.find((each) => sameDecision(each, decision));
-			if (found === undefined) union.push({ ...decision, seats: [seat] });
-			else if (!found.seats.includes(seat)) found.seats.push(seat);
-		}
+	for (const decision of added) {
+		const found = union.find((each) => sameDecision(each, decision));
+		if (!found) union.push({ ...decision, seats: [...decision.seats] });
+		else for (const seat of decision.seats) if (!found.seats.includes(seat)) found.seats.push(seat);
 	}
 	return union;
 }
@@ -2923,7 +3110,7 @@ function replied(reply: { structured?: unknown; text?: string }, what: string): 
 	try {
 		return JSON.parse(reply.text ?? "");
 	} catch {
-		throw new Error(`${what} is not JSON`);
+		throw new ReviewFailure("reply is not JSON", `${what} is not JSON`);
 	}
 }
 
@@ -3101,11 +3288,16 @@ function earlierList(earlier: Finding[], first: number): string {
 /** What the branch's earlier rounds settled without a fix, which every reviewer is told, whoever raised it. */
 function pastParts(past: Past[]): string[] {
 	if (past.length === 0) return [];
-	const list = past.map((f) => `- ${f.disposition} ${located(f)} ${f.title}: ${flat(f.reason)}`).join("\n");
+	const label = (f: Past) =>
+		f.disposition === "accepted"
+			? `accepted (${f.by === "advisor" ? "by advisor" : "by maintainer"})`
+			: f.disposition;
+	const list = past.map((f) => `- ${label(f)} ${located(f)} ${f.title}: ${flat(f.reason)}`).join("\n");
 	return [
 		"Earlier rounds on this branch, from any reviewer, settled the findings below without a fix: the author refuted " +
-			"each with evidence, or the maintainer accepted it. Report none of them again, in any wording, unless the " +
-			`head changed what its reason relies on.\n\n<settled-findings>\n${list}\n</settled-findings>`,
+			"each with evidence, or the maintainer or advisor accepted it (each entry names who settled it). Report none of " +
+			"them again, in any wording, unless the head changed what its reason relies on.\n\n" +
+			`<settled-findings>\n${list}\n</settled-findings>`,
 	];
 }
 
@@ -3175,7 +3367,7 @@ function responseParts(responses: string | undefined): string[] {
 			"for a medium finding that asks for an out-of-scope feature/cleanup or disproportionate machinery (not a " +
 			"verified regression introduced by this PR), when the author justifies the scope/complexity pushback or " +
 			"defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
-			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer. An " +
+			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer or advisor (a `Security pass:` finding is never acceptable). An " +
 			"unsupported factual claim still needs checking before you accept it.",
 	];
 }
@@ -3512,30 +3704,37 @@ export async function fetchBase(
 const NO_HOOKS = { "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "submodule.recurse": "false" };
 
 /** Fetch the two refs together. Publish only the head GitHub named, even across a concurrent force-push. */
-async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected"]>) {
+export async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected"]>, signal?: AbortSignal) {
 	const { remote, branch } = parseBase(root, pull.ref);
 	git(root, ["check-ref-format", `refs/heads/${branch}`]);
 	const pin = `refs/quest/fetch/${process.pid}-${randomUUID()}`;
 	const flags = Object.entries(NO_HOOKS).flatMap(([key, value]) => ["-c", key + "=" + value]);
 	const local = (...args: string[]) => git(root, [...flags, ...args]);
 	try {
-		await remoteGit(root, [
-			...flags,
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			"--no-recurse-submodules",
-			"--no-write-fetch-head",
-			"--refmap=",
-			"--",
-			remote,
-			`+refs/heads/${branch}:${pin}/base`,
-			`+refs/pull/${pull.number}/head:${pin}/head`,
-		]);
+		await remoteGit(
+			root,
+			[
+				...flags,
+				"fetch",
+				"--quiet",
+				"--no-tags",
+				"--no-recurse-submodules",
+				"--no-write-fetch-head",
+				"--refmap=",
+				"--",
+				remote,
+				`+refs/heads/${branch}:${pin}/base`,
+				`+refs/pull/${pull.number}/head:${pin}/head`,
+			],
+			signal,
+		);
 		const sha = local("rev-parse", "--verify", `${pin}/base^{commit}`);
 		const head = local("rev-parse", "--verify", `${pin}/head^{commit}`);
 		if (head !== pull.head)
-			throw new Error(`PR ${pull.number} moved: GitHub named ${pull.head}, fetched ${head}; review it again`);
+			throw new ReviewFailure(
+				"head changed, rerun",
+				`PR ${pull.number} moved: GitHub named ${pull.head}, fetched ${head}; review it again`,
+			);
 		// An amended head may be unreachable by the time another round needs its incremental diff.
 		local("update-ref", `refs/quest/reviewed/${head}`, head);
 		local("update-ref", `refs/quest/pr/${pull.number}`, head);
@@ -3548,7 +3747,7 @@ async function fetchPull(root: string, pull: NonNullable<ReviewOptions["selected
 
 /** A linked worktree still reads local config and info/attributes even with an empty attribute source.
  * Disable those filters for both the export and Git commands a reviewer launches. */
-function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
+export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
 	const clean = exportEnvironment(env);
 	const keys = git(
 		root,
@@ -3746,13 +3945,19 @@ export function parseState(value: unknown): State {
 				Object.hasOwn(REVIEWERS, session?.reviewer) &&
 				(session.seat === undefined || EXTRA_SEATS.includes(session.seat)) &&
 				(session.posted === undefined || postedOn(session.posted)) &&
+				(session.advisorOrder === undefined ||
+					(Number.isSafeInteger(session.advisorOrder) && session.advisorOrder > 0)) &&
 				(session.held === undefined || heldCopies(session.held)) &&
 				state.tallies!.some((tally) => sameSeat(tally, session)) &&
 				typeof session.session === "string" &&
 				typeof session.started === "number" &&
 				Array.isArray(session.rounds) &&
 				session.rounds.length > 0 &&
-				session.rounds.every((round) => Array.isArray(round?.findings)) &&
+				session.rounds.every(
+					(round) =>
+						Array.isArray(round?.findings) &&
+						(round.accepted === undefined || typeof round.accepted === "string"),
+				) &&
 				typeof session.last === "object" &&
 				session.last !== null &&
 				Array.isArray(session.last.notes) &&
@@ -3771,8 +3976,13 @@ export function parseState(value: unknown): State {
 						(each.retired === undefined || each.retired === true) &&
 						(each.outstanding === undefined ||
 							(Array.isArray(each.outstanding) && each.outstanding.every(Number.isSafeInteger))) &&
-						Array.isArray(each.rulings),
+						Array.isArray(each.rulings) &&
+						"verdict" in each &&
+						Array.isArray(each.approaches) &&
+						Array.isArray(each.steps),
 				))) &&
+		(state.decisionStatuses === undefined ||
+			(Array.isArray(state.decisionStatuses) && state.decisionStatuses.every((id) => typeof id === "string"))) &&
 		(state.decisions === undefined ||
 			(Array.isArray(state.decisions) &&
 				state.decisions.every(
@@ -3793,6 +4003,7 @@ export function parseState(value: unknown): State {
 		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.checkpoint === undefined ||
 			(Number.isInteger(state.checkpoint?.round) &&
+<<<<<<< HEAD
 				Array.isArray(state.checkpoint.answered) &&
 				state.checkpoint.answered.every((id) => typeof id === "string") &&
 				Array.isArray(state.checkpoint.afkTurns) &&
@@ -3805,6 +4016,13 @@ export function parseState(value: unknown): State {
 				state.checkpoint.seen.every((id) => typeof id === "string") &&
 				state.checkpoint.scores != null &&
 				Object.values(state.checkpoint.scores).every(Number.isInteger)));
+=======
+				(state.checkpoint.runSeat === undefined || EXTRA_SEATS.includes(state.checkpoint.runSeat)) &&
+				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
+				Number.isInteger(state.checkpoint.unlockedUntilRound) &&
+				(state.checkpoint.lockedDrop === undefined || state.checkpoint.lockedDrop === true) &&
+				(state.checkpoint.afkUnlocked === undefined || state.checkpoint.afkUnlocked === true)));
+>>>>>>> origin/main
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
 }
@@ -3887,6 +4105,8 @@ export interface Question<T = unknown, E extends Model = ReviewModel> {
 	skipped?: Skip[];
 	/** Whether a turn that fails, as on a dropped connection, passes the question to the next model, as an unusable reply does. */
 	failover?: boolean;
+	/** Clock for per-attempt timestamps; defaults to `Date.now`. */
+	now?: () => number;
 	/** The reply's value, throwing when it is unusable, which passes the question to the next model. */
 	parse(value: unknown): T;
 }
@@ -3900,7 +4120,7 @@ export interface Answer<T = unknown, E extends Model = ReviewModel> {
 	session: string;
 	value: T;
 	usage: Omit<Usage, "turn"> | null;
-	spent: { entry: E; usage: Omit<Usage, "turn"> | null; session?: string }[];
+	spent: { entry: E; usage: Omit<Usage, "turn"> | null; session?: string; start: number; end: number }[];
 }
 
 /**
@@ -3930,11 +4150,13 @@ export async function ask<T, E extends Model = ReviewModel>(
 	const failures: (ReviewInputError | ReviewerUnavailableError)[] = [];
 	const skipped = question.skipped ?? [];
 	const spent = question.spent ?? [];
+	const now = question.now ?? Date.now;
 	for (const entry of entries) {
+		const attemptStart = now();
 		let reply: Reply;
 		let cli: Cli | undefined;
 		try {
-			cli = await prepare(entry.harness, question.cwd, question.env, question.signal);
+			cli = await prepare(entry.harness, question.cwd, question.env, question.signal, entry.model, question.now);
 			const context: Context = {
 				// A question reviews no range.
 				mergeBase: "",
@@ -3964,30 +4186,50 @@ export async function ask<T, E extends Model = ReviewModel>(
 				question.who,
 			);
 		} catch (error) {
-			// A turn that failed after opening its session still spent tokens there.
+			// A turn that failed after opening its session still spent tokens (or has unknown spend), except an isolated
+			// `agy` 429 quota rejection that reported no tokens and leaves no transcript to recover.
 			if (cli?.failed !== undefined) {
 				const usage = reported(cli.failedUsage) ? cli.failedUsage : null;
-				spent.push({ entry, usage, session: cli.failed });
+				if (!(entry.harness === "agy" && error instanceof ReviewLimitError && usage === null)) {
+					const attemptEnd = Math.max(attemptStart, now());
+					spent.push({ entry, usage, session: cli.failed, start: attemptStart, end: attemptEnd });
+				}
 			}
 			if (error instanceof ReviewerUnavailableError) {
 				failures.push(error);
 				skipped.push(skipFor(entry, error));
 			} else if (!(error instanceof ProviderRefusal) && question.failover && !question.signal?.aborted) {
 				failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
-				skipped.push({ ...entry, reason: "failed" });
+				skipped.push({
+					...entry,
+					reason: "failed",
+					...(error instanceof ReviewFailure && { detail: error.summary }),
+				});
 			} else throw error;
 			continue;
 		}
 		const usage = reported(reply.usage) ? reply.usage : null;
-		spent.push({ entry, usage, ...(reply.session !== undefined && { session: reply.session }) });
+		const attemptEnd = Math.max(attemptStart, now());
+		spent.push({
+			entry,
+			usage,
+			start: attemptStart,
+			end: attemptEnd,
+			...(reply.session !== undefined && { session: reply.session }),
+		});
 		// A model that answered with no session, or unusably, passes the question on like one that could not run.
 		let value: T;
 		try {
-			if (reply.session === undefined) throw new Error(`it did not report the ${question.who}'s session`);
+			if (reply.session === undefined)
+				throw new ReviewFailure("missing session", `it did not report the ${question.who}'s session`);
 			value = question.parse(replied(reply, `the ${question.who}'s reply`));
 		} catch (error) {
 			failures.push(new ReviewInputError(`${entry.harness} ${entry.model}: ${(error as Error).message}`));
-			skipped.push({ ...entry, reason: "unusable reply" });
+			skipped.push({
+				...entry,
+				reason: "unusable reply",
+				...(error instanceof ReviewFailure && { detail: error.summary }),
+			});
 			continue;
 		}
 		return { entry, session: reply.session!, value, usage, spent };
@@ -4028,16 +4270,14 @@ function unanswered(
 /**
  * Review the checkout's committed branch: one round of each of its level's seats on the same head, or only
  * `--harness`'s, each resuming its session on the branch unless `fresh`. Every reviewer runs at once, and the first to
- * fail stops the others and fails the whole, saving no round. A seat whose model cannot run, logged out, not installed,
- * or at its usage limit, is an outage, since no level has a fallback.
+ * fail stops the others, saving no round. An unavailable or declining reviewer gives way to the next eligible model.
  *
  * The level is the head's size moved by the PR's draw, and never lower than the branch's earlier runs
  * reviewed at.
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
-	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself, though
-	// an unattended /quest-afk session may unlock a checkpoint once for a round or --new, for the user to relitigate later.
+	// Explicit `--accept` is strictly maintainer-attested; advisor acceptance runs inside `quest review` directly.
 	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	if (options.accept !== undefined && deps.env.QUEST_USER_ASKED !== "1")
 		throw new ReviewInputError(
@@ -4077,13 +4317,13 @@ async function reviewHead(
 	const afk = deps.env.QUEST_AFK_UNLOCK === "1";
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = options.selected?.branch ?? sessionBranch(root, options.branch, baseBranch);
-	const checked: PostingCheck | undefined =
+	const checked: IdentifiedPull | undefined =
 		(await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
-	const localOnly = checked?.localOnly;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round.
 	const author = await deps.author?.(root, baseRef, branch);
+	const writerPR = pull !== undefined && author?.writer === true;
 	const contributor = author && !author.writer ? { login: author.login, body: author.body } : null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
 	// and before an acceptance, whose rounds read an earlier body, could publish a status for it.
@@ -4111,13 +4351,15 @@ async function reviewHead(
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
 	// Drawn from the PR, so every round and host of it reviews at the same level; a branch with no PR yet draws none.
-	const explored: Shift = pull === undefined ? 0 : reviewShift(`${pull.repository}#${pull.number}`);
+	const draw = pull && reviewShift(`${pull.repository}#${pull.number}`);
+	const explored = draw?.shift ?? 0;
 
+	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const {
 		path: statePath,
 		saved,
 		store: saveState,
-	} = reviewState(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), branch, pull, {
+	} = reviewState(common, branch, pull, {
 		own: options.own,
 		fresh: options.fresh,
 		isolated: options.selected !== undefined || branch === baseBranch,
@@ -4141,18 +4383,27 @@ async function reviewHead(
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
-	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it or, once
-	// until then, an AFK unlock answers it. A PR's own build judges itself unattended and records nothing, so no
-	// checkpoint holds it.
+	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick (`QUEST_USER_ASKED=1`)
+	// or, once for a non-`drop` lock, an AFK unlock answers it. A PR's own build judges itself unattended and records
+	// nothing, so no checkpoint holds it.
 	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
 	const gated = prior ?? (unclaimed ? saved : undefined);
+<<<<<<< HEAD
 	const posted = checked && !options.own ? await deps.progress?.(checked) : undefined;
 	const { gate: earlier, floor: remoteFloor } = recover(gated?.checkpoint ?? CHECKPOINT, posted ?? []);
 	const held = options.own || !earlier.lockedTurns.length ? null : earlier.round;
 	const afkSpent = earlier.afkTurns.length > 0;
 	if (held !== null && !asked && (!afk || afkSpent))
+=======
+	const held = options.own ? null : (gated?.checkpoint?.lockedAtRound ?? null);
+	const lockedDrop = gated?.checkpoint?.lockedDrop === true;
+	const afkSpent = gated?.checkpoint?.afkUnlocked === true;
+	if (held !== null && !asked && (!afk || afkSpent || lockedDrop))
+>>>>>>> origin/main
 		throw new ReviewInputError(
-			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
+			lockedDrop
+				? `the branch is locked at its Round ${held} design checkpoint (advisor recommended drop or disputed a Security pass finding), so no reviewer ran; only the user's pick unlocks it with QUEST_USER_ASKED=1`
+				: `the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept${afkSpent ? "; QUEST_AFK_UNLOCK=1 already unlocked it once, so only the user's pick unlocks it now" : "; an unattended /quest-afk session may instead prefix another round or --new with QUEST_AFK_UNLOCK=1, once until the user's next unlock"}`,
 		);
 	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
 	if (unclaimed && options.responses === undefined && !options.fresh)
@@ -4161,8 +4412,45 @@ async function reviewHead(
 		);
 	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
 	// slides the next checkpoint.
+<<<<<<< HEAD
 	const checkpoint = held === null ? earlier : unlock(earlier, !asked);
 	const floor = higher(prior?.floor.level ?? SIZES[0], remoteFloor);
+=======
+	// A branch saved before checkpoints existed is as far along as its furthest session.
+	const earlier: Checkpoint =
+		gated?.checkpoint ??
+		(prior === undefined
+			? CHECKPOINT
+			: { ...CHECKPOINT, round: Math.max(0, ...prior.sessions.map((session) => session.rounds.length)) });
+	const {
+		afkUnlocked: _,
+		lockedDrop: _ld,
+		...reached
+	}: Checkpoint = options.fresh
+		? CHECKPOINT
+		: held !== null
+			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
+			: earlier;
+	// An AFK unlock stays spent, even across `--new`, until the user's own unlock clears it.
+	const checkpoint: Checkpoint = { ...reached, ...((held === null ? afkSpent : !asked) && { afkUnlocked: true }) };
+	const postedCheckpoint = (gate: Checkpoint, rounds: Round[]): PostedCheckpoint => {
+		const scores: PostedCheckpoint["scores"] = {};
+		for (const round of rounds) scores[round.seat ?? "pick"] = round.score;
+		const locked = gate.lockedAtRound !== null;
+		return {
+			round: gate.round,
+			locked,
+			remaining: locked ? 0 : Math.max(0, gate.unlockedUntilRound - gate.round),
+			afkUnlocked: gate.afkUnlocked === true,
+			scores,
+			answered:
+				held === null || options.accept !== undefined
+					? []
+					: gated!.sessions.map(({ last }) => `${last.reviewer}:${last.session}:${last.round}`),
+		};
+	};
+	const floor = prior?.floor.level ?? SIZES[0];
+>>>>>>> origin/main
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -4219,6 +4507,22 @@ async function reviewHead(
 		),
 	};
 	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkoutRoot });
+	// Spend circuit breaker: checked lazily before any fresh reviewer turn (so zero-cost unchanged replays still
+	// succeed) on open writer PRs that crossed their PR-body size cap (plus verified top-level `Spend approved:`
+	// comments), independent of `--size`, `QUEST_USER_ASKED=1`, and `QUEST_AFK_UNLOCK=1`.
+	let spendPromise: Promise<void> | undefined;
+	const spendCheck = (): Promise<void> => {
+		if (!writerPR || !checked || !author || options.own || options.accept !== undefined) return Promise.resolve();
+		return (spendPromise ??= (async () => {
+			const usd = (await deps.spend?.(checked)) ?? null;
+			if (usd === null) return;
+			const spent = spendStatus(usd, author.body, author.spendComments ?? []);
+			if (spent.exceeded)
+				throw new ReviewInputError(
+					`PR spend $${spent.usd.toFixed(2)} reached the $${spent.cap.toFixed(2)} cap for size ${spent.size ?? "M"}, so no reviewer ran; ask the user for permission to continue, then post a top-level PR comment opening with "Spend approved: continue" (or "Spend approved: $<N>")`,
+				);
+		})());
+	};
 
 	const shared = {
 		root,
@@ -4240,6 +4544,7 @@ async function reviewHead(
 		diffs: statePath.replace(/\.json$/, ""),
 		env: deps.env,
 		queued,
+		spendCheck,
 	};
 	const base = { ref: baseRef, sha: baseSha };
 	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
@@ -4253,9 +4558,15 @@ async function reviewHead(
 	const tiebreaks = prior?.tiebreaks ?? [];
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	let flagged = prior?.decisions ?? [];
-	// Another cross-check of the same diff does not settle a hand-back by itself.
+	const decisionStatuses = prior?.decisionStatuses ?? [];
+	// Another cross-check of the same diff does not settle a hand-back or a writer PR's `revise` verdict by itself.
+	// On contributor PRs (`each.body !== undefined`), `revise` stays advisory since the writer cannot push there.
 	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
-		each.decide && each.head === at && each.mergeBase === from && each.accepted === undefined && !each.retired;
+		(each.decide || (each.verdict === "revise" && each.body === undefined)) &&
+		each.head === at &&
+		each.mergeBase === from &&
+		each.accepted === undefined &&
+		!each.retired;
 	// Capture the predecessor before this round updates its tallies and tiebreaks in place.
 	const continuedFrom =
 		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
@@ -4277,6 +4588,7 @@ async function reviewHead(
 		...(pending.length > 0 && { pending }),
 		...(tiebreaks.length > 0 && { tiebreaks }),
 		...(flagged.length > 0 && { decisions: flagged }),
+		decisionStatuses,
 		floor: {
 			level: levelAt(sized.size),
 			head: reviewedHead,
@@ -4375,22 +4687,30 @@ async function reviewHead(
 			throw new ReviewInputError(
 				"the level's first reviewer must review this head without --harness before acceptance",
 			);
-		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
-		// hand-back of this head, as a redesign flag with every finding closed.
+		// The report replays all seats, but only the response list still needs a maintainer's decision.
+		const outstanding = accepting.flatMap((session) => {
+			const round = session.last;
+			const open = openIndexed(round);
+			return session.rounds.at(-1)!.findings.map((finding, i) => ({
+				finding,
+				round,
+				index: open[i]!.index,
+				copy: copyOf(session, i),
+			}));
+		});
 		const handBacks = tiebreaks.filter((each) => holdsDiff(each, reviewedHead, from));
-		if (last.every((round) => openFindings(round).length === 0) && handBacks.length === 0)
+		if (outstanding.length === 0 && handBacks.length === 0)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
-		const accepted = last.flatMap((round) =>
-			openFindings(round)
-				.filter((finding) => !securityFinding(finding.title))
-				.map((finding) => ({
-					...finding,
-					disposition: "accepted" as const,
-					reason: options.accept!,
-				})),
-		);
+		const accepted = outstanding
+			.filter(({ finding }) => !securityFinding(finding.title))
+			.map(({ finding }) => ({
+				...finding,
+				disposition: "accepted" as const,
+				by: "maintainer" as const,
+				reason: options.accept!,
+			}));
 		// An acceptance GitHub does not attest has not happened, so the caller saves it only once it is.
 		const once = accepted.filter((each, i) => accepted.findIndex(same(each)) === i);
 		const kept = [...past, ...once.filter((each) => !past.some(same(each)))];
@@ -4398,36 +4718,25 @@ async function reviewHead(
 		// posts the rounds to, which holds them even when an earlier post failed, and on a since-replaced PR that
 		// holds them too.
 		const deferral = (copy: Copy): FindingOutcome => ({ ...copy, outcome: "deferred", reason: options.accept! });
-		let stored: PostedOn | undefined;
-		const storedSessions = () =>
-			stored === undefined
-				? sessions
-				: sessions.map((each) => (last.includes(each.last) ? storedOn(each, stored!) : each));
-		const copies = (round: Round) => {
-			const session = sessions.find((each) => each.last === round)!;
-			return openFindings(round).map((_, i) => copyOf(session, i));
-		};
 		const outcomes = (at: PostedOn) => {
-			const deferred = last.flatMap((round) =>
-				copies(round).flatMap((copy, i) => {
-					const own = {
-						...at,
-						harness: round.reviewer,
-						session: round.session,
-						round: round.round,
-						finding: openIndexed(round)[i]!.index + 1,
-					};
-					if (copy === null || sameFinding(copy, own)) return [deferral(own)];
-					// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
-					// round this acceptance stores.
-					return copy.session === own.session && copy.round === own.round
-						? [deferral(own), deferral(copy)]
-						: [
-								deferral(own),
-								{ ...copy, outcome: "superseded" as const, reason: "The accepted round carries it." },
-							];
-				}),
-			);
+			const deferred = outstanding.flatMap(({ round, copy, index }) => {
+				const carriedTo = findingRef(round, index + 1);
+				const own = { ...at, ...carriedTo };
+				if (copy === null || sameFinding(copy, own)) return [deferral(own)];
+				// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
+				// round this acceptance stores.
+				return copy.session === own.session && copy.round === own.round
+					? [deferral(own), deferral(copy)]
+					: [
+							deferral(own),
+							{
+								...copy,
+								outcome: "superseded" as const,
+								carriedTo,
+								reason: "The accepted round carries it.",
+							},
+						];
+			});
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
 			// The tiebreaker's refutations go too, for rounds no earlier post stored.
 			return mergeOutcomes(carried, [...deferred, ...closedOutcomes(last, at)]);
@@ -4435,7 +4744,7 @@ async function reviewHead(
 		const unsent = () =>
 			mergeOutcomes(
 				carried,
-				last.flatMap((round) => copies(round).flatMap((copy) => (copy === null ? [] : [deferral(copy)]))),
+				outstanding.flatMap(({ copy }) => (copy === null ? [] : [deferral(copy)])),
 			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
@@ -4449,34 +4758,38 @@ async function reviewHead(
 			base,
 			sized: acceptSized,
 			...(pull && { pull }),
-			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
+<<<<<<< HEAD
 			checkpoint: false,
 			progress: snapshot(earlier, pending),
+=======
+			acceptedBy: "maintainer",
+>>>>>>> origin/main
 			...(flagged.length > 0 && { decisions: flagged }),
+			decisionStatuses,
 			...(original && { moved: original }),
+<<<<<<< HEAD
+=======
+			postedCheckpoint: postedCheckpoint(earlier, last),
+			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound, runSeat: earlier.runSeat },
+>>>>>>> origin/main
 			...(contributor && { body: contributor.body }),
 			outcomes,
-			// The post stores the accepted rounds whether or not GitHub then attests them, so their findings stand for
-			// themselves from here; only the acceptance's history waits for the attestation.
-			posted: (at, left) => {
-				stored = at;
-				// Only an attested acceptance answers a locked checkpoint, so until then the lock holds.
-				saveState(state(storedSessions(), tallies, past, left, earlier));
-			},
-			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
-			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
-			// round was posted, on the PR it was posted on, which may be the one attested if it was served then. A posted
-			// one stores its rounds, whose findings then stand for themselves.
-			remember: (unposted, left) => {
+			recorded: (at, reviewed) => {
+				flagged = reviewed.decisions ?? [];
+				const stored =
+					at === null
+						? sessions
+						: sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
 				for (const each of handBacks) each.accepted = options.accept!;
-				saveState(state(storedSessions(), tallies, kept, unposted ? unsent() : left));
+				saveState(state(stored, tallies, kept, at === null ? unsent() : []));
 			},
 		};
 	}
 
-	const lineup = seating(level, options, avoided);
+	const { ladder, xl } = reviewLadder(level, auto && options.effort === undefined ? draw?.key : undefined);
+	const lineup = seating(level, options, avoided, ladder);
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: Model) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -4493,17 +4806,30 @@ async function reviewHead(
 		skipped.splice(0, skipped.length, ...passed.map((each) => each.skip));
 		messages.splice(0, messages.length, ...passed.map((each) => each.message));
 		// A run that names its reviewer never measures another in its place.
-		if (lineup.named !== undefined && seated[0] !== lineup.named) throw failed(lineup.named)!;
+		if (lineup.named !== undefined && seated[0] !== lineup.named) {
+			const error = failed(lineup.named)!;
+			if (error instanceof ReviewDeclinedError) throw new Error(error.message);
+			throw error;
+		}
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
-	const routing = (entry: ReviewModel): Routing => ({
+	const routing = (entry: ReviewModel, opening: Opening): Routing => ({
 		size: level,
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
+		...(draw && {
+			experiments: {
+				[REVIEW_SHIFT.id]: draw.arm,
+				...(entry.harness === "claude" && {
+					...(xl && { [XL_OPUS_XHIGH.id]: xl }),
+					...("full" in opening && { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, draw.key) }),
+				}),
+			},
+		}),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
@@ -4516,9 +4842,20 @@ async function reviewHead(
 			done = await runSeats({ ...shared, level, routing }, planned.seats, options.responses, options.signal);
 			break;
 		} catch (error) {
+			if (error instanceof SeatFailure) {
+				// A seat failing once others were passed over leaves too few reviewers, so the run is an outage naming
+				// every model that could not run, not this last failure alone, by its shareable summary.
+				if (skipped.length === 0) throw error.failure;
+				const { harness, model, effort } = error.seat.reviewer;
+				throw new ReviewOutageError(
+					level,
+					[...skipped, { harness, model, effort, reason: "failed" }],
+					[...messages, error.summary],
+				);
+			}
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
-			// A usage limit rules out the model; anything else, its whole CLI.
-			if (!(error instanceof ReviewLimitError)) down.set(error.harness, error);
+			if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
+				down.set(error.harness, error);
 			passedOver.set(
 				canonicalModel(planned.seats.find((each) => each.seat === error.seat)!.reviewer.model),
 				error,
@@ -4528,16 +4865,30 @@ async function reviewHead(
 	}
 	const { seats, kept } = planned;
 	const ran = done.map((each) => each.round);
+<<<<<<< HEAD
 	const reviewed = ran.some((each) => !each.unchanged);
 
 	// From Round 1, each seat judges the findings its peer holds, and the tiebreaker rules on those it refutes. A lone
 	// --harness run has no peer.
+=======
+	const firstRun = ran.find((each) => !each.unchanged);
+	const reviewed = firstRun !== undefined;
+	const round = checkpoint.round + (reviewed ? 1 : 0);
+	const manualBranch = branch.startsWith("quest-plan/") || branch.startsWith("quest-import/");
+	// From Round 1, each seat judges the findings its peer holds, and the adversarial advisor rules on disputed findings
+	// (or on agreed findings at the first Round 3 checkpoint of non-plan, non-import writer PRs). A lone --harness run
+	// has no peer.
+>>>>>>> origin/main
 	const paired = auto && done.length === 2 && reviewed;
+	const checkpointAdvise =
+		!options.own && !manualBranch && writerPR && round === 3 && locks(ran, round, checkpoint.unlockedUntilRound);
 	const tiebreak = paired
 		? await crossCheck(
 				{
 					...shared,
 					level,
+					manual: manualBranch,
+					checkpointAdvise,
 					signal: options.signal,
 				},
 				seats,
@@ -4572,25 +4923,20 @@ async function reviewHead(
 		}
 	}
 	if (tiebreak !== undefined) tiebreaks.push(track(tiebreak, rounds));
-	const heldBack = tiebreaks.filter((each) => holdsDiff(each)).at(-1);
-	let holding = tiebreak;
-	if (heldBack) {
-		const { outstanding: _, ...ruling } = heldBack;
-		holding = ruling;
-	}
+	// A later revise cannot supersede a hand-back that still needs the maintainer's decision.
+	const unresolved = tiebreaks.filter((each) => holdsDiff(each));
+	const handBack = unresolved.filter((each) => each.decide).at(-1);
+	const heldBack = handBack ?? unresolved.at(-1);
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
 	);
 	const closures = (tiebreak?.rulings ?? []).filter((each) => each.closed);
-	const history = remembered(
-		past,
-		done.map((each) => each.round),
-	);
+	// Replays still report the original findings, but only fresh rounds add findings to settle.
+	const fresh = rounds.filter((round) => !round.unchanged);
+	const history = remembered(past, fresh);
 	for (const closure of closures) {
 		const raised = done[closure.round]!.round;
-		// The raiser's tally counts the finding as refuted, so it no longer reads as open.
-		after.find((tally) => sameSeat(tally, raised))!.refuted++;
 		const { carries: _, ...finding } = raised.findings[closure.finding - 1]!;
 		if (!history.some(same(finding)))
 			history.push({
@@ -4598,6 +4944,39 @@ async function reviewHead(
 				disposition: "refuted",
 				reason: `The tiebreaker dismissed it: ${closure.reason}`,
 			});
+	}
+	// When the adversarial advisor returns `accept` on an implementation writer PR with no open `Security pass:`
+	// finding and no existing hand-back lock on the same diff, defer remaining open findings — committing acceptance
+	// to local history, sessions, and tallies ONLY once GitHub attests the status, matching `--accept`'s ordering.
+	// An unchanged same-head rerun replays the already-attested advisor acceptance so it never turns into a clean pass.
+	const hasSecurityOpen = rounds.some((r) => openFindings(r).some((finding) => securityFinding(finding.title)));
+	const hasOpen = rounds.some((r) => openFindings(r).length > 0);
+	const advisorAccepted =
+		tiebreak?.verdict === "accept" &&
+		!tiebreak.decide &&
+		handBack === undefined &&
+		!manualBranch &&
+		writerPR &&
+		!hasSecurityOpen &&
+		(hasOpen || heldBack !== undefined)
+			? `Advisor (${tiebreak.recommendation}): ${flat(tiebreak.rationale!)}`
+			: undefined;
+	// A resize can replay one seat while another earns a different acceptance on the same head.
+	const reasonFor = ({ round, session }: Seated) =>
+		round.unchanged ? session.rounds.at(-1)!.accepted : advisorAccepted;
+	const reasons = new Set(done.map(reasonFor).filter((reason) => reason !== undefined));
+	const canReplay =
+		writerPR &&
+		heldBack === undefined &&
+		reasons.size > 0 &&
+		done.every((seat) => openFindings(seat.round).length === 0 || reasonFor(seat) !== undefined);
+	const accepted = advisorAccepted ?? (canReplay ? [...reasons].join(" / ") : undefined);
+	// An earlier same-diff `revise` stays held unless this run's advisor explicitly accepted it; a `decide` hand-back
+	// always wins over a same-diff run.
+	let holding = tiebreak;
+	if (heldBack && accepted === undefined) {
+		const { outstanding: _, ...ruling } = heldBack;
+		holding = ruling;
 	}
 	const settled = done.map((each, i) => settledOutcomes(seats[i]!, each.round));
 	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled.flatMap((each) => each.settled));
@@ -4607,6 +4986,7 @@ async function reviewHead(
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
+<<<<<<< HEAD
 	// An unchanged replay spends no round. Repeating the same hand-back answers none of its turns.
 	const gate = !reviewed
 		? holding?.decide
@@ -4622,19 +5002,99 @@ async function reviewHead(
 				})),
 				handBack: holding?.decide === true,
 			});
+=======
+	const deferredByAdvisor = (at: PostedOn): FindingOutcome[] => {
+		if (accepted === undefined) return [];
+		return done.flatMap((seat) => {
+			const reason = reasonFor(seat);
+			if (reason === undefined) return [];
+			const r = seat.round;
+			return openIndexed(r).map(({ index }) => ({
+				...at,
+				harness: r.reviewer,
+				session: r.session,
+				round: r.round,
+				finding: index + 1,
+				outcome: "deferred" as const,
+				reason,
+			}));
+		});
+	};
+	// A tiebreaker hand-back (`drop`, disputed `Security pass:`, or non-`keep` on plan/import) locks at once. Only
+	// eligible implementation writer PRs at the first checkpoint (`checkpointAdvise`) advance to Rounds 4–5 on
+	// `revise` or `keep`; plan/import, contributor, and Round 5+ checkpoints lock as documented.
+	const advisorAdvanced =
+		checkpointAdvise &&
+		accepted === undefined &&
+		holding?.decide !== true &&
+		tiebreak?.advisor != null &&
+		(tiebreak.verdict === "revise" || tiebreak.verdict === "keep");
+	const effectiveUntil = advisorAdvanced ? round + 2 : checkpoint.unlockedUntilRound;
+	const checkpointDue = locks(rounds, round, effectiveUntil);
+	const runSeat = reviewed ? firstRun.seat : checkpoint.runSeat;
+	const gateFor = (committed: string | undefined): Checkpoint => ({
+		...checkpoint,
+		runSeat,
+		round,
+		unlockedUntilRound: effectiveUntil,
+		lockedAtRound: holding?.decide || (checkpointDue && committed === undefined) ? round : null,
+		...(holding?.decide && { lockedDrop: true }),
+	});
+>>>>>>> origin/main
 	flagged = flaggedUnion(flagged, rounds);
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
-		saveState(
-			state(
-				[...done.map(({ session }) => (at === null ? session : storedOn(session, at))), ...kept],
-				after,
-				history,
-				at === null ? outcomes : left,
-				gate,
-			),
-		);
+	// An advisor acceptance is committed to history, sessions, and tallies only once GitHub attests the status.
+	let committedAccept: string | undefined;
+	const store = (at: PostedOn | null, order?: number) => {
+		if (accepted !== undefined && order !== undefined) done[0]!.session.advisorOrder = order;
+		if (advisorAccepted !== undefined && order !== undefined && committedAccept === undefined) {
+			committedAccept = advisorAccepted;
+			if (tiebreak?.verdict === "accept") tiebreak.accepted = advisorAccepted;
+			for (const each of unresolved) each.accepted = advisorAccepted;
+			for (const round of fresh) {
+				const count = openFindings(round).length;
+				if (!count) continue;
+				const tally = after.find((each) => sameSeat(each, round))!;
+				tally.accepted = (tally.accepted ?? 0) + count;
+			}
+		}
+		// The initial save must hold the checkpoint even if posting the status fails entirely.
+		const gate = gateFor(committedAccept);
+		const reason = committedAccept;
+		const savedHistory =
+			reason !== undefined
+				? [
+						...history,
+						...fresh
+							.flatMap((r) => openFindings(r))
+							.map((f) => ({
+								...f,
+								disposition: "accepted" as const,
+								by: "advisor" as const,
+								reason,
+							}))
+							.filter((f, i, all) => all.findIndex(same(f)) === i && !history.some(same(f))),
+					]
+				: history;
+		// Clear only the outstanding response list (`rounds.at(-1).findings`) and stamp `accepted` so follow-up commits
+		// need no `--responses` while keeping `last` intact for accurate same-head replays.
+		const savedSessions = done.map(({ session, round }) => {
+			const updated =
+				committedAccept !== undefined && !round.unchanged
+					? {
+							...session,
+							rounds: [
+								...session.rounds.slice(0, -1),
+								{ ...session.rounds.at(-1)!, findings: [], accepted: committedAccept },
+							],
+						}
+					: session;
+			return at === null ? updated : storedOn(updated, at);
+		});
+		saveState(state([...savedSessions, ...kept], after, savedHistory, at === null ? outcomes : [], gate));
+	};
 	store(null);
+	const initialGate = gateFor(accepted);
 	return {
 		rounds,
 		disputes,
@@ -4647,17 +5107,28 @@ async function reviewHead(
 		head,
 		base,
 		sized,
+<<<<<<< HEAD
 		checkpoint: gate.lockedTurns.length > 0,
 		progress: snapshot(gate),
+=======
+		postedCheckpoint: postedCheckpoint(initialGate, rounds),
+		checkpoint: { round, until: effectiveUntil, runSeat },
+		...(accepted !== undefined && { accepted, acceptedBy: "advisor" as const }),
+		...(!reviewed && canReplay && { replayOrder: done[0]!.session.advisorOrder }),
+>>>>>>> origin/main
 		...(flagged.length > 0 && { decisions: flagged }),
+		decisionStatuses,
 		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
-		...(localOnly !== undefined && { localOnly }),
 		...(contributor && { body: contributor.body }),
-		// Each finding the tiebreaker closed is refuted in the same post as its round, which lets that round pass.
-		outcomes: (at) => mergeOutcomes(posting, closedOutcomes(rounds, at)),
-		// The post carries the outcomes, so the branch keeps only those it left out.
-		posted: (at, left) => store(at, left),
+		// Each finding the tiebreaker closed is refuted in the same post as its round, and advisor-accepted findings are
+		// deferred when attested on GitHub.
+		outcomes: (at, attested = true) =>
+			mergeOutcomes(posting, [...(attested ? deferredByAdvisor(at) : []), ...closedOutcomes(rounds, at)]),
+		recorded: (at, updated, order) => {
+			flagged = updated.decisions ?? [];
+			store(at, order);
+		},
 	};
 }
 
@@ -4674,8 +5145,15 @@ function settledOutcomes(seat: Seat, round: Round): { settled: FindingOutcome[];
 	for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
 		const copy = copyOf(session, number - seat.first);
 		if (copy === null) continue;
-		if (disposition === "open") superseded.push({ ...copy, outcome: "superseded", reason });
-		else settled.push({ ...copy, outcome: disposition, reason });
+		if (disposition === "open") {
+			const finding = round.findings.findIndex((each) => each.carries === number) + 1;
+			superseded.push({
+				...copy,
+				outcome: "superseded",
+				reason,
+				carriedTo: findingRef(round, finding),
+			});
+		} else settled.push({ ...copy, outcome: disposition, reason });
 	}
 	return { settled, superseded };
 }
@@ -4688,7 +5166,7 @@ function copyOf(session: Session, index: number): Copy | null {
 	const { posted, last } = session;
 	const raw = openIndexed(last)[index]?.index ?? index;
 	if (posted === undefined) return session.held?.[raw] ?? null;
-	return { ...posted, harness: last.reviewer, session: last.session, round: last.round, finding: raw + 1 };
+	return { ...posted, ...findingRef(last, raw + 1) };
 }
 
 /** `session` once its last round is stored on `at`, where its findings stand for themselves. */
@@ -4711,7 +5189,7 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 
 /** Translate seat-local raw ruling numbers to the response numbers shared by both seats, skipping closures. */
 function track(tiebreak: Tiebreak, rounds: Round[]): SavedTiebreak {
-	if (!tiebreak.decide || !tiebreak.body || tiebreak.redesign.needed) return tiebreak;
+	if (!tiebreak.decide || !tiebreak.body || tiebreak.verdict === "drop") return tiebreak;
 	const disputed = tiebreak.rulings.filter(needsDecision);
 	if (disputed.some((each) => each.file !== "PR body")) return tiebreak;
 	const open = rounds.flatMap((round, r) => openIndexed(round).map(({ index }) => findingId(r, index)));
@@ -4749,8 +5227,10 @@ function closeRuled(seated: Seated, tiebreak: Tiebreak, r: number): Seated {
 	if (closing.length === 0) return seated;
 	const round: Round = { ...seated.round, closed: [...(seated.round.closed ?? []), ...closing] };
 	const saved = seated.session.rounds;
-	// The posted round keeps every finding; the session's open list, which the next round settles, drops the closed.
-	const rounds = [...saved.slice(0, -1), { ...saved.at(-1)!, findings: openFindings(round) }];
+	// A replay displays accepted findings, but its response list is already empty. Never rebuild it from the post.
+	const rounds = round.unchanged
+		? saved
+		: [...saved.slice(0, -1), { ...saved.at(-1)!, findings: openFindings(round) }];
 	return { round, session: { ...seated.session, rounds, last: round } };
 }
 
@@ -4759,10 +5239,7 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 	return rounds.flatMap((round) =>
 		(round.closed ?? []).map(({ finding, reason }) => ({
 			...at,
-			harness: round.reviewer,
-			session: round.session,
-			round: round.round,
-			finding,
+			...findingRef(round, finding),
 			outcome: "refuted" as const,
 			reason: `The tiebreaker dismissed it: ${reason}`,
 		})),
@@ -4780,6 +5257,8 @@ async function crossCheck(
 		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "given" | "dir" | "env" | "queued"
 	> & {
 		level: Size;
+		manual: boolean;
+		checkpointAdvise: boolean;
 		signal: AbortSignal | undefined;
 	},
 	seats: Seat[],
@@ -4822,11 +5301,10 @@ async function crossCheck(
 			rmSync(readable, { recursive: true, force: true });
 		}
 	};
-	// Each turn spent tokens whatever it ended in, so each is queued for a records flush.
-	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
-		// A clock stepped back mid-turn would otherwise end the session before it starts.
-		const end = Math.max(start, Date.now());
-		for (const { entry, usage, session } of spent) {
+	// Each turn spent tokens whatever it ended in, so each is queued for a records flush with its own start/end.
+	const queue = (spent: Answer<unknown, Model>["spent"], fallbackStart: number, role: "reviewing" | "advising") => {
+		const fallbackEnd = Math.max(fallbackStart, Date.now());
+		for (const { entry, usage, session, start = fallbackStart, end = fallbackEnd } of spent) {
 			if (session === undefined) continue;
 			shared.queued({
 				harness: entry.harness,
@@ -4840,7 +5318,7 @@ async function crossCheck(
 						input: usage?.input ?? 0,
 						cached: usage?.cached ?? 0,
 						output: usage?.output ?? 0,
-						end,
+						end: Math.max(start, end),
 					},
 				}),
 			});
@@ -4919,40 +5397,93 @@ async function crossCheck(
 	const checks = checked.map((each) => each?.rulings ?? null);
 	const summary = checked.map((each) => each?.summary ?? null);
 	const disputes = disputed(rounds, checks);
-	const none = { needed: false, reason: "" };
+	const disputedIds = new Set(disputes.map((each) => each.id));
+	const agreed = lists.flat().filter((each) => !disputedIds.has(each.id));
 	const reviewed = {
 		head: change.head,
 		mergeBase: change.mergeBase,
 		...(shared.given.body !== null && { body: shared.given.body }),
 		checks: summary,
 	};
-	if (disputes.length === 0)
+	if (disputes.length === 0 && !shared.checkpointAdvise)
 		return {
 			...reviewed,
 			advisor: null,
 			skipped: [],
 			rulings: [],
+			verdict: null,
+			approaches: [],
 			recommendation: null,
-			redesign: none,
+			rationale: null,
+			steps: [],
 			decide: false,
 		};
 	const ids = disputes.map((each) => each.id);
 	const spent: Answer<unknown, Model>["spent"] = [];
 	const skipped: Skip[] = [];
 	const start = Date.now();
+	if (!shared.checkpointAdvise) {
+		// Round 1-2 disputes (and non-checkpoint disputes) run a focused ruling-only tiebreaker; whole-PR adversarial
+		// advice is saved for Round 3 checkpoints.
+		let answer: Answer<ReturnType<typeof parseDispute>, Model>;
+		try {
+			answer = await question(ADVICE[shared.level].models, {
+				schema: DISPUTE_SCHEMA,
+				prompt: disputePrompt({ context, disputes, responses }),
+				who: "tiebreaker",
+				task: "rule on the disputed findings",
+				// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
+				failover: true,
+				parse: (value) => parseDispute(value, ids),
+				spent,
+				skipped,
+				...(shared.signal !== undefined && { signal: shared.signal }),
+			});
+		} catch (error) {
+			if (shared.signal?.aborted) throw error;
+			if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
+				throw new TiebreakOutageError(
+					`no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`,
+				);
+			throw error;
+		} finally {
+			queue(spent, start, "advising");
+		}
+		const { rulings, decide } = ruledDisputes(disputes, answer.value);
+		return {
+			...reviewed,
+			advisor: { ...answer.entry, session: answer.session },
+			skipped,
+			rulings,
+			verdict: null,
+			approaches: [],
+			recommendation: null,
+			rationale: null,
+			steps: [],
+			decide,
+		};
+	}
 	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
+		// Contributor commit bodies are untrusted, so pass subjects only on contributor PRs.
+		const commitFormat = shared.contributor !== null ? "%h %s" : "- %h %B";
 		answer = await question(ADVICE[shared.level].models, {
 			schema: TIEBREAK_SCHEMA,
 			prompt: tiebreakPrompt({
 				context,
-				commits: git(root, ["log", "--reverse", "--format=%h %s", `${change.mergeBase}..${change.head}`]),
+				commits: git(root, [
+					"log",
+					"--reverse",
+					`--format=${commitFormat}`,
+					`${change.mergeBase}..${change.head}`,
+				]),
 				quest: questOf(root, shared.base.sha, shared.branch),
 				disputes,
+				agreed,
 				responses,
 			}),
 			who: "tiebreaker",
-			task: "rule on the disputed findings",
+			task: disputes.length > 0 ? "rule on the disputed findings" : "advise on the Round 3 checkpoint",
 			// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
 			failover: true,
 			parse: (value) => parseTiebreak(value, ids),
@@ -4964,20 +5495,25 @@ async function crossCheck(
 		if (shared.signal?.aborted) throw error;
 		if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
 			throw new TiebreakOutageError(
-				`no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`,
+				disputes.length > 0
+					? `no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`
+					: `no advisor could evaluate the Round 3 checkpoint, so the run stops: ${error.message}`,
 			);
 		throw error;
 	} finally {
 		queue(spent, start, "advising");
 	}
-	const { rulings, decide } = ruled(disputes, answer.value);
+	const { rulings, decide } = ruled(disputes, answer.value, shared.manual, shared.contributor !== null);
 	return {
 		...reviewed,
 		advisor: { ...answer.entry, session: answer.session },
 		skipped,
 		rulings,
+		verdict: answer.value.verdict,
+		approaches: answer.value.approaches,
 		recommendation: answer.value.recommendation,
-		redesign: answer.value.redesign,
+		rationale: answer.value.rationale,
+		steps: answer.value.steps,
 		decide,
 	};
 }
@@ -5070,6 +5606,22 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 }
 
 /**
+ * A seat's reviewer that ran but gave no usable verdict, as {@link runSeats} reports it: `summary` is safe to share,
+ * unlike the failure's own message, which may quote stderr or model output.
+ */
+class SeatFailure extends Error {
+	readonly summary: string;
+
+	constructor(
+		readonly seat: Seat,
+		readonly failure: ReviewFailure | UnreviewedError,
+	) {
+		super(failure.message);
+		this.summary = failure instanceof ReviewFailure ? failure.summary : `no completed verdict (${failure.reason})`;
+	}
+}
+
+/**
  * Every seat's round at once, none spending a turn until every seat's CLI is ready, and the first failure stopping the
  * others and failing the whole.
  */
@@ -5100,7 +5652,16 @@ async function runSeats(
 			reviewWith({ ...shared, signal, ready }, seat, responses).catch((error: unknown) => {
 				// The seats it stops may reject with this same error, which must keep naming the seat that failed.
 				if (controller.signal.aborted) throw error;
+				if (error instanceof UnreviewedError && error.reason === "reviewed=false")
+					error = new ReviewDeclinedError(seat.reviewer.harness, error.message, error.rationale);
 				if (error instanceof ReviewerUnavailableError) error.seat = seat.seat;
+				// A policy refusal ends the run whatever else could not run.
+				else if (
+					!stop?.aborted &&
+					((error instanceof ReviewFailure && !(error instanceof ProviderRefusal)) ||
+						error instanceof UnreviewedError)
+				)
+					error = new SeatFailure(seat, error);
 				controller.abort(error);
 				throw error;
 			}),
@@ -5179,6 +5740,7 @@ export function tallied(tallies: Tally[], rounds: { round: Round; settles?: Seat
 		own.session = round.session;
 		own.rounds++;
 		for (const finding of round.findings) own.findings[finding.severity]++;
+		own.refuted += round.closed?.length ?? 0;
 		if (own.rounds === 1) {
 			own.first = { high: 0, medium: 0, low: 0 };
 			for (const finding of round.findings) own.first[finding.severity]++;
@@ -5222,13 +5784,15 @@ interface Shared {
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
 	/** What a seat running `entry` was routed for. */
-	routing?: (entry: ReviewModel) => Routing;
+	routing?: (entry: ReviewModel, opening: Opening) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
 	 * turn before another's CLI is found unable to run; it rejects once the run stops.
 	 */
 	ready: () => Promise<void>;
+	/** Enforces the PR spend cap once before any fresh reviewer turn starts. */
+	spendCheck: () => Promise<void>;
 }
 
 /**
@@ -5274,6 +5838,10 @@ function roundDiff(context: Context, empty: string, name: string, range: string)
 	return `\`${file}\``;
 }
 
+/** How many times, and how long after its first failure, a model waits out a rate limit that lifts within seconds. */
+const SHORT_RETRIES = 3;
+const SHORT_RETRY_BUDGET_MS = 60_000;
+
 /** What a round asks its new CLI session: to review the whole change, or a later round's `laterPrompt`. */
 type Opening = { full: FullRound } | { later: string };
 
@@ -5284,6 +5852,7 @@ interface FreshRound {
 	/** Where the reviewer reads the head. */
 	cwd: string;
 	opening: Opening;
+	direct?: boolean;
 	/** The findings the round settles, numbered from `first`. */
 	earlier: Finding[];
 	first: number;
@@ -5310,34 +5879,71 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
+	let retries = 0;
+	let limitedAt: number | undefined;
+	let failedLimited = false;
 	// A repair counts as findings usage.
-	const step = async (call: Turn, name: Usage["turn"] | "repair") => {
+	const step = async (call: () => Turn, name: Usage["turn"] | "repair") => {
 		phase = name;
-		cli.failed = undefined;
-		cli.failedUsage = undefined;
-		const done = await turn(cli, call, cwd, context.model, phase);
-		if (done.session === undefined) throw new Error(`${harness} ${context.model} ${phase} turn: missing session`);
+		let done: Reply;
+		for (;;) {
+			cli.failed = undefined;
+			cli.failedUsage = undefined;
+			try {
+				done = await turn(cli, call(), cwd, context.model, phase);
+				break;
+			} catch (error) {
+				// A seat cancelled by a sibling's failure must not mistake that abort, or a limit racing it, for its own.
+				if (cli.signal?.aborted) throw error;
+				// A transient rate limit that lifts within seconds, as a shared org's TPM, is contention to wait out, not a
+				// reason to lose the seat; any other limit fails at once. The budget is this round's alone: a seat that
+				// exhausts it is passed over, and a sibling's failure reseats it at most once on the ladder, so carrying
+				// state across seats would only leak one seat's history into another.
+				const retry = error instanceof ReviewLimitError ? error.retry : null;
+				if (retry === null) throw error;
+				limitedAt ??= Date.now();
+				if (retries >= SHORT_RETRIES || retry - limitedAt > SHORT_RETRY_BUDGET_MS) throw error;
+				retries++;
+				// The failed attempt may have spent tokens, which the retry's own session would otherwise drop.
+				// `turn` sets these, which the narrowing from clearing them above misses.
+				const spent = cli.failedUsage as Reply["usage"];
+				const failed = cli.failed as string | undefined;
+				const tokens = spent !== undefined && reported(spent) ? [spent] : [];
+				// As below, an `agy` 429 that reported no tokens opened no session worth recording.
+				if (failed !== undefined && failed !== session && (harness !== "agy" || tokens.length > 0))
+					round.opened?.(failed, tokens);
+				else if (spent !== undefined && reported(spent))
+					usage.push({ turn: phase === "repair" ? "findings" : phase, ...spent });
+				// Recorded once here, so a cancelled wait never records it again.
+				cli.failed = undefined;
+				cli.failedUsage = undefined;
+				await sleep(Math.max(0, retry - Date.now()), undefined, { signal: cli.signal });
+			}
+		}
+		if (done.session === undefined)
+			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: missing session`);
 		if (session !== undefined && done.session !== session) {
 			cli.failed = done.session;
-			throw new Error(`${harness} ${context.model} ${phase} turn: session mismatch`);
+			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: session mismatch`);
 		}
 		session = done.session;
 		if (done.structured === undefined && !done.text?.trim())
-			throw new Error(`${harness} ${context.model} ${phase} turn: no review output`);
+			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: no review output`);
 		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
 		return done;
 	};
 	try {
 		let prompt: string;
 		if ("later" in opening) prompt = opening.later;
-		else if (reviewer.review) {
-			await step(reviewer.review(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
+		else if (reviewer.review && !round.direct) {
+			await step(() => reviewer.review!(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
 			prompt = reportPrompt(opening.full.head, earlier, first);
 		} else prompt = reviewPrompt(opening.full, "schema");
 		const reply = await step(
-			session === undefined
-				? reviewer.ask(context, randomUUID(), prompt)
-				: reviewer.resume(context, session, prompt),
+			() =>
+				session === undefined
+					? reviewer.ask(context, randomUUID(), prompt)
+					: reviewer.resume(context, session, prompt),
 			"findings",
 		);
 		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
@@ -5348,7 +5954,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		} catch (error) {
 			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
 			const repair = repairPrompt(error.message, context.schema, earlier.length, first);
-			const repairedReply = await step(reviewer.resume(context, session!, repair), "repair");
+			const repairedReply = await step(() => reviewer.resume(context, session!, repair), "repair");
 			try {
 				return {
 					checked: verdict(repairedReply, earlier.length, first, round.responses),
@@ -5357,16 +5963,21 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 				};
 			} catch (repaired) {
 				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
-				throw new Error(`${repaired.message} after a repair turn (first reply: ${error.message})`);
+				throw new ReviewFailure(
+					`${harness} ${context.model} reply broke the schema after a repair turn`,
+					`${repaired.message} after a repair turn (first reply: ${error.message})`,
+				);
 			}
 		}
 	} catch (error) {
+		failedLimited = error instanceof ReviewLimitError;
 		if (error instanceof UnreviewedError)
-			throw new Error(`${harness} ${context.model} ${phase} turn: ${error.message}`);
+			error.message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
 		throw error;
 	} finally {
 		if (context.isolatedDir?.path !== undefined) rmSync(context.isolatedDir.path, { recursive: true, force: true });
-		// A failed turn may have spent tokens in a different session.
+		// A failed turn may have spent tokens in a different session, except an isolated `agy` 429 quota rejection
+		// that reported no tokens.
 		for (const id of new Set([session, cli.failed])) {
 			if (id === undefined) continue;
 			const tokens =
@@ -5375,6 +5986,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 					: reported(cli.failedUsage)
 						? [cli.failedUsage]
 						: [];
+			if (harness === "agy" && id !== session && failedLimited && tokens.length === 0) continue;
 			round.opened?.(id, tokens);
 		}
 	}
@@ -5427,7 +6039,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		};
 	}
 
-	const cli = await prepare(harness, root, shared.env, shared.signal);
+	await shared.spendCheck();
+	const cli = await prepare(harness, root, shared.env, shared.signal, picked.model);
 	await shared.ready();
 
 	const replySchema = schema(earlier.length);
@@ -5496,7 +6109,9 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				}),
 			};
 		}
+		const routing = shared.routing?.(picked, opening);
 		ran = await freshRound({
+			direct: routing?.experiments?.[CLAUDE_ASK.id] === "B",
 			cli,
 			harness,
 			context,
@@ -5521,7 +6136,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 							end: Math.max(started, Date.now()),
 						},
 					}),
-					...(shared.routing && { routing: shared.routing(picked) }),
+					...(routing && { routing }),
 				}),
 		});
 	} finally {
@@ -5625,6 +6240,7 @@ export function nextStep(
 	enforced = true,
 	tiebreak?: Tiebreak,
 	decisions = 0,
+	accepted?: string,
 ): string {
 	const locked = enforced
 		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds (an unattended /quest-afk coordinator may instead prefix one round or --new with QUEST_AFK_UNLOCK=1, never --accept)"
@@ -5635,11 +6251,27 @@ export function nextStep(
 				.filter(needsDecision)
 				.map(
 					(each) =>
-						`${each.verdict === "uphold" ? "upheld" : "dismissed"} ${each.irreversible ? "irreversible " : ""}${each.severity} ${located(each)} ${each.title}`,
+						`${each.verdict === "uphold" ? "upheld" : "dismissed"} ${each.severity} ${located(each)} ${each.title}`,
 				),
-			...(tiebreak.redesign.needed ? [`redesign: ${flat(tiebreak.redesign.reason)}`] : []),
+			...(tiebreak.verdict === "drop"
+				? [`drop (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")}`]
+				: tiebreak.verdict && tiebreak.verdict !== "keep"
+					? [`${tiebreak.verdict} (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")}`]
+					: []),
 		];
-		return `next decide: the reviewers disputed findings only the maintainer may settle, and the tiebreaker's ruling is attached (${why.join("; ")}): run no further round until the user picks to fix them as ruled, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
+		const dropLocked = enforced
+			? "; the branch is locked, and only the user's pick (QUEST_USER_ASKED=1) unlocks another round, --new, or --accept"
+			: "";
+		return `next decide: the advisor handed this PR back to the maintainer (${why.join("; ")}): run no further round until the user picks to drop, revise, or accept it, as /quest-review describes${dropLocked}`;
+	}
+	if (accepted !== undefined) {
+		const done = `next done: the advisor accepted the findings left open on this head (${flat(accepted)})`;
+		return decisions === 0
+			? done
+			: `${done}; settle the ${decisions} flagged decision(s) via \`quest advise\` (or ask the user on \`quest-plan/*\` / \`quest-import/*\`)`;
+	}
+	if (tiebreak?.verdict === "revise" && tiebreak.body === undefined && !locks(rounds, at.round, at.until)) {
+		return `next revise: the advisor recommends revising this PR (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")} — apply its recommendation and steps directly (record \`Advisor:\` in PR \`## Decisions\`), commit, rerun affected checks, push, and run the next review round (\`--new\` if changing approach, or \`--responses\` for open findings)`;
 	}
 	if (rounds.every((round) => openFindings(round).length === 0)) {
 		const done = rounds.some((round) => round.notes.length > 0)
@@ -5647,10 +6279,15 @@ export function nextStep(
 			: "next done: no findings remain on this head";
 		return decisions === 0
 			? done
-			: `${done}; list the ${decisions} flagged decision(s) for the maintainer's pick, which holds automatic merge selection, but fix nothing for them`;
+			: `${done}; settle the ${decisions} flagged decision(s) via \`quest advise\` (or ask the user on \`quest-plan/*\` / \`quest-import/*\`), but fix nothing for them before advising`;
 	}
+<<<<<<< HEAD
 	if (checkpoint)
 		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
+=======
+	if (locks(rounds, at.round, at.until))
+		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as recommended, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
+>>>>>>> origin/main
 	return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 }
 
@@ -5671,6 +6308,7 @@ export function roundLines({
 	base,
 	sized,
 	accepted,
+	acceptedBy,
 	tiebreak,
 	decisions = [],
 }: Reviewed): string[] {
@@ -5686,30 +6324,40 @@ export function roundLines({
 	];
 	let number = 0;
 	for (const round of rounds) {
+		// An unchanged reviewer has no outstanding responses, even when another seat has new findings.
+		const open = openFindings(round).length;
+		const replayed = round.unchanged && acceptedBy !== "maintainer" && open > 0;
 		lines.push(
 			"",
 			`reviewer ${round.reviewer} ${round.model} ${round.effort}${round.seat ? ` ${round.seat}` : ""}`,
 			`session ${round.session}`,
 			`round ${round.round}`,
-			...(accepted !== undefined
+			...(accepted !== undefined && acceptedBy === "maintainer"
 				? [
 						`accepted round ${round.round} of ${round.head === head ? "this head" : round.head}, for the maintainer's reason; no reviewer ran`,
 					]
 				: round.unchanged
-					? [`unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`]
+					? [
+							replayed || acceptedBy === "advisor"
+								? `accepted round ${round.round} of this head (by advisor); no reviewer ran`
+								: `unchanged round ${round.round} reviewed this head and found nothing; no reviewer ran`,
+						]
 					: []),
 			...round.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 			`score ${round.score} ${flat(round.rationale)}`,
 			...(round.recommendation === null ? [] : [`recommendation ${flat(round.recommendation)}`]),
 			// Only open findings take a number and need a response.
-			`findings ${openFindings(round).length}${round.closed?.length ? ` closed ${round.closed.length}` : ""}`,
+			`findings ${replayed ? 0 : open}${round.closed?.length ? ` closed ${round.closed.length}` : ""}`,
 		);
 		for (const [index, finding] of round.findings.entries()) {
-			// A closed finding takes no number, since the next round's responses answer only the open ones.
-			const closed = round.closed?.some((each) => each.finding === index + 1) === true;
+			const settled = round.closed?.some((each) => each.finding === index + 1)
+				? " (refuted by the tiebreaker)"
+				: replayed
+					? " (accepted by the advisor)"
+					: "";
 			lines.push(
 				"",
-				`${closed ? "-" : `${++number}.`} ${finding.severity} ${located(finding)} ${finding.title}${closed ? " (refuted by the tiebreaker)" : ""}`,
+				`${settled ? "-" : `${++number}.`} ${finding.severity} ${located(finding)} ${finding.title}${settled}`,
 				...finding.body.split("\n").map((l) => `  ${l}`),
 			);
 		}
@@ -5758,14 +6406,18 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 		...(tiebreak.advisor === null
 			? []
 			: [`tiebreaker ${tiebreak.advisor.harness} ${tiebreak.advisor.model} ${tiebreak.advisor.effort}`]),
+		...(tiebreak.verdict === null ? [] : [`verdict ${tiebreak.verdict}`]),
+		...(tiebreak.recommendation ? [`recommendation ${flat(tiebreak.recommendation)}`] : []),
 		...tiebreak.rulings.flatMap((each) => [
 			"",
 			`ruling ${each.verdict}${each.irreversible ? " irreversible" : ""}${each.closed ? " closed" : ""} ${each.severity} ${located(each)} ${each.title}`,
 			`  refutation: ${flat(each.refutation)}`,
 			`  ruling: ${flat(each.reason)}`,
 		]),
-		...(tiebreak.recommendation ? ["", `recommendation ${flat(tiebreak.recommendation)}`] : []),
-		...(tiebreak.redesign.needed ? ["", `redesign ${flat(tiebreak.redesign.reason)}`] : []),
+		...(tiebreak.rationale ? ["", `rationale ${flat(tiebreak.rationale)}`] : []),
+		...(tiebreak.steps.length > 0
+			? ["", ...tiebreak.steps.map((step, index) => `step ${index + 1}. ${flat(step)}`)]
+			: []),
 	];
 }
 

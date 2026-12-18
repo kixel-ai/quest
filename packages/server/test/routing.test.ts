@@ -3,12 +3,11 @@
 // PR coverage by host.
 
 import { beforeAll, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 
-import { COHORTS, preStartAdvice } from "../../cli/src/models";
+import { REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
-import { EXPERIMENTS, experimentQueries, targets } from "../dashboards/routing";
+import { experimentQueries, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { syntheticWriter } from "./fixture";
@@ -20,7 +19,7 @@ const NOW = Date.now();
 const OPUS = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 const SOL = { harness: "codex", model: "gpt-6.2-sol", effort: "high" };
 const landed = { 1: NOW - 29.5 * DAY, 2: NOW - 19 * DAY, 3: NOW - 10 * DAY, 4: NOW - 3 * DAY, 8: NOW - 2 * DAY };
-const WRITER_COHORT = syntheticWriter.cohort;
+const WRITER_COHORT = syntheticWriter.id;
 
 let db: Connection;
 let reader: Connection;
@@ -87,7 +86,7 @@ beforeAll(async () => {
 			...fields,
 		});
 	await insert(db, "pulls", [
-		merged(1, { quest: "quest/m1/one.md" }),
+		merged(1, { opened_at: iso(NOW - DAY), quest: "quest/m1/one.md" }),
 		merged(2),
 		merged(3),
 		merged(4),
@@ -121,15 +120,15 @@ beforeAll(async () => {
 		}),
 		writer("w2", 2, 4),
 		writer("w3", 3, 2, { raw: routed({ planAdvice: true }) }),
-		writer("w4", 4, 2, { arm: "A", cohort: WRITER_COHORT }),
+		writer("w4", 4, 2, { experiments: { [WRITER_COHORT]: "A", [WRITER_EXPERIMENTS[1]!.id]: "B" } }),
 		// PR 4's iterate fell back past a routed entry after its first writer ran normally.
 		writer("w4i", 4, 0, {
 			role: "iterating",
 			start: iso(NOW - 30 * DAY),
 			raw: routed({ passed: [{ ...SOL, reason: "limited" }] }),
 		}),
-		// PR 6 drew arm B and plan advice, but its entry fell back to Sonnet, which priced nothing; PR 7 drew no advice, and
-		// its plan-advice control arm counts it whichever writer ran. PR 9 started today with no assignment on record.
+		// PR 6 drew arm B, but its entry fell back to Sonnet, which priced nothing; PR 7 has no arm on record; PR 9
+		// started today with no assignment on record.
 		writer("w6", 6, 1, {
 			rules_version: "0.40.0",
 			model: "claude-sonnet-5-5",
@@ -151,6 +150,7 @@ beforeAll(async () => {
 		session({
 			repository: REPOSITORY,
 			session: "rv3",
+			experiments: { "review-shift": "up" },
 			start: iso(NOW - DAY),
 			harness: "codex",
 			role: "reviewing",
@@ -161,6 +161,7 @@ beforeAll(async () => {
 		session({
 			repository: REPOSITORY,
 			session: "rv3b",
+			experiments: { "review-shift": "down", breaker: "control", "second-review": "A" },
 			harness: "codex",
 			role: "reviewing",
 			pulls: [3],
@@ -209,7 +210,7 @@ beforeAll(async () => {
 			findings: 9,
 		}),
 		round({ ...pick, number: 3, head: sha(3), session: "rv3", findings: 1 }),
-		round({ ...pick, number: 3, head: sha(3), session: "rv3b", findings: 3 }),
+		round({ ...pick, effort: "medium", number: 3, head: sha(3), session: "rv3b", findings: 3 }),
 	]);
 	const raised = (session: string, number: number, n: number, path: string, line: number) =>
 		finding({
@@ -352,8 +353,10 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 	expect(seats.map((row) => row.cell).sort()).toEqual([
 		"reviewer:M:claude:claude-opus-5-5:high:second",
 		"reviewer:M:codex:gpt-6.2-sol:high:pick",
+		"reviewer:M:codex:gpt-6.2-sol:medium:pick",
 	]);
-	const pick = seats.find((row) => row.seat === "pick")!;
+	expect(seats.find((row) => row.effort === "medium")).toMatchObject({ prs: 1, findings_per_pr: 3 });
+	const pick = seats.find((row) => row.seat === "pick" && row.effort === "high")!;
 	// The superseded finding counts in neither rate nor findings, and the open one apart; PR 3's fix stands alone on its
 	// head, so it is no unique catch and PR 3 no shared PR, and the pick's a.ts:10 is, while the second seat's d.ts:7
 	// sits beside the pick's d.ts:5.
@@ -361,7 +364,7 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 		prs: 2,
 		spend_usd: 4,
 		per_pr_usd: 2,
-		findings_per_pr: 3.5,
+		findings_per_pr: 2,
 		shared_prs: 1,
 		unique_per_pr: 1,
 		fixed_findings: 2,
@@ -397,7 +400,7 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 
 test("A/B arms count PRs by their assigned arm, unknown apart, with one design's targets and an ETA", async () => {
 	const before = Date.now();
-	const seeded = experimentQueries([syntheticWriter, ...EXPERIMENTS]);
+	const seeded = experimentQueries([syntheticWriter, ...WRITER_EXPERIMENTS]);
 	const arms = await rows<Record<string, unknown>>(reader, seeded.experiments("true"), {
 		output_format_json_quote_64bit_integers: "0",
 	});
@@ -406,6 +409,10 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 	const design = targets(syntheticWriter);
 	// Arm A holds PRs 1 and 4, its target from the cohort's one design.
 	expect(arm(WRITER_COHORT, "A")).toMatchObject({ prs: 2, merged_prs: 2, target_prs: design.A, share: 64 });
+	// The writer also pays for PR 2's fix. Reviews without model breakdowns leave the estimate partial.
+	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 66.07 + 2 / 19.42) / 2, 9);
+	expect(arm(WRITER_COHORT, "A")!.sub_usd_complete).toBeFalsy();
+	expect((await data("cellPulls", { cell: `arm:${WRITER_EXPERIMENTS[1]!.id}:B` })).map((x) => x.number)).toEqual([4]);
 	// Its rate counts the landings in its recent window, the last 14 days or since the cohort started if later, as at
 	// least a day; the rest come at that rate, then mature for 7 days.
 	const eta = arm(WRITER_COHORT, "A")!.eta_at;
@@ -432,22 +439,6 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 		eta_at: null,
 	});
 	expect(arm(WRITER_COHORT, "unknown")).toMatchObject({ prs: 1, target_prs: null, share: null, eta_at: null });
-	// Plan advice reads each PR's first recorded draw, never a missing one as control.
-	expect(
-		arms.filter((row) => row.cohort === "plan-advice-M").map(({ arm, prs, cell }) => ({ arm, prs, cell })),
-	).toEqual([
-		{ arm: "advised", prs: 1, cell: "arm:plan-advice-M:advised" },
-		{ arm: "unknown", prs: 1, cell: "arm:plan-advice-M:unknown" },
-	]);
-	expect(arm("plan-advice-M", "advised")).toMatchObject({ share: 192 });
-	expect(arm("plan-advice-M-25%", "control")).toMatchObject({ prs: 1, share: 192 });
-	expect(arm("plan-advice-M-unknown", "advised")).toMatchObject({
-		prs: 1,
-		share: null,
-		target_prs: null,
-		eta_at: null,
-	});
-	expect((await data("cellPulls", { cell: "arm:plan-advice-M-25%:control" })).map((row) => row.number)).toEqual([7]);
 	// An ended cohort's arms leave the table.
 	await insert(db, "sessions", [
 		writer("ended", 10, 1, {
@@ -457,42 +448,28 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 		}),
 	]);
 	expect((await data("experiments")).filter((row) => row.cohort === "l-neon-writer")).toEqual([]);
+	expect(await rows<Record<string, unknown>>(reader, experimentQueries([]).experiments("true"))).toEqual([]);
 });
 
 test("one design per A/B sizes each arm by its share, matching the readout's ~685 per arm at 50/50", () => {
-	const even = { cohort: "even", control: "A", arms: { A: 128, B: 128 }, sizes: ["M"], start: "2026-12-01" };
+	const even = { ...syntheticWriter, arms: syntheticWriter.arms.map((a) => ({ ...a, share: 128 })) };
 	expect(targets(even)).toEqual({ A: 686, B: 686 });
-	for (const experiment of EXPERIMENTS) {
+	const [down, up, control] = REVIEW_SHIFT.arms;
+	const smaller = { ...down, share: 32 },
+		larger = { ...up, share: 96 };
+	const low = targets({ ...REVIEW_SHIFT, arms: [control, smaller] });
+	const high = targets({ ...REVIEW_SHIFT, arms: [control, larger] });
+	expect(targets({ ...REVIEW_SHIFT, arms: [smaller, larger, control] })).toEqual({
+		down: low.down,
+		up: high.up,
+		nominal: Math.max(low.nominal!, high.nominal!),
+	});
+	for (const experiment of WRITER_EXPERIMENTS) {
 		const goal = targets(experiment);
 		const { control } = experiment;
-		const treated = Object.keys(experiment.arms).find((a) => a !== control)!;
-		const ratio = experiment.arms[treated]! / experiment.arms[control]!;
-		expect(Math.abs(goal[treated]! / goal[control]! - ratio)).toBeLessThan(0.01);
-	}
-});
-
-test("the running A/Bs and their shares are the ones `quest` draws with", () => {
-	const writers = EXPERIMENTS.filter((x) => !x.cohort.startsWith("plan-advice-"));
-	expect(writers).toEqual(
-		COHORTS.map(({ cohort, size, shareB }) => ({
-			cohort,
-			control: "A",
-			arms: { A: 256 - shareB, B: shareB },
-			sizes: [size],
-			start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-		})),
-	);
-	// Plan advice draws a code quest when `sha256('plan-advice:<path>')[0]` falls under its size's advised share.
-	const advice = EXPERIMENTS.filter((x) => x.cohort.startsWith("plan-advice-"));
-	for (const size of ["XS", "S", "M", "L", "XL"] as const) {
-		const experiment = advice.find((x) => x.sizes.includes(size));
-		for (let i = 0; i < 512; i++) {
-			const path = `quest/m1/draw-${i}.md`;
-			const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
-			expect(preStartAdvice(path, size, "code"), `${size} ${path}`).toBe(
-				experiment === undefined ? undefined : byte < experiment.arms.advised!,
-			);
-		}
+		const treated = experiment.arms.find((a) => a.arm !== control)!;
+		const ratio = treated.share / experiment.arms.find((a) => a.arm === control)!.share;
+		expect(Math.abs(goal[treated.arm]! / goal[control]! - ratio)).toBeLessThan(0.01);
 	}
 });
 
@@ -516,9 +493,9 @@ test("the Models tab reads the same cells across every repository", async () => 
 	const read = (sql: string) =>
 		rows<Record<string, unknown>>(reader, sql, { output_format_json_quote_64bit_integers: "0" });
 	const [writers, reviewers, experiments] = await Promise.all([
-		read(pages.models.writers),
-		read(pages.models.reviewers),
-		read(pages.models.experiments),
+		read(pages["models/summary"].writers),
+		read(pages["models/reviewers"].reviewers),
+		read(pages["models/experiments"].experiments),
 	]);
 	expect(writers).toEqual(await data("writers"));
 	expect(reviewers).toEqual(await data("reviewers"));
@@ -622,4 +599,56 @@ test("legacy history with no proof warns once even with no verified attempts", a
 	);
 	const progress = await rows(reader, progressSql(pull));
 	expect(progress).toMatchObject([{ run: "skipped" }]);
+});
+
+test("historical writer arms and restarted seats retain the first assignment per experiment", async () => {
+	expect(
+		await rows(reader, `SELECT experiments FROM ui_writer_pulls WHERE repository = '${REPOSITORY}' AND number = 1`),
+	).toEqual([{ experiments: { [WRITER_COHORT]: "A" } }]);
+	expect(
+		await rows(
+			reader,
+			`SELECT effort, experiments FROM ui_reviewer_pulls WHERE repository = '${REPOSITORY}' AND number = 3 ORDER BY effort`,
+		),
+	).toEqual([
+		{ effort: "high", experiments: { "review-shift": "up", breaker: "control", "second-review": "A" } },
+		{ effort: "medium", experiments: { "review-shift": "up", breaker: "control", "second-review": "A" } },
+	]);
+});
+
+test("concurrent review draws collapse restarts", async () => {
+	const review = {
+		...syntheticWriter,
+		surface: "reviewer",
+		id: "second-review",
+	} as const;
+	const query = experimentQueries([REVIEW_SHIFT, review]);
+	const arms = await rows<Record<string, unknown>>(reader, query.experiments(`repository = '${REPOSITORY}'`), {
+		output_format_json_quote_64bit_integers: "0",
+	});
+	const arm = (cell: string) => arms.find((r) => r.cell === cell);
+	expect(arm("arm:review-shift:up")).toMatchObject({
+		prs: 1,
+		rounds: 2,
+		findings_per_pr: 4,
+		missed_bugs: 1,
+		merged_7d: 1,
+		escaped_7d: 1,
+		per_pr_usd: 1,
+		fixed_pct: 100,
+	});
+	expect(arm("arm:review-shift:nominal")).toBeUndefined();
+	expect(arm("arm:second-review:A")).toMatchObject({
+		prs: 1,
+		rounds: 2,
+		per_fix_usd: 1,
+	});
+	expect(arm("arm:second-review:unknown")).toMatchObject({
+		prs: 1,
+		rounds: 2,
+		wrong_approach_prs: 1,
+		unique_per_pr: 2,
+		missed_bugs: 1,
+	});
+	expect((await data("cellPulls", { cell: "arm:review-shift:up" })).map((x) => x.number)).toEqual([3]);
 });

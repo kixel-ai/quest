@@ -7,13 +7,7 @@ import { statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
 import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
-import {
-	attestation,
-	bodyDigest,
-	flaggedDecisions,
-	reviewTarget,
-	unrecordedOutcome,
-} from "../packages/core/src/github/review-trust";
+import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,
@@ -87,7 +81,6 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"merge-state blocked",
 		"review-decision review_required",
 		"review-record -",
-		"review-unrecorded -",
 		"auto-merge -",
 		"merge-queue -",
 		"landing-stopped -",
@@ -179,14 +172,13 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		threads: page([]),
 	});
 	const status = await pullRequestStatus(pr, setup([body]).deps);
-	expect(statusLines(status).slice(3, 14)).toEqual([
+	expect(statusLines(status).slice(3, 13)).toEqual([
 		"draft true",
 		`head ${A}`,
 		"mergeable mergeable",
 		"merge-state blocked",
 		"review-decision -",
 		"review-record -",
-		"review-unrecorded -",
 		"auto-merge squash kixelated 2026-10-07T12:00:00Z -",
 		"merge-queue awaiting_checks 2 2026-10-07T12:01:00Z",
 		"landing-stopped -",
@@ -917,7 +909,6 @@ describe("the review record", () => {
 		const line = (type: string) => lines.find((l) => l.startsWith(`${type} `));
 		return {
 			record: line("review-record"),
-			unrecorded: line("review-unrecorded"),
 			warnings,
 			fixture,
 			status,
@@ -1120,41 +1111,12 @@ describe("the review record", () => {
 				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
 			).toMatchObject({
 				record: "review-record -",
-				unrecorded: `review-unrecorded ${A} unknown passed, awaiting its record or its success status; rerun quest review --base <remote>/<base> in the checkout that reviewed it`,
-				warnings: [],
 			});
 		}
 		const unrecorded = reviewStatus("SUCCESS", description, B);
 		expect(await read({ statuses: { [B]: unrecorded }, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
 			record: "review-record -",
 		});
-	});
-
-	test("an unrecorded acceptance explains when it can be repeated", async () => {
-		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
-		const rerun =
-			"in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 quest review --base <remote>/<base> --accept <reason> if the saved review still applies to the current diff. Otherwise run quest review --base <remote>/<base> for a fresh review";
-		expect(await read({ statuses: { [A]: status } })).toMatchObject({
-			record: "review-record -",
-			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; ${rerun}`,
-			warnings: [],
-		});
-		const found = await read({ statuses: { [A]: status } });
-		expect(found.status.unrecorded).toEqual({
-			oid: A,
-			outcome: "findings accepted",
-			status: `SC_${A.slice(0, 8)}`,
-			stored: null,
-		});
-		// Kixel Quest's answer says whether a post names the status.
-		const answered = (stored: boolean) =>
-			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
-		expect(answered(false)).toContain(
-			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; ${rerun}`,
-		);
-		expect(answered(true)).toContain(
-			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; ${rerun}`,
-		);
 	});
 
 	test("reads whether a local reviewer ran from the status", async () => {
@@ -1183,12 +1145,20 @@ describe("the review record", () => {
 		expect(await recover(options)).toBe(true);
 	});
 
-	function recover(options: Parameters<typeof setup>[1]) {
-		return flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), { ...pr, base: "main" });
+	async function recover(options: Parameters<typeof setup>[1]) {
+		return (
+			(
+				await flaggedDecisions(new GitHubReader(setup([], { permissions, ...options }).deps), {
+					...pr,
+					base: "main",
+				})
+			).size > 0
+		);
 	}
 
 	function held(sha: string) {
 		return {
+			node_id: "SC_" + sha,
 			context: "quest review",
 			description: "Review: passed, decisions",
 			creator: { type: "User", login: "writer" },
@@ -1408,30 +1378,64 @@ describe("author", () => {
 	};
 	const user = (login: string) => ({ __typename: "User", login });
 
-	test("names an owner a writer, and an outsider or a bot a reader, without asking the permission API", async () => {
+	test("names an owner a writer, and a bot or ghost a reader, without asking the permission API", async () => {
 		expect(await read({ author: user("kixelated"), authorAssociation: "OWNER" })).toEqual({
 			line: "author kixelated write",
-			asked: [],
-		});
-		expect(await read({ author: user("stranger"), authorAssociation: "NONE" })).toEqual({
-			line: "author stranger read",
 			asked: [],
 		});
 		expect(await read({ author: { __typename: "Bot", login: "dependabot" }, authorAssociation: "NONE" })).toEqual({
 			line: "author dependabot[bot] read",
 			asked: [],
 		});
+		expect(await read({ author: user("ghost"), authorAssociation: "NONE" })).toEqual({
+			line: "author ghost read",
+			asked: [],
+		});
 	});
 
-	test("reads a member's permission, so a member who can only read is a reader", async () => {
+	test("reads every non-owner human's permission, even when authorAssociation hides org membership", async () => {
 		const member = { author: user("writer"), authorAssociation: "MEMBER" };
 		expect(await read(member, { writer: "write" })).toEqual({ line: "author writer write", asked: ["writer"] });
 		expect(await read(member, { writer: "read" })).toEqual({ line: "author writer read", asked: ["writer"] });
 		expect(await read(member, {})).toEqual({ line: "author writer read", asked: ["writer"] });
+		// Repo-scoped App tokens without org `members: read` report org owners/members as CONTRIBUTOR or NONE.
+		expect(
+			await read({ author: user("kixelated"), authorAssociation: "CONTRIBUTOR" }, { kixelated: "admin" }),
+		).toEqual({
+			line: "author kixelated write",
+			asked: ["kixelated"],
+		});
+		expect(await read({ author: user("kixelated"), authorAssociation: "NONE" }, { kixelated: "write" })).toEqual({
+			line: "author kixelated write",
+			asked: ["kixelated"],
+		});
+		expect(
+			await read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: "read" }),
+		).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
+		expect(await read({ author: user("stranger"), authorAssociation: "NONE" }, {})).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
 	});
 
-	test("fails where the permission cannot be read, never naming the author a writer", async () => {
+	test("fails where the permission cannot be read for a member or on server error, and fails closed for a contributor token", async () => {
 		await expect(read({ author: user("writer"), authorAssociation: "MEMBER" }, { writer: 500 })).rejects.toThrow();
+		await expect(read({ author: user("writer"), authorAssociation: "MEMBER" }, { writer: 403 })).rejects.toThrow();
+		await expect(
+			read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: 500 }),
+		).rejects.toThrow();
+		// A contributor whose token cannot read collaborators (403) still gets read access for NONE/CONTRIBUTOR.
+		expect(await read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: 403 })).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
+		expect(await read({ author: user("stranger"), authorAssociation: "NONE" }, { stranger: 403 })).toEqual({
+			line: "author stranger read",
+			asked: ["stranger"],
+		});
 	});
 
 	test("prints - for a deleted account", async () => {
@@ -1454,7 +1458,7 @@ describe("security pass", () => {
 		pass: "clear" | "failed",
 		body: string,
 		outcome: "findings open" | "passed" = "findings open",
-	) => attestation(outcome, false, { body: await bodyDigest(body), pass });
+	) => attestation(outcome, { body: await bodyDigest(body), pass });
 
 	test("reports a contributor's pass on the head for its current body, even with code findings open", async () => {
 		const body = "Adds a fix.";
@@ -1538,18 +1542,14 @@ describe("security pass", () => {
 		expect(await securityOf({ rounds: [round([])] })).toBeUndefined();
 	});
 
-	test("the longest description stays within GitHub's 140 characters and parses back", async () => {
+	test("the longest description stays within GitHub's 140 characters with a decision marker", async () => {
 		const longest = attestation(
 			"passed with no local reviewer",
-			true,
 			{ body: await bodyDigest("x"), pass: "failed" },
 			true,
 		);
-		expect(longest.length).toBe(106);
-		expect(unrecordedOutcome(longest)).toBe("passed with no local reviewer");
-		const carried = attestation("passed with no local reviewer", true, { carried: "a".repeat(40) }, true);
-		expect(carried.length).toBeLessThanOrEqual(106);
-		expect(unrecordedOutcome(carried)).toBe("passed with no local reviewer");
+		expect(longest.length).toBeLessThanOrEqual(140);
+		expect(longest).toEndWith(": passed with no local reviewer, decisions");
 		expect(await bodyDigest("x")).toMatch(/^[A-Za-z0-9_-]{22}$/);
 	});
 });

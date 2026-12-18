@@ -2,7 +2,7 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import { createHash } from "node:crypto";
+import { XL_OPUS_XHIGH, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core/core";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
@@ -26,18 +26,18 @@ export interface ReviewModel extends Model {
 export const DEFAULT_SIZE: Size = "M";
 
 const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
-const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
+const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 const neon = (effort: string): ReviewModel => ({ harness: "agy", model: "gemini-4-neon", effort });
 const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.3-astra", effort });
 
 /**
- * Astra leads every code size while Codex quota is plentiful. Claude and then Neon cover outages and usage limits.
- * XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap
- * its compaction window there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at
- * low, which misses too much.
+ * Astra leads every code size: on XS and S it averages fewer review rounds and round-1 findings than Opus while
+ * drawing from the larger OpenAI quota pool, and on M and up its edge grows further. Opus and then Neon cover outages
+ * and usage limits. XS shares S's ladder since XS is <3% of writer spend, and no size runs Opus at low, which misses
+ * too much.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [astra("medium"), sonnet("high"), neon("medium")],
+	XS: [astra("medium"), opus("medium"), neon("medium")],
 	S: [astra("medium"), opus("medium"), neon("medium")],
 	M: [astra("medium"), opus("high"), neon("high")],
 	L: [astra("high"), opus("xhigh"), neon("high")],
@@ -78,34 +78,39 @@ export interface Ladder<T extends Model = Model> {
 /**
  * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
  * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
- * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra. Neon has very low
- * refute rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were
- * refuted, so it never reviews.
+ * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra, and Opus defaults to
+ * `high` for reviews (`xhigh` `/code-review` runs burned disproportionate Claude quota). Neon has very low refute
+ * rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were refuted, so
+ * it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
 	S: { seats: 2, models: [astra("medium"), opus("medium"), neon("medium")] },
 	M: { seats: 2, models: [astra("medium"), opus("high"), neon("high")] },
 	L: { seats: 2, models: [astra("high"), opus("high"), neon("high")] },
-	XL: { seats: 2, models: [astra("xhigh"), opus("xhigh"), neon("high")] },
+	XL: { seats: 2, models: [astra("xhigh"), opus("high"), neon("high")] },
 };
 
-/** The share of PRs, in 256ths, that each review shift draws: down one rung, or up one rung. */
-const EXPLORED = 64;
+/** The treatment seat advertised to reviewer hosts. */
+export const XL_OPUS = opus("xhigh");
+
+/** Apply the effort pilot to the effective ladder before ranking and choosing seats. */
+export function reviewLadder(level: Size, key?: string) {
+	const ladder = REVIEWS[level];
+	const xl = key && XL_OPUS_XHIGH.sizes.includes(level) ? drawExperiment(XL_OPUS_XHIGH, key) : undefined;
+	if (xl !== "B") return { ladder, xl };
+	const models = ladder.models.map((entry) => (entry.harness === "claude" ? XL_OPUS : entry));
+	return { ladder: { ...ladder, models }, xl };
+}
 
 /** How many rungs a PR's review moves from its nominal level, to measure the rungs beside it. */
 export type Shift = -1 | 0 | 1;
 
-/**
- * The rungs PR `key`, as `owner/repo#number`, moves its review by: the first byte of `sha256("review:<key>")` below
- * 64 moves it down one, 64 to 127 up one, and the rest not at all, so a quarter of PRs each sample the rung below and
- * above while every round and host of a PR draws the same. Readouts credit each round to the level it posts, so no
- * field goes on the wire.
- */
-export const reviewShift = (key: string): Shift => {
-	const byte = createHash("sha256").update(`review:${key}`).digest()[0]!;
-	return byte < EXPLORED ? -1 : byte < 2 * EXPLORED ? 1 : 0;
-};
+/** Draw once per PR across rounds and hosts. */
+export function reviewShift(key: string) {
+	const arm = drawExperiment(REVIEW_SHIFT, key);
+	return { key, arm, shift: ({ down: -1, nominal: 0, up: 1 } as const)[arm] };
+}
 
 /** `level` moved `shift` rungs, held within XS..XL. */
 export const shifted = (level: Size, shift: Shift): Size =>
@@ -119,14 +124,15 @@ export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boo
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
-const SMALL: Ladder = { seats: 1, models: [neon("medium"), astra("high")] };
-const LARGE: Ladder = { seats: 1, models: [neon("high"), astra("xhigh")] };
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high")] };
 
 /**
  * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
  * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
  * logged out, at its usage limit, or unable to run sandboxed on this host.
- * Astra runs one effort step above Neon. Both raise effort at M, where mistakes cost more.
+ * Neon then Fable, never Astra (whose tiebreaker rulings showed strong self-preference); both raise effort at M, where
+ * mistakes cost more.
  * A tiebreak neither can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {
@@ -137,32 +143,26 @@ export const ADVICE: Record<Size, Ladder> = {
 	XL: LARGE,
 };
 
-/** One running writer A/B cohort: its name, enrolled size, arm B's share in 256ths, and its A and B entries. */
-export interface WriterCohort {
-	cohort: string;
-	size: Size;
-	shareB: number;
-	arms: Record<Arm, Model>;
-}
+type Writer = (typeof WRITER_EXPERIMENTS)[number];
 
-/**
- * The running writer A/B cohorts, which an armed PR's writing sessions record. Each cohort enrolls one size so
- * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
- * runs.
- */
-export const COHORTS: readonly WriterCohort[] = [];
+/** The CLI entries for each enrolled arm, independent of the current iterate size. */
+export const WRITER_MODELS = {
+	"xs-astra-effort": { A: WRITERS.XS[0]!, B: astra("low") },
+	"l-astra-medium": { A: WRITERS.L[0]!, B: astra("medium") },
+	"xl-astra-high": { A: WRITERS.XL[0]!, B: astra("high") },
+} satisfies { [E in Writer as E["id"]]: Record<E["arms"][number]["arm"], Model> };
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
  * has none: an iterate on a PR an earlier arm wrote runs its size's first entry that can run.
  */
 export function armEntry(arm: Arm, cohort: string): Model | string {
-	const found = COHORTS.find((each) => each.cohort === cohort);
-	if (found) return found.arms[arm];
+	const found = WRITER_EXPERIMENTS.find((each) => each.id === cohort);
+	if (found) return WRITER_MODELS[found.id][arm];
 	const running =
-		COHORTS.length === 0
+		WRITER_EXPERIMENTS.length === 0
 			? "no writer A/B is running"
-			: `the writer A/B runs ${COHORTS.map((each) => each.cohort).join(", ")}`;
+			: `the writer A/B runs ${WRITER_EXPERIMENTS.map((each) => each.id).join(", ")}`;
 	return `cohort ${cohort} has ended, ${running}; an iterate on a PR an earlier arm wrote runs its size's first entry that can run`;
 }
 
@@ -171,70 +171,29 @@ export const sameEntry = (a: Model, b: Model): boolean =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
 
 /**
- * Deterministic writer A/B arm draw for `path`: a 50/50 cohort (`shareB === 128`) keeps the parity bit of
- * `sha256(path)[0]`, and any other split draws arm B when `sha256(path)[0] < shareB` (e.g. 64 for 25%).
- */
-const drawArm = (path: string, shareB: number): Arm => {
-	const byte = createHash("sha256").update(path).digest()[0]!;
-	return shareB === 128 ? ARM_NAMES[byte & 1]! : byte < shareB ? "B" : "A";
-};
-
-/**
- * The share of ready `code` quests, in 256ths, that run pre-start `quest advise --quest <path>` before implementation:
- * 75% on `M`/`L`/`XL` (keeping a 25% control arm); `XS`/`S` and `advice` quests are not enrolled.
- */
-const PLAN_ADVICE_SHARE: Partial<Record<Size, number>> = {
-	M: 192,
-	L: 192,
-	XL: 192,
-};
-
-/**
- * Whether quest `path` of `sized` and `role` draws pre-start `quest advise --quest <path>` before starting work,
- * undefined outside the experiment. Hashed independently of writer A/B cohorts via `"plan-advice:<path>"`.
- */
-export function preStartAdvice(path: string, sized: Size, role: QuestRole): boolean | undefined {
-	if (role !== "code") return undefined;
-	const share = PLAN_ADVICE_SHARE[sized];
-	if (share === undefined) return undefined;
-	const byte = createHash("sha256").update(`plan-advice:${path}`).digest()[0]!;
-	return byte < share;
-}
-
-/** The draw from the quest itself, absent for unsized epics and unenrolled quests. */
-export function questAdvice(doc: Doc): boolean | undefined {
-	const sized = size(doc);
-	return sized === null ? undefined : preStartAdvice(doc.path, sized, questRole(doc));
-}
-
-/**
- * The models that start quest `doc`, ranked, its model role, its writer A/B arm and cohort, and whether it draws
- * pre-start `quest advise --quest <path>`. An `advice` quest (explicit `## Role` naming `advice`)
- * runs `ADVICE[size]` and stays out of any code writer or pre-start advice A/B. Otherwise a quest whose size runs a
- * writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
+ * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
+ * (explicit `## Role` naming `advice`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise a quest
+ * whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it.
  */
 export function questWriters(doc: Doc): {
 	role: QuestRole;
 	arm: Arm | null;
 	cohort: string | null;
 	models: readonly Model[];
-	advise: boolean | undefined;
 } {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	const advise = preStartAdvice(doc.path, sized, role);
-	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models, advise };
-	const cohort = COHORTS.find((each) => each.size === sized);
-	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized], advise };
-	const arm = drawArm(doc.path, cohort.shareB);
-	const entry = cohort.arms[arm];
+	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
+	const cohort = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === sized);
+	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
+	const arm = drawExperiment(cohort, doc.path);
+	const entry = WRITER_MODELS[cohort.id][arm];
 	return {
 		role,
 		arm,
-		cohort: cohort.cohort,
+		cohort: cohort.id,
 		models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))],
-		advise,
 	};
 }

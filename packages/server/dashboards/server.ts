@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { dashboardHosts, historySQL } from "./hosts";
 import { readFileSync } from "node:fs";
 import type { Verify } from "../src/access";
@@ -20,7 +21,9 @@ const assets = new Map(
 		([path, mime, file]) => [path, { mime, body: readFileSync(new URL(file, import.meta.url), "utf8") }] as const,
 	),
 );
-let bundle: Promise<string> | undefined;
+const bootstrap = assets.get("/")?.body.match(/<script>([^]*?)<\/script>/)?.[1];
+if (!bootstrap) throw new Error("missing dashboard bootstrap");
+const hash = createHash("sha256").update(bootstrap.replaceAll("\r\n", "\n")).digest("base64");
 async function browser() {
 	const build = await Bun.build({ entrypoints: [import.meta.dir + "/ui/live.ts"], target: "browser", minify: true });
 	if (!build.success) throw new Error("dashboard bundle failed");
@@ -28,8 +31,7 @@ async function browser() {
 }
 const defaultsHeaders = {
 	"Cache-Control": "private, no-store",
-	"Content-Security-Policy":
-		"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+	"Content-Security-Policy": `default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
 	"X-Content-Type-Options": "nosniff",
 	"Referrer-Policy": "no-referrer",
 };
@@ -58,6 +60,7 @@ async function read(db: Connection, sql: string, params: Record<string, string> 
 
 /** Serve only Access-authenticated GETs. Share even in-flight reads between open dashboards. */
 export function dashboard(verify: Verify, db: Connection, health: HealthConfig, now = Date.now, setting?: string) {
+	let bundle: Promise<string> | undefined;
 	const live = setting ? dashboardHosts(setting) : null;
 	const headers = {
 		...defaultsHeaders,
@@ -66,23 +69,44 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 			live ? "connect-src 'self' " + live.origin : "connect-src 'self'",
 		),
 	};
-	const cache = new Map<Page, { at: number; result: ReturnType<typeof load> }>();
-	async function load(page: Page, at: number) {
+	const stall = health.queueStallMinutes ?? QUEUE_STALL_MINUTES;
+	type Entry = { expires: number; result: ReturnType<typeof load> };
+	const cache = new Map<string, Entry>();
+	const projects = new Map<string, Entry>();
+	// Transfer each freed slot directly to the next waiting query. A slow
+	// query cannot strand work behind it while another slot sits idle.
+	let available = 3;
+	const waiting: (() => void)[] = [];
+	async function query(sql: string, params: Record<string, string>) {
+		if (available) available--;
+		else await new Promise<void>((resolve) => waiting.push(resolve));
+		try {
+			return await read(db, sql, params);
+		} finally {
+			const next = waiting.shift();
+			if (next) next();
+			else available++;
+		}
+	}
+	async function load(page: Page, at: number, repo: string) {
+		const params = { param_stall: String(stall), param_repo: repo };
+		if (
+			page === "project" &&
+			!(await query("SELECT 1 FROM v_repositories WHERE admitted AND shown={repo:String} LIMIT 1", params)).length
+		)
+			return null;
 		const entries = Object.entries(pages[page]);
 		const data: Record<string, unknown> = {};
-		// Bound parallel queries on a cold overview. Never cache an incomplete result, except that Overview stays
-		// readable without stream health, whose view scans every stream's table.
-		for (let i = 0; i < entries.length; i += 3) {
-			await Promise.all(
-				entries.slice(i, i + 3).map(async ([key, sql]) => {
-					data[key] = await read(db, sql).catch((error: unknown) => {
-						if (page !== "overview" || key !== "gaps") throw error;
-						console.error("Dashboard stream health read failed", error);
-						return null;
-					});
-				}),
-			);
-		}
+		// Keep the home page readable when the all-stream health scan times out.
+		await Promise.all(
+			entries.map(async ([key, sql]) => {
+				data[key] = await query(sql, params).catch((error: unknown) => {
+					if (page !== "attention" || key !== "gaps") throw error;
+					console.error("Dashboard stream health read failed", error);
+					return null;
+				});
+			}),
+		);
 		const policy = streamPolicy(health, at);
 		const classified = (rows: Record<string, unknown>[]) =>
 			rows.map((row) => {
@@ -95,20 +119,38 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				const { status, reason } = classify(row.s as string, view, policy);
 				return { ...row, st: status, why: reason };
 			});
-		if (page === "overview" && data.gaps)
+		if (page === "attention" && data.gaps)
 			data.gaps = classified(data.gaps as Record<string, unknown>[]).filter((row) => GAPS.includes(row.st));
-		if (page === "data")
+		if (page === "system/sources") {
 			data.events = classified(data.events as Record<string, unknown>[]).sort(
 				(a, b) => STREAM_STATUSES.indexOf(a.st) - STREAM_STATUSES.indexOf(b.st),
 			);
-		if (page === "data") Object.assign(data, { reports, defaults });
-		if (page === "models" || page === "cost")
-			Object.assign(data, { reports: reports.filter(({ id }) => id in pages[page]), defaults });
-		if (page === "overview")
+			Object.assign(data, { reports, defaults });
+		}
+		if (page.startsWith("models/"))
+			Object.assign(data, {
+				reports: reports.filter(({ id }) => id in pages[page]),
+				defaults,
+			});
+		if (page === "attention" || page === "system/fleet") {
+			const rows = (page === "attention" ? data.hosts : data.beats) as {
+				h: string;
+				x: string | null;
+				s: string;
+			}[];
+			for (const h of health.expectedHosts)
+				if (!rows.some((row) => row.h === h)) rows.push({ h, x: null, s: "missing" });
+			for (const row of rows)
+				if (row.x) {
+					const age = at - Date.parse(row.x.replace(" ", "T") + "Z");
+					row.s = age >= 0 && age <= health.staleMinutes * 60000 ? "active" : "stale";
+				}
+		}
+		if (page === "attention" || page === "system/fleet" || page === "project")
 			Object.assign(data, {
 				expected: health.expectedHosts,
 				stale: health.staleMinutes,
-				stall: health.queueStallMinutes ?? QUEUE_STALL_MINUTES,
+				stall,
 			});
 		return { at, data };
 	}
@@ -143,10 +185,18 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				headers: { ...headers, "Content-Type": asset.mime + "; charset=utf-8" },
 			});
 		try {
-			if (script)
-				return new Response(await (bundle ??= browser()), {
-					headers: { ...headers, "Content-Type": "text/javascript" },
+			if (script) {
+				bundle ??= browser().catch((error: unknown) => {
+					bundle = undefined;
+					throw error;
 				});
+				return new Response(await bundle, {
+					headers: {
+						...headers,
+						"Content-Type": "text/javascript; charset=utf-8",
+					},
+				});
+			}
 			const hosts = live?.viewers.get(email) ?? [];
 			if (grant) {
 				const requested = searchParams.getAll("host");
@@ -173,20 +223,45 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				return json(200, frames, headers);
 			}
 			if (dataset) {
+				const repo = page === "project" ? searchParams.get("repo") : "";
+				if (
+					repo === null ||
+					(page === "project" &&
+						(searchParams.getAll("repo").length !== 1 ||
+							!/^[a-zA-Z0-9-]{1,39}\/[a-zA-Z0-9_.-]{1,100}$/.test(repo)))
+				)
+					return text(400, "invalid repository", headers);
 				const at = now();
-				let item = cache.get(page);
-				if (!item || at - item.at >= 60_000) {
-					const result = load(page, at).catch((error: unknown) => {
-						if (cache.get(page)?.at === at) cache.delete(page);
+				const store = repo ? projects : cache;
+				const key = repo || page;
+				let item = store.get(key);
+				if (!item || at >= item.expires) {
+					if (!item && repo && projects.size >= 16) {
+						const oldest = Array.from(projects).find(([, entry]) => Number.isFinite(entry.expires));
+						if (!oldest) return text(503, "dashboard busy", headers);
+						projects.delete(oldest[0]);
+					}
+					const entry: Entry = {
+						expires: Infinity,
+						result: load(page, at, repo),
+					};
+					store.set(key, entry);
+					item = entry;
+					try {
+						if (await entry.result) entry.expires = now() + 60_000;
+						else store.delete(key);
+					} catch (error) {
+						store.delete(key);
 						throw error;
-					});
-					item = { at, result };
-					cache.set(page, item);
+					}
 				}
 				const result = await item.result;
+				if (!result) return text(404, "unknown repository", headers);
 				return json(
 					200,
-					page === "overview" ? { ...result, hosts, interval: live?.interval } : result,
+					page === "attention" || page === "system/fleet"
+						? { ...result, hosts, interval: live?.interval }
+						: result,
 					headers,
 				);
 			}

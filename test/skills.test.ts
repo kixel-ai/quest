@@ -89,9 +89,7 @@ test("contributor takeover moves work to a writer PR only from the live cleared 
 		const { body, instructions } = skill(name)!;
 		expect(body).toMatch(/takeover.*replacement PR/i);
 		expect(instructions).toContain("Maintainer decision: takeover");
-		expect(instructions).toMatch(
-			/QUEST_FORGE=github quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/,
-		);
+		expect(instructions).toMatch(/quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/);
 		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
 		expect(instructions).toContain("leave the original open with a comment linking the replacement");
 		expect(instructions).toContain("Never push to the contributor's branch");
@@ -110,6 +108,11 @@ test("only import can waive the planning branch exclusion under the shared merge
 	}
 	expect(skill("import")!.body).toMatch(/explicitly picked every keeper.*`Agent:`/);
 	expect(skill("run")!.body).not.toContain("picked every keeper");
+});
+
+test("implementation follow-ups go to issue triage", () => {
+	expect(CONTEXT).toContain("never session tasks or (outside planning) quests");
+	expect(guideSections(["Creation"])).toContain("as GitHub issues for `/quest-import` triage");
 });
 
 /** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */
@@ -208,7 +211,30 @@ test("only blocked draft writers may retry a failed check hook", () => {
 
 test("yolo filters before ranking and reserves only at dispatch", () => {
 	const body = skill("yolo")!.body;
-	expect(body).toMatch(/gate admit --probe.*models.*arch.*nix.*headroom.*backlog.*gate admit --try/s);
+	expect(body).toMatch(
+		/gate admit --probe.*models.*arch.*nix.*for OS constraints.*quota\.agy\.models\[<model>\].*quota\.agy.*remainingPercent > 0.*headroom.*backlog.*cpu\.pressure.*avg10.*avg60.*gate admit --try.*all compatible hosts.*ready: false.*reason: "load".*waiter/s,
+	);
+	expect(body).toContain("Neon");
+	expect(body).toContain("`advice` quests");
+	expect(body).toContain("/quest-review");
+	expect(body).toContain("/quest-advice");
 	expect(body).toContain("unknown");
 	expect(body).toContain("1 active");
+});
+
+test("coordinators wait on queued PRs with quest wait --land before exiting", () => {
+	for (const name of ["run", "finish", "import", "back"]) {
+		expect(skill(name)!.body).toContain("quest wait --land");
+	}
+	expect(skill("finish")!.body).not.toContain("never the merge queue");
+});
+
+test("non-plan/non-import PR decisions auto-apply quest advise verdicts and ask only on drop", () => {
+	expect(CONTEXT).toContain("Exception: in `/quest-run`");
+	expect(guideSections(["Coordination"])).toContain("Advisor decision");
+	expect(skill("run")!.body).toMatch(/quest advise[^\n]*auto-apply `revise`, `keep`, or `accept`/);
+	expect(skill("run")!.body).toMatch(/Ask the user only on[^\n]*spend \.\.\. exceeded[^\n]*advisor `drop` verdicts/);
+	expect(skill("review")!.body).toContain("At `next revise`");
+	expect(skill("iterate")!.body).toContain("At `next revise`");
+	expect(skill("advice")!.body).toContain("`drop`: stop and ask the user");
 });

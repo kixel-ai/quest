@@ -24,7 +24,7 @@ import {
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { history } from "./history";
-import { canPush, pullAuthor } from "./signals";
+import { pullAuthor, verifiedWriterComments, verifiedWriterConversationBodies, writersOf } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -46,23 +46,10 @@ export interface Security {
 /** Whether a finding's title marks it a security pass failure, which only a fix and a new review close. */
 export const securityFinding = (title: string): boolean => /^security pass:/i.test(title.trim());
 
-/**
- * The status description `quest review` sets: a contributor PR's security pass or the reviewed commit a
- * `quest review --carry` carries the pass of, its outcome, and the decision marker on a pass.
- * Open findings must stay unsuffixed so deployed readers recognize the failure.
- */
-export function attestation(
-	outcome: Outcome,
-	unrecorded = false,
-	bound?: Security | { carried: string },
-	decisions = false,
-): string {
-	const passed = outcome !== "findings open";
-	const suffix = `${unrecorded && passed ? ", unrecorded" : ""}${passed && decisions ? ", decisions" : ""}`;
-	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
-	const from =
-		bound !== undefined && "carried" in bound && passed ? `, carried from ${bound.carried.slice(0, 12)}` : "";
-	return `Review${pass}: ${outcome}${from}${suffix}`;
+/** Describe the outcome, contributor security pass and any pending decisions on a passing head. */
+export function attestation(outcome: Outcome, bound?: Security, decisions = false): string {
+	const pass = bound ? `, body ${bound.body}, security ${bound.pass}` : "";
+	return `Review${pass}: ${outcome}${outcome !== "findings open" && decisions ? ", decisions" : ""}`;
 }
 
 /**
@@ -89,12 +76,6 @@ const ATTESTED =
 	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
 	// for nothing now, so a review it attested still counts once a host upgrades.
 	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open)$/;
-
-/** The outcome of an unrecorded review status, when its description names one. */
-export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
-	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
-	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
-}
 
 // A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
 // keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
@@ -163,14 +144,18 @@ async function* reviewedCommits(github: GitHubReader, pr: PullRequest) {
 }
 
 /**
- * Whether a writer's `quest review` status on any of `pr`'s commits, at any point in its history,
- * attests decisions flagged on the branch: they stay pending until the maintainer's pick, so a later review from a
- * checkout that never saw them must keep them. A newer status on the same commit hides an older one from the commits'
+ * Every writer status attesting decisions on `pr`, by status node ID and reviewed head. Flagged choices stay
+ * pending until the maintainer's pick, so a later review from another checkout must keep them. A newer status
+ * on the same commit hides an older one from the commits'
  * latest, so each reviewed commit's full list is read. Only a status bound to its commit's diff from the merge base
  * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
  * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }): Promise<boolean> {
+export async function flaggedDecisions(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+): Promise<Map<string, string>> {
+	const holds = new Map<string, string>();
 	const reviewed = new Set<string>();
 	const writers = new Map<string, boolean>();
 	for await (const { sha, former } of reviewedCommits(github, pr)) {
@@ -196,11 +181,11 @@ export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & {
 					if (fault?.unreadable) throw new Error(fault.why);
 					writers.set(key, fault === null);
 				}
-				if (writers.get(key)) return true;
+				if (writers.get(key)) holds.set(string(row.node_id), sha);
 			}
 		}
 	}
-	return false;
+	return holds;
 }
 
 /** A PR comment, review body, or inline review comment by an account GitHub shows with write access to the PR's repository. */
@@ -238,35 +223,37 @@ export function boundComments(comments: WriterComment[], budget = WRITER_COMMENT
 
 /**
  * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
- * now, oldest first: what the shared review rules count as settling a decision, read here since a reviewer's sandbox
- * has no network to verify them.
+ * now, oldest first, before prompt truncation, alongside raw top-level conversation comment bodies for spend approvals.
  */
-export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
+export async function rawWriterComments(
+	github: GitHubReader,
+	pr: PullRequest,
+): Promise<{ comments: WriterComment[]; spendBodies: string[] }> {
 	const activity = (await readActivity(github, pr, [pr.number])).get(pr.number)!;
 	if (activity.moved) throw new Error(`the head of PR #${pr.number} changed while it was read; retry`);
-	const rows: { row: ObjectValue; at: unknown; on?: string }[] = [
-		...activity.comments.map((row) => ({ row, at: row.createdAt })),
-		...activity.reviews.map((row) => ({ row, at: row.submittedAt })),
+	const actors = [
+		...activity.comments.map((row) => ({ actor: row.author, association: row.authorAssociation })),
+		...activity.reviews.map((row) => ({ actor: row.author, association: row.authorAssociation })),
+		...activity.reviewThreads.flatMap((thread) =>
+			array(object(thread.comments).nodes).map((row) => ({
+				actor: row.author,
+				association: row.authorAssociation,
+			})),
+		),
 	];
-	for (const thread of activity.reviewThreads) {
-		const path = string(thread.path);
-		const on = typeof thread.line === "number" ? `${path}:${thread.line}` : path;
-		for (const row of array(object(thread.comments).nodes)) rows.push({ row, at: row.createdAt, on });
-	}
-	const writers = new Map<string, boolean>();
-	const found: WriterComment[] = [];
-	for (const { row, at, on } of rows) {
-		const body = typeof row.body === "string" ? row.body.trim() : "";
-		const user = row.author == null ? null : object(row.author);
-		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
-		const login = string(user.login);
-		const association = row.authorAssociation;
-		const key = `${login.toLowerCase()}:${String(association)}`;
-		if (!writers.has(key)) writers.set(key, await canPush(github, pr, { login, bot: false, association }));
-		if (!writers.get(key)) continue;
-		found.push({ login, at, ...(on !== undefined && { on }), body });
-	}
-	return boundComments(found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)));
+	const writers = await writersOf(github, pr, actors, "contributor");
+	return {
+		comments: verifiedWriterComments(activity, writers),
+		spendBodies: verifiedWriterConversationBodies(activity, writers),
+	};
+}
+
+/**
+ * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
+ * now, oldest first, bounded for reviewer prompts.
+ */
+export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
+	return boundComments((await rawWriterComments(github, pr)).comments);
 }
 
 /** The most files GitHub's compare API lists. */
@@ -372,46 +359,6 @@ async function coverage(
 async function commitParents(github: GitHubReader, pr: PullRequest, sha: string): Promise<string[]> {
 	const commit = object(await (await github.request(`${repositoryPath(pr)}/git/commits/${sha}`)).json());
 	return array(commit.parents).map((parent) => string(parent.sha).toLowerCase());
-}
-
-/**
- * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to the head, or why it
- * carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff. `commits` are
- * those after `from` up to the head (`git rev-list <from>..<head>`).
- * A `quest review` status that did not pass refuses the carry when it is on one of them or set after the pass, since that
- * round's findings may hold for the head: a descendant's failed round can land before `from`'s slower pass.
- */
-export async function carriedReview(
-	github: GitHubReader,
-	pr: PullRequest & { base: string },
-	from: string,
-	commits: string[],
-): Promise<{ attested: Attested & { outcome: Exclude<Outcome, "findings open"> } } | { refused: string }> {
-	const sha = from.toLowerCase();
-	const since = new Set(commits.map((commit) => commit.toLowerCase()));
-	const statuses = await reviewStatuses(github, pr);
-	const { counted, skipped } = await countedReview(github, pr, sha, statuses, { report: false, merged: false });
-	const uncovered = uncoveredBy(sha, statuses, counted, skipped);
-	if (uncovered !== null) return { refused: `no passing review of ${sha} carries: ${uncovered}` };
-	const set = Date.parse(string(counted!.status.createdAt));
-	// A pass awaiting its post, as a carry that failed to post leaves, holds no findings.
-	const failed = statuses.find(
-		({ oid, status }) =>
-			(since.has(oid) || Date.parse(string(status.createdAt)) > set) &&
-			status.state !== "SUCCESS" &&
-			unrecordedOutcome(status.description) === null,
-	);
-	if (failed !== undefined) {
-		const which = since.has(failed.oid) ? `after ${sha}` : `set after ${sha}'s pass`;
-		return {
-			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, ${which}, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
-		};
-	}
-	const { attested } = counted!;
-	const { outcome } = attested;
-	// The gate counts no review with findings open as a pass, so this only narrows the type a carried run needs.
-	if (outcome === "findings open") return { refused: `${sha}'s review has findings open` };
-	return { attested: { ...attested, outcome } };
 }
 
 /**
@@ -556,7 +503,7 @@ export async function countedReview(
 			counted: {
 				oid: each.oid,
 				state,
-				passed: each.status.state === "SUCCESS" && !bound.unrecorded,
+				passed: each.status.state === "SUCCESS" && !bound.interim,
 				attested: bound,
 				status: each.status,
 			},
@@ -569,7 +516,7 @@ export async function countedReview(
 			if (each.status.state !== "SUCCESS") continue;
 			const bound = await boundStatus(github, pr, each.oid, each.status, !merged);
 			if (typeof bound === "string") skipped.push(bound);
-			else if (!bound.unrecorded)
+			else if (!bound.interim)
 				return {
 					counted: {
 						oid: each.oid,
@@ -676,7 +623,7 @@ async function pathProtected(
  */
 export interface Attested {
 	outcome: Outcome;
-	unrecorded: boolean;
+	interim: boolean;
 	/** The status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */
 	decisions?: true;
 	security?: Security;
@@ -761,7 +708,7 @@ async function boundStatus(
 		return `the ${REVIEW_CONTEXT} status on ${sha} attests no review quest reads: ${String(description)}`;
 	return {
 		outcome: (attested[3] ?? "findings open") as Outcome,
-		unrecorded: attested[4] !== undefined,
+		interim: attested[4] !== undefined,
 		...(attested[5] !== undefined && { decisions: true as const }),
 		...(attested[1] !== undefined && {
 			security: { body: attested[1], pass: attested[2] as Security["pass"] },

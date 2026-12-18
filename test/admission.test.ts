@@ -31,6 +31,7 @@ function host() {
 		memory: () => state.memory,
 		idleFloor: true,
 		pressure: () => 0,
+		cpuPressure: () => null,
 		running: (entry) => entry.pid !== undefined && !state.dead.has(entry.pid),
 		sleep: async (ms) => {
 			sleeps.push(ms);
@@ -58,6 +59,20 @@ function host() {
 	};
 	return { state, sleeps, notices, deps, gated, atOnce };
 }
+
+test("sustained CPU pressure blocks agent placement, but a burst or a cooling host does not", async () => {
+	const { deps, atOnce, notices } = host();
+	const pressure = { avg10: 42.9, avg60: 16.5 };
+	deps.gate.cpuPressure = () => pressure;
+	expect(probe(deps)).toMatchObject({ cpu: { pressure, backlog: false }, ready: false, reason: "load" });
+	expect(await atOnce()).toBe(false);
+	expect(notices).toEqual(["busy (load)"]);
+	pressure.avg60 = 5;
+	expect(probe(deps).ready).toBe(true);
+	pressure.avg10 = 0;
+	pressure.avg60 = 42;
+	expect(await atOnce()).toBe(true);
+});
 
 test("a fan-out fills the host's memory, and each agent frees its share once it would have built", async () => {
 	const { state, deps, sleeps, notices, atOnce } = host();
@@ -204,7 +219,11 @@ test("an agent dated in the future by a clock stepped backward counts from now, 
 	expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBe(PENDING_MS);
 });
 
-test.each([true, false])("pre-launch waits without a session respect hostMetrics=%s", async (enabled) => {
+test.each([
+	[true, "memory"],
+	[true, "load"],
+	[false, "load"],
+] as const)("pre-launch waits respect hostMetrics=%s for %s", async (enabled, reason) => {
 	const root = tempDir();
 	const config = join(root, "quest");
 	mkdirSync(config);
@@ -216,11 +235,8 @@ test.each([true, false])("pre-launch waits without a session respect hostMetrics
 	await admit(deps, signal);
 	expect(existsSync(log)).toBe(false);
 	const start = state.now;
-	state.memory = 0;
-	deps.agents.sleep = async (ms) => {
-		state.now += ms;
-		state.memory = Infinity;
-	};
+	if (reason === "memory") deps.gate.memory = () => (state.now === start ? 0 : Infinity);
+	else deps.gate.cpuPressure = () => (state.now === start ? { avg10: 16.5, avg60: 16.5 } : null);
 	await admit(deps, signal);
 	if (!enabled) {
 		expect(existsSync(log)).toBe(false);
@@ -237,7 +253,7 @@ test.each([true, false])("pre-launch waits without a session respect hostMetrics
 			kind: "agent-admit",
 			start: new Date(start).toISOString(),
 			end: new Date(start + AGENT_POLL_MS).toISOString(),
-			waitReason: "memory",
+			waitReason: reason,
 		},
 	]);
 });
@@ -305,7 +321,7 @@ test("a probe counts future reservations without repairing the clock or recordin
 	expect(probe(deps)).toEqual({
 		memory: { total: 64 * GiB, available: 3 * GiB, need: 4 * GiB, headroom: -GiB },
 		pending: 1,
-		cpu: { budget: 16, running: 1, runningCpu: 16, queued: 9, queuedCpu: 36, backlog: true },
+		cpu: { budget: 16, running: 1, runningCpu: 16, queued: 9, queuedCpu: 36, backlog: true, pressure: null },
 		ready: false,
 		reason: "memory",
 	});
@@ -315,4 +331,21 @@ test("a probe counts future reservations without repairing the clock or recordin
 	expect(probe(deps)).toMatchObject({ ready: true, reason: null });
 	expect(deps.agents.ledger()).toEqual(before);
 	expect([...notices, ...sleeps]).toEqual([]);
+});
+
+test("probe exposes fresh provider quota headroom while keeping ready compute-only", () => {
+	const { deps } = host();
+	deps.quota = () => ({});
+	expect(probe(deps)).not.toHaveProperty("quota");
+
+	const quota = {
+		agy: {
+			remainingPercent: 0,
+			resetsAt: "2030-03-17T17:46:40.000Z",
+			models: { "gemini-4-neon": { remainingPercent: 0, resetsAt: "2030-03-17T17:46:40.000Z" } },
+			updatedAt: "2026-12-17T12:00:00.000Z",
+		},
+	};
+	deps.quota = () => quota;
+	expect(probe(deps)).toMatchObject({ ready: true, reason: null, quota });
 });

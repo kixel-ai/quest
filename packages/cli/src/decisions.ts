@@ -214,6 +214,7 @@ const BRANCH_BOUND: Record<Role, boolean> = {
 	merging: false,
 	advising: false,
 	auditing: false,
+	interactive: false,
 };
 
 /** The `repository` PR numbers an answer's question or header links, distinct. */

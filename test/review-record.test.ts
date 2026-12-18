@@ -1,12 +1,43 @@
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
-import { FINDING, fakes, quest, setup, write } from "./review-fakes";
+import { FINDING, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
 	unstubAllGlobals();
+});
+
+fakes("the review post counts both sides of renames and the reviewed checkpoint", async () => {
+	const { repo } = setup();
+	git(repo, "mv", "src/AGENTS.md", "docs/CODEOWNERS");
+	write(repo, ".github/workflows/check.yml", "name: check");
+	git(repo, "add", ".");
+	git(repo, "commit", "-qm", "move instructions");
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Fix.", findings: [FINDING] }));
+	const result = await quest("--root", repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	expect(posts[0]?.runs[0]).not.toHaveProperty("decisions");
+	expect(posts[0]?.runs[0]).toMatchObject({
+		authorAccess: "write",
+		changedRules: true,
+		changedCodeowners: true,
+		changedGithub: true,
+		checkpoint: { round: 1, locked: false, remaining: 2, afkUnlocked: false, scores: { pick: 7 } },
+	});
+});
+
+fakes("nested Claude settings count as changed instructions", async () => {
+	const { repo } = setup();
+	write(repo, "src/.claude/settings.local.json", "{}");
+	git(repo, "add", ".");
+	git(repo, "commit", "-qm", "change settings");
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const result = await quest("--root", repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	expect(posts[0]?.runs[0]?.changedRules).toBe(true);
 });
 
 fakes("the review post separates notes and ties writer disputes to the original round", async () => {
@@ -88,6 +119,18 @@ fakes("repeating the first seat keeps the second seat's dispute under the same r
 	const third = await respond();
 	expect(third.code, third.stderr).toBe(0);
 	expect(posts[2]!.runs[0]).toMatchObject({ outcome: "passed", disputes: [dispute] });
+	const repeat = await run();
+	expect(repeat.code, repeat.stderr).toBe(0);
+	// Ingest keys each run by its first turn. A replay must keep the latest key.
+	const checkpoints = new Map(
+		posts.map(({ runs }) => {
+			const run = runs[0]!;
+			if ("carried" in run) throw new Error("unexpected carry");
+			const first = run.rounds[0]!;
+			return [`${first.harness}:${first.session}:${first.round}`, run.checkpoint?.round];
+		}),
+	);
+	expect([...checkpoints.values()]).toEqual([1, 2, 3]);
 });
 
 fakes("quest review only needs REST for the status writes on an uncontested head", async () => {
@@ -103,5 +146,5 @@ fakes("quest review only needs REST for the status writes on an uncontested head
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 	const run = await quest("--root", repo, "review");
 	expect(run.code, run.stderr).toBe(0);
-	expect(writes.statuses.map((row) => row.state)).toEqual(["failure", "success"]);
+	expect(writes.statuses.map((row) => row.state)).toEqual(["success"]);
 });

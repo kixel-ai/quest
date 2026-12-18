@@ -14,8 +14,8 @@ Findings (high or medium) hold the head only when fixing them clearly beats ship
 
 - **A real bug someone will hit**: name who, the realistic input/sequence, and the wrong result in the project's actual hosts, callers, inputs, and scale (network and PR-author input are always reachable). Except for irreversible loss below, a technically true scenario that requires chaining several unlikely events, an exotic setup this repo lacks, or a one-time migration/cleanup race is at most a low note, never a blocking finding.
 - **Irreversible loss**: data, money, secrets, security boundary breach, or a bad merge, even if unlikely.
-- **Quest drift**: in a PR claiming to implement a quest (including one deleting it as done; not planning, import, or `quest rm` PRs), a diff that misses the base quest's `Goal`, contradicts its settled `Plan`, or bundles unrelated scope (follow-up quests it adds fall under Quest value instead).
-- **Quest value**: a quest the PR adds (plans and follow-ups alike) that has no real user, UX, API, correctness, or development-velocity payoff, names no consumer ("when a user asks", unrequested parity; except when its `## Waiting` asks the maintainer whether to do it), rests on an unverified claim, duplicates an existing quest or open PR, or invents machinery for implausible cases.
+- **Quest drift**: in a PR claiming to implement a quest (including one deleting it as done; not planning, import, or `quest rm` PRs), a diff that misses the base quest's `Goal`, contradicts its settled `Plan`, or bundles unrelated scope (including added follow-up quests, which belong in GitHub issues).
+- **Quest value**: a quest the PR adds that has no real user, UX, API, correctness, or development-velocity payoff, names no consumer ("when a user asks", unrequested parity; except when its `## Waiting` asks the maintainer whether to do it), rests on an unverified claim, duplicates an existing quest or open PR, or invents machinery for implausible cases.
 - **Wrong direction or bloat**: patches a symptom of a design problem, will need replacing, or adds code, defensive machinery, abstractions, or unit tests whose maintenance and CI cost outweigh their value. Check recent `git log` on touched files: repeated patches mean the design is the finding.
 
 Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/compound-failure cases, setups the project doesn't have, or reviewer challenges to settled quest Plan decisions). If a fix would add more complexity or test code than the issue is worth, rate it low or drop it. Notes never hold the head and need no answer; report only the ones that matter most, each once.
@@ -39,7 +39,7 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 - CI-caught issues (formatting, lints, type errors), generated code, or lockfiles.
 - Pre-existing untouched issues unless this PR fixes the same class or worsens them.
 - Style preferences or behavior mandated by repo rules (e.g., failing loud).
-- Issues settled in an earlier round (refuted with evidence or accepted by the maintainer).
+- Issues settled in an earlier round (refuted with evidence or accepted by the maintainer or advisor).
 
 ## Evidence
 
@@ -53,6 +53,6 @@ A healthy review converges in a few rounds; dragging past that means either nitp
 
 - A fix that resolves the scenario is fixed, even if written differently.
 - Raise a new finding only if the fix (or a merge resolution) directly caused a real bug; never audit untouched code or mine fresh edge cases on the same surface.
-- Past early rounds, raise a new finding only for a verified regression directly caused by the fix or merge resolution, or irreversible loss (drop speculative or marginal new medium nits, defensive hardening, and extra tests); keep verified earlier findings open until fixed, refuted, or accepted by the maintainer.
-- Refutations and maintainer decisions stand without new evidence (inventing unsupported setups is not evidence). Accept author pushback on out-of-scope feature/cleanup requests or disproportionate medium nits; never let a scope or complexity objection close a high-severity or irreversible-loss finding, or a verified regression introduced by this PR, which stays open until fixed, factually refuted, or explicitly accepted by the maintainer.
+- Past early rounds, raise a new finding only for a verified regression directly caused by the fix or merge resolution, or irreversible loss (drop speculative or marginal new medium nits, defensive hardening, and extra tests); keep verified earlier findings open until fixed, refuted, or accepted by the maintainer or advisor.
+- Refutations and maintainer decisions stand without new evidence (inventing unsupported setups is not evidence). Accept author pushback on out-of-scope feature/cleanup requests or disproportionate medium nits; never let a scope or complexity objection close a high-severity or irreversible-loss finding, or a verified regression introduced by this PR, which stays open until fixed, factually refuted, or accepted by the maintainer or advisor (a `Security pass:` finding is never accepted automatically).
 - If fixes keep spawning new findings or growing the diff, stop listing patches and recommend a simpler approach or rework.

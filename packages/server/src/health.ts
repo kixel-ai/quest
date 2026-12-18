@@ -2,6 +2,7 @@
 // - `GET /healthz`, unauthenticated: whether ClickHouse answers the read-only user, with no details.
 // - `GET /api/health`, with a query token: structured freshness checks, HTTP 503 while any is degraded.
 
+import { DEFAULT_PR_SPEND_CAP, PR_SPEND_CAP } from "@kixel-ai/quest-core/core";
 import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";
 import type { RedeliveryState } from "./redelivery";
@@ -14,8 +15,18 @@ const TIMEOUT = 5_000;
 export const STALE_MINUTES = 120;
 /** How long a queue may wait for progress or a fresh snapshot, in minutes; {@link classify} calls snapshots stale past it. */
 export const QUEUE_STALL_MINUTES = 60;
+/** How recently an over-cap open PR must have non-coordinator activity before `/api/health` degrades. */
+export const PR_SPEND_ACTIVE_MINUTES = 60;
 /** The ClickHouse-owned streams whose freshness `/api/health` reports from `ui_ingestion_health`. */
-export const STREAMS = ["queue_snapshots", "ci_stages", "ci_runs", "host_gate_runs", "cache_savings"] as const;
+export const STREAMS = [
+	"queue_snapshots",
+	"ci_stages",
+	"ci_runs",
+	"host_gate_runs",
+	"cache_savings",
+	"workflow_jobs",
+	"workflow_runs",
+] as const;
 /** A ClickHouse-owned stream. */
 export type Stream = (typeof STREAMS)[number];
 /** The longest staleness threshold a request may ask for: a week, the informational hosts' window. */
@@ -202,6 +213,22 @@ export interface Health {
 			  };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
 		queue: QueueCheck | { ok: false; error: string };
+		/** Informational: open PRs whose non-coordinator lifetime API spend reached their size cap. */
+		prSpend:
+			| {
+					ok: true;
+					activeMinutes: number;
+					exceeded: {
+						repository: string;
+						number: number;
+						size: string | null;
+						spendUsd: number;
+						capUsd: number;
+						active: boolean;
+						url: string | null;
+					}[];
+			  }
+			| { ok: true; error: string };
 		/** Informational: the queue check alone degrades on queue snapshots. */
 		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
 	};
@@ -421,6 +448,71 @@ async function cacheHitRate(readonly: Connection, signal: AbortSignal): Promise<
 	return { ok: r.ok && h.ok, remote: r, host: h };
 }
 
+async function prSpend(readonly: Connection, at: number, signal: AbortSignal): Promise<Health["checks"]["prSpend"]> {
+	type Row = {
+		repository: string;
+		number: string | number;
+		size: string | null;
+		spend_usd: string | number;
+		cap_usd: string | number;
+		active: number | boolean;
+		url: string | null;
+	};
+	const cutoff = at - PR_SPEND_ACTIVE_MINUTES * 60_000;
+	const found = await select<Row>(
+		readonly,
+		`WITH (SELECT names FROM v_repository_lookup) AS names,
+			(SELECT holders FROM v_repository_lookup) AS holders,
+			spend AS (
+				SELECT
+					lower(multiIf(
+						repository_id = 0, repository,
+						mapContains(names, repository_id), names[repository_id],
+						holders[repository] IN (0, repository_id), repository,
+						concat(repository, ' (id ', toString(repository_id), ')')
+					)) AS repo,
+					number,
+					sum(cost) AS spend_usd,
+					max(end) AS latest_end
+				FROM v_session_pulls
+				WHERE role != 'coordinating'
+				GROUP BY repo, number
+			)
+		SELECT
+			p.repository AS repository,
+			p.number AS number,
+			p.size AS size,
+			round(s.spend_usd, 2) AS spend_usd,
+			multiIf(
+				p.size = 'XS', ${PR_SPEND_CAP.XS},
+				p.size = 'S', ${PR_SPEND_CAP.S},
+				p.size = 'M', ${PR_SPEND_CAP.M},
+				p.size = 'L', ${PR_SPEND_CAP.L},
+				p.size = 'XL', ${PR_SPEND_CAP.XL},
+				${DEFAULT_PR_SPEND_CAP}
+			) AS cap_usd,
+			toUnixTimestamp64Milli(s.latest_end) >= {cutoff:Int64} AS active,
+			p.url AS url
+		FROM v_open_prs AS p
+		INNER JOIN spend AS s ON lower(p.repository) = s.repo AND p.number = s.number
+		WHERE round(s.spend_usd, 2) >= cap_usd
+		ORDER BY active DESC, s.spend_usd DESC, p.repository, p.number
+		LIMIT 50`,
+		{ param_cutoff: String(cutoff) },
+		signal,
+	);
+	const exceeded = found.map((row) => ({
+		repository: row.repository,
+		number: Number(row.number),
+		size: row.size,
+		spendUsd: Number(row.spend_usd),
+		capUsd: Number(row.cap_usd),
+		active: Boolean(Number(row.active)),
+		url: row.url,
+	}));
+	return { ok: true, activeMinutes: PR_SPEND_ACTIVE_MINUTES, exceeded };
+}
+
 function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRedelivery"] {
 	switch (state.status) {
 		case "unconfigured":
@@ -467,7 +559,7 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, backlog, reports] = await Promise.all([
+	const [clickhouse, beats, caches, backlog, spend, reports] = await Promise.all([
 		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
 			...failed(error),
@@ -477,6 +569,7 @@ export async function handleHealth(
 		policy.disabled.includes("queue_snapshots")
 			? { ok: true as const, status: "disabled" as const }
 			: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
+		prSpend(query.readonly, at, signal).catch((error: unknown) => ({ ok: true as const, error: message(error) })),
 		streams(query.readonly, policy, signal).then(
 			(list) => ({ ok: true as const, streams: list }),
 			(error: unknown) => ({ ok: true as const, error: message(error) }),
@@ -488,6 +581,7 @@ export async function handleHealth(
 		webhookRedelivery: webhookRedelivery(config.redelivery()),
 		cacheHitRate: caches,
 		queue: backlog,
+		prSpend: spend,
 		streams: reports,
 	};
 	const ok = Object.values(checks).every((check) => check.ok);

@@ -32,6 +32,10 @@ export interface GitHubReadDependencies {
 	isolation?: Isolation;
 	/** Optional checkout reads, with GitHub as the authority on misses. */
 	localHistory?: (remote: History, base: string, baseSha?: string) => History;
+	/** Optional non-coordinator lifetime PR spend lookup (USD by lowercase `owner/repo#number`). */
+	spend?: (
+		pulls: readonly { repository: string; repositoryId: number | null; number: number }[],
+	) => Promise<Map<string, number>>;
 }
 
 /**
@@ -56,6 +60,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		readToken: deps.token,
 		isolation: deps.isolation,
 		localHistory: deps.localHistory,
+		...(deps.spend === undefined ? {} : { spend: deps.spend }),
 		quota: deps.quota,
 		...(deps.cache === undefined ? {} : { cache: deps.cache }),
 	};
@@ -669,7 +674,7 @@ export class GitHubReader {
 			const body = object(await response.json());
 			if (body.errors === undefined) return object(body.data);
 			const errors = array(body.errors);
-			if (!errors.some((error) => error.type === "RATE_LIMITED"))
+			if (!errors.some(isGraphQLRateLimit))
 				throw new GitHubGraphQLError(
 					errors.map((error) => (typeof error.type === "string" ? error.type : undefined)),
 					errors.map((error) => String(error.message)),
@@ -977,8 +982,13 @@ export async function uncharged(res: Response): Promise<boolean> {
 	const body = (await res
 		.clone()
 		.json()
-		.catch(() => null)) as { errors?: { type?: string }[] } | null;
-	return body?.errors?.some((e) => e.type === "RATE_LIMITED") ?? false;
+		.catch(() => null)) as { errors?: ObjectValue[] } | null;
+	return body?.errors?.some(isGraphQLRateLimit) ?? false;
+}
+
+/** Whether a GraphQL error reports a primary, secondary, or installation rate limit. */
+function isGraphQLRateLimit(error: ObjectValue): boolean {
+	return error.type === "RATE_LIMITED" || error.type === "RATE_LIMIT" || error.code === "graphql_rate_limit";
 }
 /** The REST path of a repository. */
 export function repositoryPath(repository: Repository): string {

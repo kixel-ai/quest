@@ -170,6 +170,34 @@ describe("parseSessions", () => {
 		expect(() => parse({ ...exported(THREAD, "x", "high", 1), harness: null })).toThrow(/a harness/);
 	});
 
+	test("reads each model's unpriced codes and the catalog revision, which older exporters omit", () => {
+		const revision = "0123456789abcdef";
+		const model = exported(THREAD, "x", "high", 1).models[0]!;
+		const gaps = (unpricedCodes: unknown, catalogRevision: unknown = revision) =>
+			parse({
+				...exported(THREAD, "x", "high", 1, { catalogRevision, complete: false }),
+				models: [
+					{ ...model, complete: false, unpricedCodes },
+					{ ...model, model: "y" },
+				],
+			});
+		const [session] = gaps(["unknown_cache_lifetime", "missing_server_tool_coverage"]);
+		expect(session!.catalogRevision).toBe(revision);
+		expect(session!.models.map((m) => m.unpricedCodes)).toEqual([
+			["unknown_cache_lifetime", "missing_server_tool_coverage"],
+			undefined,
+		]);
+		// A token-max older than the fields omits both.
+		const [older] = parse(exported(THREAD, "x", "high", 1));
+		expect(older).not.toHaveProperty("catalogRevision");
+		expect(older!.models[0]).not.toHaveProperty("unpricedCodes");
+		// Anything a record upload would refuse fails here, before it holds back a whole upload.
+		for (const bad of ["missing_usage", [false], ["Bad code"], ["missing_usage", "missing_usage"], null])
+			expect(() => gaps(bad)).toThrow(/unpriced code/);
+		for (const bad of ["unknown", "0123456789ABCDEF", null, 7])
+			expect(() => gaps(["missing_usage"], bad)).toThrow(/catalog revision/);
+	});
+
 	test("fails on a session missing a field, and on a line that is not JSON", () => {
 		const { skippedLines: _, ...missing } = exported(THREAD, "gpt-6.2-sol", "high", 1);
 		expect(() => parse(missing)).toThrow(/skipped line count/);

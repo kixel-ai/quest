@@ -1,3 +1,4 @@
+import { flushReviews } from "../packages/cli/src/review-queue";
 // The fake Codex and Claude Code CLIs and the fixture clone the review tests run them in.
 import { execFileSync } from "node:child_process";
 import {
@@ -17,7 +18,7 @@ import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
 import { tempDir } from "./fixture";
-import { writeTokens } from "./kixel-fakes";
+import { configureIngest } from "./kixel-fakes";
 import { stubEnv } from "./stubs";
 
 /** The Kixel Quest every review run posts to, signed in by `setup`. */
@@ -77,24 +78,27 @@ try {
 
 /** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
 const IDS = (tag: string) =>
-	`[...stdin.split("<${tag}>")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1])`;
+	`(stdin.includes("<${tag}>\\n") ? [...stdin.split("<${tag}>\\n")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1]) : [])`;
 
 /**
  * A cross-check's reply: `agree` with each peer finding, or the verdict FAKE_CROSS, a JSON object, names for its id.
  */
 const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) })`;
 
-/**
- * A tiebreaker's reply: each disputed finding dismissed as reversible, no recommendation, and no redesign, or as
- * FAKE_TIEBREAK, a JSON object of `verdict`, `irreversible`, `recommendation`, and `redesign`, says for every one.
- */
-const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), recommendation: t.recommendation ?? null, redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
+const DISPUTE_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })) }); })()`;
 
 /**
- * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
- * advisor's.
+ * A tiebreaker-advisor's reply: each disputed finding dismissed as reversible with verdict `keep`, or as FAKE_TIEBREAK,
+ * a JSON object of `verdict`, `irreversible`, `adviceVerdict`, `recommendation`, `rationale`, `approaches`, and
+ * `steps`, says.
  */
-const ASK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? "{}")`;
+const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); const rec = t.recommendation ?? "Keep current design"; const approaches = t.approaches ?? [{ name: rec, summary: "Recommended path.", tradeoffs: "Low churn." }, { name: "Alternative", summary: "Other path.", tradeoffs: "Higher churn." }]; return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), approaches, recommendation: rec, verdict: t.adviceVerdict ?? "keep", rationale: t.rationale ?? "The current design fits the goal.", steps: t.steps ?? ["Keep the current implementation."] }); })()`;
+
+/**
+ * A one-turn question's reply: a cross-check's, checkpoint tiebreaker-advisor's, or Round 1-2 ruling-only
+ * tiebreaker's, by the sections its prompt lists; else FAKE_ASK, as an advisor's.
+ */
+const ASK_REPLY = `(stdin.includes("<peer-findings>\\n") ? ${CROSS_REPLY} : (stdin.includes("<commits>\\n") && (stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n"))) ? ${TIEBREAK_REPLY} : stdin.includes("<disputed-findings>\\n") ? ${DISPUTE_REPLY} : process.env.FAKE_ASK ?? "{}")`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -122,7 +126,8 @@ const logged = (call) => {
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
- * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_UNREACHABLE has Codex's provider refuse
+ * gives up on a 429, then sleeps through a routed pool's Retry-After; its `tpm` fails each turn on a TPM rate limit
+ * that lifts in 0.05s, `tpm-once` only the first, and `tpm-retried` after Codex's own retry. Antigravity's `individual` fails on a subscription's quota, and `throttle` on a throttle lifting in 0.05s. FAKE_UNREACHABLE has Codex's provider refuse
  * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
@@ -146,13 +151,20 @@ const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileS
 // The checkout's src/lib.ts, so a test sees which head the turn read.
 const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
 logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses and models it lists.
+// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
+const effort = argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : undefined;
 const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("claude") || only.includes(model) ? process.env[name] : undefined);
+const fake = (name) => (!only || only.includes("claude") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
 const credential = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((k) => process.env[k]);
 const provider = Object.entries(process.env).some(([k, v]) => k.startsWith("CLAUDE_CODE_USE_") && v === "1");
 const loggedIn = !fake("FAKE_LOGGED_OUT") || credential || provider;
+if (argv[0] === "auth" && fake("FAKE_HANG_STATUS")) {
+	const hold = 'const [fifo, escape] = process.argv.slice(1); const fs = require("node:fs"); if (escape) fs.writeFileSync(fifo + ".pid", String(process.pid)); fs.openSync(fifo, "w"); setInterval(() => {}, 1000);';
+	require("node:child_process").spawn(process.execPath, ["-e", hold, fake("FAKE_HANG_STATUS"), process.env.FAKE_ESCAPE ?? ""], { stdio: "inherit", detached: !!process.env.FAKE_ESCAPE });
+	setInterval(() => {}, 1000);
+	return;
+}
 if (argv[0] === "auth") process.exit(loggedIn ? 0 : 1);
 const at = (flag) => argv[argv.indexOf(flag) + 1];
 if (process.env.FAKE_HANG_CLAUDE && argv.includes("--session-id") && !argv.includes("--json-schema")) {
@@ -332,7 +344,24 @@ if (fake("FAKE_UNREACHABLE")) {
 	}
 	return;
 }
-if (fake("FAKE_LIMITED")) {
+// A shared org's TPM limit, lifting in a fraction of a second: "tpm" every turn, "tpm-once" only the first.
+const tpmMarker = require("node:path").join(process.env.FAKE_LOG, "tpm-once");
+if (fake("FAKE_LIMITED") === "tpm" || fake("FAKE_LIMITED") === "tpm-retried" || (fake("FAKE_LIMITED") === "tpm-once" && !fs.existsSync(tpmMarker))) {
+	if (fake("FAKE_LIMITED") === "tpm-once") fs.writeFileSync(tpmMarker, "");
+	const launches = require("node:path").join(process.env.FAKE_LOG, "tpm-launches");
+	fs.appendFileSync(launches, "1");
+	// The first launch fails only once Claude's review turn is running, so the limit cancels it mid-turn.
+	if (process.env.FAKE_HANG_CLAUDE && fs.readFileSync(launches, "utf8").length === 1) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
+	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
+	const message = "rate limit exceeded: Rate limit reached for " + model + " in organization org-1 on tokens per min (TPM): Limit 30000, Used 29500, Requested 1200. Please try again in 0.05s. Visit https://platform.openai.com/account/rate-limits to learn more.";
+	event({ type: "thread.started", thread_id: "thread-1" });
+	if (fake("FAKE_LIMITED") === "tpm-retried") event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
+	// Like every failure, Codex reports it as a terminal error event too.
+	event({ type: "error", message });
+	event({ type: "turn.failed", error: { message } });
+	process.exit(1);
+}
+if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 	// A read of the FIFO blocks until Claude's review turn is running, with nothing to poll.
 	if (process.env.FAKE_HANG_CLAUDE) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
 	// An earlier attempt's credential error left in the output, which an explicit limit outranks and a bare 429 does not.
@@ -369,7 +398,7 @@ if (argv[1] === "review") {
 	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
-	const threadId = stdin.includes("<disputed-findings>") ? "thread-tiebreak" : stdin.includes("<peer-findings>") ? "thread-crosscheck" : "thread-ask";
+	const threadId = stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n") ? "thread-tiebreak" : stdin.includes("<peer-findings>\\n") ? "thread-crosscheck" : "thread-ask";
 	event({ type: "thread.started", thread_id: threadId });
 	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
@@ -397,7 +426,7 @@ if (argv[0] === "--version") {
 }
 const raw = fs.readFileSync(0, "utf8");
 const stdin = raw ? JSON.parse(raw).message.content : "";
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|ANTIGRAVITY|AGY|FAKE_HOST|PATH$)/.test(k)));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|ANTIGRAVITY|AGY|SSH_|FAKE_HOST|PATH$)/.test(k)));
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
 	entry.isDirectory() ? walk(path.join(dir, entry.name)).map((name) => entry.name + "/" + name) : [entry.name]);
 const workspace = argv[0] === "models" ? null : Object.fromEntries(walk("..").map((name) => [name, fs.readFileSync(path.join("..", name), "utf8")]));
@@ -438,6 +467,10 @@ const fail = (error) => {
 };
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
+// Antigravity alone crashes before its result, whatever FAKE_FAILS names.
+if (process.env.FAKE_AGY_CRASH) process.exit(1);
+if (fake("FAKE_LIMITED") === "throttle") fail("Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:0.05s]]");
+if (fake("FAKE_LIMITED") === "individual") fail("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 54h23m13s.");
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
 // A turn that prints an event and ends with no result: FAKE_NO_RESULT is an exit status, or a signal's name.
 const endsWithoutResult = () => {
@@ -589,19 +622,19 @@ export function setup(
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
+		"FAKE_AGY_CRASH",
 		"FAKE_CROSS",
 		"FAKE_TIEBREAK",
 		"FAKE_CROSS_CRASH",
 		"ANTIGRAVITY_CONVERSATION_ID",
+		"QUEST_PROVIDER_QUOTA_PATH",
 	]) {
 		stubEnv(name, undefined);
 	}
-	// Every run that records posts to Kixel Quest, so the host is signed in.
 	const config = join(dir, "config");
 	stubEnv("XDG_CONFIG_HOME", config);
-	stubEnv("QUEST_KIXEL_URL", KIXEL);
-	stubEnv("QUEST_FORGE", undefined);
-	writeTokens({ XDG_CONFIG_HOME: config }, { [KIXEL]: "secret" });
+	stubEnv("XDG_STATE_HOME", config);
+	configureIngest({ XDG_CONFIG_HOME: config }, KIXEL);
 	if (host === "CLAUDECODE") stubEnv("CLAUDECODE", "1");
 	if (host === "CODEX_THREAD_ID") stubEnv("CODEX_THREAD_ID", "parent");
 	// Only whole calls: a fake's unfinished write stays a .tmp file.
@@ -644,7 +677,16 @@ export const at = (calls: Call[], effort: string, harness?: "codex" | "claude") 
 			(!harness || (call.argv[0] === "exec") === (harness === "codex")),
 	);
 
-export const quest = (...args: string[]) => questFrom(undefined, ...args);
+export const quest = async (...args: string[]) => {
+	const result = await questFrom(undefined, ...args);
+	if (
+		args.includes("review") &&
+		process.env.XDG_STATE_HOME &&
+		process.env.XDG_STATE_HOME === process.env.XDG_CONFIG_HOME
+	)
+		await flushReviews({ env: process.env, fetch, now: Date.now });
+	return result;
+};
 
 /** Run the CLI as the quest executing from `entry`, as `bin.ts` reports it. */
 export async function questFrom(

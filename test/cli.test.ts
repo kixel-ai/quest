@@ -5,7 +5,8 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { ADVICE, COHORTS, REVIEWS, WRITERS } from "../packages/cli/src/models";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
+import { ADVICE, WRITER_MODELS, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -227,6 +228,8 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0]).toMatchObject({
 		path: "quest/m0/epic/one.md",
 		size: "S",
+		arm: null,
+		cohort: null,
 		models: WRITERS.S,
 	});
 	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
@@ -277,21 +280,23 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 	});
 });
 
-test("no role routes work to Sol or Fable", () => {
-	const entries = [
+test("no role routes work to Sol or Sonnet, Fable is advice-only, and advice never routes to Astra", () => {
+	const nonAdvice = [
 		...Object.values(WRITERS).flat(),
-		...COHORTS.flatMap(({ arms }) => Object.values(arms)),
+		...Object.values(WRITER_MODELS).flatMap((arms) => Object.values(arms)),
 		...Object.values(REVIEWS).flatMap(({ models }) => models),
-		...Object.values(ADVICE).flatMap(({ models }) => models),
 	];
-	expect(entries.filter(({ model }) => /\b(sol|fable)\b/i.test(model))).toEqual([]);
+	const advice = Object.values(ADVICE).flatMap(({ models }) => models);
+	expect([...nonAdvice, ...advice].filter(({ model }) => /\b(sol|sonnet)\b/i.test(model))).toEqual([]);
+	expect(nonAdvice.filter(({ model }) => /\bfable\b/i.test(model))).toEqual([]);
+	expect(advice.filter(({ model }) => /astra/i.test(model))).toEqual([]);
 });
 
-test("models ranks each role's list and rejects ended writer cohorts", () => {
+test("models ranks each role's list, serves running writer cohorts, and rejects ended ones", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-sonnet-5-5\thigh\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-opus-5-5\tmedium\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect(tree.run("models", "S").stdout).toBe(
@@ -315,15 +320,40 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 	expect(tree.run("models", "XXL").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "advice")).toEqual({
 		code: 0,
-		stdout: "agy\tgemini-4-neon\thigh\ncodex\tgpt-6.3-astra\txhigh\n",
+		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\n",
 		stderr: "",
 	});
 	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
 	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
-	expect(tree.run("models", "M", "--role", "advice", "--arm", "A", "--cohort", "m-backup-writer").code).toBe(2);
+	expect(tree.run("models", "L", "--role", "advice", "--arm", "A", "--cohort", "l-astra-medium").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
+	for (const ended of ["xs-astra-low", "s-neon-writer", "s-neon-opus", "s-neon-astra", "m-neon-writer"])
+		expect(arm("XS", "B", ended)).toMatchObject({
+			code: 2,
+			stderr: expect.stringContaining(`cohort ${ended} has ended`),
+		});
+	expect(arm("XS", "B", "xs-astra-effort")).toEqual({
+		code: 0,
+		stdout: "codex\tgpt-6.3-astra\tlow\n",
+		stderr: "",
+	});
+	expect(arm("S", "A", "l-astra-medium")).toEqual({
+		code: 0,
+		stdout: "codex\tgpt-6.3-astra\thigh\n",
+		stderr: "",
+	});
+	expect(arm("L", "B", "l-astra-medium")).toEqual({
+		code: 0,
+		stdout: "codex\tgpt-6.3-astra\tmedium\n",
+		stderr: "",
+	});
+	expect(arm("XL", "B", "xl-astra-high")).toEqual({
+		code: 0,
+		stdout: "codex\tgpt-6.3-astra\thigh\n",
+		stderr: "",
+	});
 	expect(arm("M", "A")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort m-backup-writer has ended"),
@@ -343,23 +373,26 @@ test("models ranks each role's list and rejects ended writer cohorts", () => {
 	expect(arm("S", "C").code).toBe(2);
 });
 
-test("unblocked starts every code size on Astra without a writer arm", () => {
+test("unblocked reports the assigned arm for each active writer cohort", () => {
 	const tree = Tree.baseline();
 	for (const size of Object.keys(WRITERS)) {
 		tree.write(`quest/m0/epic/${size}.md`, `# [${size}] Work\n\n## Goal\n\nWork.\n`);
 	}
 	const items = JSON.parse(tree.run("unblocked", "--json").stdout) as {
+		path: string;
 		size: string;
-		models: { model: string }[];
+		role: string;
+		arm: "A" | "B" | null;
+		cohort: string | null;
+		models: { harness: string; model: string; effort: string }[];
 	}[];
-	for (const size of Object.keys(WRITERS)) {
-		const item = items.find((item) => item.size === size);
-		expect(item?.models[0]?.model).toBe("gpt-6.3-astra");
-		expect(item).toMatchObject({
-			role: "code",
-			arm: null,
-			cohort: null,
-		});
+	for (const cohort of WRITER_EXPERIMENTS) {
+		const item = items.find((each) => each.path === `quest/m0/epic/${cohort.sizes[0]}.md`);
+		expect(item).toBeDefined();
+		expect(item!.role).toBe("code");
+		expect(item!.cohort).toBe(cohort.id);
+		expect(item!.arm === "A" || item!.arm === "B").toBe(true);
+		expect(item!.models[0]).toEqual(WRITER_MODELS[cohort.id][item!.arm!]);
 	}
 });
 

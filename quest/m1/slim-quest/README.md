@@ -4,7 +4,7 @@
 
 After every child deletion and simplification quest merges, trim `packages/cli/src/main.ts`'s inline `.description(...)` essays down to crisp flag and usage help and rewrite root `README.md` from a 4,592-line manual into a ~150-line pitch and quickstart, moving long-form reference material into `docs/`.
 
-Non-goals: deleting `quest pr` (kept for thread replies/resolution and fork-aware >100-file listing), `quest test` (`quest.toml`), `quest.lib.mkFlake`, `quest fmt`, `quest advise` (pending its Dec 24 A/B readout), or any of the 13 shipped skills in `assets/skills/`.
+Non-goals: deleting `quest pr` (kept for thread replies/resolution and fork-aware >100-file listing), `quest test` (`quest.toml`), `quest.lib.mkFlake`, `quest fmt`, `quest advise`, or any of the 13 shipped skills in `assets/skills/`.
 
 ## Plan
 

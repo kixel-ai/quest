@@ -48,7 +48,6 @@ Before enabling syncs, run promotion and back-sync through a real queue candidat
 ## Required
 
 - [Spike main/stable promotion on rind](/quest/m0/ci/spike-stable-release-plz.md) - proves the two-step library flow, scheduled direct publish, backports, and automated `stable -> main` back-sync end-to-end
-- [Nightly batch](/quest/m0/ci/nightly-batch.md) - provides the warm hosted batch and pinned `quest-sync/main-to-stable` Promotion PR refresh helper wired here
 
 ## Closes
 

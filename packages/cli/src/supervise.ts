@@ -412,7 +412,74 @@ export function ciSlice(unit: string | null): string | undefined {
 	return id ? `background-questci${id.replaceAll("-", "")}.slice` : undefined;
 }
 
-/** Run a command in a new systemd scope and read its CPU time before releasing the scope. */
+/** The cgroup of user `uid`'s systemd user manager, below the cgroup v2 root. */
+export const userManagerGroup = (uid: number) => `/user.slice/user-${uid}.slice/user@${uid}.service`;
+
+/** The `CPUWeight` of every scope a measured run starts: systemd's default, so each scope weighs as one consumer. */
+const SCOPE_WEIGHT = 100;
+
+/**
+ * Whether user `uid`'s manager holds the cgroup v2 `cpu` controller, which it delegates only where the host enables
+ * it (systemd's default since 252); without it, scopes share the CPU per thread and weights cannot be set.
+ */
+export function cpuDelegated(uid = process.getuid?.(), cgroups = "/sys/fs/cgroup"): boolean {
+	if (uid === undefined) return false;
+	try {
+		return readFileSync(join(cgroups, userManagerGroup(uid), "cgroup.controllers"), "utf8")
+			.trim()
+			.split(/\s+/)
+			.includes("cpu");
+	} catch {
+		// Weights only share CPU under contention, so an unreadable layout runs the scope unweighted.
+		return false;
+	}
+}
+
+/**
+ * The `CPUWeight` a CI stage's slice (see `ciSlice`) needs so it weighs as many consumers as the gate scopes running in
+ * its cgroup `group`, at least one for the stage's own scope, rather than as one against each standalone gate scope.
+ */
+export function ciSliceWeight(group: string): number {
+	let running = 0;
+	try {
+		for (const entry of readdirSync(group, { withFileTypes: true }))
+			if (entry.isDirectory() && entry.name.startsWith(NESTED_GATE) && populated(join(group, entry.name)))
+				running++;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	// systemd's ceiling.
+	return Math.min(10_000, SCOPE_WEIGHT * Math.max(1, running));
+}
+
+/**
+ * Reweigh CI stage slice `slice`, whose cgroup is `group`, for the gate scopes now running in it (see `ciSliceWeight`),
+ * without waiting: the weight only shares CPU, so neither a busy user manager nor an unreadable cgroup delays or fails
+ * the gate. Concurrent gates may write in either order, which can leave the weight off by several scopes until the
+ * next one starts or ends. The stage reverts the runtime property when it stops the slice (see ci-run.ts).
+ */
+export function weighCiSlice(slice: string, group: string, env: NodeJS.ProcessEnv = process.env): void {
+	if (!cpuDelegated()) return;
+	let weight: number;
+	try {
+		weight = ciSliceWeight(group);
+	} catch {
+		return;
+	}
+	const set = spawn("systemctl", ["--user", "set-property", "--runtime", slice, `CPUWeight=${weight}`], {
+		env,
+		stdio: ["ignore", "ignore", "inherit"],
+	});
+	set.on("error", () => {});
+	set.unref();
+}
+
+/**
+ * Run a command in a new systemd scope and read its CPU time before releasing the scope. Where the user manager holds
+ * the `cpu` controller, the scope gets an explicit `CPUWeight`, which makes systemd enable the controller in each parent
+ * slice, so the kernel shares CPU between sibling scopes rather than between their threads: a many-threaded build
+ * no longer crowds out a few-threaded test. The slice's own weight against the desktop session is left alone.
+ */
 export function measuredRun(unit: string, cwd: string, command: string[], options: RunOptions = {}): Promise<Measured> {
 	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
 	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
@@ -426,6 +493,7 @@ export function measuredRun(unit: string, cwd: string, command: string[], option
 			"--collect",
 			`--unit=${unit}`,
 			...bound,
+			...(cpuDelegated() ? [`--property=CPUWeight=${SCOPE_WEIGHT}`] : []),
 			...(options.slice ? [`--slice=${options.slice}`] : []),
 			"--expand-environment=no",
 			"--",
