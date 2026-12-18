@@ -271,6 +271,13 @@ fakes("a base that moved on keeps the review track, which checks only what chang
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	moveBase(s.repo, (dir) => write(dir, "notes.md", "new\n"));
 	git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+	write(
+		s.repo,
+		"src/lib.ts",
+		"export const average = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;\n",
+	);
+	git(s.repo, "add", "src/lib.ts");
+	git(s.repo, "commit", "-q", "-m", "Follow up after base merge");
 	const round = await quest("--root", s.repo, "review");
 	expect(round.stdout).toContain("round 2\n");
 	const codex = s.calls().filter((call) => call.argv[0] === "exec");
@@ -1157,6 +1164,97 @@ fakes("an acceptance no status attests leaves the checkpoint locked", async () =
 		expect(github.posts.length).toBe(before);
 		stubGlobal("fetch", fetching);
 		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes(
+	"a passing writer review replays across diff-identical rebases and merges onto unrelated base commits",
+	async () => {
+		const s = setup();
+		const { repo } = s;
+		const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+		const source = git(repo, "rev-parse", "HEAD");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		try {
+			const first = await quest("--root", repo, "review", "--json");
+			expect(first.code, first.stderr).toBe(0);
+			const callsAfterFirst = s.calls().length;
+			expect(callsAfterFirst).toBeGreaterThan(0);
+
+			// Advance origin/main with an unrelated file and rebase cleanly: the PR diff is identical.
+			moveBase(repo, (dir) => write(dir, "unrelated.txt", "main moved\n"));
+			git(repo, "fetch", "origin");
+			git(repo, "rebase", "origin/main");
+			const rebasedHead = git(repo, "rev-parse", "HEAD");
+			const replay = await quest("--root", repo, "review", "--json");
+			expect(replay.code, replay.stderr).toBe(0);
+			const parsed = JSON.parse(replay.stdout) as { rounds: Round[]; next: string };
+			expect(parsed.rounds.length).toBeGreaterThan(0);
+			expect(parsed.rounds.every((r) => r.unchanged && r.head === source)).toBe(true);
+			expect(posts[1]?.runs[0]).toMatchObject({
+				head: rebasedHead,
+				outcome: "passed",
+				rounds: [],
+				carried: { from: source },
+			});
+			expect(posts[1]?.runs[0]).not.toHaveProperty("order");
+			expect(posts[1]?.runs[1]).not.toHaveProperty("order");
+			expect(posts[1]?.runs[1]).toMatchObject({
+				head: source,
+				rounds: posts[0]!.runs[0]!.rounds,
+			});
+			expect(parsed.next).toMatch(/^next done: /);
+			expect(s.calls()).toHaveLength(callsAfterFirst);
+
+			// Merging another unrelated base commit also keeps the PR diff identical and replays without running reviewers.
+			moveBase(repo, (dir) => write(dir, "unrelated-2.txt", "main moved again\n"));
+			git(repo, "merge", "-q", "--no-edit", "origin/main");
+			const mergedHead = git(repo, "rev-parse", "HEAD");
+			const mergedReplay = await quest("--root", repo, "review");
+			expect(mergedReplay.code, mergedReplay.stderr).toBe(0);
+			expect(posts[2]?.runs[0]).toMatchObject({
+				head: mergedHead,
+				outcome: "passed",
+				rounds: [],
+				carried: { from: source },
+			});
+			expect(mergedReplay.stdout).toContain(`reviewed ${source} and found nothing; no reviewer ran`);
+			expect(s.calls()).toHaveLength(callsAfterFirst);
+
+			// A rebase onto a base commit that edits AGENTS.md invalidates the replay and runs reviewers.
+			moveBase(repo, (dir) => write(dir, "AGENTS.md", "BASE-ROOT rule changed\n"));
+			git(repo, "fetch", "origin");
+			git(repo, "rebase", "origin/main");
+			const afterRules = await quest("--root", repo, "review", "--json");
+			expect(afterRules.code, afterRules.stderr).toBe(0);
+			expect(s.calls().length).toBeGreaterThan(callsAfterFirst);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes("a contributor PR does not replay across a diff-identical rebase", async () => {
+	const s = setup();
+	const { repo } = s;
+	onGitHub(repo, [{ number: 7, body: "Contributor fix.", author: { login: "stranger", association: "NONE" } }]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	try {
+		const first = await quest("--root", repo, "review", "--json");
+		expect(first.code, first.stderr).toBe(0);
+		const callsAfterFirst = s.calls().length;
+		expect(callsAfterFirst).toBeGreaterThan(0);
+
+		moveBase(repo, (dir) => write(dir, "unrelated.txt", "main moved\n"));
+		git(repo, "fetch", "origin");
+		git(repo, "rebase", "origin/main");
+		const afterRebase = await quest("--root", repo, "review", "--json");
+		expect(afterRebase.code, afterRebase.stderr).toBe(0);
+		const parsed = JSON.parse(afterRebase.stdout) as { rounds: Round[] };
+		expect(parsed.rounds.some((r) => !r.unchanged)).toBe(true);
+		expect(s.calls().length).toBeGreaterThan(callsAfterFirst);
 	} finally {
 		unstubAllGlobals();
 	}
