@@ -591,6 +591,27 @@ describe("buildRecords", () => {
 		directory,
 	});
 
+	test("ad-hoc investigations are interactive while quest writers implement before opening a PR", () => {
+		const ops = session("ops");
+		const writer = session("writer", {
+			branches: [{ name: "quest/m0/a", first: at("10:00:00"), last: at("10:01:00") }],
+		});
+		const helper = session("helper", { parent: "writer" });
+		const sessions = [ops, writer, helper];
+		const records = buildRecords({
+			repository: "acme/proj",
+			sessions,
+			own: new Map(),
+			reviewers: new Set(),
+			waits: [],
+			emit: new Set(sessions),
+			since: 0,
+		});
+		expect(parseRecord(records.get(ops))).toMatchObject({ role: "interactive", pulls: [] });
+		expect(parseRecord(records.get(writer))).toMatchObject({ role: "implementing", pulls: [] });
+		expect(records.get(helper)?.role).toBe("implementing");
+	});
+
 	test("a coordinator shares its sub-agents' PRs, and a helper sub-agent its parent's", () => {
 		const coordinator = session("run");
 		const a = session("a", { parent: "run", cwd: "/w/.worktrees/a", start: at("10:10:00"), end: at("10:50:00") });

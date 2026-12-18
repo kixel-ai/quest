@@ -30,15 +30,14 @@ type Unsent = {
 type Unemitted = {
 	// The breaker emits sessions only, never decisions.
 	// quest reads no culprit's tier.
-	// quest emits no interactive role until kixel.quest accepts it.
-	records: `breakages.culprit.tier=${string}` | "records.role=interactive";
+	records: `breakages.culprit.tier=${string}`;
 	// The parser refuses a note above low severity. quest classifies no risk tier.
 	reviews:
 		| "runs.rounds.notes.severity=medium"
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
 		| `runs.risk.classified=${string}`;
-	decisions: "decisions.actor.role=breaking" | "decisions.actor.role=interactive";
+	decisions: "decisions.actor.role=breaking";
 };
 
 /**
@@ -833,6 +832,7 @@ const ROLES = {
 	classifying: null,
 	coordinating: null,
 	implementing: null,
+	interactive: null,
 	iterating: null,
 	merging: null,
 	planning: null,
