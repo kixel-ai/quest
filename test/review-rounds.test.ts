@@ -1203,7 +1203,6 @@ for (const moved of [false, true])
 				expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
 			const merge = (name: string) => {
 				moveBase(repo, (dir) => write(dir, name, "base change\n"));
-				git(repo, "worktree", "remove", join(repo, "..", "base"));
 				git(repo, "merge", "-q", "--no-edit", "origin/main");
 			};
 			if (moved) merge("first.md");

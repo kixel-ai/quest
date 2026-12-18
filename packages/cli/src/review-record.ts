@@ -881,7 +881,7 @@ export async function recordRounds(
 		outcome: recordedOutcome,
 		...(recordedOutcome === "findings accepted" && reviewed.acceptedBy && { acceptedBy: reviewed.acceptedBy }),
 	};
-	const hold = attested && recordedOutcome !== "findings open" && decisions;
+	const hold = explicitAccept || (attested && recordedOutcome !== "findings open" && decisions);
 	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
 	if (hold || reviewed.decisions?.length) {
 		// An explicit empty list on a hold attests propagation only.
