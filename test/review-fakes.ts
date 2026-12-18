@@ -291,6 +291,10 @@ if (argv[0] === "sandbox") {
 	process.exit(command.at(-1) === "exit 0" ? 0 : 1);
 }
 const event = (value) => console.log(JSON.stringify(value));
+if (process.env.FAKE_CONFIG_WARNING) {
+	console.error("warning: Untrusted project-local configuration is disabled. Run codex exec --trust to allow project configuration and MCP servers for this and future chats in the project.");
+	if (process.env.FAKE_CONFIG_WARNING === "exit") process.exit(1);
+}
 const pid = process.env.FAKE_HANG;
 const ready = process.env.FAKE_HANG_CODEX;
 if (pid ? !fs.existsSync(pid) : ready) {
@@ -375,6 +379,7 @@ if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 		: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
 	event({ type: "thread.started", thread_id: "thread-1" });
 	if (fake("FAKE_LIMITED") === "retried") {
+		if (fake("FAKE_STDERR_401") === "before-message") event({ type: "item.completed", item: { type: "agent_message", text: "Checking." } });
 		event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
 		// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
 		if (argv.some((arg) => /^(openai_base_url|model_provider)=/.test(arg))) setInterval(() => {}, 1000);
@@ -552,7 +557,9 @@ const HOST_CREDENTIALS = [
  * narrows it.
  */
 const TOOLS = (
-	process.platform === "win32" ? [] : ["git", process.platform === "darwin" ? "lockf" : "flock", "mkfifo", "true"]
+	process.platform === "win32"
+		? []
+		: ["git", process.platform === "darwin" ? "lockf" : "flock", "mkfifo", "cat", "true"]
 ).map((name) => {
 	return [name, execFileSync("which", [name], { encoding: "utf8" }).trim()] as const;
 });
@@ -617,6 +624,7 @@ export function setup(
 		"FAKE_HANG_CLAUDE",
 		"FAKE_HANG_CODEX",
 		"FAKE_HANG_READY",
+		"FAKE_CONFIG_WARNING",
 		"FAKE_DISPOSITION",
 		"FAKE_REFUTATIONS",
 		"FAKE_ASK",

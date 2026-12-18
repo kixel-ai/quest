@@ -3,7 +3,7 @@ description: Use to run /quest-run across this machine and linked remote environ
 skills: run
 ---
 
-Run `/quest-run` with start/iterate/review/advice workers across local and reachable linked hosts (`/quest-run` applies except here). Keep reads, picks, questions, and `/quest-merge` local; count `landing-stopped` rounds centrally.
+Run `/quest-run` with start/iterate/review/advice workers across local and reachable linked hosts (`/quest-run` applies except here). Keep reads, picks, questions, and `/quest-merge` local; track repeated `landing-stopped` failures centrally.
 
 - **Pool**: call `t3_environment_links` (if off, ask before running locally). `afk`/`afk soon` starts `/quest-afk`; args matching link labels limit remotes (keep local unless excluded/dropped); report unknown/unreachable labels once; rest filter quests. Read OS (`t3_environment_read`: `darwin`->`macos`, `win32`/`windows`->`windows`), repos (`t3_project_list`), and `orchestrator_capabilities`; skip remotes lacking this repo unless asked to clone.
 - **Schedule**: read `quest gate admit --probe` JSON per host. Require available `models` and matching `## Hosts` (base quest for PRs too): match a listed OS and `arch` (empty allows any), and Nix if `nix`. Missing/failed probe means unknown capacity/arch/Nix (exclude arch/Nix-constrained work; require known matching OS for OS constraints). Constrained first; keep dirty local PRs local.

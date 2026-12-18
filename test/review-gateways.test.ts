@@ -1,7 +1,7 @@
 import { rejects } from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test, vi } from "bun:test";
 import { parse as parseToml } from "smol-toml";
 
 import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
@@ -126,6 +126,8 @@ fakes.each([
 	write(dirname(s.repo), ".codex/config.toml", config);
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	stubEnv("FAKE_LIMITED", "retried");
+	stubEnv("FAKE_CONFIG_WARNING", "warn");
+	stubEnv("FAKE_STDERR_401", "before-message");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.stderr).toBe("error: codex hit its usage limit; resets unknown\n");
 	expect(result.code).toBe(3);
@@ -328,6 +330,7 @@ fakes("a gateway that rejects Codex's key names the key and the gateway", async 
 	stubEnv("FAKE_FAILS", "codex");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("gemini-4-neon high (agy is not installed");
 	expect(result.stderr).toContain(
 		"codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`",
 	);
@@ -362,6 +365,46 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 		expect(call.env.CODEX_API_KEY).toBeUndefined();
 		expect(call.env.CODEX_THREAD_ID).toBeUndefined();
 	}
+});
+
+fakes("an idle Codex turn stops its process and reports an outage", async () => {
+	const s = setup();
+	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
+	const ready = join(s.bin, "..", "codex-ready");
+	stubEnv("FAKE_HANG_READY", ready);
+	stubEnv("FAKE_CONFIG_WARNING", "warn");
+	const controller = new AbortController();
+	vi.useFakeTimers();
+	const round = review(
+		{ root: s.repo, harness: "codex", signal: controller.signal },
+		{ env: process.env, queue: () => {} },
+	);
+	onTestEnd(async () => {
+		controller.abort();
+		await round.catch(() => {});
+	});
+	let pid: number;
+	try {
+		pid = Number(await pipeReceipt(ready, round));
+		vi.advanceTimersByTime(10 * 60_000);
+	} finally {
+		vi.useRealTimers();
+	}
+	await rejects(round, { constructor: ReviewerUnavailableError, message: /codex idle timeout/ });
+	expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+});
+
+fakes("skipping untrusted config neither fails a verdict nor explains a failed launch", async () => {
+	const s = setup();
+	stubEnv("FAKE_CONFIG_WARNING", "warn");
+	const good = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(good.code, good.stderr).toBe(0);
+	expect(s.calls().find((call) => call.argv[0] === "exec")!.argv).not.toContain("--trust");
+	stubEnv("FAKE_CONFIG_WARNING", "exit");
+	const result = await quest("--root", s.repo, "review", "--new");
+	expect(result.stderr).toContain("codex failed with exit status 1");
+	expect(result.stderr).not.toContain("--trust");
+	expect(result.code).toBe(1);
 });
 
 fakes("an abort stops the reviewer's turn and records no round", async () => {

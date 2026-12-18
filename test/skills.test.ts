@@ -97,17 +97,21 @@ test("contributor takeover moves work to a writer PR only from the live cleared 
 	}
 });
 
-test("only import can waive the planning branch exclusion under the shared merge rules", () => {
+test("merge rules auto-merge clean PRs and settled plan/import/bot PRs with no fixed requeue cap", () => {
 	const rules = guideSections(["Merge picks"]);
 	expect(rules).toContain("unless `CONTRIBUTING.md` opts out");
 	expect(rules).toContain("**Ask first**");
-	expect(rules).toContain("`quest-import/*`");
+	expect(rules).toContain("security-pass exempt");
+	expect(rules).toContain("No fixed round cap");
+	expect(rules).not.toMatch(/two automated repair|two rounds per pick/i);
+	expect(skill("afk")!.body).not.toMatch(/two rounds per pick/i);
 	for (const name of ["run", "import"]) {
 		expect(skill(name)!.instructions.split(rules)).toHaveLength(2);
 		expect(skill(name)!.body).not.toContain("**Auto-merge**");
 	}
-	expect(skill("import")!.body).toMatch(/explicitly picked every keeper.*`Agent:`/);
-	expect(skill("run")!.body).not.toContain("picked every keeper");
+	expect(skill("import")!.body).toContain("Apply Merge picks inline");
+	expect(skill("afk")!.body).toContain("Non-bot external/non-writer PRs");
+	expect(skill("run")!.body).toContain("routine `security-pass exempt` bot PRs");
 });
 
 test("implementation follow-ups go to issue triage", () => {
@@ -121,11 +125,11 @@ test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits inline i
 	expect(skill.instructions.length + echoed.length + 1).toBeLessThanOrEqual(INLINE_LIMIT);
 });
 
-test("reviewer-flagged decisions hold /quest-run's auto-merge, reach the pick, and never edit a contributor's body", () => {
+test("reviewer-flagged decisions settle before holding auto-merge, reach the pick if unsettled, and never edit a contributor's body", () => {
 	const run = skill("run")!.instructions;
-	expect(run).toMatch(/\*\*Ask first\*\*[^\n]*status `decisions` not `clear`/);
+	expect(run).toMatch(/On `decisions pending`: ask on non-writer\/bot PRs/);
 	expect(guideSections(["Questions"])).toContain(
-		"including reviewer-flagged ones (`decisions pending` only holds auto-merge)",
+		"including reviewer-flagged ones (only unsettled choices hold auto-merge; settled `decisions pending` does not)",
 	);
 	const review = skill("review")!.body;
 	expect(review).toMatch(
@@ -237,4 +241,15 @@ test("non-plan/non-import PR decisions auto-apply quest advise verdicts and ask 
 	expect(skill("review")!.body).toContain("At `next revise`");
 	expect(skill("iterate")!.body).toContain("At `next revise`");
 	expect(skill("advice")!.body).toContain("`drop`: stop and ask the user");
+});
+
+test("coordinators fall through per quest/PR after two consecutive capacity, 429, or disconnect failures", () => {
+	const coord = guideSections(["Coordination"]);
+	expect(coord).toMatch(
+		/2 consecutive capacity\/429\/disconnect failures on one quest\/PR[^\n]*next runnable `quest models` entry for that quest\/PR/,
+	);
+	expect(coord).toContain("`--passed <entry>=limited`, no arm/cohort off `models[0]`");
+	expect(skill("run")!.body).toContain("2 consecutive capacity/429/disconnect failures on that quest");
+	expect(skill("run")!.body).toContain("Wait out rate/usage limits per Quests.");
+	expect(skill("yolo")!.instructions).toContain("for that quest/PR");
 });

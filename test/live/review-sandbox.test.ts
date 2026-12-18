@@ -100,6 +100,7 @@ beforeAll(() => {
 	);
 	git(clone, "add", ".");
 	git(clone, "commit", "-qm", "change");
+	git(clone, "push", "-q", "origin", "HEAD:refs/pull/1/head");
 	fixture = { clone, markers };
 });
 
@@ -385,7 +386,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 				expect(dir.trusted(), "the advice trusted a new directory").toEqual(trusted);
 				expect(status(), "the advice changed the checkout").toBe(before);
 			},
-			true,
+			"advise",
 		);
 	});
 
@@ -492,6 +493,18 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 	});
 });
 
+test("codex completes an untrusted detached PR review without trusting the worktree", async () => {
+	const dir = await home("codex", false);
+	await reviewIn(
+		dir,
+		() => {
+			expect(recorded()).toEqual([]);
+			expect(dir.trusted()).toEqual([]);
+		},
+		"pr",
+	);
+});
+
 /** How long a review may run before its reviewer CLI is terminated, within the test timeout. */
 const REVIEW_BOUND = 20 * 60_000;
 
@@ -501,8 +514,7 @@ const REVIEW_BOUND = 20 * 60_000;
  * past `REVIEW_BOUND` has the reviewer CLI it spawned terminated and awaited,
  * so a hung CLI never outlives its test or its config home.
  */
-/** Run `quest review`, or with `advised` `quest advise`, as `dir`'s harness in the fixture, then `verify`. */
-async function reviewIn(dir: Home, verify: () => void, advised = false) {
+async function reviewIn(dir: Home, verify: () => void, mode: "review" | "advise" | "pr" = "review") {
 	clearMarkers();
 	let timedOut = false;
 	const timer = setTimeout(() => {
@@ -513,7 +525,7 @@ async function reviewIn(dir: Home, verify: () => void, advised = false) {
 	try {
 		const env = environment(dir);
 		outcome = await (
-			advised
+			mode === "advise"
 				? advise(
 						{
 							root: fixture.clone,
@@ -532,6 +544,14 @@ async function reviewIn(dir: Home, verify: () => void, advised = false) {
 							harness: dir.harness,
 							effort: EFFORT,
 							fresh: true,
+							...(mode === "pr" && {
+								selected: {
+									ref: "origin/main",
+									head: git(fixture.clone, "rev-parse", "HEAD"),
+									branch: "feature",
+									number: 1,
+								},
+							}),
 						},
 						{ env, queue: () => {} },
 					)
@@ -552,6 +572,7 @@ function git(cwd: string, ...args: string[]) {
 		encoding: "utf8",
 	});
 	if (run.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${run.stderr}`);
+	return run.stdout.trim();
 }
 
 function write(dir: string, path: string, text: string) {
