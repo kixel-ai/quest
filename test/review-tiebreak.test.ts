@@ -983,6 +983,7 @@ agyFakes("an advisor acceptance without deferrals keeps its original order on re
 	// with zero deferred findings, keeping its status order across replays.
 	stubEnv("FAKE_CROSS", undefined);
 	stubEnv("FAKE_DISPOSITION", undefined);
+	stubEnv("QUEST_USER_ASKED", "1");
 	await run("M", [HIGH], "--new");
 	stubEnv("FAKE_DISPOSITION", "open");
 	await run("M", [HIGH], "--responses", responses);
@@ -1229,7 +1230,8 @@ agyFakes("a same-diff advisor accept cleanly supersedes an earlier revise verdic
 	expect(third.code, third.stderr).toBe(0);
 	expect(JSON.parse(third.stdout).next).toStartWith("next revise:");
 
-	// Resetting with `--new` and returning to Round 3 with `accept` supersedes the earlier same-diff `revise`.
+	// Continue inside the active review window and reach the second advisor verdict.
+	stubEnv("QUEST_USER_ASKED", "1");
 	stubEnv("FAKE_CROSS", undefined);
 	expect((await quest("--root", s.repo, "review", "--size", "M", "--new")).code).toBe(0);
 	stubEnv("FAKE_DISPOSITION", "open");

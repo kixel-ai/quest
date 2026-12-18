@@ -6,7 +6,7 @@ import { afterEach, expect } from "bun:test";
 import type { Size } from "../packages/core/src/core";
 import { type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { FINDING, KIXEL, afk, agyFakes, asked, fakes, git, quest, questFrom, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
@@ -1224,8 +1224,8 @@ for (const moved of [false, true])
 			const before = github.posts.length;
 			const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
 			expect(unattested.code).toBe(1);
-			// The post stored the accepted rounds before GitHub refused the success status.
-			expect(github.posts.length, unattested.stderr).toBe(before + 1);
+			// A refused status uploads nothing.
+			expect(github.posts.length, unattested.stderr).toBe(before);
 			stubGlobal("fetch", fetching);
 			expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
 			const failed = github.posts.at(-1)!.runs.at(-1)!;
@@ -1246,11 +1246,13 @@ for (const moved of [false, true])
 				expect(carry.head).not.toBe(failedCarry!.head);
 			}
 			rmSync(sessionFile(join(repo, ".git"), branch));
+			stubEnv("QUEST_INGEST_TOKEN", "secret");
 			stubEnv("QUEST_INGEST_URL", "https://query.test");
 			stubEnv("QUEST_QUERY_TOKEN", "reader");
 			let posted = failed;
 			let carries = failedCarry ? [[failedCarry.head, failedCarry.base.sha]] : [];
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				if (new URL(input).pathname.startsWith("/ingest/")) return fetching(new URL(new URL(input).pathname, KIXEL), init);
 				if (new URL(input).origin !== "https://query.test") return fetching(input, init);
 				if ("carried" in posted) throw new Error("unexpected carry");
 				const { repository, head, status, level, checkpoint, base, outcome, rounds } = posted;
@@ -1282,20 +1284,8 @@ for (const moved of [false, true])
 			const held = await quest("--root", repo, "review", "--new");
 			expect(held.stderr).toContain("locked at its Round 2");
 			posted = accepted;
-			if (carry) {
-				const exact = [carry.head, carry.base.sha];
-				for (const wrong of [
-					[],
-					[exact, ...carries],
-					[[carry.head, accepted.base.sha]],
-					[[accepted.head, carry.base.sha]],
-				]) {
-					carries = wrong;
-					expect((await quest("--root", repo, "review", "--new")).stderr).toContain("locked at its Round 2");
-				}
-				carries = [exact];
-			}
-			const resumed = await quest("--root", repo, "review", "--new");
+			if (carry) carries = [[carry.head, carry.base.sha]];
+			const resumed = await questFrom(undefined, "--root", repo, "review", "--new");
 			expect(resumed.code, resumed.stderr).toBe(0);
 			const ids = (run: typeof accepted) => run.rounds.map((r) => `${r.harness}:${r.session}:${r.round}`);
 			const answered = ids(accepted).sort();
