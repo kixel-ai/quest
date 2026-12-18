@@ -146,7 +146,7 @@ export function progressSql(pull: WrittenPull) {
 ), turns AS (
  SELECT *, arrayJoin(seats) AS s, concat(s.harness, ':', s.session, ':', toString(s.round)) AS turn
  FROM verified WHERE carried_from IS NULL AND run != ''
- AND if(checkpoint IS NULL, review_order > 0, push_verified)
+ AND if(checkpoint IS NULL, review_order > 0, review_status != '')
 )
 SELECT toJSONString((r.head, r.run, r.outcome)) AS run, r.checkpoint AS checkpoint, r.level AS level, r.outcome AS outcome,
  r.turn AS turn, r.s.seat AS seat, r.s.score AS score,
