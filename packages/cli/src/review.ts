@@ -1569,7 +1569,8 @@ const codex: Reviewer = {
 								...(retry !== null && { retry }),
 							}
 						: route !== undefined && RETRIED_429.test(failure)
-							? { until: null, outranksLogin: false }
+							? // A model message proves the gateway accepted this login despite startup 401s.
+								{ until: null, outranksLogin: reply !== undefined && RETRIED_429.test(own) }
 							: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
@@ -2806,26 +2807,47 @@ export async function reviewerEnvironment(
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
 async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
+	// Stderr diagnostics are not progress. Even a chatty CLI must eventually finish.
+	const deadline = new AbortController();
+	const signal = cli.signal ? AbortSignal.any([cli.signal, deadline.signal]) : deadline.signal;
+	const expire = (reason: string) =>
+		deadline.abort(
+			new ReviewerUnavailableError(cli.harness, reason, `${cli.harness} ${reason} in the ${phase} phase`),
+		);
+	const idle = setTimeout(() => expire("idle timeout after 10 minutes"), 10 * 60_000);
+	const limit = setTimeout(() => expire("turn timeout after 20 minutes"), 20 * 60_000);
 	let ran: Awaited<ReturnType<typeof run>>;
 	try {
 		const at = call.workspace?.cwd ?? cwd;
 		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
-			reader,
-			signal: cli.signal,
+			reader: {
+				...reader,
+				line(line) {
+					idle.refresh();
+					return reader.line(line);
+				},
+			},
+			signal,
 			sandbox: call.sandbox,
 		});
 	} catch (error) {
-		// A sibling's failure cancelled this turn, which may have spent tokens in the session it had opened.
-		if (cli.signal?.aborted) {
+		// A cancelled or timed-out turn may have spent tokens in the session it opened.
+		if (signal.aborted) {
 			const cut = reader.reply(1, "");
 			cli.failed = cut.session;
 			cli.failedUsage = cut.usage;
 		}
 		throw error;
 	} finally {
+		clearTimeout(idle);
+		clearTimeout(limit);
 		if (call.workspace && !call.workspace.keep) rmSync(call.workspace.dir, { recursive: true, force: true });
 	}
-	const { stderr } = ran;
+	// Codex warns before starting an untrusted turn. Its suggestion to persist trust is never a remedy.
+	const stderr =
+		cli.harness === "codex"
+			? ran.stderr.replace(/^warning: Untrusted project-local configuration is disabled\..*$/gm, "")
+			: ran.stderr;
 	// A CLI ended by a signal has no exit code, and fails.
 	const code = ran.code ?? 1;
 	const reply = reader.reply(code, stderr);
