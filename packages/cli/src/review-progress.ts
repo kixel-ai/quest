@@ -26,6 +26,8 @@ export interface Attempt {
 
 /** PR-wide progress survives changes of model, session, base and head. */
 export interface Checkpoint {
+	runSeat?: "second" | "third";
+	hardTurns?: string[];
 	round: number;
 	lockedTurns: string[];
 	answered: string[];
@@ -125,6 +127,7 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 	}
 	return {
 		gate: {
+			...local,
 			round,
 			lockedTurns: [...locked].sort(),
 			answered: [...answered].sort(),

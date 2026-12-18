@@ -346,14 +346,6 @@ export const CANONICAL = {
 					],
 					level: "M",
 					checkpoint: {
-						round: 3,
-						locked: true,
-						remaining: 0,
-						afkUnlocked: true,
-						answered: ["codex:previous:2"],
-						scores: { pick: 8, second: 7, third: 6 },
-					},
-					disputes: [
 						{
 							roundId: "claude:r1:1",
 							finding: 1,

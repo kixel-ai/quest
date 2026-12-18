@@ -341,28 +341,17 @@ fakes(
 					target_url: `https://github.com/acme/widget/compare/${base}...${head}`,
 				},
 			]);
-<<<<<<< HEAD
 			const run = (round: number) => ({
-				checkpoint: {
-					round,
-					locked: round === 2,
-					remaining: 0,
-					afkUnlocked: false,
-					scores: { pick: 8, second: 8 },
-=======
-			const run = (round: number, score: number) => ({
 				authorAccess: "write",
 				changedCodeowners: false,
 				changedGithub: false,
 				changedRules: false,
 				checkpoint: {
 					round,
-					remaining: 3 - round,
-					locked: false,
+					locked: round === 2,
+					remaining: 0,
 					afkUnlocked: false,
-					answered: [],
-					scores: { pick: score, second: score },
->>>>>>> origin/main
+					scores: { pick: 8, second: 8 },
 				},
 				repository: "acme/widget",
 				number: 7,
@@ -400,11 +389,7 @@ fakes(
 					repositoryId: 3001,
 					runs: [
 						{
-<<<<<<< HEAD
 							...run(1),
-=======
-							...run(1, 8),
->>>>>>> origin/main
 							disputes: [],
 							head,
 							outcome: "findings open",
@@ -502,11 +487,7 @@ fakes(
 				repositoryId: 3001,
 				runs: [
 					{
-<<<<<<< HEAD
 						...run(2),
-=======
-						...run(2, 9),
->>>>>>> origin/main
 						head: kept,
 						outcome: "findings open",
 						order: 2,
@@ -565,11 +546,7 @@ fakes(
 				repositoryId: 3001,
 				runs: [
 					{
-<<<<<<< HEAD
 						...run(2),
-=======
-						...run(2, 9),
->>>>>>> origin/main
 						head: kept,
 						outcome: "findings accepted",
 						acceptedBy: "maintainer",
@@ -1196,7 +1173,6 @@ fakes("a reviewer's new session gains no rounds past the branch's checkpoint", a
 	}
 });
 
-<<<<<<< HEAD
 for (const moved of [false, true])
 	fakes(`an unattested acceptance stays locked (moved head: ${moved})`, async () => {
 		const s = setup();
@@ -1343,12 +1319,6 @@ for (const moved of [false, true])
 
 fakes("acceptance cannot attach a remote lock to older local rounds", async () => {
 	const { repo } = setup();
-=======
-fakes("an acceptance no status attests leaves the checkpoint locked", async () => {
-	const s = setup();
-	const { repo } = s;
-	git(repo, "branch", "-m", "quest-plan/test");
->>>>>>> origin/main
 	const github = onGitHub(repo, [{ number: 7, body: "" }]);
 	try {
 		expect((await quest("--root", repo, "review")).code).toBe(0);
@@ -1379,18 +1349,9 @@ fakes("an acceptance no status attests leaves the checkpoint locked", async () =
 						}),
 					),
 		);
-<<<<<<< HEAD
 		const result = await asked("--root", repo, "review", "--accept", "Fine.");
 		expect(result.stderr).toContain("different reviewer turns");
 		expect(github.posts).toHaveLength(1);
-=======
-		const before = github.posts.length;
-		const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
-		expect(unattested.code).toBe(1);
-		expect(github.posts.length).toBe(before);
-		stubGlobal("fetch", fetching);
-		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
->>>>>>> origin/main
 	} finally {
 		unstubAllGlobals();
 	}

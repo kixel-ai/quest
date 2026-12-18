@@ -3019,7 +3019,6 @@ note, printed and recorded for the author to take or leave, never numbered,
 answered, or carried to a later round, so a round with only notes passes the
 head. A reviewer that would
 build the change another way reports that approach as its recommendation, which
-<<<<<<< HEAD
 informs the author's choice but holds nothing. A score of 9 or 10 with a medium or high finding is invalid.
 A clean review passes at any valid score. Later rounds take `--responses`,
 the author's fixes and refutations, required after a round with open findings.
@@ -3044,80 +3043,34 @@ a remote checkpoint or writer during the outage. Other failures, including
 HTTP 4xx, invalid configuration and malformed results, stop review. Explicit
 queries still fail on outages. Without query credentials,
 only local history is available. Changing sessions or using `--new` preserves
-progress. A stall prints `next decide` and locks the branch, including
+progress. On paired implementation writer PRs before Round 5, a stall calls the advisor.
+Otherwise a stall prints `next decide` and locks the branch, including
 `--new` and `--accept`. The user picks fixing the findings, accepting them,
 dropping the PR, or asking for `/quest-advice`. Prefix the chosen command
-with `QUEST_USER_ASKED=1` to unlock two rounds. Only a new high, irreversible,
-or redesign hand-back can lock the first of those rounds. The second checks
+with `QUEST_USER_ASKED=1` to unlock two rounds. Only a new advisor hand-back can lock the first of those rounds. The second checks
 progress again. Attesting an unlocked branch leaves the window unchanged.
 An unattended `/quest-afk`
 session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
 which unlocks the same way but only once until the user's next unlock, even
-across `--new`, and never for `--accept`. A PR's own build is never locked.
-=======
-informs the author's choice but holds nothing. The score informs; the findings
-and their refutations still decide when the loop ends. Later rounds take
-`--responses`, the author's free-text fixes and refutations, which a round that
-reported findings requires. On non-`quest-plan/*`, non-`quest-import/*` writer
-PRs, a run that still reports findings at Round 3 automatically runs the
-adversarial [advisor](#ask-for-advice) over all open findings: `revise` or
-`keep` grants Rounds 4 and 5 directly, `accept` automatically accepts and defers
-remaining non-security findings once GitHub attests the status, and `drop` locks
-for the maintainer. Round 5+ with findings left (as a circuit breaker),
-`quest-plan/*`, `quest-import/*`, or contributor checkpoints at Round 3+, and
-any advisor hand-back print `next decide` and lock the branch in its saved
-review state: every later `quest review` on it, `--new` and `--accept` included,
-is a usage error that runs nothing unless prefixed with `QUEST_USER_ASKED=1` for
-the user's pick. Unlocking grants two more rounds, so after a Round 3 lock,
-Rounds 4 and 5 run and findings left at Round 5 lock it again. The branch counts
-its rounds across sessions and seats, each run that runs a reviewer adding one,
-so a reviewer's new session gains no rounds; an unlocked `--new` starts the
-checkpoint over at Round 3, and the prefix on an unlocked branch moves nothing.
-An unattended `/quest-afk` session may instead prefix another round or `--new`
-with `QUEST_AFK_UNLOCK=1`, which unlocks the same way but only once until the
-user's next unlock, even across `--new`, and never for `--accept` or a
-`drop`/hand-back lock. A PR's own build is never locked.
->>>>>>> origin/main
+across `--new`, and never for `--accept` or an advisor hand-back. A PR's own build is never locked.
 
 From the branch's first round on, once both seats have reviewed the head and
 either still holds a finding, each seat judges the other's findings in a fresh
 read-only turn of its own model: anonymized, with no word of which model raised
 them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
-<<<<<<< HEAD
-defer. A finding both seats hold stays open. Each finding one seat refuted goes
-to a tiebreaker, the first that can run of the level's advice ladder (Neon, then
-Astra), which upholds or dismisses each, says whether each is an
-irreversible loss, checks the PR's overall approach and commits for a simpler
-or cleaner alternative (reported non-blocking as `recommendation`), and may flag
-that the approach needs a redesign; with
-none able to run, the run fails as an outage. A dismissed medium finding that
-is not irreversible closes as refuted: it stays on its round, posted with its
-reviewer's score for calibration and printed unnumbered, the same post refutes
-it, it joins the findings later prompts list as settled, and it no longer holds
-the head, which passes once nothing else does. An upheld medium finding stays
-open. Any disputed high or irreversible finding, upheld or dismissed, and any
-redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round. A fresh host recovers the lock but needs authorization
-to restart and cannot replay the full ruling. In the original checkout,
-on the same diff the lock requires an attested `--accept`,
-with one exception. After a contributor edits the PR body, a two-seat review
-with no open findings retires a hand-back if it required no redesign and the
-raising seats explicitly marked every disputed high or irreversible finding
-on that body fixed. A code ruling, a refutation, or `--new` cannot clear it.
-=======
-defer. A finding both seats hold stays open. Outside an eligible Round 3 checkpoint (Rounds 1–2, Rounds 4–5, plan/import/contributor PRs, and reviews with no PR), any finding one seat refuted goes to a focused ruling-only
+defer. A finding both seats hold stays open. Outside an eligible stall before Round 5 (non-stalls, Round 5 onward, plan/import/contributor PRs, and reviews with no PR), any finding one seat refuted goes to a focused ruling-only
 tiebreaker, the first that can run of the level's advice ladder (Neon, then
 Fable), which rules `uphold` or `dismiss` on each dispute strictly against the
 review rules and code (no whole-PR advice or redesign bias). At an eligible
-Round 3 checkpoint (non-`quest-plan/*`, non-`quest-import/*` writer PRs), the
+stall before Round 5 (non-`quest-plan/*`, non-`quest-import/*` writer PRs), the
 same advice ladder runs the full adversarial `quest advise` prompt over the
 PR's diff, commits, quest, and ALL open findings (disputed and agreed): it
 rules `uphold` or `dismiss` on any disputes and returns a `keep`, `revise`,
 `accept`, or `drop` verdict with approaches, recommendation, rationale, and
 steps; with none able to run, the run fails as an outage. Every dismissed non-security finding closes as refuted (posted with its
 reviewer's score for calibration, printed unnumbered, and refuted in the same
-post). At a Round 3 checkpoint, `revise` blocks
+post). At an eligible stall, `revise` blocks
 passing and prints `next revise` so the writer applies its steps directly
 without prompting the user; `keep` lets the head pass if no open findings remain
 (or prints `next respond` for remaining findings); `accept` automatically accepts
@@ -3130,7 +3083,6 @@ exception. After a contributor edits the PR body, a two-seat review with no open
 findings retires a hand-back if the verdict was not `drop` and the raising seats
 explicitly marked every disputed `Security pass:` finding on that body fixed. A
 code ruling, a refutation, or `--new` cannot clear it.
->>>>>>> origin/main
 A cross-check that fails or replies unusably disputes nothing, leaving its
 peer's findings open. A `--harness` run alone has no peer to check against.
 Each cross-check is queued as reviewing and each
@@ -3213,7 +3165,7 @@ that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, or `failed` and why when an unusable reply left its peer's
 findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
 `tiebreaker` line, a `ruling` line per
-disputed finding over its refutation and ruling, and at Round 3 checkpoints also
+disputed finding over its refutation and ruling, and at eligible stalls also
 `verdict`, `recommendation`, `rationale`, and numbered
 `step` lines; a round's `findings` line counts its open
 findings and adds `closed` and the count of those the tiebreaker closed. Last
