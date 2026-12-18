@@ -25,7 +25,7 @@ fakes("the review post counts both sides of renames and the reviewed checkpoint"
 		changedRules: true,
 		changedCodeowners: true,
 		changedGithub: true,
-		checkpoint: { round: 1, locked: false, remaining: 2, afkUnlocked: false, scores: { pick: 7 } },
+		checkpoint: { round: 1, locked: false, remaining: 0, afkUnlocked: false, scores: { pick: 7 } },
 	});
 });
 

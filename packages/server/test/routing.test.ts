@@ -513,6 +513,7 @@ test("weekly scores read gating seats and count mature PRs once", async () => {
 			round({
 				repository: REPOSITORY,
 				session,
+				number: 90,
 				named_at: "2025-03-04T00:00:00Z",
 				score: 6,
 			}),
@@ -528,7 +529,8 @@ test("weekly scores read gating seats and count mature PRs once", async () => {
 		{ week: "2025-02-03", score: 6, rounds: 1 },
 		{ week: "2025-03-03", score: 6, rounds: 1 },
 		{ seat: "pick", score: 2, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
-		{ seat: "pick", score: 8, rounds: 2, mature_prs: 1, escaped_prs_7d: 1 },
+		{ seat: "pick", effort: "high", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 1 },
+		{ seat: "pick", effort: "medium", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 1 },
 		{ seat: "second", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
 	]);
 });

@@ -348,8 +348,8 @@ fakes(
 				changedRules: false,
 				checkpoint: {
 					round,
-					locked: round === 2,
-					remaining: 0,
+					locked: false,
+					remaining: round === 2 ? 2 : 0,
 					afkUnlocked: false,
 					scores: { pick: 8, second: 8 },
 				},
@@ -1177,7 +1177,9 @@ for (const moved of [false, true])
 	fakes(`an unattested acceptance stays locked (moved head: ${moved})`, async () => {
 		const s = setup();
 		const { repo } = s;
-		const github = onGitHub(repo, [{ number: 7, body: "" }]);
+		const branch = "quest-plan/accept";
+		git(repo, "branch", "-m", branch);
+		const github = onGitHub(repo, [{ number: 7, body: "", branch }]);
 		const responses = join(repo, ".tmp", "responses.md");
 		write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
 		stubEnv("FAKE_DISPOSITION", "open");
@@ -1237,7 +1239,7 @@ for (const moved of [false, true])
 				expect(carry).not.toHaveProperty("checkpoint");
 				expect(carry.head).not.toBe(failedCarry!.head);
 			}
-			rmSync(sessionFile(join(repo, ".git"), "feature"));
+			rmSync(sessionFile(join(repo, ".git"), branch));
 			stubEnv("QUEST_INGEST_URL", "https://query.test");
 			stubEnv("QUEST_QUERY_TOKEN", "reader");
 			let posted = failed;
@@ -1301,7 +1303,7 @@ for (const moved of [false, true])
 				[quest, 6, true, true],
 			] as const) {
 				posted = github.posts.at(-1)!.runs[0]!;
-				rmSync(sessionFile(join(repo, ".git"), "feature"));
+				rmSync(sessionFile(join(repo, ".git"), branch));
 				const result = await run("--root", repo, "review", "--new");
 				expect(result.code, result.stderr).toBe(0);
 				if (run === afk) answered.push(...ids(posted).filter((id) => !answered.includes(id)));
@@ -1310,7 +1312,7 @@ for (const moved of [false, true])
 				});
 			}
 			posted = github.posts.at(-1)!.runs[0]!;
-			rmSync(sessionFile(join(repo, ".git"), "feature"));
+			rmSync(sessionFile(join(repo, ".git"), branch));
 			expect((await afk("--root", repo, "review", "--new")).stderr).toContain("already unlocked it once");
 		} finally {
 			unstubAllGlobals();

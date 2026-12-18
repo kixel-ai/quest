@@ -345,7 +345,7 @@ export const CANONICAL = {
 						},
 					],
 					level: "M",
-					checkpoint: {
+					disputes: [
 						{
 							roundId: "claude:r1:1",
 							finding: 1,
