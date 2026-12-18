@@ -538,16 +538,21 @@ export function queue(upload: QueueUpload, sender: Sender, trusted: boolean): Ro
 	}));
 	const rows: Rows = { queue_events: events };
 	if (!trusted) return rows;
-	rows.queue_landings = events
-		.filter((e) => e.state === "landed")
-		.map(({ repository, repository_id, base, number, candidate, at }) => ({
-			repository,
-			repository_id,
-			base,
-			number,
-			candidate,
-			at,
-		}));
+	rows.queue_landings = events.flatMap((e, i) =>
+		e.state === "landed"
+			? [
+					{
+						repository: e.repository,
+						repository_id: e.repository_id,
+						base: e.base,
+						number: e.number,
+						candidate: e.candidate,
+						commit: upload.events[i]!.commit ?? null,
+						at: e.at,
+					},
+				]
+			: [],
+	);
 	const { snapshot } = upload;
 	if (snapshot)
 		rows.queue_snapshots = [

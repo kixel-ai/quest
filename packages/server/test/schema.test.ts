@@ -2360,3 +2360,118 @@ test("ui_rules_deltas counts each repository's merges, escapes, reviews, and spe
 		},
 	]);
 });
+
+test("v_landed matches queue-closed PRs whose head moved to the landed commit or closed with the landing", async () => {
+	const repository = "landed/closed-squash";
+	const id = repositoryId(repository);
+	const landedAt = Date.now() - 2 * DAY;
+	await insert(db, "pulls", [
+		// PR 1: queue pushed the landed squash commit (sha 101) onto the branch before closing it; commit is recorded.
+		pull({
+			repository,
+			number: 1,
+			state: "closed",
+			head_ref: "quest/m0/landed-by-commit",
+			head_sha: sha(101),
+			head_repository: repository,
+			head_repository_id: id,
+			default_branch: "main",
+			closed_at: iso(landedAt + 600_000),
+		}),
+		// PR 2: legacy row without commit, closed within two minutes of the trusted landing event.
+		pull({
+			repository,
+			number: 2,
+			state: "closed",
+			head_ref: "quest/m0/landed-by-window",
+			head_sha: sha(202),
+			head_repository: repository,
+			head_repository_id: id,
+			default_branch: "main",
+			closed_at: iso(landedAt - 8_000),
+		}),
+		// PR 3: legacy row without commit, closed long after the landing with a different head — excluded as unmerged.
+		pull({ repository, number: 3, state: "closed", head_sha: sha(303), closed_at: iso(landedAt + DAY) }),
+		// PR 4: commit recorded, but PR head moved past both candidate and commit — excluded as unmerged.
+		pull({ repository, number: 4, state: "closed", head_sha: sha(404), closed_at: iso(landedAt + 5_000) }),
+	]);
+	await insert(db, "claim_branches", [
+		{
+			repository,
+			repository_id: id,
+			head_ref: "quest/m0/landed-by-commit",
+			head_sha: sha(101),
+			deleted: false,
+			observed_at: iso(landedAt),
+		},
+		{
+			repository,
+			repository_id: id,
+			head_ref: "quest/m0/landed-by-window",
+			head_sha: sha(202),
+			deleted: false,
+			observed_at: iso(landedAt),
+		},
+	]);
+	await insert(db, "queue_landings", [
+		{
+			repository,
+			repository_id: id,
+			number: 1,
+			base: "main",
+			candidate: sha(11),
+			commit: sha(101),
+			at: iso(landedAt),
+		},
+		// Prefer PR 1’s exact match over a later fallback, and PR 2’s latest fallback over an earlier one.
+		{
+			repository,
+			repository_id: id,
+			number: 1,
+			base: "main",
+			candidate: sha(99),
+			commit: null,
+			at: iso(landedAt + 600_000),
+		},
+		{
+			repository,
+			repository_id: id,
+			number: 2,
+			base: "main",
+			candidate: sha(22),
+			commit: null,
+			at: iso(landedAt - 10_000),
+		},
+		{ repository, repository_id: id, number: 2, base: "main", candidate: sha(21), commit: null, at: iso(landedAt) },
+		{ repository, repository_id: id, number: 3, base: "main", candidate: sha(31), commit: null, at: iso(landedAt) },
+		{
+			repository,
+			repository_id: id,
+			number: 4,
+			base: "main",
+			candidate: sha(41),
+			commit: sha(42),
+			at: iso(landedAt),
+		},
+	]);
+	expect(
+		await read(
+			`SELECT number, head_sha, tested_head FROM v_landed WHERE repository = '${repository}' ORDER BY number`,
+		),
+	).toEqual([
+		{ number: 1, head_sha: sha(101), tested_head: sha(11) },
+		{ number: 2, head_sha: sha(202), tested_head: sha(21) },
+	]);
+	expect(
+		await read(`SELECT number, landed FROM v_wasted_spend WHERE repository = '${repository}' ORDER BY number`),
+	).toEqual([
+		{ number: 1, landed: 1 },
+		{ number: 2, landed: 1 },
+		{ number: 3, landed: 0 },
+		{ number: 4, landed: 0 },
+	]);
+	// v_claims frees PR 1's claim branch via exact landed commit match, while keeping PR 2's branch claimed (no time-window fallback on claims).
+	expect(await read(`SELECT quest FROM v_claims WHERE repository = '${repository}' ORDER BY quest`)).toEqual([
+		{ quest: "quest/m0/landed-by-window.md" },
+	]);
+});

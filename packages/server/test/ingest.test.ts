@@ -1048,6 +1048,10 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 	expect(await select("SELECT repository_id, state, duration_ms, reason, host FROM queue_events FINAL")).toEqual([
 		{ repository_id: 41, state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
 	]);
+	expect(
+		(await post(INGEST.queue.path, { repositoryId: 41, events: [{ ...event, commit: sha(77) }] }, QUEUE_TOKEN))
+			.status,
+	).toBe(400);
 });
 
 const ciRun = (fields: Record<string, unknown> = {}) => ({
