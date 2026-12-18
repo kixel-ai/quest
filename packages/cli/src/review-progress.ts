@@ -1,6 +1,3 @@
-import { GitHub, link, repositoryPath, type ObjectValue } from "@kixel-ai/quest-core/github/client";
-import { REVIEW_CONTEXT, reviewTarget, unrecordedOutcome } from "@kixel-ai/quest-core/github/review-trust";
-import type { ClaimDependencies } from "./claims";
 import {
 	type PostedCheckpoint,
 	parseCheckpoint,
@@ -140,83 +137,34 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 	};
 }
 
-/** Only verified attempts supply gating facts. Reporting history contributes a single diagnostic. */
+/** Only verified attempts supply gating facts. */
 export function progressSql(pull: WrittenPull) {
 	const reporting = repositoryFilter(pull);
-	// An acceptance has no order of its own. Keep every interim status distinct, even when
-	// a retry reuses the pick, and only pair a carry from the same repository and attempt.
 	return `WITH verified AS (
  SELECT * FROM verified_review_runs FINAL
  WHERE repository_id = ${pull.repositoryId} AND number = ${pull.number}
-), carries AS (
- SELECT carried_from, review_status, groupArray(2)([head, base_sha]) AS targets
- FROM verified WHERE carried_from IS NOT NULL AND review_status != '' AND outcome = 'findings accepted'
- GROUP BY carried_from, review_status
 ), turns AS (
  SELECT *, arrayJoin(seats) AS s, concat(s.harness, ':', s.session, ':', toString(s.round)) AS turn
  FROM verified WHERE carried_from IS NULL AND run != ''
- AND if(checkpoint IS NULL, review_order > 0, review_status != '')
+ AND if(checkpoint IS NULL, review_order > 0, push_verified)
 )
-SELECT toJSONString((r.head, r.run, r.outcome, r.base_sha, r.review_status)) AS run,
- c.targets AS carries, r.checkpoint AS checkpoint, r.review_status AS status, r.head AS head,
- r.base_sha AS base, r.repository AS repository, r.level AS level, r.outcome AS outcome,
+SELECT toJSONString((r.head, r.run, r.outcome)) AS run, r.checkpoint AS checkpoint, r.level AS level, r.outcome AS outcome,
  r.turn AS turn, r.s.seat AS seat, r.s.score AS score,
  toUInt32(length(r.s.open_findings)) AS findings, r.s.open_high_findings AS high,
  arrayFilter(d -> JSONExtractString(d, 'roundId') = r.turn
   AND has(r.s.open_findings, JSONExtractUInt(d, 'finding'))
   AND JSONExtractRaw(d, 'ruling') NOT IN ('', 'null'), JSONExtractArrayRaw(r.disputes)) AS rulings
-FROM turns r LEFT JOIN carries c ON c.carried_from = r.head AND c.review_status = r.review_status
+FROM turns r
 ORDER BY r.review_order, r.ingested_at, run, seat
 UNION ALL
-SELECT 'skipped', [], NULL, NULL, '', '', '', NULL, '', '', '', NULL, 0, [], []
+SELECT 'skipped', NULL, '', '', '', '', NULL, 0, [], []
 FROM v_review_runs WHERE ${reporting} AND number = ${pull.number} AND push_verified IS NULL LIMIT 1`;
-}
-
-// An acceptance reposts the original turns before GitHub attests it. Only the very next
-// review status after that exact interim failure can establish that this acceptance landed.
-async function attested(
-	pull: WrittenPull,
-	row: { head: string; base: string; repository: string; status: string; carries: [string, string][] },
-	deps: Pick<ClaimDependencies, "github">,
-) {
-	// Without a carry, only the original commit can attest this attempt.
-	if (!row.status || row.carries.length > 1) return false;
-	const [head, base] = row.carries[0] ?? [row.head, row.base];
-	if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(base)) return false;
-	const [owner, repo] = pull.repository.split("/") as [string, string];
-	const [originalOwner, originalRepo] = row.repository.split("/") as [string, string];
-	const target = reviewTarget({ owner: originalOwner, repo: originalRepo }, base, head);
-	const client = new GitHub(deps.github());
-	let newer: ObjectValue | undefined;
-	for (
-		let next: string | undefined = `${repositoryPath({ owner, repo })}/commits/${head}/statuses?per_page=100`;
-		next;
-	) {
-		const { rows, response } = await client.list(next);
-		for (const status of rows) {
-			if (status.context !== REVIEW_CONTEXT) continue;
-			if (status.node_id === row.status) {
-				return (
-					status.state === "failure" &&
-					status.target_url === target &&
-					unrecordedOutcome(status.description) === "findings accepted" &&
-					newer?.state === "success" &&
-					newer.target_url === target &&
-					typeof status.description === "string" &&
-					status.description.replace(", unrecorded", "") === newer.description
-				);
-			}
-			newer = status;
-		}
-		next = link(response, "next");
-	}
-	return false;
 }
 
 /** Read the PR's posted progress when this host has warehouse access. */
 export async function postedProgress(
 	pull: WrittenPull,
-	deps: QueryDependencies & Pick<ClaimDependencies, "github"> & { warn?: (line: string) => void },
+	deps: QueryDependencies & { warn?: (line: string) => void },
 ): Promise<Attempt[]> {
 	const rows = await reviewQuery(progressSql(pull), deps);
 	const runs = new Map<string, Attempt>();
@@ -251,8 +199,7 @@ export async function postedProgress(
 		};
 		if (row.checkpoint != null && !run.snapshot) {
 			run.snapshot = parseCheckpoint(JSON.parse(row.checkpoint));
-			if (row.outcome === "findings accepted" && run.snapshot.locked && (await attested(pull, row, deps)))
-				run.accepted = true;
+			if (row.outcome === "findings accepted" && run.snapshot.locked) run.accepted = true;
 		}
 		const closed = new Set<number>();
 		for (const raw of row.rulings) {

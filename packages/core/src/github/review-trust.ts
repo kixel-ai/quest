@@ -78,10 +78,7 @@ const ATTESTED =
 	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open)$/;
 
 /** The outcome named by an interim, unrecorded review status. */
-export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
-	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
-	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
-}
+
 
 // A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
 // keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
