@@ -732,12 +732,10 @@ export async function requirePosting(
 function recoverSupersededDecisions(
 	rows: readonly { status: string; head: string; decisions: Flagged[] | null; coveredStatuses: string[] }[],
 	holds: ReadonlyMap<string, string>,
-	currentHead: string,
 ): { recovered: Flagged[]; resolved: Set<string> } {
 	const recovered: Flagged[] = [];
 	const resolved = new Set<string>();
 	for (const [status, head] of holds) {
-		if (head === currentHead) continue;
 		const lost = rows.findIndex((row) => row.status === status && row.head === head && row.decisions === null);
 		const later =
 			lost < 0
@@ -746,7 +744,6 @@ function recoverSupersededDecisions(
 						.slice(lost + 1)
 						.find(
 							(row) =>
-								row.head !== head &&
 								row.decisions !== null &&
 								row.decisions.length > 0 &&
 								row.coveredStatuses.includes(status),
@@ -821,7 +818,7 @@ async function recoverDecisions(
 			holds.delete(status);
 			historical.delete(status);
 		}
-		const superseded = recoverSupersededDecisions(recoveredRows, historical, reviewed.head);
+		const superseded = recoverSupersededDecisions(recoveredRows, historical);
 		recovered.push(...superseded.recovered);
 		for (const status of superseded.resolved) {
 			holds.delete(status);
