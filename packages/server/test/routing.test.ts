@@ -576,12 +576,7 @@ test("only verified, ordered attempts contribute progress, including retries wit
 		{ ...verified, run: "codex:legacy:1", checkpoint: null, review_order: null },
 	]);
 	const progress = await rows<{ turn: string }>(reader, progressSql(pull));
-	expect(progress.map((r) => r.turn)).toEqual([
-		"codex:old:1",
-		"codex:middle:1",
-		"codex:old:1",
-		"codex:new:1",
-	]);
+	expect(progress.map((r) => r.turn)).toEqual(["codex:old:1", "codex:middle:1", "codex:old:1", "codex:new:1"]);
 });
 
 test("legacy history with no proof warns once even with no verified attempts", async () => {
