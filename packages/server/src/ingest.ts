@@ -282,9 +282,15 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	} catch {
 		return refuse(503, "GitHub could not confirm push access");
 	}
-	const rows = await query<{ head: string; status: string; decisions: string; recorded: boolean }>(
+	const rows = await query<{
+		head: string;
+		status: string;
+		decisions: string;
+		covered_statuses: string[];
+		recorded: boolean;
+	}>(
 		config.db,
-		`SELECT head, review_status AS status, decisions,
+		`SELECT head, review_status AS status, decisions, covered_statuses,
 			toBool(propagated OR decisions != '[]') AS recorded
 		FROM verified_review_runs FINAL
 		WHERE repository_id = {id:UInt64} AND number = {number:UInt32}
@@ -295,10 +301,11 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	);
 	return json(
 		200,
-		rows.map(({ head, status, decisions, recorded }) => ({
+		rows.map(({ head, status, decisions, covered_statuses, recorded }) => ({
 			head,
 			status,
 			decisions: recorded ? JSON.parse(decisions) : null,
+			coveredStatuses: recorded ? covered_statuses : [],
 		})),
 		{ "Cache-Control": "no-store" },
 	);

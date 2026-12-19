@@ -147,6 +147,9 @@ describe("parseReviews calibration fields", () => {
 	});
 
 	const bad: [string, Partial<ReviewRun>][] = [
+		["run with an empty covered status", { decisions: [], coveredStatuses: [""] }],
+		["run with a repeated covered status", { decisions: [], coveredStatuses: ["a", "a"] }],
+		["run with covered statuses but no decisions", { coveredStatuses: ["a"] }],
 		["level above the ladder", { level: "XXXL" as never }],
 		["lowercase level", { level: "xs" as never }],
 		["numeric level", { level: 3 as never }],
