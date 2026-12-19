@@ -37,7 +37,7 @@ interface Migration {
 /** The migrations in `directory`, in version order, failing on a malformed name or a repeated version. */
 export function migrations(directory = DIRECTORY): Migration[] {
 	const list = readdirSync(directory)
-		.filter((file) => /^\d{4}_[a-z0-9_]+\.sql$/.test(file))
+		.filter((file) => file.endsWith(".sql") && file !== "views.sql")
 		.map((file) => {
 			const match = /^(\d{4})_([a-z0-9_]+)\.sql$/.exec(file);
 			if (match === null) throw new Error(`${file}: a migration is named NNNN_name.sql`);

@@ -1497,7 +1497,7 @@ COMMENT 'Findings deferred in a status-attested review upload, including those s
 
 -- Recover surviving evidence from before this migration. Match the exact run through its
 -- round, including for a moved acceptance with one reviewed run and a status-bearing carry.
-INSERT INTO finding_acceptances
+INSERT INTO finding_acceptances (repository, repository_id, number, harness, session, round, finding, named_at, ingested_at)
 WITH accepted AS (
 	SELECT *, countIf(carried_from IS NULL) OVER upload AS reviewed,
 		groupArrayIf(carried_from, review_status IS NOT NULL) OVER upload AS moved

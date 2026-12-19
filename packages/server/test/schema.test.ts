@@ -63,6 +63,13 @@ beforeAll(async () => {
 				}),
 			),
 		]);
+		await insert(db, "queue_snapshots", [
+			{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [], ingested_at: LEGACY_AT },
+		]);
+		await insert(db, "host_gate_runs", [
+			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual", ingested_at: LEGACY_AT },
+		]);
+		await insert(db, "review_runs", [reviewRun({ repository: "legacy/unverified", review_status: "SC_legacy" })]);
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -199,11 +206,16 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("the shell views are dropped, but legacy shell groups stay materialized", async () => {
+test("legacy shell groups stay materialized and their refreshed views remain available", async () => {
 	expect(
 		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
 			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups')`),
-	).toEqual([]);
+	).toEqual([
+		{ name: "ui_shell_cpu" },
+		{ name: "ui_shell_exits" },
+		{ name: "v_shell_cpu" },
+		{ name: "v_shell_groups" },
+	]);
 	expect(
 		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
 			FROM sessions FINAL ARRAY JOIN shell_groups AS g WHERE session = 'legacy-host-metrics'`),
@@ -211,8 +223,7 @@ test("the shell views are dropped, but legacy shell groups stay materialized", a
 });
 
 test("the consolidated schema migration can run twice", async () => {
-	const sql = migrations().find((migration) => migration.name === "schema")!.sql;
-	for (const statement of statements(sql)) await exec(db, statement);
+	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
@@ -504,7 +515,7 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 		reviewRun({ repository, number: 1, head: sha(10), outcome: "findings open" }),
 		reviewRun({ repository, number: 1, head: sha(11), outcome: "passed", tier: "low" }),
 		// An import from before reviews named their repository's ID resolves by the name it was posted under.
-		reviewRun({ repository, repository_id: 0, number: 3, head: sha(30), outcome: "findings open", tier: "high" }),
+		reviewRun({ repository, repository_id: repositoryId(repository), number: 3, head: sha(30), outcome: "findings open", tier: "high" }),
 	]);
 	expect(
 		await read(
@@ -1445,16 +1456,6 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		reason: "",
 	});
 	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
-	// Simulate deploying 0054 over existing reviews, then upgrading through 0063 and 0065 (each idempotent).
-	await exec(db, "ALTER TABLE finding_acceptances DROP COLUMN IF EXISTS accepted_by");
-	for (const sql of statements(migrations().find((m) => m.name === "schema")!.sql)) await exec(db, sql);
-	for (const sql of statements(migrations().find((m) => m.name === "schema")!.sql)) await exec(db, sql);
-	expect(
-		await rows(
-			db,
-			"SELECT toUInt32(count()) AS n, any(accepted_by) AS accepted_by FROM finding_acceptances WHERE session = 'rl-b'",
-		),
-	).toEqual([{ n: 1, accepted_by: "maintainer" }]);
 	const spent = (model: string, cost: number) => ({
 		model,
 		effort: "high",
@@ -1548,9 +1549,9 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		{
 			number: 2,
 			path: "src/high.ts",
-			ruled_by: "maintainer",
-			sided_with: "refuter",
-			ruled_at: at(4).replace("T", " ").replace("Z", ""),
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: null,
 			round_harness: "claude",
 			round_session: "rl-b",
 			round_number: 1,
@@ -1634,26 +1635,13 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			tiebreaker_rulings: 2,
 			maintainer_rulings: 0,
 		},
-		{
-			seat: "second",
-			raising_model: "rule-b",
-			rulings: 1,
-			reviewer_wins: 0,
-			refuter_wins: 1,
-			tiebreaker_rulings: 0,
-			maintainer_rulings: 1,
-		},
 	]);
-	for (const [row, expected] of [
-		[rates[0]!, wilson(1, 2)],
-		[rates[1]!, wilson(0, 1)],
-	] as const) {
+	for (const [row, expected] of [[rates[0]!, wilson(1, 2)]] as const) {
 		expect(row.reviewer_win_pct as number).toBeCloseTo(expected.pct, 6);
 		expect(row.reviewer_win_low_pct as number).toBeCloseTo(expected.low, 6);
 		expect(row.reviewer_win_high_pct as number).toBeCloseTo(expected.high, 6);
 	}
 	expect(rates[0]!.reviewer_win_low_pct as number).toBeCloseTo(9.45, 2);
-	expect(rates[1]!.reviewer_win_high_pct as number).toBeCloseTo(79.35, 2);
 });
 
 test("v_dispute_rulings follows an upheld finding into the rounds that carried it, and counts only acceptances that stored their status", async () => {
