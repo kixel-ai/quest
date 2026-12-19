@@ -115,6 +115,13 @@ export async function syncTree(repository: string) {
 
 if (import.meta.main) {
 	const [repository] = process.argv.slice(2);
-	if (repository === undefined || repository === "--help") console.log("Usage: kixel-quest-sync-tree <owner/repo>");
-	else await syncTree(repository);
+	if (
+		process.argv.length !== 3 ||
+		repository === undefined ||
+		repository === "--help" ||
+		repository.startsWith("-")
+	) {
+		console.error("Usage: kixel-quest-sync-tree <owner/repo>");
+		process.exitCode = 1;
+	} else await syncTree(repository);
 }

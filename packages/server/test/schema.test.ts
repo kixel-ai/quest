@@ -50,9 +50,7 @@ beforeAll(async () => {
 	reader = { url: server.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE };
 	await server.phase("migrate", async () => {
 		const list = migrations();
-		const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
-		const base = list.slice(0, hostMetrics);
-		expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
+		expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: list.map((m) => m.version) });
 		const start = iso(Date.now() - DAY);
 		const end = iso(Date.parse(start) + 1000);
 		await insert(db, "sessions", [
@@ -65,24 +63,6 @@ beforeAll(async () => {
 				}),
 			),
 		]);
-		const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
-		expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
-			applied: list.slice(hostMetrics, freshness).map((m) => m.version),
-		});
-		await insert(db, "queue_snapshots", [
-			{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
-		]);
-		await insert(db, "host_gate_runs", [
-			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
-		]);
-		const authority = list.findIndex((migration) => migration.name === "review_authority");
-		expect(await migrate(server.admin, PASSWORD, list.slice(0, authority))).toEqual({
-			applied: list.slice(freshness, authority).map((m) => m.version),
-		});
-		await insert(db, "review_runs", [reviewRun({ repository: "legacy/unverified", review_status: "SC_legacy" })]);
-		expect(await migrate(server.admin, PASSWORD)).toEqual({
-			applied: list.slice(authority).map((m) => m.version),
-		});
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -230,8 +210,8 @@ test("the shell views are dropped, but legacy shell groups stay materialized", a
 	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
 });
 
-test("the host metrics migration can run twice", async () => {
-	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
+test("the consolidated schema migration can run twice", async () => {
+	const sql = migrations().find((migration) => migration.name === "schema")!.sql;
 	for (const statement of statements(sql)) await exec(db, statement);
 });
 
@@ -1467,11 +1447,8 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
 	// Simulate deploying 0054 over existing reviews, then upgrading through 0063 and 0065 (each idempotent).
 	await exec(db, "ALTER TABLE finding_acceptances DROP COLUMN IF EXISTS accepted_by");
-	for (const name of ["dispute_rulings", "advisor_acceptances", "advisor_dispute_ruled_at"]) {
-		const sqls = statements(migrations().find((m) => m.name === name)!.sql);
-		for (const sql of sqls) await exec(db, sql);
-		for (const sql of sqls) await exec(db, sql);
-	}
+	for (const sql of statements(migrations().find((m) => m.name === "schema")!.sql)) await exec(db, sql);
+	for (const sql of statements(migrations().find((m) => m.name === "schema")!.sql)) await exec(db, sql);
 	expect(
 		await rows(
 			db,

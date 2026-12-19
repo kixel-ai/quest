@@ -3888,6 +3888,8 @@ outcomes, unique catches, and missed escapes), and `ui_pr_coverage` (each
 landed PR's sessions by host). A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
+Server administrators run `kixel-quest-sync-tree <owner/repo>` on the visibility server once per repository before webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue membership), and upstream claim refs that did not land. Enable Issues and Pull requests read permissions and issue, pull request, review and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
+
 ### Engineering dashboard
 
 Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Without them the

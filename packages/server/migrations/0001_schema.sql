@@ -615,7 +615,6 @@ DROP VIEW IF EXISTS ui_merges;
 DROP VIEW IF EXISTS ui_culprits;
 
 -- The one-row-per-key table its readers left. Pre-production, so its rows are not carried over: the import refills them.
-DROP TABLE IF EXISTS breakages;
 
 -- Collapse repeated lookups into hourly counters. No per-lookup identifiers or cache keys are stored.
 CREATE TABLE IF NOT EXISTS task_cache_events (
@@ -1626,8 +1625,5 @@ ALTER TABLE queue_landings
 	COMMENT 'The commit of every landing, including when equal to the candidate. NULL for older senders.'
 	AFTER candidate;
 
-DROP TABLE IF EXISTS otel_spans;
 
-DROP TABLE IF EXISTS breakages;
 
-DROP TABLE IF EXISTS transcripts;

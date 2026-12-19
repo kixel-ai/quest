@@ -147,7 +147,6 @@ export async function migrate(
 	const applied: number[] = [];
 	if (legacyTip) {
 		const schema = list.find((migration) => migration.version === 1)!;
-		for (const statement of statements(schema.sql)) await exec(db, statement);
 		await exec(db, "TRUNCATE TABLE schema_migrations");
 		await exec(
 			db,
