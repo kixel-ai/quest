@@ -15,8 +15,8 @@ COMMENT 'Hourly per-model throughput and duration metrics';
 CREATE OR REPLACE VIEW v_model_throughput_health AS
 WITH source AS (
  SELECT model,host,start,end,duration_ms,output_tokens,tupleElement(timing, 'active_ms') AS active_ms,role,
- start >= now64(3)-INTERVAL 2 HOUR AS recent
- FROM sessions FINAL WHERE model IS NOT NULL AND start >= now64(3)-INTERVAL 7 DAY-INTERVAL 2 HOUR AND start <= now64(3)
+ end >= now64(3)-INTERVAL 2 HOUR AS recent
+ FROM sessions FINAL WHERE model IS NOT NULL AND end >= now64(3)-INTERVAL 7 DAY-INTERVAL 2 HOUR AND end <= now64(3)
 ), grouped AS (
  SELECT model,countIf(recent AND active_ms > 0) recent_sessions,countIf(NOT recent AND active_ms > 0) baseline_sessions,
  sumIf(output_tokens,recent AND active_ms > 0)/nullIf(sumIf(active_ms,recent AND active_ms > 0)/1000,0) recent_throughput,
