@@ -1471,8 +1471,8 @@ function modelThroughput() {
 						x.degraded ? pill("Attention", "red") : "OK",
 						num(x.rt),
 						num(x.bt),
-						duration(x.rp),
-						duration(x.bp),
+						duration(x.rp == null ? null : x.rp / 1000),
+						duration(x.bp == null ? null : x.bp / 1000),
 						num(x.rn) + " / " + num(x.bn),
 					]),
 				)

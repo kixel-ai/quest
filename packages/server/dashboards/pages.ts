@@ -36,10 +36,10 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
     WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`;
 const modelThroughput = `WITH recent AS (
- SELECT model,sum(sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusive(0.5)(p50_duration_ms) p50
+ SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
  FROM v_model_throughput WHERE hour>=now()-INTERVAL 2 HOUR GROUP BY model
 ), baseline AS (
- SELECT model,sum(sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusive(0.5)(p50_duration_ms) p50
+ SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
  FROM v_model_throughput WHERE hour>=now()-INTERVAL 7 DAY AND hour<now()-INTERVAL 2 HOUR GROUP BY model
 )
 SELECT r.model m,r.n rn,r.throughput rt,r.p50 rp,b.n bn,b.throughput bt,b.p50 bp,

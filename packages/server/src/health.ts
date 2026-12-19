@@ -549,12 +549,12 @@ async function modelThroughput(
 	const rows = await select<Row>(
 		readonly,
 		`WITH recent AS (
-			SELECT model, sum(sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
-			quantileExactInclusive(0.5)(p50_duration_ms) p50
+			SELECT model, sum(active_sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
+			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
 			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
 		), baseline AS (
-			SELECT model, sum(sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
-			quantileExactInclusive(0.5)(p50_duration_ms) p50
+			SELECT model, sum(active_sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
+			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
 			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_BASELINE_DAYS} DAY
 			AND hour < now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
 		), hosts AS (
