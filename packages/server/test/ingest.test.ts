@@ -414,16 +414,16 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 	const response = await get(TOKEN);
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
 	expect(await response.json()).toEqual([
-		{ head: run.head, status: "propagated", decisions: [] },
-		{ head: run.head, status: "known", decisions },
+		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: [] },
+		{ head: run.head, status: "known", decisions, coveredStatuses: [] },
 	]);
 	// Upgraded CLIs pass `unrecorded=1` to also see pre-upload verified rows.
 	const withHistorical = await get(TOKEN, QUEST_ID, 73, "&unrecorded=1");
 	expect(withHistorical.headers.get("Cache-Control")).toBe("no-store");
 	expect(await withHistorical.json()).toEqual([
-		{ head: run.head, status: "old", decisions: null },
-		{ head: run.head, status: "propagated", decisions: [] },
-		{ head: run.head, status: "known", decisions },
+		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
+		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: [] },
+		{ head: run.head, status: "known", decisions, coveredStatuses: [] },
 	]);
 });
 
@@ -1699,9 +1699,9 @@ test("review-decisions?unrecorded=1 only adds non-open runs without recorded dec
 		expect(response.status).toBe(200);
 		return response.json();
 	};
-	expect(await get("")).toEqual([{ head: run.head, status: "open", decisions }]);
+	expect(await get("")).toEqual([{ head: run.head, status: "open", decisions, coveredStatuses: [] }]);
 	expect(await get("&unrecorded=1")).toEqual([
-		{ head: run.head, status: "old", decisions: null },
-		{ head: run.head, status: "open", decisions },
+		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
+		{ head: run.head, status: "open", decisions, coveredStatuses: [] },
 	]);
 });
