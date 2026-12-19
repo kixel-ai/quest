@@ -21,7 +21,3 @@ Implementation steps:
 ## Closes
 
 - [#2238](https://github.com/kixel-ai/quest/issues/2238)
-
-## Related
-
-- [Audit coordinator queue-wait dispatch](/quest/m1/audit-coordinator-queue-dispatch.md) - separates `#2238` queue wedges from coordinator dispatch pauses
