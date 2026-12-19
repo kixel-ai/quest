@@ -1479,7 +1479,8 @@ function modelThroughput() {
 						"Baseline",
 						"Recent p50/p90",
 						"Baseline p50/p90",
-						"Reviewing p50/p90",
+						"Recent reviewing p50/p90",
+						"Baseline reviewing p50/p90",
 						"Freshness",
 						"Sessions",
 					],
@@ -1509,6 +1510,9 @@ function modelThroughput() {
 						duration(x.rrp == null ? null : x.rrp / 1000) +
 							" / " +
 							duration(x.rrp90 == null ? null : x.rrp90 / 1000),
+						duration(x.brrp == null ? null : x.brrp / 1000) +
+							" / " +
+							duration(x.brrp90 == null ? null : x.brrp90 / 1000),
 						x.fresh ? age(x.fresh) : "—",
 						num(x.rn) + " / " + num(x.bn),
 					]),
