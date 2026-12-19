@@ -536,6 +536,7 @@ async function modelThroughput(
 		model: string;
 		status: ModelThroughput["status"];
 		degraded_since: string | null;
+		degraded_since: string | null;
 		recent_sessions: string;
 		baseline_sessions: string;
 		recent_throughput: number | null;
@@ -544,37 +545,19 @@ async function modelThroughput(
 		baseline_p50: number | null;
 		top_hosts: string[];
 		latest_at: string | null;
-		hourly: [number, string, string][];
 	};
 	const rows = await select<Row>(
 		readonly,
-		`SELECT model,status,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,recent_p50,baseline_p50,top_hosts,toUnixTimestamp64Milli(latest_at) latest_at,hourly FROM v_model_throughput_health ORDER BY model`,
+		`SELECT model,status,toUnixTimestamp64Milli(degraded_since) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,recent_p50,baseline_p50,top_hosts,toUnixTimestamp64Milli(latest_at) latest_at FROM v_model_throughput_health ORDER BY model`,
 		{},
 		signal,
 	);
 	return {
 		ok: true,
-		models: rows.map((row) => {
-			const threshold = row.baseline_throughput === null ? null : row.baseline_throughput * THROUGHPUT_DROP_RATIO;
-			const cutoff = Math.floor((Date.now() - 2 * 60 * 60 * 1000) / 3_600_000) * 3_600;
-			const degradedHours = threshold === null ? [] : row.hourly
-				.map(([hour, output, active]) => ({ hour: Number(hour), throughput: Number(output) / (Number(active) / 1000) }))
-				.filter(({ throughput }) => throughput < threshold)
-				.sort((a, b) => a.hour - b.hour);
-			let degradedSince: string | null = null;
-			const latestRecent = degradedHours.findLastIndex(({ hour }) => hour >= cutoff);
-			if (row.status === "degraded" && latestRecent >= 0) {
-				let onset = degradedHours[latestRecent]!.hour;
-				for (let i = latestRecent - 1; i >= 0; i--) {
-					if (degradedHours[i]!.hour !== onset - 3600) break;
-					onset = degradedHours[i]!.hour;
-				}
-				degradedSince = new Date(onset * 1000).toISOString();
-			}
-			return {
+		models: rows.map((row) => ({
 			model: row.model,
 			status: row.status,
-			degradedSince,
+			degradedSince: row.degraded_since === null ? null : new Date(Number(row.degraded_since)).toISOString(),
 			recent: {
 				sessions: Number(row.recent_sessions),
 				throughput: row.recent_throughput,
@@ -587,8 +570,7 @@ async function modelThroughput(
 			},
 			topHosts: row.top_hosts,
 			freshness: row.latest_at === null ? null : new Date(Number(row.latest_at)).toISOString(),
-			};
-		}),
+		})),
 	};
 }
 

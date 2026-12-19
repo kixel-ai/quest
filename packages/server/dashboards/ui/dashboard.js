@@ -487,7 +487,7 @@ function broken() {
 			issue(
 				"Model throughput",
 				e(x.m),
-				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${x.rp == null ? "—" : duration(x.rp / 1000)} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
+				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${x.rp == null ? "—" : duration(x.rp / 1000)} · ${x.since ? age(x.since) + " since" : "onset unknown"} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
 			);
 	for (const [i, h] of hosts.entries()) {
 		const alerts = [...(h.alerts ?? [])];
