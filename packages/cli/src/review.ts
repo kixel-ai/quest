@@ -5297,7 +5297,8 @@ async function reviewHead(
 				afkTurns: [...new Set([...gate.afkTurns, ...gate.lockedTurns])],
 				hardTurns: gate.lockedTurns,
 			};
-		if (committed !== undefined) return { ...unlock(gate, false), scores: {} };
+		if (committed !== undefined)
+			return { ...(gate.lockedTurns.length > 0 ? unlock(gate, false) : gate), scores: {} };
 		if (checkpointAdvise && (tiebreak?.verdict === "keep" || tiebreak?.verdict === "revise"))
 			return { ...gate, lockedTurns: [], unlockedUntilRound: round + 2 };
 		return gate;
