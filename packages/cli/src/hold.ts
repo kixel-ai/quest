@@ -37,7 +37,7 @@ import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
 import { retire } from "./retire";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
-import type { LandingCheck } from "./landed";
+import type { LandingCheck, LandingHead } from "./landed";
 import { classifyCheck } from "@kixel-ai/quest-core/github/status";
 import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-core/github/hold";
 import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
@@ -61,37 +61,75 @@ export async function take(pr: PullRequest, token: string | null, deps: GitHubDe
 	return { label: ACTIVE_LABEL, token: ours.id };
 }
 
-/**
- * While `token` holds `pr`, hand it to reviewers: drop its `## Waiting` section
- * and mark a draft ready for review. The hold stays. Without a token, mark a draft
- * ready only while no session holds it.
- */
-export async function finish(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold | null> {
+function landingHead(pr: PullRequest, snapshot: Snapshot, token: string): LandingHead {
+	const repository = `${pr.owner}/${pr.repo}`;
+	return {
+		remote: `https://github.com/${repository}.git`,
+		base: snapshot.base,
+		baseSha: snapshot.baseSha,
+		branch: snapshot.branch,
+		sha: snapshot.head,
+		token,
+		repository,
+		closing: issueReferences(snapshot.body, repository, true),
+	};
+}
+
+function changedClosures(head: LandingHead, fresh: Snapshot): boolean {
+	const closing = issueReferences(fresh.body, head.repository, true);
+	return closing.size !== head.closing.size || [...closing].some((issue) => !head.closing.has(issue));
+}
+
+/** Check the pushed head before marking a draft ready and clearing Waiting under a hold. */
+export async function finish(
+	pr: PullRequest,
+	token: string | null,
+	deps: GitHubDependencies,
+	check: LandingCheck,
+): Promise<Hold | null> {
 	const labels = new Labels(pr, deps);
-	const snapshot = await labels.read();
-	open(snapshot);
-	const markReady = () =>
-		snapshot.draft
-			? labels.github.graphql(
-					`mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }`,
-					{ id: snapshot.id },
-				)
-			: undefined;
-	if (token === null) {
-		const label = snapshot.labels[0];
-		if (label !== undefined) throw new Refusal(holder(snapshot, label, deps.now()));
-		validCausedBy(snapshot);
-		await markReady();
+	const ownership = (pull: Snapshot) => {
+		open(pull);
+		if (token !== null) return keep(pull, token, deps.now());
+		// The starter can ready its own draft without taking a label.
+		const label = pull.labels[0];
+		if (label !== undefined) throw new Refusal(holder(pull, label, deps.now()));
 		return null;
-	}
-	const hold = keep(snapshot, token, deps.now());
-	return holding(hold, async () => {
+	};
+	const snapshot = await labels.read();
+	const hold = ownership(snapshot);
+	const ready = async () => {
 		validCausedBy(snapshot);
-		if (handedBack(snapshot.body)) {
-			await updatePull(labels.github, snapshot.id, { title: null, body: withoutHandBack(snapshot.body) });
-		}
-		await markReady();
-	});
+		const head = landingHead(pr, snapshot, deps.token);
+		const findings = await check(head);
+		if (findings.length)
+			throw new Refusal(
+				`${snapshot.url} head ${head.sha} fails quest check against ${head.base}:\n${findings.map(formatFinding).join("\n")}\nfix the PR, then run quest ready again`,
+			);
+		const fresh = await labels.read();
+		ownership(fresh);
+		validCausedBy(fresh);
+		if (
+			fresh.head !== head.sha ||
+			fresh.branch !== head.branch ||
+			fresh.base !== head.base ||
+			fresh.baseSha !== head.baseSha ||
+			changedClosures(head, fresh)
+		)
+			throw new Refusal(
+				`${snapshot.url} head, base, or issue closing keywords changed during quest check. Refresh the PR and run quest ready again`,
+			);
+		if (hold && handedBack(fresh.body))
+			await updatePull(labels.github, fresh.id, { title: null, body: withoutHandBack(fresh.body) });
+		if (fresh.draft)
+			await labels.github.graphql(
+				`mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }`,
+				{ id: fresh.id },
+			);
+	};
+	if (hold) return holding(hold, ready);
+	await ready();
+	return null;
 }
 
 /**
@@ -181,15 +219,9 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	unheld(snapshot, undefined, deps.now());
 	validCausedBy(snapshot);
 	settledAfk(snapshot);
-	const slug = `${pr.owner}/${pr.repo}`;
-	const closing = issueReferences(snapshot.body, slug, true);
+	const head = { ...landingHead(pr, snapshot, deps.token), sha };
 	const sameClosingInput = (fresh: Snapshot) => {
-		const nowClosing = fresh.body === snapshot.body ? closing : issueReferences(fresh.body, slug, true);
-		if (
-			closing.size !== nowClosing.size ||
-			[...nowClosing].some((issue) => !closing.has(issue)) ||
-			(closing.size > 0 && fresh.baseSha !== snapshot.baseSha)
-		) {
+		if (changedClosures(head, fresh) || (head.closing.size > 0 && fresh.baseSha !== snapshot.baseSha)) {
 			throw new Refusal(
 				`${snapshot.url} changed the issue closing keywords or moved the base during quest check. Land it again`,
 			);
@@ -237,16 +269,6 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 				`${snapshot.url}'s PR body changed while landing was checked; run quest review on it, then land it again`,
 			);
 	}
-	const head = {
-		remote: `https://github.com/${pr.owner}/${pr.repo}.git`,
-		base: snapshot.base,
-		baseSha: snapshot.baseSha,
-		branch: snapshot.branch,
-		sha,
-		token: deps.token,
-		repository: slug,
-		closing,
-	};
 	const findings = await request.check(head);
 	if (findings.length > 0)
 		throw new Refusal(

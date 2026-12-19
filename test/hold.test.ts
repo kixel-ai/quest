@@ -18,7 +18,10 @@ import { Refusal } from "../packages/core/src/core";
 import * as landedModule from "../packages/cli/src/landed";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
-// `quest merge` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
+import { GitHubWrites } from "../packages/cli/src/writes";
+
+const realCheck = landedModule.landingCheck;
+// `quest merge` and `quest ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
 mock.module("../packages/cli/src/landed", () => ({
 	...landedModule,
 	landingCheck: () => async () => [],
@@ -570,12 +573,96 @@ describe("taking a PR", () => {
 });
 
 describe("ready", () => {
+	test("checks committed objects against the stacked base even after a local quest deletion", async () => {
+		const dir = repository();
+		const pull = new FakePull();
+		const path = pull.branch + ".md";
+		const goal = "## Goal\n\nWork.\n";
+		const quest =
+			"# [S] Example\n\n" + goal + "\n## Closes\n\n- [#9](https://github.com/example/project/issues/9)\n";
+		commit(dir, { "quest/README.md": "# Project\n\n" + goal, "quest/m0/README.md": "# First\n\n" + goal });
+		pull.baseRef = "stack";
+		git(dir, "switch", "-c", pull.baseRef);
+		pull.base = commit(dir, { [path]: quest });
+		pull.head = commit(dir, {});
+		git(dir, "rm", path);
+		const check = realCheck(dir);
+		const writes = new GitHubWrites(pull.deps(), (head) => check({ ...head, remote: dir }));
+		pull.draft = true;
+		pull.body = "Summary.\n\n## Waiting\n\n- Pick one.";
+		for (const held of [false, true]) {
+			const token = held ? pull.label("quest:active")! : null;
+			const reason = await refused(writes.ready(PR, token));
+			expect(reason).toContain(`${URL_} head ${pull.head} fails quest check against stack`);
+			expect(reason).toContain("neither deletes nor edits");
+			if (token) expect(reason).toContain(`as token ${token}`);
+			expect(pull.writes).toEqual([]);
+		}
+		const token = pull.events[0].id;
+		pull.head = commit(dir, { [path]: quest.replace("Work.", "Remainder.") });
+		pull.body = "Fixes #9";
+		expect(await refused(writes.ready(PR, token))).toContain("survives the merge");
+		expect(pull.writes).toEqual([]);
+		pull.body = "Summary.";
+		await writes.ready(PR, token);
+		expect(pull.draft).toBe(false);
+		pull.head = commit(dir, { [path]: null });
+		pull.draft = true;
+		await writes.ready(PR, token);
+		expect(pull.draft).toBe(false);
+	});
+
+	test.each(["feature", "quest-plan/x", "quest-import/x", "quest/m0/absent"])(
+		"allows %s without editing a quest",
+		async (branch) => {
+			const dir = repository();
+			const pull = new FakePull();
+			pull.branch = branch;
+			pull.draft = true;
+			pull.base = commit(dir, { "quest/README.md": "# Project\n\n## Goal\n\nWork.\n" });
+			pull.head = commit(dir, {});
+			await finish(PR, null, pull.deps(), (head) => realCheck(dir)({ ...head, remote: dir }));
+			expect(pull.draft).toBe(false);
+		},
+	);
+
+	test.each([
+		{ head: FORK },
+		{ base: FORK },
+		{ baseRef: "release" },
+		{ branch: "quest/other" },
+		{ body: "Fixes #9" },
+	])("refuses changed inputs %j before writing", async (change) => {
+		const pull = new FakePull();
+		pull.draft = true;
+		const reason = await refused(
+			finish(PR, null, pull.deps(), async () => {
+				Object.assign(pull, change);
+				return [];
+			}),
+		);
+		expect(reason).toContain("during quest check");
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("uses the latest body and draft state after checking", async () => {
+		const pull = new FakePull();
+		pull.draft = true;
+		await finish(PR, pull.label("quest:active")!, pull.deps(), async () => {
+			pull.body = "Updated.\n\n## Waiting\n\n- Pick one.";
+			pull.draft = false;
+			return [];
+		});
+		expect(pull.body.trim()).toBe("Updated.");
+		expect(pull.writes).toEqual(["edit body"]);
+	});
+
 	test("drops the Waiting section and marks the draft ready, keeping the hold", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.\n\n## Validation\n\nTests pass.";
 		const hold = await take(PR, null, pull.deps());
-		expect(await finish(PR, hold!.token, pull.deps())).toEqual(hold);
+		expect(await finish(PR, hold!.token, pull.deps(), clean)).toEqual(hold);
 		expect(pull.body).toBe("Summary.\n\n## Validation\n\nTests pass.");
 		expect(pull.draft).toBe(false);
 		expect(pull.labels).toEqual(["quest:active"]);
@@ -586,7 +673,7 @@ describe("ready", () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.";
-		expect(await finish(PR, null, pull.deps())).toBeNull();
+		expect(await finish(PR, null, pull.deps(), clean)).toBeNull();
 		expect(pull.draft).toBe(false);
 		expect(pull.body).toBe("Summary.\n\n## Waiting\n\n1. Pick one.");
 		expect(pull.writes).toEqual(["markPullRequestReadyForReview"]);
@@ -597,7 +684,7 @@ describe("ready", () => {
 		await take(PR, null, pull.deps());
 		pull.draft = true;
 		const writes = pull.writes.length;
-		expect(await refused(finish(PR, null, pull.deps()))).toContain("is held by quest:active");
+		expect(await refused(finish(PR, null, pull.deps(), clean))).toContain("is held by quest:active");
 		expect(pull.draft).toBe(true);
 		expect(pull.writes).toHaveLength(writes);
 	});
@@ -2236,7 +2323,7 @@ describe("Caused by finder validation in ready and merge --land", () => {
 		held.draft = true;
 		held.body = `## Waiting\n\n- Maintainer: pick\n\n${body}`;
 		const token = held.label("quest:active")!;
-		const heldReason = await refused(finish(PR, token, held.deps()));
+		const heldReason = await refused(finish(PR, token, held.deps(), clean));
 		expect(heldReason).toContain(detail);
 		expect(heldReason).toContain(`holds quest:active as token ${token}`);
 		expect(held.draft).toBe(true);
@@ -2245,7 +2332,7 @@ describe("Caused by finder validation in ready and merge --land", () => {
 		const unheld = new FakePull();
 		unheld.draft = true;
 		unheld.body = body;
-		const unheldReason = await refused(finish(PR, null, unheld.deps()));
+		const unheldReason = await refused(finish(PR, null, unheld.deps(), clean));
 		expect(unheldReason).toContain(line);
 		expect(unheldReason).toContain(detail);
 		expect(unheld.draft).toBe(true);
@@ -2300,7 +2387,7 @@ describe("Caused by finder validation in ready and merge --land", () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		pull.body = noCulprit;
-		await finish(PR, null, pull.deps());
+		await finish(PR, null, pull.deps(), clean);
 		expect(pull.draft).toBe(false);
 		pull.writes.length = 0;
 		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
@@ -2336,7 +2423,7 @@ describe("AFK (unsure) decisions in merge --land", () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		pull.body = unsure;
-		await finish(PR, null, pull.deps());
+		await finish(PR, null, pull.deps(), clean);
 		expect(pull.draft).toBe(false);
 	});
 

@@ -1413,6 +1413,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Hand a PR this session holds to reviewers: remove the body's Waiting section and mark a " +
 				"draft ready for review. Refuses a PR whose ## Caused by section names a culprit without an allowed finder. " +
+				"Before writing, it runs the landing quest check on the fetched head and base, including issue closures. " +
+				"A quest/* branch must delete or edit its quest if present at the merge base and may only add moves or rollovers. " +
 				"The hold stays; it prints the token again. Without a token, it only marks " +
 				`a draft ready, refusing while any session holds the PR, and prints nothing.\n\n${OWNERSHIP}`,
 		)

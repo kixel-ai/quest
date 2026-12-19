@@ -844,6 +844,11 @@ GitHub lands it. With ingest configured, successful picks queue for
 `quest ready 128` without a token only marks a draft ready, refusing while any
 session holds it, for a draft its starter reviewed without taking a hold.
 
+Before writing, `quest ready` runs the same quest and issue closure checks as
+`quest merge --land` on the fetched PR head and base. A `quest/*` branch must
+delete or edit its quest if it existed at the merge base. Local edits do not
+count. Landing repeats the checks.
+
 A taken PR carries the `quest:active` label while an agent works on it.
 Sessions often share a GitHub account, so taking it prints a hold token: the
 ID of the timeline event that added the label. Every command refuses while a

@@ -32,7 +32,7 @@ const THREAD = `query($id: ID!) {
 export class GitHubWrites implements ForgeWrites {
 	readonly #github: GitHub;
 
-	/** `check` is the quest check a pick runs on the head first; see `land`. */
+	/** `check` is the quest check run before readying or landing a head. */
 	constructor(
 		private readonly deps: GitHubDependencies,
 		private readonly check: LandingCheck,
@@ -103,7 +103,7 @@ export class GitHubWrites implements ForgeWrites {
 	}
 
 	ready(pull: PullRequest, token: string | null): Promise<Hold | null> {
-		return finish(pull, token, this.deps);
+		return finish(pull, token, this.deps, this.check);
 	}
 
 	release(pull: PullRequest, token: string): Promise<Hold> {
