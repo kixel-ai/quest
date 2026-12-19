@@ -36,13 +36,17 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
     WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`;
 const modelThroughput = `WITH recent AS (
- SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
+ SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50,
+ quantileExactInclusiveMerge(0.9)(p90_duration_state) p90,quantileExactInclusiveMerge(0.5)(reviewing_p50_duration_state) reviewing_p50,
+ quantileExactInclusiveMerge(0.9)(reviewing_p90_duration_state) reviewing_p90,max(latest_at) latest_at
  FROM v_model_throughput WHERE hour>=now()-INTERVAL 2 HOUR GROUP BY model
 ), baseline AS (
- SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
+ SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50,
+ quantileExactInclusiveMerge(0.9)(p90_duration_state) p90,quantileExactInclusiveMerge(0.5)(reviewing_p50_duration_state) reviewing_p50,
+ quantileExactInclusiveMerge(0.9)(reviewing_p90_duration_state) reviewing_p90,max(latest_at) latest_at
  FROM v_model_throughput WHERE hour>=now()-INTERVAL 7 DAY AND hour<now()-INTERVAL 2 HOUR GROUP BY model
 )
-		SELECT r.model m,r.n rn,r.throughput rt,r.p50 rp,b.n bn,b.throughput bt,b.p50 bp,r.latest_at fresh,
+		SELECT r.model m,r.n rn,r.throughput rt,r.p50 rp,r.p90 r90,r.reviewing_p50 rrp,r.reviewing_p90 rrp90,b.n bn,b.throughput bt,b.p50 bp,b.p90 b90,b.reviewing_p50 brp,b.reviewing_p90 brrp,r.latest_at fresh,
  toBool(r.n>=10 AND b.n>=10 AND r.throughput<0.35*b.throughput) degraded
 FROM recent r INNER JOIN baseline b USING(model) ORDER BY degraded DESC,r.model`;
 const plans = `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,

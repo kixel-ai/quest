@@ -483,7 +483,12 @@ function broken() {
 	if (D.stalePRs[0]?.total > D.stalePRs.length)
 		issue("Stale PRs", "Over 7 days", `Showing the oldest ${D.stalePRs.length} of ${num(D.stalePRs[0].total)}`);
 	for (const x of D.modelThroughput ?? [])
-		if (x.degraded) issue("Model throughput", e(x.m), `${num(x.rt)} tok/active s vs ${num(x.bt)} baseline`);
+		if (x.degraded)
+			issue(
+				"Model throughput",
+				e(x.m),
+				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${duration(x.rp / 1000)} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
+			);
 	for (const [i, h] of hosts.entries()) {
 		const alerts = [...(h.alerts ?? [])];
 		if (h.s === "missing" || h.s === "stale" || h.s === "no heartbeat")
@@ -1465,14 +1470,32 @@ function modelThroughput() {
 		"Throughput & duration · 2h vs prior 7d",
 		rows.length
 			? table(
-					["Model", "Status", "Recent tok/active s", "Baseline", "Recent p50", "Baseline p50", "Sessions"],
+					[
+						"Model",
+						"Status",
+						"Recent tok/active s",
+						"Baseline",
+						"Recent p50/p90",
+						"Baseline p50/p90",
+						"Reviewing p50/p90",
+						"Freshness",
+						"Sessions",
+					],
 					rows.map((x) => [
 						e(x.m),
 						x.degraded ? pill("Attention", "red") : "OK",
 						num(x.rt),
 						num(x.bt),
-						duration(x.rp == null ? null : x.rp / 1000),
-						duration(x.bp == null ? null : x.bp / 1000),
+						duration(x.rp == null ? null : x.rp / 1000) +
+							" / " +
+							duration(x.r90 == null ? null : x.r90 / 1000),
+						duration(x.bp == null ? null : x.bp / 1000) +
+							" / " +
+							duration(x.b90 == null ? null : x.b90 / 1000),
+						duration(x.rrp == null ? null : x.rrp / 1000) +
+							" / " +
+							duration(x.rrp90 == null ? null : x.rrp90 / 1000),
+						x.fresh ? age(x.fresh) : "—",
 						num(x.rn) + " / " + num(x.bn),
 					]),
 				)
