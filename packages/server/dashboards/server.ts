@@ -102,7 +102,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 			entries.map(async ([key, sql]) => {
 				data[key] = await query(sql, params).catch((error: unknown) => {
 					if (page !== "attention" || (key !== "gaps" && key !== "modelThroughput")) throw error;
-					console.error("Dashboard stream health read failed", error);
+					console.error(`Dashboard ${key} read failed`, error);
 					return null;
 				});
 			}),

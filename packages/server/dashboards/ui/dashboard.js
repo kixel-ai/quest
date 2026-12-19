@@ -465,6 +465,8 @@ function broken() {
 				projectLink(x.r, "queue"),
 				`${e(x.base)} · ${num(x.depth)} in queue · ${age(x.x)} ago`,
 			);
+		if (D.modelThroughput === null)
+			issue("Throughput", navLink("#models/spend", "Models"), "Model throughput unavailable");
 	}
 	for (const x of D.wastedChurn)
 		issue(
@@ -1491,7 +1493,7 @@ function modelThroughput() {
 						)}</div>`,
 						x.degraded
 							? pill("Degraded", "red")
-							: x.rn === 0
+							: Number(x.rn) === 0
 								? mark("Quiet", "muted")
 								: x.status === "insufficient-data"
 									? mark("Low sample", "muted")
