@@ -29,9 +29,6 @@ let
         ../packages/core
         ../packages/protocol/package.json
         ../packages/protocol/src
-        # The host-local sync-tree command bundles the server's readers, kept in this directory so an import
-        # between them needs no list here.
-        ../packages/server/src/shared
         ../assets
       ];
     };

@@ -126,8 +126,8 @@ runCommand "kixel-quest-server-check"
     start
     grep -q "^schema is current" $log || fail "the restart found the schema out of date"
     # The backfill's entry point loads and parses its arguments.
-    refused=$(kixel-quest-backfill --bogus 2>&1 || true)
-    [[ $refused == *"usage: backfill"* ]] || fail "the backfill accepted --bogus: $refused"
+    refused=$(kixel-quest-sync-tree --bogus 2>&1 || true)
+    [[ $refused == *"Usage: kixel-quest-sync-tree"* ]] || fail "the backfill accepted --bogus: $refused"
     # As does the breakage override's, so every entry point's imports resolve in the package.
     override=$(kixel-quest-breakage-override 2>&1 || true)
     [[ $override == *"Usage: kixel-quest-breakage-override"* ]] || fail "the breakage override did not load: $override"

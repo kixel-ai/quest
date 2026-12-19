@@ -23,6 +23,8 @@ export const READONLY_USER = "quest_ro";
 
 // A file URL rather than Bun's `import.meta.dir`, so the CLI suite, which runs on every host, can load the real migrations.
 const DIRECTORY = fileURLToPath(new URL("../migrations", import.meta.url));
+const PRE_SQUASH_VERSION = 66;
+const PRE_SQUASH_CHECKSUM = "bd0395167dd309fd8962846629f0e18f27758c8eae4e79125bbc2be3ef62429e";
 
 /** One migration file. */
 interface Migration {
@@ -35,7 +37,7 @@ interface Migration {
 /** The migrations in `directory`, in version order, failing on a malformed name or a repeated version. */
 export function migrations(directory = DIRECTORY): Migration[] {
 	const list = readdirSync(directory)
-		.filter((file) => file.endsWith(".sql"))
+		.filter((file) => /^\d{4}_[a-z0-9_]+\.sql$/.test(file))
 		.map((file) => {
 			const match = /^(\d{4})_([a-z0-9_]+)\.sql$/.exec(file);
 			if (match === null) throw new Error(`${file}: a migration is named NNNN_name.sql`);
@@ -52,6 +54,11 @@ export function migrations(directory = DIRECTORY): Migration[] {
 		if (migration.version !== i + 1) throw new Error(`migration ${i + 1} is missing or repeated`);
 	});
 	return list;
+}
+
+/** The plain views, refreshed on every startup rather than tracked as immutable migrations. */
+export function views(directory = DIRECTORY): string[] {
+	return statements(readFileSync(join(directory, "views.sql"), "utf8"));
 }
 
 /**
@@ -136,14 +143,30 @@ export async function migrate(
 			)
 		).map((row) => [row.version, row.checksum]),
 	);
-	for (const [version, checksum] of done) {
-		const migration = list.find((m) => m.version === version);
-		if (migration === undefined)
-			throw new Error(`the database holds migration ${version}, which this server lacks`);
-		if (migration.checksum !== checksum)
-			throw new Error(`migration ${version}_${migration.name} changed after it was applied; add a new migration`);
-	}
+	const legacyTip = done.size === PRE_SQUASH_VERSION && done.get(PRE_SQUASH_VERSION) === PRE_SQUASH_CHECKSUM;
 	const applied: number[] = [];
+	if (legacyTip) {
+		const schema = list.find((migration) => migration.version === 1)!;
+		for (const statement of statements(schema.sql)) await exec(db, statement);
+		await exec(db, "TRUNCATE TABLE schema_migrations");
+		await exec(
+			db,
+			`INSERT INTO schema_migrations (version, name, checksum) VALUES (1, '${schema.name}', '${schema.checksum}')`,
+		);
+		done.clear();
+		done.set(1, schema.checksum);
+		applied.push(1);
+	} else {
+		for (const [version, checksum] of done) {
+			const migration = list.find((m) => m.version === version);
+			if (migration === undefined)
+				throw new Error(`the database holds migration ${version}, which this server lacks`);
+			if (migration.checksum !== checksum)
+				throw new Error(
+					`migration ${version}_${migration.name} changed after it was applied; add a new migration`,
+				);
+		}
+	}
 	for (const migration of list) {
 		if (done.has(migration.version)) continue;
 		for (const statement of statements(migration.sql)) await exec(db, statement);
@@ -153,6 +176,7 @@ export async function migrate(
 		);
 		applied.push(migration.version);
 	}
+	for (const statement of views()) await exec(db, statement);
 	// Keep the password out of both the statement and ClickHouse's query log.
 	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
 	for (const statement of readerStatements(hash)) await exec(db, statement);

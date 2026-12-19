@@ -3888,19 +3888,6 @@ outcomes, unique catches, and missed escapes), and `ui_pr_coverage` (each
 landed PR's sessions by host). A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
-The `transcripts` table holds the session transcripts hosts upload, one line
-per row, which every query token can read and which never expire. A session
-can outgrow those limits, so read it a page at a time by `(file,
-byte_offset)`, and bound a search by `repository_id` and `session`, as the
-table's comment in `quest query --schema` shows.
-
-Server administrators run `quest sync-tree <owner/repo>` on the visibility server once per repository before
-webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
-tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue
-membership), and upstream claim refs that did not land. Enable Issues and Pull requests read permissions and
-issue, pull request, review and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the
-import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
-
 ### Engineering dashboard
 
 Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Without them the
@@ -3955,7 +3942,7 @@ decision file to retry it verbatim. Read `v_breakages`, `v_pr_cost`,
 `v_model_cells`, or `v_escaped_bugs` for the result.
 
 The flake's `server` package is what a host runs: `kixel-quest-server`, configured by the environment
-[`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import of the frozen R2 mirror.
+[`packages/server/src/main.ts`](packages/server/src/main.ts) lists.
 
 ## Headless agents
 

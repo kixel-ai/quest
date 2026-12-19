@@ -1,1 +1,0 @@
-ALTER TABLE decisions DROP COLUMN IF EXISTS disputes;

@@ -7,6 +7,7 @@ import { type Identity, id, identity, observation } from "./repositories";
 import { seedIssues } from "./issues";
 import { releaseEvent, writePins } from "./releases";
 import { pullRow } from "./webhook";
+import { DATABASE } from "../migrate";
 
 /** Snapshot a pushed SHA, preserving the first delivery unless a seed refreshes the tree. */
 export async function snapshot(
@@ -54,7 +55,7 @@ export async function syncTree(repository: string) {
 		url: process.env.CLICKHOUSE_URL || "http://127.0.0.1:8123",
 		user: process.env.CLICKHOUSE_USER || "default",
 		password: process.env.CLICKHOUSE_PASSWORD ?? "",
-		database: "quest",
+		database: DATABASE,
 	};
 	const gh = await github(Number(process.env.GITHUB_APP_ID), process.env.GITHUB_APP_PRIVATE_KEY ?? "");
 	const installation = await gh.app(`/repos/${repository}/installation`, "GET");
@@ -110,4 +111,10 @@ export async function syncTree(repository: string) {
 	}
 	if (branches.length) await insert(db, "claim_branches", branches);
 	await snapshot(db, self, sha, string(meta.pushed_at), token, { force: true });
+}
+
+if (import.meta.main) {
+	const [repository] = process.argv.slice(2);
+	if (repository === undefined || repository === "--help") console.log("Usage: kixel-quest-sync-tree <owner/repo>");
+	else await syncTree(repository);
 }

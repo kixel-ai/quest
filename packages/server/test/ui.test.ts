@@ -14,7 +14,6 @@ import { pages } from "../dashboards/pages";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { BACKFILL_HOST } from "../src/backfill";
 import { STALE_MINUTES } from "../src/health";
 import { concurrent, sharedClickHouse } from "./clickhouse";
 import {
@@ -1468,7 +1467,7 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		session({
 			repository: "health/backfill",
 			session: "cover-4",
-			host: BACKFILL_HOST,
+			host: "r2-backfill",
 		}),
 	]);
 	// A row the backfill imported never reads as the stream's latest arrival.
