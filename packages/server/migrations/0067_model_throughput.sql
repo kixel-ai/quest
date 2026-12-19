@@ -32,7 +32,8 @@ WITH source AS (
  groupArrayIf(host,recent) hosts,max(end) latest_at FROM source GROUP BY model
 ), hourly_source AS (
  SELECT model,toStartOfHour(start) hour,
- sumIf(output_tokens,active_ms > 0) output_tokens,sumIf(active_ms,active_ms > 0) active_ms
+ sumIf(output_tokens,tupleElement(timing, 'active_ms') > 0) output_tokens,
+ sumIf(tupleElement(timing, 'active_ms'),tupleElement(timing, 'active_ms') > 0) active_ms
  FROM sessions FINAL
  WHERE model IS NOT NULL AND start >= now() - INTERVAL 7 DAY AND start <= now()
  GROUP BY model,hour
