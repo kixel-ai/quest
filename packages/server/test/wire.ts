@@ -17,7 +17,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	queue: "commit";
-	reviews: "risk" | "coveredStatuses";
+	reviews: "risk";
 };
 
 /**
@@ -318,6 +318,7 @@ export const CANONICAL = {
 					base: { ref: "main", sha: sha(2) },
 					outcome: "findings accepted",
 					acceptedBy: "advisor",
+					coveredStatuses: [],
 					decisions: [
 						{
 							path: "a.ts",
