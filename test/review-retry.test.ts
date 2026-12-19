@@ -396,7 +396,6 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 		);
 	flag("Legacy");
 	expect((await run()).code).toBe(0);
-	const legacyHead = git(repo, "rev-parse", "HEAD");
 	const legacyStatus = writes.posts.at(-1)!.runs[0]!.status!;
 	// Add a second commit with a complete decision upload.
 	write(repo, "src/lib.ts", "export const v = 2;\n");
@@ -419,18 +418,19 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 					head,
 					status,
 					decisions: status && historical.has(status) ? null : decisions,
+					coveredStatuses:
+						writes.posts.flatMap((post) => post.runs).find((run) => run.status === status)
+							?.coveredStatuses ?? [],
 				})),
 		);
 	});
-	// Historical pre-upload row alongside a complete newer upload in a fresh checkout.
+	// A later verified run explicitly carries the historical status.
 	forget();
 	stubEnv("FAKE_REPLY", PASS);
 	const historicalRun = await run();
 	expect(historicalRun.code, historicalRun.stderr).toBe(0);
-	expect(historicalRun.stdout).toContain("decision list incomplete");
-	expect(historicalRun.stdout).toContain(
-		`historical pre-upload review(s) without recorded decisions: ${legacyHead} (${legacyStatus})`,
-	);
+	expect(historicalRun.stdout).not.toContain("decision list incomplete");
+	expect(historicalRun.stdout).not.toContain("historical pre-upload");
 	expect(historicalRun.stdout).not.toContain("missing verified upload");
 	expect(historicalRun.stdout).toContain("pick,second src/lib.ts:1 Current");
 	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
@@ -439,9 +439,7 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 	missing.add(currentStatus);
 	const bothRun = await run();
 	expect(bothRun.code, bothRun.stderr).toBe(0);
-	expect(bothRun.stdout).toContain(
-		`historical pre-upload review(s) without recorded decisions: ${legacyHead} (${legacyStatus})`,
-	);
+	expect(bothRun.stdout).not.toContain("historical pre-upload");
 	expect(bothRun.stdout).toContain(`missing verified upload(s): ${currentHead} (${currentStatus})`);
 	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
 });
