@@ -161,9 +161,6 @@ export class UnansweredError extends ReviewInputError {
  * `reason` is the short form the review record names it by.
  */
 export class ReviewerUnavailableError extends Error {
-	/** The seat whose reviewer could not run, when it is not the pick. */
-	seat?: ExtraSeat;
-
 	constructor(
 		readonly harness: HarnessName,
 		readonly reason: string,
@@ -5096,47 +5093,88 @@ async function reviewHead(
 	let planned = plan(seat());
 	let done: Seated[];
 	let replay: Reviewed["moved"];
-	for (;;) {
-		// A carry has one source diff. Never mix rounds read on different heads in one upload.
-		const source = planned.seats[0]?.session?.rounds.at(-1);
-		if (
-			source &&
-			source.head !== head &&
-			planned.seats.length === REVIEWS[level].seats &&
-			(pull === undefined || writerPR) &&
-			tallies.every((tally) => openCount(tally) === 0) &&
-			!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
-			planned.seats.every((seat) => {
-				const previous = seat.session?.rounds.at(-1);
-				return (
-					previous?.head === source.head &&
-					previous.mergeBase === source.mergeBase &&
-					previous.findings.length === 0 &&
-					previous.accepted === undefined &&
-					seat.session!.given.body === given.body &&
-					openFindings(seat.session!.last).length === 0 &&
-					matchesSeat(shared, seat)
-				);
-			}) &&
-			present(root, source.mergeBase) &&
-			rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
-		) {
-			replay = { head: source.head, mergeBase: source.mergeBase };
-			done = planned.seats.map(({ session }) => ({
-				session: session!,
-				round: {
-					...session!.last,
-					size: sized.size,
-					sizeFrom: sized.from,
-					usage: [],
-					unchanged: true,
-				},
-			}));
-			break;
-		}
+	// A carry has one source diff. Never mix rounds read on different heads in one upload.
+	const source = planned.seats[0]?.session?.rounds.at(-1);
+	if (
+		source &&
+		source.head !== head &&
+		planned.seats.length === REVIEWS[level].seats &&
+		(pull === undefined || writerPR) &&
+		tallies.every((tally) => openCount(tally) === 0) &&
+		!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
+		planned.seats.every((seat) => {
+			const previous = seat.session?.rounds.at(-1);
+			return (
+				previous?.head === source.head &&
+				previous.mergeBase === source.mergeBase &&
+				previous.findings.length === 0 &&
+				previous.accepted === undefined &&
+				seat.session!.given.body === given.body &&
+				openFindings(seat.session!.last).length === 0 &&
+				matchesSeat(shared, seat)
+			);
+		}) &&
+		present(root, source.mergeBase) &&
+		rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
+	) {
+		replay = { head: source.head, mergeBase: source.mergeBase };
+		done = planned.seats.map(({ session }) => ({
+			session: session!,
+			round: {
+				...session!.last,
+				size: sized.size,
+				sizeFrom: sized.from,
+				usage: [],
+				unchanged: true,
+			},
+		}));
+	} else {
 		try {
-			done = await runSeats({ ...shared, level, routing }, planned.seats, options.responses, options.signal);
-			break;
+			done = await runSeats(
+				{ ...shared, level, routing },
+				planned.seats,
+				options.responses,
+				options.signal,
+				(failedSeat, error) => {
+					if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
+						down.set(error.harness, error);
+					passedOver.set(canonicalModel(failedSeat.reviewer.model), error);
+					const seated = seat();
+					const reviewer = seated.find(
+						(each) =>
+							!planned.seats.some(
+								(current) => current !== failedSeat && sameModel(current.reviewer.model, each.model),
+							),
+					);
+					if (reviewer === undefined) throw new ReviewOutageError(level, skipped, messages);
+					const failedRound = failedSeat.session?.rounds.at(-1);
+					const carried =
+						failedRound !== undefined &&
+						(failedRound.findings.length > 0 || failedSeat.session!.reviewer === reviewer.harness)
+							? failedSeat.session
+							: undefined;
+					const session =
+						carried ??
+						sessions.find(
+							(each) =>
+								each.reviewer === reviewer.harness &&
+								each.seat === failedSeat.seat &&
+								!planned.seats.some((current) => current.session === each),
+						);
+					const replacement: Seat = {
+						reviewer,
+						...(failedSeat.seat && { seat: failedSeat.seat }),
+						first: session === undefined ? 1 : firsts.get(session)!,
+						...(session && { session }),
+					};
+					planned = {
+						...planned,
+						seats: planned.seats.map((each) => (each === failedSeat ? replacement : each)),
+						kept: planned.kept.filter((each) => each !== session),
+					};
+					return replacement;
+				},
+			);
 		} catch (error) {
 			if (error instanceof SeatFailure) {
 				// A seat failing once others were passed over leaves too few reviewers, so the run is an outage naming
@@ -5149,14 +5187,7 @@ async function reviewHead(
 					[...messages, error.summary],
 				);
 			}
-			if (!(error instanceof ReviewerUnavailableError)) throw error;
-			if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
-				down.set(error.harness, error);
-			passedOver.set(
-				canonicalModel(planned.seats.find((each) => each.seat === error.seat)!.reviewer.model),
-				error,
-			);
-			planned = plan(seat());
+			throw error;
 		}
 	}
 	const { seats, kept } = planned;
@@ -5889,18 +5920,20 @@ class SeatFailure extends Error {
 }
 
 /**
- * Every seat's round at once, none spending a turn until every seat's CLI is ready, and the first failure stopping the
- * others and failing the whole.
+ * Every seat's round at once, none spending a turn until every seat's CLI is ready. Recoverable seat outages replace
+ * only their own seat, while failures that invalidate the run stop every in-flight reviewer.
  */
 async function runSeats(
 	shared: Omit<Shared, "signal" | "ready">,
 	seats: Seat[],
 	responses: string | undefined,
 	stop: AbortSignal | undefined,
+	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
 ): Promise<Seated[]> {
 	const controller = new AbortController();
 	const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
 	let waiting = seats.length;
+	let released = false;
 	let release = () => {};
 	const all = new Promise<void>((resolve) => {
 		release = resolve;
@@ -5911,30 +5944,54 @@ async function runSeats(
 	});
 	stopped.catch(() => {});
 	const ready = () => {
-		if (--waiting === 0) release();
+		if (signal.aborted) return Promise.reject(signal.reason);
+		if (!released && --waiting === 0) {
+			released = true;
+			release();
+		}
 		return Promise.race([all, stopped]);
 	};
 	const results = await Promise.allSettled(
 		seats.map((seat) =>
-			reviewWith({ ...shared, signal, ready }, seat, responses).catch((error: unknown) => {
-				// The seats it stops may reject with this same error, which must keep naming the seat that failed.
-				if (controller.signal.aborted) throw error;
-				if (error instanceof UnreviewedError && error.reason === "reviewed=false")
-					error = new ReviewDeclinedError(seat.reviewer.harness, error.message, error.rationale);
-				if (error instanceof ReviewerUnavailableError) error.seat = seat.seat;
-				// A policy refusal ends the run whatever else could not run.
-				else if (
-					!stop?.aborted &&
-					((error instanceof ReviewFailure && !(error instanceof ProviderRefusal)) ||
-						error instanceof UnreviewedError)
-				)
-					error = new SeatFailure(seat, error);
-				controller.abort(error);
-				throw error;
-			}),
+			(async () => {
+				let current = seat;
+				for (;;) {
+					try {
+						return await reviewWith({ ...shared, signal, ready }, current, responses);
+					} catch (error: unknown) {
+						// The seats it stops may reject with this same error, which must keep naming the seat that failed.
+						if (controller.signal.aborted) throw error;
+						if (error instanceof UnreviewedError && error.reason === "reviewed=false")
+							error = new ReviewDeclinedError(current.reviewer.harness, error.message, error.rationale);
+						if (error instanceof ReviewerUnavailableError) {
+							if (stop?.aborted) {
+								controller.abort(stop.reason);
+								throw stop.reason;
+							}
+							try {
+								current = replace(current, error);
+							} catch (replacement) {
+								controller.abort(replacement);
+								throw replacement;
+							}
+							continue;
+						}
+						// A policy refusal ends the run whatever else could not run.
+						if (
+							!stop?.aborted &&
+							((error instanceof ReviewFailure && !(error instanceof ProviderRefusal)) ||
+								error instanceof UnreviewedError)
+						)
+							error = new SeatFailure(current, error);
+						controller.abort(error);
+						throw error;
+					}
+				}
+			})(),
 		),
 	);
 	// The first failure stopped the others, so it is the one to report.
+	if (stop?.aborted) throw stop.reason;
 	if (controller.signal.aborted) throw controller.signal.reason;
 	return results.map((result) => (result as PromiseFulfilledResult<Seated>).value);
 }

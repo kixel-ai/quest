@@ -298,7 +298,7 @@ if (process.env.FAKE_CONFIG_WARNING) {
 }
 const pid = process.env.FAKE_HANG;
 const ready = process.env.FAKE_HANG_CODEX;
-if (pid ? !fs.existsSync(pid) : ready) {
+if (pid ? !fs.existsSync(pid) : ready && !fake("FAKE_LIMITED")) {
 	// Opening the FIFO waits for Claude's findings turn. Signal readiness only after the
 	// handler and marker are in place, without relying on an empty write followed by EOF.
 	const fd = ready ? fs.openSync(ready, "w") : undefined;
@@ -353,6 +353,11 @@ if (fake("FAKE_UNREACHABLE")) {
 const tpmMarker = require("node:path").join(process.env.FAKE_LOG, "tpm-once");
 if (fake("FAKE_LIMITED") === "tpm" || fake("FAKE_LIMITED") === "tpm-retried" || (fake("FAKE_LIMITED") === "tpm-once" && !fs.existsSync(tpmMarker))) {
 	if (fake("FAKE_LIMITED") === "tpm-once") fs.writeFileSync(tpmMarker, "");
+	if (fake("FAKE_LIMITED") === "tpm-once" && ready) {
+		const fd = fs.openSync(ready, "w");
+		fs.writeSync(fd, "1");
+		fs.closeSync(fd);
+	}
 	const launches = require("node:path").join(process.env.FAKE_LOG, "tpm-launches");
 	fs.appendFileSync(launches, "1");
 	// The first launch fails only once Claude's review turn is running, so the limit cancels it mid-turn.

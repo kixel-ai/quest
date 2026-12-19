@@ -19,7 +19,3 @@ Implementation notes:
 ## Closes
 
 - [#2204](https://github.com/kixel-ai/quest/issues/2204)
-
-## Related
-
-- [Replace runSeats abort-and-restart with live per-seat failover in quest review](/quest/m0/review-live-seat-failover.md) - sibling `quest review` seat-scheduling work

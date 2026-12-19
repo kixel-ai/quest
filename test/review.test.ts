@@ -782,19 +782,18 @@ fakes("a TPM rate limit that lifts within seconds is waited out in-process", asy
 
 agyFakes("a seat a sibling's usage limit reseats still waits out a TPM rate limit in-process", async () => {
 	const s = setup(null);
-	// Claude hits its limit once Codex's first turn is running, cancelling it and rerunning the round with Antigravity,
-	// where Codex's first turn hits a TPM limit that lifts within seconds.
+	// Claude hits its limit while Codex's first turn is running. Neon replaces only Claude, while Codex waits out its
+	// own TPM limit in the same in-flight round.
 	stubEnv("FAKE_FAILS", "codex,claude-opus-5-5");
 	stubEnv("FAKE_LIMITED", "tpm-once");
 	const ready = join(s.bin, "..", "codex-ready");
 	execFileSync("mkfifo", [ready]);
-	stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
 	stubEnv("FAKE_HANG_CODEX", ready);
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.code).toBe(0);
-	// The cancelled launch, the rate-limited one, and the retry's review and findings turns.
-	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(4);
+	// Codex's in-flight launch, its retry, and the findings turn, alongside Claude and Neon.
+	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(3);
 });
 
 fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", async () => {
