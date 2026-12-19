@@ -1494,9 +1494,9 @@ function modelThroughput() {
 						x.degraded
 							? pill("Degraded", "red")
 							: Number(x.rn) === 0
-								? mark("Quiet", "muted")
+								? pill("Quiet", "muted")
 								: x.status === "insufficient-data"
-									? mark("Low sample", "muted")
+									? pill("Low sample", "muted")
 									: "OK",
 						num(x.rt),
 						num(x.bt),
