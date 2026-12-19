@@ -1491,9 +1491,11 @@ function modelThroughput() {
 						)}</div>`,
 						x.degraded
 							? pill("Degraded", "red")
-							: x.status === "insufficient-data"
-								? pill("Insufficient data", "gold")
-								: "OK",
+							: x.rn === 0
+								? mark("Quiet", "muted")
+								: x.status === "insufficient-data"
+									? mark("Low sample", "muted")
+									: "OK",
 						num(x.rt),
 						num(x.bt),
 						duration(x.rp == null ? null : x.rp / 1000) +

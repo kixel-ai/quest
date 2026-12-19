@@ -35,7 +35,7 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
     FROM ui_ingestion_health
     WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`;
-const modelThroughput = `SELECT model m,status,toBool(status='degraded') degraded,degraded_since since,recent_sessions rn,baseline_sessions bn,recent_throughput rt,baseline_throughput bt,recent_p50 rp,recent_p90 r90,recent_reviewing_p50 rrp,recent_reviewing_p90 rrp90,baseline_p50 bp,baseline_p90 b90,latest_at fresh,top_hosts hosts,hourly FROM v_model_throughput_health ORDER BY status='degraded' DESC,model`;
+const modelThroughput = `SELECT model m,status,toBool(status='degraded') degraded,recent_sessions rn,baseline_sessions bn,recent_throughput rt,baseline_throughput bt,recent_p50 rp,recent_p90 r90,recent_reviewing_p50 rrp,recent_reviewing_p90 rrp90,baseline_p50 bp,baseline_p90 b90,latest_at fresh,hourly FROM v_model_throughput_health ORDER BY status='degraded' DESC,recent_sessions DESC,baseline_sessions DESC,model`;
 const modelAttention = `SELECT model m,toBool(status='degraded') degraded,degraded_since since,recent_throughput rt,baseline_throughput bt,recent_p50 rp,top_hosts hosts FROM v_model_throughput_health WHERE status='degraded' ORDER BY model`;
 
 const plans = `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
