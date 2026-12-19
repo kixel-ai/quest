@@ -513,7 +513,6 @@ function summarize(
 		reviews: [...latest.values()],
 		checkpoints: checkpoints(head, submitted),
 		reviewRecord: null,
-		unrecorded: null,
 		securityPass: null,
 		securityPassExempt: false,
 		reactions,

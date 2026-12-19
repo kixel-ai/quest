@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
-import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import { type PullFiles } from "../packages/core/src/core";
 import { discoveryEnv } from "../packages/cli/src/git";
 import { type Output, main } from "../packages/cli/src/main";
 import type { GitHub } from "../packages/core/src/github/client";
 import { openPullFiles } from "../packages/core/src/github/files";
 import { configure, initRepository, tempDir } from "./fixture";
-import { KIXEL, REPOSITORY } from "./kixel-fakes";
+import { KIXEL } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 beforeEach(() => {
@@ -161,56 +161,6 @@ describe("quest pr list in a fork on GitHub", () => {
 				files: ["quest/m0/a.md"],
 			},
 		]);
-	});
-});
-
-describe("the files wire", () => {
-	const pulls: PullFiles[] = [
-		{
-			number: 3,
-			url: "u",
-			draft: true,
-			base: "main",
-			headRef: "quest/m0/a",
-			headSha: "a".repeat(40),
-			author: null,
-			updatedAt: "2026-12-01T00:00:00Z",
-			mergeable: "unknown",
-			handedBack: true,
-			afkUnsure: 1,
-			hold: "quest:active",
-			holdTakenAt: null,
-			autoMerge: false,
-			inMergeQueue: true,
-			reviewStatus: { state: "pending", description: null },
-			files: ["a", "b/c"],
-		},
-	];
-
-	test("reads an older Kixel Quest's answer without triage state as unknown", () => {
-		expect(parseForgeAnswer("files", { value: [{ number: 3, url: "u", files: ["a"] }], asOf: null }).value).toEqual(
-			[{ number: 3, url: "u", files: ["a"] }],
-		);
-		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], hold: 1 }], asOf: null })).toThrow(
-			"answer.value[0].hold",
-		);
-		// A Kixel Quest predating `afkUnsure` sends the rest of the triage state without it.
-		const { afkUnsure: _, ...older } = pulls[0]!;
-		expect(parseForgeAnswer("files", { value: [older], asOf: null }).value).toEqual([older]);
-		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], afkUnsure: -1 }], asOf: null })).toThrow(
-			"answer.value[0].afkUnsure",
-		);
-	});
-
-	test("round-trips, and refuses what Kixel Quest would", () => {
-		expect(parseForgeRequest("files", JSON.parse(forgeJson({ repository: REPOSITORY })))).toEqual({
-			repository: REPOSITORY,
-		});
-		expect(parseForgeAnswer("files", JSON.parse(forgeJson({ value: pulls, asOf: null }))).value).toEqual(pulls);
-		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], files: [""] }], asOf: null })).toThrow(
-			"answer.value[0].files[0]",
-		);
-		expect(() => parseForgeRequest("files", { repository: REPOSITORY, state: "open" })).toThrow("no such field");
 	});
 });
 

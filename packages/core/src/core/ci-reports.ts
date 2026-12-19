@@ -1,6 +1,6 @@
 // The reports `quest test --report <dir>` writes, read as `POST /ingest/ci` takes a run's results: each task's (or Cargo
 // crate's or npm package's) `junit.xml` and `metrics.json` (Bencher Metric Format samples), under `<task>/` or
-// `<task>/<unit>/`. The rules are the legacy Worker's (packages/web/src/junit.ts and src/metrics.ts), so `quest test`
+// `<task>/<unit>/`. The rules are the legacy Worker's (the legacy artifact collectors), so `quest test`
 // refuses what it would.
 
 import { SaxesParser } from "saxes";

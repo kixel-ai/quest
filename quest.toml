@@ -22,8 +22,6 @@ tier = "gate"
 phase = "fast"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 inputs = ["package.json", "bun.lock"]
-# Prettier ignores the Worker, which Biome checks separately. Shell and Nix files still use shfmt and nixfmt.
-exclude = ["packages/web/**/*.ts", "packages/web/**/*.mjs", "packages/web/**/*.json"]
 run = """
 bun run prettier --cache --check .
 # The working tree's files, as the test's cache hashes them: tracked and untracked, unignored, less those deleted unstaged.
@@ -217,7 +215,7 @@ tags = ["test"]
 dev_shell = "server"
 tier = "gate"
 workspace = "js"
-exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-land", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
+exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-land", "@kixel-ai/quest-core"]
 inputs = ["test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 

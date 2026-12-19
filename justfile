@@ -8,7 +8,6 @@ default:
 install:
     bun install --frozen-lockfile
 
-wrangler := "node ../../node_modules/wrangler/bin/wrangler.js"
 
 # Run affected tests and their prerequisites, optionally filtered by tag.
 # Pass --all to ignore the diff or --base <ref> to change its base.
@@ -84,7 +83,6 @@ review-sandbox *args: install
 # Apply formatters without changing program behavior.
 fix:
     bun run fix
-    just _web-fix
     shfmt -w scripts/*/*.sh
     nixfmt flake.nix nix/*.nix
 
@@ -99,22 +97,3 @@ compile:
 # Run the local CLI, for example `just run ready`.
 run *args:
     bun --no-env-file packages/cli/src/bin.ts {{args}}
-
-[working-directory: "packages/web"]
-_web-fix:
-    bun biome check --write .
-
-# Serve the Worker against local D1.
-[working-directory: "packages/web"]
-dev *args:
-    {{wrangler}} d1 migrations apply DB --local
-    {{wrangler}} dev {{args}}
-
-# Deploy from the repository root, where the script can verify the commit history.
-deploy:
-    bun packages/web/scripts/deploy.ts
-
-# Replay the raw log into fresh views with an administrator's token in KIXEL_TOKEN.
-rebuild origin="https://kixel.quest":
-	@case {{quote(origin)}} in *@*) echo "an origin names no user" >&2; exit 1 ;; https://* | http://localhost:* | http://127.0.0.1:*) ;; *) echo "the token goes only over HTTPS, or to a local Worker" >&2; exit 1 ;; esac
-	curl --fail-with-body --no-buffer --silent --show-error -X POST -H "Authorization: Bearer $KIXEL_TOKEN" {{quote(origin)}}/rebuild | awk '{ print; last = $1 } END { exit last != "rebuilt" }'

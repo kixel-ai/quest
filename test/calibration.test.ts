@@ -10,7 +10,6 @@ import {
 	type ReviewUpload,
 	decisionKey,
 	parseDecisions,
-	parseForgeAnswer,
 	parseReviews,
 	parseWorkerReviews,
 } from "../packages/core/src/core";
@@ -357,7 +356,7 @@ describe("parseDecisions", () => {
 	});
 });
 
-test("both receivers and forge reads preserve review checkpoints", () => {
+test("both receivers preserve review checkpoints", () => {
 	const checkpoint = {
 		round: 3,
 		locked: false,
@@ -370,11 +369,7 @@ test("both receivers and forge reads preserve review checkpoints", () => {
 	const { runs, outcomes } = post;
 	const worker = { runs, outcomes };
 	expect(parseWorkerReviews(worker)).toEqual(worker);
-	const answer = { asOf: null, value: { pulls: [{ number: 1, ...worker }], next: null } };
-	expect(parseForgeAnswer("reviews", answer)).toEqual(answer);
 	expect(parseReviews(post)).toEqual(post);
-	const forge = (runs: unknown[]) =>
-		parseForgeAnswer("reviews", { asOf: null, value: { pulls: [{ number: 1, runs, outcomes }], next: null } });
 	const rejectUpload = (runs: unknown[]) => {
 		expect(() => parseReviews({ ...post, runs })).toThrow("checkpoint");
 		expect(() => parseWorkerReviews({ runs, outcomes })).toThrow("checkpoint");
@@ -399,12 +394,10 @@ test("both receivers and forge reads preserve review checkpoints", () => {
 		{ scores: { third: -1 } },
 	]) {
 		const invalid = [{ ...run(), checkpoint: { ...checkpoint, ...extra } }];
-		expect(() => forge(invalid)).toThrow("checkpoint");
 		rejectUpload(invalid);
 	}
 	for (const extra of [{ scores: { ...checkpoint.scores, future: 5 } }, { unknown: 1 }]) {
 		const extended = [{ ...run(), checkpoint: { ...checkpoint, ...extra } }];
-		expect(forge(extended)).toEqual(answer);
 		rejectUpload(extended);
 	}
 });

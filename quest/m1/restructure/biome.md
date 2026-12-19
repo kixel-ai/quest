@@ -18,5 +18,4 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ replace Prettier with root B
 
 ## Required
 
-- [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - removes `packages/web` and its separate `biome.jsonc`
 - [Slim Quest to its high-value core and trim docs and CLI help](/quest/m1/slim-quest/README.md) - completes planned CLI and server deletions before repo-wide formatting and lint fixes

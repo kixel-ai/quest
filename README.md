@@ -1,6 +1,5 @@
 <p align="center"><img src="design/theme/logo.svg" alt="" width="96" height="96"></p>
 
-This workspace also contains the Cloudflare Worker for the internal Kixel Quest deployment. Development and deployment are documented in the [Worker README](packages/web/README.md).
 
 # Quest
 
@@ -3587,7 +3586,6 @@ Transcripts stay on this host. Session records omit prompt and reply text.
 Opted-in decision records omit the question text and option labels.
 Without an ingest token, hooks queue nothing. Each stop names its ingest
 destination. A flush with no token or another destination leaves it queued.
-A flush discards leftover stops queued for the legacy Worker.
 
 No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex session it starts
 the same way, each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
@@ -3957,8 +3955,7 @@ decision file to retry it verbatim. Read `v_breakages`, `v_pr_cost`,
 `v_model_cells`, or `v_escaped_bugs` for the result.
 
 The flake's `server` package is what a host runs: `kixel-quest-server`, configured by the environment
-[`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import
-of the legacy Worker's R2 store.
+[`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import of the frozen R2 mirror.
 
 ## Headless agents
 

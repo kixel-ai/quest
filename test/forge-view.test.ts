@@ -1,38 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { type PullView, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
 import type { GitHub } from "../packages/core/src/github/client";
 import { pullView } from "../packages/core/src/github/view";
-import { REPOSITORY } from "./kixel-fakes";
-describe("the view wire", () => {
-	const pull = { ...REPOSITORY, number: 3 };
-	const view: PullView = {
-		url: "u",
-		title: "T",
-		author: "a",
-		state: "merged",
-		draft: false,
-		body: "",
-		comments: [{ author: "a", body: "", createdAt: "2026-11-17T00:00:00Z", url: "c" }],
-		reviews: [
-			{ reviewer: "r", state: "approved", body: "", commit: null, submittedAt: "2026-11-17T00:00:00Z", url: "v" },
-		],
-		threads: [{ id: "t", path: "p", line: null, outdated: true, resolved: false, comments: [] }],
-	};
-
-	test("round-trips, and refuses what Kixel Quest would", () => {
-		expect(parseForgeRequest("view", JSON.parse(forgeJson({ pull })))).toEqual({ pull });
-		expect(() => parseForgeRequest("view", { pull, labels: [] })).toThrow("no such field");
-		expect(parseForgeAnswer("view", JSON.parse(forgeJson({ value: view, asOf: null }))).value).toEqual(view);
-		expect(() => parseForgeAnswer("view", { value: { ...view, state: "draft" }, asOf: null })).toThrow(
-			"answer.value.state",
-		);
-		expect(() =>
-			parseForgeAnswer("view", { value: { ...view, threads: [{ ...view.threads[0], line: -1 }] }, asOf: null }),
-		).toThrow("answer.value.threads[0].line");
-	});
-});
-
 describe("GitHub's view", () => {
 	const HEAD = "h".repeat(40);
 	const page = (nodes: object[]) => ({ pageInfo: { hasNextPage: false }, nodes });

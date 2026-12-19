@@ -13,14 +13,7 @@ import {
 	shifted,
 	weaker,
 } from "../packages/cli/src/models";
-import {
-	SIZES,
-	type Size,
-	REFERENCE_LINE,
-	type ReviewUpload,
-	parseForgeAnswer,
-	parseReviews,
-} from "../packages/core/src/core";
+import { SIZES, type Size, REFERENCE_LINE, type ReviewUpload, parseReviews } from "../packages/core/src/core";
 import { ReviewOutageError, authored, pickReviewer, review } from "../packages/cli/src/review";
 import {
 	CLAUDE_LOGGED_OUT,
@@ -295,14 +288,6 @@ test("a carried run holds no review of its own, on the post and in the hosted re
 	// Without its carry, the same run is a reviewed one, which passes with no local reviewer only when no seat ran.
 	const { carried: _, ...reviewed } = carried;
 	expect(() => parseReviews({ repositoryId: 1, runs: [reviewed], outcomes: [] })).toThrow("no gating seat ran");
-
-	const page = (run: object) => ({
-		value: { pulls: [{ number: 7, runs: [run], outcomes: [] }], next: null },
-		asOf: null,
-	});
-	expect(parseForgeAnswer("reviews", page(carried)).value.pulls[0]!.runs).toEqual([carried]);
-	expect(() => parseForgeAnswer("reviews", page({ ...carried, rounds: [round] }))).toThrow("a carried run");
-	expect(() => parseForgeAnswer("reviews", page({ ...carried, outcome: "findings open" }))).toThrow("a carried run");
 });
 
 fakes("a quest branch is reviewed at its quest's size on the base, which its own change cannot lower", async () => {

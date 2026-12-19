@@ -123,7 +123,7 @@ const encoder = new TextEncoder();
 const bytes = (text: string) => encoder.encode(text).length;
 
 /**
- * At least the bytes the Worker charged to store a report's tests under `key` (packages/web/src/junit.ts's `stored`):
+ * At least the bytes the Worker charged to store a report's tests under `key` (the legacy artifact collector's `stored`):
  * a row for each report that did not pass, before merging repeats, with its name, and the merged passes' hashes,
  * 65,536 to a row.
  */
@@ -155,7 +155,7 @@ const ID_LIMIT = 1024;
 const ID_HEAD = ID_LIMIT - 17;
 
 /**
- * A test's id as the Worker kept it (packages/web/src/junit.ts's `reports` and `bounded`): `class::name`, its control
+ * A test's id as the Worker kept it (the legacy artifact collector's `reports` and `bounded`): `class::name`, its control
  * characters spaces, a longer one cut and ended with `#` and 16 hex digits of its SHA-256.
  */
 export function workerId(classname: string, test: string): string {

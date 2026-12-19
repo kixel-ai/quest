@@ -2599,12 +2599,15 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 		"quest: bench failed",
 		"quest: soak failed",
 		"quest: gone failed",
-		"quest: ran unit:packages/web (miss, failed)",
+		"quest: ran unit:packages/cache (miss, failed)",
 		"quest: 1 failed",
 	].join("\n");
 	expect(redSuites(log, parsed.manifest)).toEqual({
 		suites: new Map([
-			["unit", ["queue > drops a stale head", "queue > keeps order", "unit:packages/core", "unit:packages/web"]],
+			[
+				"unit",
+				["queue > drops a stale head", "queue > keeps order", "unit:packages/cache", "unit:packages/core"],
+			],
 		]),
 		units: 5,
 		unknown: ["gone"],

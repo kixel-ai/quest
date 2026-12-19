@@ -64,7 +64,7 @@ import {
 	upstreamRefs,
 } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
-import { GitHubForge } from "@kixel-ai/quest-core/github";
+import { GitHubForge } from "@kixel-ai/quest-core/github/forge";
 import { which } from "./program";
 import { PENDING_MS, admission, probe as probeAdmission, processAdmission } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";

@@ -86,7 +86,6 @@
               "*.mjs"
               "*.json"
             ];
-            excludes = [ "packages/web/**" ];
           };
         };
       perSystem =
