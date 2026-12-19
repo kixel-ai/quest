@@ -28,4 +28,3 @@ Implementation steps:
 ## Related
 
 - [Mistake audit](/quest/m1/mistake-audit.md) - re-evaluates cross-harness decision agreement once Antigravity dialogs land
-- [T3 worktree PR attribution](/quest/m0/t3-worktree-pr-attribution.md) - companion T3 worktree session telemetry fix

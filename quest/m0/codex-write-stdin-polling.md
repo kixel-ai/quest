@@ -23,4 +23,3 @@ Implementation steps:
 ## Related
 
 - [Spend tail and unmatched reviews](/quest/m1/spend-tail-and-unmatched-reviews.md) - broader long-session spend analysis
-- [T3 worktree PR attribution](/quest/m0/t3-worktree-pr-attribution.md) - shares Codex JS `exec` transcript parsing

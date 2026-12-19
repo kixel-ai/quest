@@ -1,3 +1,4 @@
+import type { TranscriptFacts } from "./transcript";
 import { spawnSync } from "node:child_process";
 import {
 	CATALOG_REVISION,
@@ -18,7 +19,7 @@ import {
 	repositoryPath,
 } from "@kixel-ai/quest-core/github/client";
 import { reviewSessions } from "./review-record";
-import { buildRecords, reachedBranches } from "./records";
+import { buildRecords, coordinates, reachedBranches, sessionFacts } from "./records";
 import { type LoggedWait } from "./waits";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
@@ -685,8 +686,24 @@ export function unheaded(
 	return waiting;
 }
 
+/** A unique command target from a checkout known to belong to this repository alone. */
+export function commandPull(repository: string, facts: TranscriptFacts | null): number | undefined {
+	if (!facts || coordinates(facts)) return;
+	const refs = facts.prRefs;
+	const numbers = new Set<number>();
+	for (const ref of refs) {
+		const prefix = "https://github.com/" + repository + "/pull/";
+		const number = Number(ref.startsWith(prefix) ? ref.slice(prefix.length) : ref);
+		if (!Number.isSafeInteger(number) || number <= 0) return;
+		numbers.add(number);
+	}
+	return numbers.size === 1 ? [...numbers][0] : undefined;
+}
+
 /** What `sessionRecords` builds from. */
 export interface RecordSources {
+	/** Transcript facts already read to fetch older PRs. */
+	factsOf?: ReturnType<typeof sessionFacts>;
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
 	/** The sessions to attribute, each once. */
@@ -717,10 +734,25 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 	// Only a body's reviewer sessions are read, so no PR author can stop every session's record with a body this
 	// version cannot parse.
 	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
+	const { own, known } = attribute(sessions, evidence, pulls, pins, started);
+	const factsOf = sources.factsOf ?? sessionFacts();
+	const commandOwn = new Map<Session, Pull>();
+	for (const s of emit ?? sessions) {
+		if (s.harness !== "codex" || own.has(s) || pinOf(s, pins)) continue;
+		const names = known(s);
+		if (names?.length !== 1 || names[0] !== repository) continue;
+		const number = commandPull(repository, factsOf(s));
+		if (number === undefined) continue;
+		const found = pulls.find((p) => p.number === number);
+		if (found) commandOwn.set(s, found);
+	}
 	return buildRecords({
 		repository,
 		sessions,
-		...attribute(sessions, evidence, pulls, pins, started),
+		own,
+		commandOwn,
+		known,
+		factsOf,
 		pins,
 		reviewers,
 		waits,

@@ -612,6 +612,21 @@ function scriptCommands(script: string): string[] {
 	return [...script.matchAll(/\bcmd\s*:\s*(["'`])((?:[^\\]|\\.)*?)\1/gs)].map((match) => unescape(match[2]!));
 }
 
+/** Decode a Codex call without running any of its JavaScript. */
+export function codexCall(item: Record<string, unknown>) {
+	let input: unknown = item.type === "function_call" ? item.arguments : item.input;
+	if (item.type === "function_call" && typeof input === "string") {
+		try {
+			input = JSON.parse(input);
+		} catch {
+			// Arguments that are not JSON are read as the text they are.
+		}
+	}
+	const name = String(item.name);
+	const script = item.type === "custom_tool_call" && name === "exec" && typeof input === "string" ? input : null;
+	return { name, input, script, commands: script === null ? codexCommand(name, input) : scriptCommands(script) };
+}
+
 /** A Codex tool output's nonzero exit code, as a command's answer or an `exec` script's result reports it. */
 const FAILED = /\\?"exit_code\\?"\s*:\s*[1-9]|\bProcess exited with code [1-9]/;
 
@@ -637,28 +652,18 @@ function codexSteps(path: string): Step[] {
 			if (record.type !== "response_item") return;
 			const at = timeOf(record);
 			if (item.type === "function_call" || item.type === "custom_tool_call") {
-				let input: unknown = item.type === "function_call" ? item.arguments : item.input;
-				if (item.type === "function_call" && typeof input === "string") {
-					try {
-						input = JSON.parse(input);
-					} catch {
-						// Arguments that are not JSON are read as the text they are.
-					}
-				}
+				const { name, input, script, commands } = codexCall(item);
 				const text = inputText(input);
 				if (forked !== null && !(at >= forked + FORK_COPY)) {
 					given(steps, text.join("\n"));
 					return;
 				}
-				const name = String(item.name);
-				const script =
-					item.type === "custom_tool_call" && name === "exec" && typeof input === "string" ? input : null;
 				const made = call({
 					id: typeof item.call_id === "string" ? item.call_id : null,
 					at,
 					name,
 					text,
-					commands: script === null ? codexCommand(name, input) : scriptCommands(script),
+					commands,
 					script,
 					forge: forgeOf(name, input),
 				});

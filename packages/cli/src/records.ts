@@ -35,6 +35,11 @@ const SKILL_ROLES: Record<string, Role> = {
 	"quest-spawn": "coordinating",
 };
 
+/** Coordinators can run one review while managing several unrelated workers. */
+export function coordinates(facts: TranscriptFacts): boolean {
+	return facts.delegated || facts.skills.some((name) => SKILL_ROLES[name] === "coordinating");
+}
+
 /** Branch prefixes of the skills whose PRs plan quests. */
 const PLANNING = ["quest-plan/", "quest-recurring/", "quest-import/"];
 
@@ -46,6 +51,10 @@ export interface RecordInput {
 	sessions: Session[];
 	/** The PR each session's own branch heads, from `attribute`. */
 	own: Map<Session, Pull>;
+	/** A command target only applies when no branch or child PR accounts for the work. */
+	commandOwn?: Map<Session, Pull>;
+	/** Transcript facts shared with command attribution. */
+	factsOf?: (session: Session) => TranscriptFacts | null;
 	/** The repositories a session is known to be in, or null when unknown. */
 	known?: (session: Session) => string[] | null;
 	/** The sessions `quest review` started, whose branch and role stand over every inference below. */
@@ -70,13 +79,10 @@ const id = (harness: string, session: string) => `${harness}\0${session}`;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /**
- * A record for each session that `emit` names, or that worked on a PR. A session's PRs are its own, else its parent's, else, for one that spawned
- * sub-agents, every PR they worked on. Its role is reviewing when Codex marks it a review or a PR's review record
- * names it, else the one its first quest skill gives (including `quest skill <name>` commands in Antigravity
- * `transcript.jsonl`), else its parent's unless that is coordinating, else coordinating for a session whose PRs are
- * only its sub-agents' or that delegated work via `delegate_task` outside a `quest/` branch, planning on a planning
- * skill's branch, and implementing or iterating by whether it started before its PR opened. Without a PR, quest/
- * writers implement and other ad-hoc sessions are interactive. Only local sessions supply transcripts and waits.
+ * Emit requested sessions or those attributed to a PR. Pins and reached branches win, then the PRs of
+ * descendants, then an unambiguous command target, then inherited PRs. Loaded skills take precedence
+ * over workflow commands because a writer can run a review and a reviewer can take an iteration hold.
+ * Only local sessions supply transcripts and waits.
  */
 export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	const named = input.sessions.filter((s): s is Session & { id: string } => s.id !== null);
@@ -104,21 +110,29 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		if (!parent || root === null || root !== rootOf(parent) || depth >= input.sessions.length) return false;
 		return pinOf(parent)?.role !== undefined || inReview(parent, depth + 1);
 	};
-	// A sub-agent of a review works on the PR the review was queued with, even where its checkout's own branch heads
-	// another, as under `quest review --branch`.
+	// A review child inherits the queued target even when its checkout heads a different PR.
 	const ownOf = (s: Session) => (inReview(s) ? undefined : input.own.get(s));
+	const commandOf = (s: Session) => (inReview(s) ? undefined : input.commandOwn?.get(s));
 	const descendants = (s: Session, seen = new Set<Session>()): Pull[] => {
 		seen.add(s);
 		return (children.get(s) ?? []).flatMap((child) => {
 			if (seen.has(child)) return [];
-			const own = ownOf(child);
-			return own ? [own, ...descendants(child, seen)] : descendants(child, seen);
+			const below = descendants(child, seen);
+			const own = ownOf(child) ?? (below.length ? undefined : commandOf(child));
+			return own ? [own, ...below] : below;
 		});
 	};
 	// Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
 	const pullsOf = (s: Session, depth = 0): { pulls: Pull[]; via: "own" | "parent" | "children" | "none" } => {
 		const own = ownOf(s);
 		if (own) return { pulls: [own], via: "own" };
+		const found = descendants(s);
+		if (found.length) {
+			const unique = [...new Map(found.map((p) => [p.number, p])).values()].sort((a, b) => a.number - b.number);
+			return { pulls: unique, via: "children" };
+		}
+		const command = commandOf(s);
+		if (command) return { pulls: [command], via: "own" };
 		const parent = parentOf(s);
 		if (parent && depth < input.sessions.length) {
 			// A session known to be in another repository keeps out of its parent's PRs, as a sub-agent in another
@@ -129,23 +143,16 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			);
 			if (inherited.length) return { pulls: inherited, via: "parent" };
 		}
-		const found = descendants(s);
-		const unique = [...new Map(found.map((p) => [p.number, p])).values()].sort((a, b) => a.number - b.number);
-		return unique.length ? { pulls: unique, via: "children" } : { pulls: [], via: "none" };
+		return { pulls: [], via: "none" };
 	};
 
-	const facts = new Map<Session, TranscriptFacts | null>();
-	const factsOf = (s: Session): TranscriptFacts | null => {
-		if (s.host !== null) return null;
-		if (!facts.has(s)) facts.set(s, readFacts(s));
-		return facts.get(s)!;
-	};
-
+	const factsOf = input.factsOf ?? sessionFacts();
 	const roleOf = (s: Session, depth = 0): Role => {
 		const pinned = pinOf(s)?.role;
 		if (pinned) return pinned;
 		if (s.review || (s.id !== null && input.reviewers.has(s.id))) return "reviewing";
-		const skills = factsOf(s)?.skills ?? [];
+		const facts = factsOf(s);
+		const skills = facts?.skills ?? [];
 		const fromSkill = skills.map((name) => SKILL_ROLES[name]).find((role): role is Role => role !== undefined);
 		if (fromSkill) return fromSkill;
 		const own = ownOf(s);
@@ -157,11 +164,16 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		}
 		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
+		if (!own && (pullsOf(s).via === "children" || (facts?.delegated && !branch?.startsWith("quest/"))))
+			return "coordinating";
+		const commands = facts?.commands;
+		if (commands?.includes("start")) return "implementing";
+		if (commands?.includes("iterate")) return "iterating";
+		if (commands?.length) return own && s.start < own.created ? "implementing" : "reviewing";
 		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
 		if (own) return s.start < own.created ? "implementing" : "iterating";
-		if (pullsOf(s).via === "children") return "coordinating";
 		if (branch?.startsWith("quest/")) return "implementing";
-		return factsOf(s)?.delegated ? "coordinating" : "interactive";
+		return "interactive";
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);
@@ -255,6 +267,16 @@ function timedWaits(w: LoggedWait): SessionWait[] {
 	if (w.kind !== "gate") return [{ kind: w.kind, start: w.start, end: w.end, until: w.until }];
 	const queued: SessionWait = { kind: "gate-queue", start: w.start, end: w.admitted ?? w.end, until: null };
 	return w.admitted === null ? [queued] : [queued, { kind: "gate-run", start: w.admitted, end: w.end, until: null }];
+}
+
+/** Read each local transcript once across attribution and record building. */
+export function sessionFacts() {
+	const facts = new Map<Session, TranscriptFacts | null>();
+	return (s: Session): TranscriptFacts | null => {
+		if (s.host !== null) return null;
+		if (!facts.has(s)) facts.set(s, readFacts(s));
+		return facts.get(s)!;
+	};
 }
 
 /**

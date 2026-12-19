@@ -26,4 +26,3 @@ Implementation steps:
 
 - [kixel-ai/token-max#496](https://github.com/kixel-ai/token-max/issues/496) - upstream message-ID / fork deduplication in `token-max sessions`
 - [Agy isolated pricing](/quest/m1/agy-isolated-pricing.md) - related Antigravity pricing coverage
-- [T3 worktree PR attribution](/quest/m0/t3-worktree-pr-attribution.md) - companion spend-cap accuracy fix

@@ -24,6 +24,7 @@ import {
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
+	spendStatus,
 } from "../packages/core/src/core";
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { agyHook, hook } from "../packages/cli/src/hooks";
@@ -243,6 +244,39 @@ const CULPRIT = {
 	closed_at: "2026-10-01T00:00:00Z",
 	body: "## Models\n\n- Size: M\n- Implementer: Claude Code, claude-opus-5-5, medium effort\n",
 };
+
+test.each(["t3/work", null])("a refused Codex iteration on %p still counts toward spend", async (branch) => {
+	const env = home();
+	const cwd = checkout();
+	const path = transcript();
+	const call = (payload: object) =>
+		JSON.stringify({ type: "response_item", timestamp: "2026-11-06T10:01:00Z", payload }) + "\n";
+	appendFileSync(
+		path,
+		call({
+			type: "custom_tool_call",
+			name: "exec",
+			call_id: "a",
+			input: 'await tools.exec_command({cmd:"quest records route --size M --harness codex"}); await tools.exec_command({cmd:"quest iterate 3"})',
+		}) + call({ type: "custom_tool_call_output", call_id: "a", output: '{"exit_code":1,"output":"starter hold"}' }),
+	);
+	queue({ cwd, transcript: path, harness: "codex", session: "iter" }, env);
+	const iter = session("iter", branch ?? "", {
+		cwd,
+		harness: "codex",
+		files: [path],
+		cost: 61,
+		...(branch === null && { branches: [] }),
+	});
+	const { deps, uploads } = sender(env, 200, [iter]);
+	await sendPass(deps);
+	const { records } = parseUpload(uploads[0]!.body);
+	expect(records).toMatchObject([{ role: "iterating", pulls: [3], branch: "quest/m0/c" }]);
+	const spend = records
+		.filter((r) => r.role !== "coordinating" && r.pulls.includes(3))
+		.reduce((sum, r) => sum + r.cost, 0);
+	expect(spendStatus(spend, "## Models\n- Size: M", []).exceeded).toBe(true);
+});
 
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
 

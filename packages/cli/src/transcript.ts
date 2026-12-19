@@ -1,3 +1,5 @@
+import { codexCall, FORK_COPY } from "./posted";
+import { simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
 // What a session's own transcript on this host adds to its record: the quest skills it ran in order, which give its
 // role, along with turn and question timings. No prompt or reply text leaves this module.
 import { CODEX_ASK, claudeSkill, codexReplies, codexSkill, eachLine, parseLine } from "./transcript-parse";
@@ -14,6 +16,10 @@ export interface TranscriptFacts {
 	turns: Interval[];
 	/** Whether the session delegated work to a child via `delegate_task`. */
 	delegated: boolean;
+	/** PR numbers or URLs named by explicit quest commands. */
+	prRefs: string[];
+	/** Workflow commands are weaker role evidence than loaded skills. */
+	commands: ("start" | "iterate" | "review" | "ready")[];
 }
 
 const timestamp = (record: Record<string, unknown>): number | undefined => {
@@ -32,7 +38,7 @@ const time = (record: Record<string, unknown>, path: string): number => {
  * transcript has no wait yet; the next record, sent when the session stops again, holds it.
  */
 export function transcriptFacts(harness: string, files: string[]): TranscriptFacts {
-	const facts: TranscriptFacts = { skills: [], questions: [], turns: [], delegated: false };
+	const facts: TranscriptFacts = { prRefs: [], commands: [], skills: [], questions: [], turns: [], delegated: false };
 	for (const path of files) {
 		if (harness === "claude") readClaude(path, facts);
 		else if (harness === "codex") readCodex(path, facts);
@@ -51,6 +57,20 @@ const isDelegateTool = (name: unknown): boolean =>
 const addQuestSkill = (facts: TranscriptFacts, skill: string | null) => {
 	if (skill?.startsWith("quest-")) facts.skills.push(skill);
 };
+
+function addQuestCommand(facts: TranscriptFacts, [action, ...args]: string[]) {
+	if (args.some((arg) => arg === "-h" || arg === "--help" || arg === "--release")) return;
+	let ref: string | undefined = args[0];
+	if (action === "skill" && ref && /^[a-z][a-z0-9-]*$/.test(ref)) addQuestSkill(facts, `quest-${ref}`);
+	if (action === "start" || action === "review") facts.commands.push(action);
+	if (action === "review") {
+		const flag = args.indexOf("--pr");
+		ref = flag < 0 ? args.find((a) => a.startsWith("--pr="))?.slice(5) : args[flag + 1];
+	} else if (action !== "iterate" && action !== "ready") return;
+	if (!ref || !/^(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/)?[1-9]\d*$/i.test(ref)) return;
+	facts.prRefs.push(ref.toLowerCase());
+	if (action !== "review") facts.commands.push(action);
+}
 
 function readClaude(path: string, facts: TranscriptFacts): void {
 	const asked = new Map<string, number>();
@@ -136,6 +156,7 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 function readCodex(path: string, facts: TranscriptFacts): void {
 	const asked = new Map<string, { start: number; blocking: boolean }>();
 	const started = new Map<string, number>();
+	let copiedUntil = 0;
 	eachLine(path, (line, complete) => {
 		const call = /"call_id"\s*:\s*"([^"]+)"/.exec(line)?.[1];
 		const prior =
@@ -143,6 +164,8 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 			line.includes("send_user_message_question_reply") ||
 			line.includes("delegate_task") ||
 			line.includes('"skills"') ||
+			line.includes('"forked_from_id"') ||
+			/"name"\s*:\s*"(?:exec|exec_command|shell)"/.test(line) ||
 			(call !== undefined && asked.get(call)?.blocking);
 		if (
 			!prior &&
@@ -174,9 +197,23 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 			}
 			return;
 		}
+		if (record.type === "session_meta" && typeof item.forked_from_id === "string")
+			copiedUntil = time(record, path) + FORK_COPY;
 		if (record.type !== "response_item") return;
 		if ((item.type === "function_call" || item.type === "custom_tool_call") && isDelegateTool(item.name)) {
 			facts.delegated = true;
+			return;
+		}
+		if (
+			(item.type === "function_call" || item.type === "custom_tool_call") &&
+			(item.name === "exec" || item.name === "exec_command" || item.name === "shell")
+		) {
+			if (copiedUntil && (timestamp(record) ?? 0) < copiedUntil) return;
+			for (const command of codexCall(item).commands) {
+				if (!command.includes("quest")) continue;
+				for (const { argv } of simpleCommands(command))
+					unwrap(argv, { quest: (args) => addQuestCommand(facts, args) });
+			}
 			return;
 		}
 		if (item.type === "function_call" && CODEX_ASK.has(item.name as string)) {

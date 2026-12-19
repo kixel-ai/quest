@@ -439,6 +439,8 @@ describe("transcriptFacts", () => {
 			],
 			turns: [],
 			delegated: false,
+			prRefs: [],
+			commands: [],
 		});
 	});
 
@@ -507,7 +509,32 @@ describe("transcriptFacts", () => {
 				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
 			],
 			delegated: false,
+			prRefs: [],
+			commands: [],
 		});
+	});
+
+	test("extracts quest commands from Codex exec scripts", () => {
+		const path = join(tempDir(), "codex.jsonl");
+		writeFileSync(
+			path,
+			line({
+				timestamp: "2026-11-06T10:00:00Z",
+				type: "response_item",
+				payload: {
+					type: "custom_tool_call",
+					name: "exec",
+					call_id: "c1",
+					input: 'const r = await tools.exec_command({cmd:"quest records route --size M"});\nconst s = await tools.exec_command({cmd:"quest iterate 42"});',
+				},
+			}) +
+				line({
+					timestamp: "2026-11-06T10:01:00Z",
+					type: "response_item",
+					payload: { type: "custom_tool_call_output", call_id: "c1", output: "ok" },
+				}),
+		);
+		expect(transcriptFacts("codex", [path])).toMatchObject({ commands: ["iterate"], prRefs: ["42"] });
 	});
 
 	test("Claude turns use completed stops, skip queued input, and start fresh on resume", () => {
@@ -1019,5 +1046,83 @@ describe("buildRecords", () => {
 		expect(records.get(agyDelCoord)).toMatchObject({ role: "coordinating", pulls: [], waits: null });
 		expect(records.get(codexWriter)).toMatchObject({ role: "implementing", pulls: [20] });
 		expect(records.get(questBranchDelegator)).toMatchObject({ role: "implementing", pulls: [] });
+	});
+
+	test("a coordinator keeps its workers' targets when it runs a separate review", () => {
+		const worker = (id: string, cmd: string, extra: Partial<Session> = {}) => {
+			const path = join(tempDir(), "worker.jsonl");
+			writeFileSync(
+				path,
+				line({
+					type: "response_item",
+					payload: {
+						type: "function_call",
+						name: "shell",
+						arguments: JSON.stringify({ command: ["sh", "-c", cmd] }),
+					},
+				}),
+			);
+			return session(id, { harness: "codex", files: [path], ...extra });
+		};
+		const parent = worker("parent", "quest review --pr 30");
+		const iter = worker("iter", "quest iterate 21", { parent: "parent" });
+		const start = worker("start", "quest ready 22", {
+			parent: "parent",
+			branches: [{ name: "quest/m0/y", first: at("10:00:00"), last: at("10:40:00") }],
+		});
+		const sessions = [parent, iter, start];
+		const records = sessionRecords({
+			repository: "acme/proj",
+			sessions,
+			evidence: sessions,
+			pulls: [
+				pull(21, "quest/m0/x", "09:30:00"),
+				pull(22, "quest/m0/y", "10:30:00"),
+				pull(30, "other", "09:00:00"),
+			],
+			waits: [],
+			since: 0,
+			emit: new Set(sessions),
+		});
+		expect(records.get(parent)).toMatchObject({ role: "coordinating", pulls: [21, 22] });
+		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [21] });
+		expect(records.get(start)).toMatchObject({ role: "implementing", pulls: [22] });
+	});
+
+	test.each([
+		["quest ready 21 && quest iterate 21", "iterating", [21]],
+		["quest iterate 21; quest ready 99", "iterating", []],
+		["quest review --size 5 --pr=https://github.com/Acme/Proj/pull/21", "reviewing", [21]],
+		["quest ready 21", "reviewing", [21]],
+		["quest skill plan; quest ready 21", "planning", [21]],
+		["quest start quest/m0/x.md", "implementing", []],
+		["quest review --base origin/main", "reviewing", []],
+		["quest iterate 21; quest review --base origin/main; quest ready 21", "iterating", [21]],
+		["quest skill review; quest iterate 21; quest ready 21", "reviewing", [21]],
+		["quest iterate https://github.com/else/proj/pull/21", "iterating", []],
+		["echo 'quest iterate 21'", "interactive", []],
+	] as const)("detached Codex command %s", (cmd, role, pulls) => {
+		const path = join(tempDir(), "rollout.jsonl");
+		writeFileSync(
+			path,
+			line({
+				type: "response_item",
+				payload: { type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd }) },
+			}),
+		);
+		const s = session("worker", { harness: "codex", files: [path] });
+		const build = () =>
+			sessionRecords({
+				repository: "acme/proj",
+				sessions: [s],
+				evidence: [s],
+				pulls: [pull(21, "quest/m0/x", "10:30:00")],
+				waits: [],
+				since: 0,
+				emit: new Set([s]),
+			}).get(s);
+		expect(build()).toMatchObject({ role, pulls });
+		s.repositories = ["other/project"];
+		expect(build()?.pulls).toEqual([]);
 	});
 });

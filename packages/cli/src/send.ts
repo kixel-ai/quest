@@ -40,7 +40,7 @@ import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { type Answer, eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
-import { priced } from "./records";
+import { priced, sessionFacts } from "./records";
 import { ROUTING_AGE, privateTranscript, readRouting, readStarted, saveRouting, transcriptStays } from "./routing";
 import { questRoot } from "./rules";
 import {
@@ -49,6 +49,7 @@ import {
 	type Reached,
 	type Reviewed,
 	type Session,
+	commandPull,
 	currentNamer,
 	currentNames,
 	fold,
@@ -901,8 +902,21 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				}
 			}
 			if (emit.size === 0) continue;
+			// A refused hold need not update the PR. Look it up after routing excludes unrelated checkouts.
+			const factsOf = sessionFacts();
+			for (const s of emit) {
+				if (s.harness !== "codex" || pins.has(s.harness + "\0" + s.id)) continue;
+				const names = known(s);
+				if (names?.length !== 1 || names[0] !== key(repository)) continue;
+				const number = commandPull(key(repository), factsOf(s));
+				if (number === undefined || knownPulls.has(number)) continue;
+				knownPulls.add(number);
+				const found = await readPull(client, repository, number);
+				if (found) pulls.push(found);
+			}
 			const incomplete = incompleteTrees(emit, byId);
 			const records = sessionRecords({
+				factsOf,
 				repository: key(repository),
 				sessions: [...kept, ...untracked],
 				evidence: exported,
