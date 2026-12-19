@@ -64,10 +64,25 @@ beforeAll(async () => {
 			),
 		]);
 		await insert(db, "queue_snapshots", [
-			{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [], ingested_at: LEGACY_AT },
+			{
+				repository_id: 1,
+				repository: "legacy/queue",
+				base: "main",
+				at: LEGACY_AT,
+				entries: [],
+				ingested_at: LEGACY_AT,
+			},
 		]);
 		await insert(db, "host_gate_runs", [
-			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual", ingested_at: LEGACY_AT },
+			{
+				person: "dev",
+				host: "legacy-gates",
+				event_id: "g",
+				start: LEGACY_AT,
+				end: LEGACY_AT,
+				context: "manual",
+				ingested_at: LEGACY_AT,
+			},
 		]);
 		await insert(db, "review_runs", [reviewRun({ repository: "legacy/unverified", review_status: "SC_legacy" })]);
 	});
@@ -515,7 +530,14 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 		reviewRun({ repository, number: 1, head: sha(10), outcome: "findings open" }),
 		reviewRun({ repository, number: 1, head: sha(11), outcome: "passed", tier: "low" }),
 		// An import from before reviews named their repository's ID resolves by the name it was posted under.
-		reviewRun({ repository, repository_id: repositoryId(repository), number: 3, head: sha(30), outcome: "findings open", tier: "high" }),
+		reviewRun({
+			repository,
+			repository_id: repositoryId(repository),
+			number: 3,
+			head: sha(30),
+			outcome: "findings open",
+			tier: "high",
+		}),
 	]);
 	expect(
 		await read(
