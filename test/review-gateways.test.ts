@@ -121,16 +121,33 @@ const gatewayFlags = (home: string) => [
 fakes.each([
 	["gateway", BASE_URL_CONFIG],
 	["custom provider", GATEWAY_CONFIG],
-])("a configured Codex %s's first given-up 429 is the pool's usage limit, ending the turn", async (_, config) => {
+])(
+	"a configured Codex %s's first given-up 429 passes the seat over as a usage limit or throttle, ending the turn",
+	async (_, config) => {
+		const s = setup();
+		write(dirname(s.repo), ".codex/config.toml", config);
+		stubEnv("CODEX_API_KEY", "gateway-key");
+		stubEnv("FAKE_LIMITED", "retried");
+		stubEnv("FAKE_CONFIG_WARNING", "warn");
+		stubEnv("FAKE_STDERR_401", "before-message");
+		const result = await quest("--root", s.repo, "review", "--harness", "codex");
+		expect(result.stderr).toBe("error: codex gave up retrying a 429, a usage limit or throttle; resets unknown\n");
+		expect(result.code).toBe(3);
+	},
+);
+
+fakes("a gateway's given-up 429 reports the UTC reset Codex names", async () => {
 	const s = setup();
-	write(dirname(s.repo), ".codex/config.toml", config);
+	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
 	stubEnv("CODEX_API_KEY", "gateway-key");
-	stubEnv("FAKE_LIMITED", "retried");
-	stubEnv("FAKE_CONFIG_WARNING", "warn");
-	stubEnv("FAKE_STDERR_401", "before-message");
+	stubEnv("FAKE_LIMITED", "retried-reset");
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
-	expect(result.stderr).toBe("error: codex hit its usage limit; resets unknown\n");
+	expect(result.stderr).toBe(
+		"error: codex gave up retrying a 429, a usage limit or throttle; resets 2026-12-18T11:17:51Z\n",
+	);
 	expect(result.code).toBe(3);
+	// Codex already retried it, so the review never runs the turn again.
+	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(1);
 });
 
 fakes(

@@ -77,6 +77,23 @@ export interface ManifestLand {
 	 * no child. Only the base's copy counts, never a PR's.
 	 */
 	pruneEmptyEpics: boolean;
+	/** The `[land.landing_checks.<name>]` tables, in the order the manifest declares them. */
+	landingChecks: LandingCheck[];
+}
+
+/**
+ * `[land.landing_checks.<name>]`: a workflow that runs on each push to the merge branch and uploads a JSON artifact
+ * judging that landing, which `quest-land` files a quest for when it failed. Only the base's copy counts, never a PR's.
+ */
+export interface LandingCheck {
+	/** The table's name, lowercase kebab-case, which names its quests and branches. */
+	name: string;
+	/** The workflow's file name under `.github/workflows/`. */
+	workflow: string;
+	/** The name of the artifact each run uploads. */
+	artifact: string;
+	/** The JSON file's path inside the artifact. */
+	file: string;
 }
 
 /**
@@ -254,6 +271,9 @@ const SETUP_KEYS = [
 const TEST_KEYS = [...SETUP_KEYS, "tier", "phase", "tags", "paths", "cache", "release_gate"];
 const FMT_KEYS = ["run", "nix", "os", "environment"];
 const GENERATED_KEYS = ["paths", "command"];
+const LANDING_CHECK_KEYS = ["workflow", "artifact", "file"];
+/** A landing check's name, which its quests' file names and branches carry. */
+const LANDING_CHECK = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Each kind's table in quest.toml. */
 const TABLE = { test: "tests", setup: "setup" } as const;
 
@@ -466,14 +486,60 @@ function readCommand(
 function readLand(read: Reader, table: unknown): ManifestLand {
 	if (!isTable(table)) {
 		read.problem("[land]", "expected a table");
-		return { generated: null, pruneEmptyEpics: false };
+		return { generated: null, pruneEmptyEpics: false, landingChecks: [] };
 	}
-	read.keys("[land]", table, ["generated", "prune_empty_epics"]);
+	read.keys("[land]", table, ["generated", "prune_empty_epics", "landing_checks"]);
 	const pruneEmptyEpics =
 		table.prune_empty_epics === undefined
 			? false
 			: (read.boolean("[land] prune_empty_epics", table.prune_empty_epics) ?? false);
-	return { generated: readGenerated(read, table.generated), pruneEmptyEpics };
+	return {
+		generated: readGenerated(read, table.generated),
+		pruneEmptyEpics,
+		landingChecks: readLandingChecks(read, table.landing_checks),
+	};
+}
+
+function readLandingChecks(read: Reader, tables: unknown): LandingCheck[] {
+	if (tables === undefined) return [];
+	if (!isTable(tables)) {
+		read.problem("[land.landing_checks]", "expected a table of `[land.landing_checks.<name>]` tables");
+		return [];
+	}
+	const checks: LandingCheck[] = [];
+	for (const [name, table] of Object.entries(tables)) {
+		const where = `[land.landing_checks.${name}]`;
+		if (!LANDING_CHECK.test(name)) read.problem(where, "expected a lowercase kebab-case name");
+		if (!isTable(table)) {
+			read.problem(where, "expected a table");
+			continue;
+		}
+		read.keys(where, table, LANDING_CHECK_KEYS);
+		const field = (key: string) => `${where} ${key}`;
+		let workflow = "";
+		if (table.workflow === undefined) read.problem(where, "missing `workflow`");
+		else {
+			workflow = read.string(field("workflow"), table.workflow) ?? "";
+			if (workflow && !/^[\w.-]+\.ya?ml$/.test(workflow))
+				read.problem(
+					field("workflow"),
+					"expected a workflow file name under .github/workflows/, such as `landing.yml`",
+				);
+		}
+		let artifact = "";
+		if (table.artifact === undefined) read.problem(where, "missing `artifact`");
+		else {
+			artifact = read.string(field("artifact"), table.artifact) ?? "";
+			// The characters `actions/upload-artifact` refuses in a name.
+			if (/[":<>|*?\\/\r\n]/.test(artifact))
+				read.problem(field("artifact"), "is not a name an artifact can take");
+		}
+		let file = "";
+		if (table.file === undefined) read.problem(where, "missing `file`");
+		else file = read.file(field("file"), table.file) ?? "";
+		checks.push({ name, workflow, artifact, file });
+	}
+	return checks;
 }
 
 function readGenerated(read: Reader, generated: unknown): LandGenerated | null {
