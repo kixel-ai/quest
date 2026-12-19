@@ -397,6 +397,7 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 	flag("Legacy");
 	expect((await run()).code).toBe(0);
 	const legacyStatus = writes.posts.at(-1)!.runs[0]!.status!;
+	const legacyHead = git(repo, "rev-parse", "HEAD");
 	// Add a second commit with a complete decision upload.
 	write(repo, "src/lib.ts", "export const v = 2;\n");
 	git(repo, "commit", "-qam", "second");
@@ -406,6 +407,7 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 	const currentStatus = writes.posts.at(-1)!.runs[0]!.status!;
 	const missing = new Set<string>();
 	const historical = new Set<string>([legacyStatus]);
+	let wrongHead = true;
 	const github = globalThis.fetch;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
@@ -414,17 +416,28 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 			writes.posts
 				.flatMap((post) => post.runs)
 				.filter((r) => r.status && !missing.has(r.status))
-				.map(({ head, status, decisions }) => ({
-					head,
-					status,
-					decisions: status && historical.has(status) ? null : decisions,
-					coveredStatuses:
-						writes.posts.flatMap((post) => post.runs).find((run) => run.status === status)
-							?.coveredStatuses ?? [],
-				})),
+				.map(({ head, status, decisions }) => {
+					const coveredStatuses =
+						writes.posts.flatMap((post) => post.runs).find((run) => run.status === status)?.coveredStatuses ?? [];
+					return {
+						head: wrongHead && coveredStatuses.includes(legacyStatus) ? "f".repeat(40) : head,
+						status,
+						decisions: status && historical.has(status) ? null : decisions,
+						coveredStatuses,
+					};
+				}),
 		);
 	});
-	// A later verified run explicitly carries the historical status.
+	// A later row with coverage from the wrong head cannot satisfy the old hold.
+	forget();
+	stubEnv("FAKE_REPLY", PASS);
+	const wrongLineageRun = await run();
+	expect(wrongLineageRun.stdout).toContain(
+		`missing verified upload(s): ${currentHead} (${currentStatus}), ${legacyHead} (${legacyStatus})`,
+	);
+	expect(wrongLineageRun.stdout).not.toContain("pick,second src/lib.ts:1 Legacy");
+	wrongHead = false;
+	// A later verified run explicitly carries the historical status on the current head.
 	forget();
 	stubEnv("FAKE_REPLY", PASS);
 	const historicalRun = await run();

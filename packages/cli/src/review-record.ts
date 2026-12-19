@@ -732,6 +732,7 @@ export async function requirePosting(
 function recoverSupersededDecisions(
 	rows: readonly { status: string; head: string; decisions: Flagged[] | null; coveredStatuses: string[] }[],
 	holds: ReadonlyMap<string, string>,
+	currentHead: string,
 ): { recovered: Flagged[]; resolved: Set<string> } {
 	const recovered: Flagged[] = [];
 	const resolved = new Set<string>();
@@ -744,6 +745,7 @@ function recoverSupersededDecisions(
 						.slice(lost + 1)
 						.find(
 							(row) =>
+								row.head === currentHead &&
 								row.decisions !== null &&
 								row.decisions.length > 0 &&
 								row.coveredStatuses.includes(status),
@@ -818,7 +820,7 @@ async function recoverDecisions(
 			holds.delete(status);
 			historical.delete(status);
 		}
-		const superseded = recoverSupersededDecisions(recoveredRows, historical);
+		const superseded = recoverSupersededDecisions(recoveredRows, historical, reviewed.head);
 		recovered.push(...superseded.recovered);
 		for (const status of superseded.resolved) {
 			holds.delete(status);
@@ -931,7 +933,6 @@ export async function recordRounds(
 			...(order !== undefined && { order }),
 		}),
 		outcome: recordedOutcome,
-		...(reviewed.decisionStatuses?.length && { coveredStatuses: [...reviewed.decisionStatuses] }),
 		...(recordedOutcome === "findings accepted" && reviewed.acceptedBy && { acceptedBy: reviewed.acceptedBy }),
 	};
 	const hold = attested && recordedOutcome !== "findings open" && decisions;
@@ -948,6 +949,8 @@ export async function recordRounds(
 		}));
 	}
 	if (hold && "id" in verdict) reviewed.decisionStatuses?.push(verdict.node);
+	if (recorded.decisions !== undefined && reviewed.decisionStatuses?.length)
+		run.coveredStatuses = [...new Set(reviewed.decisionStatuses)];
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: moved
