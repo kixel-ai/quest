@@ -418,7 +418,8 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 				.filter((r) => r.status && !missing.has(r.status))
 				.map(({ head, status, decisions }) => {
 					const coveredStatuses =
-						writes.posts.flatMap((post) => post.runs).find((run) => run.status === status)?.coveredStatuses ?? [];
+						writes.posts.flatMap((post) => post.runs).find((run) => run.status === status)
+							?.coveredStatuses ?? [];
 					return {
 						head: wrongHead && coveredStatuses.includes(legacyStatus) ? "f".repeat(40) : head,
 						status,

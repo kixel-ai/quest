@@ -429,7 +429,6 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 	expect(await response.json()).toEqual([
 		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
 		{ head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
-
 	]);
 	// Upgraded CLIs pass `unrecorded=1` to also see pre-upload verified rows.
 	const withHistorical = await get(TOKEN, QUEST_ID, 73, "&unrecorded=1");
@@ -438,7 +437,6 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
 		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
 		{ head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
-
 	]);
 });
 
@@ -1718,6 +1716,5 @@ test("review-decisions?unrecorded=1 only adds non-open runs without recorded dec
 	expect(await get("&unrecorded=1")).toEqual([
 		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
 		{ head: run.head, status: "open", decisions, coveredStatuses: ["open-status"] },
-
 	]);
 });
