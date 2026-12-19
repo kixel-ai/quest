@@ -36,6 +36,7 @@ const TOKEN = "query-token";
 const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
 /** When a queue poll and a gate run from before arrival times were recorded took place. */
 const LEGACY_AT = "2026-01-02T03:04:05.678Z";
+const PRE_SQUASH_CHECKSUM = "bd0395167dd309fd8962846629f0e18f27758c8eae4e79125bbc2be3ef62429e";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -219,6 +220,93 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	const changed = migrations().map((m, i) => (i === 0 ? { ...m, checksum: "0".repeat(64) } : m));
 	await expect(migrate(server.admin, PASSWORD, changed)).rejects.toThrow(/changed after it was applied/);
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
+});
+
+test("rebaselining a pre-squash ledger preserves pulls and drops dead tables", async () => {
+	const legacyServer = await startClickHouse();
+	try {
+		const legacyDb = { ...legacyServer.admin, database: DATABASE };
+		const list = migrations();
+		await migrate(legacyServer.admin, PASSWORD);
+		await insert(legacyDb, "pulls", [
+			pull({
+				repository: "legacy/rebaseline",
+				repository_id: 123,
+				head_repository: "legacy/rebaseline",
+				head_repository_id: 123,
+			}),
+		]);
+		const before = await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL");
+		for (const table of ["otel_spans", "breakages", "transcripts"])
+			await exec(legacyDb, `CREATE TABLE ${table} (id UInt8) ENGINE = Memory`);
+		await exec(legacyDb, "TRUNCATE TABLE schema_migrations");
+		await insert(
+			legacyDb,
+			"schema_migrations",
+			Array.from({ length: 66 }, (_, index) => ({
+				version: index + 1,
+				name: `legacy_${index + 1}`,
+				checksum: index === 65 ? PRE_SQUASH_CHECKSUM : "0".repeat(64),
+			})),
+		);
+
+		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({
+			applied: list.map((migration) => migration.version),
+		});
+		expect(
+			await rows(
+				legacyDb,
+				"SELECT version, name FROM schema_migrations FINAL WHERE version IN (1, 2) ORDER BY version",
+			),
+		).toEqual([
+			{ version: 1, name: "schema" },
+			{ version: 2, name: "drop_dead_tables" },
+		]);
+		expect(
+			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
+		).toEqual(before);
+		expect(
+			await rows(
+				legacyDb,
+				"SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ('otel_spans', 'breakages', 'transcripts')",
+			),
+		).toEqual([]);
+	} finally {
+		await legacyServer.stop();
+	}
+});
+
+test("an interrupted legacy ledger fails closed before replaying schema", async () => {
+	const legacyServer = await startClickHouse();
+	try {
+		const legacyDb = { ...legacyServer.admin, database: DATABASE };
+		const schema = migrations()[0]!;
+		await migrate(legacyServer.admin, PASSWORD);
+		await insert(legacyDb, "pulls", [
+			pull({
+				repository: "legacy/interrupted",
+				repository_id: 456,
+				head_repository: "legacy/interrupted",
+				head_repository_id: 456,
+			}),
+		]);
+		const before = await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL");
+		await exec(legacyDb, "TRUNCATE TABLE schema_migrations");
+		await insert(legacyDb, "schema_migrations", [
+			{ version: 1, name: schema.name, checksum: schema.checksum },
+			...Array.from({ length: 65 }, (_, index) => ({
+				version: index + 2,
+				name: `legacy_${index + 2}`,
+				checksum: index === 64 ? PRE_SQUASH_CHECKSUM : "0".repeat(64),
+			})),
+		]);
+		await expect(migrate(legacyServer.admin, PASSWORD)).rejects.toThrow(/interrupted legacy rewrite/);
+		expect(
+			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
+		).toEqual(before);
+	} finally {
+		await legacyServer.stop();
+	}
 });
 
 test("legacy shell groups stay materialized and their refreshed views remain available", async () => {

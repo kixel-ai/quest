@@ -143,15 +143,20 @@ export async function migrate(
 			)
 		).map((row) => [row.version, row.checksum]),
 	);
+	const schema = list.find((migration) => migration.version === 1);
+	if (schema === undefined) throw new Error("migration 0001_schema.sql is missing");
 	const legacyTip = done.size === PRE_SQUASH_VERSION && done.get(PRE_SQUASH_VERSION) === PRE_SQUASH_CHECKSUM;
+	const interruptedLegacyRewrite =
+		done.get(1) === schema.checksum && done.get(PRE_SQUASH_VERSION) === PRE_SQUASH_CHECKSUM;
+	if (interruptedLegacyRewrite)
+		throw new Error("schema_migrations contains an interrupted legacy rewrite; repair it before restarting");
 	const applied: number[] = [];
 	if (legacyTip) {
-		const schema = list.find((migration) => migration.version === 1)!;
-		await exec(db, "TRUNCATE TABLE schema_migrations");
 		await exec(
 			db,
 			`INSERT INTO schema_migrations (version, name, checksum) VALUES (1, '${schema.name}', '${schema.checksum}')`,
 		);
+		await exec(db, "ALTER TABLE schema_migrations DELETE WHERE version > 1 SETTINGS mutations_sync = 1");
 		done.clear();
 		done.set(1, schema.checksum);
 		applied.push(1);
