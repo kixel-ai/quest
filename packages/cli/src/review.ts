@@ -142,6 +142,9 @@ export class ReviewFailure extends Error {
 	}
 }
 
+/** A reviewer process ended without a usable result and may be retried once on the same seat. */
+class TransientReviewFailure extends ReviewFailure {}
+
 /** A policy refusal ends the run, including a question that normally tries another provider. */
 class ProviderRefusal extends ReviewFailure {}
 
@@ -2731,7 +2734,7 @@ async function run(
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
-): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string }> {
+): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string; forwarded: boolean }> {
 	signal?.throwIfAborted();
 	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
 	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
@@ -2764,10 +2767,12 @@ async function run(
 		throw error;
 	}
 	let terminated = false;
+	let forwarded = false;
 	// A CLI that cannot be stopped fails the turn at once rather than when it next exits on its own.
 	let failed!: (error: unknown) => void;
 	const unstoppable = new Promise<never>((_, reject) => (failed = reject));
-	const forward = (name: NodeJS.Signals) => {
+	const forward = (name: NodeJS.Signals, external = false) => {
+		forwarded ||= external;
 		if (!windows) {
 			try {
 				process.kill(-child.pid, name);
@@ -2784,7 +2789,7 @@ async function run(
 		}
 	};
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-	const handlers = signals.map((name) => [name, () => forward(name)] as const);
+	const handlers = signals.map((name) => [name, () => forward(name, true)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
 	const stdout = child.stdout.getReader();
 	const stderrReader = child.stderr.getReader();
@@ -2817,7 +2822,7 @@ async function run(
 		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
 		// The code is null when a signal ended the CLI.
-		return { code: child.exitCode, signal: child.signalCode, stderr };
+		return { code: child.exitCode, signal: child.signalCode, stderr, forwarded };
 	} finally {
 		for (const [name, handler] of handlers) process.off(name, handler);
 		signal?.removeEventListener("abort", stop);
@@ -3162,6 +3167,7 @@ const LOGIN_ERROR =
 	/^(?:Failed to authenticate|Invalid API key|Not logged in|Please run \/login|OAuth token revoked|Login expired|401 Unauthorized|Authentication failed|Please sign in)/i;
 const POLICY =
 	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
+const PROCESS_CRASH = /\b(?:panic(?:ked)?|segmentation fault|uncaught exception|fatal error)\b/i;
 
 const limitError = (harness: HarnessName, model: string, limited: NonNullable<Reply["limited"]>) =>
 	new ReviewLimitError(harness, limited.until, model, limited.retry ?? null, limited.kind);
@@ -3192,14 +3198,24 @@ function failure(
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return limitError(cli.harness, model, reply.limited);
+	const interrupted =
+		exit.forwarded ||
+		(typeof exit.signal === "string" && ["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL"].includes(exit.signal));
+	// A sibling may have cancelled this process while its output was being collected. Keep that failure out of retries.
+	if (cli.signal?.aborted) return new ReviewFailure(`${cli.harness} cancelled during the ${phase} phase`);
 	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
-	if (reply.noResult)
-		return new ReviewFailure(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
+	if (reply.noResult) {
+		const message = `${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`;
+		return interrupted ? new ReviewFailure(message) : new TransientReviewFailure(message);
+	}
+	if (interrupted) return new ReviewFailure(`${cli.harness} was interrupted during the ${phase} phase`);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
-	return new ReviewFailure(`${cli.harness} failed (${ended(exit)})`, message);
+	return reply.error === undefined && (stderr.trim() === "" || PROCESS_CRASH.test(stderr))
+		? new TransientReviewFailure(`${cli.harness} failed (${ended(exit)})`, message)
+		: new ReviewFailure(`${cli.harness} failed (${ended(exit)})`, message);
 }
 
 /** The most of a reviewer's own rationale an error quotes, since it is model output of any length. */
@@ -5955,9 +5971,11 @@ async function runSeats(
 		seats.map((seat) =>
 			(async () => {
 				let current = seat;
+				let retried = false;
+				const retryBudget: RetryBudget = { retries: 0 };
 				for (;;) {
 					try {
-						return await reviewWith({ ...shared, signal, ready }, current, responses);
+						return await reviewWith({ ...shared, signal, ready }, current, responses, retryBudget);
 					} catch (error: unknown) {
 						// The seats it stops may reject with this same error, which must keep naming the seat that failed.
 						if (controller.signal.aborted) throw error;
@@ -5970,10 +5988,18 @@ async function runSeats(
 							}
 							try {
 								current = replace(current, error);
+								retryBudget.retries = 0;
+								delete retryBudget.limitedAt;
 							} catch (replacement) {
 								controller.abort(replacement);
 								throw replacement;
 							}
+							continue;
+						}
+						// A sibling may have aborted this process just before its failure was reported. Cancellations never retry.
+						if (signal.aborted) throw error;
+						if (error instanceof TransientReviewFailure && !retried) {
+							retried = true;
 							continue;
 						}
 						// A policy refusal ends the run whatever else could not run.
@@ -6183,6 +6209,12 @@ interface FreshRound {
 	responses?: string;
 	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
 	opened?: (session: string, tokens: Omit<Usage, "turn">[]) => void;
+	retryBudget?: RetryBudget;
+}
+
+interface RetryBudget {
+	retries: number;
+	limitedAt?: number;
 }
 
 /** A round's reply from its one CLI session. */
@@ -6203,8 +6235,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
-	let retries = 0;
-	let limitedAt: number | undefined;
+	const retryBudget = round.retryBudget ?? { retries: 0 };
 	let failedLimited = false;
 	// A repair counts as findings usage.
 	const step = async (call: () => Turn, name: Usage["turn"] | "repair") => {
@@ -6225,9 +6256,10 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 				// state across seats would only leak one seat's history into another.
 				const retry = error instanceof ReviewLimitError ? error.retry : null;
 				if (retry === null) throw error;
-				limitedAt ??= Date.now();
-				if (retries >= SHORT_RETRIES || retry - limitedAt > SHORT_RETRY_BUDGET_MS) throw error;
-				retries++;
+				retryBudget.limitedAt ??= Date.now();
+				if (retryBudget.retries >= SHORT_RETRIES || retry - retryBudget.limitedAt > SHORT_RETRY_BUDGET_MS)
+					throw error;
+				retryBudget.retries++;
 				// The failed attempt may have spent tokens, which the retry's own session would otherwise drop.
 				// `turn` sets these, which the narrowing from clearing them above misses.
 				const spent = cli.failedUsage as Reply["usage"];
@@ -6336,7 +6368,12 @@ function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, seat: Seat
 }
 
 /** One reviewer's round, running a fresh scoped check when nothing but the head changed. */
-async function reviewWith(shared: Shared, seat: Seat, responses: string | undefined): Promise<Seated> {
+async function reviewWith(
+	shared: Shared,
+	seat: Seat,
+	responses: string | undefined,
+	retryBudget?: RetryBudget,
+): Promise<Seated> {
 	const { root, change, given, rules } = shared;
 	const { reviewer: picked, session: stored, first, seat: role } = seat;
 	const harness = picked.harness;
@@ -6479,6 +6516,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 					}),
 					...(routing && { routing }),
 				}),
+			retryBudget,
 		});
 	} finally {
 		rmSync(readable, { recursive: true, force: true });

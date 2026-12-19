@@ -894,3 +894,21 @@ fakes.each([
 	expect(result.stderr).not.toContain("Found an off-by-one");
 	expect(result.stderr).not.toContain("socket hang up");
 });
+
+fakes("a transient Claude crash retries the same seat once in-process", async () => {
+	const s = setup();
+	stubEnv("FAKE_NO_RESULT", "1");
+	stubEnv("FAKE_NO_RESULT_ONCE", join(s.bin, "retry-once"));
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().filter(({ argv }) => argv[0] === "-p")).toHaveLength(3);
+});
+
+fakes("a second transient crash still fails after the in-process retry", async () => {
+	const s = setup();
+	stubEnv("FAKE_NO_RESULT", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(1);
+	expect(result.stderr).toContain("printed no result");
+	expect(s.calls().filter(({ argv }) => argv[0] === "-p")).toHaveLength(2);
+});

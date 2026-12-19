@@ -196,8 +196,10 @@ const endsWithoutResult = () => {
 	if (/^SIG/.test(how)) process.kill(process.pid, how);
 	else process.exit(Number(how));
 };
-// FAKE_NO_RESULT_TURN limits it to the findings turn.
-if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN)) {
+// FAKE_NO_RESULT_TURN limits it to the findings turn. FAKE_NO_RESULT_ONCE makes only the first matching process fail.
+const noResultOnce = fake("FAKE_NO_RESULT_ONCE");
+if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN) && (!noResultOnce || !fs.existsSync(noResultOnce))) {
+	if (noResultOnce) fs.writeFileSync(noResultOnce, "failed");
 	console.log(JSON.stringify({ type: "system", session_id: sessionId }));
 	endsWithoutResult();
 }
@@ -514,7 +516,11 @@ const endsWithoutResult = () => {
 	if (/^SIG/.test(how)) process.kill(process.pid, how);
 	else process.exit(Number(how));
 };
-if (fake("FAKE_NO_RESULT")) endsWithoutResult();
+const noResultOnce = fake("FAKE_NO_RESULT_ONCE");
+if (fake("FAKE_NO_RESULT") && (!noResultOnce || !fs.existsSync(noResultOnce))) {
+	if (noResultOnce) fs.writeFileSync(noResultOnce, "failed");
+	endsWithoutResult();
+}
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
@@ -660,6 +666,7 @@ export function setup(
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
+		"FAKE_NO_RESULT_ONCE",
 		"FAKE_AGY_CRASH",
 		"FAKE_CROSS",
 		"FAKE_TIEBREAK",
