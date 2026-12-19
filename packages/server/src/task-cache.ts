@@ -2,7 +2,8 @@ import { TASK_CACHE_EVENTS_LIMIT, type TaskCacheEvent } from "@kixel-ai/quest-co
 
 import { bearer, match } from "./auth";
 import { type Connection, insert, rows } from "./shared/clickhouse";
-import { bounded, json } from "./shared/http";
+
+import { bounded, json } from "@kixel-ai/quest-protocol/http";
 import type { IngestConfig } from "./ingest";
 import { PARSERS } from "./wire";
 

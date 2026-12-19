@@ -19,7 +19,8 @@ import {
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
 import { InputError } from "@kixel-ai/quest-core/core";
-import { boundedBytes, json } from "../../server/src/shared/http";
+
+import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import { interrupts } from "./interrupt";
 import { bearerToken } from "./task-cache-remote";
 import { acquire, unlock } from "./state-io";

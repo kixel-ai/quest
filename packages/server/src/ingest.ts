@@ -5,7 +5,7 @@
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews, merges and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
+// reviews and merges. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
 	INGEST,
@@ -22,12 +22,12 @@ import {
 
 import { type IngestToken, type Sender, bearer, match } from "./auth";
 import { type Connection, insert, rows as query } from "./shared/clickhouse";
-import { boundedBytes, json } from "./shared/http";
+
+import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";
 import type { PushCheck } from "./shared/github";
-import { admitted } from "./shared/repositories";
 import { taskCacheEvent } from "./task-cache";
 import { PARSERS } from "./wire";
 
@@ -60,7 +60,7 @@ type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims
 /** A post's rows and the repository references to check before storing any of them. */
 interface Post {
 	rows: rows.Rows | ((writers: ReadonlySet<number>) => rows.Rows);
-	admit: number | RecordUpload | MergeUpload | ReviewUpload | null;
+	admit: RecordUpload | MergeUpload | ReviewUpload | null;
 }
 
 /** Rows any repository may store. */
@@ -116,10 +116,6 @@ const ENDPOINTS: {
 	"host-metrics": (body, sender, now) => open(hostMetrics(PARSERS["host-metrics"](body, now), sender)),
 	"subscription-quota": (body, sender, now) =>
 		open(rows.subscriptionQuota(PARSERS["subscription-quota"](body, now), sender)),
-	transcripts: (body, sender) => {
-		const upload = PARSERS.transcripts(body);
-		return { rows: rows.transcripts(upload, sender), admit: upload.repositoryId };
-	},
 	ci: (body, poster) => {
 		const upload = PARSERS.ci(body);
 		if (poster.kind === "token") return open(rows.ci(upload, poster.sender.host));
@@ -206,7 +202,6 @@ const roundKey = (r: RoundRef) => JSON.stringify([r.repository, r.number, r.harn
 
 /** The parsers enforce one primary name per upload. Outcomes can also name other repositories. */
 async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<Admission> {
-	if (typeof upload === "number") return (await admitted(db, upload)) ? null : { repository: String(upload) };
 	const eligible = await repositories(db);
 	const primary =
 		"picks" in upload
@@ -330,7 +325,6 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	if (body === null) return refuse(413, `the body is over ${limit} bytes; post less at once`);
 	let parsed: Post | string;
 	try {
-		// Refused rather than decoded with replacements, which would shift a transcript's byte offsets.
 		const value: unknown = JSON.parse(UTF8.decode(body));
 		const now = config.now();
 		parsed =

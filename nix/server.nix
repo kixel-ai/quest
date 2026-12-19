@@ -53,7 +53,7 @@ stdenvNoCC.mkDerivation {
     share=$out/share/kixel-quest
     mkdir -p $share $out/bin
     cp -r . $share
-    for entry in server:main backfill:backfill breakage-override:breakage-override; do
+    for entry in server:main sync-tree:shared/sync-tree breakage-override:breakage-override; do
       bin=$out/bin/kixel-quest-''${entry%%:*}
       printf '#!%s\nPATH=%s:$PATH exec %s --config=%s --no-env-file %s "$@"\n' \
         "${stdenvNoCC.shell}" "${lib.getBin git}/bin" "${lib.getExe bun}" "$share/bunfig.toml" \

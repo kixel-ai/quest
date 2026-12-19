@@ -1,5 +1,6 @@
 import type { HostReading } from "@kixel-ai/quest-protocol/host";
-import { bounded } from "../../../server/src/shared/http";
+
+import { bounded } from "@kixel-ai/quest-protocol/http";
 import type { Config } from "./config";
 
 const labels = new Map<string, string[]>([

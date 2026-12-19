@@ -6,7 +6,8 @@ import { QUERY_FORMATS, QUERY_LIMIT, type QueryFormat } from "@kixel-ai/quest-co
 
 import { bearer, match } from "./auth";
 import { type Connection, send } from "./shared/clickhouse";
-import { bounded, text } from "./shared/http";
+
+import { bounded, text } from "@kixel-ai/quest-protocol/http";
 
 /** ClickHouse's name for each output format. */
 const CLICKHOUSE_FORMATS: Record<QueryFormat, string> = {
