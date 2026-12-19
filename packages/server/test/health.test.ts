@@ -83,6 +83,31 @@ test("model throughput is informational and keeps health green with no sampled m
 	expect(body.checks.modelThroughput).toEqual({ ok: true, models: [] });
 });
 
+test("model throughput starts degradation at the first degraded hourly bucket", async () => {
+	await exec(
+		db,
+		`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
+		 SELECT 'test', concat('throughput-', toString(number)), 'kixel-ai/quest', 'implementing', 'bucket-model', [], 0, 0, 0,
+			if(number < 10, 100, if(number < 15, 10, 1)), 0, true,
+			now64(3) - if(number < 10, INTERVAL 3 DAY, if(number < 15, INTERVAL 100 MINUTE, INTERVAL 30 MINUTE)),
+			now64(3) - if(number < 10, INTERVAL 3 DAY, if(number < 15, INTERVAL 100 MINUTE, INTERVAL 30 MINUTE)) + INTERVAL 1 SECOND,
+			[], if(number < 10, 'baseline', 'recent'), '{}', (1000, 0, 0, NULL, map())
+		 FROM numbers(20)`,
+	);
+	const response = await get(app(), "/api/health");
+	const body = (await response.json()) as Health;
+	const check = body.checks.modelThroughput;
+	if (!check.ok) throw new Error("model throughput query failed");
+	const model =
+		check.ok && "models" in check ? check.models.find((item) => item.model === "bucket-model") : undefined;
+	expect(model?.status).toBe("degraded");
+	const since = Date.parse(model?.degradedSince ?? "");
+	// The first recent session is 100 minutes old. The first degraded hourly
+	// bucket is newer than that session, proving onset is bucket-derived.
+	expect(since).toBeGreaterThan(Date.now() - 90 * 60_000);
+	expect(since).toBeLessThan(Date.now() - 20 * 60_000);
+});
+
 test("only an expected host's stale or missing heartbeat degrades, and other hosts stay informational", async () => {
 	const healthy = await get(app({ expectedHosts: ["always"] }), "/api/health");
 	expect(healthy.status).toBe(200);

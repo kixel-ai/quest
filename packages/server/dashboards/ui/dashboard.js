@@ -1472,6 +1472,7 @@ function modelThroughput() {
 			? table(
 					[
 						"Model",
+						"Trend",
 						"Status",
 						"Recent tok/active s",
 						"Baseline",
@@ -1483,7 +1484,12 @@ function modelThroughput() {
 					],
 					rows.map((x) => [
 						e(x.m),
-						`<div class="mini">${chart((x.hourly ?? []).map((h) => Number(h[1]) / (Number(h[2]) / 1000)), "blue")}</div>`,
+						`<div class="mini">${chart(
+							(x.hourly ?? [])
+								.toSorted((a, b) => Number(a[0]) - Number(b[0]))
+								.map((h) => Number(h[1]) / (Number(h[2]) / 1000)),
+							"blue",
+						)}</div>`,
 						x.degraded
 							? pill("Attention", "red")
 							: x.status === "insufficient-data"

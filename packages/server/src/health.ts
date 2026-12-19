@@ -536,7 +536,6 @@ async function modelThroughput(
 		model: string;
 		status: ModelThroughput["status"];
 		degraded_since: string | null;
-		degraded_since: string | null;
 		recent_sessions: string;
 		baseline_sessions: string;
 		recent_throughput: number | null;

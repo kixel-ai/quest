@@ -31,18 +31,14 @@ WITH source AS (
  quantileExactInclusiveOrNullIf(0.9)(duration_ms,NOT recent AND role='reviewing') baseline_reviewing_p90,
  groupArrayIf(host,recent) hosts,max(end) latest_at,minIf(start,recent AND active_ms > 0) degraded_since FROM source GROUP BY model
 ), hourly_source AS (
- SELECT model,toStartOfHour(start) hour,
- sumIf(output_tokens,tupleElement(timing, 'active_ms') > 0) output_tokens,
- sumIf(tupleElement(timing, 'active_ms'),tupleElement(timing, 'active_ms') > 0) active_ms
- FROM sessions FINAL
- WHERE model IS NOT NULL AND start >= now() - INTERVAL 7 DAY AND start <= now()
- GROUP BY model,hour
+ SELECT model,hour,output_tokens,active_ms FROM v_model_throughput
 ), hourly AS (
  SELECT model,groupArray((toUnixTimestamp(hour),output_tokens,active_ms)) hours
- FROM hourly_source WHERE active_ms > 0 GROUP BY model
+ FROM (SELECT * FROM hourly_source ORDER BY model,hour) WHERE active_ms > 0 GROUP BY model
 )
 SELECT model,if(recent_sessions < 10 OR baseline_sessions < 10,'insufficient-data',if(recent_throughput < 0.35*baseline_throughput,'degraded','ok')) status,
- if(recent_sessions < 10 OR baseline_sessions < 10 OR recent_throughput >= 0.35*baseline_throughput,NULL,degraded_since) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
+ if(recent_sessions < 10 OR baseline_sessions < 10 OR recent_throughput >= 0.35*baseline_throughput,NULL,
+   fromUnixTimestamp64Milli(arrayFirst(x -> x.1 >= toUnixTimestamp(now64(3)-INTERVAL 2 HOUR) AND x.2 / nullIf(x.3 / 1000, 0) < 0.35 * baseline_throughput, arraySort(x -> x.1, h.hours)).1 * 1000)) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
  recent_p50,recent_p90,baseline_p50,baseline_p90,recent_reviewing_p50,recent_reviewing_p90,baseline_reviewing_p50,baseline_reviewing_p90,
  arraySlice(arrayDistinct(hosts),1,5) top_hosts,latest_at,ifNull(h.hours,[]) hourly FROM grouped LEFT JOIN hourly h USING (model)
 COMMENT 'Exact rolling model throughput health';
