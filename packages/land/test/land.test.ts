@@ -10,7 +10,7 @@ import { commandEnvironment } from "../../cli/src/land";
 import { UPHELD, admissionChecks, mergeBase, parseCandidateCheck, resolveQueue } from "../src/land";
 
 import { pin } from "../../core/src/github/land";
-import { GitHub, requirements } from "../../core/src/github/client";
+import { GitHub, GitHubReader, reading, requirements } from "../../core/src/github/client";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,
@@ -679,6 +679,31 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		unauthorized = true;
 		await deps.fetch("https://api.github.com/test");
 		expect(seen).toEqual(["Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-3"]);
+	});
+
+	test("does not send the installation token to artifact storage", async () => {
+		let minted = 0;
+		const seen: { url: string; authorization: string | null }[] = [];
+		const deps = apiDependencies(async () => `token-${++minted}`, {
+			quota: "wait",
+			now: () => 0,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async (input, init) => {
+				const url = String(input);
+				const authorization = new Headers(init?.headers).get("Authorization");
+				seen.push({ url, authorization });
+				if (url === "https://api.github.com/repos/x/actions/artifacts/1/zip")
+					return new Response(null, { status: 302, headers: { Location: "https://storage.test/1" } });
+				return new Response(null, { status: 200 });
+			}) as typeof fetch,
+		});
+		await new GitHubReader(reading(deps)).download("/repos/x/actions/artifacts/1/zip", 100);
+		expect(seen).toEqual([
+			{ url: "https://api.github.com/repos/x/actions/artifacts/1/zip", authorization: "Bearer token-1" },
+			{ url: "https://storage.test/1", authorization: null },
+		]);
+		expect(minted).toBe(1);
 	});
 
 	test("backs off failed passes and continues rather than exiting the daemon", async () => {

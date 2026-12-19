@@ -179,7 +179,8 @@ export function apiDependencies(
 		fetch: (async (input, init) => {
 			// A merge's fresh, PR-scoped token must not be replaced by the cached queue token.
 			const authorization = new Headers(init?.headers).get("Authorization");
-			if (authorization && authorization !== "Bearer quest-api") {
+			const origin = new URL(String(input)).origin;
+			if (origin !== "https://api.github.com" || (authorization && authorization !== "Bearer quest-api")) {
 				const response = await base.fetch(input, init);
 				if (limits) recordRateLimit(limits, response.headers);
 				return response;

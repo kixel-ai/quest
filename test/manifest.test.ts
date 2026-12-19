@@ -299,7 +299,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 		},
 		tasks: [],
 		fmt: null,
-		land: { generated: null, pruneEmptyEpics: false },
+		land: { generated: null, pruneEmptyEpics: false, landingChecks: [] },
 	});
 	expect(manifest("[repo]\nshell_env_cache = false\n").repo.shellEnvCache).toBe(false);
 	expect(problems('[repo]\nshell_env_cache = "no"\n')).toEqual([
@@ -919,12 +919,13 @@ run = "x"
 });
 
 test("[land.generated] names exact paths and an argv, and every malformed one is refused", () => {
-	expect(manifest("").land).toEqual({ generated: null, pruneEmptyEpics: false });
+	expect(manifest("").land).toEqual({ generated: null, pruneEmptyEpics: false, landingChecks: [] });
 	expect(
 		manifest('[land.generated]\npaths = ["nix", "src/gen.rs"]\ncommand = ["nix", "run", ".#regen"]\n').land,
 	).toEqual({
 		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"] },
 		pruneEmptyEpics: false,
+		landingChecks: [],
 	});
 	// An empty argument is an argument; only the program must be named.
 	expect(
@@ -957,8 +958,45 @@ test("[land.generated] names exact paths and an argv, and every malformed one is
 	expect(problems("land = 1\n")).toEqual(["quest.toml: [land]: expected a table"]);
 });
 
+test("[land.landing_checks] name a push workflow, its artifact, and the report in it, and every malformed one is refused", () => {
+	expect(
+		manifest(
+			'[land.landing_checks.kuic]\nworkflow = "kuic-landing.yml"\nartifact = "kuic-landing"\nfile = "out/landing.json"\n\n[land.landing_checks.size]\nworkflow = "size.yaml"\nartifact = "size"\nfile = "size.json"\n',
+		).land.landingChecks,
+	).toEqual([
+		{ name: "kuic", workflow: "kuic-landing.yml", artifact: "kuic-landing", file: "out/landing.json" },
+		{ name: "size", workflow: "size.yaml", artifact: "size", file: "size.json" },
+	]);
+	expect(
+		problems(
+			'[land.landing_checks.Kuic_Check]\nworkflow = ".github/workflows/kuic.yml"\nartifact = "a/b"\nfile = "out/*.json"\nextra = 1\n',
+		),
+	).toEqual([
+		"quest.toml: [land.landing_checks.Kuic_Check]: expected a lowercase kebab-case name",
+		"quest.toml: [land.landing_checks.Kuic_Check]: unknown key `extra`",
+		"quest.toml: [land.landing_checks.Kuic_Check] workflow: expected a workflow file name under .github/workflows/, such as `landing.yml`",
+		"quest.toml: [land.landing_checks.Kuic_Check] artifact: is not a name an artifact can take",
+		"quest.toml: [land.landing_checks.Kuic_Check] file: expected a file path, not a pattern",
+	]);
+	expect(problems("[land.landing_checks.kuic]\n")).toEqual([
+		"quest.toml: [land.landing_checks.kuic]: missing `workflow`",
+		"quest.toml: [land.landing_checks.kuic]: missing `artifact`",
+		"quest.toml: [land.landing_checks.kuic]: missing `file`",
+	]);
+	expect(problems("[land]\nlanding_checks = 1\n")).toEqual([
+		"quest.toml: [land.landing_checks]: expected a table of `[land.landing_checks.<name>]` tables",
+	]);
+	expect(problems("[land.landing_checks]\nkuic = 1\n")).toEqual([
+		"quest.toml: [land.landing_checks.kuic]: expected a table",
+	]);
+});
+
 test("[land] prune_empty_epics is an opt-in boolean", () => {
-	expect(manifest("[land]\nprune_empty_epics = true\n").land).toEqual({ generated: null, pruneEmptyEpics: true });
+	expect(manifest("[land]\nprune_empty_epics = true\n").land).toEqual({
+		generated: null,
+		pruneEmptyEpics: true,
+		landingChecks: [],
+	});
 	expect(manifest("[land]\nprune_empty_epics = false\n").land.pruneEmptyEpics).toBe(false);
 	expect(problems('[land]\nprune_empty_epics = "yes"\n')).toEqual([
 		"quest.toml: [land] prune_empty_epics: expected true or false",

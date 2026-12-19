@@ -83,6 +83,7 @@ export {
 	type Manifest,
 	type ManifestFmt,
 	type LandGenerated,
+	type LandingCheck,
 	isGenerated,
 	type ManifestTask,
 	TASK_PHASES,

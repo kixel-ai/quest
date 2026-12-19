@@ -1091,6 +1091,60 @@ and introduce no new quest or manifest findings compared with the base.
 The watcher checks an epic repair both before and after regeneration when
 settling a conflict in `[land.generated]` files.
 
+### Landing checks
+
+A landing check is a workflow that runs on each push to `[repo] merge` and
+judges the landing it ran on, such as a benchmark comparing it with its
+parent. The watcher files a quest for each landing it found failing.
+
+```toml
+[land.landing_checks.kuic]          # lowercase kebab-case; names the quests
+workflow = "kuic-landing.yml"       # file name under .github/workflows/
+artifact = "kuic-landing"           # the artifact each run uploads
+file = "landing.json"               # the report's path inside the artifact
+```
+
+Only the base's `quest.toml` counts. Each attempt must upload the artifact,
+even when the job fails, holding a report with these required keys:
+
+```json
+{
+  "version": 1,
+  "sha": "<the run's head commit>",
+  "pull": 123,
+  "outcome": "regression",
+  "details": ["one line each, such as a control that moved"]
+}
+```
+
+`pull` is the landed pull request's number, or `null`. `outcome` is `pass`,
+`accepted` (a regression a maintainer accepted), `regression`, or
+`measurement_failure` (the landing could not be measured). `details` holds at
+most 100 lines of up to 1000 characters. `version` is required to be `1`.
+Unknown keys are ignored so producers can add metadata without a lockstep
+daemon rollout.
+
+The watcher reads every completed push run of the last week, including
+consecutive failures, once per attempt. A `pass` or `accepted` report files
+nothing. A `regression` or `measurement_failure` files
+`quest/<first milestone>/landing/<check>-<sha12>-<outcome>.md` through its own
+pull request, unless an open filing or any commit in the base's history already
+added that path. Each outcome has its own path, so a measurement failure
+followed by a regression can both be filed. That covers reruns and quests a
+maintainer deleted. A missing,
+expired, or malformed artifact, or a report naming another commit, is reported
+once and the attempt is not reread. A failed download is retried on the next
+pass.
+
+Batch jobs can find filed landings after deletion by listing added
+`quest/**/landing/*-regression.md` and
+`quest/**/landing/*-measurement_failure.md` paths in the history. Each
+quest's `Landing evidence:` list records the evidence with stable `Check`,
+`Landing`, `Pull request`, `Run ID`, `Attempt`, and `Outcome` fields. Read the
+added file from its adding commit when the full evidence is needed. A `regression` was
+filed, so a batch job need not repeat it. A `measurement_failure` was never
+measured, so it still counts.
+
 ### The watcher's own queue
 
 On a base without GitHub's merge queue, the watcher runs a batch-and-bisect
