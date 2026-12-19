@@ -1364,7 +1364,6 @@ function models(tab) {
 				table(
 					[
 						"Model",
-						"Trend",
 						"Effort",
 						"Seat",
 						"Size",

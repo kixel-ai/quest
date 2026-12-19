@@ -35,10 +35,14 @@ WITH source AS (
 ), hourly AS (
  SELECT model,groupArray((toUnixTimestamp(hour),output_tokens,active_ms)) hours
  FROM (SELECT * FROM hourly_source ORDER BY model,hour) WHERE active_ms > 0 GROUP BY model
+), joined AS (
+ SELECT g.*,ifNull(h.hours,[]) hourly,
+   arrayFirstIndex(x -> x.1 + 3600 > toUnixTimestamp(now64(3)-INTERVAL 2 HOUR) AND x.2 / nullIf(x.3 / 1000, 0) < 0.35 * g.baseline_throughput, arraySort(x -> x.1, h.hours)) onset_index
+ FROM grouped g LEFT JOIN hourly h USING (model)
 )
 SELECT model,if(recent_sessions < 10 OR baseline_sessions < 10,'insufficient-data',if(recent_throughput < 0.35*baseline_throughput,'degraded','ok')) status,
- if(recent_sessions < 10 OR baseline_sessions < 10 OR recent_throughput >= 0.35*baseline_throughput,NULL,
-   fromUnixTimestamp64Milli(arrayFirst(x -> x.1 >= toUnixTimestamp(now64(3)-INTERVAL 2 HOUR) AND x.2 / nullIf(x.3 / 1000, 0) < 0.35 * baseline_throughput, arraySort(x -> x.1, h.hours)).1 * 1000)) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
+ if(recent_sessions < 10 OR baseline_sessions < 10 OR recent_throughput >= 0.35*baseline_throughput OR onset_index = 0,NULL,
+   fromUnixTimestamp64Milli(tupleElement(arrayElement(arraySort(x -> x.1, hourly), onset_index), 1) * 1000)) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
  recent_p50,recent_p90,baseline_p50,baseline_p90,recent_reviewing_p50,recent_reviewing_p90,baseline_reviewing_p50,baseline_reviewing_p90,
- arraySlice(arrayDistinct(hosts),1,5) top_hosts,latest_at,ifNull(h.hours,[]) hourly FROM grouped LEFT JOIN hourly h USING (model)
+ arraySlice(arrayDistinct(hosts),1,5) top_hosts,latest_at,hourly FROM joined
 COMMENT 'Exact rolling model throughput health';

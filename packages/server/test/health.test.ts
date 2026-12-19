@@ -88,9 +88,9 @@ test("model throughput starts degradation at the first degraded hourly bucket", 
 		db,
 		`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
 		 SELECT 'test', concat('throughput-', toString(number)), 'kixel-ai/quest', 'implementing', 'bucket-model', [], 0, 0, 0,
-			if(number < 10, 100, if(number < 15, 10, 1)), 0, true,
-			now64(3) - if(number < 10, INTERVAL 3 DAY, if(number < 15, INTERVAL 100 MINUTE, INTERVAL 30 MINUTE)),
-			now64(3) - if(number < 10, INTERVAL 3 DAY, if(number < 15, INTERVAL 100 MINUTE, INTERVAL 30 MINUTE)) + INTERVAL 1 SECOND,
+			if(number < 10, 100, if(number < 11, 100, 1)), 0, true,
+			now64(3) - if(number < 10, INTERVAL 3 DAY, if(number < 11, INTERVAL 70 MINUTE, INTERVAL 10 MINUTE)),
+			now64(3) - if(number < 10, INTERVAL 3 DAY, if(number < 11, INTERVAL 70 MINUTE, INTERVAL 10 MINUTE)) + INTERVAL 1 SECOND,
 			[], if(number < 10, 'baseline', 'recent'), '{}', (1000, 0, 0, NULL, map())
 		 FROM numbers(20)`,
 	);
@@ -102,10 +102,10 @@ test("model throughput starts degradation at the first degraded hourly bucket", 
 		check.ok && "models" in check ? check.models.find((item) => item.model === "bucket-model") : undefined;
 	expect(model?.status).toBe("degraded");
 	const since = Date.parse(model?.degradedSince ?? "");
-	// The first recent session is 100 minutes old. The first degraded hourly
-	// bucket is newer than that session, proving onset is bucket-derived.
-	expect(since).toBeGreaterThan(Date.now() - 90 * 60_000);
-	expect(since).toBeLessThan(Date.now() - 20 * 60_000);
+	// The first recent session is healthy. The first degraded hourly bucket is
+	// newer than that session, proving onset is bucket-derived.
+	expect(since).toBeGreaterThan(Date.now() - 40 * 60_000);
+	expect(since).toBeLessThan(Date.now() - 5 * 60_000);
 });
 
 test("only an expected host's stale or missing heartbeat degrades, and other hosts stay informational", async () => {
