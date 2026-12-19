@@ -94,6 +94,7 @@ test("model throughput starts degradation at the first degraded hourly bucket", 
 			[], if(number < 10, 'baseline', 'recent'), '{}', (1000, 0, 0, NULL, map())
 		 FROM numbers(20)`,
 	);
+	const expectedSince = Number((await exec(readonly, "SELECT toUnixTimestamp(toStartOfHour(now64(3) - INTERVAL 10 MINUTE)) * 1000 FORMAT TabSeparated")).trim());
 	const response = await get(app(), "/api/health");
 	const body = (await response.json()) as Health;
 	const check = body.checks.modelThroughput;
@@ -104,8 +105,7 @@ test("model throughput starts degradation at the first degraded hourly bucket", 
 	const since = Date.parse(model?.degradedSince ?? "");
 	// The first recent session is healthy. The first degraded hourly bucket is
 	// newer than that session, proving onset is bucket-derived.
-	expect(since).toBeGreaterThan(Date.now() - 40 * 60_000);
-	expect(since).toBeLessThan(Date.now() - 5 * 60_000);
+	expect(since).toBe(expectedSince);
 });
 
 test("only an expected host's stale or missing heartbeat degrades, and other hosts stay informational", async () => {
