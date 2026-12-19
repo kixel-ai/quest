@@ -130,6 +130,8 @@ interface RunFields {
 	changedGithub?: boolean;
 	changedRules?: boolean;
 	decisions?: (Required<Omit<PostedFinding, "severity">> & { seats: SeatRole[] })[];
+	/** Status IDs whose decision list this run explicitly carries forward. */
+	coveredStatuses?: string[];
 	repository: string;
 	number: number;
 	head: string;
@@ -462,6 +464,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"changedGithub",
 			"changedRules",
 			"decisions",
+			"coveredStatuses",
 			"rulesVersion",
 			"order",
 			"status",
@@ -488,6 +491,13 @@ function reviewRun(value: unknown): ReviewRun {
 	if (value.decisions !== undefined) {
 		if (!Array.isArray(value.decisions)) return fail("a run's decisions");
 		fields.decisions = value.decisions.map((d: unknown) => parseReviewDecision(d));
+	}
+	if (value.coveredStatuses !== undefined) {
+		if (!Array.isArray(value.coveredStatuses) || value.coveredStatuses.some((status) => typeof status !== "string"))
+			return fail("a run's covered statuses");
+		if (new Set(value.coveredStatuses).size !== value.coveredStatuses.length)
+			return fail("a run repeats a covered status");
+		fields.coveredStatuses = [...value.coveredStatuses];
 	}
 	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");

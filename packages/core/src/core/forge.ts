@@ -853,6 +853,7 @@ const listedRun = shape<ReviewedRun & { carried?: PostedCarry }>({
 	changedCodeowners: maybe(boolean),
 	changedGithub: maybe(boolean),
 	decisions: maybe(list((value, _at, strict) => parseReviewDecision(value, strict))),
+	coveredStatuses: maybe(list(name)),
 	base: shape<ReviewRun["base"]>({ ref: name, sha }),
 	// A run that set no tier has none.
 	risk: maybe(
