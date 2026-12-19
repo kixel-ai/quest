@@ -8,6 +8,8 @@ Non-goals: capping build/test timeouts or changing non-Codex harnesses.
 
 ## Plan
 
+Server expansion first. After the deployed server accepts `emptyPolls`, remove it from `Unsent`, enable CLI extraction and emission, and validate against retained rollouts independently of the [fleet change](https://github.com/kixel-ai/dotfiles/issues/1265). See the [spike](../../docs/spikes/codex-write-stdin-polling.md) for response accounting and the comparison query.
+
 Decided 2026-12-19 (maintainer, `/quest-plan`): ✅ Plan spike + fix to eliminate 1s `write_stdin` polling at the right layer (Codex/harness/Quest) and measure empty-poll tokens in telemetry (rejected: prose-only rule first; drop).
 
 Measured baseline (36h across 2026-12-18 to 2026-12-19 across five agent hosts):

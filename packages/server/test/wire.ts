@@ -16,6 +16,7 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
+	records: "emptyPolls";
 	queue: "commit";
 	reviews: "risk" | "coveredStatuses";
 };

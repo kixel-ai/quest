@@ -395,3 +395,36 @@ test("pricing gaps survive ingest once per session per reason", async () => {
 		expect((await upload({ ...record, models: [{ ...model, unpricedCodes }] })).status).toBe(400);
 	expect((await upload({ ...record, catalogRevision: "unknown" })).status).toBe(400);
 });
+
+test("Codex empty polls distinguish unmeasured records from measured zero", async () => {
+	const base = { ...CANONICAL.records[0].records[0], harness: "codex" };
+	const upload = (records: unknown[]) =>
+		post("records", { repositoryId: REPOSITORY_ID, records, breakages: [] }, INGEST_SECRET);
+	expect(
+		(
+			await upload([
+				{ ...base, session: "poll-old" },
+				{ ...base, session: "poll-zero", emptyPolls: { turns: 0, tokens: 0 } },
+				{ ...base, session: "poll-many", emptyPolls: { turns: 2, tokens: 35 } },
+			])
+		).status,
+	).toBe(200);
+	for (const view of ["v_sessions", "v_priced_sessions", "v_sized_sessions"])
+		expect(
+			await read(
+				`SELECT session, toString(empty_poll_turns) AS n, toString(empty_poll_tokens) AS tokens FROM ${view} WHERE session LIKE 'poll-%' ORDER BY session`,
+			),
+		).toEqual([
+			{ session: "poll-many", n: "2", tokens: "35" },
+			{ session: "poll-old", n: null, tokens: null },
+			{ session: "poll-zero", n: "0", tokens: "0" },
+		]);
+	for (const emptyPolls of [
+		{ turns: 1 },
+		{ turns: -1, tokens: 2 },
+		{ turns: 0, tokens: 2 },
+		{ turns: 1, tokens: 1.5 },
+		{ turns: 1, tokens: 2, extra: true },
+	])
+		expect((await upload([{ ...base, session: "bad-poll", emptyPolls }])).status).toBe(400);
+});

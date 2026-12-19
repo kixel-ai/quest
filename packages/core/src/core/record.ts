@@ -189,6 +189,8 @@ export interface SessionRecord {
 	waits: SessionWait[] | null;
 	/** Completed turn intervals, absent when no complete boundary pair was recorded. */
 	turns?: SessionInterval[];
+	/** Idle Codex write_stdin responses and their input tokens, including cache reads once. */
+	emptyPolls?: { turns: number; tokens: number };
 	/** Its outermost `quest gate` runs, oldest first; null for a session on another host. */
 	gated: GatedRun[] | null;
 	/**
@@ -229,6 +231,7 @@ const {
 	text,
 	maybe,
 	count,
+	whole,
 	flag,
 	instant,
 	oneOf,
@@ -260,6 +263,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		"end",
 		"waits",
 		"turns",
+		"emptyPolls",
 		"gated",
 		"shell",
 		"split",
@@ -337,6 +341,7 @@ export function parseRecord(value: unknown): SessionRecord {
 			}) ?? null,
 		gated: gated?.map(parseGated) ?? null,
 		...(value.turns === undefined ? {} : { turns: parseTurns(value.turns) }),
+		...(value.emptyPolls === undefined ? {} : { emptyPolls: parseEmptyPolls(value.emptyPolls) }),
 		shell: shell?.map(parseGroup) ?? null,
 		split: value.split === null ? null : fail("a split"),
 		routing: value.routing === null ? null : parseRouting(value.routing),
@@ -355,6 +360,15 @@ export function parseRecord(value: unknown): SessionRecord {
 	if (new Set(record.pulls).size !== record.pulls.length) fail("a PR listed twice");
 	if (Date.parse(record.end) < Date.parse(record.start)) fail("it ends before it starts");
 	return record;
+}
+
+function parseEmptyPolls(value: unknown): { turns: number; tokens: number } {
+	if (!isObject(value)) return fail("empty polls");
+	exact(value, ["turns", "tokens"], "empty polls");
+	const turns = whole(value.turns, "empty poll turns");
+	const tokens = whole(value.tokens, "empty poll tokens");
+	if (!turns && tokens) fail("empty poll tokens without polls");
+	return { turns, tokens };
 }
 
 function parseTurns(value: unknown): SessionInterval[] {

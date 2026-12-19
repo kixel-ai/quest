@@ -110,6 +110,8 @@ export function session(
 		cache_write_tokens: total((m) => m.cacheWrite, "cache write tokens"),
 		cache_read_tokens: total((m) => m.cacheRead, "cache read tokens"),
 		output_tokens: total((m) => m.output, "output tokens"),
+		empty_poll_turns: r.emptyPolls?.turns ?? null,
+		empty_poll_tokens: r.emptyPolls?.tokens ?? null,
 		cost: r.cost,
 		complete: r.complete,
 		unpriced_codes: [...new Set(r.models.flatMap((m) => m.unpricedCodes ?? []))],
