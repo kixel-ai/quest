@@ -465,9 +465,9 @@ function broken() {
 				projectLink(x.r, "queue"),
 				`${e(x.base)} · ${num(x.depth)} in queue · ${age(x.x)} ago`,
 			);
-		if (D.modelThroughput === null)
-			issue("Throughput", navLink("#models/spend", "Models"), "Model throughput unavailable");
 	}
+	if (D.modelThroughput === null)
+		issue("Throughput", navLink("#models/spend", "Models"), "Model throughput unavailable");
 	for (const x of D.wastedChurn)
 		issue(
 			x.closed_prs >= 3 ? "Churn" : "Wasted spend",
