@@ -3,7 +3,7 @@ SELECT toStartOfHour(start) AS hour, model,
  countIf(isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS sessions,
  sumIf(output_tokens, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS output_tokens,
  sumOrNullIf(tupleElement(timing, 'active_ms'), isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS active_ms,
- sum(output_tokens) / nullIf(sum(tupleElement(timing, 'active_ms')) / 1000, 0) AS throughput,
+ sumIf(output_tokens, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) / nullIf(sumIf(tupleElement(timing, 'active_ms'), isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) / 1000, 0) AS throughput,
  quantileExactInclusiveOrNullIf(0.5)(duration_ms, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS p50_duration_ms,
  quantileExactInclusiveOrNullIf(0.9)(duration_ms, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS p90_duration_ms,
  quantileExactInclusiveOrNullIf(0.5)(duration_ms, role = 'reviewing' AND isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS reviewing_p50_duration_ms,
@@ -30,10 +30,15 @@ WITH source AS (
  quantileExactInclusiveOrNullIf(0.5)(duration_ms,NOT recent AND role='reviewing' AND active_ms > 0) baseline_reviewing_p50,
  quantileExactInclusiveOrNullIf(0.9)(duration_ms,NOT recent AND role='reviewing' AND active_ms > 0) baseline_reviewing_p90,
  groupArrayIf(host,recent) hosts,max(end) latest_at FROM source GROUP BY model
+), hourly_source AS (
+ SELECT model,toStartOfHour(start) hour,
+ sumIf(output_tokens,active_ms > 0) output_tokens,sumIf(active_ms,active_ms > 0) active_ms
+ FROM sessions FINAL
+ WHERE model IS NOT NULL AND start >= now() - INTERVAL 7 DAY AND start <= now()
+ GROUP BY model,hour
 ), hourly AS (
- SELECT model, groupArray((toUnixTimestamp(hour), output_tokens, active_ms)) hours
- FROM v_model_throughput
- WHERE hour >= now() - INTERVAL 7 DAY AND active_ms > 0 GROUP BY model
+ SELECT model,groupArray((toUnixTimestamp(hour),output_tokens,active_ms)) hours
+ FROM hourly_source WHERE active_ms > 0 GROUP BY model
 )
 SELECT model,if(recent_sessions < 10 OR baseline_sessions < 10,'insufficient-data',if(recent_throughput < 0.35*baseline_throughput,'degraded','ok')) status,
  CAST(NULL AS Nullable(DateTime64(3))) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
