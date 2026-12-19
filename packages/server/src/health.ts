@@ -243,6 +243,7 @@ export interface ModelThroughput {
 	recent: { sessions: number; throughput: number | null; p50DurationMs: number | null };
 	baseline: { sessions: number; throughput: number | null; p50DurationMs: number | null };
 	topHosts: string[];
+	freshness: string | null;
 }
 
 const THROUGHPUT_RECENT_HOURS = 2;
@@ -545,16 +546,17 @@ async function modelThroughput(
 		baseline_p50: number | null;
 		degraded_since: string | null;
 		top_hosts: string[];
+		latest_at: string | null;
 	};
 	const rows = await select<Row>(
 		readonly,
 		`WITH recent AS (
 			SELECT model, sum(active_sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
-			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
+			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50, max(latest_at) latest_at
 			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
 		), baseline AS (
 			SELECT model, sum(active_sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
-			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
+			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50, max(latest_at) latest_at
 			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_BASELINE_DAYS} DAY
 			AND hour < now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
 		), hosts AS (
@@ -569,7 +571,7 @@ async function modelThroughput(
 			if(r.sessions >= ${THROUGHPUT_MIN_SESSIONS} AND b.sessions >= ${THROUGHPUT_MIN_SESSIONS} AND
 				(r.output / nullIf(r.active, 0)) < ${THROUGHPUT_DROP_RATIO} * (b.output / nullIf(b.active, 0)),
 				toString(now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR), NULL) degraded_since,
-			ifNull(h.top_hosts, []) top_hosts
+			ifNull(h.top_hosts, []) top_hosts, toUnixTimestamp64Milli(greatest(r.latest_at, b.latest_at)) latest_at
 		FROM models m LEFT JOIN recent r USING (model) LEFT JOIN baseline b USING (model) LEFT JOIN hosts h USING (model)
 		ORDER BY model`,
 		{},
@@ -596,6 +598,7 @@ async function modelThroughput(
 					p50DurationMs: row.baseline_p50,
 				},
 				topHosts: row.top_hosts,
+				freshness: row.latest_at === null ? null : new Date(Number(row.latest_at)).toISOString(),
 			};
 		}),
 	};

@@ -42,7 +42,7 @@ const modelThroughput = `WITH recent AS (
  SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50
  FROM v_model_throughput WHERE hour>=now()-INTERVAL 7 DAY AND hour<now()-INTERVAL 2 HOUR GROUP BY model
 )
-SELECT r.model m,r.n rn,r.throughput rt,r.p50 rp,b.n bn,b.throughput bt,b.p50 bp,
+		SELECT r.model m,r.n rn,r.throughput rt,r.p50 rp,b.n bn,b.throughput bt,b.p50 bp,r.latest_at fresh,
  toBool(r.n>=10 AND b.n>=10 AND r.throughput<0.35*b.throughput) degraded
 FROM recent r INNER JOIN baseline b USING(model) ORDER BY degraded DESC,r.model`;
 const plans = `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
