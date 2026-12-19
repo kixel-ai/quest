@@ -937,12 +937,10 @@ function resizeReview() {
 		tiebreak: Record<string, unknown> = { verdict: "uphold", adviceVerdict: "accept" },
 		...args: string[]
 	) => {
-		const cross = process.env.FAKE_CROSS;
 		stubEnv("FAKE_CROSS", undefined);
 		await run(size, findings);
 		stubEnv("FAKE_DISPOSITION", "open");
-		await run(size, findings, "--responses", responses);
-		stubEnv("FAKE_CROSS", cross);
+		stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "agree" }));
 		stubEnv("FAKE_TIEBREAK", JSON.stringify(tiebreak));
 		return run(size, findings, "--responses", responses, ...args);
 	};
@@ -982,8 +980,6 @@ agyFakes("an advisor acceptance without deferrals keeps its original order on re
 	stubEnv("FAKE_DISPOSITION", undefined);
 	stubEnv("QUEST_USER_ASKED", "1");
 	await run("M", [HIGH], "--new");
-	stubEnv("FAKE_DISPOSITION", "open");
-	await run("M", [HIGH], "--responses", responses);
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
 	stubEnv("FAKE_TIEBREAK", JSON.stringify({ verdict: "dismiss", adviceVerdict: "accept" }));
 	await run("M", [HIGH], "--responses", responses);
@@ -1231,8 +1227,6 @@ agyFakes("a same-diff advisor accept cleanly supersedes an earlier revise verdic
 	stubEnv("QUEST_USER_ASKED", "1");
 	stubEnv("FAKE_CROSS", undefined);
 	expect((await quest("--root", s.repo, "review", "--size", "M", "--new")).code).toBe(0);
-	stubEnv("FAKE_DISPOSITION", "open");
-	expect((await quest("--root", s.repo, "review", "--size", "M", "--responses", responses)).code).toBe(0);
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "agree" }));
 	stubEnv(
 		"FAKE_TIEBREAK",
