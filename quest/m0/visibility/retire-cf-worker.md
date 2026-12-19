@@ -17,6 +17,7 @@ Already completed prerequisites:
 - On 2026-12-14 the [maintainer confirmed](https://github.com/kixel-ai/quest/pull/2103#issuecomment-7710481867) that the GitHub App webhook secret was rotated to a fresh value held only by `packages/server`.
 - Live `https://kixel.quest` serves from the self-hosted tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, `/tasks/*`), all hosts report via static bearer tokens, and daily ClickHouse B2 backups are running.
 - On 2026-12-14 ([kixel-ai/quest#1954](https://github.com/kixel-ai/quest/pull/1954#issuecomment-7716524300)) the `quest_backfill` ClickHouse identity was verified ready (access expires 2026-12-28 00:33:52 UTC; recheck window before running the final frozen import).
+- Done 2026-12-18 (maintainer, `/quest-run`): released Quest v0.39.23 containing the CLI ingest cutover. The fleet audit found no `forge` command in Quest help on all fleet hosts, and the active visibility server and queue watchers were also checked.
 
 Remaining retirement work:
 
@@ -28,10 +29,6 @@ Remaining retirement work:
 - Before decommissioning, check managed branch requirements for `kixel.quest release`, move each remaining consumer to its successor, and verify landing on that base. When deleting `packages/web` (which removes `packages/web/wrangler.jsonc`'s legacy `nix.kixel.quest` custom domain), immediately confirm the `nix.kixel.quest` DNS record stays proxied with `kixel-quest-cache` as its sole handler (re-creating a proxied AAAA/CNAME record if Cloudflare removed the custom-domain record, so Nix substitution and `quest cache push` never break). Decommission the legacy `kixel-quest` Cloudflare Worker catch-all route on `kixel.quest/*` once the Cloudflare Tunnel route is verified live, leaving `packages/cache` serving `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*`. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 Tests: `just check` and `just test` pass with zero references to `packages/web`, D1, or Durable Objects remaining.
-
-## Waiting
-
-- Maintainer (action): release `quest` containing the CLI ingest cutover and upgrade hosts so zero hosts still call `GET https://kixel.quest/forge` before decommissioning the legacy Worker (recheck the `quest_backfill` access window before starting the final frozen R2 import; verified ready through 2026-12-28 00:33:52 UTC).
 
 ## Closes
 
