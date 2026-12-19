@@ -318,7 +318,7 @@ export const CANONICAL = {
 					base: { ref: "main", sha: sha(2) },
 					outcome: "findings accepted",
 					acceptedBy: "advisor",
-					coveredStatuses: [],
+					coveredStatuses: ["SC_previous"],
 					decisions: [
 						{
 							path: "a.ts",

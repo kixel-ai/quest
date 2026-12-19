@@ -403,57 +403,44 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 	git(repo, "commit", "-qam", "second");
 	flag("Current");
 	expect((await run()).code).toBe(0);
-	const currentHead = git(repo, "rev-parse", "HEAD");
-	const currentStatus = writes.posts.at(-1)!.runs[0]!.status!;
-	const missing = new Set<string>();
-	const historical = new Set<string>([legacyStatus]);
-	let wrongHead = true;
+
+	const current = writes.posts.at(-1)!.runs[0]!;
+	const currentStatus = current.status!;
+	expect(current.coveredStatuses).toEqual([legacyStatus]);
 	const github = globalThis.fetch;
+	let valid = false;
+	let missing = false;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		const url = new URL(input);
-		if (url.pathname !== "/ingest/review-decisions") return github(input, init);
-		return Response.json(
-			writes.posts
-				.flatMap((post) => post.runs)
-				.filter((r) => r.status && !missing.has(r.status))
-				.map(({ head, status, decisions }) => {
-					const coveredStatuses =
-						writes.posts.flatMap((post) => post.runs).find((run) => run.status === status)
-							?.coveredStatuses ?? [];
-					return {
-						head: wrongHead && coveredStatuses.includes(legacyStatus) ? "f".repeat(40) : head,
-						status,
-						decisions: status && historical.has(status) ? null : decisions,
-						coveredStatuses,
-					};
-				}),
-		);
+		if (new URL(input).pathname !== "/ingest/review-decisions") return github(input, init);
+		return Response.json([
+			{ head: legacyHead, status: legacyStatus, decisions: null },
+			{ ...current, head: legacyHead },
+			{ ...current, status: "unrelated" },
+			...(missing ? [] : [{ ...current, coveredStatuses: valid ? current.coveredStatuses : ["unrelated"] }]),
+			...writes.posts.slice(2).flatMap((post) => post.runs),
+		]);
 	});
-	// A later row with coverage from the wrong head cannot satisfy the old hold.
 	forget();
 	stubEnv("FAKE_REPLY", PASS);
-	const wrongLineageRun = await run();
-	expect(wrongLineageRun.stdout).toContain(
-		`missing verified upload(s): ${currentHead} (${currentStatus}), ${legacyHead} (${legacyStatus})`,
+	const rejected = await run();
+	expect(rejected.code, rejected.stderr).toBe(0);
+	expect(rejected.stdout).toContain(
+		`historical pre-upload review(s) without recorded decisions: ${legacyHead} (${legacyStatus})`,
 	);
-	expect(wrongLineageRun.stdout).not.toContain("pick,second src/lib.ts:1 Legacy");
-	wrongHead = false;
-	// A later verified run explicitly carries the historical status on the current head.
+	expect(writes.posts.at(-1)!.runs[0]!.coveredStatuses).toEqual([currentStatus]);
+	valid = true;
 	forget();
-	stubEnv("FAKE_REPLY", PASS);
-	const historicalRun = await run();
-	expect(historicalRun.code, historicalRun.stderr).toBe(0);
-	expect(historicalRun.stdout).not.toContain("decision list incomplete");
-	expect(historicalRun.stdout).not.toContain("historical pre-upload");
-	expect(historicalRun.stdout).not.toContain("missing verified upload");
-	expect(historicalRun.stdout).toContain("pick,second src/lib.ts:1 Current");
-	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
-	// Both a historical pre-upload hold and a missing/unflushed hold in the same pass.
+	const accepted = await run();
+	expect(accepted.code, accepted.stderr).toBe(0);
+	expect(accepted.stdout).toContain("next done");
+	expect(accepted.stdout).toContain("pick,second src/lib.ts:1 Current");
+	expect(writes.posts.at(-1)!.runs[0]!.coveredStatuses).toContain(legacyStatus);
+
+	// Explicit coverage cannot replace a completely absent upload.
+	missing = true;
 	forget();
-	missing.add(currentStatus);
-	const bothRun = await run();
-	expect(bothRun.code, bothRun.stderr).toBe(0);
-	expect(bothRun.stdout).not.toContain("historical pre-upload");
-	expect(bothRun.stdout).toContain(`missing verified upload(s): ${currentHead} (${currentStatus})`);
-	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
+	const incomplete = await run();
+	expect(incomplete.code, incomplete.stderr).toBe(0);
+	expect(incomplete.stdout).toContain(`missing verified upload(s): ${current.head} (${currentStatus})`);
+	expect(incomplete.stdout).not.toContain("historical pre-upload");
 });

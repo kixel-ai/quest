@@ -418,7 +418,7 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 		expect(response.status).toBe(400);
 		await response.arrayBuffer();
 	}
-	await send("private", { decisions }, READER_TOKEN);
+	await send("private", { decisions, coveredStatuses: ["old"] }, READER_TOKEN);
 	await send("old", {});
 	await send("propagated", { decisions: [], coveredStatuses: ["propagated-status"] });
 	await send("known", { decisions, coveredStatuses: ["known-status"] });

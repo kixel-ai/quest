@@ -496,7 +496,6 @@ function reviewRun(value: unknown): ReviewRun {
 		if (value.decisions === undefined) return fail("a run's covered statuses require decisions");
 		if (!Array.isArray(value.coveredStatuses)) return fail("a run's covered statuses");
 		const statuses = value.coveredStatuses.map((status: unknown) => text(status, "a run's covered status"));
-		if (statuses.length === 0) return fail("a run's covered statuses require a non-empty list");
 		if (new Set(statuses).size !== statuses.length) return fail("a run repeats a covered status");
 		fields.coveredStatuses = statuses;
 	}

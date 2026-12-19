@@ -270,7 +270,6 @@ export function reviews(
 			rules_version: r.rulesVersion ?? null,
 			disputes: JSON.stringify(reviewed?.disputes ?? []),
 			decisions: JSON.stringify(r.decisions ?? []),
-			covered_statuses: JSON.stringify(r.coveredStatuses ?? []),
 			author_access: r.authorAccess ?? null,
 			changed_codeowners: r.changedCodeowners ?? null,
 			changed_github: r.changedGithub ?? null,
