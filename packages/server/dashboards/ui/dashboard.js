@@ -482,6 +482,8 @@ function broken() {
 		issue("Stale PR", prLink(x.r, x.n, e(x.r) + " #" + x.n), `${age(x.u)} since update · ${title(x.t)}`);
 	if (D.stalePRs[0]?.total > D.stalePRs.length)
 		issue("Stale PRs", "Over 7 days", `Showing the oldest ${D.stalePRs.length} of ${num(D.stalePRs[0].total)}`);
+	for (const x of D.modelThroughput ?? [])
+		if (x.degraded) issue("Model throughput", e(x.m), `${num(x.rt)} tok/active s vs ${num(x.bt)} baseline`);
 	for (const [i, h] of hosts.entries()) {
 		const alerts = [...(h.alerts ?? [])];
 		if (h.s === "missing" || h.s === "stale" || h.s === "no heartbeat")
@@ -1457,6 +1459,29 @@ function modelSpend() {
 			: empty("No model spend recorded."),
 	);
 }
+function modelThroughput() {
+	const rows = D.throughput ?? [];
+	return panel(
+		"Throughput & duration · 2h vs prior 7d",
+		rows.length
+			? table(
+					["Model", "Status", "Recent tok/active s", "Baseline", "Recent p50", "Baseline p50", "Sessions"],
+					rows.map((x) => [
+						e(x.m),
+						x.degraded ? pill("Attention", "red") : "OK",
+						num(x.rt),
+						num(x.bt),
+						duration(x.rp),
+						duration(x.bp),
+						num(x.rn) + " / " + num(x.bn),
+					]),
+				)
+			: empty("No model throughput data."),
+		note(
+			"Token-weighted output throughput. The baseline excludes the recent two hours. Models need at least 10 sessions in both windows before degradation is flagged.",
+		),
+	);
+}
 function wastedSpend() {
 	const prefix = price === "c" ? "sub_" : "";
 	const amount = (x, field, flag) => {
@@ -1533,6 +1558,7 @@ function budget() {
 			pricingGaps(tot, range) +
 			chartPair("cost", "sessions") +
 			modelSpend() +
+			modelThroughput() +
 			pools() +
 			panel(
 				"Cost by repository",

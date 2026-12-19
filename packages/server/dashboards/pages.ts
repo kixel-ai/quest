@@ -35,6 +35,16 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
     FROM ui_ingestion_health
     WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`;
+const modelThroughput = `WITH recent AS (
+ SELECT model,sum(sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusive(0.5)(p50_duration_ms) p50
+ FROM v_model_throughput WHERE hour>=now()-INTERVAL 2 HOUR GROUP BY model
+), baseline AS (
+ SELECT model,sum(sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusive(0.5)(p50_duration_ms) p50
+ FROM v_model_throughput WHERE hour>=now()-INTERVAL 7 DAY AND hour<now()-INTERVAL 2 HOUR GROUP BY model
+)
+SELECT r.model m,r.n rn,r.throughput rt,r.p50 rp,b.n bn,b.throughput bt,b.p50 bp,
+ toBool(r.n>=10 AND b.n>=10 AND r.throughput<0.35*b.throughput) degraded
+FROM recent r INNER JOIN baseline b USING(model) ORDER BY degraded DESC,r.model`;
 const plans = `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
       tupleElement(t, 1) u, tupleElement(t, 2) r, tupleElement(t, 3) m
     FROM subscription_quota_samples
@@ -170,6 +180,7 @@ const attention = {
  FROM v_open_prs WHERE repository IN ${admitted} AND updated_at<now64(3)-INTERVAL 7 DAY ORDER BY updated_at LIMIT 10`,
 	hosts: beats,
 	gaps,
+	modelThroughput,
 	repoSummary,
 	recentSessions: `WITH arrayFirst(x -> isNotNull(x.model) AND (isNull(s.model) OR x.model=s.model),s.models) AS fallback
  SELECT shown r,role,coalesce(s.model,fallback.model) AS model,
@@ -238,6 +249,7 @@ export const pages = {
     FROM ui_spend
     WHERE days=30 AND day>=toDate(now(), 'UTC')-14 AND day<toDate(now(), 'UTC')
     GROUP BY model,day ORDER BY day DESC ${readerLimit}`,
+		throughput: modelThroughput,
 		prices: `${prices} ${readerLimit}`,
 		changes: `${changes} ${readerLimit}`,
 		budget: `SELECT toDate(start) x,count() n

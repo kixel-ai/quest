@@ -76,6 +76,13 @@ test("/api/health needs a query token", async () => {
 	expect((await get(app(), "/api/health?stale=99999")).status).toBe(400);
 });
 
+test("model throughput is informational and keeps health green with no sampled models", async () => {
+	const response = await get(app(), "/api/health");
+	expect(response.status).toBe(200);
+	const body = (await response.json()) as Health;
+	expect(body.checks.modelThroughput).toEqual({ ok: true, models: [] });
+});
+
 test("only an expected host's stale or missing heartbeat degrades, and other hosts stay informational", async () => {
 	const healthy = await get(app({ expectedHosts: ["always"] }), "/api/health");
 	expect(healthy.status).toBe(200);

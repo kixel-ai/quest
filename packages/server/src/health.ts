@@ -231,8 +231,24 @@ export interface Health {
 			| { ok: true; error: string };
 		/** Informational: the queue check alone degrades on queue snapshots. */
 		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
+		/** Informational per-model throughput degradation. */
+		modelThroughput: { ok: true; models: ModelThroughput[] } | { ok: true; error: string };
 	};
 }
+
+export interface ModelThroughput {
+	model: string;
+	status: "ok" | "degraded" | "insufficient-data";
+	degradedSince: string | null;
+	recent: { sessions: number; throughput: number | null; p50DurationMs: number | null };
+	baseline: { sessions: number; throughput: number | null; p50DurationMs: number | null };
+	topHosts: string[];
+}
+
+const THROUGHPUT_RECENT_HOURS = 2;
+const THROUGHPUT_BASELINE_DAYS = 7;
+export const THROUGHPUT_MIN_SESSIONS = 10;
+export const THROUGHPUT_DROP_RATIO = 0.35;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -513,6 +529,78 @@ async function prSpend(readonly: Connection, at: number, signal: AbortSignal): P
 	return { ok: true, activeMinutes: PR_SPEND_ACTIVE_MINUTES, exceeded };
 }
 
+async function modelThroughput(
+	readonly: Connection,
+	signal: AbortSignal,
+): Promise<Health["checks"]["modelThroughput"]> {
+	type Row = {
+		model: string;
+		recent_sessions: string;
+		recent_output: string;
+		recent_active_ms: string | null;
+		recent_p50: number | null;
+		baseline_sessions: string;
+		baseline_output: string;
+		baseline_active_ms: string | null;
+		baseline_p50: number | null;
+		degraded_since: string | null;
+		top_hosts: string[];
+	};
+	const rows = await select<Row>(
+		readonly,
+		`WITH recent AS (
+			SELECT model, sum(sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
+			quantileExactInclusive(0.5)(p50_duration_ms) p50
+			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
+		), baseline AS (
+			SELECT model, sum(sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
+			quantileExactInclusive(0.5)(p50_duration_ms) p50
+			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_BASELINE_DAYS} DAY
+			AND hour < now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
+		), hosts AS (
+			SELECT model, groupArray(host) top_hosts FROM (
+				SELECT model, host, count() n FROM sessions FINAL
+				WHERE model IS NOT NULL AND start >= now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR
+				GROUP BY model, host ORDER BY model, n DESC LIMIT 5 BY model
+			) GROUP BY model
+		), models AS (SELECT model FROM recent UNION DISTINCT SELECT model FROM baseline)
+		SELECT m.model, ifNull(r.sessions, 0) recent_sessions, ifNull(r.output, 0) recent_output, r.active recent_active_ms, r.p50 recent_p50,
+			ifNull(b.sessions, 0) baseline_sessions, ifNull(b.output, 0) baseline_output, b.active baseline_active_ms, b.p50 baseline_p50,
+			if(r.sessions >= ${THROUGHPUT_MIN_SESSIONS} AND b.sessions >= ${THROUGHPUT_MIN_SESSIONS} AND
+				(r.output / nullIf(r.active, 0)) < ${THROUGHPUT_DROP_RATIO} * (b.output / nullIf(b.active, 0)),
+				toString(now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR), NULL) degraded_since,
+			ifNull(h.top_hosts, []) top_hosts
+		FROM models m LEFT JOIN recent r USING (model) LEFT JOIN baseline b USING (model) LEFT JOIN hosts h USING (model)
+		ORDER BY model`,
+		{},
+		signal,
+	);
+	const value = (output: string, active: string | null) =>
+		active === null || Number(active) <= 0 ? null : Number(output) / (Number(active) / 1000);
+	return {
+		ok: true,
+		models: rows.map((row) => {
+			const recent = value(row.recent_output, row.recent_active_ms);
+			const baseline = value(row.baseline_output, row.baseline_active_ms);
+			const sampled =
+				Number(row.recent_sessions) >= THROUGHPUT_MIN_SESSIONS &&
+				Number(row.baseline_sessions) >= THROUGHPUT_MIN_SESSIONS;
+			return {
+				model: row.model,
+				status: !sampled ? "insufficient-data" : row.degraded_since === null ? "ok" : "degraded",
+				degradedSince: row.degraded_since === null ? null : new Date(row.degraded_since).toISOString(),
+				recent: { sessions: Number(row.recent_sessions), throughput: recent, p50DurationMs: row.recent_p50 },
+				baseline: {
+					sessions: Number(row.baseline_sessions),
+					throughput: baseline,
+					p50DurationMs: row.baseline_p50,
+				},
+				topHosts: row.top_hosts,
+			};
+		}),
+	};
+}
+
 function webhookRedelivery(state: RedeliveryState): Health["checks"]["webhookRedelivery"] {
 	switch (state.status) {
 		case "unconfigured":
@@ -559,7 +647,7 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, backlog, spend, reports] = await Promise.all([
+	const [clickhouse, beats, caches, backlog, spend, reports, throughput] = await Promise.all([
 		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
 			...failed(error),
@@ -574,6 +662,10 @@ export async function handleHealth(
 			(list) => ({ ok: true as const, streams: list }),
 			(error: unknown) => ({ ok: true as const, error: message(error) }),
 		),
+		modelThroughput(query.readonly, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
 	]);
 	const checks: Health["checks"] = {
 		clickhouse,
@@ -583,6 +675,7 @@ export async function handleHealth(
 		queue: backlog,
 		prSpend: spend,
 		streams: reports,
+		modelThroughput: throughput,
 	};
 	const ok = Object.values(checks).every((check) => check.ok);
 	const body: Health = { ok, checkedAt: new Date(at).toISOString(), checks };
