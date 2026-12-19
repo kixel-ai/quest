@@ -1364,6 +1364,7 @@ function models(tab) {
 				table(
 					[
 						"Model",
+						"Trend",
 						"Effort",
 						"Seat",
 						"Size",
@@ -1482,6 +1483,7 @@ function modelThroughput() {
 					],
 					rows.map((x) => [
 						e(x.m),
+						`<div class="mini">${chart((x.hourly ?? []).map((h) => Number(h[1]) / (Number(h[2]) / 1000)), "blue")}</div>`,
 						x.degraded
 							? pill("Attention", "red")
 							: x.status === "insufficient-data"

@@ -4,10 +4,10 @@ SELECT toStartOfHour(start) AS hour, model,
  sumIf(sessions.output_tokens, isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) AS output_tokens,
  sumOrNullIf(tupleElement(sessions.timing, 'active_ms'), isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) AS active_ms,
  sumIf(sessions.output_tokens, isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) / nullIf(sumIf(tupleElement(sessions.timing, 'active_ms'), isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) / 1000, 0) AS throughput,
- quantileExactInclusiveOrNullIf(0.5)(duration_ms, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS p50_duration_ms,
- quantileExactInclusiveOrNullIf(0.9)(duration_ms, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS p90_duration_ms,
- quantileExactInclusiveOrNullIf(0.5)(duration_ms, role = 'reviewing' AND isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS reviewing_p50_duration_ms,
- quantileExactInclusiveOrNullIf(0.9)(duration_ms, role = 'reviewing' AND isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS reviewing_p90_duration_ms,
+ quantileExactInclusiveOrNullIf(0.5)(duration_ms) AS p50_duration_ms,
+ quantileExactInclusiveOrNullIf(0.9)(duration_ms) AS p90_duration_ms,
+ quantileExactInclusiveOrNullIf(0.5)(duration_ms, role = 'reviewing') AS reviewing_p50_duration_ms,
+ quantileExactInclusiveOrNullIf(0.9)(duration_ms, role = 'reviewing') AS reviewing_p90_duration_ms,
  max(end) AS latest_at
 FROM sessions FINAL WHERE model IS NOT NULL AND start >= now64(3)-INTERVAL 7 DAY-INTERVAL 2 HOUR AND start <= now64(3) GROUP BY hour, model
 COMMENT 'Hourly per-model throughput and duration metrics';
