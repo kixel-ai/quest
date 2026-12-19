@@ -1,22 +1,27 @@
+CREATE OR REPLACE VIEW v_model_throughput_source AS
+SELECT model,host,start,end,duration_ms,output_tokens,tupleElement(timing, 'active_ms') AS active_ms,role
+FROM sessions FINAL WHERE model IS NOT NULL AND end >= now64(3)-INTERVAL 7 DAY-INTERVAL 2 HOUR AND end <= now64(3)
+COMMENT 'Shared model throughput session source';
+
 CREATE OR REPLACE VIEW v_model_throughput AS
 SELECT toStartOfHour(end) AS hour, model,
- countIf(isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS sessions,
- sumIf(sessions.output_tokens, isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) AS output_tokens,
- sumOrNullIf(tupleElement(sessions.timing, 'active_ms'), isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) AS active_ms,
- sumIf(sessions.output_tokens, isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) / nullIf(sumIf(tupleElement(sessions.timing, 'active_ms'), isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) / 1000, 0) AS throughput,
+ countIf(active_ms > 0) AS sessions,
+ sumIf(output_tokens, active_ms > 0) AS hourly_output_tokens,
+ sumOrNullIf(active_ms, active_ms > 0) AS hourly_active_ms,
+ sumIf(output_tokens, active_ms > 0) / nullIf(sumIf(active_ms, active_ms > 0) / 1000, 0) AS throughput,
  quantileExactInclusiveOrNull(0.5)(duration_ms) AS p50_duration_ms,
  quantileExactInclusiveOrNull(0.9)(duration_ms) AS p90_duration_ms,
  quantileExactInclusiveOrNullIf(0.5)(duration_ms, role = 'reviewing') AS reviewing_p50_duration_ms,
  quantileExactInclusiveOrNullIf(0.9)(duration_ms, role = 'reviewing') AS reviewing_p90_duration_ms,
  max(end) AS latest_at
-FROM sessions FINAL WHERE model IS NOT NULL AND end >= now64(3)-INTERVAL 7 DAY-INTERVAL 2 HOUR AND end <= now64(3) GROUP BY hour, model
+FROM v_model_throughput_source GROUP BY hour, model
 COMMENT 'Hourly per-model throughput and duration metrics';
 
 CREATE OR REPLACE VIEW v_model_throughput_health AS
 WITH source AS (
- SELECT model,host,start,end,duration_ms,output_tokens,tupleElement(timing, 'active_ms') AS active_ms,role,
+ SELECT model,host,start,end,duration_ms,output_tokens,active_ms,role,
  end >= now64(3)-INTERVAL 2 HOUR AS recent
- FROM sessions FINAL WHERE model IS NOT NULL AND end >= now64(3)-INTERVAL 7 DAY-INTERVAL 2 HOUR AND end <= now64(3)
+ FROM v_model_throughput_source
 ), grouped AS (
  SELECT model,countIf(recent AND active_ms > 0) recent_sessions,countIf(NOT recent AND active_ms > 0) baseline_sessions,
  sumIf(output_tokens,recent AND active_ms > 0)/nullIf(sumIf(active_ms,recent AND active_ms > 0)/1000,0) recent_throughput,
@@ -31,13 +36,13 @@ WITH source AS (
  quantileExactInclusiveOrNullIf(0.9)(duration_ms,NOT recent AND role='reviewing') baseline_reviewing_p90,
  groupArrayIf(host,recent) hosts,max(end) latest_at,minIf(start,recent AND active_ms > 0) degraded_since FROM source GROUP BY model
 ), hourly_source AS (
- SELECT model,hour,output_tokens,active_ms FROM v_model_throughput
+ SELECT model,hour,hourly_output_tokens AS output_tokens,hourly_active_ms AS active_ms FROM v_model_throughput
 ), hourly AS (
  SELECT model,groupArray((toUnixTimestamp(hour),output_tokens,active_ms)) hours
  FROM (SELECT * FROM hourly_source ORDER BY model,hour) WHERE active_ms > 0 GROUP BY model
 ), joined AS (
  SELECT g.*,ifNull(h.hours,[]) hourly,
-   arrayFirstIndex(x -> x.1 + 3600 > toUnixTimestamp(now64(3)-INTERVAL 2 HOUR) AND x.2 / nullIf(x.3 / 1000, 0) < 0.35 * g.baseline_throughput, arraySort(x -> x.1, h.hours)) onset_index
+   arrayFirstIndex(x -> x.1 + 3600 > toUnixTimestamp(now64(3)-INTERVAL 2 HOUR) AND x.2 / nullIf(x.3 / 1000, 0) < 0.35 * g.baseline_throughput AND arrayAll(y -> y.1 < x.1 OR y.1 + 3600 <= toUnixTimestamp(now64(3)-INTERVAL 2 HOUR) OR y.2 / nullIf(y.3 / 1000, 0) < 0.35 * g.baseline_throughput, arraySort(z -> z.1, h.hours)), arraySort(x -> x.1, h.hours)) onset_index
  FROM grouped g LEFT JOIN hourly h USING (model)
 )
 SELECT model,if(recent_sessions < 10 OR baseline_sessions < 10,'insufficient-data',if(recent_throughput < 0.35*baseline_throughput,'degraded','ok')) status,
