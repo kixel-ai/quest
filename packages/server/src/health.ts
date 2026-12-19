@@ -246,9 +246,6 @@ export interface ModelThroughput {
 	freshness: string | null;
 }
 
-export const THROUGHPUT_MIN_SESSIONS = 10;
-export const THROUGHPUT_DROP_RATIO = 0.35;
-
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Run a read-only query to `JSONEachRow` rows, failing on any refusal. */

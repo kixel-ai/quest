@@ -94,7 +94,14 @@ test("model throughput starts degradation at the first degraded hourly bucket", 
 			[], if(number < 10, 'baseline', 'recent'), '{}', (1000, 0, 0, NULL, map())
 		 FROM numbers(20)`,
 	);
-	const expectedSince = Number((await exec(readonly, "SELECT toUnixTimestamp(toStartOfHour(now64(3) - INTERVAL 10 MINUTE)) * 1000 FORMAT TabSeparated")).trim());
+	const expectedSince = Number(
+		(
+			await exec(
+				readonly,
+				"SELECT toUnixTimestamp(toStartOfHour(now64(3) - INTERVAL 10 MINUTE)) * 1000 FORMAT TabSeparated",
+			)
+		).trim(),
+	);
 	const response = await get(app(), "/api/health");
 	const body = (await response.json()) as Health;
 	const check = body.checks.modelThroughput;

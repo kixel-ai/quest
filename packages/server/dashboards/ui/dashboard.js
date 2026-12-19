@@ -485,9 +485,9 @@ function broken() {
 	for (const x of D.modelThroughput ?? [])
 		if (x.degraded)
 			issue(
-				"Model throughput",
-				e(x.m),
-				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${x.rp == null ? "—" : duration(x.rp / 1000)} · ${x.since ? age(x.since) + " since" : "onset unknown"} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
+				"Throughput",
+				navLink("#models/spend", e(x.m)),
+				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${x.rp == null ? "—" : duration(x.rp / 1000)} · ${x.since ? "degraded " + age(x.since) : "onset unknown"} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
 			);
 	for (const [i, h] of hosts.entries()) {
 		const alerts = [...(h.alerts ?? [])];
@@ -1471,7 +1471,7 @@ function modelThroughput() {
 			? table(
 					[
 						"Model",
-						"Trend",
+						'<span class="trend-label">Trend</span>',
 						"Status",
 						"Recent tok/active s",
 						"Baseline",
@@ -1490,7 +1490,7 @@ function modelThroughput() {
 							"blue",
 						)}</div>`,
 						x.degraded
-							? pill("Attention", "red")
+							? pill("Degraded", "red")
 							: x.status === "insufficient-data"
 								? pill("Insufficient data", "gold")
 								: "OK",
