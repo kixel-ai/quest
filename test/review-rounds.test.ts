@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -8,14 +8,12 @@ import { type Started, type Round, review, savedReview, sessionFile } from "../p
 import { passed } from "../packages/cli/src/review-record";
 import {
 	FINDING,
-	KIXEL,
 	afk,
 	agyFakes,
 	asked,
 	fakes,
 	git,
 	quest,
-	questFrom,
 	setup,
 	without,
 	write,
