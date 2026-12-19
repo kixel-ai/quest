@@ -29,6 +29,7 @@ let
         ../packages/core
         ../packages/protocol/package.json
         ../packages/protocol/src
+        ../packages/server/src/shared
         ../assets
       ];
     };
