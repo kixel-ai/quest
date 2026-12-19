@@ -1,9 +1,9 @@
 CREATE OR REPLACE VIEW v_model_throughput AS
 SELECT toStartOfHour(start) AS hour, model,
  countIf(isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS sessions,
- sumIf(output_tokens, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS output_tokens,
- sumOrNullIf(tupleElement(timing, 'active_ms'), isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS active_ms,
- sumIf(output_tokens, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) / nullIf(sumIf(tupleElement(timing, 'active_ms'), isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) / 1000, 0) AS throughput,
+ sumIf(sessions.output_tokens, isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) AS output_tokens,
+ sumOrNullIf(tupleElement(sessions.timing, 'active_ms'), isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) AS active_ms,
+ sumIf(sessions.output_tokens, isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) / nullIf(sumIf(tupleElement(sessions.timing, 'active_ms'), isNotNull(tupleElement(sessions.timing, 'active_ms')) AND tupleElement(sessions.timing, 'active_ms') > 0) / 1000, 0) AS throughput,
  quantileExactInclusiveOrNullIf(0.5)(duration_ms, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS p50_duration_ms,
  quantileExactInclusiveOrNullIf(0.9)(duration_ms, isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS p90_duration_ms,
  quantileExactInclusiveOrNullIf(0.5)(duration_ms, role = 'reviewing' AND isNotNull(tupleElement(timing, 'active_ms')) AND tupleElement(timing, 'active_ms') > 0) AS reviewing_p50_duration_ms,
