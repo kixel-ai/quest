@@ -29,10 +29,14 @@ WITH source AS (
  quantileExactInclusiveOrNullIf(0.9)(duration_ms,recent AND role='reviewing' AND active_ms > 0) recent_reviewing_p90,
  quantileExactInclusiveOrNullIf(0.5)(duration_ms,NOT recent AND role='reviewing' AND active_ms > 0) baseline_reviewing_p50,
  quantileExactInclusiveOrNullIf(0.9)(duration_ms,NOT recent AND role='reviewing' AND active_ms > 0) baseline_reviewing_p90,
- groupArrayIf(host,recent) hosts,max(end) latest_at,minIf(start,recent) degraded_since FROM source GROUP BY model
+ groupArrayIf(host,recent) hosts,max(end) latest_at FROM source GROUP BY model
+), hourly AS (
+ SELECT model, groupArray((toUnixTimestamp(hour), output_tokens, active_ms)) hours
+ FROM v_model_throughput
+ WHERE hour >= now() - INTERVAL 7 DAY AND active_ms > 0 GROUP BY model
 )
 SELECT model,if(recent_sessions < 10 OR baseline_sessions < 10,'insufficient-data',if(recent_throughput < 0.35*baseline_throughput,'degraded','ok')) status,
- if(status='degraded',degraded_since,NULL) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
+ CAST(NULL AS Nullable(DateTime64(3))) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,
  recent_p50,recent_p90,baseline_p50,baseline_p90,recent_reviewing_p50,recent_reviewing_p90,baseline_reviewing_p50,baseline_reviewing_p90,
- arraySlice(arrayDistinct(hosts),1,5) top_hosts,latest_at FROM grouped
+ arraySlice(arrayDistinct(hosts),1,5) top_hosts,latest_at,ifNull(h.hours,[]) hourly FROM grouped LEFT JOIN hourly h USING (model)
 COMMENT 'Exact rolling model throughput health';
