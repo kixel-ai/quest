@@ -6,18 +6,7 @@ import { afterEach, expect } from "bun:test";
 import type { Size } from "../packages/core/src/core";
 import { type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import {
-	FINDING,
-	afk,
-	agyFakes,
-	asked,
-	fakes,
-	git,
-	quest,
-	setup,
-	without,
-	write,
-} from "./review-fakes";
+import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
