@@ -728,7 +728,31 @@ export async function requirePosting(
 	return { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/** Only a verified post for the same PR, status and head can account for a GitHub hold. */
+/** Recover a lost historical hold only from a later verified decision list for the same PR. */
+function recoverSupersededDecisions(
+	rows: readonly { status: string; head: string; decisions: Flagged[] | null }[],
+	holds: ReadonlyMap<string, string>,
+	currentHead: string,
+): { recovered: Flagged[]; resolved: Set<string> } {
+	const recovered: Flagged[] = [];
+	const resolved = new Set<string>();
+	for (const [status, head] of holds) {
+		// A current-head hold still needs its own verified upload. Only an older head can be
+		// covered by a later recorded round, and only after the server has identified that
+		// historical status as an unrecorded run.
+		if (head === currentHead) continue;
+		const lost = rows.findIndex((row) => row.status === status && row.head === head && row.decisions === null);
+		if (lost < 0) continue;
+		const later = rows
+			.slice(lost + 1)
+			.find((row) => row.head !== head && row.decisions !== null && row.decisions.length > 0);
+		if (later === undefined) continue;
+		recovered.push(...later.decisions!);
+		resolved.add(status);
+	}
+	return { recovered, resolved };
+}
+
 async function recoverDecisions(
 	pull: ReviewPull,
 	repository: Repository,
@@ -737,6 +761,7 @@ async function recoverDecisions(
 ) {
 	const recovered: Flagged[] = [];
 	const historical = new Map<string, string>();
+	const rows: { status: string; head: string; decisions: Flagged[] | null }[] = [];
 	let holds: Map<string, string> | undefined;
 	let lookupFailed = false;
 	try {
@@ -754,24 +779,40 @@ async function recoverDecisions(
 			unrecorded: "1",
 		});
 		const response = await ingestGet(target, REVIEW_DECISIONS + "?" + params, deps.fetch, 5000);
-		const rows: unknown = await response.json();
-		if (!Array.isArray(rows)) throw new Error("invalid decision response");
-		for (const value of rows) {
+		const responseRows: unknown = await response.json();
+		if (!Array.isArray(responseRows)) throw new Error("invalid decision response");
+		for (const value of responseRows) {
 			const row = object(value);
 			const status = string(row.status);
 			const head = string(row.head);
-			if (holds.get(status) !== head) continue;
 			if (row.decisions === null) {
+				if (holds.get(status) !== head) continue;
+				rows.push({ status, head, decisions: null });
 				historical.set(status, head);
 				continue;
 			}
 			if (!Array.isArray(row.decisions)) throw new Error("invalid decision list");
 			const choices = row.decisions.map((choice) => parseReviewDecision(choice));
-			for (const { path, start, title, body, seats } of choices)
-				recovered.push({ file: path, line: start, title, body, seats });
+			const flagged = choices.map(({ path, start, title, body, seats }) => ({
+				file: path,
+				line: start,
+				title,
+				body,
+				seats: [...seats],
+			}));
+			rows.push({ status, head, decisions: flagged });
+			if (holds.get(status) !== head) continue;
+			recovered.push(...flagged);
 			reviewed.decisionStatuses?.push(status);
 			holds.delete(status);
 			historical.delete(status);
+		}
+		const superseded = recoverSupersededDecisions(rows, historical, reviewed.head);
+		recovered.push(...superseded.recovered);
+		for (const status of superseded.resolved) {
+			holds.delete(status);
+			historical.delete(status);
+			reviewed.decisionStatuses?.push(status);
 		}
 	} catch (error) {
 		// With no known hold, an unreadable history must still prevent publishing a plain pass.
