@@ -4,6 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { type History, type LandingReceipt, type Method, Refusal, type Repository } from "../core";
 import { enabledHead } from "./activity";
+import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
 import { pinned } from "./land";
 
@@ -195,6 +196,8 @@ export interface RequestOptions {
 	 * answer of any size, such as a diff, holds constant memory.
 	 */
 	read?: "text" | "digest";
+	/** `manual` returns a redirect as GitHub answers it instead of following it, for {@link GitHubReader.download}. */
+	redirect?: "manual";
 	/**
 	 * How long a cached answer serves without asking GitHub, in milliseconds; only for immutable objects or advisory reads such as
 	 * {@link METADATA_TTL}'s, never for one that authorizes, which must see a revocation at once.
@@ -369,6 +372,56 @@ export class GitHubReader {
 	}
 
 	/**
+	 * The bytes GitHub's storage redirect for `path` serves, such as an Actions artifact's zip, or null when GitHub
+	 * answers 404 or 410, as for a deleted or expired artifact. The token goes to GitHub only, never to storage. A body
+	 * past `limit` bytes is refused as {@link Unreadable}; a storage outage fails plainly, so a later read may succeed.
+	 */
+	async download(path: string, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
+		for (let attempt = 0; ; attempt++) {
+			const pointer = await this.send(path, {
+				redirect: "manual",
+				allow: [302, ...Array.from({ length: 100 }, (_, i) => 400 + i)],
+			});
+			if (pointer.status === 404 || pointer.status === 410) return null;
+			if (pointer.status >= 400 && pointer.status < 500 && pointer.status !== 408 && pointer.status !== 429)
+				throw new Unreadable(`GitHub HTTP ${pointer.status} for ${path}`);
+			const location = pointer.status === 302 ? pointer.headers.get("location") : null;
+			if (location === null || !location.startsWith("https://"))
+				throw new Error(`GitHub HTTP ${pointer.status} for ${path} without a storage redirect`);
+			const response = await this.deps.fetch(location, { headers: { "User-Agent": "quest" } });
+			// A signed storage URL lasts about a minute, so a refusal may only be its expiry: ask for a fresh one once.
+			if (response.status === 403 && attempt === 0) {
+				await response.body?.cancel();
+				continue;
+			}
+			if (!response.ok) {
+				await response.body?.cancel();
+				throw new Error(`storage HTTP ${response.status} for ${path}`);
+			}
+			const chunks: Uint8Array[] = [];
+			let length = 0;
+			const reader = (response.body ?? new Blob([]).stream()).getReader();
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				length += value.length;
+				if (length > limit) {
+					await reader.cancel();
+					throw new Unreadable(`${path} serves over ${limit} bytes`);
+				}
+				chunks.push(value);
+			}
+			const bytes = new Uint8Array(length);
+			let at = 0;
+			for (const chunk of chunks) {
+				bytes.set(chunk, at);
+				at += chunk.length;
+			}
+			return bytes;
+		}
+	}
+
+	/**
 	 * A 2xx response, its body already read; anything else fails, with GitHub's reason when it gives
 	 * one, unless `allow` lists its status. A GET revalidates the cached answer by its ETag and serves
 	 * it on a 304, under the 304's own headers. Rate limits are waited out. A 5xx or a
@@ -438,6 +491,7 @@ export class GitHubReader {
 			let failure: unknown;
 			try {
 				response = await this.deps.fetch(url, {
+					...(options.redirect && { redirect: options.redirect }),
 					...(options.body === undefined
 						? options.method && { method: options.method }
 						: { method: options.method ?? "POST", body: JSON.stringify(options.body) }),

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
 	AGY_LIMIT,
+	CAPACITY,
 	EXHAUSTED,
 	LIMIT,
 	RATE_LIMITED,
@@ -60,6 +61,32 @@ test("Codex's reset is read in the local time zone, today's by time alone", () =
 	expect(codexReset("... or try again at Jan 2nd, 2027 12:30 PM.", now)).toBe(new Date(2027, 0, 2, 12, 30).getTime());
 	expect(codexReset("You've hit your usage limit.", now)).toBeNull();
 	expect(codexReset("Try again at Foo 2nd, 2027 12:30 PM.", now)).toBeNull();
+});
+
+test("a given-up 429's reset is read as the UTC time Codex names", () => {
+	const now = new Date(2026, 11, 18, 9, 0);
+	expect(
+		codexReset(
+			"exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-18 11:17:51 UTC.",
+			now,
+		),
+	).toBe(Date.UTC(2026, 11, 18, 11, 17, 51));
+	expect(codexReset("Try again at 2026-12-18 11:17 UTC.", now)).toBe(Date.UTC(2026, 11, 18, 11, 17));
+	expect(codexReset("exceeded retry limit, last status: 429 Too Many Requests", now)).toBeNull();
+});
+
+test("a model at capacity is neither a usage limit nor a rate limit", () => {
+	for (const message of [
+		"Selected model is at capacity. Please try a different model.",
+		'{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded."}}',
+		'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+	]) {
+		expect(CAPACITY.test(message), message).toBe(true);
+		expect(LIMIT.test(message), message).toBe(false);
+		expect(RATE_LIMITED.test(message), message).toBe(false);
+	}
+	for (const message of ["exceeded retry limit, last status: 429 Too Many Requests", "You've hit your usage limit."])
+		expect(CAPACITY.test(message), message).toBe(false);
 });
 
 test("a CLIProxyAPI cooldown's reset_time is read as a delay from now, quoted or JSON-escaped", () => {

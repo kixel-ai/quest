@@ -405,25 +405,40 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 			{ repositoryId: QUEST_ID, runs: [{ ...run, status, ...fields }], outcomes: [] },
 			token,
 		);
+	for (const fields of [
+		{ decisions: [], coveredStatuses: [""] },
+		{ decisions: [], coveredStatuses: ["a", "a"] },
+		{ coveredStatuses: ["a"] },
+	]) {
+		const response = await post(INGEST.reviews.path, {
+			repositoryId: QUEST_ID,
+			runs: [{ ...run, status: "invalid", ...fields }],
+			outcomes: [],
+		});
+		expect(response.status).toBe(400);
+		await response.arrayBuffer();
+	}
 	await send("private", { decisions }, READER_TOKEN);
 	await send("old", {});
-	await send("propagated", { decisions: [] });
-	await send("known", { decisions });
+	await send("propagated", { decisions: [], coveredStatuses: ["propagated-status"] });
+	await send("known", { decisions, coveredStatuses: ["known-status"] });
 	await send("other", { number: 74, decisions });
 	// Existing CLIs omit `unrecorded=1` and never see pre-upload rows.
 	const response = await get(TOKEN);
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
 	expect(await response.json()).toEqual([
-		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: [] },
-		{ head: run.head, status: "known", decisions, coveredStatuses: [] },
+		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
+		{ head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
+
 	]);
 	// Upgraded CLIs pass `unrecorded=1` to also see pre-upload verified rows.
 	const withHistorical = await get(TOKEN, QUEST_ID, 73, "&unrecorded=1");
 	expect(withHistorical.headers.get("Cache-Control")).toBe("no-store");
 	expect(await withHistorical.json()).toEqual([
 		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
-		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: [] },
-		{ head: run.head, status: "known", decisions, coveredStatuses: [] },
+		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
+		{ head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
+
 	]);
 });
 
@@ -1687,7 +1702,7 @@ test("review-decisions?unrecorded=1 only adds non-open runs without recorded dec
 		repositoryId: QUEST_ID,
 		runs: [
 			{ ...run, ...carried, status: "old" },
-			{ ...run, ...open("open-75"), status: "open", decisions },
+			{ ...run, ...open("open-75"), status: "open", decisions, coveredStatuses: ["open-status"] },
 			{ ...run, ...open("open-old-75"), status: "open-old" },
 		],
 		outcomes: [],
@@ -1699,9 +1714,10 @@ test("review-decisions?unrecorded=1 only adds non-open runs without recorded dec
 		expect(response.status).toBe(200);
 		return response.json();
 	};
-	expect(await get("")).toEqual([{ head: run.head, status: "open", decisions, coveredStatuses: [] }]);
+	expect(await get("")).toEqual([{ head: run.head, status: "open", decisions, coveredStatuses: ["open-status"] }]);
 	expect(await get("&unrecorded=1")).toEqual([
 		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
-		{ head: run.head, status: "open", decisions, coveredStatuses: [] },
+		{ head: run.head, status: "open", decisions, coveredStatuses: ["open-status"] },
+
 	]);
 });

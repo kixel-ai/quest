@@ -19,7 +19,3 @@ Tests: a seeded dashboard series is readable from the same metrics views as a CI
 ## Waiting
 
 - Maintainer: settle the `quest.toml` config format, query protocol (PromQL/VictoriaMetrics API), polling cadence, ClickHouse table schema, and target panels on the Performance tab (or drop this quest until ready to design) before starting.
-
-## Required
-
-- [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - completes the `packages/server` ClickHouse cutover first

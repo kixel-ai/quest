@@ -16,7 +16,8 @@ import { describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/sig
 import { UNREFUSED } from "../../cli/src/hold";
 import { treeCheck } from "../../cli/src/landed";
 import { push, remoteHead } from "./land-head";
-import { readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
+import { type Filing, readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
+import { type LandingFiling, readLanding, saveLanding, scanLanding } from "./land-watch-landing";
 import { tryGit, contains, enqueue, type RemoteRead } from "../../cli/src/land";
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
 import { generatedBy, generation, regenerate, GenerateRefusal } from "./land-generated";
@@ -382,7 +383,7 @@ export async function advanceRemovals(
 			);
 		}
 	}
-	lines.push(...(await advanceRed(github, repository, current, state, context, deps, queue)));
+	lines.push(...(await advanceFiled(github, repository, current, state, context, deps, queue)));
 	return lines;
 
 	async function recover(removal: Removal, failure: NonNullable<Removal["failure"]>, path: string) {
@@ -581,11 +582,11 @@ async function requeue(
 }
 
 /**
- * File the release-gating suites the merge branch's scheduled runs found red ({@link scanRed}), then open and enqueue
- * each filing's pull request, and forget each filing that ended: its quest landed as filed, or its pull request closed.
- * Run history or membership that cannot be read is said, and files nothing.
+ * File the release-gating suites the merge branch's scheduled runs found red ({@link scanRed}) and the landings its
+ * push landing checks found failing ({@link scanLanding}), then open and enqueue each filing's pull request. Run
+ * history or membership that cannot be read is said, and files nothing.
  */
-async function advanceRed(
+async function advanceFiled(
 	github: GitHub,
 	repository: string,
 	base: { ref: string; sha: string },
@@ -594,16 +595,81 @@ async function advanceRed(
 	deps: GitHubDependencies,
 	queue: QueueMode,
 ): Promise<string[]> {
-	const isOpen = async (filing: RedFiling) => (await readPull(github, filing.id!)).state === "OPEN";
-	let output: string[];
+	const output: string[] = [];
+	const open = async (filing: Filing) => (await readPull(github, filing.id!)).state === "OPEN";
 	try {
-		output = await scanRed(github, repository, base, state, context, deps.now(), isOpen);
+		output.push(...(await scanRed(github, repository, base, state, context, deps.now(), open)));
 	} catch (error) {
-		output = [`red unread: ${String(error)}`];
+		output.push(`red unread: ${String(error)}`);
 	}
-	const red = readRed(state);
-	const ended = new Set<RedFiling>();
-	for (const filing of red.filings) {
+	output.push(
+		...(await advanceFilings(github, repository, base, state, context, deps, queue, {
+			word: "red",
+			read: readRed,
+			save: saveRed,
+			pull: (filing: RedFiling) => {
+				const name = suiteName(filing.suite);
+				return {
+					name,
+					title: `quest land: file the red suite ${name}`,
+					body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${name}\`. See \`${filing.quest}\` for the failing units, tests and runs. quest-land updates this PR when a later run finds a new failure.\n\n(written by quest-land)`,
+				};
+			},
+		})),
+	);
+	try {
+		output.push(...(await scanLanding(github, repository, base, state, context, deps.now(), open)));
+	} catch (error) {
+		output.push(`landing unread: ${String(error)}`);
+	}
+	output.push(
+		...(await advanceFilings(github, repository, base, state, context, deps, queue, {
+			word: "landing",
+			read: readLanding,
+			save: saveLanding,
+			pull: (filing: LandingFiling) => {
+				const name = `${filing.check} ${filing.sha.slice(0, 12)}`;
+				const outcome = filing.outcome === "regression" ? "regressed" : "could not be measured";
+				return {
+					name,
+					title: `quest land: file the ${filing.check} ${filing.outcome} landing ${filing.sha.slice(0, 12)}`,
+					body: `The push landing check \`${filing.check}\` found that landing \`${filing.sha}\` on \`${filing.base.ref}\` ${outcome} in ${filing.run.url}. See \`${filing.quest}\` for its evidence.\n\n(written by quest-land)`,
+				};
+			},
+		})),
+	);
+	return output;
+}
+
+/** How {@link advanceFilings} keeps and describes one kind of filing. */
+interface Filed<F extends Filing, S extends { filings: F[] }> {
+	/** The kind's word in output lines, such as `red`. */
+	word: string;
+	read(state: string): S;
+	save(state: string, value: S): void;
+	/** The filing's name in output lines, and its pull request's title and body. */
+	pull(filing: F): { name: string; title: string; body: string };
+}
+
+/**
+ * Push, open, and enqueue each pending filing's pull request, and forget each filing that ended: its quest landed as
+ * filed, or its pull request closed.
+ */
+async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
+	github: GitHub,
+	repository: string,
+	base: { ref: string; sha: string },
+	state: string,
+	context: Recovery,
+	deps: GitHubDependencies,
+	queue: QueueMode,
+	kind: Filed<F, S>,
+): Promise<string[]> {
+	const isOpen = async (filing: F) => (await readPull(github, filing.id!)).state === "OPEN";
+	const output: string[] = [];
+	const stored = kind.read(state);
+	const ended = new Set<F>();
+	for (const filing of stored.filings) {
 		try {
 			if (filing.done !== undefined) {
 				const landed = tryGit(context.root, ["show", `${base.sha}:${filing.quest}`]);
@@ -612,7 +678,7 @@ async function advanceRed(
 					ended.add(filing);
 				continue;
 			}
-			const name = suiteName(filing.suite);
+			const { name, title, body } = kind.pull(filing);
 			const { branch, head } = filing;
 			const remote = `https://github.com/${repository}.git`;
 			const ref = `refs/heads/${branch}`;
@@ -629,7 +695,7 @@ async function advanceRed(
 					if (pushed.status !== 0) throw new Error(`push failed: ${pushed.stderr.trim()}`);
 				}
 				delete filing.lease;
-				saveRed(state, red);
+				kind.save(state, stored);
 			}
 			if (filing.id === undefined) {
 				const source = `${repository.split("/")[0]}:${branch}`;
@@ -644,32 +710,32 @@ async function advanceRed(
 								body: {
 									head: source,
 									base: filing.base.ref,
-									title: `quest land: file the red suite ${name}`,
-									body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${name}\`. See \`${filing.quest}\` for the failing units, tests and runs. quest-land updates this PR when a later run finds a new failure.\n\n(written by quest-land)`,
+									title,
+									body,
 								},
 							})
 						).json(),
 					);
 				filing.number = Number(pull.number);
 				filing.id = string(pull.node_id);
-				saveRed(state, red);
+				kind.save(state, stored);
 			}
 			const entry = { id: filing.id, number: filing.number!, enabledAt: head };
 			try {
 				filing.done = await requeue(github, entry, head, filing.base.ref, "", queue, state, context.root);
-				output.push(`red filed ${name} ${entry.number}`);
+				output.push(`${kind.word} filed ${name} ${entry.number}`);
 			} catch (error) {
 				if (!(error instanceof Handback)) throw error;
 				const held = error instanceof HeldRefusal;
 				await post(github, { repository }, entry, error.message, held ? "held" : "refused", "quest-land");
 				filing.done = held ? "held" : error.message;
-				output.push(`red ${held ? "held" : "refused"} ${name} ${entry.number}`);
+				output.push(`${kind.word} ${held ? "held" : "refused"} ${name} ${entry.number}`);
 			}
-			saveRed(state, red);
+			kind.save(state, stored);
 		} catch (error) {
-			deps.warn(`quest-land: red filing of ${filing.quest} pending: ${String(error)}`);
+			deps.warn(`quest-land: ${kind.word} filing of ${filing.quest} pending: ${String(error)}`);
 		}
 	}
-	if (ended.size) saveRed(state, { ...red, filings: red.filings.filter((filing) => !ended.has(filing)) });
+	if (ended.size) kind.save(state, { ...stored, filings: stored.filings.filter((filing) => !ended.has(filing)) });
 	return output;
 }

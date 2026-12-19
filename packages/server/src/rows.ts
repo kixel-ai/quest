@@ -323,6 +323,7 @@ export function reviews(
 			(rows.verified_review_runs ??= []).push({
 				...attempt,
 				propagated: r.decisions?.length === 0,
+				covered_statuses: r.coveredStatuses ?? [],
 				sender: sender.githubId,
 				seats,
 				review_order: ordered ? (r.order ?? null) : null,

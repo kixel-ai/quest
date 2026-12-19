@@ -34,8 +34,6 @@ test("ships what a release builds, checks, or publishes", () => {
 	])
 		expect([path, ships([path])]).toEqual([path, true]);
 	for (const path of [
-		"packages/web/src/index.tsx",
-		"packages/web/package.json",
 		"README.md",
 		"quest/m0/x.md",
 		"test/cli.test.ts",
@@ -139,7 +137,7 @@ describe("next", () => {
 
 	test("ships a lockfile change only where the CLI resolves differently", () => {
 		// A published workspace lockfile with a scoped package that resolves a nested dependency.
-		const lock = (worker: string, transitive: string) =>
+		const lock = (cache: string, transitive: string) =>
 			writeFileSync(
 				join(repo, "bun.lock"),
 				`{
@@ -148,13 +146,13 @@ describe("next", () => {
     "": { "name": "quest" },
     "packages/cli": { "name": "@example/cli", "dependencies": { "@example/core": "workspace:*" } },
     "packages/core": { "name": "@example/core", "dependencies": { "@scope/reader": "1.0.0" } },
-    "packages/web": { "name": "@example/web", "dependencies": { "worker": "${worker}" } },
+    "packages/cache": { "name": "@example/cache", "dependencies": { "transitive": "1.0.0" } },
   },
   "packages": {
     "@scope/reader": ["@scope/reader@1.0.0", "", { "dependencies": { "transitive": "^1.0.0" } }],
     "transitive": ["transitive@2.0.0", "", {}],
     "@scope/reader/transitive": ["transitive@${transitive}", "", {}],
-    "worker": ["worker@${worker}", "", {}],
+    "packages/cache": ["@kixel-ai/quest-cache@${cache}", "", {}],
   },
 }
 `,
@@ -166,18 +164,17 @@ describe("next", () => {
 		// With nothing released, any lockfile counts.
 		expect(plan("", "HEAD")).toBe("0.0.1 true");
 		git("tag", "v2.0.1");
-		mkdirSync(join(repo, "packages/web"), { recursive: true });
-		writeFileSync(join(repo, "packages/web/package.json"), "{}\n");
 		lock("1.1.0", "1.0.0");
-		git("add", "packages/web/package.json", "bun.lock");
-		git("commit", "--quiet", "-m", "build(web): bump a Worker-only dependency");
+		mkdirSync(join(repo, "packages/cache"), { recursive: true });
+		writeFileSync(join(repo, "packages/cache/package.json"), "{}\n");
+		git("add", "bun.lock", "packages/cache/package.json");
+		git("commit", "--quiet", "-m", "build(cache): bump a cache-only dependency");
 		expect(plan("v2.0.1", "HEAD")).toBe("2.0.2 false");
 		lock("1.2.0", "1.0.0");
-		git("commit", "--quiet", "-am", "build(web): refresh only a Worker resolution");
+		git("commit", "--quiet", "-am", "build(cache): refresh only a cache resolution");
 		expect(plan("v2.0.1", "HEAD")).toBe("2.0.2 false");
 		lock("1.3.0", "1.1.0");
-		writeFileSync(join(repo, "packages/web/package.json"), '{"private":true}\n');
-		git("commit", "--quiet", "-am", "build: update both the Worker and a CLI transitive dependency");
+		git("commit", "--quiet", "-am", "build: update both the cache and a CLI transitive dependency");
 		expect(plan("v2.0.1", "HEAD")).toBe("2.0.2 true");
 		lock("1.3.0", "1.2.0");
 		git("commit", "--quiet", "-am", "build: refresh a CLI resolution");

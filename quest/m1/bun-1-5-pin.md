@@ -15,7 +15,7 @@ Decided 2026-12-18 (maintainer, `/quest-import` of [#2226](https://github.com/ki
   - AOT `bun compile` (experimental, does not support `--target` cross-compilation used by `.github/workflows/release.yml`, and Nix packaging ships a JS bundle; rejected: bundling AOT or adding a separate AOT spike now).
   - `bun fmt` (formatter-only; conflicts with the settled root Biome formatter + linter migration in [biome.md](/quest/m1/restructure/biome.md)).
   - `bun check` (overlaps the settled `tsc -b` project-references consolidation in [colocate-tests-and-tsconfig.md](/quest/m1/restructure/colocate-tests-and-tsconfig.md) on native TypeScript 7.0.2).
-  - `packages/web` Vitest migration (stale: `packages/web/vitest.config.ts` was already deleted in [#1780](https://github.com/kixel-ai/quest/pull/1780) and `packages/web` is slated for deletion in [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md)).
+  - `packages/web` Vitest migration (stale: `packages/web/vitest.config.ts` was already deleted in [#1780](https://github.com/kixel-ai/quest/pull/1780) and `packages/web` is slated for deletion in the completed legacy Worker retirement).
   - Windows `EFAULT` recheck (stale: `quest/m1/bun-efault.md` was retired in [#1763](https://github.com/kixel-ai/quest/pull/1763) and upstream `oven-sh/bun#48811` remains open, so keep existing `EFAULT` guards).
 
 Implementation and verification checklist:

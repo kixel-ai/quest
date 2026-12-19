@@ -76,6 +76,67 @@ test("/api/health needs a query token", async () => {
 	expect((await get(app(), "/api/health?stale=99999")).status).toBe(400);
 });
 
+test("model throughput is informational and keeps health green with no sampled models", async () => {
+	const response = await get(app(), "/api/health");
+	expect(response.status).toBe(200);
+	const body = (await response.json()) as Health;
+	expect(body.checks.modelThroughput).toEqual({ ok: true, models: [] });
+});
+
+test("model throughput starts degradation at the first degraded hourly bucket", async () => {
+	try {
+		await exec(
+			db,
+			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
+		 SELECT 'test', concat('throughput-', toString(number)), 'kixel-ai/quest', 'implementing', 'bucket-model', [], 0, 0, 0,
+			if(number < 10, if(number = 9, 0, 100), if(number = 10, 100, 1)), 0, true,
+			if(number < 10, toStartOfHour(now64(3)) - INTERVAL 3 DAY, if(number = 10, toStartOfHour(now64(3)) - INTERVAL 30 MINUTE, toStartOfHour(now64(3)) - INTERVAL 1 SECOND)),
+			if(number < 10, toStartOfHour(now64(3)) - INTERVAL 3 DAY, if(number = 10, toStartOfHour(now64(3)) - INTERVAL 30 MINUTE, toStartOfHour(now64(3)))) ,
+			[], if(number < 10, 'baseline', 'recent'), '{}', (1000, 0, 0, NULL, map())
+		 FROM numbers(20)`,
+		);
+		const expectedSince = Number(
+			(await exec(readonly, "SELECT toUnixTimestamp(toStartOfHour(now64(3))) * 1000 FORMAT TabSeparated")).trim(),
+		);
+		const response = await get(app(), "/api/health");
+		const body = (await response.json()) as Health;
+		const check = body.checks.modelThroughput;
+		if (!check.ok) throw new Error("model throughput query failed");
+		const model =
+			check.ok && "models" in check ? check.models.find((item) => item.model === "bucket-model") : undefined;
+		expect(model?.status).toBe("degraded");
+		const since = Date.parse(model?.degradedSince ?? "");
+		// The first recent session is healthy. The first degraded hourly bucket is
+		// newer than that session, proving onset is bucket-derived.
+		expect(since).toBe(expectedSince);
+	} finally {
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});
+
+test("model throughput excludes missing and zero active time and gates sparse windows", async () => {
+	try {
+		await exec(
+			db,
+			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
+		SELECT 'test', concat('sparse-', toString(number)), 'kixel-ai/quest', 'implementing', 'sparse-model', [], 0, 0, 0, 100, 0, true,
+		 toStartOfHour(now64(3)) - if(number < 9, INTERVAL 3 DAY, INTERVAL 10 MINUTE),
+		 toStartOfHour(now64(3)) - if(number < 9, INTERVAL 3 DAY, INTERVAL 10 MINUTE) + INTERVAL 1 SECOND,
+		 [], 'host', '{}', if(number=0,(1000,0,0,NULL,map()),if(number=1,(NULL,0,0,NULL,map()),(1000,0,0,NULL,map()))) FROM numbers(18)`,
+		);
+		const body = (await (await get(app(), "/api/health")).json()) as Health;
+		const throughput = body.checks.modelThroughput;
+		const model =
+			throughput.ok && "models" in throughput
+				? throughput.models.find((x) => x.model === "sparse-model")
+				: undefined;
+		expect(model?.status).toBe("insufficient-data");
+		expect(model?.recent.sessions).toBe(9);
+	} finally {
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});
+
 test("only an expected host's stale or missing heartbeat degrades, and other hosts stay informational", async () => {
 	const healthy = await get(app({ expectedHosts: ["always"] }), "/api/health");
 	expect(healthy.status).toBe(200);

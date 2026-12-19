@@ -1,6 +1,5 @@
 <p align="center"><img src="design/theme/logo.svg" alt="" width="96" height="96"></p>
 
-This workspace also contains the Cloudflare Worker for the internal Kixel Quest deployment. Development and deployment are documented in the [Worker README](packages/web/README.md).
 
 # Quest
 
@@ -716,7 +715,7 @@ comes last, and a missing value prints as `-`:
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
 | `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
-| `spend` | `<usd>/<cap> ok\|exceeded` (plus `(<size>)` when sized): non-coordinator lifetime PR API spend compared against the PR body's per-size cap (`XS $15`, `S $25`, `M $60`, `L $100`, `XL $150`, defaulting to `M`) plus verified top-level PR spend-approval comments (`Spend approved: continue` or `Spend approved: $<N>`). Only printed on open PRs when Kixel Quest query access is configured. |
+| `spend` | `<usd>/<cap> ok\|exceeded` (plus `(<size>)` when sized): non-coordinator lifetime PR API spend compared against the PR body's per-size cap (`XS $15`, `S $25`, `M $60`, `L $100`, `XL $150`, defaulting to `M`) plus verified top-level PR spend-approval comments (`Spend approved: continue` or `Spend approved: $<N>`). Only printed on open PRs when Kixel Quest query access is configured; inspect per-session spend via `quest query` on `v_session_pulls`. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
 
@@ -1091,6 +1090,60 @@ and introduce no new quest or manifest findings compared with the base.
 The watcher checks an epic repair both before and after regeneration when
 settling a conflict in `[land.generated]` files.
 
+### Landing checks
+
+A landing check is a workflow that runs on each push to `[repo] merge` and
+judges the landing it ran on, such as a benchmark comparing it with its
+parent. The watcher files a quest for each landing it found failing.
+
+```toml
+[land.landing_checks.kuic]          # lowercase kebab-case; names the quests
+workflow = "kuic-landing.yml"       # file name under .github/workflows/
+artifact = "kuic-landing"           # the artifact each run uploads
+file = "landing.json"               # the report's path inside the artifact
+```
+
+Only the base's `quest.toml` counts. Each attempt must upload the artifact,
+even when the job fails, holding a report with these required keys:
+
+```json
+{
+  "version": 1,
+  "sha": "<the run's head commit>",
+  "pull": 123,
+  "outcome": "regression",
+  "details": ["one line each, such as a control that moved"]
+}
+```
+
+`pull` is the landed pull request's number, or `null`. `outcome` is `pass`,
+`accepted` (a regression a maintainer accepted), `regression`, or
+`measurement_failure` (the landing could not be measured). `details` holds at
+most 100 lines of up to 1000 characters. `version` is required to be `1`.
+Unknown keys are ignored so producers can add metadata without a lockstep
+daemon rollout.
+
+The watcher reads every completed push run of the last week, including
+consecutive failures, once per attempt. A `pass` or `accepted` report files
+nothing. A `regression` or `measurement_failure` files
+`quest/<first milestone>/landing/<check>-<sha12>-<outcome>.md` through its own
+pull request, unless an open filing or any commit in the base's history already
+added that path. Each outcome has its own path, so a measurement failure
+followed by a regression can both be filed. That covers reruns and quests a
+maintainer deleted. A missing,
+expired, or malformed artifact, or a report naming another commit, is reported
+once and the attempt is not reread. A failed download is retried on the next
+pass.
+
+Batch jobs can find filed landings after deletion by listing added
+`quest/**/landing/*-regression.md` and
+`quest/**/landing/*-measurement_failure.md` paths in the history. Each
+quest's `Landing evidence:` list records the evidence with stable `Check`,
+`Landing`, `Pull request`, `Run ID`, `Attempt`, and `Outcome` fields. Read the
+added file from its adding commit when the full evidence is needed. A `regression` was
+filed, so a batch job need not repeat it. A `measurement_failure` was never
+measured, so it still counts.
+
 ### The watcher's own queue
 
 On a base without GitHub's merge queue, the watcher runs a batch-and-bisect
@@ -1099,6 +1152,9 @@ queue of its own: it tests up to `--batch-size` picks (default 8 with
 candidate build, lands them together once it passes, and bisects a failed
 candidate until one pick fails alone. A clean batch of N costs one build
 instead of N, and no build is ever thrown away for a predecessor's failure.
+A release-plz PR (head branch `release-plz-*` or `release-plz/*`) always
+builds and lands alone, ending any batch before it, so GitHub ties its release
+commit to that PR alone.
 The base keeps requiring the `quest land` context nobody reports, with the App
 as the ruleset's bypass actor, so GitHub never merges a pick itself and the
 watcher is the base's only writer outside an admin's emergency bypass.
@@ -3239,17 +3295,21 @@ The command exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
 seats or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
-rejected, at its usage limit or rate limit, or unable to run on this host, or
+rejected, at its usage limit, a rate limit, or capacity, or unable to run on this host, or
 failing any other way but a policy refusal once another model was passed over,
 and 1 for other failures. A reviewer named with `--harness`, `--model`, or `--effort` that
 cannot run prints its own error, such as
 `error: <harness> hit its usage limit; resets <time>`, where `<time>` is the
-reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none;
+reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none,
+`hit a rate limit` for a provider rate limit, `reported <model> at capacity`
+for a model the provider has no capacity for, or `gave up retrying a 429, a
+usage limit or throttle` for a gateway's 429 Codex gave up on;
 otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
-and Codex counts the first 429 it gives up on as the limit for a gateway set by
+and Codex counts the first 429 it gives up on, which may be the pool's limit or a
+throttle, as passing the seat over for a gateway set by
 `OPENAI_BASE_URL` or `openai_base_url`, or a custom `model_provider`, ending the
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
@@ -3526,7 +3586,6 @@ Transcripts stay on this host. Session records omit prompt and reply text.
 Opted-in decision records omit the question text and option labels.
 Without an ingest token, hooks queue nothing. Each stop names its ingest
 destination. A flush with no token or another destination leaves it queued.
-A flush discards leftover stops queued for the legacy Worker.
 
 No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex session it starts
 the same way, each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
@@ -3896,8 +3955,7 @@ decision file to retry it verbatim. Read `v_breakages`, `v_pr_cost`,
 `v_model_cells`, or `v_escaped_bugs` for the result.
 
 The flake's `server` package is what a host runs: `kixel-quest-server`, configured by the environment
-[`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import
-of the legacy Worker's R2 store.
+[`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import of the frozen R2 mirror.
 
 ## Headless agents
 

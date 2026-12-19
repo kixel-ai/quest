@@ -72,7 +72,17 @@ import {
 } from "./harness";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
-import { AGY_LIMIT, LIMIT, RATE_LIMITED, RETRIED_429, agyReset, agyRetry, codexReset, retryAfter } from "./limit";
+import {
+	AGY_LIMIT,
+	CAPACITY,
+	LIMIT,
+	RATE_LIMITED,
+	RETRIED_429,
+	agyReset,
+	agyRetry,
+	codexReset,
+	retryAfter,
+} from "./limit";
 import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
 	ADVICE,
@@ -132,6 +142,9 @@ export class ReviewFailure extends Error {
 	}
 }
 
+/** A reviewer process ended without a usable result and may be retried once on the same seat. */
+class TransientReviewFailure extends ReviewFailure {}
+
 /** A policy refusal ends the run, including a question that normally tries another provider. */
 class ProviderRefusal extends ReviewFailure {}
 
@@ -151,9 +164,6 @@ export class UnansweredError extends ReviewInputError {
  * `reason` is the short form the review record names it by.
  */
 export class ReviewerUnavailableError extends Error {
-	/** The seat whose reviewer could not run, when it is not the pick. */
-	seat?: ExtraSeat;
-
 	constructor(
 		readonly harness: HarnessName,
 		readonly reason: string,
@@ -193,8 +203,15 @@ export class UnrunError extends ReviewerUnavailableError {
 }
 
 /**
- * The reviewer's account hit its usage limit on `model`, which resets at `until` (epoch milliseconds) if the CLI named
- * it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry or Antigravity's
+ * Why a model cannot run for now: the account's usage limit or key balance, a provider rate limit such as a shared
+ * org's TPM, the provider out of capacity for the model, or a 429 a gateway's CLI gave up retrying, which may be
+ * either the pool's usage limit or a throttle.
+ */
+export type LimitKind = "usage" | "rate" | "capacity" | "retried";
+
+/**
+ * The reviewer could not run `model` for a {@link LimitKind} reason until `until` (epoch milliseconds), if the CLI
+ * named it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry or Antigravity's
  * throttle, lets the same turn run again; null for any other limit.
  */
 export class ReviewLimitError extends ReviewerUnavailableError {
@@ -203,9 +220,19 @@ export class ReviewLimitError extends ReviewerUnavailableError {
 		readonly until: number | null,
 		readonly model: string,
 		readonly retry: number | null = null,
+		readonly kind: LimitKind = "usage",
 	) {
 		const resets = until === null ? "unknown" : new Date(until).toISOString().replace(/\.\d{3}Z$/, "Z");
-		super(harness, `usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`);
+		const [reason, message] = {
+			usage: [`usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`],
+			rate: [`rate limit, resets ${resets}`, `${harness} hit a rate limit; resets ${resets}`],
+			capacity: ["at capacity", `${harness} reported ${model} at capacity`],
+			retried: [
+				`retried 429, resets ${resets}`,
+				`${harness} gave up retrying a 429, a usage limit or throttle; resets ${resets}`,
+			],
+		}[kind];
+		super(harness, reason, message);
 	}
 }
 
@@ -1192,7 +1219,7 @@ interface Reply {
 	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
 	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
-	limited?: { until: number | null; outranksLogin: boolean; retry?: number };
+	limited?: { until: number | null; outranksLogin: boolean; retry?: number; kind?: LimitKind };
 	/** Each file read the turn finished, by the path as the CLI gave it, where the CLI reports its reads, as agy does. */
 	reads?: { path: string; read: boolean }[];
 }
@@ -1568,20 +1595,29 @@ const codex: Reviewer = {
 				// The turn's own error settles it first: a limit or rate limit there, even one quoting a 401, else a
 				// credential refusal there, before any earlier attempt's message left on stderr.
 				const now = new Date();
-				const explicit = LIMIT.test(own) || RATE_LIMITED.test(own);
+				const rate = RATE_LIMITED.test(own) && !LIMIT.test(own);
+				const explicit = LIMIT.test(own) || rate;
 				// Only a rate limit, never a usage limit or cooldown, that Codex gave up on at once may run again.
-				const retry = RATE_LIMITED.test(own) && !LIMIT.test(own) && !retried ? retryAfter(own, now) : null;
+				const retry = rate && !retried ? retryAfter(own, now) : null;
+				// Codex already retried a model at capacity, which names no reset and leaves other models free.
 				const limited: Reply["limited"] =
 					explicit || LIMIT.test(failure)
 						? {
 								until: codexReset(own, now) ?? retryAfter(own, now) ?? codexReset(stderr, now),
 								outranksLogin: explicit || !LOGINS.codex.unauthorized.test(own),
 								...(retry !== null && { retry }),
+								kind: rate ? "rate" : "usage",
 							}
-						: route !== undefined && RETRIED_429.test(failure)
-							? // A model message proves the gateway accepted this login despite startup 401s.
-								{ until: null, outranksLogin: reply !== undefined && RETRIED_429.test(own) }
-							: undefined;
+						: CAPACITY.test(own)
+							? { until: null, outranksLogin: true, kind: "capacity" }
+							: route !== undefined && RETRIED_429.test(failure)
+								? {
+										until: codexReset(own, now),
+										// A model message proves the gateway accepted this login despite startup 401s.
+										outranksLogin: reply !== undefined && RETRIED_429.test(own),
+										kind: "retried",
+									}
+								: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
 		};
@@ -2587,7 +2623,11 @@ const agy: Reviewer = {
 					if (!AGY_LIMIT.test(failure)) return undefined;
 					const now = new Date();
 					const retry = agyRetry(failure, now);
-					return { until: agyReset(failure, now), outranksLogin: false, ...(retry !== null && { retry }) };
+					return {
+						until: agyReset(failure, now),
+						outranksLogin: false,
+						...(retry !== null && { retry, kind: "rate" as const }),
+					};
 				};
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
 				const cached = sum("cache_read_tokens");
@@ -2694,7 +2734,7 @@ async function run(
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
-): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string }> {
+): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; stderr: string; forwarded: boolean }> {
 	signal?.throwIfAborted();
 	let command = reviewerCommand(argv[0]!, argv.slice(1), env);
 	if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
@@ -2727,10 +2767,12 @@ async function run(
 		throw error;
 	}
 	let terminated = false;
+	let forwarded = false;
 	// A CLI that cannot be stopped fails the turn at once rather than when it next exits on its own.
 	let failed!: (error: unknown) => void;
 	const unstoppable = new Promise<never>((_, reject) => (failed = reject));
-	const forward = (name: NodeJS.Signals) => {
+	const forward = (name: NodeJS.Signals, external = false) => {
+		forwarded ||= external;
 		if (!windows) {
 			try {
 				process.kill(-child.pid, name);
@@ -2747,7 +2789,7 @@ async function run(
 		}
 	};
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-	const handlers = signals.map((name) => [name, () => forward(name)] as const);
+	const handlers = signals.map((name) => [name, () => forward(name, true)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
 	const stdout = child.stdout.getReader();
 	const stderrReader = child.stderr.getReader();
@@ -2780,7 +2822,7 @@ async function run(
 		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
 		// The code is null when a signal ended the CLI.
-		return { code: child.exitCode, signal: child.signalCode, stderr };
+		return { code: child.exitCode, signal: child.signalCode, stderr, forwarded };
 	} finally {
 		for (const [name, handler] of handlers) process.off(name, handler);
 		signal?.removeEventListener("abort", stop);
@@ -3125,6 +3167,10 @@ const LOGIN_ERROR =
 	/^(?:Failed to authenticate|Invalid API key|Not logged in|Please run \/login|OAuth token revoked|Login expired|401 Unauthorized|Authentication failed|Please sign in)/i;
 const POLICY =
 	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
+const PROCESS_CRASH = /\b(?:panic(?:ked)?|segmentation fault|uncaught exception|fatal error)\b/i;
+
+const limitError = (harness: HarnessName, model: string, limited: NonNullable<Reply["limited"]>) =>
+	new ReviewLimitError(harness, limited.until, model, limited.retry ?? null, limited.kind);
 
 /** Why a turn failed: a policy refusal, logged out, at its usage limit, or the CLI's own error. */
 function failure(
@@ -3148,20 +3194,28 @@ function failure(
 	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
 	// cooldown whose output also carries an earlier "401 Unauthorized".
 	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited?.outranksLogin)
-		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
+	if (reply.limited?.outranksLogin) return limitError(cli.harness, model, reply.limited);
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited)
-		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
+	if (reply.limited) return limitError(cli.harness, model, reply.limited);
+	const interrupted =
+		exit.forwarded ||
+		(typeof exit.signal === "string" && ["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL"].includes(exit.signal));
+	// A sibling may have cancelled this process while its output was being collected. Keep that failure out of retries.
+	if (cli.signal?.aborted) return new ReviewFailure(`${cli.harness} cancelled during the ${phase} phase`);
 	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
-	if (reply.noResult)
-		return new ReviewFailure(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);
+	if (reply.noResult) {
+		const message = `${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`;
+		return interrupted ? new ReviewFailure(message) : new TransientReviewFailure(message);
+	}
+	if (interrupted) return new ReviewFailure(`${cli.harness} was interrupted during the ${phase} phase`);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with ${ended(exit)}`}`;
 	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
 		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
-	return new ReviewFailure(`${cli.harness} failed (${ended(exit)})`, message);
+	return reply.error === undefined && (stderr.trim() === "" || PROCESS_CRASH.test(stderr))
+		? new TransientReviewFailure(`${cli.harness} failed (${ended(exit)})`, message)
+		: new ReviewFailure(`${cli.harness} failed (${ended(exit)})`, message);
 }
 
 /** The most of a reviewer's own rationale an error quotes, since it is model output of any length. */
@@ -4760,7 +4814,7 @@ async function reviewHead(
 			const spent = spendStatus(usd, author.body, author.spendComments ?? []);
 			if (spent.exceeded)
 				throw new ReviewInputError(
-					`PR spend $${spent.usd.toFixed(2)} reached the $${spent.cap.toFixed(2)} cap for size ${spent.size ?? "M"}, so no reviewer ran; ask the user for permission to continue, then post a top-level PR comment opening with "Spend approved: continue" (or "Spend approved: $<N>")`,
+					`PR spend $${spent.usd.toFixed(2)} reached the $${spent.cap.toFixed(2)} cap for size ${spent.size ?? "M"}, so no reviewer ran; investigate and explain why (via \`quest query\` on \`v_session_pulls\` and PR/review history) before asking the user for permission to continue, then post a top-level PR comment opening with "Spend approved: continue" (or "Spend approved: $<N>")`,
 				);
 		})());
 	};
@@ -5055,47 +5109,88 @@ async function reviewHead(
 	let planned = plan(seat());
 	let done: Seated[];
 	let replay: Reviewed["moved"];
-	for (;;) {
-		// A carry has one source diff. Never mix rounds read on different heads in one upload.
-		const source = planned.seats[0]?.session?.rounds.at(-1);
-		if (
-			source &&
-			source.head !== head &&
-			planned.seats.length === REVIEWS[level].seats &&
-			(pull === undefined || writerPR) &&
-			tallies.every((tally) => openCount(tally) === 0) &&
-			!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
-			planned.seats.every((seat) => {
-				const previous = seat.session?.rounds.at(-1);
-				return (
-					previous?.head === source.head &&
-					previous.mergeBase === source.mergeBase &&
-					previous.findings.length === 0 &&
-					previous.accepted === undefined &&
-					seat.session!.given.body === given.body &&
-					openFindings(seat.session!.last).length === 0 &&
-					matchesSeat(shared, seat)
-				);
-			}) &&
-			present(root, source.mergeBase) &&
-			rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
-		) {
-			replay = { head: source.head, mergeBase: source.mergeBase };
-			done = planned.seats.map(({ session }) => ({
-				session: session!,
-				round: {
-					...session!.last,
-					size: sized.size,
-					sizeFrom: sized.from,
-					usage: [],
-					unchanged: true,
-				},
-			}));
-			break;
-		}
+	// A carry has one source diff. Never mix rounds read on different heads in one upload.
+	const source = planned.seats[0]?.session?.rounds.at(-1);
+	if (
+		source &&
+		source.head !== head &&
+		planned.seats.length === REVIEWS[level].seats &&
+		(pull === undefined || writerPR) &&
+		tallies.every((tally) => openCount(tally) === 0) &&
+		!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
+		planned.seats.every((seat) => {
+			const previous = seat.session?.rounds.at(-1);
+			return (
+				previous?.head === source.head &&
+				previous.mergeBase === source.mergeBase &&
+				previous.findings.length === 0 &&
+				previous.accepted === undefined &&
+				seat.session!.given.body === given.body &&
+				openFindings(seat.session!.last).length === 0 &&
+				matchesSeat(shared, seat)
+			);
+		}) &&
+		present(root, source.mergeBase) &&
+		rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
+	) {
+		replay = { head: source.head, mergeBase: source.mergeBase };
+		done = planned.seats.map(({ session }) => ({
+			session: session!,
+			round: {
+				...session!.last,
+				size: sized.size,
+				sizeFrom: sized.from,
+				usage: [],
+				unchanged: true,
+			},
+		}));
+	} else {
 		try {
-			done = await runSeats({ ...shared, level, routing }, planned.seats, options.responses, options.signal);
-			break;
+			done = await runSeats(
+				{ ...shared, level, routing },
+				planned.seats,
+				options.responses,
+				options.signal,
+				(failedSeat, error) => {
+					if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
+						down.set(error.harness, error);
+					passedOver.set(canonicalModel(failedSeat.reviewer.model), error);
+					const seated = seat();
+					const reviewer = seated.find(
+						(each) =>
+							!planned.seats.some(
+								(current) => current !== failedSeat && sameModel(current.reviewer.model, each.model),
+							),
+					);
+					if (reviewer === undefined) throw new ReviewOutageError(level, skipped, messages);
+					const failedRound = failedSeat.session?.rounds.at(-1);
+					const carried =
+						failedRound !== undefined &&
+						(failedRound.findings.length > 0 || failedSeat.session!.reviewer === reviewer.harness)
+							? failedSeat.session
+							: undefined;
+					const session =
+						carried ??
+						sessions.find(
+							(each) =>
+								each.reviewer === reviewer.harness &&
+								each.seat === failedSeat.seat &&
+								!planned.seats.some((current) => current.session === each),
+						);
+					const replacement: Seat = {
+						reviewer,
+						...(failedSeat.seat && { seat: failedSeat.seat }),
+						first: session === undefined ? 1 : firsts.get(session)!,
+						...(session && { session }),
+					};
+					planned = {
+						...planned,
+						seats: planned.seats.map((each) => (each === failedSeat ? replacement : each)),
+						kept: planned.kept.filter((each) => each !== session),
+					};
+					return replacement;
+				},
+			);
 		} catch (error) {
 			if (error instanceof SeatFailure) {
 				// A seat failing once others were passed over leaves too few reviewers, so the run is an outage naming
@@ -5108,14 +5203,7 @@ async function reviewHead(
 					[...messages, error.summary],
 				);
 			}
-			if (!(error instanceof ReviewerUnavailableError)) throw error;
-			if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
-				down.set(error.harness, error);
-			passedOver.set(
-				canonicalModel(planned.seats.find((each) => each.seat === error.seat)!.reviewer.model),
-				error,
-			);
-			planned = plan(seat());
+			throw error;
 		}
 	}
 	const { seats, kept } = planned;
@@ -5848,18 +5936,20 @@ class SeatFailure extends Error {
 }
 
 /**
- * Every seat's round at once, none spending a turn until every seat's CLI is ready, and the first failure stopping the
- * others and failing the whole.
+ * Every seat's round at once, none spending a turn until every seat's CLI is ready. Recoverable seat outages replace
+ * only their own seat, while failures that invalidate the run stop every in-flight reviewer.
  */
 async function runSeats(
 	shared: Omit<Shared, "signal" | "ready">,
 	seats: Seat[],
 	responses: string | undefined,
 	stop: AbortSignal | undefined,
+	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
 ): Promise<Seated[]> {
 	const controller = new AbortController();
 	const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
 	let waiting = seats.length;
+	let released = false;
 	let release = () => {};
 	const all = new Promise<void>((resolve) => {
 		release = resolve;
@@ -5870,30 +5960,64 @@ async function runSeats(
 	});
 	stopped.catch(() => {});
 	const ready = () => {
-		if (--waiting === 0) release();
+		if (signal.aborted) return Promise.reject(signal.reason);
+		if (!released && --waiting === 0) {
+			released = true;
+			release();
+		}
 		return Promise.race([all, stopped]);
 	};
 	const results = await Promise.allSettled(
 		seats.map((seat) =>
-			reviewWith({ ...shared, signal, ready }, seat, responses).catch((error: unknown) => {
-				// The seats it stops may reject with this same error, which must keep naming the seat that failed.
-				if (controller.signal.aborted) throw error;
-				if (error instanceof UnreviewedError && error.reason === "reviewed=false")
-					error = new ReviewDeclinedError(seat.reviewer.harness, error.message, error.rationale);
-				if (error instanceof ReviewerUnavailableError) error.seat = seat.seat;
-				// A policy refusal ends the run whatever else could not run.
-				else if (
-					!stop?.aborted &&
-					((error instanceof ReviewFailure && !(error instanceof ProviderRefusal)) ||
-						error instanceof UnreviewedError)
-				)
-					error = new SeatFailure(seat, error);
-				controller.abort(error);
-				throw error;
-			}),
+			(async () => {
+				let current = seat;
+				let retried = false;
+				const retryBudget: RetryBudget = { retries: 0 };
+				for (;;) {
+					try {
+						return await reviewWith({ ...shared, signal, ready }, current, responses, retryBudget);
+					} catch (error: unknown) {
+						// The seats it stops may reject with this same error, which must keep naming the seat that failed.
+						if (controller.signal.aborted) throw error;
+						if (error instanceof UnreviewedError && error.reason === "reviewed=false")
+							error = new ReviewDeclinedError(current.reviewer.harness, error.message, error.rationale);
+						if (error instanceof ReviewerUnavailableError) {
+							if (stop?.aborted) {
+								controller.abort(stop.reason);
+								throw stop.reason;
+							}
+							try {
+								current = replace(current, error);
+								retryBudget.retries = 0;
+								delete retryBudget.limitedAt;
+							} catch (replacement) {
+								controller.abort(replacement);
+								throw replacement;
+							}
+							continue;
+						}
+						// A sibling may have aborted this process just before its failure was reported. Cancellations never retry.
+						if (signal.aborted) throw error;
+						if (error instanceof TransientReviewFailure && !retried) {
+							retried = true;
+							continue;
+						}
+						// A policy refusal ends the run whatever else could not run.
+						if (
+							!stop?.aborted &&
+							((error instanceof ReviewFailure && !(error instanceof ProviderRefusal)) ||
+								error instanceof UnreviewedError)
+						)
+							error = new SeatFailure(current, error);
+						controller.abort(error);
+						throw error;
+					}
+				}
+			})(),
 		),
 	);
 	// The first failure stopped the others, so it is the one to report.
+	if (stop?.aborted) throw stop.reason;
 	if (controller.signal.aborted) throw controller.signal.reason;
 	return results.map((result) => (result as PromiseFulfilledResult<Seated>).value);
 }
@@ -6085,6 +6209,12 @@ interface FreshRound {
 	responses?: string;
 	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
 	opened?: (session: string, tokens: Omit<Usage, "turn">[]) => void;
+	retryBudget?: RetryBudget;
+}
+
+interface RetryBudget {
+	retries: number;
+	limitedAt?: number;
 }
 
 /** A round's reply from its one CLI session. */
@@ -6105,8 +6235,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
-	let retries = 0;
-	let limitedAt: number | undefined;
+	const retryBudget = round.retryBudget ?? { retries: 0 };
 	let failedLimited = false;
 	// A repair counts as findings usage.
 	const step = async (call: () => Turn, name: Usage["turn"] | "repair") => {
@@ -6127,9 +6256,10 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 				// state across seats would only leak one seat's history into another.
 				const retry = error instanceof ReviewLimitError ? error.retry : null;
 				if (retry === null) throw error;
-				limitedAt ??= Date.now();
-				if (retries >= SHORT_RETRIES || retry - limitedAt > SHORT_RETRY_BUDGET_MS) throw error;
-				retries++;
+				retryBudget.limitedAt ??= Date.now();
+				if (retryBudget.retries >= SHORT_RETRIES || retry - retryBudget.limitedAt > SHORT_RETRY_BUDGET_MS)
+					throw error;
+				retryBudget.retries++;
 				// The failed attempt may have spent tokens, which the retry's own session would otherwise drop.
 				// `turn` sets these, which the narrowing from clearing them above misses.
 				const spent = cli.failedUsage as Reply["usage"];
@@ -6238,7 +6368,12 @@ function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, seat: Seat
 }
 
 /** One reviewer's round, running a fresh scoped check when nothing but the head changed. */
-async function reviewWith(shared: Shared, seat: Seat, responses: string | undefined): Promise<Seated> {
+async function reviewWith(
+	shared: Shared,
+	seat: Seat,
+	responses: string | undefined,
+	retryBudget?: RetryBudget,
+): Promise<Seated> {
 	const { root, change, given, rules } = shared;
 	const { reviewer: picked, session: stored, first, seat: role } = seat;
 	const harness = picked.harness;
@@ -6381,6 +6516,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 					}),
 					...(routing && { routing }),
 				}),
+			retryBudget,
 		});
 	} finally {
 		rmSync(readable, { recursive: true, force: true });

@@ -470,3 +470,11 @@ test("System links keep their repository when another project takes its name", a
 		);
 	}
 });
+
+test("model throughput dashboard queries preserve health semantics", () => {
+	const throughput = pages["models/spend"].throughput;
+	expect(throughput).toContain("hourly_trend trend");
+	expect(throughput).toContain("FROM v_model_throughput");
+	expect(pages.attention.modelThroughput).toContain("FROM v_model_throughput");
+	expect(pages["models/spend"].throughput).toContain("brrp");
+});

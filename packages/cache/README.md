@@ -2,9 +2,9 @@
 
 The Worker serves the Nix binary cache at `nix.kixel.quest`, mbx credentials at `kixel.quest/mbx/credentials`, and task results at `kixel.quest/tasks/{lookup,upload}`. Nix and mbx use private Cloudflare R2 buckets. Task results use Backblaze B2 in `us-east-005`. Nix downloads honor single byte `Range` requests, which Nix sends to resume a broken download. Public Nix reads can fill Cloudflare's edge cache with whole objects. Private Nix reads bypass it, and task and mbx responses use `Cache-Control: no-store`.
 
-The route at `nix.kixel.quest/*` takes precedence over the legacy Worker's custom domain during cutover. Keep the hostname proxied in Cloudflare DNS when retiring that custom domain. Nix responses carry `X-Cache-Worker-Version` for rollout checks.
+The proxied `nix.kixel.quest` DNS record routes `nix.kixel.quest/*` to `kixel-quest-cache`. Nix responses carry `X-Cache-Worker-Version` for rollout checks.
 
-The site's `deploy` workflow releases `packages/web`. The cache rollout has its own release and uses `X-Cache-Worker-Version` to verify the uploaded version.
+The cache rollout has its own release and uses `X-Cache-Worker-Version` to verify the uploaded version.
 
 ## Credentials
 

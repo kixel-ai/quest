@@ -34,7 +34,8 @@ function failedTest(line: string): string | undefined {
 	return undefined;
 }
 
-function firstMilestone(root: string, commit: string): string | null {
+/** The first milestone under `quest/` at `commit` in path order, or null when it keeps none. */
+export function firstMilestone(root: string, commit: string): string | null {
 	const files = git(root, ["ls-tree", "-r", "--name-only", "-z", commit, "--", "quest"]).split("\0");
 	const milestones = files.filter(isMilestone).sort(comparePaths);
 	return milestones.length > 0 ? posix.dirname(milestones[0]) : null;
@@ -48,7 +49,7 @@ const DEFAULT_MERGE = (parseQuestManifest("") as { ok: true; manifest: { repo: {
  * when that file is not TOML or `merge` is not a string. Only this key is read, so a manifest written for another
  * quest release still names it.
  */
-function mergeBranch(root: string, commit: string): string | null {
+export function mergeBranch(root: string, commit: string): string | null {
 	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
 	if (shown.status !== 0) return DEFAULT_MERGE;
 	let merge: unknown;
@@ -66,11 +67,8 @@ function mergeBranch(root: string, commit: string): string | null {
 	return typeof merge === "string" && merge.trim() !== "" ? merge : null;
 }
 
-/** A suite's filing: the bot commit that adds or updates its quest, and how far its pull request has come. */
-export interface RedFiling {
-	/** The `quest.toml` test. */
-	suite: string;
-	/** `quest/<milestone>/red/<suite>.md`. */
+/** A quest the watcher files: the bot commit that adds or updates it, and how far its pull request has come. */
+export interface Filing {
 	quest: string;
 	/** The commit adding or updating the quest, whose text lists the failures it files. */
 	head: string;
@@ -83,6 +81,12 @@ export interface RedFiling {
 	id?: string;
 	/** How it ended: queued (`queued` or `armed`), or why it could not be. */
 	done?: string;
+}
+
+/** A suite's filing of `quest/<milestone>/red/<suite>.md`. */
+export interface RedFiling extends Filing {
+	/** The `quest.toml` test. */
+	suite: string;
 }
 
 /** The watcher's red-suite state, in `red.json`. */
@@ -341,7 +345,8 @@ export async function scanRed(
 
 const attempt = (run: ObjectValue) => `${Number(run.id)}:${Number(run.run_attempt ?? 1)}`;
 
-async function fetched(context: RedContext, repository: string, sha: string): Promise<void> {
+/** Fetch `sha` into the watcher's repository unless it holds it. */
+export async function fetched(context: RedContext, repository: string, sha: string): Promise<void> {
 	if (tryGit(context.root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
 		await context.read(context.root, [
 			"fetch",
@@ -470,7 +475,14 @@ async function fileSuite(
 	const earlier = [...new Set(listed.flatMap((each) => each.seen))].filter((line) => line !== seen);
 	const lines = [...earlier, seen].slice(-SEEN);
 	const updated = text === null ? redQuest(suite, base.ref, merged, lines) : updateRedQuest(text, merged, lines);
-	const head = redCommit(root, base.sha, quest, updated);
+	const head = fileCommit(
+		root,
+		base.sha,
+		quest,
+		updated,
+		RED_EPIC,
+		`quest: file ${quest} for the red release-gating suite\n\nquest-land files the quest for a release-gating suite a scheduled run found red.\n`,
+	);
 	if (filing === undefined) {
 		red.filings.push({
 			suite,
@@ -488,9 +500,19 @@ async function fileSuite(
 	return `red update ${name} ${head}: ${added.join(", ")}`;
 }
 
-/** Commit `quest` as `text` on `base`, with the red epic's README when the base keeps none. Returns the commit. */
-function redCommit(root: string, base: string, quest: string, text: string): string {
-	const index = resolve(root, git(root, ["rev-parse", "--git-path", `quest-land-red-${process.pid}.index`]));
+/**
+ * Commit `quest` as `text` on `base` with `message`, adding its directory's README as `epic` when the base keeps
+ * none. Returns the commit.
+ */
+export function fileCommit(
+	root: string,
+	base: string,
+	quest: string,
+	text: string,
+	epic: string,
+	message: string,
+): string {
+	const index = resolve(root, git(root, ["rev-parse", "--git-path", `quest-land-file-${process.pid}.index`]));
 	const env = { GIT_INDEX_FILE: index };
 	try {
 		git(root, ["read-tree", base], { env });
@@ -498,14 +520,11 @@ function redCommit(root: string, base: string, quest: string, text: string): str
 			const blob = git(root, ["hash-object", "-w", "--stdin"], { input: body });
 			git(root, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], { env });
 		};
-		const epic = `${quest.slice(0, quest.lastIndexOf("/"))}/README.md`;
-		if (tryGit(root, ["cat-file", "-e", `${base}:${epic}`]).status !== 0) add(epic, RED_EPIC);
+		const readme = `${quest.slice(0, quest.lastIndexOf("/"))}/README.md`;
+		if (tryGit(root, ["cat-file", "-e", `${base}:${readme}`]).status !== 0) add(readme, epic);
 		add(quest, text);
 		const tree = git(root, ["write-tree"], { env });
-		return git(root, ["commit-tree", tree, "-p", base], {
-			input: `quest: file ${quest} for the red release-gating suite\n\nquest-land files the quest for a release-gating suite a scheduled run found red.\n`,
-			env: BOT,
-		});
+		return git(root, ["commit-tree", tree, "-p", base], { input: message, env: BOT });
 	} finally {
 		rmSync(index, { force: true });
 	}

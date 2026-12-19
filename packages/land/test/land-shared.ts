@@ -235,10 +235,10 @@ export class Forge {
 	pull(
 		title: string,
 		files: Record<string, string | null>,
-		options: { contributor?: string; edits?: boolean; pull?: Partial<Pull> } = {},
+		options: { contributor?: string; edits?: boolean; branch?: string; pull?: Partial<Pull> } = {},
 	): Pull {
 		const number = this.nextPull++;
-		const branch = `topic-${number}`;
+		const branch = options.branch ?? `topic-${number}`;
 		git(this.work, "checkout", "--quiet", "-B", branch, this.main());
 		this.write(files);
 		git(this.work, "add", "--all");

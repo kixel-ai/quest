@@ -253,3 +253,14 @@ test("coordinators fall through per quest/PR after two consecutive capacity, 429
 	expect(skill("run")!.body).toContain("Wait out rate/usage limits per Quests.");
 	expect(skill("yolo")!.instructions).toContain("for that quest/PR");
 });
+
+test("spend cap overruns instruct investigating and explaining why via quest query on v_session_pulls", () => {
+	expect(guideSections(["Questions"])).toMatch(
+		/spend \.\.\. exceeded[^\n]*investigate and explain[^\n]*quest query[^\n]*v_session_pulls/,
+	);
+	expect(skill("run")!.body).toMatch(/`spend \.\.\. exceeded` \(investigate\/explain why first\)/);
+	expect(skill("iterate")!.body).toMatch(
+		/spend \.\.\. exceeded[^\n]*investigate why[^\n]*quest query[^\n]*v_session_pulls/,
+	);
+	expect(skill("afk")!.body).toMatch(/spend caps, investigate via `quest query` on `v_session_pulls`/);
+});

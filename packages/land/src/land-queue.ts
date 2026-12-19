@@ -69,6 +69,15 @@ import {
 } from "./land-recovery";
 import { runnerFailure } from "./land-watch-flaky";
 
+/** Whether a pick is a release-plz release PR, which lands alone so GitHub ties its release commit to it alone. */
+const isRelease = ({ branch }: Entry) => branch.startsWith("release-plz-") || branch.startsWith("release-plz/");
+
+/** Cut picks at the first release PR: a leading one alone, otherwise the picks ahead of it. */
+const singletons = (picks: Entry[]): Entry[] => {
+	const release = picks.findIndex(isRelease);
+	return release === -1 ? picks : picks.slice(0, Math.max(release, 1));
+};
+
 /** Where a base's builds are pushed, outside the reserved `quest/` namespace, for the queue workflow to build. */
 const queuePrefix = (base: string) => `quest-queue/${base}/`;
 
@@ -1412,8 +1421,9 @@ export async function ownPass(
 		own.save();
 		// Suspects build first, in halves, and later picks wait for them, so picks land in pick order.
 		const suspects = eligible.filter(suspected);
-		const picks =
-			suspects.length > 0 ? suspects.slice(0, Math.ceil(suspects.length / 2)) : eligible.slice(0, queue.batch);
+		const picks = singletons(
+			suspects.length > 0 ? suspects.slice(0, Math.ceil(suspects.length / 2)) : eligible.slice(0, queue.batch),
+		);
 		if (picks.length > 0) {
 			const candidate = await own.assemble(plan, picks);
 			if (candidate) await own.publish(candidate);

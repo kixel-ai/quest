@@ -14,7 +14,3 @@ Verify end to end that the stateless B2 cache Worker serves the cache routes, th
 
 - Host configuration: [Deploy the Quest dashboard and retire Grafana](https://github.com/kixel-ai/dotfiles/issues/1010) and verify the package, issue seed, tunnel, Access policy and machine routes together.
 - Maintainer (action): try the deployed [dashboard](https://kixel.quest) on desktop and mobile. Confirm you can find the next repository needing attention, inspect the backlog and queue and spot a cost or quality change. Only the daily operator can judge the workflow. File any friction or confirm none remains. Promotion stays your call.
-
-## Required
-
-- [Retire the legacy Cloudflare D1/DO Worker](/quest/m0/visibility/retire-cf-worker.md) - the cutover step verification covers; it requires the webhook cutover

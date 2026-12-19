@@ -9,10 +9,19 @@ export const EXHAUSTED = /credit balance is too low|insufficient_quota|exceeded 
 
 /**
  * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
- * brief throttle, but a gateway or custom provider such as CLIProxyAPI has
- * already retried every credential it pools, so there it is the pool's usage limit.
+ * brief throttle, and a gateway or custom provider such as CLIProxyAPI has
+ * already retried every credential it pools, so there it is the pool's usage limit
+ * or a throttle the error does not tell apart, either way no turn to run again.
  */
 export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
+
+/**
+ * A provider out of capacity for the model, not the account: Codex's "Selected model is at capacity" (its
+ * `server_overloaded` error), OpenAI's `server_is_overloaded` code, or Anthropic's `overloaded_error`. Another model
+ * or a later run may still go through, so it is no usage limit and names no reset.
+ */
+export const CAPACITY =
+	/\bSelected model is at capacity\b|\bserver_is_overloaded\b|\bserver_overloaded\b|\boverloaded_error\b/i;
 
 /**
  * Messages for a spent usage limit or key balance, such as Claude Code's
@@ -61,9 +70,15 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
  * When Codex's usage limit resets, in epoch milliseconds, from its "Try again
  * at 3:15 PM." (a reset later today) or "Try again at Nov 5th, 2026 3:15 PM.",
  * or null when the message names none. Codex prints the local time, read here
- * in the same time zone, since both run with the user's environment; else a CLIProxyAPI cooldown's reset.
+ * in the same time zone, since both run with the user's environment; else the UTC time a given-up 429 names, as
+ * "Try again at 2026-12-18 11:17:51 UTC."; else a CLIProxyAPI cooldown's reset.
  */
 export function codexReset(message: string, now: Date): number | null {
+	const utc = /try again at (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))? UTC\b/i.exec(message);
+	if (utc !== null) {
+		const [, year, month, day, hour, minute, second] = utc.map(Number);
+		return Date.UTC(year!, month! - 1, day!, hour!, minute!, Number.isNaN(second) ? 0 : second!);
+	}
 	const match = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(
 		message,
 	);

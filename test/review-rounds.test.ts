@@ -74,7 +74,8 @@ agyFakes("an explicit decline seats Neon and reports the skip in text and JSON",
 	const result = await run("--json");
 	expect(result.code, result.stderr).toBe(0);
 	const { rounds, skipped } = JSON.parse(result.stdout);
-	expect(rounds.map((round: Round) => round.model)).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
+	expect(rounds.map((round: Round) => round.model)).toEqual(["gemini-4-neon", "claude-opus-5-5"]);
+	expect(rounds.map((round: Round) => round.seat)).toEqual([undefined, "second"]);
 	expect(skipped).toEqual([
 		expect.objectContaining({
 			harness: "codex",

@@ -243,8 +243,7 @@ jobs:
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           quest test "${args[@]}"
-      # The post job reads the reports from this artifact, as the legacy Worker
-      # does until it retires. A run whose tasks declare none uploads nothing.
+      # The post job reads the reports from this artifact. A run whose tasks declare none uploads nothing.
       - name: Upload the reports
         id: upload
         if: ${{ !cancelled() && steps.run.outcome != 'skipped' && (inputs.head == '' || inputs.head == github.sha) }}

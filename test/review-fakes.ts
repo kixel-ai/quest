@@ -126,7 +126,8 @@ const logged = (call) => {
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
- * gives up on a 429, then sleeps through a routed pool's Retry-After; its `tpm` fails each turn on a TPM rate limit
+ * gives up on a 429, then sleeps through a routed pool's Retry-After, and `retried-reset` names its UTC reset;
+ * `capacity` fails after retrying a model at capacity; its `tpm` fails each turn on a TPM rate limit
  * that lifts in 0.05s, `tpm-once` only the first, and `tpm-retried` after Codex's own retry. Antigravity's `individual` fails on a subscription's quota, and `throttle` on a throttle lifting in 0.05s. FAKE_UNREACHABLE has Codex's provider refuse
  * connections, failing the turn once its retries are bounded. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
@@ -195,8 +196,10 @@ const endsWithoutResult = () => {
 	if (/^SIG/.test(how)) process.kill(process.pid, how);
 	else process.exit(Number(how));
 };
-// FAKE_NO_RESULT_TURN limits it to the findings turn.
-if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN)) {
+// FAKE_NO_RESULT_TURN limits it to the findings turn. FAKE_NO_RESULT_ONCE makes only the first matching process fail.
+const noResultOnce = fake("FAKE_NO_RESULT_ONCE");
+if (fake("FAKE_NO_RESULT") && (findingsTurn || !process.env.FAKE_NO_RESULT_TURN) && (!noResultOnce || !fs.existsSync(noResultOnce))) {
+	if (noResultOnce) fs.writeFileSync(noResultOnce, "failed");
 	console.log(JSON.stringify({ type: "system", session_id: sessionId }));
 	endsWithoutResult();
 }
@@ -297,7 +300,7 @@ if (process.env.FAKE_CONFIG_WARNING) {
 }
 const pid = process.env.FAKE_HANG;
 const ready = process.env.FAKE_HANG_CODEX;
-if (pid ? !fs.existsSync(pid) : ready) {
+if (pid ? !fs.existsSync(pid) : ready && !fake("FAKE_LIMITED")) {
 	// Opening the FIFO waits for Claude's findings turn. Signal readiness only after the
 	// handler and marker are in place, without relying on an empty write followed by EOF.
 	const fd = ready ? fs.openSync(ready, "w") : undefined;
@@ -352,6 +355,11 @@ if (fake("FAKE_UNREACHABLE")) {
 const tpmMarker = require("node:path").join(process.env.FAKE_LOG, "tpm-once");
 if (fake("FAKE_LIMITED") === "tpm" || fake("FAKE_LIMITED") === "tpm-retried" || (fake("FAKE_LIMITED") === "tpm-once" && !fs.existsSync(tpmMarker))) {
 	if (fake("FAKE_LIMITED") === "tpm-once") fs.writeFileSync(tpmMarker, "");
+	if (fake("FAKE_LIMITED") === "tpm-once" && ready) {
+		const fd = fs.openSync(ready, "w");
+		fs.writeSync(fd, "1");
+		fs.closeSync(fd);
+	}
 	const launches = require("node:path").join(process.env.FAKE_LOG, "tpm-launches");
 	fs.appendFileSync(launches, "1");
 	// The first launch fails only once Claude's review turn is running, so the limit cancels it mid-turn.
@@ -370,15 +378,20 @@ if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 	if (process.env.FAKE_HANG_CLAUDE) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
 	// An earlier attempt's credential error left in the output, which an explicit limit outranks and a bare 429 does not.
 	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
+	// Redacted from real Codex turns that failed after #2187.
 	const message = fake("FAKE_LIMITED") === "retried"
 		? "exceeded retry limit, last status: 429 Too Many Requests"
+		: fake("FAKE_LIMITED") === "retried-reset"
+		? "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-18 11:17:51 UTC."
+		: fake("FAKE_LIMITED") === "capacity"
+		? "Selected model is at capacity. Please try a different model."
 		: fake("FAKE_LIMITED") === "cooldown"
 		? 'unexpected status 429 Too Many Requests: {"error":{"code":"model_cooldown","last_upstream_error":"usage_limit_reached: The usage limit has been reached","message":"All credentials for model ' + model + ' are cooling down","reset_time":"65h14m10s"}}'
 		: fake("FAKE_LIMITED") === "unknown"
 		? "You've hit your usage limit."
 		: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
 	event({ type: "thread.started", thread_id: "thread-1" });
-	if (fake("FAKE_LIMITED") === "retried") {
+	if (fake("FAKE_LIMITED") === "retried" || fake("FAKE_LIMITED") === "retried-reset") {
 		if (fake("FAKE_STDERR_401") === "before-message") event({ type: "item.completed", item: { type: "agent_message", text: "Checking." } });
 		event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
 		// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
@@ -389,6 +402,8 @@ if (fake("FAKE_LIMITED") && fake("FAKE_LIMITED") !== "tpm-once") {
 		}
 		return;
 	}
+	// Codex retries a model at capacity before it gives up on the turn.
+	if (fake("FAKE_LIMITED") === "capacity") event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
 	event({ type: "error", message });
 	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
@@ -501,7 +516,11 @@ const endsWithoutResult = () => {
 	if (/^SIG/.test(how)) process.kill(process.pid, how);
 	else process.exit(Number(how));
 };
-if (fake("FAKE_NO_RESULT")) endsWithoutResult();
+const noResultOnce = fake("FAKE_NO_RESULT_ONCE");
+if (fake("FAKE_NO_RESULT") && (!noResultOnce || !fs.existsSync(noResultOnce))) {
+	if (noResultOnce) fs.writeFileSync(noResultOnce, "failed");
+	endsWithoutResult();
+}
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
@@ -647,6 +666,7 @@ export function setup(
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
+		"FAKE_NO_RESULT_ONCE",
 		"FAKE_AGY_CRASH",
 		"FAKE_CROSS",
 		"FAKE_TIEBREAK",

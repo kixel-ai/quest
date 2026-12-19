@@ -64,7 +64,7 @@ import {
 	upstreamRefs,
 } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
-import { GitHubForge } from "@kixel-ai/quest-core/github";
+import { GitHubForge } from "@kixel-ai/quest-core/github/forge";
 import { which } from "./program";
 import { PENDING_MS, admission, probe as probeAdmission, processAdmission } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
@@ -1350,7 +1350,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
-				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them; and, when Kixel Quest query access is configured, a spend line `<usd>/<cap> ok|exceeded` comparing non-coordinator PR spend against its per-size cap (XS $15, S $25, M $60, L $100, XL $150, plus maintainer cap approvals). " +
+				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them; and, when Kixel Quest query access is configured, a spend line `<usd>/<cap> ok|exceeded` comparing non-coordinator PR spend against its per-size cap (XS $15, S $25, M $60, L $100, XL $150, plus maintainer cap approvals; inspect per-session spend via `quest query` on `v_session_pulls`). " +
 				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -1879,7 +1879,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("query")
-		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
+		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry, spend, and quest/PR state")
 		.description(
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
 				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
@@ -2302,10 +2302,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--reviewers runs no reviewer: it prints every harness, model, and effort a level seats, one `reviewer` line each, and for each harness a `harness <name> <state>` line saying, with no model call, whether its CLI is installed, logged in, and confinable on this host, as a round checks before its first turn: `ready`, or a state above with its error; --json prints `{reviewers, harnesses}`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats or no tiebreaker could rule on a disputed finding, each not installed, logged " +
-				"out, its login rejected, at its usage limit or rate limit, or unable to run on this host, or failing any other way but a policy refusal once another model was passed over, and 1 for other failures, including a PR GitHub will not show or a status GitHub refuses. A malformed `## Models` Size line the round reads, such as one naming no size, is a usage error, unless --size replaces it. A reviewer " +
+				"out, its login rejected, at its usage limit, a rate limit, or capacity, or unable to run on this host, or failing any other way but a policy refusal once another model was passed over, and 1 for other failures, including a PR GitHub will not show or a status GitHub refuses. A malformed `## Models` Size line the round reads, such as one naming no size, is a usage error, unless --size replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
-				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
+				"timestamp, or `unknown` when the CLI named none, `hit a rate limit` for a provider rate limit, `reported <model> at capacity` " +
+				"for a model the provider has no capacity for, or `gave up retrying a 429, a usage limit or throttle` for a gateway's 429 Codex gave up on; otherwise it prints `error: too few level <level> " +
 				"reviewers could run: <model> <effort> (<error>), ...`, the models out for the same reason sharing one.",
 		)
 		.addOption(

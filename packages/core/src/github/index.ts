@@ -10,10 +10,8 @@ export {
 	type GitHubDependencies,
 	GitHubGraphQLError,
 	type GitHubReadDependencies,
-	GitHubReader,
 	reading,
 } from "./client";
-export { GitHubForge } from "./forge";
 export { history } from "./history";
 export { type Counted, type ReviewStatus, countedReview, reviewStatuses } from "./review-trust";
 export { type BaseNeeds, type Known, type Needs, pullRequestStatus, pullRequestStatuses, requiredOf } from "./status";

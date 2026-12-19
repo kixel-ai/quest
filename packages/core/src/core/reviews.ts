@@ -493,11 +493,12 @@ function reviewRun(value: unknown): ReviewRun {
 		fields.decisions = value.decisions.map((d: unknown) => parseReviewDecision(d));
 	}
 	if (value.coveredStatuses !== undefined) {
-		if (!Array.isArray(value.coveredStatuses) || value.coveredStatuses.some((status) => typeof status !== "string"))
-			return fail("a run's covered statuses");
-		if (new Set(value.coveredStatuses).size !== value.coveredStatuses.length)
-			return fail("a run repeats a covered status");
-		fields.coveredStatuses = [...value.coveredStatuses];
+		if (value.decisions === undefined) return fail("a run's covered statuses require decisions");
+		if (!Array.isArray(value.coveredStatuses)) return fail("a run's covered statuses");
+		const statuses = value.coveredStatuses.map((status: unknown) => text(status, "a run's covered status"));
+		if (statuses.length === 0) return fail("a run's covered statuses require a non-empty list");
+		if (new Set(statuses).size !== statuses.length) return fail("a run repeats a covered status");
+		fields.coveredStatuses = statuses;
 	}
 	if (value.risk !== undefined) fields.risk = postedRisk(value.risk);
 	if (value.rulesVersion !== undefined) fields.rulesVersion = text(value.rulesVersion, "a run's rules version");

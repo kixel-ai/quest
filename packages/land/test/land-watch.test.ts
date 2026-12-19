@@ -1,4 +1,6 @@
 import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
+import { parseLandingReport, readLanding } from "../src/land-watch-landing";
+import { zip } from "../../../test/zip";
 import { parseQuestManifest } from "../../core/src/core/manifest";
 import { check as checkDocs, parse as parseDoc } from "../../core/src/core";
 import { committedSources } from "../../cli/src/tree";
@@ -114,10 +116,17 @@ interface Run {
 	run_attempt?: number;
 	head_repository?: { full_name: string };
 	workflow_id?: number;
+	/** The workflow file it ran, as `.github/workflows/<file>`. */
+	path?: string;
+	run_started_at?: string;
+	/** Its artifacts, each zip served from storage, or gone (410) when null. */
+	artifacts?: { id: number; name: string; created_at: string; expired?: boolean; zip: Uint8Array | null }[];
 	jobs: Job[];
 }
 interface World {
 	runsStatus?: number;
+	/** Statuses storage answers artifact downloads with, each once, before it serves them. */
+	storage?: number[];
 	pulls: Pull[];
 	runs: Run[];
 	comments: Record<number, { user: { login: string }; body: string }[]>;
@@ -224,6 +233,59 @@ function deps(world: World): GitHubDependencies {
 			const url = new URL(String(input));
 			const path = url.pathname;
 			world.requests.push(`${init?.method ?? "GET"} ${path}`);
+			if (url.host === "storage.test") {
+				// Storage takes the signed URL alone, never GitHub's token.
+				expect(new Headers(init?.headers).has("authorization")).toBe(false);
+				const status = world.storage?.shift();
+				if (status !== undefined) return new Response("storage", { status });
+				const artifact = world.runs
+					.flatMap((run) => run.artifacts ?? [])
+					.find((item) => `/${item.id}` === path)!;
+				return new Response(artifact.zip);
+			}
+			const workflowRuns = /^\/repos\/upstream\/project\/actions\/workflows\/([^/]+)\/runs$/.exec(path);
+			if (workflowRuns) {
+				if (world.runsStatus !== undefined) return new Response("unavailable", { status: world.runsStatus });
+				expect(url.searchParams.get("event")).toBe("push");
+				expect(url.searchParams.get("branch")).toBe("main");
+				expect(url.searchParams.get("status")).toBe("completed");
+				const [from, to] = url.searchParams.get("created")!.split("..");
+				const file = `.github/workflows/${decodeURIComponent(workflowRuns[1]!)}`;
+				return Response.json({
+					workflow_runs: world.runs
+						.filter(
+							(run) =>
+								run.path === file &&
+								run.event === "push" &&
+								run.head_branch === "main" &&
+								run.created_at >= from! &&
+								run.created_at <= to!,
+						)
+						.map(({ jobs: _, artifacts: __, ...run }) => ({ status: "completed", ...run })),
+				});
+			}
+			const runArtifacts = /^\/repos\/upstream\/project\/actions\/runs\/(\d+)\/artifacts$/.exec(path);
+			if (runArtifacts) {
+				const run = world.runs.find((item) => item.id === Number(runArtifacts[1]))!;
+				const name = url.searchParams.get("name");
+				return Response.json({
+					artifacts: (run.artifacts ?? [])
+						.filter((item) => !name || item.name === name)
+						.map(({ zip: _, ...item }) => ({ expired: false, ...item })),
+				});
+			}
+			const artifactZip = /^\/repos\/upstream\/project\/actions\/artifacts\/(\d+)\/zip$/.exec(path);
+			if (artifactZip) {
+				expect(init?.redirect).toBe("manual");
+				const artifact = world.runs
+					.flatMap((run) => run.artifacts ?? [])
+					.find((item) => item.id === Number(artifactZip[1]))!;
+				if (artifact.zip === null) return new Response("gone", { status: 410 });
+				return new Response(null, {
+					status: 302,
+					headers: { Location: `https://storage.test/${artifact.id}` },
+				});
+			}
 			if (path === "/graphql") {
 				const { query, variables } = JSON.parse(String(init?.body));
 				if (query.includes("collaborators("))
@@ -2537,12 +2599,15 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 		"quest: bench failed",
 		"quest: soak failed",
 		"quest: gone failed",
-		"quest: ran unit:packages/web (miss, failed)",
+		"quest: ran unit:packages/cache (miss, failed)",
 		"quest: 1 failed",
 	].join("\n");
 	expect(redSuites(log, parsed.manifest)).toEqual({
 		suites: new Map([
-			["unit", ["queue > drops a stale head", "queue > keeps order", "unit:packages/core", "unit:packages/web"]],
+			[
+				"unit",
+				["queue > drops a stale head", "queue > keeps order", "unit:packages/cache", "unit:packages/core"],
+			],
 		]),
 		units: 5,
 		unknown: ["gone"],
@@ -2782,4 +2847,288 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 		expect(github.pulls).toHaveLength(1);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
+});
+
+const LANDING_MANIFEST = `${RED_MANIFEST}
+[land.landing_checks.kuic]
+workflow = "landing.yml"
+artifact = "kuic-landing"
+file = "report/landing.json"
+`;
+
+describe.skipIf(process.platform === "win32")("the watcher's landing checks", () => {
+	function setup() {
+		const repo = upstream();
+		const state = tempDir();
+		const root = privateRepository(state);
+		configure(root, { [`url.${repo.hub}/.insteadOf`]: "https://github.com/", ...GIT_SETTINGS });
+		const context: Recovery = { root, token: async () => "token", read: readRemote };
+		const land = (head: string) => git(repo.origin, "update-ref", "refs/heads/main", head);
+		land(repo.pull(1, { "quest.toml": LANDING_MANIFEST }));
+		const github = {
+			...world([{ number: 1, head: repo.main(), branch: "main", removals: [], enqueues: [] }]),
+			origin: repo.origin,
+		};
+		github.now = Date.parse(at(59));
+		return { repo, state, context, github, land };
+	}
+
+	const sha = (char: string) => char.repeat(40);
+	/** A report as the check's artifact holds it, for the landing `sha`. */
+	const report = (landing: string, outcome: string, extra: Record<string, unknown> = {}) =>
+		JSON.stringify({ version: 1, sha: landing, pull: 7, outcome, details: [], ...extra });
+	/**
+	 * Attempt `attempt` of the landing check's push run `id` on `landing`, which uploaded `body` as its report, or no
+	 * artifact for null; `earlier` are the artifacts earlier attempts uploaded.
+	 */
+	const pushed = (
+		id: number,
+		landing: string,
+		body: string | null,
+		{ attempt = 1, earlier = [] as NonNullable<Run["artifacts"]>, conclusion = "failure" } = {},
+	): Run => {
+		const started = new Date(Date.parse(at(id)) + (attempt - 1) * 1000).toISOString().replace(".000", "");
+		return {
+			id,
+			name: "Landing",
+			event: "push",
+			head_branch: "main",
+			head_sha: landing,
+			html_url: `https://github.com/upstream/project/actions/runs/${id}`,
+			run_attempt: attempt,
+			workflow_id: 2,
+			path: ".github/workflows/landing.yml",
+			created_at: at(id),
+			run_started_at: started,
+			conclusion,
+			artifacts: [
+				...earlier,
+				...(body === null
+					? []
+					: [
+							{
+								id: id * 10 + attempt,
+								name: "kuic-landing",
+								created_at: started,
+								zip: zip({ "report/landing.json": body }),
+							},
+						]),
+			],
+			jobs: [],
+		};
+	};
+
+	test("each failing landing is filed once in the first milestone with its evidence, and a green, accepted, or rerun one files nothing", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		github.runs.push(
+			pushed(10, sha("a"), report(sha("a"), "pass"), { conclusion: "success" }),
+			pushed(
+				11,
+				sha("b"),
+				report(sha("b"), "regression", { details: ["control `x`\nmoved +3%", "fn y moved -2%"] }),
+			),
+			// A consecutive failure is its own landing.
+			pushed(12, sha("c"), report(sha("c"), "measurement_failure", { pull: null })),
+			pushed(13, sha("d"), report(sha("d"), "accepted")),
+			{ ...pushed(14, sha("e"), report(sha("e"), "regression")), conclusion: "cancelled" },
+			// Another workflow's push run is not the check's.
+			{ ...pushed(15, sha("f"), report(sha("f"), "regression")), path: ".github/workflows/other.yml" },
+		);
+		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const regression = github.pulls.find((item) => item.number === 2)!;
+		const failure = github.pulls.find((item) => item.number === 3)!;
+		expect(regression.branch).toMatch(/^quest-land\/landing-kuic-[0-9a-f]{12}$/);
+		const head = git(repo.origin, "rev-parse", `refs/heads/${regression.branch}`);
+		const measured = git(repo.origin, "rev-parse", `refs/heads/${failure.branch}`);
+		expect(first).toEqual([
+			`landing file kuic ${"b".repeat(12)} regression ${head}`,
+			`landing file kuic ${"c".repeat(12)} measurement_failure ${measured}`,
+			`landing filed kuic ${"b".repeat(12)} 2`,
+			`landing filed kuic ${"c".repeat(12)} 3`,
+		]);
+		expect(github.pulls).toHaveLength(3);
+		expect(git(repo.origin, "rev-parse", `${head}^`)).toBe(base);
+		const quest = `quest/m0/landing/kuic-${"b".repeat(12)}-regression.md`;
+		expect(git(repo.origin, "diff", "--name-only", base, head).split("\n")).toEqual([
+			"quest/m0/landing/README.md",
+			quest,
+		]);
+		expect(git(repo.origin, "show", `${head}:${quest}`))
+			.toBe(`# [S] Fix the kuic regression from ${"b".repeat(12)} on main
+
+## Goal
+
+The landing check \`kuic\` found that landing \`${sha("b")}\` ([#7](https://github.com/upstream/project/pull/7)) regressed \`main\`. Fix the regression, or delete this quest to accept it with the decision recorded in that pull request. quest-land filed it from the check's push run.
+
+## Plan
+
+- control \`x\` moved +3%
+- fn y moved -2%
+
+Landing evidence:
+
+- Check: \`kuic\`
+- Landing: \`${sha("b")}\`
+- Pull request: [#7](https://github.com/upstream/project/pull/7)
+- Run: [Landing run 11 attempt 1](https://github.com/upstream/project/actions/runs/11)
+- Run ID: \`11\`
+- Attempt: \`1\`
+- Outcome: \`regression\``);
+		// The filing quest carries the structured evidence used by batch jobs.
+		const remeasure = git(
+			repo.origin,
+			"show",
+			`${measured}:quest/m0/landing/kuic-${"c".repeat(12)}-measurement_failure.md`,
+		);
+		expect(remeasure).toStartWith(`# [S] Measure the kuic landing check on ${"c".repeat(12)} on main\n`);
+		expect(remeasure).toContain("stays eligible for batch counting");
+		expect(remeasure).toContain("- Pull request: none\n");
+		expect(remeasure).toEndWith("- Outcome: `measurement_failure`");
+		expect(regression.title).toBe(`quest land: file the kuic regression landing ${"b".repeat(12)}`);
+		expect(github.mutations).toEqual([`enqueuePullRequest 2 ${head}`, `enqueuePullRequest 3 ${measured}`]);
+		// The filings add no `quest check` finding.
+		expect(findings(repo.origin, head)).toEqual(findings(repo.origin, base));
+		expect(findings(repo.origin, measured)).toEqual(findings(repo.origin, base));
+
+		// A restart reads nothing again, and a rerun of a filed landing files nothing while its filing is open.
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		const earlier = github.runs[1]!.artifacts!;
+		github.runs[1] = pushed(11, sha("b"), report(sha("b"), "regression"), { attempt: 2, earlier });
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		// A cancelled run that later measures a regression files it.
+		github.runs[4] = pushed(14, sha("e"), report(sha("e"), "regression"));
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			expect.stringMatching(new RegExp(`^landing file kuic ${"e".repeat(12)} regression [0-9a-f]{40}$`)),
+			`landing filed kuic ${"e".repeat(12)} 4`,
+		]);
+	});
+
+	test("a filed landing stays filed after its quest lands and is deleted, and a closed filing's landing is filed again by a later attempt", async () => {
+		const { repo, state, context, github, land } = setup();
+		github.runs.push(pushed(10, sha("b"), report(sha("b"), "measurement_failure")));
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		const filing = github.pulls.find((item) => item.number === 2)!;
+		const filed = git(repo.origin, "rev-parse", `refs/heads/${filing.branch}`);
+		land(filed);
+		filing.state = "MERGED";
+		filing.queued = undefined;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(readLanding(state).filings).toEqual([]);
+		// A maintainer deletes the measurement-failure quest; a rerun that regresses files its distinct outcome quest.
+		land(
+			repo.pull(20, {
+				[`quest/m0/landing/kuic-${"b".repeat(12)}-measurement_failure.md`]: null,
+				"quest/m0/landing/README.md": null,
+			}),
+		);
+		const earlier = github.runs[0]!.artifacts!;
+		github.runs[0] = pushed(10, sha("b"), report(sha("b"), "regression"), { attempt: 2, earlier });
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			expect.stringMatching(new RegExp(`^landing file kuic ${"b".repeat(12)} regression [0-9a-f]{40}$`)),
+			`landing filed kuic ${"b".repeat(12)} 3`,
+		]);
+		expect(github.pulls).toHaveLength(3);
+		const measurement = github.pulls.find((item) => item.number === 3)!;
+		measurement.state = "CLOSED";
+		measurement.queued = undefined;
+
+		// A filing whose pull request a maintainer closes unlanded is forgotten, and a later attempt files it anew.
+		github.runs.push(pushed(11, sha("c"), report(sha("c"), "regression")));
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		const closed = github.pulls.find((item) => item.number === 4)!;
+		closed.state = "CLOSED";
+		closed.queued = undefined;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(readLanding(state).filings).toEqual([]);
+		const before = github.runs[1]!.artifacts!;
+		github.runs[1] = pushed(11, sha("c"), report(sha("c"), "regression"), { attempt: 2, earlier: before });
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			expect.stringMatching(new RegExp(`^landing file kuic ${"c".repeat(12)} regression [0-9a-f]{40}$`)),
+			`landing filed kuic ${"c".repeat(12)} 5`,
+		]);
+	});
+
+	test("a missing, expired, deleted, or malformed report is said once, and a failed download is read again", async () => {
+		const { state, context, github } = setup();
+		const url = (id: number) => `https://github.com/upstream/project/actions/runs/${id}`;
+		const missing = pushed(10, sha("a"), null);
+		// Only an artifact uploaded since the attempt started is its own.
+		const stale = pushed(11, sha("b"), null, {
+			attempt: 2,
+			earlier: pushed(11, sha("b"), report(sha("b"), "regression")).artifacts,
+		});
+		const expired = pushed(12, sha("c"), report(sha("c"), "regression"));
+		expired.artifacts![0]!.expired = true;
+		const deleted = pushed(13, sha("d"), report(sha("d"), "regression"));
+		deleted.artifacts![0]!.zip = null;
+		const other = pushed(14, sha("e"), report(sha("f"), "regression"));
+		const malformed = pushed(15, sha("e"), "{");
+		const unknown = pushed(16, sha("e"), report(sha("e"), "regressed"));
+		const wrong = pushed(17, sha("e"), null);
+		wrong.artifacts!.push({
+			id: 171,
+			name: "kuic-landing",
+			created_at: at(17),
+			zip: zip({ "landing.json": "{}" }),
+		});
+		github.runs.push(missing, stale, expired, deleted, other, malformed, unknown, wrong);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			`landing unfiled kuic ${url(10)}: it uploaded no artifact named kuic-landing`,
+			`landing unfiled kuic ${url(11)}: it uploaded no artifact named kuic-landing`,
+			`landing unfiled kuic ${url(12)}: its artifact kuic-landing expired before it was read`,
+			`landing unfiled kuic ${url(13)}: its artifact kuic-landing was deleted before it was read`,
+			`landing unfiled kuic ${url(14)}: its report names ${sha("f")}, not the run's head ${sha("e")}`,
+			expect.stringMatching(new RegExp(`^landing unfiled kuic ${url(15)}: its report is not JSON`)),
+			`landing unfiled kuic ${url(16)}: its report's \`outcome\` is not one of pass, accepted, regression, measurement_failure`,
+			`landing unfiled kuic ${url(17)}: its artifact kuic-landing holds no report/landing.json`,
+		]);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(github.pulls).toHaveLength(1);
+
+		// Storage failing leaves the run, and the check's later runs, for the next pass; a refused signed URL is
+		// asked for again at once.
+		github.runs.push(
+			pushed(20, sha("b"), report(sha("b"), "regression")),
+			pushed(21, sha("c"), report(sha("c"), "regression")),
+		);
+		github.storage = [503];
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"landing unread kuic: Error: storage HTTP 503 for /repos/upstream/project/actions/artifacts/201/zip",
+		]);
+		github.storage = [403];
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			expect.stringMatching(new RegExp(`^landing file kuic ${"b".repeat(12)} regression `)),
+			expect.stringMatching(new RegExp(`^landing file kuic ${"c".repeat(12)} regression `)),
+			`landing filed kuic ${"b".repeat(12)} 2`,
+			`landing filed kuic ${"c".repeat(12)} 3`,
+		]);
+	});
+});
+
+test("a landing check's report validates its version and fields", () => {
+	const good = { sha: "a".repeat(40), pull: null, outcome: "pass", details: [" a\n b "] };
+	expect(parseLandingReport(JSON.stringify({ ...good, version: 1 }))).toEqual({
+		...good,
+		version: 1,
+		details: ["a b"],
+	});
+	const refused = (value: unknown) => () => parseLandingReport(JSON.stringify(value));
+	const valid = { ...good, version: 1 };
+	expect(refused([])).toThrow("not a JSON object");
+	expect(parseLandingReport(JSON.stringify({ ...valid, extra: 1 }))).toEqual({
+		...good,
+		version: 1,
+		details: ["a b"],
+	});
+	expect(refused({ ...valid, version: 2 })).toThrow("version");
+	expect(refused(good)).toThrow("version");
+	expect(refused({ ...valid, sha: "abc" })).toThrow("full commit SHA");
+	expect(refused({ ...valid, pull: 0 })).toThrow("`pull`");
+	expect(refused({ ...valid, pull: "7" })).toThrow("`pull`");
+	expect(refused({ ...valid, details: "x" })).toThrow("list of strings");
+	expect(refused({ ...valid, details: Array(101).fill("x") })).toThrow("over 100 details");
+	expect(refused({ ...valid, details: [" "] })).toThrow("empty detail");
+	expect(refused({ ...valid, details: ["x".repeat(1001)] })).toThrow("over 1000 characters");
+	expect(refused({ ...valid, pull: undefined })).toThrow("`pull`");
 });

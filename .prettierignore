@@ -1,7 +1,6 @@
-# Prettier formats the workspace code except the legacy Worker, which Biome checks.
+# Prettier formats the workspace code.
 /*
 !/packages
-/packages/web
 !/test
 !/package.json
 !/tsconfig.json

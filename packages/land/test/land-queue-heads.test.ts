@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { git, queued, queueSetup, questOnPath, report } from "./land-shared";
+import { git, members, queued, queueSetup, questOnPath, report } from "./land-shared";
 
 questOnPath();
 
@@ -256,5 +256,58 @@ describe("the own queue's landing on GitHub", () => {
 		expect(["topic-1", "topic-2"].map((branch) => forge.ref("upstream/project", `refs/heads/${branch}`))).toEqual(
 			pins,
 		);
+	});
+});
+
+describe("the own queue's release PRs", () => {
+	/** Each candidate's members in turn, reporting every build as passing, until the queue lands nothing more. */
+	async function candidates(context: ReturnType<typeof queueSetup>): Promise<number[][]> {
+		const built: number[][] = [];
+		for (let pass = 0; pass < 10; pass++) {
+			if (queued(context.forge)) {
+				built.push(members(context.forge));
+				report(context.forge, "SUCCESS");
+			}
+			const lines = await context.pass();
+			if (lines.length === 0 && !queued(context.forge)) return built;
+		}
+		throw new Error("the queue did not settle");
+	}
+
+	test("lands a release-plz PR picked first alone, then batches the ordinary picks behind it", async () => {
+		const context = queueSetup({ batch: 3 });
+		const { forge } = context;
+		const release = forge.pull("Release", { "CHANGELOG.md": "1\n" }, { branch: "release-plz-2026-12-18" });
+		const two = forge.pull("Two", { "two.txt": "2\n" });
+		const three = forge.pull("Three", { "three.txt": "3\n" });
+		expect(await candidates(context)).toEqual([[1], [2, 3]]);
+		// The release head moved to its own squash, so GitHub ties that commit to the release PR alone.
+		expect([release.merged, two.merged, three.merged]).toEqual([true, true, true]);
+		expect(git(forge.origin, "log", "--format=%s", "-1", release.head!)).toBe("Release (#1)");
+		expect(git(forge.origin, "rev-parse", `${two.head!}^`)).toBe(release.head!);
+	});
+
+	test("batches ordinary picks only up to a release-plz/ PR, never across it", async () => {
+		const context = queueSetup({ batch: 3 });
+		const { forge } = context;
+		forge.pull("One", { "one.txt": "1\n" });
+		forge.pull("Release", { "CHANGELOG.md": "1\n" }, { branch: "release-plz/main" });
+		forge.pull("Three", { "three.txt": "3\n" });
+		forge.pull("Four", { "four.txt": "4\n" });
+		expect(await candidates(context)).toEqual([[1], [2], [3, 4]]);
+	});
+
+	test("lands a release PR picked alone", async () => {
+		const context = queueSetup({ batch: 2 });
+		const release = context.forge.pull("Release", { "CHANGELOG.md": "1\n" }, { branch: "release-plz-x" });
+		expect(await candidates(context)).toEqual([[1]]);
+		expect(release.merged).toBe(true);
+	});
+
+	test("batches a branch that only resembles a release branch", async () => {
+		const context = queueSetup({ batch: 2 });
+		context.forge.pull("One", { "one.txt": "1\n" }, { branch: "release-plz" });
+		context.forge.pull("Two", { "two.txt": "2\n" }, { branch: "my-release-plz-fix" });
+		expect(await candidates(context)).toEqual([[1, 2]]);
 	});
 });

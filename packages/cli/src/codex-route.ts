@@ -1,6 +1,6 @@
 /**
  * Which route a Codex config sends turns through: OpenAI itself, or a gateway or custom provider, such as a
- * CLIProxyAPI pool, whose 429s Codex gives up on mean the pool's usage limit.
+ * CLIProxyAPI pool, whose 429s Codex gives up on mean the pool's usage limit or a throttle.
  */
 
 import { homedir } from "node:os";
