@@ -4814,7 +4814,7 @@ async function reviewHead(
 			const spent = spendStatus(usd, author.body, author.spendComments ?? []);
 			if (spent.exceeded)
 				throw new ReviewInputError(
-					`PR spend $${spent.usd.toFixed(2)} reached the $${spent.cap.toFixed(2)} cap for size ${spent.size ?? "M"}, so no reviewer ran; ask the user for permission to continue, then post a top-level PR comment opening with "Spend approved: continue" (or "Spend approved: $<N>")`,
+					`PR spend $${spent.usd.toFixed(2)} reached the $${spent.cap.toFixed(2)} cap for size ${spent.size ?? "M"}, so no reviewer ran; investigate and explain why (via \`quest query\` on \`v_session_pulls\` and PR/review history) before asking the user for permission to continue, then post a top-level PR comment opening with "Spend approved: continue" (or "Spend approved: $<N>")`,
 				);
 		})());
 	};

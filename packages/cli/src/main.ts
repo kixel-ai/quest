@@ -1350,7 +1350,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
-				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them; and, when Kixel Quest query access is configured, a spend line `<usd>/<cap> ok|exceeded` comparing non-coordinator PR spend against its per-size cap (XS $15, S $25, M $60, L $100, XL $150, plus maintainer cap approvals). " +
+				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them; and, when Kixel Quest query access is configured, a spend line `<usd>/<cap> ok|exceeded` comparing non-coordinator PR spend against its per-size cap (XS $15, S $25, M $60, L $100, XL $150, plus maintainer cap approvals; inspect per-session spend via `quest query` on `v_session_pulls`). " +
 				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -1879,7 +1879,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("query")
-		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
+		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry, spend, and quest/PR state")
 		.description(
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
 				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +

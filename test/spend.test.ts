@@ -358,6 +358,7 @@ fakes(
 			const blocked = await quest("--root", s.repo, "review", "--harness", "codex");
 			expect(blocked.code).toBe(2);
 			expect(blocked.stderr).toContain("PR spend $30.00 reached the $25.00 cap for size S");
+			expect(blocked.stderr).toContain("investigate and explain why (via `quest query` on `v_session_pulls`");
 			expect(spendReads).toBe(2);
 		} finally {
 			unstubAllEnvs();
