@@ -1,3 +1,6 @@
+import { dialog, t3State } from "./t3";
+import { initRepository, configure } from "./fixture";
+import { projectedAnswers } from "../packages/cli/src/decisions";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -758,4 +761,34 @@ describe("afkUnsure", () => {
 		expect(afkUnsure(`\`\`\`\n## Decisions\n\n${unsure}\n\`\`\`\n`)).toBe(0);
 		expect(afkUnsure("No sections.")).toBe(0);
 	});
+});
+
+test("T3-only decisions keep their slots and wait without sharing wording", () => {
+	const root = tempDir();
+	initRepository(root);
+	configure(root, { "remote.origin.url": "https://github.com/acme/proj.git" });
+	const state = join(root, "statev2.sqlite");
+	t3State(state, root, [], undefined, "antigravity", "s1");
+	dialog(state, "d");
+	const s = session([], { harness: "agy" });
+	const read = () =>
+		sessionDecisions({
+			session: s,
+			repository: "acme/proj",
+			record: record("interactive", []),
+			answers: sessionAnswers(s, "acme/proj", projectedAnswers(state, new Set(["acme/proj"]), []))!,
+			posts: [],
+			pulls: [],
+			history: new Map(),
+			known: ["acme/proj"],
+		});
+	const dir = tempDir();
+	const sent = firstSent(read(), dir, true);
+	expect(sent.map((d) => [d.index, d.dialogId, d.answer, d.load.answerMs])).toEqual([
+		[1, "d", "agreed", 60000],
+		[2, "d", "other-option", 60000],
+	]);
+	expect(JSON.stringify(sent)).not.toMatch(/Private|Green|Blue/);
+	expect(firstSent(read(), dir, true)).toEqual(sent);
+	expect(sessionAnswers(s, "acme/other", projectedAnswers(state, new Set(["acme/other"]), []))).toBeNull();
 });

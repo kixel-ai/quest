@@ -30,6 +30,7 @@ import {
 	firstSent,
 	pruneFirstSent,
 	sessionAnswers,
+	projectedAnswers,
 	sessionDecisions,
 	sessionPosts,
 	unsent,
@@ -942,6 +943,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			);
 			const decisions = await groupDecisions({
 				consented: consent(),
+				repositories,
 				env: deps.env,
 				now: deps.now(),
 				repository,
@@ -1257,6 +1259,7 @@ async function post(
 interface GroupDecisions {
 	/** Whether this host opted in to decision records. */
 	consented: boolean;
+	repositories: ReadonlySet<string>;
 	env: NodeJS.ProcessEnv;
 	now: number;
 	repository: Repository;
@@ -1282,10 +1285,13 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
+	const home =
+		env.T3CODE_HOME || join(env[process.platform === "win32" ? "USERPROFILE" : "HOME"] || homedir(), ".t3");
+	const projected = projectedAnswers(join(home, "userdata", "statev2.sqlite"), read.repositories, notes);
 	const sessions: { session: Session; record: SessionRecord; answers: Answer[]; posts: Posted[] }[] = [];
 	for (const [session, record] of records) {
 		try {
-			const answers = sessionAnswers(session, name) ?? [];
+			const answers = sessionAnswers(session, name, projected) ?? [];
 			const posts = sessionPosts(session, name) ?? [];
 			if (answers.length + posts.length === 0) continue;
 			sessions.push({ session, record, answers, posts });
@@ -1297,8 +1303,9 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	}
 	if (sessions.length === 0) return [];
 	const build = (history: Map<number, BodyVersion[]>) =>
-		sessions.map((each) =>
-			sessionDecisions({
+		sessions.map((each) => ({
+			answers: each.answers,
+			decisions: sessionDecisions({
 				repository: name,
 				...each,
 				pulls,
@@ -1306,17 +1313,17 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 				start: startOf(each.session, started),
 				known: known(each.session),
 			}),
-		);
+		}));
 	// Only a decision not yet kept needs its PR's body history, so a resend of a kept session reads none.
-	const numbers = build(new Map()).flatMap((decisions) =>
-		unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.number])),
+	const numbers = build(new Map()).flatMap(({ decisions, answers }) =>
+		unsent(decisions, dir, answers).flatMap((d) => (d.number === null ? [] : [d.number])),
 	);
 	// Read before the group's records are posted, so a failure backs the whole group off as any failed GitHub read
 	// does, with nothing sent yet to send again.
 	const history = numbers.length
 		? await bodyHistory(read.client, repository, numbers)
 		: new Map<number, BodyVersion[]>();
-	return build(history).flatMap((decisions) => firstSent(decisions, dir, true));
+	return build(history).flatMap(({ decisions, answers }) => firstSent(decisions, dir, true, answers));
 }
 
 /** The most a decision post carries, under Kixel Quest's 1 MB limit on one. */

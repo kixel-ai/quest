@@ -1,3 +1,4 @@
+import { dialog, t3State } from "./t3";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -60,39 +61,6 @@ const codexTurn = (timestamp: string, parts: [string, string][]) => ({
 		},
 	},
 });
-
-/**
- * A T3 Code state holding the given user messages, each in a Claude Code run of a project at `root`, in a worktree at
- * `worktree` if given.
- */
-function t3State(
-	path: string,
-	root: string,
-	rows: { id: string; at: string; payload: object }[],
-	worktree?: string,
-): void {
-	const db = new DatabaseSync(path);
-	db.exec(`
-		CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
-		CREATE TABLE orchestration_v2_projection_runs (run_id TEXT, thread_id TEXT, provider_thread_id TEXT);
-		CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT, payload_json TEXT);
-		CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, payload_json TEXT);
-		CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT);
-		INSERT INTO orchestration_v2_projection_runs VALUES ('run', 'thread', 'pt');
-	`);
-	db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt', ?)").run(
-		JSON.stringify({ driver: "claudeAgent", nativeThreadRef: { driver: "claudeAgent", nativeId: SESSION } }),
-	);
-	db.prepare("INSERT INTO projection_projects VALUES ('project', ?)").run(root);
-	db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES ('thread', 'project', ?)").run(
-		JSON.stringify(worktree === undefined ? {} : { worktreePath: worktree }),
-	);
-	const insert = db.prepare(
-		"INSERT INTO orchestration_v2_projection_messages VALUES (?, 'thread', 'run', 'user', ?, ?)",
-	);
-	for (const row of rows) insert.run(row.id, row.at, JSON.stringify(row.payload));
-	db.close();
-}
 
 describe("claudeText", () => {
 	test("drops harness reminders and spells a slash command as typed", () => {
@@ -369,6 +337,7 @@ describe("readClaudeMessages", () => {
 		const base = {
 			kind: "answer",
 			dialogId: "t",
+			questionIndex: 0,
 			askedAt: null,
 			harness: "claude",
 			repository: "/work/proj",
@@ -398,6 +367,7 @@ describe("readClaudeMessages", () => {
 				time: "2026-11-06T09:01:00.000Z",
 				skill: "quest-plan",
 				header: "Sizes",
+				questionIndex: 1,
 				question: "Which sizes?",
 				options: ["S", "M"],
 				recommended: [],
@@ -508,6 +478,7 @@ describe("readCodexMessages answers", () => {
 			const answers = [
 				{
 					...base,
+					questionIndex: 0,
 					dialogId: "call_b",
 					askedAt: Date.parse("2026-11-06T10:01:00Z"),
 					time: "2026-11-06T10:02:00.000Z",
@@ -519,6 +490,7 @@ describe("readCodexMessages answers", () => {
 				},
 				{
 					...base,
+					questionIndex: 0,
 					dialogId: "call_a",
 					askedAt: Date.parse("2026-11-06T10:01:00Z"),
 					time: "2026-11-06T10:03:00.000Z",
@@ -588,6 +560,30 @@ describe("readCodexMessages answers", () => {
 });
 
 describe("readT3Messages", () => {
+	test("recovers both Antigravity questions from the dialog", () => {
+		const home = tempDir();
+		const state = join(home, ".t3", "userdata", "statev2.sqlite");
+		mkdirSync(dirname(state), { recursive: true });
+		t3State(state, "/work/proj", [], undefined, "antigravity", SESSION);
+		dialog(state, "d");
+		expect(
+			messages({ since: "2026-11-01", repository: null }, { home, env: {} }).map(
+				(a) =>
+					a.kind === "answer" && [
+						a.harness,
+						a.dialogId,
+						a.questionIndex,
+						a.question,
+						a.recommended,
+						a.picked,
+					],
+			),
+		).toEqual([
+			["agy", "d", 0, "Private a", ["Green (Recommended)"], ["Green (Recommended)"]],
+			["agy", "d", 1, "Private b", ["Blue (Recommended)"], ["Green"]],
+		]);
+	});
+
 	test("reads what a person sent from a client, never an agent's relay, an answer, or a scheduled prompt", () => {
 		const path = join(tempDir(), "statev2.sqlite");
 		t3State(path, "/work/proj", [
@@ -609,7 +605,7 @@ describe("readT3Messages", () => {
 			{
 				id: "async-answer:x",
 				at: "2026-11-06T10:03:00.000Z",
-				payload: { createdBy: "user", creationSource: "server", text: "Merge it?\nYes (Recommended)" },
+				payload: { createdBy: "user", creationSource: "mobile", text: "Merge it?\nYes (Recommended)" },
 			},
 			{
 				id: "scheduled-task-message:x",
@@ -823,7 +819,8 @@ describe("messages", () => {
 		);
 		const state = join(home, ".t3", "userdata", "statev2.sqlite");
 		mkdirSync(dirname(state), { recursive: true });
-		t3State(state, proj, [], join(home, "t3-gone"));
+		symlinkSync(home, join(home, "alias"));
+		t3State(state, proj, [], join(home, "alias", "t3-gone"));
 		const db = new DatabaseSync(state);
 		// A structured question's answer in a thread whose project is gone.
 		db.prepare(
@@ -897,3 +894,51 @@ describe("messages", () => {
 		expect(() => messages({ since: "2026-11-01", repository: null }, { env: {}, home })).toThrow(/keeps no state/);
 	});
 });
+
+for (const driver of ["claudeAgent", "codex"])
+	test(driver + " keeps a native second answer and recovers only the missing first", () => {
+		const home = tempDir();
+		const state = join(home, ".t3", "userdata", "statev2.sqlite");
+		mkdirSync(dirname(state), { recursive: true });
+		const claude = driver === "claudeAgent";
+		const id = claude ? SESSION : THREAD;
+		t3State(state, "/work/proj", [], undefined, driver, id);
+		dialog(state, "t");
+		const path = claude
+			? join(home, ".claude", "projects", "p", id + ".jsonl")
+			: join(home, ".codex", "sessions", "rollout-" + id + ".jsonl");
+		mkdirSync(dirname(path), { recursive: true });
+		const at = "2026-11-06T10:02:00Z";
+		writeFileSync(
+			path,
+			claude
+				? lines(claudeAnswer(at, { "Which sizes?": ["M"] }))
+				: lines(
+						codexMeta({ originator: "T3 Code" }),
+						{
+							type: "response_item",
+							timestamp: "2026-11-06T10:00:00Z",
+							payload: {
+								type: "function_call",
+								name: "request_user_input_async",
+								call_id: "t",
+								arguments: JSON.stringify({ questions: [{ title: "A" }, { title: "B" }] }),
+							},
+						},
+						codexTurn(at, [
+							[
+								'<send_user_message_question_reply>[{"questionItemId":"[\\"request_user_input_async\\",\\"t\\",1]","answer":"M"}]</send_user_message_question_reply>',
+								"user",
+							],
+						]),
+					),
+		);
+		expect(
+			messages({ since: "2026-11-01", repository: null }, { home, env: {} }).map(
+				(a) => a.kind === "answer" && [a.questionIndex, a.picked],
+			),
+		).toEqual([
+			[0, ["Green (Recommended)"]],
+			[1, ["M"]],
+		]);
+	});

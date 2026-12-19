@@ -1,9 +1,9 @@
 // The messages a person typed to their agents on this host, and their answers to agents'
 // questions, and nothing an agent or harness wrote. Each source marks its sender: T3 Code's state for the sessions it
 // drives, Claude Code's `origin` for the rest of its sessions, and Codex's content provenance for its interactive ones.
-// Answers come from each harness's own log, which keeps the question's options.
+// Native answers take precedence over T3 Code's projection of the same question.
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { type Remote, githubRepository, readRemote, remoteRepository } from "./github";
@@ -95,6 +95,8 @@ export interface Answer {
 	kind: "answer";
 	/** The harness call shared by questions in one dialog, if recorded. */
 	dialogId: string | null;
+	/** Original position, including questions left unanswered. */
+	questionIndex?: number;
 	/** When the call began, epoch ms, if present in this transcript. */
 	askedAt: number | null;
 	/** ISO 8601 UTC, when the answer came back. */
@@ -218,9 +220,12 @@ export function repositories(projects: ReadonlyMap<string, T3Project> = new Map(
 	const source = (dir: string, session: string | undefined): string => {
 		const own = checkout(dir);
 		if (own !== null && origin(own) !== null) return dir;
-		const project = session === undefined ? undefined : projects.get(session);
-		const inside = (root: string | null) => root !== null && (dir === root || dir.startsWith(`${root}${sep}`));
-		return project !== undefined && removed.has(dir) && inside(project.worktree) ? project.root : dir;
+		if (!removed.has(dir) || !session) return dir;
+		const project = projects.get(session);
+		if (!project?.worktree) return dir;
+		const path = canonical(dir);
+		const root = canonical(project.worktree);
+		return path === root || path.startsWith(root + sep) ? project.root : dir;
 	};
 	const name = (dir: string): string => {
 		const own = checkout(dir);
@@ -239,6 +244,12 @@ function physical(dir: string): string | null {
 	} catch {
 		return null;
 	}
+}
+
+// Resolve symlinks only in the surviving prefix. Never infer a checkout from that prefix.
+function canonical(dir: string): string {
+	const parent = dirname(dir);
+	return physical(dir) ?? (parent === dir ? dir : join(canonical(parent), basename(dir)));
 }
 
 /** A GitHub repository as the output names it, or null for none. */
@@ -298,7 +309,7 @@ export function claudeSkill(record: Record<string, unknown>): string | null {
 
 /**
  * A Claude Code log's typed turns, outside sessions T3 Code drives, and its answers to `AskUserQuestion`, in every
- * session, since T3 Code keeps no question's options. A sub-agent's turns are never a person's.
+ * session. A sub-agent's turns are never a person's.
  */
 export function readClaudeMessages(
 	path: string,
@@ -363,7 +374,7 @@ export function readClaudeMessages(
 			const answers = result!.answers as Record<string, unknown>;
 			if (typeof answers !== "object" || answers === null)
 				throw new Error(`${path} has answers in a shape quest does not know`);
-			for (const q of result!.questions as Record<string, unknown>[]) {
+			for (const [questionIndex, q] of (result!.questions as Record<string, unknown>[]).entries()) {
 				const options = Array.isArray(q?.options)
 					? q.options.map((o) => (o as { label?: unknown })?.label)
 					: null;
@@ -377,7 +388,7 @@ export function readClaudeMessages(
 					throw new Error(`${path} has an answer in a shape quest does not know`);
 				entries.push(
 					answer(
-						{ ...base, skill, dialogId, askedAt },
+						{ ...base, skill, questionIndex, dialogId, askedAt },
 						q.question,
 						typeof q.header === "string" ? q.header : null,
 						options,
@@ -450,7 +461,7 @@ function codexQuestions(path: string, args: unknown): CodexQuestion[] {
 
 /**
  * A Codex rollout's typed turns, in sessions a person runs, and its answers to Codex's questions, in those
- * and the sessions T3 Code drives, since T3 Code keeps no question's options. Headless (`exec`) sessions and
+ * and the sessions T3 Code drives. Headless (`exec`) sessions and
  * sub-agents take only machine-written prompts.
  */
 export function readCodexMessages(path: string, since: number, repositories: Repositories): Entry[] {
@@ -523,7 +534,7 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 				if (!dialog || !q) throw new Error(`${path} has an answer to a question its log does not hold`);
 				entries.push(
 					answer(
-						{ ...base, skill, dialogId: reply.call, askedAt: dialog.askedAt },
+						{ ...base, skill, questionIndex: reply.index, dialogId: reply.call, askedAt: dialog.askedAt },
 						q.question,
 						q.header,
 						q.options,
@@ -548,12 +559,20 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			const given = (output as { answers?: unknown } | null)?.answers as Record<string, { answers?: unknown }>;
 			if (typeof given !== "object" || given === null)
 				throw new Error(`${path} has a Codex question's answers in a shape quest does not know`);
-			for (const q of questions) {
+			for (const [questionIndex, q] of questions.entries()) {
 				const picked = q.id === null ? undefined : given[q.id]?.answers;
 				if (picked === undefined) continue;
 				if (!Array.isArray(picked) || !picked.every((p) => typeof p === "string"))
 					throw new Error(`${path} has a Codex answer in a shape quest does not know`);
-				entries.push(answer({ ...base, skill, dialogId, askedAt }, q.question, q.header, q.options, picked));
+				entries.push(
+					answer(
+						{ ...base, skill, questionIndex, dialogId, askedAt },
+						q.question,
+						q.header,
+						q.options,
+						picked,
+					),
+				);
 			}
 			return;
 		}
@@ -651,7 +670,7 @@ const CODEX_INJECTED = new Set([
 ]);
 
 /** T3 Code's agent names, as Quest harness names. */
-const T3_DRIVERS: Record<string, string> = { claudeAgent: "claude", codex: "codex" };
+const T3_DRIVERS: Record<string, string> = { claudeAgent: "claude", codex: "codex", antigravity: "agy" };
 
 /**
  * The messages a person typed through T3 Code: those it records as created by the user from its web or mobile
@@ -681,6 +700,7 @@ export function readT3Messages(path: string, since: number, repositories: Reposi
 			root: string | null;
 		}[];
 		return rows.flatMap((row) => {
+			if (row.id.startsWith("async-answer:")) return [];
 			const payload = JSON.parse(row.payload) as Record<string, unknown>;
 			if (payload.createdBy === "agent") return [];
 			if (payload.createdBy !== "user")
@@ -708,6 +728,114 @@ export function readT3Messages(path: string, since: number, repositories: Reposi
 				},
 			];
 		});
+	} finally {
+		db.close();
+	}
+}
+
+/** Keep native answers and add only questions missing from their logs. */
+export function missingAnswers(native: Entry[], projected: Answer[]): Answer[] {
+	const key = (a: Answer) => JSON.stringify([a.harness, a.session, a.dialogId, a.questionIndex]);
+	const seen = new Set(native.flatMap((e) => (e.kind === "answer" ? [key(e)] : [])));
+	return projected.filter((a) => {
+		const id = key(a);
+		if (seen.has(id)) return false;
+		seen.add(id);
+		return true;
+	});
+}
+
+/** Resolved T3 dialogs, ordered deterministically for repeat uploads. */
+export function readT3Answers(path: string, since: number, scope: Repositories): Answer[] {
+	const db = new DatabaseSync(path, { readOnly: true });
+	try {
+		// Drive the join from requests so SQLite probes the thread/type index on the large item table.
+		const rows = db
+			.prepare(
+				`
+			SELECT rr.runtime_request_id AS id, rr.created_at AS created, rr.resolved_at AS resolved,
+				json_extract(rr.payload_json,'$.nativeRequestRef.nativeId') AS requestId,
+				coalesce(json_extract(rr.payload_json,'$.answers'),json_extract(i.payload_json,'$.questionAnswer.answers')) AS replies,
+				json_extract(i.payload_json,'$.nativeItemRef.nativeId') AS callId,
+				json_extract(i.payload_json,'$.questions') AS questions,
+				json_extract(pt.payload_json,'$.driver') AS driver,
+				json_extract(pt.payload_json,'$.nativeThreadRef.nativeId') AS session,
+				p.workspace_root AS root
+			FROM orchestration_v2_projection_runtime_requests rr
+			CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id=rr.thread_id
+				AND i.type='user_input_request' AND json_extract(i.payload_json,'$.requestId')=rr.runtime_request_id
+			JOIN orchestration_v2_projection_runs r ON r.run_id=i.run_id AND r.thread_id=rr.thread_id
+			JOIN orchestration_v2_projection_provider_threads pt ON pt.provider_thread_id=r.provider_thread_id
+			JOIN orchestration_v2_projection_threads t ON t.thread_id=rr.thread_id
+			JOIN projection_projects p ON p.project_id=t.project_id
+			WHERE rr.status='resolved' AND rr.kind='user_input' AND rr.resolved_at >= ?
+			ORDER BY rr.resolved_at,rr.runtime_request_id`,
+			)
+			.all(new Date(since).toISOString()) as {
+			id: string;
+			created: string;
+			resolved: string;
+			requestId: string | null;
+			callId: string | null;
+			replies: string | null;
+			questions: string;
+			driver: string;
+			session: string | null;
+			root: string;
+		}[];
+		const found: Answer[] = [];
+		for (const row of rows) {
+			// A provider can resolve a request without a submitted answer.
+			if (row.replies === null || !row.session) continue;
+			const replies = JSON.parse(row.replies) as Record<string, unknown>;
+			const questions: unknown = JSON.parse(row.questions);
+			const askedAt = Date.parse(row.created);
+			if (
+				!Array.isArray(questions) ||
+				!replies ||
+				typeof replies !== "object" ||
+				Array.isArray(replies) ||
+				!Number.isFinite(askedAt)
+			)
+				throw new Error(`Invalid T3 dialog ${row.id}`);
+			const harness = T3_DRIVERS[row.driver] ?? row.driver;
+			// Codex prefixes async request IDs and assigns blocking RPC IDs independently of the tool call.
+			const dialogId = row.callId ?? row.requestId?.replace(/^async:/, "") ?? row.id;
+			const base = {
+				harness,
+				session: row.session,
+				repository: scope.name(row.root),
+				skill: null,
+				askedAt,
+				time: new Date(row.resolved).toISOString(),
+				dialogId,
+			};
+			for (const [questionIndex, q] of questions.entries()) {
+				if (typeof q?.id !== "string" || typeof q.question !== "string" || !Array.isArray(q.options))
+					throw new Error(`Invalid T3 question in ${row.id}`);
+				if (!Object.hasOwn(replies, q.id)) continue;
+				const given = replies[q.id];
+				const picked = typeof given === "string" ? [given] : given;
+				if (!Array.isArray(picked) || !picked.every((p) => typeof p === "string"))
+					throw new Error(`Invalid T3 answer in ${row.id}`);
+				const labels = new Map<string, string>();
+				const options = q.options.map((o: { label: string; value?: string }) => {
+					if (typeof o?.label !== "string") throw new Error(`Invalid T3 option in ${row.id}`);
+					labels.set(o.value ?? o.label, o.label);
+					return o.label;
+				});
+				found.push(
+					answer(
+						{ ...base, questionIndex },
+						q.question,
+						typeof q.header === "string" ? q.header : null,
+						options,
+						picked.map((p) => labels.get(p) ?? p),
+					),
+				);
+			}
+		}
+		return found;
 	} finally {
 		db.close();
 	}
@@ -791,7 +919,10 @@ export function messages(query: MessagesQuery, deps: MessagesDependencies): Entr
 		threads.add(thread);
 		found.push(...readCodexMessages(path, from, scope));
 	}
-	if (existsSync(t3)) found.push(...readT3Messages(state, from, scope));
+	if (existsSync(t3)) {
+		found.push(...missingAnswers(found, readT3Answers(state, from, scope)));
+		found.push(...readT3Messages(state, from, scope));
+	}
 	// The others are counted, never named; a directory no origin names can hold this repository's sessions.
 	const others = new Set(found.filter((entry) => !keep(entry)).map((entry) => folded(entry.repository)));
 	if (others.size) {

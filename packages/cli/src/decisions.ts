@@ -3,7 +3,7 @@
 // `DecisionRecord`, saying who asked, what the person picked, and how long they took; each `Agent:` entry the session
 // introduced into a PR body it posted is one unasked `local-choice`, as `postedEntries` finds them. Dispute rulings are
 // not read here.
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -15,7 +15,16 @@ import {
 	type SessionRecord,
 	handBackWaits,
 } from "@kixel-ai/quest-core/core";
-import { type Answer, eachLine, parseLine, readClaudeMessages, readCodexMessages } from "./transcript-parse";
+import {
+	type Answer,
+	eachLine,
+	parseLine,
+	readClaudeMessages,
+	readCodexMessages,
+	readT3Answers,
+	missingAnswers,
+	repositories,
+} from "./transcript-parse";
 import { FORK_COPY, PULL_URL, type Posted, postedEntries } from "./posted";
 import { RECOMMENDED } from "./rules";
 import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
@@ -24,21 +33,34 @@ import { type Pull, type Session, headedAt } from "./sessions";
 import { reachedBranches } from "./records";
 import type { Started } from "./routing";
 
-/**
- * Each question the local session asked and a person answered, in the order its transcript holds them, or null for
- * a session whose answers cannot be indexed stably: one read on another host, whose transcript token-max could not
- * read whole, or with none. A transcript deleted since token-max listed it has none; one in a shape quest does not
- * know throws, for the caller to say.
- */
-export function sessionAnswers(session: Session, repository: string): Answer[] | null {
-	if (session.host !== null || session.id === null || session.skippedLines > 0 || session.files.length === 0)
-		return null;
+/** Load local T3 answers once per consenting repository group, even for sessions without JSONL files. */
+export function projectedAnswers(state: string, admitted: ReadonlySet<string>, notes: string[]) {
+	let answers: Answer[] = [];
 	try {
-		return readAnswers(session.harness, session.id, session.files, repository);
+		if (existsSync(state))
+			answers = readT3Answers(state, 0, repositories()).filter((a) => admitted.has(a.repository.toLowerCase()));
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
+		notes.push(`Could not read T3 decisions: ${error instanceof Error ? error.message : String(error)}`);
 	}
+	return (session: Session) => answers.filter((a) => a.harness === session.harness && a.session === session.id);
+}
+
+/** Merge local answers in resolution order, preferring the native copy of each question. */
+export function sessionAnswers(
+	session: Session,
+	repository: string,
+	projected?: (session: Session) => Answer[],
+): Answer[] | null {
+	if (session.host !== null || session.id === null || session.skippedLines > 0) return null;
+	let native: Answer[] = [];
+	try {
+		native = readAnswers(session.harness, session.id, session.files, repository);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const extra = projected?.(session) ?? [];
+	if (!session.files.length && !extra.length) return null;
+	return [...native, ...missingAnswers(native, extra)].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
 }
 
 /**
@@ -350,6 +372,7 @@ function mainModel(session: Session): { model: string; effort: string } {
 
 /** What a decision was first sent with, which a resend keeps, since the PR and its queue move on after the answer. */
 interface FirstSent {
+	index: number;
 	number: number | null;
 	prompts: number;
 	waiting: number;
@@ -360,10 +383,20 @@ interface FirstSent {
 
 /** Where the first-sent context of `decision`'s session is kept. */
 const firstSentPath = (dir: string, decision: DecisionRecord) =>
-	join(dir, `${digest(JSON.stringify([decision.repository, decision.actor.harness, decision.session]))}.json`);
+	join(
+		dir,
+		`questions-${digest(JSON.stringify([decision.repository, decision.actor.harness, decision.session]))}.json`,
+	);
 
-/** Where `firstSent` keeps a decision: an asked one by its index, an unasked one apart, so neither reads as the other. */
-const slot = (d: DecisionRecord) => (d.surfaced ? String(d.index) : `u${d.index}`);
+/** A late or unavailable projection can change positions. Keep the wire index with the question instead. */
+function slots(answers: Answer[]) {
+	let anonymous = 0;
+	return (d: DecisionRecord) => {
+		if (!d.surfaced) return `u${d.index}`;
+		if (d.dialogId === null) return `a${++anonymous}`;
+		return JSON.stringify([d.dialogId, answers[d.index - 1]?.questionIndex ?? d.index]);
+	};
+}
 
 /** Days a session's first-sent context is kept untouched, beyond which a resend reads it afresh. */
 const KEEP_DAYS = 90;
@@ -373,28 +406,45 @@ const KEEP_DAYS = 90;
  * an upgrade, or once the PR's newest edits no longer reach back to the answer, rewrites none of them. With `keep`,
  * those not yet kept are kept as they stand now.
  */
-export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolean): DecisionRecord[] {
+export function firstSent(
+	decisions: DecisionRecord[],
+	dir: string,
+	keep: boolean,
+	answers: Answer[] = [],
+): DecisionRecord[] {
 	const first = decisions[0];
 	if (!first) return decisions;
 	const path = firstSentPath(dir, first);
 	const kept = readObject(path) as Record<string, FirstSent>;
+	const slot = slots(answers);
+	let last = 0;
+	const prompts = new Map<number | null, number>();
+	for (const [key, context] of Object.entries(kept)) {
+		if (key.startsWith("u")) continue;
+		last = Math.max(last, context.index);
+		prompts.set(context.number, Math.max(prompts.get(context.number) ?? 0, context.prompts));
+	}
 	let added = false;
 	const out = decisions.map((d) => {
-		let was = kept[slot(d)];
+		const key = slot(d);
+		let was = kept[key];
 		if (!was) {
 			was = {
+				index: d.surfaced ? ++last : d.index,
 				number: d.number,
-				prompts: d.load.prompts,
+				prompts: d.surfaced ? (prompts.get(d.number) ?? 0) + 1 : d.load.prompts,
 				waiting: d.load.waiting,
 				arm: d.actor.arm,
 				cohort: d.actor.cohort,
 				rulesVersion: d.rulesVersion,
 			};
-			kept[slot(d)] = was;
+			if (d.surfaced) prompts.set(d.number, was.prompts);
+			kept[key] = was;
 			added = true;
 		}
 		return {
 			...d,
+			index: was.index,
 			number: was.number,
 			actor: { ...d.actor, arm: was.arm, cohort: was.cohort },
 			load: { ...d.load, prompts: was.prompts, waiting: was.waiting },
@@ -421,10 +471,11 @@ export function pruneFirstSent(dir: string, now: number): void {
 }
 
 /** Those of `decisions`, one session's, that `firstSent` keeps nothing for in `dir` yet. */
-export function unsent(decisions: DecisionRecord[], dir: string): DecisionRecord[] {
+export function unsent(decisions: DecisionRecord[], dir: string, answers: Answer[]): DecisionRecord[] {
 	const first = decisions[0];
 	if (!first) return [];
 	const kept = readObject(firstSentPath(dir, first));
+	const slot = slots(answers);
 	return decisions.filter((d) => !kept[slot(d)]);
 }
 

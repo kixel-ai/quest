@@ -46,6 +46,7 @@ import { repriceIncomplete } from "../packages/cli/src/reprice";
 import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/sessions";
+import { dialog, t3State } from "./t3";
 import { run, tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 import { setupTelemetry } from "../packages/cli/src/telemetry-config";
@@ -65,7 +66,7 @@ function checkout(): string {
 
 /** A user's state and config, with a token for `URL_` unless told otherwise. */
 function home(token: string | null = "secret"): NodeJS.ProcessEnv {
-	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir() };
+	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), T3CODE_HOME: tempDir() };
 	mkdirSync(join(env.XDG_STATE_HOME, "quest", "records"), { recursive: true });
 	configureIngest(env, token === null ? undefined : URL_, token ?? undefined);
 	return env;
@@ -602,11 +603,14 @@ test("a repository Kixel Quest serves is matched by the base its PRs open on, no
 	const env = home();
 	const root = checkout();
 	execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
+	await setupTelemetry({ decisions: true }, { env, say: () => {} });
+	projectedDialog(env, root);
 	queue(stopped(root), env);
 	const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
 	forkOfAcme(pass.deps);
+	decisionsAnswer(pass.deps, [{ refused: [] }]);
 	const [sent] = await sendPass(pass.deps);
-	expect(sent).toMatchObject({ repository: "acme/proj", records: 1 });
+	expect(sent).toMatchObject({ repository: "acme/proj", records: 1, decisions: 2 });
 });
 
 /** Make `me/proj` a fork of `acme/proj`, which keeps the quest tree, for `deps`' GitHub; returns the paths GitHub was asked. */
@@ -2058,6 +2062,40 @@ function decisionsAnswer(deps: SendDependencies, answers: (number | "malformed" 
 	}) as typeof globalThis.fetch;
 	return posts;
 }
+
+function projectedDialog(env: NodeJS.ProcessEnv, root: string) {
+	const state = join(env.T3CODE_HOME!, "userdata", "statev2.sqlite");
+	mkdirSync(join(env.T3CODE_HOME!, "userdata"));
+	t3State(state, root, [], undefined, "claudeAgent", "s1");
+	dialog(state, "d");
+	return state;
+}
+
+test("resuming a session preserves projected decision slots even during a T3 outage", async () => {
+	const env = home();
+	await setupTelemetry({ decisions: true }, { env, say: () => {} });
+	const root = checkout();
+	const state = projectedDialog(env, root);
+	const files: string[] = [];
+	const flush = async () => {
+		queue(stopped(root), env);
+		const { deps } = sender(env, 200, [session("s1", "wip/x", { files })]);
+		const posts = decisionsAnswer(deps, [{ refused: [] }]);
+		await sendPass(deps);
+		const rows = parseDecisions(posts[0]!.body).decisions;
+		return rows.map((d) => [d.dialogId, d.index, d.load.prompts]);
+	};
+	const projected = [
+		["d", 1, 1],
+		["d", 2, 2],
+	];
+	expect(await flush()).toEqual(projected);
+	files.push(askedTranscript());
+	expect(await flush()).toEqual([...projected, ["q", 3, 3]]);
+	writeFileSync(state, "unreadable");
+	expect(await flush()).toEqual([["q", 3, 3]]);
+	expect(queue(stopped(root), env).notices.join("\n")).toContain("T3");
+});
 
 test("the sender posts each session's asked decisions after its records, retrying a 5xx with the records", async () => {
 	const env = home();
