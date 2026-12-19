@@ -36,6 +36,12 @@ Implementation notes:
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 
+## Waiting
+
+- kixel-ai/rind: [One nightly](https://github.com/kixel-ai/rind/blob/main/quest/m0/nightly-green/one-nightly.md) needs the [shared batch](/quest/m0/ci/nightly-batch.md). Verify a green batch refreshes a pinned Promotion PR. Align [release-gate](https://github.com/kixel-ai/rind/blob/main/quest/m0/release-checks/release-gate.md) with the December 4 direct publish decision before switching off Release PRs. Preserve proof, benchmark and provenance checks.
+- Kixel Quest: Verify the queue can build and land two-parent candidates for both sync branches and still squash ordinary PRs. Check the landed parents against the tested base and head.
+- kixel-ai/dotfiles: Verify the stable candidate can run the release suites, the release App alone can push bumps directly, and the publish environment admits protected stable. Enable the required check after the pilot demonstrates it on real candidates.
+
 ## Related
 
 - [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - generalizes the validated `rind` workflow into Quest's shared contract
