@@ -1,6 +1,4 @@
 import { progressSql } from "../../cli/src/review-progress";
-import { deflateRawSync } from "node:zlib";
-
 import { beforeAll, expect, test } from "bun:test";
 
 import * as archive from "../src/archive";
