@@ -926,10 +926,7 @@ function resizeReview() {
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	const run = async (size: "S" | "M" | "XL", findings: Finding[], ...args: string[]) => {
-		stubEnv(
-			"FAKE_REPLY",
-			JSON.stringify({ score: args.includes("--responses") ? 8 : 7, rationale: "Checked.", findings }),
-		);
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Checked.", findings }));
 		const result = await quest("--root", repo, "review", "--size", size, ...args);
 		expect(result.code, result.stderr).toBe(0);
 		return result.stdout;
