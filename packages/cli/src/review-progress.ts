@@ -81,7 +81,7 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 		if (run.snapshot) {
 			const state = run.snapshot;
 			const turns = run.seats.map((s) => s.id);
-			const accepted = run.accepted === true;
+			const accepted = run.accepted === true && state.locked;
 			// Locks and answers can arrive in either order. A user's answer covers prior AFK
 			// use on that history, never a concurrent restart on an unrelated turn.
 			const answers = accepted ? [...(state.answered ?? []), ...turns] : (state.answered ?? []);
@@ -104,7 +104,7 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 			if (state.round > round) {
 				round = state.round;
 				scores = run.accepted ? {} : { ...state.scores };
-			}
+			} else if (state.round === round && run.accepted) scores = {};
 			continue;
 		}
 		// Older ordered runs carry scores but no evidence of authorization.
@@ -199,7 +199,7 @@ export async function postedProgress(
 		};
 		if (row.checkpoint != null && !run.snapshot) {
 			run.snapshot = parseCheckpoint(JSON.parse(row.checkpoint));
-			if (row.outcome === "findings accepted" && run.snapshot.locked) run.accepted = true;
+			if (row.outcome === "findings accepted") run.accepted = true;
 		}
 		const closed = new Set<number>();
 		for (const raw of row.rulings) {
