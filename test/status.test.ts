@@ -6,7 +6,7 @@ import { main } from "../packages/cli/src/main";
 import { statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
-import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
+import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
 import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
@@ -26,6 +26,21 @@ import {
 	MERGE_BASE,
 	RISK_ID,
 } from "./status-fakes";
+
+test("classifies a contradictory completed CheckRun by its conclusion", () => {
+	const context = {
+		__typename: "CheckRun",
+		name: "build",
+		status: "IN_PROGRESS",
+		conclusion: "SUCCESS",
+		completedAt: "2026-12-19T20:00:00Z",
+		checkSuite: { status: "COMPLETED" },
+	};
+	expect(classifyCheck(context)).toEqual({
+		check: { name: "build", required: false, result: "success", url: null },
+		outcome: "passed",
+	});
+});
 
 test("reports checks by requiredness, each reviewer's latest review against the head, and open threads", async () => {
 	const fixture = setup(
@@ -635,7 +650,7 @@ test("counts only each check's newest run from its app", async () => {
 	const status = await pullRequestStatus(pr, fixture.deps);
 	// The fixture answers whatever is asked, so the query must ask for what tells runs apart.
 	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain(
-		"... on CheckRun { databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: $number) checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } } }",
+		"... on CheckRun { databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: $number) checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } } }",
 	);
 	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain("... on StatusContext { context state createdAt targetUrl");
 	expect(status.checks.passed).toBe(2);

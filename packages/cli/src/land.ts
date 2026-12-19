@@ -28,7 +28,7 @@ export function enqueue(github: GitHub, id: string, head: string, method: Method
 export const CONTEXTS = `pageInfo { hasNextPage endCursor }
 	nodes {
 		__typename
-		... on CheckRun { databaseId name status conclusion detailsUrl checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } } }
+		... on CheckRun { databaseId name status conclusion completedAt detailsUrl checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } } }
 		... on StatusContext { context state description createdAt targetUrl }
 	}`;
 

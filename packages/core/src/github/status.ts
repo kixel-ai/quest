@@ -67,8 +67,8 @@ function stateOf(number: string, paged: boolean): string {
 			nodes {
 				__typename
 				... on CheckRun {
-					databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: ${number})
-					checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } }
+					databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: ${number})
+					checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } }
 				}
 				... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: ${number}) }
 			}
@@ -620,16 +620,14 @@ function ejection(node: ObjectValue): string | null {
  */
 export function classifyCheck(context: ObjectValue): { check: Check; outcome: "passed" | "failing" | "pending" } {
 	const run = context.__typename === "CheckRun";
+	const outcome = contextOutcome(context);
 	const check: Check = {
 		name: string(run ? context.name : context.context),
 		required: context.isRequired === true,
-		result:
-			run && context.status !== "COMPLETED"
-				? lower(context.status)
-				: lower(run ? context.conclusion : context.state),
+		result: run && outcome === "pending" ? lower(context.status) : lower(run ? context.conclusion : context.state),
 		url: optional(run ? context.detailsUrl : context.targetUrl),
 	};
-	return { check, outcome: contextOutcome(context) };
+	return { check, outcome };
 }
 
 function lower(value: unknown): string {

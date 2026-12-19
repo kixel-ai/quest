@@ -119,8 +119,8 @@ const landingFields = (number: number) => `{
 			nodes {
 				__typename
 				... on CheckRun {
-					databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: ${number})
-					checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } }
+					databaseId name status conclusion completedAt detailsUrl isRequired(pullRequestNumber: ${number})
+					checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } }
 				}
 				... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: ${number}) }
 			}

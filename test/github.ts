@@ -44,6 +44,12 @@ export type Pull = Issue & {
 		workflow?: string;
 		/** Whether that run is still going, so it may create more jobs. */
 		running?: boolean;
+		/** Raw CheckRun status for contradictory GitHub responses. */
+		status?: string;
+		/** Terminal timestamp returned with a conclusion. */
+		completedAt?: string | null;
+		/** Raw CheckSuite status for contradictory GitHub responses. */
+		suiteStatus?: string;
 	}[];
 	review: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
 	/** Oldest first; `commit` is the one a review was submitted on, the head by default. */
@@ -299,13 +305,19 @@ function contextPage(repo: Repo, pull: Pick<Pull, "runs">, after: unknown) {
 					// GitHub numbers runs as they are created.
 					databaseId: index + 1,
 					name: run.name,
-					status: "COMPLETED",
+					status: run.status ?? "COMPLETED",
 					conclusion: run.conclusion,
+					completedAt:
+						run.completedAt !== undefined
+							? run.completedAt
+							: run.status && run.status !== "COMPLETED"
+								? null
+								: "2026-12-19T20:00:00Z",
 					detailsUrl: run.url,
 					isRequired: (repo.required ?? []).includes(run.name),
 					checkSuite: {
 						databaseId: run.suite ?? null,
-						status: run.running ? "IN_PROGRESS" : "COMPLETED",
+						status: run.suiteStatus ?? (run.running ? "IN_PROGRESS" : "COMPLETED"),
 						app: { databaseId: run.app ?? ACTIONS_APP, slug: poster(run).replace(/\[bot\]$/, "") },
 						workflowRun: run.workflow
 							? { file: { path: run.workflow, repositoryName: `${repo.owner}/${repo.name}` } }

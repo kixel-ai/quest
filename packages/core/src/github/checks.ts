@@ -92,10 +92,24 @@ export function currentContexts<T extends RollupContext>(contexts: T[], runs: Wo
 	return latestContexts(contexts).filter((context) => !(cancelled(context) && replaced.has(suite(context))));
 }
 
+/** Whether GitHub has supplied enough terminal signals to treat a check run as completed. */
+function completedCheckRun(context: RollupContext): boolean {
+	if (context.__typename !== "CheckRun") return false;
+	if (context.status === "COMPLETED") return true;
+	const suite = context.checkSuite as { status?: unknown } | null | undefined;
+	return (
+		typeof context.conclusion === "string" &&
+		context.conclusion !== "" &&
+		typeof context.completedAt === "string" &&
+		context.completedAt !== "" &&
+		suite?.status === "COMPLETED"
+	);
+}
+
 /** Whether a context passed, failed, or is still pending. Neutral and skipped check runs pass. */
 export function contextOutcome(context: RollupContext): "passed" | "failing" | "pending" {
 	if (context.__typename === "CheckRun") {
-		if (context.status !== "COMPLETED") return "pending";
+		if (!completedCheckRun(context)) return "pending";
 		return PASSING.includes(String(context.conclusion).toUpperCase()) ? "passed" : "failing";
 	}
 	const state = String(context.state).toUpperCase();

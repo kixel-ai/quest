@@ -61,6 +61,26 @@ test("a commit status counts by its newest report, and on a tie the one listed l
 	expect(latestContexts([newest, tied])).toEqual([tied]);
 });
 
+test("reconciles a terminal conclusion when CheckRun status is contradictory", () => {
+	const base = {
+		__typename: "CheckRun",
+		status: "IN_PROGRESS",
+		completedAt: "2026-12-19T20:00:00Z",
+		checkSuite: { status: "COMPLETED", app: { databaseId: ACTIONS } },
+	};
+	for (const [conclusion, outcome] of [
+		["SUCCESS", "passed"],
+		["NEUTRAL", "passed"],
+		["SKIPPED", "passed"],
+		["FAILURE", "failing"],
+	] as const) {
+		expect(contextOutcome({ ...base, conclusion })).toBe(outcome);
+	}
+	expect(contextOutcome({ ...base, conclusion: null })).toBe("pending");
+	expect(contextOutcome({ ...base, conclusion: "SUCCESS", completedAt: null })).toBe("pending");
+	expect(contextOutcome({ ...base, conclusion: "SUCCESS", checkSuite: { status: "IN_PROGRESS" } })).toBe("pending");
+});
+
 test("outcomes follow GitHub's passing results", () => {
 	expect(["SUCCESS", "NEUTRAL", "SKIPPED"].map((c) => contextOutcome(run("x", 1, c)))).toEqual([
 		"passed",

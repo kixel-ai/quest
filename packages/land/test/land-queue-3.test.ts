@@ -409,6 +409,33 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			expect(pull.merged).toBe(true);
 		});
 
+		test("reconciles a terminal candidate CheckRun despite its contradictory status", async () => {
+			const { forge, pass } = queueSetup({ candidateChecks: [parseCandidateCheck("Queue")] });
+			requireQueue(forge);
+			const pull = forge.pull("Reconcile", { "reconcile.txt": "r\n" }, { pull: { runs: [] } });
+			const base = forge.main();
+			expect(await pass()).toEqual(["building 1"]);
+			const tip = queued(forge)!;
+			forge.repo.commitRuns = {
+				...forge.repo.commitRuns,
+				[tip]: [
+					{
+						name: "Queue",
+						conclusion: "SUCCESS",
+						url: "https://ci.test/q",
+						app: ACTIONS_APP,
+						status: "IN_PROGRESS",
+						completedAt: "2026-12-19T20:00:00Z",
+						suiteStatus: "COMPLETED",
+					},
+				],
+			};
+			expect(await pass()).toEqual(["landed 1"]);
+			expect(forge.main()).toBe(tip);
+			expect(pull.merged).toBe(true);
+			expect(forge.main()).not.toBe(base);
+		});
+
 		for (const conclusion of ["SKIPPED", "NEUTRAL", "FAILURE"] as const)
 			test(`a candidate-only check concluding ${conclusion.toLowerCase()} on the candidate tip drops the pick and never advances the base`, async () => {
 				const { forge, queue, pass } = queueSetup({ candidateChecks: [parseCandidateCheck("Queue")] });
@@ -419,7 +446,15 @@ describe("the watcher's own batch-and-bisect queue", () => {
 				const tip = queued(forge)!;
 				reportContext(
 					forge,
-					{ name: "Queue", conclusion, url: "https://ci.test/q", app: ACTIONS_APP },
+					{
+						name: "Queue",
+						conclusion,
+						url: "https://ci.test/q",
+						app: ACTIONS_APP,
+						status: "IN_PROGRESS",
+						completedAt: "2026-12-19T20:00:00Z",
+						suiteStatus: "COMPLETED",
+					},
 					tip,
 					conclusion === "FAILURE" ? "FAIL queue\n" : "",
 				);
