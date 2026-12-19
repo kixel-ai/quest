@@ -101,9 +101,18 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 		await Promise.all(
 			entries.map(async ([key, sql]) => {
 				data[key] = await query(sql, params).catch((error: unknown) => {
-					if (page !== "attention" || key !== "gaps") throw error;
-					console.error("Dashboard stream health read failed", error);
-					return null;
+					if (page === "attention" && key === "gaps") {
+						console.error("Dashboard stream health read failed", error);
+						return null;
+					}
+					if (
+						(page === "attention" && key === "modelThroughput") ||
+						(page === "models/spend" && key === "throughput")
+					) {
+						console.error("Dashboard throughput read failed", error);
+						return null;
+					}
+					throw error;
 				});
 			}),
 		);

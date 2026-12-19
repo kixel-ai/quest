@@ -482,6 +482,15 @@ function broken() {
 		issue("Stale PR", prLink(x.r, x.n, e(x.r) + " #" + x.n), `${age(x.u)} since update · ${title(x.t)}`);
 	if (D.stalePRs[0]?.total > D.stalePRs.length)
 		issue("Stale PRs", "Over 7 days", `Showing the oldest ${D.stalePRs.length} of ${num(D.stalePRs[0].total)}`);
+	if (D.modelThroughput === null)
+		issue("Throughput", navLink("#models/spend", "Models"), "Model throughput unavailable");
+	for (const x of D.modelThroughput ?? [])
+		if (x.degraded)
+			issue(
+				"Model throughput",
+				navLink("#models/spend", e(x.m)),
+				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${x.rp == null ? "—" : duration(x.rp / 1000)} · ${x.since ? "degraded " + age(x.since) : "onset unknown"} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
+			);
 	for (const [i, h] of hosts.entries()) {
 		const alerts = [...(h.alerts ?? [])];
 		if (h.s === "missing" || h.s === "stale" || h.s === "no heartbeat")
@@ -1457,6 +1466,73 @@ function modelSpend() {
 			: empty("No model spend recorded."),
 	);
 }
+function modelThroughput() {
+	if (D.throughput === null)
+		return panel("Throughput & duration · 2h vs prior 7d", empty("Model throughput unavailable."));
+	const rows = D.throughput ?? [];
+	const sparkline = (x) => {
+		const values = new Map(
+			(x.trend ?? []).map(([at, value]) => [
+				Math.floor(utc(at) / (day / 24)),
+				value == null ? null : Number(value),
+			]),
+		);
+		const end = Math.floor(now / (day / 24));
+		return chart(
+			Array.from({ length: 168 }, (_, i) => values.get(end - 167 + i) ?? null),
+			"blue",
+		);
+	};
+
+	const body =
+		(rows.length
+			? table(
+					[
+						"Model",
+						'<span class="trend-label">Trend</span>',
+						"Status",
+						"Recent tok/active s",
+						"Baseline",
+						"Recent p50/p90",
+						"Baseline p50/p90",
+						"Reviewing p50/p90",
+						"Baseline reviewing p50/p90",
+						"Freshness",
+						"Sessions",
+					],
+					rows.map((x) => [
+						e(x.m),
+						`<div class="mini">${sparkline(x)}</div>`,
+						x.degraded
+							? pill("Attention", "red")
+							: x.status === "insufficient-data"
+								? pill("Insufficient data", "gold")
+								: "OK",
+						num(x.rt),
+						num(x.bt),
+						duration(x.rp == null ? null : x.rp / 1000) +
+							" / " +
+							duration(x.r90 == null ? null : x.r90 / 1000),
+						duration(x.bp == null ? null : x.bp / 1000) +
+							" / " +
+							duration(x.b90 == null ? null : x.b90 / 1000),
+						duration(x.rrp == null ? null : x.rrp / 1000) +
+							" / " +
+							duration(x.rrp90 == null ? null : x.rrp90 / 1000),
+						duration(x.brrp == null ? null : x.brrp / 1000) +
+							" / " +
+							duration(x.brrp90 == null ? null : x.brrp90 / 1000),
+						x.fresh ? age(x.fresh) : "—",
+						num(x.rn) + " / " + num(x.bn),
+					]),
+				)
+			: empty("No model throughput data.")) +
+		note(
+			"Token-weighted output throughput. The baseline excludes the recent two hours. Models need at least 10 sessions in both windows before degradation is flagged.",
+		);
+	return panel("Throughput & duration · 2h vs prior 7d", body);
+}
+
 function wastedSpend() {
 	const prefix = price === "c" ? "sub_" : "";
 	const amount = (x, field, flag) => {
@@ -1533,6 +1609,7 @@ function budget() {
 			pricingGaps(tot, range) +
 			chartPair("cost", "sessions") +
 			modelSpend() +
+			modelThroughput() +
 			pools() +
 			panel(
 				"Cost by repository",

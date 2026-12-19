@@ -35,6 +35,9 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
     FROM ui_ingestion_health
     WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`;
+const modelThroughput = `SELECT model m,status,toBool(status='degraded') degraded,degraded_since since,recent_sessions rn,baseline_sessions bn,recent_throughput rt,baseline_throughput bt,recent_p50 rp,recent_p90 r90,recent_reviewing_p50 rrp,recent_reviewing_p90 rrp90,baseline_reviewing_p50 brrp,baseline_reviewing_p90 brrp90,baseline_p50 bp,baseline_p90 b90,latest_at fresh,top_hosts hosts,hourly_trend trend FROM v_model_throughput ORDER BY status='degraded' DESC,model`;
+const modelThroughputAttention = `SELECT model m,toBool(status='degraded') degraded,degraded_since since,recent_throughput rt,baseline_throughput bt,recent_p50 rp,top_hosts hosts FROM v_model_throughput WHERE status='degraded' ORDER BY model`;
+
 const plans = `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
       tupleElement(t, 1) u, tupleElement(t, 2) r, tupleElement(t, 3) m
     FROM subscription_quota_samples
@@ -170,6 +173,7 @@ const attention = {
  FROM v_open_prs WHERE repository IN ${admitted} AND updated_at<now64(3)-INTERVAL 7 DAY ORDER BY updated_at LIMIT 10`,
 	hosts: beats,
 	gaps,
+	modelThroughput: modelThroughputAttention,
 	repoSummary,
 	recentSessions: `WITH arrayFirst(x -> isNotNull(x.model) AND (isNull(s.model) OR x.model=s.model),s.models) AS fallback
  SELECT shown r,role,coalesce(s.model,fallback.model) AS model,
@@ -238,6 +242,7 @@ export const pages = {
     FROM ui_spend
     WHERE days=30 AND day>=toDate(now(), 'UTC')-14 AND day<toDate(now(), 'UTC')
     GROUP BY model,day ORDER BY day DESC ${readerLimit}`,
+		throughput: modelThroughput,
 		prices: `${prices} ${readerLimit}`,
 		changes: `${changes} ${readerLimit}`,
 		budget: `SELECT toDate(start) x,count() n

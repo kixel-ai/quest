@@ -320,3 +320,78 @@ test("experiment cards show empty arms, surface metrics and differences from the
 	])
 		expect(html).toContain(s);
 });
+
+test("Models & Spend renders model throughput trends and sparse status", async () => {
+	const { html } = await render("#models/spend", {
+		"models/spend": {
+			throughput: [
+				{
+					m: "model-a",
+					status: "insufficient-data",
+					degraded: false,
+					rn: 2,
+					bn: 12,
+					rt: 10,
+					bt: 20,
+					rp: 1000,
+					r90: 2000,
+					bp: 1100,
+					b90: 2200,
+					rrp: null,
+					rrp90: null,
+					brrp: null,
+					brrp90: null,
+					fresh: new Date().toISOString(),
+					trend: [[new Date().toISOString(), 10]],
+				},
+			],
+		},
+	});
+	expect(html).toContain("trend-label");
+	expect(html).toContain("model-a");
+	expect(html).toContain("Insufficient data");
+	expect(html).toContain("<svg");
+});
+
+test("Attention renders degraded and unavailable throughput states", async () => {
+	const degraded = await render("#attention", {
+		attention: {
+			modelThroughput: [{ m: "model-a", degraded: true, rt: 1, bt: 10, rp: 1000, since: null, hosts: [] }],
+		},
+	});
+	expect(degraded.html).toContain("Model throughput");
+	expect(degraded.html).toContain("model-a");
+	const unavailable = await render("#attention", { attention: { modelThroughput: null } });
+	expect(unavailable.html).toContain("Model throughput unavailable");
+});
+
+test("Models & Spend renders reviewing durations and unavailable throughput", async () => {
+	const { html } = await render("#models/spend", {
+		"models/spend": {
+			throughput: [
+				{
+					m: "model-a",
+					status: "ok",
+					degraded: false,
+					rn: 10,
+					bn: 10,
+					rt: 10,
+					bt: 20,
+					rp: 1000,
+					r90: 2000,
+					bp: 1100,
+					b90: 2200,
+					rrp: 3000,
+					rrp90: 4000,
+					brrp: 5000,
+					brrp90: 6000,
+					fresh: new Date().toISOString(),
+					trend: [],
+				},
+			],
+		},
+	});
+	expect(html).toContain("5s");
+	const unavailable = await render("#models/spend", { "models/spend": { throughput: null } });
+	expect(unavailable.html).toContain("Model throughput unavailable");
+});
