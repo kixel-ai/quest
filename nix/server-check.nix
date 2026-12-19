@@ -125,7 +125,6 @@ runCommand "kixel-quest-server-check"
     wait $server || true
     start
     grep -q "^schema is current" $log || fail "the restart found the schema out of date"
-    # The backfill's entry point loads and parses its arguments.
     refused=$(kixel-quest-sync-tree --bogus 2>&1 || true)
     [[ $refused == *"Usage: kixel-quest-sync-tree"* ]] || fail "sync-tree accepted --bogus: $refused"
     # As does the breakage override's, so every entry point's imports resolve in the package.

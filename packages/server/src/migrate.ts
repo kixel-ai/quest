@@ -145,21 +145,26 @@ export async function migrate(
 	);
 	const schema = list.find((migration) => migration.version === 1);
 	if (schema === undefined) throw new Error("migration 0001_schema.sql is missing");
-	const legacyTip = done.size === PRE_SQUASH_VERSION && done.get(PRE_SQUASH_VERSION) === PRE_SQUASH_CHECKSUM;
+	const legacyTip =
+		done.size === PRE_SQUASH_VERSION &&
+		done.get(PRE_SQUASH_VERSION) === PRE_SQUASH_CHECKSUM &&
+		done.get(1) !== schema.checksum;
 	const interruptedLegacyRewrite =
-		done.get(1) === schema.checksum && done.get(PRE_SQUASH_VERSION) === PRE_SQUASH_CHECKSUM;
-	if (interruptedLegacyRewrite)
-		throw new Error("schema_migrations contains an interrupted legacy rewrite; repair it before restarting");
+		done.size === PRE_SQUASH_VERSION &&
+		done.get(1) === schema.checksum &&
+		done.get(PRE_SQUASH_VERSION) === PRE_SQUASH_CHECKSUM;
 	const applied: number[] = [];
-	if (legacyTip) {
-		await exec(
-			db,
-			`INSERT INTO schema_migrations (version, name, checksum) VALUES (1, '${schema.name}', '${schema.checksum}')`,
-		);
+	if (legacyTip || interruptedLegacyRewrite) {
+		if (legacyTip) {
+			await exec(
+				db,
+				`INSERT INTO schema_migrations (version, name, checksum) VALUES (1, '${schema.name}', '${schema.checksum}')`,
+			);
+			applied.push(1);
+		}
 		await exec(db, "ALTER TABLE schema_migrations DELETE WHERE version > 1 SETTINGS mutations_sync = 1");
 		done.clear();
 		done.set(1, schema.checksum);
-		applied.push(1);
 	} else {
 		for (const [version, checksum] of done) {
 			const migration = list.find((m) => m.version === version);

@@ -276,7 +276,7 @@ test("rebaselining a pre-squash ledger preserves pulls and drops dead tables", a
 	}
 });
 
-test("an interrupted legacy ledger fails closed before replaying schema", async () => {
+test("an interrupted legacy ledger completes its rewrite", async () => {
 	const legacyServer = await startClickHouse();
 	try {
 		const legacyDb = { ...legacyServer.admin, database: DATABASE };
@@ -300,29 +300,40 @@ test("an interrupted legacy ledger fails closed before replaying schema", async 
 				checksum: index === 64 ? PRE_SQUASH_CHECKSUM : "0".repeat(64),
 			})),
 		]);
-		await expect(migrate(legacyServer.admin, PASSWORD)).rejects.toThrow(/interrupted legacy rewrite/);
+		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({ applied: [2] });
 		expect(
 			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
 		).toEqual(before);
+		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual([{ version: 1 }, { version: 2 }]);
 	} finally {
 		await legacyServer.stop();
 	}
 });
 
-test("legacy shell groups stay materialized and their refreshed views remain available", async () => {
+test("legacy shell views stay absent while shell groups remain materialized", async () => {
 	expect(
 		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
-			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups')`),
-	).toEqual([
-		{ name: "ui_shell_cpu" },
-		{ name: "ui_shell_exits" },
-		{ name: "v_shell_cpu" },
-		{ name: "v_shell_groups" },
-	]);
+			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups', 'ui_reviewers')`),
+	).toEqual([]);
 	expect(
 		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
 			FROM sessions FINAL ARRAY JOIN shell_groups AS g WHERE session = 'legacy-host-metrics'`),
 	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
+});
+
+test("replaying the clean schema on populated tables is a no-op", async () => {
+	const beforeRows = await rows(db, "SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session");
+	const snapshot = async () => ({
+		columns: await rows(db, `SELECT table, name, type, default_kind, default_expression, comment
+			FROM system.columns WHERE database = currentDatabase() AND table != 'schema_migrations' AND table NOT LIKE '.inner_id.%' ORDER BY table, name`),
+		tables: await rows(db, `SELECT name, create_table_query FROM system.tables
+			WHERE database = currentDatabase() AND name != 'schema_migrations' AND name NOT LIKE '.inner_id.%' ORDER BY name`),
+	});
+	const before = await snapshot();
+	for (const statement of statements(readFileSync(join(import.meta.dir, "..", "migrations/0001_schema.sql"), "utf8")))
+		await exec(db, statement);
+	expect(await rows(db, "SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session")).toEqual(beforeRows);
+	expect(await snapshot()).toEqual(before);
 });
 
 test("the consolidated schema migration can run twice", async () => {

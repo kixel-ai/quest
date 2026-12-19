@@ -31,7 +31,6 @@ stdenvNoCC.mkDerivation {
       ../packages/core
       ../packages/protocol/src
       ../packages/protocol/package.json
-      ../packages/server/src/shared
       ../assets
     ];
   };

@@ -5,7 +5,7 @@
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews, merges and transcripts. The preflight list is advisory: every post checks admission anew before the first insert.
+// reviews and merges. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
 	INGEST,
@@ -325,7 +325,6 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	if (body === null) return refuse(413, `the body is over ${limit} bytes; post less at once`);
 	let parsed: Post | string;
 	try {
-		// Refused rather than decoded with replacements, which would shift a transcript's byte offsets.
 		const value: unknown = JSON.parse(UTF8.decode(body));
 		const now = config.now();
 		parsed =

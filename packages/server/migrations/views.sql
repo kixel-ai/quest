@@ -387,12 +387,6 @@ SELECT
 FROM sessions FINAL
 COMMENT 'One row per agent session, with wait totals by kind (ms)';
 
-CREATE OR REPLACE VIEW v_shell_groups AS
-SELECT host, harness, session, parent, repository, s.pulls AS pulls,
-	g.group_id AS group_id, g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls AS calls,
-	arrayMin(arrayMap(c -> c.start, g.calls)) AS first_start,
-	arrayMax(arrayMap(c -> c.end, g.calls)) AS last_end
-FROM sessions AS s FINAL ARRAY JOIN shell_groups AS g;
 
 -- Effective API-value-per-dollar multipliers on $200/mo subscriptions (Claude Ultra, ChatGPT Pro 20x, Google AI
 -- Ultra 20x), from https://mypriors.com/subsidies (2026-12-12). Models not listed yield NULL in subscription-effective
@@ -646,43 +640,6 @@ COMMENT 'Session telemetry with the completeness of its recorded price';
 
 -- A historical copy names only its session's calls. Identical boundaries and CPU prove a common group only
 -- within a common session tree. A missing ancestor is still a named parent; cycles cannot prove a common root.
-CREATE OR REPLACE VIEW v_shell_cpu AS
-WITH RECURSIVE
-	ancestry AS (
-		SELECT host, harness, session, first_start, last_end, assumeNotNull(cpu_ms) AS cpu_ms,
-			parent AS next_parent, [session] AS lineage
-		FROM v_shell_groups
-		WHERE shared AND group_id IS NULL AND cpu_ms IS NOT NULL AND first_start >= now64(3) - INTERVAL 30 DAY
-		UNION ALL
-		SELECT a.host, a.harness, a.session, a.first_start, a.last_end, a.cpu_ms, s.parent,
-			arrayPushBack(a.lineage, s.session)
-		FROM ancestry AS a
-		INNER JOIN sessions AS s FINAL ON s.host = a.host AND s.harness = a.harness AND s.session = a.next_parent
-		WHERE NOT has(a.lineage, s.session)
-	),
-	roots AS (
-		SELECT host, harness, session, first_start, last_end, cpu_ms,
-			argMax(if(next_parent IS NULL, lineage[-1], assumeNotNull(next_parent)), length(lineage)) AS root_session,
-			argMax(has(lineage, ifNull(next_parent, '')), length(lineage)) AS cycle
-		FROM ancestry GROUP BY host, harness, session, first_start, last_end, cpu_ms
-	),
-	legacy AS (
-		SELECT host, first_start, cpu_ms, count() AS copies,
-			if(uniqExact(session) > 1 AND NOT cycle, 'deduplicated', 'historical shared (ambiguous)') AS attribution
-		FROM roots GROUP BY host, harness, root_session, first_start, last_end, cpu_ms, cycle
-	),
-	-- A union inside a CTE: ClickHouse 26.8 loses a recursive CTE's scope in a top-level UNION ALL branch.
-	parts AS (
-		SELECT host, min(first_start) AS start, max(g.cpu_ms) AS cpu_ms, 'deduplicated' AS attribution, count() AS copies
-		FROM v_shell_groups AS g WHERE group_id IS NOT NULL AND g.cpu_ms IS NOT NULL AND first_start >= now64(3) - INTERVAL 30 DAY
-		GROUP BY host, group_id
-		UNION ALL
-		SELECT host, first_start, cpu_ms, 'deduplicated', 1
-		FROM v_shell_groups WHERE NOT shared AND group_id IS NULL AND cpu_ms IS NOT NULL AND first_start >= now64(3) - INTERVAL 30 DAY
-		UNION ALL
-		SELECT host, first_start, cpu_ms, attribution, copies FROM legacy
-	)
-SELECT host, start, cpu_ms, attribution, copies FROM parts;
 
 CREATE OR REPLACE VIEW ui_host_overview AS
 SELECT days, if(days = 30, toStartOfDay(h.hour), h.hour) AS hour, host,
@@ -722,12 +679,6 @@ ARRAY JOIN [1, 7, 30] AS days
 WHERE start >= now64(3) - toIntervalDay(days) AND start <= now64(3)
 GROUP BY days, host, context, repository, pulls, kind, command, recipe, task, crate, reason;
 
-CREATE OR REPLACE VIEW ui_shell_cpu AS
-SELECT days, host, attribution, count() AS groups, sum(copies) AS recorded_copies,
-	sum(cpu_ms) / 3600000 AS cpu_hours
-FROM v_shell_cpu ARRAY JOIN [1, 7, 30] AS days
-WHERE start >= now64(3) - toIntervalDay(days) AND start <= now64(3)
-GROUP BY days, host, attribution;
 
 -- one whose round no post holds takes its own post's ID, else the name's holder when it was read. A finding reposted
 -- under the new name (`quest review --accept`) keeps its latest copy, whose path and starting line it carries.
@@ -1139,82 +1090,7 @@ GROUP BY days, hour, id, repository, base
 COMMENT 'Queue outcomes and durations by previous state, hourly or daily over 30 days';
 
 -- 0023's ui_reviewers with subscription-effective cost alongside API list-price cost.
-CREATE OR REPLACE VIEW ui_reviewers AS
-WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
-	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
-	(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
-posted AS (
-	SELECT repository, number, harness, session, round,
-		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id
-	FROM review_rounds FINAL
-), outcomes AS (
-	SELECT multiIf(p.id != 0, p.id, o.repository_id != 0, o.repository_id,
-			tupleElement(arrayLast(x -> tupleElement(x, 1) <= o.named_at, aliases[o.repository]), 2)) AS id,
-		if(id = 0, o.repository, '') AS unresolved, o.number AS number, o.harness AS harness, o.session AS session,
-		o.round AS round, o.finding AS finding, argMax(o.outcome, o.ingested_at) AS outcome
-	FROM finding_outcomes AS o FINAL
-	LEFT JOIN posted AS p ON (p.repository, p.number, p.harness, p.session, p.round)
-		= (o.repository, o.number, o.harness, o.session, o.round)
-	GROUP BY id, unresolved, number, harness, session, round, finding
-), by_round AS (
-	SELECT id, unresolved, number, harness, session, round, count() AS settled,
-		countIf(outcome = 'fixed') AS fixed, countIf(outcome = 'refuted') AS refuted
-	FROM outcomes GROUP BY id, unresolved, number, harness, session, round
-), rounds AS (
-	SELECT *, multiIf(id = 0, repository, mapContains(names, id), names[id],
-			holders[repository] IN (0, id), repository, concat(repository, ' (id ', toString(id), ')')) AS shown,
-		count() OVER (PARTITION BY harness, session) AS session_rounds,
-		count() OVER (PARTITION BY harness, session, id, unresolved) AS repository_rounds,
-		count() OVER (PARTITION BY harness, session, id, unresolved, number) AS pull_rounds
-	FROM v_review_rounds
-), reviewing AS (
-	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-		if(id = 0, repository, '') AS unresolved
-	FROM v_priced_sessions WHERE notEmpty(parent) AND role = 'reviewing'
-), children AS (
-	SELECT harness, assumeNotNull(parent) AS reviewer, id, unresolved, number, sum(cost / length(pulls)) AS cost,
-		min(cost_complete) AS cost_complete
-	FROM reviewing ARRAY JOIN pulls AS number
-	GROUP BY harness, reviewer, id, unresolved, number
-), unscoped AS (
-	SELECT harness, assumeNotNull(parent) AS reviewer, id, unresolved, sum(cost) AS cost, min(cost_complete) AS cost_complete
-	FROM reviewing WHERE empty(pulls)
-	GROUP BY harness, reviewer, id, unresolved
-)
-SELECT r.shown AS repository, s.size AS size, r.harness AS harness, r.model AS model, r.effort AS effort,
-	r.seat AS seat, uniqExact((r.id, r.unresolved, r.number)) AS pr_count, sum(r.findings) AS finding_count, sum(o.fixed) AS fixed,
-	sum(o.refuted) AS refuted, sum(o.settled) AS settled,
-	countIf(s.session = '' OR NOT s.cost_complete OR (c.reviewer != '' AND NOT c.cost_complete)
-		OR (u.reviewer != '' AND NOT u.cost_complete)) AS incomplete_rounds,
-	sum(s.cost / r.session_rounds + c.cost / r.pull_rounds + u.cost / r.repository_rounds) AS cost,
-	if(mapContains(multipliers, r.model), cost / multipliers[r.model], NULL) AS sub_cost
-FROM rounds AS r LEFT JOIN by_round AS o USING (id, unresolved, number, harness, session, round)
-LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
-LEFT JOIN children AS c ON c.harness = r.harness AND c.reviewer = r.session AND c.id = r.id
-	AND c.unresolved = r.unresolved AND c.number = r.number
-LEFT JOIN unscoped AS u ON u.harness = r.harness AND u.reviewer = r.session AND u.id = r.id
-	AND u.unresolved = r.unresolved
-GROUP BY repository, size, harness, model, effort, seat
-COMMENT 'Dashboard: lifetime reviewer rounds, findings, outcomes, API list-price cost, and $200 subscription-effective cost per repository and seat';
 
-CREATE OR REPLACE VIEW ui_shell_exits AS
-WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
-	(SELECT names FROM v_repository_lookup) AS names
-SELECT days, host, id AS repository_id,
-	multiIf(id = 0, unresolved, mapContains(names, id), names[id], concat(argMax(posted, call.start), ' (id ', toString(id), ')'))
-		AS repository,
-	call.command AS command, count() AS calls, count(call.exit) AS measured_exits, countIf(call.exit != 0) AS nonzero_exits
-FROM (
-	SELECT s.host AS host, s.repository AS posted,
-		if(s.repository_id != 0, s.repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= s.named_at, aliases[s.repository]), 2)) AS id,
-		if(id = 0, posted, '') AS unresolved, g.calls AS group_calls
-	FROM sessions AS s FINAL ARRAY JOIN shell_groups AS g
-)
-ARRAY JOIN group_calls AS call
-ARRAY JOIN [1, 7, 30] AS days
-WHERE call.start >= now64(3) - toIntervalDay(days) AND call.start <= now64(3)
-GROUP BY days, host, id, unresolved, command
-COMMENT 'Dashboard: shell calls and exits per window, host, repository ID and command';
 
 -- Each breakage report with the repository IDs its names resolve to at `named_at`, unless the report carried them.
 -- A report is pending until evidence resolves every repository it names, then admitted only while the App holds its
