@@ -3242,17 +3242,21 @@ The command exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
 seats or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
-rejected, at its usage limit or rate limit, or unable to run on this host, or
+rejected, at its usage limit, a rate limit, or capacity, or unable to run on this host, or
 failing any other way but a policy refusal once another model was passed over,
 and 1 for other failures. A reviewer named with `--harness`, `--model`, or `--effort` that
 cannot run prints its own error, such as
 `error: <harness> hit its usage limit; resets <time>`, where `<time>` is the
-reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none;
+reset as an ISO 8601 UTC timestamp, or `unknown` when the CLI named none,
+`hit a rate limit` for a provider rate limit, `reported <model> at capacity`
+for a model the provider has no capacity for, or `gave up retrying a 429, a
+usage limit or throttle` for a gateway's 429 Codex gave up on;
 otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
-and Codex counts the first 429 it gives up on as the limit for a gateway set by
+and Codex counts the first 429 it gives up on, which may be the pool's limit or a
+throttle, as passing the seat over for a gateway set by
 `OPENAI_BASE_URL` or `openai_base_url`, or a custom `model_provider`, ending the
 turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.

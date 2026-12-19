@@ -23,4 +23,3 @@ Implementation notes:
 ## Related
 
 - [Replace runSeats abort-and-restart with live per-seat failover in quest review](/quest/m0/review-live-seat-failover.md) - sibling `quest review` seat-scheduling work
-- [Distinguish Codex capacity and ambiguous RETRIED_429 errors from usage limits in quest review](/quest/m0/review-codex-capacity-classifier.md) - sibling `quest review` error-classifier work

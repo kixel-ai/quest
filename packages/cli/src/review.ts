@@ -72,7 +72,17 @@ import {
 } from "./harness";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
-import { AGY_LIMIT, LIMIT, RATE_LIMITED, RETRIED_429, agyReset, agyRetry, codexReset, retryAfter } from "./limit";
+import {
+	AGY_LIMIT,
+	CAPACITY,
+	LIMIT,
+	RATE_LIMITED,
+	RETRIED_429,
+	agyReset,
+	agyRetry,
+	codexReset,
+	retryAfter,
+} from "./limit";
 import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
 	ADVICE,
@@ -193,8 +203,15 @@ export class UnrunError extends ReviewerUnavailableError {
 }
 
 /**
- * The reviewer's account hit its usage limit on `model`, which resets at `until` (epoch milliseconds) if the CLI named
- * it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry or Antigravity's
+ * Why a model cannot run for now: the account's usage limit or key balance, a provider rate limit such as a shared
+ * org's TPM, the provider out of capacity for the model, or a 429 a gateway's CLI gave up retrying, which may be
+ * either the pool's usage limit or a throttle.
+ */
+export type LimitKind = "usage" | "rate" | "capacity" | "retried";
+
+/**
+ * The reviewer could not run `model` for a {@link LimitKind} reason until `until` (epoch milliseconds), if the CLI
+ * named it. `retry` is when a transient rate limit, as a shared org's TPM the CLI did not already retry or Antigravity's
  * throttle, lets the same turn run again; null for any other limit.
  */
 export class ReviewLimitError extends ReviewerUnavailableError {
@@ -203,9 +220,19 @@ export class ReviewLimitError extends ReviewerUnavailableError {
 		readonly until: number | null,
 		readonly model: string,
 		readonly retry: number | null = null,
+		readonly kind: LimitKind = "usage",
 	) {
 		const resets = until === null ? "unknown" : new Date(until).toISOString().replace(/\.\d{3}Z$/, "Z");
-		super(harness, `usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`);
+		const [reason, message] = {
+			usage: [`usage limit, resets ${resets}`, `${harness} hit its usage limit; resets ${resets}`],
+			rate: [`rate limit, resets ${resets}`, `${harness} hit a rate limit; resets ${resets}`],
+			capacity: ["at capacity", `${harness} reported ${model} at capacity`],
+			retried: [
+				`retried 429, resets ${resets}`,
+				`${harness} gave up retrying a 429, a usage limit or throttle; resets ${resets}`,
+			],
+		}[kind];
+		super(harness, reason, message);
 	}
 }
 
@@ -1192,7 +1219,7 @@ interface Reply {
 	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
 	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
-	limited?: { until: number | null; outranksLogin: boolean; retry?: number };
+	limited?: { until: number | null; outranksLogin: boolean; retry?: number; kind?: LimitKind };
 	/** Each file read the turn finished, by the path as the CLI gave it, where the CLI reports its reads, as agy does. */
 	reads?: { path: string; read: boolean }[];
 }
@@ -1568,20 +1595,29 @@ const codex: Reviewer = {
 				// The turn's own error settles it first: a limit or rate limit there, even one quoting a 401, else a
 				// credential refusal there, before any earlier attempt's message left on stderr.
 				const now = new Date();
-				const explicit = LIMIT.test(own) || RATE_LIMITED.test(own);
+				const rate = RATE_LIMITED.test(own) && !LIMIT.test(own);
+				const explicit = LIMIT.test(own) || rate;
 				// Only a rate limit, never a usage limit or cooldown, that Codex gave up on at once may run again.
-				const retry = RATE_LIMITED.test(own) && !LIMIT.test(own) && !retried ? retryAfter(own, now) : null;
+				const retry = rate && !retried ? retryAfter(own, now) : null;
+				// Codex already retried a model at capacity, which names no reset and leaves other models free.
 				const limited: Reply["limited"] =
 					explicit || LIMIT.test(failure)
 						? {
 								until: codexReset(own, now) ?? retryAfter(own, now) ?? codexReset(stderr, now),
 								outranksLogin: explicit || !LOGINS.codex.unauthorized.test(own),
 								...(retry !== null && { retry }),
+								kind: rate ? "rate" : "usage",
 							}
-						: route !== undefined && RETRIED_429.test(failure)
-							? // A model message proves the gateway accepted this login despite startup 401s.
-								{ until: null, outranksLogin: reply !== undefined && RETRIED_429.test(own) }
-							: undefined;
+						: CAPACITY.test(own)
+							? { until: null, outranksLogin: true, kind: "capacity" }
+							: route !== undefined && RETRIED_429.test(failure)
+								? {
+										until: codexReset(own, now),
+										// A model message proves the gateway accepted this login despite startup 401s.
+										outranksLogin: reply !== undefined && RETRIED_429.test(own),
+										kind: "retried",
+									}
+								: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
 		};
@@ -2587,7 +2623,11 @@ const agy: Reviewer = {
 					if (!AGY_LIMIT.test(failure)) return undefined;
 					const now = new Date();
 					const retry = agyRetry(failure, now);
-					return { until: agyReset(failure, now), outranksLogin: false, ...(retry !== null && { retry }) };
+					return {
+						until: agyReset(failure, now),
+						outranksLogin: false,
+						...(retry !== null && { retry, kind: "rate" as const }),
+					};
 				};
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
 				const cached = sum("cache_read_tokens");
@@ -3126,6 +3166,9 @@ const LOGIN_ERROR =
 const POLICY =
 	/^(?:(?:API Error:|Error|HTTP|unexpected status)\s*403\b|403 Forbidden|permission_denied|content[_ -]policy[_ -]violation|(?:request|prompt) (?:was )?blocked by (?:the )?content policy)/i;
 
+const limitError = (harness: HarnessName, model: string, limited: NonNullable<Reply["limited"]>) =>
+	new ReviewLimitError(harness, limited.until, model, limited.retry ?? null, limited.kind);
+
 /** Why a turn failed: a policy refusal, logged out, at its usage limit, or the CLI's own error. */
 function failure(
 	cli: Cli,
@@ -3148,12 +3191,10 @@ function failure(
 	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
 	// cooldown whose output also carries an earlier "401 Unauthorized".
 	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited?.outranksLogin)
-		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
+	if (reply.limited?.outranksLogin) return limitError(cli.harness, model, reply.limited);
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited)
-		return new ReviewLimitError(cli.harness, reply.limited.until, model, reply.limited.retry ?? null);
+	if (reply.limited) return limitError(cli.harness, model, reply.limited);
 	// Neither stderr nor model output, which may hold credentials, only how the CLI ended and where.
 	if (reply.noResult)
 		return new ReviewFailure(`${call.argv[0]} printed no result in the ${phase} phase (${ended(exit)})`);

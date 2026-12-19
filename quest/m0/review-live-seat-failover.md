@@ -24,5 +24,4 @@ Implementation notes:
 
 ## Related
 
-- [Distinguish Codex capacity and ambiguous RETRIED_429 errors from usage limits in quest review](/quest/m0/review-codex-capacity-classifier.md) - sibling `quest review` classifier work
 - [Retry a single transient reviewer crash or missing result once in-process in quest review](/quest/m0/review-transient-seat-retry.md) - sibling `quest review` retry work
