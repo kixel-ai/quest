@@ -4692,7 +4692,7 @@ async function reviewHead(
 		);
 	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
 	// slides the next checkpoint.
-	const checkpoint = held === null ? earlier : unlock(earlier, !asked);
+	const checkpoint = earlier.lockedTurns.length > 0 ? unlock(earlier, !asked && !options.own) : earlier;
 	const floor = higher(prior?.floor.level ?? SIZES[0], remoteFloor);
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
@@ -5007,7 +5007,15 @@ async function reviewHead(
 						: sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
 				for (const each of handBacks) each.accepted = options.accept!;
-				saveState(state(stored, tallies, kept, at === null ? unsent() : []));
+				saveState(
+					state(
+						stored,
+						tallies,
+						kept,
+						at === null ? unsent() : [],
+						options.accept !== undefined ? { ...checkpoint, scores: {} } : checkpoint,
+					),
+				);
 			},
 		};
 	}

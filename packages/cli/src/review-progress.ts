@@ -81,7 +81,7 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 		if (run.snapshot) {
 			const state = run.snapshot;
 			const turns = run.seats.map((s) => s.id);
-			const accepted = run.accepted && state.locked;
+			const accepted = run.accepted === true;
 			// Locks and answers can arrive in either order. A user's answer covers prior AFK
 			// use on that history, never a concurrent restart on an unrelated turn.
 			const answers = accepted ? [...(state.answered ?? []), ...turns] : (state.answered ?? []);
@@ -103,7 +103,7 @@ export function recover(local: Checkpoint, posted: Attempt[]) {
 			if (remaining) unlockedUntilRound = Math.max(unlockedUntilRound ?? 0, state.round + remaining);
 			if (state.round > round) {
 				round = state.round;
-				scores = { ...state.scores };
+				scores = run.accepted ? {} : { ...state.scores };
 			}
 			continue;
 		}
