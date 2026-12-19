@@ -22,7 +22,8 @@ import {
 
 import { type IngestToken, type Sender, bearer, match } from "./auth";
 import { type Connection, insert, rows as query } from "./shared/clickhouse";
-import { boundedBytes, json } from "./shared/http";
+
+import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";

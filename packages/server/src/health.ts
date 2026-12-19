@@ -7,7 +7,8 @@ import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";
 import type { RedeliveryState } from "./redelivery";
 import { type Connection, send } from "./shared/clickhouse";
-import { json, text } from "./shared/http";
+
+import { json, text } from "@kixel-ai/quest-protocol/http";
 
 /** How long the health queries may take together. */
 const TIMEOUT = 5_000;

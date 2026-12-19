@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { afkUnsure, branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
-import { boundedBytes, text } from "./http";
+import { boundedBytes, text } from "@kixel-ai/quest-protocol/http";
 import { releaseEvent } from "./releases";
 import { waitItem } from "./tree";
 import { issueEvent } from "./issues";
@@ -205,7 +205,7 @@ export async function handleWebhook(request: Request, config: Webhook) {
 }
 
 /** This server's filtered handling of a verified delivery: an error response, or null once applied. */
-async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<Response | null> {
+async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Promise<Response | null> {
 	const event = headers.get("x-github-event");
 	if (!event) return text(400, "missing GitHub event");
 	if (
@@ -215,7 +215,7 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 	) {
 		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");
-		const payload = object(JSON.parse(bytes.toString("utf8")));
+		const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
 		if (event === "workflow_job" || event === "workflow_run")
 			await workflowEvent(config.db, event, payload, delivery);
 		else if (event === "release") {
@@ -229,9 +229,9 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 			config.culprits();
 		}
 	} else if (event === "issues") {
-		await issueEvent(config.db, object(JSON.parse(bytes.toString("utf8"))));
+		await issueEvent(config.db, object(JSON.parse(new TextDecoder().decode(bytes))));
 	} else if (event === "repository") {
-		const payload = object(JSON.parse(bytes.toString("utf8")));
+		const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
 		// delivery when it is created, transferred or deleted. Seed even when recording names fails (such as a
 		// transfer's former-name lookup), which still fails the delivery so GitHub redelivers it.

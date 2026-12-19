@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import type { Verify } from "../src/access";
 import { GAPS, type HealthConfig, QUEUE_STALL_MINUTES, STREAM_STATUSES, classify, streamPolicy } from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
-import { json, text } from "../src/shared/http";
+
+import { json, text } from "@kixel-ai/quest-protocol/http";
 import { defaults, parameters, queries, type QueryId } from "./queries";
 import { type Page, pages } from "./pages";
 
