@@ -1099,6 +1099,9 @@ queue of its own: it tests up to `--batch-size` picks (default 8 with
 candidate build, lands them together once it passes, and bisects a failed
 candidate until one pick fails alone. A clean batch of N costs one build
 instead of N, and no build is ever thrown away for a predecessor's failure.
+A release-plz PR (head branch `release-plz-*` or `release-plz/*`) always
+builds and lands alone, ending any batch before it, so GitHub ties its release
+commit to that PR alone.
 The base keeps requiring the `quest land` context nobody reports, with the App
 as the ruleset's bypass actor, so GitHub never merges a pick itself and the
 watcher is the base's only writer outside an admin's emergency bypass.
