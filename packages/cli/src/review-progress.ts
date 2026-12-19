@@ -148,7 +148,7 @@ export function progressSql(pull: WrittenPull) {
  FROM verified WHERE carried_from IS NULL AND run != ''
  AND if(checkpoint IS NULL, review_order > 0, review_status != '')
 )
-SELECT toJSONString((r.head, r.run, r.outcome)) AS run, r.checkpoint AS checkpoint, r.level AS level, r.outcome AS outcome,
+SELECT toJSONString((r.head, r.run, r.outcome, r.base_sha, ifNull(r.review_status, ''))) AS run, r.checkpoint AS checkpoint, r.level AS level, r.outcome AS outcome,
  r.turn AS turn, r.s.seat AS seat, r.s.score AS score,
  toUInt32(length(r.s.open_findings)) AS findings, r.s.open_high_findings AS high,
  arrayFilter(d -> JSONExtractString(d, 'roundId') = r.turn

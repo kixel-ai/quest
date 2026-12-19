@@ -5070,7 +5070,10 @@ async function reviewHead(
 		head,
 		base,
 		sized,
-		postedCheckpoint: snapshot(initialGate),
+		postedCheckpoint: snapshot(
+			initialGate,
+			accepted !== undefined ? rounds.map((r) => `${r.reviewer}:${r.session}:${r.round}`) : [],
+		),
 		checkpoint: initialGate.lockedTurns.length > 0,
 		runSeat,
 		...(replay && { moved: replay }),

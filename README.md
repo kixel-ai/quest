@@ -3036,9 +3036,7 @@ may miss an older lock if the original records are gone.
 Each reviewed run saves the checkpoint round, lock, remaining authorized
 rounds, AFK use and seat scores for open findings. Unlocks name the reviewer
 turns they answer so concurrent locks survive retries and delayed posts.
-An acceptance saves the state before
-the pick. Recovery unlocks it only when the next GitHub review status after
-that post's interim failure confirms acceptance on the same diff.
+An acceptance saves the state before the pick. Recovery unlocks it from a verified `findings accepted` run with its locked checkpoint on the same diff. A single final GitHub status records each run.
 If a writer or progress lookup times out, loses its connection or returns HTTP
 5xx, Quest warns and uses local history for that lookup. A fresh host may miss
 a remote checkpoint or writer during the outage. Other failures, including
