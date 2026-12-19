@@ -292,6 +292,7 @@ fakes("a fresh checkout recovers multiple rounds from a moved acceptance and rep
 			"FAKE_REPLY",
 			JSON.stringify({
 				...JSON.parse(PASS),
+				score: findings.length ? 8 : 9,
 				findings,
 				decisions: [{ file: "src/lib.ts", line: 1, title, body: "Choose." }],
 			}),

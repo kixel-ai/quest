@@ -4,8 +4,8 @@
 import { ARMS as ARM_NAMES, type Arm } from "@kixel-ai/quest-core/core";
 import { type TranscriptSession, latestModel } from "./implementer";
 import { type Model, armEntry } from "./models";
-import { canonicalModel, type recorded } from "./models-record";
-import { type QueryDependencies, QueryUnavailableError, query, queryConfigured } from "./query";
+import { canonicalModel } from "./models-record";
+import { type QueryDependencies, query, reviewQuery } from "./query";
 
 /** One model's spend in one writing session on the PR, as the query returns it. */
 export interface WriterRow {
@@ -42,16 +42,21 @@ export interface WrittenPull {
  * session resolves to, so sessions under a former name count, or by the current name where none resolved.
  */
 export function writerSql(pull: WrittenPull): string {
+	return `SELECT harness, session, toString(start) AS start, arm, cohort, model, effort, cost / length(pulls) AS cost
+FROM v_writer_spend
+WHERE ${repositoryFilter(pull)} AND has(pulls, ${pull.number})
+ORDER BY start, session`;
+}
+
+/** Match a resolved GitHub repository or its unresolved name. */
+export function repositoryFilter(pull: WrittenPull) {
 	const repository = pull.repository.toLowerCase();
 	// The name is a GitHub owner and repository, which never hold a quote or backslash; refuse rather than escape.
 	if (!/^[a-z0-9._-]+\/[a-z0-9._-]+$/.test(repository)) throw new Error(`${repository} is not a repository name`);
 	if (!Number.isSafeInteger(pull.repositoryId) || pull.repositoryId < 1)
 		throw new Error(`${pull.repositoryId} is not a repository ID`);
 	if (!Number.isSafeInteger(pull.number) || pull.number < 1) throw new Error(`${pull.number} is not a PR number`);
-	return `SELECT harness, session, toString(start) AS start, arm, cohort, model, effort, cost / length(pulls) AS cost
-FROM v_writer_spend
-WHERE (id = ${pull.repositoryId} OR unresolved = '${repository}') AND has(pulls, ${pull.number})
-ORDER BY start, session`;
+	return `(id = ${pull.repositoryId} OR unresolved = '${repository}')`;
 }
 
 const nullable = (value: unknown, what: string): string | null => {
@@ -131,32 +136,20 @@ export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): Itera
 /**
  * The models of the writers a review of `pull` stays no weaker than: the latest turn of the session running it,
  * `turn`, read from its transcript, since a writer reviewing in the turn that pushed its head has not sent its record
- * yet; and every model the PR's writers spent on, as Kixel Quest records them. During a query outage, use the PR's
- * Implementer models instead. A host with no query token in its environment or `query.json` reads no record.
+ * yet; and every model the PR's writers spent on, as Kixel Quest records them.
+ * A host with no query token in its environment or `query.json` reads no record.
  */
 export async function knownWriters(
 	pull: WrittenPull | undefined,
 	turn: TranscriptSession | null,
-	deps: QueryDependencies & {
-		home: string;
-		pullModels: () => Promise<ReturnType<typeof recorded> | null | undefined>;
-		warn: (message: string) => void;
-	},
+	deps: QueryDependencies & { home: string; warn?: (line: string) => void },
 ): Promise<string[]> {
 	const models: string[] = [];
 	const latest = turn === null ? null : latestModel(turn, deps);
 	if (latest !== null) models.push(latest);
-	if (pull !== undefined && queryConfigured(deps.env)) {
-		try {
-			const writers = await readPullWriters(pull, deps);
-			if (writers !== null) models.push(...writers.models);
-		} catch (error) {
-			if (!(error instanceof QueryUnavailableError)) throw error;
-			deps.warn(`${error.summary}. Using the local transcript and the PR's ## Models for writer lookup.`);
-			for (const { fields } of (await deps.pullModels())?.implementers ?? []) {
-				if (fields !== null && fields.model !== "unknown") models.push(canonicalModel(fields.model));
-			}
-		}
+	if (pull !== undefined) {
+		const writers = pullWriters(parseWriterRows(await reviewQuery(writerSql(pull), deps)));
+		if (writers !== null) models.push(...writers.models);
 	}
 	return models;
 }

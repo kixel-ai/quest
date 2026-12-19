@@ -25,7 +25,7 @@ fakes("the review post counts both sides of renames and the reviewed checkpoint"
 		changedRules: true,
 		changedCodeowners: true,
 		changedGithub: true,
-		checkpoint: { round: 1, locked: false, remaining: 2, afkUnlocked: false, scores: { pick: 7 } },
+		checkpoint: { round: 1, locked: false, remaining: 0, afkUnlocked: false, scores: { pick: 7 } },
 	});
 });
 
@@ -96,9 +96,11 @@ fakes("repeating the first seat keeps the second seat's dispute under the same r
 		findings: [],
 	});
 	stubEnv("FAKE_CODEX_REPLY", clean);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs work.", findings: [FINDING] }));
 	const run = (...args: string[]) => quest("--root", repo, "review", "--size", "S", ...args);
 	const first = await run();
 	expect(first.code, first.stderr).toBe(0);
+	stubEnv("FAKE_REPLY", undefined);
 	const respond = () => run("--responses", join(repo, ".tmp/responses.md"));
 	write(repo, ".tmp/responses.md", "The test covers this.");
 	stubEnv("FAKE_DISPOSITION", "open");

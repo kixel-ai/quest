@@ -375,7 +375,7 @@ export function tiebreakPrompt(input: {
 	const opening =
 		input.disputes.length > 0
 			? "Two independent reviewers disagree on findings in this PR, so you act as both tiebreaker and adversarial advisor. "
-			: "This PR reached its Round 3 review checkpoint with open findings, so you act as adversarial advisor. ";
+			: "This PR reached its review stall checkpoint with open findings, so you act as adversarial advisor. ";
 	return [
 		...input.context,
 		input.quest === null

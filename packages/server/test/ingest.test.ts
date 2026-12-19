@@ -1,3 +1,4 @@
+import { postedProgress, progressSql } from "../../cli/src/review-progress";
 import { ciPost as questCiPost } from "../../cli/src/ci-post";
 import { heartbeat } from "../../cli/src/send";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -1572,7 +1573,14 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	const repository = "kixel-ai/quest";
 	const number = 72;
 	const base = { ref: "main", sha: sha(1) };
-	const checkpoint = { round: 4, locked: true, remaining: 0, afkUnlocked: false, scores: { pick: 6 } };
+	const checkpoint = {
+		round: 4,
+		locked: true,
+		remaining: 0,
+		afkUnlocked: false,
+		scores: { pick: 6 },
+		answered: ["codex:earlier:1"],
+	};
 	const round = {
 		harness: "codex",
 		model: "gpt-5",
@@ -1616,6 +1624,15 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		],
 	};
 	await postTwice(INGEST.reviews.path, original);
+	const pull = { repository: "renamed/quest", repositoryId: QUEST_ID, number };
+	expect(
+		await postedProgress(pull, {
+			env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN },
+			fetch,
+		}),
+	).toEqual([
+		{ level: null, handBack: false, seats: [{ id: "codex:verified:1", seat: "pick", score: 6, open: true }] },
+	]);
 	await postTwice(INGEST.reviews.path, upload("SC_writer", 6));
 	const expected = [
 		{ head: sha(72), review_status: null, scores: [6], highs: [[1]], ord: 55 },
@@ -1628,6 +1645,13 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		{ push_verified: false, review_status: "SC_reader" },
 	]);
 	expect(await verified()).toEqual(expected);
+	const progress = () => read(progressSql(pull));
+	expect(await progress()).toMatchObject([
+		{ turn: "codex:verified:1", score: 6, high: [1], findings: 1 },
+		{ turn: "codex:verified:1", score: 6, checkpoint: JSON.stringify(checkpoint) },
+	]);
+	await postTwice(INGEST.reviews.path, upload("SC_retry", 6));
+	expect((await progress()).filter((row) => row.turn === "codex:verified:1")).toHaveLength(3);
 });
 
 test("session ingest merges legacy, concurrent and mixed assignments without changing scalar arms", async () => {

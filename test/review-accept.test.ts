@@ -229,7 +229,12 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	stubEnv("FAKE_REPLY", "Looks good to me.");
 	stubEnv(
 		"FAKE_REPAIR",
-		JSON.stringify({ score: 8, rationale: "Fix it.", recommendation: null, findings: [FINDING] }),
+		JSON.stringify({
+			score: 7,
+			rationale: "Fix it.",
+			recommendation: null,
+			findings: [FINDING],
+		}),
 	);
 	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
 	expect(first.code, first.stderr).toBe(0);
@@ -262,7 +267,13 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	});
 	const kept = { ...FINDING, carries: null };
 	const reply = (earlier: unknown[], findings: unknown[] = [kept]) =>
-		JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings, earlier });
+		JSON.stringify({
+			score: 8,
+			rationale: "Fixed.",
+			recommendation: null,
+			findings,
+			earlier,
+		});
 	stubEnv("FAKE_REPLY", reply([renamed]));
 	stubEnv("FAKE_REPAIR", reply([settled(1, "fixed")]));
 	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses, "--json");
@@ -487,39 +498,25 @@ test("each changed directory keeps its own instructions, and a directory's symli
 	]);
 });
 
-test("the next step hands the user the findings a reviewer's third round still reports", () => {
-	const round = (number: number, findings: number, notes = 0) =>
-		({
-			round: number,
-			findings: Array.from({ length: findings }, () => ({ severity: "medium" })),
-			notes: Array.from({ length: notes }, () => ({ severity: "low" })),
-		}) as unknown as Round;
-	expect(nextStep([round(3, 1)])).toMatch(/^next decide: .*until the user picks to fix them as recommended/);
-	expect(nextStep([round(3, 1)])).toMatch(/ask \/quest-advice.*QUEST_USER_ASKED=1/);
-	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
-	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
-	expect(nextStep([round(3, 0)])).toBe("next done: no findings remain on this head");
-	// Notes hold nothing, and the done step says they need no answer.
-	expect(nextStep([round(3, 0, 2)])).toMatch(/^next done: .*its notes are yours to take or leave/);
-	expect(nextStep([round(1, 1, 2)])).toMatch(/^next respond: /);
-	// Across reviewers: the branch's third round stops on any seat's findings, even a seat's new session's first.
-	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next decide: /);
-	expect(nextStep([round(2, 0), round(1, 1)])).toMatch(/^next respond: /);
-	expect(nextStep([round(1, 1), round(3, 1)])).toMatch(/^next decide: /);
-	expect(nextStep([round(3, 0), round(1, 0)])).toBe("next done: no findings remain on this head");
-	// An attested checkpoint moves the next one two rounds on.
-	expect(nextStep([round(4, 1)], { round: 4, until: 5 })).toMatch(/^next respond: /);
-	expect(nextStep([round(5, 1)], { round: 5, until: 5 })).toMatch(/^next decide: /);
-	expect(nextStep([{ ...round(5, 1), unchanged: true }], { round: 5, until: 5 })).toMatch(/^next respond: /);
-	// The branch's round counts, not a restarted session's own.
-	expect(nextStep([round(1, 1)], { round: 3, until: 3 })).toMatch(/^next decide: .*the branch is locked/);
-	// A PR's own build is never locked, so its stop says nothing of a lock.
-	expect(nextStep([round(3, 1)], { round: 3, until: 3 }, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
+test("the next step follows the checkpoint across seat session resets", () => {
+	const open = {
+		round: 1,
+		findings: [{ severity: "medium" }],
+		notes: [],
+	} as unknown as Round;
+	expect(nextStep([open], true)).toMatch(
+		/^next decide: .*or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/,
+	);
+	expect(nextStep([open], true, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
+	expect(nextStep([{ ...open, round: 4 }], false)).toStartWith("next respond");
+	expect(nextStep([{ ...open, findings: [], notes: open.findings }], false)).toStartWith(
+		"next done: no finding holds",
+	);
 });
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
 	const s = setup();
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Checked.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	stubEnv("FAKE_REPLY", undefined);
 	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];

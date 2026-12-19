@@ -11,7 +11,8 @@ import { experimentQueries, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { syntheticWriter } from "./fixture";
-import { DAY, admit, breakage, finding, iso, pull, round, session, sha } from "./seed";
+import { DAY, admit, breakage, finding, iso, pull, repositoryId, reviewRun, round, session, sha } from "./seed";
+import { progressSql } from "../../cli/src/review-progress";
 
 const REPOSITORY = "routing/view";
 const NOW = Date.now();
@@ -164,7 +165,7 @@ beforeAll(async () => {
 			harness: "codex",
 			role: "reviewing",
 			pulls: [3],
-			start: iso(NOW - DAY / 2),
+			start: iso(NOW - DAY + 1),
 		}),
 	]);
 	// PR 2 fixed PR 1 ten days after it landed; PR 3 broke two days after landing; PR 4 a day after, too young to judge.
@@ -183,9 +184,31 @@ beforeAll(async () => {
 	const pick = { repository: REPOSITORY, ...SOL, seat: "pick" };
 	const second = { repository: REPOSITORY, ...OPUS, seat: "second" };
 	await insert(db, "review_rounds", [
-		round({ ...pick, number: 1, head: sha(1), session: "rv1", findings: 4, score: 2 }),
-		round({ ...second, number: 1, head: sha(1), session: "rv2", findings: 2, score: 8 }),
-		round({ ...pick, number: 1, head: sha(1), session: "shadow", seat: "shadow", findings: 9 }),
+		round({
+			...pick,
+			number: 1,
+			head: sha(1),
+			run: "codex:rv1:1",
+			session: "rv1",
+			findings: 4,
+			score: 2,
+		}),
+		round({
+			...second,
+			number: 1,
+			head: sha(1),
+			session: "rv2",
+			findings: 2,
+			score: 8,
+		}),
+		round({
+			...pick,
+			number: 1,
+			head: sha(1),
+			session: "shadow",
+			seat: "shadow",
+			findings: 9,
+		}),
 		round({ ...pick, number: 3, head: sha(3), session: "rv3", findings: 1 }),
 		round({ ...pick, effort: "medium", number: 3, head: sha(3), session: "rv3b", findings: 3 }),
 	]);
@@ -477,6 +500,102 @@ test("the Models tab reads the same cells across every repository", async () => 
 	expect(writers).toEqual(await data("writers"));
 	expect(reviewers).toEqual(await data("reviewers"));
 	expect(experiments.map((row) => row.cell)).toEqual((await data("experiments")).map((row) => row.cell));
+});
+
+test("weekly scores read gating seats and count mature PRs once", async () => {
+	await insert(db, "sessions", [
+		session({ repository: REPOSITORY, harness: "codex", session: "late", start: "2025-02-05T00:00:00Z" }),
+	]);
+	await insert(
+		db,
+		"review_rounds",
+		["late", "missing"].map((session) =>
+			round({
+				repository: REPOSITORY,
+				session,
+				number: 90,
+				named_at: "2025-03-04T00:00:00Z",
+				score: 6,
+			}),
+		),
+	);
+	const sql = await Bun.file(new URL("../scripts/review-scores.sql", import.meta.url)).text();
+	const scores = await rows(
+		reader,
+		sql.replace("WHERE r.seat", `WHERE r.id=${repositoryId(REPOSITORY)} AND r.seat`),
+		{ output_format_json_quote_64bit_integers: "0" },
+	);
+	expect(scores).toMatchObject([
+		{ week: "2025-02-03", score: 6, rounds: 1 },
+		{ week: "2025-03-03", score: 6, rounds: 1 },
+		{ seat: "pick", score: 2, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
+		{ seat: "pick", effort: "high", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 1 },
+		{ seat: "pick", effort: "medium", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 1 },
+		{ seat: "second", score: 8, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
+	]);
+});
+
+test("only verified, ordered attempts contribute progress, including retries with a reused seat", async () => {
+	const pull = { repository: REPOSITORY, repositoryId: repositoryId(REPOSITORY), number: 91 };
+	const checkpoint = JSON.stringify({
+		round: 2,
+		locked: true,
+		remaining: 0,
+		afkUnlocked: false,
+		scores: { pick: 6 },
+	});
+	const seat = (session: string, seat = "pick") => ({
+		session,
+		seat,
+		harness: "codex",
+		round: 1,
+		score: 6,
+		open_findings: [2],
+		open_high_findings: [2],
+	});
+	const verified = {
+		repository_id: pull.repositoryId,
+		repository: "former/name",
+		number: pull.number,
+		head: sha(1),
+		base_sha: sha(0),
+		run: "codex:old:1",
+		outcome: "findings open",
+		checkpoint,
+		seats: [seat("old")],
+		disputes: "[]",
+		sender: 1,
+	};
+	await insert(db, "verified_review_runs", [
+		{ ...verified, review_order: 1, review_status: "SC_old" },
+		{ ...verified, review_order: 2, review_status: "SC_middle", run: "codex:middle:1", seats: [seat("middle")] },
+		{ ...verified, review_order: 3, review_status: "SC_retry", seats: [seat("old"), seat("new", "second")] },
+		{ ...verified, review_order: 4, review_status: "SC_wrong", repository_id: pull.repositoryId + 1 },
+		{ ...verified, review_order: 5, review_status: "SC_other", number: 92 },
+		{ ...verified, review_order: 6, review_status: null },
+		{ ...verified, run: "codex:legacy:1", checkpoint: null, review_order: null },
+	]);
+	const progress = await rows<{ turn: string }>(reader, progressSql(pull));
+	expect(progress.map((r) => r.turn)).toEqual(["codex:old:1", "codex:middle:1", "codex:old:1", "codex:new:1"]);
+});
+
+test("legacy history with no proof warns once even with no verified attempts", async () => {
+	const pull = { repository: REPOSITORY, repositoryId: repositoryId(REPOSITORY), number: 93 };
+	await insert(
+		db,
+		"review_runs",
+		["one", "two"].map((run) =>
+			reviewRun({
+				repository: REPOSITORY,
+				number: pull.number,
+				run,
+				level: "XL",
+				review_status: "SC_unverified",
+			}),
+		),
+	);
+	const progress = await rows(reader, progressSql(pull));
+	expect(progress).toMatchObject([{ run: "skipped" }]);
 });
 
 test("historical writer arms and restarted seats retain the first assignment per experiment", async () => {

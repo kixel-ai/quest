@@ -342,6 +342,7 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 
 fakes("--exclude-model avoids each model it names, and every model weaker than it", async () => {
 	const s = setup(null);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 	// Every level seats two of three models (Astra, Opus, Neon), so excluding two families leaves too few.
 	const short = await quest(
 		"--root",

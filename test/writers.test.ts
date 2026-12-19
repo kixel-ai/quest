@@ -2,11 +2,10 @@ import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 
-import { recorded } from "../packages/cli/src/models-record";
-import { QueryUnavailableError, query } from "../packages/cli/src/query";
 import {
 	type WriterRow,
 	iterateEntry,
+	readPullWriters,
 	knownWriters,
 	parseWriterRows,
 	pullWriters,
@@ -83,7 +82,7 @@ test("the writer query names only a well-formed PR, and its rows parse strictly"
 	expect(() => parseWriterRows(json.replace('"cost":2', '"cost":"2"'))).toThrow("cost is not a number");
 });
 
-test("review writer discovery keeps the transcript model and uses PR Implementers only during a query outage", async () => {
+test("review writer discovery combines transcript and posted models and warns only on transient outages", async () => {
 	const tree = new Tree().write(
 		"projects/-w/session.jsonl",
 		'{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","message":{"model":"claude-sonnet-5-5"}}\n',
@@ -93,20 +92,7 @@ test("review writer discovery keeps the transcript model and uses PR Implementer
 	const turn = { harness: "claude", session: "session" } as const;
 	const endpoint = "https://query.test/api/query?format=json";
 	const env = { CLAUDE_CONFIG_DIR: home, QUEST_INGEST_URL: "https://query.test", QUEST_QUERY_TOKEN: "reader" };
-	const warnings: string[] = [];
-	let bodyReads = 0;
-	const deps = {
-		env,
-		home,
-		async pullModels() {
-			bodyReads++;
-			return recorded(
-				"## Models\n- Implementer: Claude Code, Opus 5.5, high\n- Implementer: Codex\n" +
-					"- Implementer: Codex, openai/gpt-6.2-sol, high\n## Validation\n- Implementer: some-other-model-1\n",
-			);
-		},
-		warn: (message: string) => warnings.push(message),
-	};
+	const deps = { env, home };
 	const healthy = (async () => new Response(JSON.stringify(row({ model: "gpt-6.2-astra" })))) as typeof fetch;
 	expect(await knownWriters(pull, turn, { ...deps, fetch: healthy })).toEqual(["claude-sonnet-5-5", "gpt-6.2-astra"]);
 
@@ -133,8 +119,6 @@ test("review writer discovery keeps the transcript model and uses PR Implementer
 			fetch: healthy,
 		}),
 	).rejects.toThrow("query.json is not JSON");
-	expect(bodyReads).toBe(0);
-	expect(warnings).toEqual([]);
 
 	for (const outcome of [
 		{ response: new Response("maintenance", { status: 503 }), reason: "answered HTTP 503" },
@@ -148,15 +132,12 @@ test("review writer discovery keeps the transcript model and uses PR Implementer
 			if (outcome.error) throw outcome.error;
 			return outcome.response!.clone();
 		}) as typeof globalThis.fetch;
-		await expect(query("SELECT 1", "json", { env, fetch })).rejects.toBeInstanceOf(QueryUnavailableError);
-		expect(await knownWriters(pull, turn, { ...deps, fetch })).toEqual([
+		const warnings: string[] = [];
+		expect(await knownWriters(pull, turn, { ...deps, fetch, warn: (line) => warnings.push(line) })).toEqual([
 			"claude-sonnet-5-5",
-			"claude-opus-5-5",
-			"gpt-6.2-sol",
 		]);
-		expect(warnings.at(-1)).toBe(
-			`${endpoint} ${outcome.reason}. Using the local transcript and the PR's ## Models for writer lookup.`,
-		);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain(`${endpoint} ${outcome.reason}`);
+		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(outcome.reason);
 	}
-	expect(bodyReads).toBe(3);
 });

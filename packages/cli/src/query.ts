@@ -80,6 +80,23 @@ export function queryConfigured(env: NodeJS.ProcessEnv): boolean {
 	return Boolean(env[QUERY_TOKEN]?.trim()) || readTarget(queryPath(env)) !== null;
 }
 
+/** Only automatic review lookups may proceed without the warehouse during an outage. */
+export async function reviewQuery(
+	sql: string,
+	deps: QueryDependencies & { warn?: (line: string) => void },
+): Promise<string> {
+	if (!queryConfigured(deps.env)) return "";
+	try {
+		return await query(sql, "json", deps);
+	} catch (error) {
+		if (!(error instanceof QueryUnavailableError)) throw error;
+		(deps.warn ?? console.warn)(
+			`${error.summary}. Using local review history only. Remote writers or checkpoints may be missing.`,
+		);
+		return "";
+	}
+}
+
 /** Run `sql` on the server and return its output in `format`, failing with the server's reason when refused. */
 export async function query(sql: string, format: QueryFormat, deps: QueryDependencies): Promise<string> {
 	if (sql.trim() === "") throw new Error("the SQL is empty");

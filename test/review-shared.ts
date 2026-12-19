@@ -2,6 +2,7 @@ import { collaborator } from "./collaborator";
 // Helpers the review test files share; test/review.test.ts and review-*.test.ts are one suite split so
 // `bun test --parallel` runs its files in separate workers.
 
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "bun:test";
 
@@ -354,6 +355,6 @@ export function moveBase(repo: string, change: (dir: string) => void): string {
 		git(base, "push", "-q", "origin", "HEAD:main");
 		return git(base, "rev-parse", "HEAD");
 	} finally {
-		git(repo, "worktree", "remove", "--force", base);
+		if (existsSync(base)) git(repo, "worktree", "remove", "--force", base);
 	}
 }
