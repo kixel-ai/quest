@@ -35,20 +35,9 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
     FROM ui_ingestion_health
     WHERE days=1 AND stream IN (${STREAMS.map((s) => `'${s}'`).join(",")})
     ORDER BY stream`;
-const modelThroughput = `WITH recent AS (
- SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50,
- quantileExactInclusiveMerge(0.9)(p90_duration_state) p90,quantileExactInclusiveMerge(0.5)(reviewing_p50_duration_state) reviewing_p50,
- quantileExactInclusiveMerge(0.9)(reviewing_p90_duration_state) reviewing_p90,max(latest_at) latest_at
- FROM v_model_throughput WHERE hour>=now()-INTERVAL 2 HOUR GROUP BY model
-), baseline AS (
- SELECT model,sum(active_sessions) n,sum(output_tokens)/(sumOrNull(active_ms)/1000) throughput,quantileExactInclusiveMerge(0.5)(p50_duration_state) p50,
- quantileExactInclusiveMerge(0.9)(p90_duration_state) p90,quantileExactInclusiveMerge(0.5)(reviewing_p50_duration_state) reviewing_p50,
- quantileExactInclusiveMerge(0.9)(reviewing_p90_duration_state) reviewing_p90,max(latest_at) latest_at
- FROM v_model_throughput WHERE hour>=now()-INTERVAL 7 DAY AND hour<now()-INTERVAL 2 HOUR GROUP BY model
-)
-		SELECT r.model m,r.n rn,r.throughput rt,r.p50 rp,r.p90 r90,r.reviewing_p50 rrp,r.reviewing_p90 rrp90,b.n bn,b.throughput bt,b.p50 bp,b.p90 b90,b.reviewing_p50 brp,b.reviewing_p90 brrp,r.latest_at fresh,
- toBool(r.n>=10 AND b.n>=10 AND r.throughput<0.35*b.throughput) degraded
-FROM recent r INNER JOIN baseline b USING(model) ORDER BY degraded DESC,r.model`;
+const modelThroughput = `SELECT model m,status,toBool(status='degraded') degraded,degraded_since since,recent_sessions rn,baseline_sessions bn,recent_throughput rt,baseline_throughput bt,recent_p50 rp,recent_p90 r90,recent_reviewing_p50 rrp,recent_reviewing_p90 rrp90,baseline_p50 bp,baseline_p90 b90,latest_at fresh,top_hosts hosts FROM v_model_throughput_health ORDER BY status='degraded' DESC,model`;
+const modelThroughputTrend = `SELECT model m,hour x,throughput t FROM v_model_throughput WHERE hour>=now()-INTERVAL 7 DAY ORDER BY model,hour`;
+
 const plans = `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
       tupleElement(t, 1) u, tupleElement(t, 2) r, tupleElement(t, 3) m
     FROM subscription_quota_samples
@@ -254,6 +243,7 @@ export const pages = {
     WHERE days=30 AND day>=toDate(now(), 'UTC')-14 AND day<toDate(now(), 'UTC')
     GROUP BY model,day ORDER BY day DESC ${readerLimit}`,
 		throughput: modelThroughput,
+		throughputTrend: modelThroughputTrend,
 		prices: `${prices} ${readerLimit}`,
 		changes: `${changes} ${readerLimit}`,
 		budget: `SELECT toDate(start) x,count() n

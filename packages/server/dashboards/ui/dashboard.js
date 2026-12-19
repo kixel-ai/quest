@@ -487,7 +487,7 @@ function broken() {
 			issue(
 				"Model throughput",
 				e(x.m),
-				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${duration(x.rp / 1000)} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
+				`${num(x.rt)} tok/active s vs ${num(x.bt)} baseline · p50 ${x.rp == null ? "—" : duration(x.rp / 1000)} · hosts ${e((x.hosts ?? []).join(", ") || "—")}`,
 			);
 	for (const [i, h] of hosts.entries()) {
 		const alerts = [...(h.alerts ?? [])];
@@ -1466,9 +1466,8 @@ function modelSpend() {
 }
 function modelThroughput() {
 	const rows = D.throughput ?? [];
-	return panel(
-		"Throughput & duration · 2h vs prior 7d",
-		rows.length
+	const body =
+		(rows.length
 			? table(
 					[
 						"Model",
@@ -1483,7 +1482,11 @@ function modelThroughput() {
 					],
 					rows.map((x) => [
 						e(x.m),
-						x.degraded ? pill("Attention", "red") : "OK",
+						x.degraded
+							? pill("Attention", "red")
+							: x.status === "insufficient-data"
+								? pill("Insufficient data", "gold")
+								: "OK",
 						num(x.rt),
 						num(x.bt),
 						duration(x.rp == null ? null : x.rp / 1000) +
@@ -1499,12 +1502,13 @@ function modelThroughput() {
 						num(x.rn) + " / " + num(x.bn),
 					]),
 				)
-			: empty("No model throughput data."),
+			: empty("No model throughput data.")) +
 		note(
 			"Token-weighted output throughput. The baseline excludes the recent two hours. Models need at least 10 sessions in both windows before degradation is flagged.",
-		),
-	);
+		);
+	return panel("Throughput & duration · 2h vs prior 7d", body);
 }
+
 function wastedSpend() {
 	const prefix = price === "c" ? "sub_" : "";
 	const amount = (x, field, flag) => {

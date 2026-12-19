@@ -246,8 +246,6 @@ export interface ModelThroughput {
 	freshness: string | null;
 }
 
-const THROUGHPUT_RECENT_HOURS = 2;
-const THROUGHPUT_BASELINE_DAYS = 7;
 export const THROUGHPUT_MIN_SESSIONS = 10;
 export const THROUGHPUT_DROP_RATIO = 0.35;
 
@@ -536,71 +534,42 @@ async function modelThroughput(
 ): Promise<Health["checks"]["modelThroughput"]> {
 	type Row = {
 		model: string;
-		recent_sessions: string;
-		recent_output: string;
-		recent_active_ms: string | null;
-		recent_p50: number | null;
-		baseline_sessions: string;
-		baseline_output: string;
-		baseline_active_ms: string | null;
-		baseline_p50: number | null;
+		status: ModelThroughput["status"];
 		degraded_since: string | null;
+		recent_sessions: string;
+		baseline_sessions: string;
+		recent_throughput: number | null;
+		baseline_throughput: number | null;
+		recent_p50: number | null;
+		baseline_p50: number | null;
 		top_hosts: string[];
 		latest_at: string | null;
 	};
 	const rows = await select<Row>(
 		readonly,
-		`WITH recent AS (
-			SELECT model, sum(active_sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
-			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50, max(latest_at) latest_at
-			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
-		), baseline AS (
-			SELECT model, sum(active_sessions) sessions, sum(output_tokens) output, sumOrNull(active_ms) active,
-			quantileExactInclusiveMerge(0.5)(p50_duration_state) p50, max(latest_at) latest_at
-			FROM v_model_throughput WHERE hour >= now() - INTERVAL ${THROUGHPUT_BASELINE_DAYS} DAY
-			AND hour < now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR GROUP BY model
-		), hosts AS (
-			SELECT model, groupArray(host) top_hosts FROM (
-				SELECT model, host, count() n FROM sessions FINAL
-				WHERE model IS NOT NULL AND start >= now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR
-				GROUP BY model, host ORDER BY model, n DESC LIMIT 5 BY model
-			) GROUP BY model
-		), models AS (SELECT model FROM recent UNION DISTINCT SELECT model FROM baseline)
-		SELECT m.model, ifNull(r.sessions, 0) recent_sessions, ifNull(r.output, 0) recent_output, r.active recent_active_ms, r.p50 recent_p50,
-			ifNull(b.sessions, 0) baseline_sessions, ifNull(b.output, 0) baseline_output, b.active baseline_active_ms, b.p50 baseline_p50,
-			if(r.sessions >= ${THROUGHPUT_MIN_SESSIONS} AND b.sessions >= ${THROUGHPUT_MIN_SESSIONS} AND
-				(r.output / nullIf(r.active, 0)) < ${THROUGHPUT_DROP_RATIO} * (b.output / nullIf(b.active, 0)),
-				toString(now() - INTERVAL ${THROUGHPUT_RECENT_HOURS} HOUR), NULL) degraded_since,
-			ifNull(h.top_hosts, []) top_hosts, toUnixTimestamp64Milli(greatest(r.latest_at, b.latest_at)) latest_at
-		FROM models m LEFT JOIN recent r USING (model) LEFT JOIN baseline b USING (model) LEFT JOIN hosts h USING (model)
-		ORDER BY model`,
+		`SELECT model,status,toUnixTimestamp64Milli(degraded_since) degraded_since,recent_sessions,baseline_sessions,recent_throughput,baseline_throughput,recent_p50,baseline_p50,top_hosts,toUnixTimestamp64Milli(latest_at) latest_at FROM v_model_throughput_health ORDER BY model`,
 		{},
 		signal,
 	);
-	const value = (output: string, active: string | null) =>
-		active === null || Number(active) <= 0 ? null : Number(output) / (Number(active) / 1000);
 	return {
 		ok: true,
-		models: rows.map((row) => {
-			const recent = value(row.recent_output, row.recent_active_ms);
-			const baseline = value(row.baseline_output, row.baseline_active_ms);
-			const sampled =
-				Number(row.recent_sessions) >= THROUGHPUT_MIN_SESSIONS &&
-				Number(row.baseline_sessions) >= THROUGHPUT_MIN_SESSIONS;
-			return {
-				model: row.model,
-				status: !sampled ? "insufficient-data" : row.degraded_since === null ? "ok" : "degraded",
-				degradedSince: row.degraded_since === null ? null : new Date(row.degraded_since).toISOString(),
-				recent: { sessions: Number(row.recent_sessions), throughput: recent, p50DurationMs: row.recent_p50 },
-				baseline: {
-					sessions: Number(row.baseline_sessions),
-					throughput: baseline,
-					p50DurationMs: row.baseline_p50,
-				},
-				topHosts: row.top_hosts,
-				freshness: row.latest_at === null ? null : new Date(Number(row.latest_at)).toISOString(),
-			};
-		}),
+		models: rows.map((row) => ({
+			model: row.model,
+			status: row.status,
+			degradedSince: row.degraded_since === null ? null : new Date(Number(row.degraded_since)).toISOString(),
+			recent: {
+				sessions: Number(row.recent_sessions),
+				throughput: row.recent_throughput,
+				p50DurationMs: row.recent_p50,
+			},
+			baseline: {
+				sessions: Number(row.baseline_sessions),
+				throughput: row.baseline_throughput,
+				p50DurationMs: row.baseline_p50,
+			},
+			topHosts: row.top_hosts,
+			freshness: row.latest_at === null ? null : new Date(Number(row.latest_at)).toISOString(),
+		})),
 	};
 }
 
