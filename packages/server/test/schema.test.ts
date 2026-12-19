@@ -304,7 +304,10 @@ test("an interrupted legacy ledger completes its rewrite", async () => {
 		expect(
 			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
 		).toEqual(before);
-		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual([{ version: 1 }, { version: 2 }]);
+		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual([
+			{ version: 1 },
+			{ version: 2 },
+		]);
 	} finally {
 		await legacyServer.stop();
 	}
@@ -322,17 +325,28 @@ test("legacy shell views stay absent while shell groups remain materialized", as
 });
 
 test("replaying the clean schema on populated tables is a no-op", async () => {
-	const beforeRows = await rows(db, "SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session");
+	const beforeRows = await rows(
+		db,
+		"SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session",
+	);
 	const snapshot = async () => ({
-		columns: await rows(db, `SELECT table, name, type, default_kind, default_expression, comment
-			FROM system.columns WHERE database = currentDatabase() AND table != 'schema_migrations' AND table NOT LIKE '.inner_id.%' ORDER BY table, name`),
-		tables: await rows(db, `SELECT name, create_table_query FROM system.tables
-			WHERE database = currentDatabase() AND name != 'schema_migrations' AND name NOT LIKE '.inner_id.%' ORDER BY name`),
+		columns: await rows(
+			db,
+			`SELECT table, name, type, default_kind, default_expression, comment
+			FROM system.columns WHERE database = currentDatabase() AND table != 'schema_migrations' AND table NOT LIKE '.inner_id.%' ORDER BY table, name`,
+		),
+		tables: await rows(
+			db,
+			`SELECT name, create_table_query FROM system.tables
+			WHERE database = currentDatabase() AND name != 'schema_migrations' AND name NOT LIKE '.inner_id.%' ORDER BY name`,
+		),
 	});
 	const before = await snapshot();
 	for (const statement of statements(readFileSync(join(import.meta.dir, "..", "migrations/0001_schema.sql"), "utf8")))
 		await exec(db, statement);
-	expect(await rows(db, "SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session")).toEqual(beforeRows);
+	expect(await rows(db, "SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session")).toEqual(
+		beforeRows,
+	);
 	expect(await snapshot()).toEqual(before);
 });
 
