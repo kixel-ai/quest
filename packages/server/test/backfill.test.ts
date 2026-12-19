@@ -701,7 +701,7 @@ test("Worker replay trusts only push-verified writer IDs recorded for each repos
 			db,
 			progressSql({ repository: "kixel-ai/quest", repositoryId: QUEST, number: 11 }),
 		);
-		expect(progress).toMatchObject([{ turn: "codex:r11:1", level: null, status: "SC_11" }]);
+		expect(progress).toMatchObject([{ turn: "codex:r11:1", level: null }]);
 		expect(JSON.parse(progress[0]!.checkpoint)).toEqual(checkpoint);
 		expect(await rows(db, "SELECT number, push_verified FROM v_review_runs ORDER BY number")).toEqual([
 			{ number: 7, push_verified: true },

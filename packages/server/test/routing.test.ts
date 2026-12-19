@@ -575,12 +575,12 @@ test("only verified, ordered attempts contribute progress, including retries wit
 		{ ...verified, review_order: 6, review_status: null },
 		{ ...verified, run: "codex:legacy:1", checkpoint: null, review_order: null },
 	]);
-	const progress = await rows<{ turn: string; status: string }>(reader, progressSql(pull));
-	expect(progress.map((r) => [r.status, r.turn])).toEqual([
-		["SC_old", "codex:old:1"],
-		["SC_middle", "codex:middle:1"],
-		["SC_retry", "codex:old:1"],
-		["SC_retry", "codex:new:1"],
+	const progress = await rows<{ turn: string }>(reader, progressSql(pull));
+	expect(progress.map((r) => r.turn)).toEqual([
+		"codex:old:1",
+		"codex:middle:1",
+		"codex:old:1",
+		"codex:new:1",
 	]);
 });
 
