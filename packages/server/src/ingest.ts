@@ -305,7 +305,6 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 			head,
 			status,
 			decisions: recorded ? JSON.parse(decisions) : null,
-<<<<<<< HEAD
 			coveredStatuses: recorded ? covered_statuses : [],
 		})),
 		{ "Cache-Control": "no-store" },
