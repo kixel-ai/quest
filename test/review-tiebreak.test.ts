@@ -986,12 +986,12 @@ agyFakes("an advisor acceptance without deferrals keeps its original order on re
 	await run("M", []);
 	const [fresh, replay] = github.posts.slice(-2);
 	expect(fresh!.runs[0]).toMatchObject({ outcome: "findings accepted", acceptedBy: "advisor" });
-	expect(fresh!.runs[0]!.checkpoint).toMatchObject({ locked: false, unlockedUntilRound: null });
 	expect(replay!.outcomes.every((o) => o.outcome !== "deferred")).toBe(true);
 	expect(replay!.runs[0]).toMatchObject({
 		outcome: "findings accepted",
 		acceptedBy: "advisor",
 		order: fresh!.runs[0]!.order,
+		checkpoint: { locked: false, remaining: 0 },
 	});
 });
 
