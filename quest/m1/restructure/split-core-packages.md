@@ -19,7 +19,3 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ split `packages/core` into t
 - Update `scripts/release-plan.sh` (or `scripts/release/release-plan.ts`) `ships` pattern to include `packages/github/(src/|package\.json$)` and remove `packages/server/src/shared/`, and add `"packages/github"` to `roots` in `scripts/release-lock.ts` (or `scripts/release/release-lock.ts`).
 - Update `nix/package.nix`, `nix/server.nix`, `packages/land` Nix build (if present), `quest.toml`, `tsconfig.json`, and all workspace imports.
 - Verification: `just check`, `just test`, `nix build --no-link .#quest`, and `nix build --no-link .#server` pass.
-
-## Required
-
-- [Clean up packages/server post-cutover and move sync-tree out of public CLI](/quest/m1/slim-quest/server-post-cutover-cleanup.md) - detaches `packages/server/src/shared` from the CLI bundle

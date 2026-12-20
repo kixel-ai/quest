@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
@@ -36,6 +37,7 @@ const TOKEN = "query-token";
 const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
 /** When a queue poll and a gate run from before arrival times were recorded took place. */
 const LEGACY_AT = "2026-01-02T03:04:05.678Z";
+const LEGACY_CUTOVER_CHECKSUM = "306b9da152b956ebff2c4f4e7daa54aed1ab4258d5c852e48fbb4d841f6412a8";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -50,9 +52,7 @@ beforeAll(async () => {
 	reader = { url: server.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE };
 	await server.phase("migrate", async () => {
 		const list = migrations();
-		const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
-		const base = list.slice(0, hostMetrics);
-		expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
+		expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: list.map((m) => m.version) });
 		const start = iso(Date.now() - DAY);
 		const end = iso(Date.parse(start) + 1000);
 		await insert(db, "sessions", [
@@ -65,24 +65,28 @@ beforeAll(async () => {
 				}),
 			),
 		]);
-		const freshness = list.findIndex((migration) => migration.name === "stream_freshness");
-		expect(await migrate(server.admin, PASSWORD, list.slice(0, freshness))).toEqual({
-			applied: list.slice(hostMetrics, freshness).map((m) => m.version),
-		});
 		await insert(db, "queue_snapshots", [
-			{ repository_id: 1, repository: "legacy/queue", base: "main", at: LEGACY_AT, entries: [] },
+			{
+				repository_id: 1,
+				repository: "legacy/queue",
+				base: "main",
+				at: LEGACY_AT,
+				entries: [],
+				ingested_at: LEGACY_AT,
+			},
 		]);
 		await insert(db, "host_gate_runs", [
-			{ person: "dev", host: "legacy-gates", event_id: "g", start: LEGACY_AT, end: LEGACY_AT, context: "manual" },
+			{
+				person: "dev",
+				host: "legacy-gates",
+				event_id: "g",
+				start: LEGACY_AT,
+				end: LEGACY_AT,
+				context: "manual",
+				ingested_at: LEGACY_AT,
+			},
 		]);
-		const authority = list.findIndex((migration) => migration.name === "review_authority");
-		expect(await migrate(server.admin, PASSWORD, list.slice(0, authority))).toEqual({
-			applied: list.slice(freshness, authority).map((m) => m.version),
-		});
 		await insert(db, "review_runs", [reviewRun({ repository: "legacy/unverified", review_status: "SC_legacy" })]);
-		expect(await migrate(server.admin, PASSWORD)).toEqual({
-			applied: list.slice(authority).map((m) => m.version),
-		});
 	});
 	await insert(db, "sessions", [
 		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
@@ -219,10 +223,101 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("the shell views are dropped, but legacy shell groups stay materialized", async () => {
+test("rebaselining a pre-squash ledger preserves pulls and drops dead tables", async () => {
+	const legacyServer = await startClickHouse();
+	try {
+		const legacyDb = { ...legacyServer.admin, database: DATABASE };
+		const list = migrations();
+		await migrate(legacyServer.admin, PASSWORD);
+		await insert(legacyDb, "pulls", [
+			pull({
+				repository: "legacy/rebaseline",
+				repository_id: 123,
+				head_repository: "legacy/rebaseline",
+				head_repository_id: 123,
+			}),
+		]);
+		const before = await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL");
+		for (const table of ["otel_spans", "breakages", "transcripts"])
+			await exec(legacyDb, `CREATE TABLE ${table} (id UInt8) ENGINE = Memory`);
+		await exec(legacyDb, "TRUNCATE TABLE schema_migrations");
+		await insert(
+			legacyDb,
+			"schema_migrations",
+			Array.from({ length: 69 }, (_, index) => ({
+				version: index + 1,
+				name: `legacy_${index + 1}`,
+				checksum: index === 68 ? LEGACY_CUTOVER_CHECKSUM : "0".repeat(64),
+			})),
+		);
+
+		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({
+			applied: list.map((migration) => migration.version),
+		});
+		expect(
+			await rows(
+				legacyDb,
+				"SELECT version, name FROM schema_migrations FINAL WHERE version IN (1, 2) ORDER BY version",
+			),
+		).toEqual([
+			{ version: 1, name: "schema" },
+			{ version: 2, name: "drop_dead_tables" },
+		]);
+		expect(
+			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
+		).toEqual(before);
+		expect(
+			await rows(
+				legacyDb,
+				"SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ('otel_spans', 'breakages', 'transcripts')",
+			),
+		).toEqual([]);
+	} finally {
+		await legacyServer.stop();
+	}
+});
+
+test("an interrupted legacy ledger completes its rewrite", async () => {
+	const legacyServer = await startClickHouse();
+	try {
+		const legacyDb = { ...legacyServer.admin, database: DATABASE };
+		const schema = migrations()[0]!;
+		await migrate(legacyServer.admin, PASSWORD);
+		await insert(legacyDb, "pulls", [
+			pull({
+				repository: "legacy/interrupted",
+				repository_id: 456,
+				head_repository: "legacy/interrupted",
+				head_repository_id: 456,
+			}),
+		]);
+		const before = await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL");
+		await exec(legacyDb, "TRUNCATE TABLE schema_migrations");
+		await insert(legacyDb, "schema_migrations", [
+			{ version: 1, name: schema.name, checksum: schema.checksum },
+			...Array.from({ length: 68 }, (_, index) => ({
+				version: index + 2,
+				name: `legacy_${index + 2}`,
+				checksum: index === 67 ? LEGACY_CUTOVER_CHECKSUM : "0".repeat(64),
+			})),
+		]);
+		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({ applied: [2] });
+		expect(
+			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
+		).toEqual(before);
+		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual([
+			{ version: 1 },
+			{ version: 2 },
+		]);
+	} finally {
+		await legacyServer.stop();
+	}
+});
+
+test("legacy shell views stay absent while shell groups remain materialized", async () => {
 	expect(
 		await read(`SELECT name FROM system.tables WHERE database = currentDatabase()
-			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups')`),
+			AND name IN ('ui_shell_cpu', 'ui_shell_exits', 'v_shell_cpu', 'v_shell_groups', 'ui_reviewers')`),
 	).toEqual([]);
 	expect(
 		await read(`SELECT g.cpu_ms AS cpu_ms, g.shared AS shared, g.calls[1].command AS command
@@ -230,9 +325,63 @@ test("the shell views are dropped, but legacy shell groups stay materialized", a
 	).toEqual([{ cpu_ms: 150, shared: true, command: "git log" }]);
 });
 
-test("the host metrics migration can run twice", async () => {
-	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
-	for (const statement of statements(sql)) await exec(db, statement);
+test("replaying the clean schema on populated tables is a no-op", async () => {
+	const beforeRows = await rows(
+		db,
+		"SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session",
+	);
+	const before = await schemaSnapshot(db);
+	for (const statement of statements(readFileSync(join(import.meta.dir, "..", "migrations/0001_schema.sql"), "utf8")))
+		await exec(db, statement);
+	expect(await rows(db, "SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session")).toEqual(
+		beforeRows,
+	);
+	expect(await schemaSnapshot(db)).toEqual(before);
+});
+
+async function schemaSnapshot(connection: Connection) {
+	const excluded = "('schema_migrations', 'otel_spans', 'breakages', 'transcripts')";
+	return {
+		columns: await rows(
+			connection,
+			`SELECT table, name, type, default_kind, default_expression, comment
+			FROM system.columns WHERE database = currentDatabase() AND table NOT IN ${excluded}
+			AND NOT startsWith(table, '.inner_id.') ORDER BY table, name`,
+		),
+		tables: await rows<{ name: string; create_table_query: string }>(
+			connection,
+			`SELECT name, engine_full, sorting_key, primary_key, create_table_query
+			FROM system.tables WHERE database = currentDatabase() AND name NOT IN ${excluded}
+			AND NOT startsWith(name, '.inner_id.') ORDER BY name`,
+		),
+	};
+}
+
+test("legacy and consolidated schemas have identical ClickHouse definitions", async () => {
+	const legacy = await startClickHouse();
+	try {
+		const legacyDb = { ...legacy.admin, database: DATABASE };
+		await exec(legacy.admin, `CREATE DATABASE ${DATABASE}`);
+		// Concatenated migrations 0001 through 0069 from main at the deployed 0069 tip, gzipped for source-only builds.
+		const sql = gunzipSync(readFileSync(join(import.meta.dir, "legacy.sql.gz"))).toString();
+		for (const statement of statements(sql)) await exec(legacyDb, statement);
+		const expected = await schemaSnapshot(legacyDb);
+		const actual = await schemaSnapshot(db);
+		expect(actual.columns).toEqual(expected.columns);
+		// ClickHouse froze the wildcard before ingested_at existed. Recreating the view must exclude it.
+		const gate = expected.tables.find((table) => table.name === "v_host_gate_runs")!;
+		gate.create_table_query = gate.create_table_query.replace(
+			"g.* EXCEPT repository,",
+			"g.* EXCEPT (repository, ingested_at),",
+		);
+		expect(actual.tables).toEqual(expected.tables);
+	} finally {
+		await legacy.stop();
+	}
+});
+
+test("the consolidated schema migration can run twice", async () => {
+	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
 });
 
 test("migration files are numbered from 1 without gaps and split into statements", () => {
@@ -524,7 +673,14 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 		reviewRun({ repository, number: 1, head: sha(10), outcome: "findings open" }),
 		reviewRun({ repository, number: 1, head: sha(11), outcome: "passed", tier: "low" }),
 		// An import from before reviews named their repository's ID resolves by the name it was posted under.
-		reviewRun({ repository, repository_id: 0, number: 3, head: sha(30), outcome: "findings open", tier: "high" }),
+		reviewRun({
+			repository,
+			repository_id: repositoryId(repository),
+			number: 3,
+			head: sha(30),
+			outcome: "findings open",
+			tier: "high",
+		}),
 	]);
 	expect(
 		await read(
@@ -1465,19 +1621,6 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		reason: "",
 	});
 	await insert(db, "finding_outcomes", [outcome(1, "deferred"), outcome(3, "fixed")]);
-	// Simulate deploying 0054 over existing reviews, then upgrading through 0063 and 0065 (each idempotent).
-	await exec(db, "ALTER TABLE finding_acceptances DROP COLUMN IF EXISTS accepted_by");
-	for (const name of ["dispute_rulings", "advisor_acceptances", "advisor_dispute_ruled_at"]) {
-		const sqls = statements(migrations().find((m) => m.name === name)!.sql);
-		for (const sql of sqls) await exec(db, sql);
-		for (const sql of sqls) await exec(db, sql);
-	}
-	expect(
-		await rows(
-			db,
-			"SELECT toUInt32(count()) AS n, any(accepted_by) AS accepted_by FROM finding_acceptances WHERE session = 'rl-b'",
-		),
-	).toEqual([{ n: 1, accepted_by: "maintainer" }]);
 	const spent = (model: string, cost: number) => ({
 		model,
 		effort: "high",
@@ -1571,9 +1714,9 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 		{
 			number: 2,
 			path: "src/high.ts",
-			ruled_by: "maintainer",
-			sided_with: "refuter",
-			ruled_at: at(4).replace("T", " ").replace("Z", ""),
+			ruled_by: "handed-back",
+			sided_with: null,
+			ruled_at: null,
 			round_harness: "claude",
 			round_session: "rl-b",
 			round_number: 1,
@@ -1657,26 +1800,13 @@ test("v_dispute_rulings settles each dispute once by tiebreaker or attested acce
 			tiebreaker_rulings: 2,
 			maintainer_rulings: 0,
 		},
-		{
-			seat: "second",
-			raising_model: "rule-b",
-			rulings: 1,
-			reviewer_wins: 0,
-			refuter_wins: 1,
-			tiebreaker_rulings: 0,
-			maintainer_rulings: 1,
-		},
 	]);
-	for (const [row, expected] of [
-		[rates[0]!, wilson(1, 2)],
-		[rates[1]!, wilson(0, 1)],
-	] as const) {
+	for (const [row, expected] of [[rates[0]!, wilson(1, 2)]] as const) {
 		expect(row.reviewer_win_pct as number).toBeCloseTo(expected.pct, 6);
 		expect(row.reviewer_win_low_pct as number).toBeCloseTo(expected.low, 6);
 		expect(row.reviewer_win_high_pct as number).toBeCloseTo(expected.high, 6);
 	}
 	expect(rates[0]!.reviewer_win_low_pct as number).toBeCloseTo(9.45, 2);
-	expect(rates[1]!.reviewer_win_high_pct as number).toBeCloseTo(79.35, 2);
 });
 
 test("v_dispute_rulings follows an upheld finding into the rounds that carried it, and counts only acceptances that stored their status", async () => {

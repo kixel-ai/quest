@@ -330,11 +330,7 @@ export const pages = {
     FROM ui_ingestion_health
     WHERE days=7
     ORDER BY observed_at DESC`,
-		counts: `SELECT 'transcripts' k,count() n,maxOrNull(ingested_at) x
-    FROM transcripts
-    UNION ALL SELECT 'otel_spans',count(),maxOrNull(ingested_at)
-    FROM otel_spans
-    UNION ALL SELECT 'task_cache_events',sum(requests),maxOrNull(hour)
+		counts: `SELECT 'task_cache_events' k,sum(requests) n,maxOrNull(hour) x
     FROM task_cache_events
     UNION ALL SELECT 'subscription_quota_samples',count(),maxOrNull(ingested_at)
     FROM subscription_quota_samples`,

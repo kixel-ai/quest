@@ -6,7 +6,6 @@ import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { tokenDigests, ingestTokens } from "../src/auth";
-import { clickhouseSink } from "../src/backfill";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE } from "../src/migrate";
@@ -153,21 +152,4 @@ test("a webhook delivery fails so GitHub redelivers it when a column its rows ca
 	expect(response.status).toBe(500);
 	expect(await count("repository_names")).toBe(1);
 	expect(await count("pull_events")).toBe(0);
-});
-
-test("the backfill sink fails its flush on a stamped column its table lacks and stores none of the batch", async () => {
-	await drop("quota_requests", "partial");
-	const sink = clickhouseSink(db);
-	await sink.insert("quota_requests", [
-		{
-			person: "a",
-			host: "h",
-			hour: "2026-01-01T00:00:00Z",
-			requests: 1,
-			partial: false,
-			ingested_at: "1990-01-01",
-		},
-	]);
-	await expect(sink.flush()).rejects.toBeInstanceOf(ClickHouseError);
-	expect(await count("quota_requests")).toBe(0);
 });
