@@ -364,7 +364,9 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 		await exec(legacy.admin, `CREATE DATABASE ${DATABASE}`);
 		// Concatenated migrations 0001 through 0069 from main at the deployed 0069 tip, gzipped for source-only builds.
 		const sql = gunzipSync(readFileSync(join(import.meta.dir, "legacy.sql.gz"))).toString();
-		for (const statement of statements(sql)) await exec(legacyDb, statement);
+		// All legacy refreshable views are later dropped. Skip their initial refresh on the empty database.
+		const ddl = sql.replace(/^(REFRESH EVERY .*\nENGINE = .*)\nAS /gm, "$1\nEMPTY AS ");
+		for (const statement of statements(ddl)) await exec(legacyDb, statement);
 		const expected = await schemaSnapshot(legacyDb);
 		const actual = await schemaSnapshot(db);
 		expect(actual.columns).toEqual(expected.columns);
