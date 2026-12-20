@@ -128,6 +128,7 @@ function sender(
 	const uploads: { token: string; body: unknown }[] = [];
 	const asked: string[] = [];
 	const windows: Date[] = [];
+	const selections: (readonly string[])[] = [];
 	const beats: { token: string; body: Heartbeat }[] = [];
 	const beat = { status: 200 };
 	const clock = clockOf(env);
@@ -190,8 +191,9 @@ function sender(
 			quota: "wait",
 			warn: () => {},
 		}),
-		sessions: (since) => {
+		sessions: (since, selection) => {
 			windows.push(since);
+			if (selection) selections.push(selection.roots);
 			return sessions;
 		},
 		tokenMaxVersion: () => (sessions === null ? null : "0.1.0"),
@@ -228,7 +230,7 @@ function sender(
 			return answered === 200 ? json({ rows: {} }) : new Response("", { status: answered });
 		}) as typeof fetch,
 	};
-	return { deps, uploads, asked, windows, clock, beats, beat };
+	return { deps, uploads, asked, windows, selections, clock, beats, beat };
 }
 
 /** A merged PR older than any window, which later PRs name as a culprit. */
@@ -408,11 +410,12 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 		session("sub", "quest/m0/a", { parent: "s1" }),
 		session("other", "quest/m0/a"),
 	];
-	const { deps, uploads, windows } = sender(env, 200, sessions);
+	const { deps, uploads, windows, selections } = sender(env, 200, sessions);
 	expect(await sendPass(deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, decisions: 0, refused: false },
 	]);
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
+	expect(selections).toEqual([["s1"]]);
 	expect(uploads).toHaveLength(1);
 	expect(uploads[0]!.token).toBe("Bearer secret");
 	const { records } = parseUpload(uploads[0]!.body);
@@ -421,6 +424,83 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 		["sub", [7], "implementing", "quest/m0/a.md"],
 	]);
 	expect(pending(env)).toEqual([]);
+});
+
+test.each(["known", "deleted", "private"])("child-only exports match the window for a %s checkout", async (kind) => {
+	const root = checkout();
+	const cwd = join(tempDir(), "gone");
+	const parent = session("parent", "quest/m0/a", {
+		cwd,
+		recorded: true,
+		repositories: kind === "private" ? ["acme/proj", "me/proj"] : ["acme/proj"],
+	});
+	const tree = [
+		session("s1", "main", { parent: "parent" }),
+		session("sub", "main", { parent: "s1", cwd, repositories: kind === "known" ? ["acme/proj"] : null }),
+	];
+	const send = async (targeted: boolean) => {
+		const env = home();
+		queue(stopped(root), env);
+		const pass = sender(env, 200, [parent, ...tree]);
+		forkOfAcme(pass.deps, { fork: true, parent: false });
+		const window = pass.deps.sessions;
+		pass.deps.sessions = (since, selection) => (targeted && selection ? tree : window(since));
+		await sendPass(pass.deps);
+		return parseUpload(pass.uploads[0]!.body).records;
+	};
+	const expected = await send(false);
+	expect(expected.map((r) => r.session)).toEqual(kind === "private" ? ["s1"] : ["s1", "sub"]);
+	for (const record of expected)
+		expect(record).toMatchObject({
+			repository: "acme/proj",
+			pulls: [7],
+			role: "implementing",
+			rulesVersion: "dev",
+		});
+	expect(await send(true)).toEqual(expected);
+});
+
+test("a gate run owned by another harness stays off the queued session", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const outer = session("s1", "main");
+	const inner = session("thread", "main", { harness: "codex", start: outer.start + 1000 });
+	const pass = sender(env, 200, [outer, inner]);
+	pass.deps.sessions = (_, selection) =>
+		selection && !selection.roots.includes("thread") ? [outer] : [outer, inner];
+	pass.deps.waits = () => [
+		{
+			kind: "gate",
+			command: "just check",
+			directory: "/w",
+			admitted: null,
+			cpu: null,
+			start: "2026-11-06T10:02:00.000Z",
+			end: "2026-11-06T10:03:00.000Z",
+			sessions: [
+				{ harness: "claude", session: "s1" },
+				{ harness: "codex", session: "thread" },
+			],
+		},
+	];
+	await sendPass(pass.deps);
+	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.gated)).toEqual([[]]);
+});
+
+test("a child in a deleted checkout borrows its repository from outside the targeted tree", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const cwd = join(tempDir(), "gone");
+	const tree = [
+		session("s1", "quest/m0/a"),
+		session("child", "quest/m0/a", { parent: "s1", cwd, repositories: null }),
+	];
+	const pass = sender(env, 200, [...tree, session("other", "main", { cwd, recorded: true })]);
+	const window = pass.deps.sessions;
+	pass.deps.sessions = (since, only) => (only ? tree : window(since));
+	await sendPass(pass.deps);
+	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1", "child"]);
 });
 
 /** A session's transcript file holding `text`. */
@@ -1501,6 +1581,7 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	const resend = sender(env, 200, [first, s2], () => {}, [pr]);
 	await sendPass(resend.deps);
 	expect(resend.windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
+	expect(resend.selections).toEqual([["s1"]]);
 	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role])).toEqual([
 		["s1", [9], "implementing"],
 	]);

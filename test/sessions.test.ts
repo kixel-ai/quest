@@ -72,13 +72,13 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 	test("reads one session under its harness, and a window with no harness filter", () => {
 		const args = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
 		try {
-			expect(runTokenMax(since, { harness: "codex", session: "s1" })).toEqual([]);
+			expect(runTokenMax(since, { harness: "agy", session: "s1" })).toEqual([]);
 			expect(args()).toEqual([
 				"sessions",
 				"--since",
 				since.toISOString(),
 				"--harness",
-				"codex",
+				"antigravity",
 				"--session",
 				"s1",
 			]);
@@ -96,6 +96,31 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 			expect(() => runTokenMax(since, { harness: "claude", session: "s1" })).toThrow(
 				`token-max sessions exited 2: {"error":"unknown option --session"}; if it rejects --session, install token-max 0.2.0 or newer with \`cargo install --locked token-max\``,
 			);
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+
+	test("targets repeated harnesses and session roots with descendants", () => {
+		const args = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
+		try {
+			runTokenMax(since, { roots: ["s1", "s2"] });
+			expect(args()).toEqual([
+				"sessions",
+				"--since",
+				since.toISOString(),
+				"--harness",
+				"claude",
+				"--harness",
+				"codex",
+				"--harness",
+				"antigravity",
+				"--session",
+				"s1",
+				"--session",
+				"s2",
+				"--descendants",
+			]);
 		} finally {
 			unstubAllEnvs();
 		}

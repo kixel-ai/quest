@@ -71,7 +71,7 @@ import { decisionsEnabled } from "./telemetry-config";
 import { coverage, Refused, requireIngest, ingestTarget, telemetryToken, telemetryRecovery } from "./tokens";
 import { type Target, digest, readObject, writeObject } from "./user-config";
 import { version } from "./version";
-import { type LoggedWait } from "./waits";
+import { type EnvSession, type LoggedWait } from "./waits";
 
 /** One queued session. */
 export interface Pending {
@@ -289,7 +289,7 @@ export interface SendDependencies {
 	env: NodeJS.ProcessEnv;
 	github(): GitHubDependencies;
 	/** token-max's sessions on this host since an instant, or null when it is not installed. */
-	sessions(since: Date): Session[] | null;
+	sessions(since: Date, only?: { roots: readonly string[] }): Session[] | null;
 	/** The version of the token-max that `sessions` runs, or null when it is not installed. */
 	tokenMaxVersion(): string | null;
 	waits(since: number): LoggedWait[];
@@ -709,12 +709,29 @@ async function prepare(
 async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promise<void> {
 	const { url, token, client, groups, since, failed, refuseAll } = ready;
 	const { sent, notes } = out;
+	const waits = deps.waits(since);
 	let sessions: Session[] | null;
 	let version: string | null;
 	try {
 		// Read first, so a token-max upgraded during the run only retries its incomplete sessions once more.
 		version = deps.tokenMaxVersion();
-		sessions = deps.sessions(new Date(since));
+		const roots = [
+			...new Set([...groups.values()].flatMap(({ group }) => group.map(({ pending }) => pending.session))),
+		];
+		sessions = deps.sessions(new Date(since), { roots });
+		const selected = new Set((sessions ?? []).flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
+		// Attribution can depend on an ancestor, another session in the same folder, or
+		// a later-starting session named by the same wait in another harness.
+		const included = ({ harness, session }: EnvSession) => selected.has(`${harness}\0${session}`);
+		if (
+			sessions?.some(
+				(s) =>
+					(s.parent !== null && !selected.has(`${s.harness}\0${s.parent}`)) ||
+					(s.cwd !== null && ownRepositories(s, (h, id) => readStarted(deps.env, h, id)) === null),
+			) ||
+			waits.some((w) => w.sessions.some(included) && !w.sessions.every(included))
+		)
+			sessions = deps.sessions(new Date(since));
 	} catch (error) {
 		for (const [id, { group }] of groups) failed(id, group[0]!.pending.origin, error);
 		return;
@@ -740,7 +757,6 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 		});
 	}
 	const current = currentNamer(client, groups.values());
-	const waits = deps.waits(since);
 	for (const [id, { repository, id: repositoryId, group: queued }] of groups) {
 		if (existsSync(refusal(deps.env, url, token))) break;
 		if (!queued.length) {

@@ -178,18 +178,21 @@ export function tokenMaxVersion(): string | null {
 /** Minimum token-max release for targeted session reads and how to install it. */
 export const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install --locked token-max`";
 
-/** Read a local session or the full window, returning null when token-max is absent. */
+/** Read one local session, selected trees across Quest harnesses or the full window. Null if token-max is absent. */
 export function runTokenMax(
 	since: Date,
-	only?: { harness: string; session: string },
+	only?: { harness: string; session: string } | { roots: readonly string[] },
 	options?: { antigravityDir?: string; descendants?: boolean },
 ): Session[] | null {
 	const args = ["sessions", "--since", since.toISOString()];
-	if (only) {
+	if (only && "roots" in only) {
+		for (const name of TOKEN_MAX_HARNESSES.keys()) args.push("--harness", name);
+		for (const root of only.roots) args.push("--session", root);
+	} else if (only) {
 		const harness = [...TOKEN_MAX_HARNESSES].find(([, quest]) => quest === only.harness)?.[0] ?? only.harness;
 		args.push("--harness", harness, "--session", only.session);
 	}
-	if (options?.descendants) args.push("--descendants");
+	if ((only && "roots" in only) || options?.descendants) args.push("--descendants");
 	if (options?.antigravityDir) args.push("--antigravity-dir", options.antigravityDir);
 	const result = spawnSync("token-max", args, { encoding: "utf8", maxBuffer: 1 << 30 });
 	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
