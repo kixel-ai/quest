@@ -14,7 +14,7 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ reorganize `packages/cli/src
   - `commands/`: thin Commander registration modules grouped by domain, reducing `src/main.ts` to entry wiring (~100 LOC).
   - `quest/`: `tree`, `move`, `resolve`, `setup`, `skills`, `context`, `rules`, `hooks`.
   - `pr/`: `start`, `status`, `wait`, `waits`, `hold`, `claims`, `github`, `github-requests`, `writers`, `writes`, `landed`.
-  - `review/`: decompose `review.ts` into focused modules (`types.ts`, `lineup.ts`, `harnesses/{claude,codex,agy}.ts`, `sandbox.ts`, `runner.ts`, `record.ts`, `tiebreak.ts`, `oversized.ts`, `advise.ts`, `models.ts`, `routing.ts`, `codex-route.ts`).
+  - `review/`: decompose `review.ts` into focused modules (`types.ts`, `lineup.ts`, `harnesses/{claude,codex,agy}.ts`, `sandbox.ts`, `runner.ts`, `record.ts`, `tiebreak.ts`, `advise.ts`, `models.ts`, `routing.ts`, `codex-route.ts`).
   - `ci/`: `test`, `gate`, `gate-lifetime`, `gate-runs`, `admission`, `limit`, `task-cache`, `task-cache-remote`, `js-workspace`, `cache-push`, `ci-post`, `fmt`, `nix-log`, `own-build`.
   - `telemetry/`: `send`, `records`, `decisions`, `query`, `transcript`, `transcripts`, `implementer`, `breakage`, `quota`, `tokens`, `telemetry-config`, `models-record`, `reports`, `calls`, `route-command`, `actions-token`.
   - `sys/`: `git`, `program`, `lock`, `shell`, `shell-exits`, `interrupt`, `supervise`, `liveness`, `disk-cache`, `response-cache`, `user-config`, `theme`, `version`, `service`, `service-windows`.

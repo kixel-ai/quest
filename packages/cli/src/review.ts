@@ -104,7 +104,6 @@ import {
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { localQuotaLimit, recordObservedLimit } from "./provider-quota";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
-import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./state-io";
 import type { Captured, Untracked } from "./advise";
@@ -4790,7 +4789,7 @@ async function reviewHead(
 	const moved = reviewedHead !== head;
 	const resize = options.accept === undefined || moved;
 	if (moved) requireAttrSource();
-	const sized = resize ? raiseOversized(root, floorPlanned(root, resolved, change), change) : resolved;
+	const sized = resize ? floorPlanned(root, resolved, change) : resolved;
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags, avoided models, and missing `--responses`
 	// are checked before any reviewer starts.

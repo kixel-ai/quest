@@ -11,7 +11,6 @@ import { git } from "./git";
 import { lockFile } from "./lock";
 import { ADVICE, type Model } from "./models";
 import { recorded } from "./models-record";
-import { raiseOversized } from "./oversized";
 import {
 	type Answer,
 	ReviewInputError,
@@ -353,20 +352,16 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		const mergeBase = git(root, ["merge-base", base.sha, head]);
 		const level =
 			saved.level ??
-			raiseOversized(
+			floorPlanned(
 				root,
-				floorPlanned(
+				reviewSize(
 					root,
-					reviewSize(
-						root,
-						base.sha,
-						branch,
-						undefined,
-						recordedSize(pull === null ? null : recorded(pull.body), undefined),
-					),
-					{ mergeBase, head, empty: emptyTree(root) },
+					base.sha,
+					branch,
+					undefined,
+					recordedSize(pull === null ? null : recorded(pull.body), undefined),
 				),
-				{ mergeBase, head },
+				{ mergeBase, head, empty: emptyTree(root) },
 			).size;
 		const candidates = advisors(options, level);
 		const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])

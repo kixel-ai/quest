@@ -2989,13 +2989,7 @@ edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and permanent READMEs count for
 nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
-them. Then, `--size` included, an XS or S change of more than 300 changed
-lines, or an M one of more than 800, is raised one size, since such changes
-caused fixes as often as the next size's PRs did, and the `size` line says
-`raised from` with the line count; the lines leave out lockfiles (such as
-`bun.lock`, `Cargo.lock`, `flake.lock`, `mise.lock`, and `uv.lock`), files the
-merge base's `.gitattributes` marks `linguist-generated`, and binary files,
-which the line names, quoted, up to three, and a rename counts only its edits. The first reviewer whose
+them. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
 it, and a review reads the writers only when `--model` names Sonnet. The writers are every model Kixel Quest records the open PR's implementing
@@ -3472,8 +3466,7 @@ its recommendation goes past it.
 
 One model advises, chosen by the PR's review level: its size, held at the level
 its reviews reached (its exploration draw included). Before any review, or with
-no PR, advice uses the size `quest review` reads, planned quests and oversized
-diffs included. The first model that can run answers, past any that is not
+no PR, advice uses the size `quest review` reads, including planned quests. The first model that can run answers, past any that is not
 installed, logged out, at its usage limit, unable to run sandboxed on this host,
 or whose login check did not answer within 60s, each named in a `skipped` line
 (a timed-out check adds the command in parentheses):
