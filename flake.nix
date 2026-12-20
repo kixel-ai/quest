@@ -9,9 +9,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    # Bun 1.4.4, ahead of `nixpkgs`: 1.4.2 passes its non-blocking stderr to the
+    # Bun 1.4.5, ahead of `nixpkgs`: 1.4.2 passes its non-blocking stderr to the
     # commands it spawns, which uv aborts on (oven-sh/bun#43868). Drop this input
-    # once `nixpkgs` reaches 1.4.4.
+    # once `nixpkgs` reaches 1.4.5.
     nixpkgs-bun.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     # Builds `lib.mkFlake`'s formatter, so a repository using it needs no input of its own for it.
