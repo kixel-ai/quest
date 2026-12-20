@@ -4,7 +4,7 @@
 
 Alias `nix.moq.dev` onto `kixel-quest-cache` (`nix.kixel.quest`) once `moq-dev/moq` pushes through the OIDC exchange and trusts `nix.kixel.quest-2`, copying and dual-signing any late `nix-moq-dev` releases so existing external users substituting from `nix.moq.dev` keep working uninterrupted while `moq-dev/moq` retires its `infra/nix` Worker.
 
-Non-goals: provisioning `nix.kixel.quest` public buckets or per-account private buckets (`nix.kixel.quest` public and per-account private buckets are already live via `packages/cache` and tracked in [nix-private-per-org.md](/quest/m0/nix-private-per-org.md)).
+Non-goals: provisioning `nix.kixel.quest` public buckets or per-account private buckets.
 
 ## Plan
 
@@ -12,7 +12,7 @@ Moved to `m2` on 2026-12-10 (maintainer, `/quest-plan` backlog audit) to match `
 
 Already completed (2026-11-27..12-03):
 
-- `packages/cache` serves `nix.kixel.quest` (public `nix-public-release` / `nix-public-ci` signed by `nix.kixel.quest-2`, plus per-account private buckets in [nix-private-per-org.md](/quest/m0/nix-private-per-org.md)) with OIDC push exchange, `POST /push/refresh`, and `tagGuarded` (`packages/cache/src/tags.ts`) for `moq-relay-v*` tags.
+- `packages/cache` serves `nix.kixel.quest` (public `nix-public-release` / `nix-public-ci` signed by `nix.kixel.quest-2`, plus per-account private buckets) with OIDC push exchange, `POST /push/refresh`, and `tagGuarded` (`packages/cache/src/tags.ts`) for `moq-relay-v*` tags.
 - `nix-public-release` already holds a server-side copy of `nix-moq-dev` as of 2026-11-28 (807 NARs and 821 narinfos), all dual-signed with `nix.moq.dev-1` and `nix.kixel.quest-2` and verified via `nix store verify`.
 
 Remaining once `moq-dev/moq` clears `## Waiting`:
