@@ -739,12 +739,20 @@ async function recoverDecisions(
 	const historical = new Map<string, string>();
 	let holds: Map<string, string> | undefined;
 	let lookupFailed = false;
+	let released = false;
+	const requested = new Set(reviewed.releaseMissingUpload);
+	const releases = new Map<string, string>();
 	try {
-		holds = await flaggedDecisions(pull.reader, { ...repository, number: pull.number, base: pull.base });
-		if (!holds.size) return;
+		const history = await flaggedDecisions(pull.reader, { ...repository, number: pull.number, base: pull.base });
+		holds = history.holds;
+		const flagged = holds.size > 0;
 		for (const id of reviewed.decisionStatuses ?? []) holds.delete(id);
 		if (!holds.size) {
-			if (!reviewed.decisions?.length) reviewed.incompleteDecisions = [];
+			if (requested.size)
+				throw new ReviewInputError(
+					`cannot release status(es) not held as missing: ${[...requested].join(", ")}`,
+				);
+			if (flagged && !reviewed.decisions?.length) reviewed.incompleteDecisions = [];
 			return;
 		}
 		const target = requireIngest(deps.env);
@@ -756,11 +764,24 @@ async function recoverDecisions(
 		const response = await ingestGet(target, REVIEW_DECISIONS + "?" + params, deps.fetch, 5000);
 		const rows: unknown = await response.json();
 		if (!Array.isArray(rows)) throw new Error("invalid decision response");
+		const covered = new Set<string>();
 		for (const value of rows) {
 			const row = object(value);
 			const status = string(row.status);
 			const head = string(row.head);
-			if (holds.get(status) !== head) continue;
+			if (
+				history.acceptances.get(status) === head &&
+				Array.isArray(row.decisions) &&
+				row.coveredStatuses !== undefined
+			) {
+				if (!Array.isArray(row.coveredStatuses)) throw new Error("invalid covered statuses");
+				for (const id of row.coveredStatuses) covered.add(string(id));
+			}
+			if (holds.get(status) !== head) {
+				if (requested.has(status))
+					throw new ReviewInputError(`cannot release ${status}: a verified upload already exists`);
+				continue;
+			}
 			if (row.decisions === null) {
 				historical.set(status, head);
 				continue;
@@ -773,14 +794,24 @@ async function recoverDecisions(
 			holds.delete(status);
 			historical.delete(status);
 		}
+		// A late upload takes precedence over a release, including a historical record.
+		for (const id of covered) {
+			if (!historical.has(id) && holds.delete(id)) released = true;
+		}
 	} catch (error) {
 		// With no known hold, an unreadable history must still prevent publishing a plain pass.
-		if (!holds && !reviewed.decisions?.length) throw error;
+		if (requested.size || (!holds && !reviewed.decisions?.length)) throw error;
 		lookupFailed = true;
 		deps.warn(`cannot recover review decisions: ${String(error)}`);
 	}
 	if (recovered.length) reviewed.decisions = mergeDecisions(reviewed.decisions ?? [], recovered);
-	if (!holds || holds.size || !reviewed.decisions?.length) {
+	for (const status of requested) {
+		if (!holds?.has(status)) throw new ReviewInputError(`cannot release ${status}: not held as missing`);
+		if (historical.has(status)) throw new ReviewInputError(`cannot release ${status}: its upload is historical`);
+		releases.set(status, holds.get(status)!);
+		holds.delete(status);
+	}
+	if (!holds || holds.size || (!reviewed.decisions?.length && !requested.size && !released)) {
 		const missing: UnrecoveredDecisionHold[] = [];
 		if (holds) {
 			for (const [status, head] of holds) {
@@ -790,6 +821,7 @@ async function recoverDecisions(
 		}
 		reviewed.incompleteDecisions = missing;
 	}
+	return releases;
 }
 
 /** Publish the final GitHub verdict once, then hand the telemetry to the records queue. */
@@ -842,9 +874,13 @@ export async function recordRounds(
 	// The branch's flagged decisions stay pending until the maintainer's pick, so every pass attests them, including
 	// those a writer's earlier status on the PR attests that this checkout's state never saw, as from another clone. A
 	// token that cannot push sets no status that counts, so it reads none.
-	if (outcome !== "findings open" && pull.canPush !== false)
-		await recoverDecisions(pull, { owner, repo }, reviewed, deps);
-	const decisions = reviewed.incompleteDecisions !== undefined || !!reviewed.decisions?.length;
+	const releases =
+		outcome !== "findings open" && pull.canPush !== false
+			? await recoverDecisions(pull, { owner, repo }, reviewed, deps)
+			: undefined;
+	// Even when a release completes an empty list the maintainer still owes the PR a pick.
+	const decisions =
+		releases !== undefined || reviewed.incompleteDecisions !== undefined || !!reviewed.decisions?.length;
 	const verdict =
 		pull.canPush === false
 			? { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` }
@@ -882,8 +918,11 @@ export async function recordRounds(
 		...(recordedOutcome === "findings accepted" && reviewed.acceptedBy && { acceptedBy: reviewed.acceptedBy }),
 	};
 	const hold = attested && recordedOutcome !== "findings open" && decisions;
-	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
+	const recorded: Pick<ReviewedRun, "status" | "decisions" | "coveredStatuses"> = attested
+		? { status: verdict.node }
+		: {};
 	if (hold || reviewed.decisions?.length) {
+		if (releases?.size) recorded.coveredStatuses = [...releases.keys()];
 		// An explicit empty list on a hold attests propagation only.
 		recorded.decisions = (reviewed.decisions ?? []).map(({ file, line, title, body, seats }) => ({
 			path: file,
@@ -922,6 +961,23 @@ export async function recordRounds(
 	const skipped = await deps.enqueue(upload, hold);
 	if (skipped === null || (attested && reviewed.accepted !== undefined) || hold)
 		reviewed.recorded?.(skipped === null ? at : null, reviewed, order);
+	if (releases?.size && "id" in verdict) {
+		const lines = [...releases].map(([id, head]) => `- \`${id}\` on ${head}`);
+		const body = [
+			`Missing review uploads released on ${reviewed.head} by \`${verdict.node}\`.`,
+			"",
+			...lines,
+			"",
+			`Reason: ${reviewed.accepted}`,
+		].join("\n");
+		try {
+			await pull.reader.request(`${repositoryPath({ owner, repo })}/issues/${pull.number}/comments`, {
+				body: { body },
+			});
+		} catch (error) {
+			deps.warn(`could not post release comment (${String(error)}):\n${body}`);
+		}
+	}
 	return skipped === null ? result : { ...result, post: { skipped } };
 }
 

@@ -445,3 +445,93 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 	expect(bothRun.stdout).toContain(`missing verified upload(s): ${currentHead} (${currentStatus})`);
 	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
 });
+
+fakes("a maintainer can release only named missing uploads with an attested reason", async () => {
+	const { repo } = setup();
+	const writes = onGitHub(repo, [{ number: 7, body: "## Models\n\n- Size: M\n" }]);
+	writes.permissions.acme = "write";
+	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			...JSON.parse(PASS),
+			decisions: [{ file: "src/lib.ts", line: 1, title: "Choose", body: "Pick." }],
+		}),
+	);
+	expect((await run()).code).toBe(0);
+	const status = writes.posts.at(-1)!.runs[0]!.status!;
+	const release = (...args: string[]) =>
+		run("--accept", "release reason", "--release-missing-upload", status, ...args);
+	const forget = () => rmSync(join(repo, ".git", "quest", "review"), { recursive: true, force: true });
+	expect((await release()).stderr).toContain("--accept needs the user's explicit pick");
+	stubEnv("QUEST_USER_ASKED", "1");
+	expect((await release()).stderr).toContain(status);
+	forget();
+	expect((await release()).stderr).toContain("no round reviewed");
+	write(repo, "src/lib.ts", "export const v = 2;\n");
+	git(repo, "commit", "-qam", "second");
+	const github = globalThis.fetch;
+	let mode: "missing" | "historical" | "late" | "outage" = "missing";
+	const comments: string[] = [];
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname === "/repos/acme/widget/issues/7/comments") {
+			if (init?.method !== "POST") return Response.json([]);
+			comments.push(JSON.parse(String(init.body)).body);
+			return Response.json({}, { status: 201 });
+		}
+		if (new URL(input).pathname !== "/ingest/review-decisions") return github(input, init);
+		if (mode === "outage") return busy(404);
+		return Response.json(
+			writes.posts
+				.flatMap((post) => post.runs)
+				.filter((r) => mode !== "missing" || r.status !== status)
+				.map(({ head, status: id, decisions, coveredStatuses }) => ({
+					head,
+					status: id,
+					decisions: mode === "historical" && id === status ? null : decisions,
+					coveredStatuses: coveredStatuses ?? [],
+				})),
+		);
+	});
+	stubEnv("FAKE_REPLY", PASS);
+	expect((await run()).stdout).toContain("missing verified upload");
+	mode = "outage";
+	expect((await release()).code).toBe(1);
+	mode = "historical";
+	expect((await release()).stderr).toContain("historical");
+	mode = "missing";
+	expect((await release("--release-missing-upload", status)).code).toBe(2);
+	expect((await release("--release-missing-upload", "unknown")).stderr).toContain("unknown");
+	expect(writes.statuses).toHaveLength(2);
+	const source = git(repo, "rev-parse", "HEAD");
+	moveBase(repo, (dir) => write(dir, "notes.md", "updated\n"));
+	git(repo, "merge", "-q", "--no-edit", "origin/main");
+	expect((await run()).stdout).toContain("missing verified upload");
+	const released = await release();
+	expect(released.code, released.stderr).toBe(0);
+	expect(released.stdout).toContain("next done");
+	const accepted = writes.posts.at(-1)!.runs[0]!;
+	expect(accepted).toMatchObject({
+		head: git(repo, "rev-parse", "HEAD"),
+		outcome: "findings accepted",
+		decisions: [],
+		coveredStatuses: [status],
+	});
+	expect(writes.statuses.at(-1)?.description).toBe("Review: findings accepted, decisions");
+	expect(comments).toHaveLength(1);
+	expect(comments[0]).toContain("release reason");
+	expect(comments[0]).toContain(status);
+	expect(comments[0]).toContain(accepted.status!);
+	expect(accepted).toMatchObject({ carried: { from: source }, rounds: [] });
+	const original = writes.posts.at(-1)!.runs[1]!;
+	expect(original.head).toBe(source);
+	expect(original.rounds).toHaveLength(2);
+	expect((await release()).stderr).toContain(status);
+	expect((await run()).stdout).toContain("next done");
+	forget();
+	expect((await run()).stdout).toContain("next done");
+	mode = "late";
+	expect((await run()).stdout).toContain("pick,second src/lib.ts:1 Choose");
+	forget();
+	expect((await run()).stdout).toContain("pick,second src/lib.ts:1 Choose");
+});

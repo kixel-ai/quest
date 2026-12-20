@@ -723,6 +723,8 @@ export type ReviewOptions = BaseOptions & {
 	own?: boolean;
 	/** The maintainer's reason for accepting the findings the last rounds of the head left open, running no reviewer. */
 	accept?: string;
+	/** Status IDs of missing verified uploads to release with the attested accept reason. */
+	releaseMissingUpload?: string[];
 };
 
 export interface ReviewDependencies {
@@ -856,6 +858,8 @@ export interface Reviewed {
 	decisionStatuses?: string[];
 	/** Holds whose decision lists could not be recovered; empty when only propagation holds exist with no choices. */
 	incompleteDecisions?: UnrecoveredDecisionHold[];
+	/** Status IDs requested for explicit missing-upload release. */
+	releaseMissingUpload?: string[];
 	/** The contributor's PR body the run read; absent for a writer's PR. */
 	body?: string;
 	/** The original diff of a pass or acceptance applied to a new head. */
@@ -4867,6 +4871,7 @@ async function reviewHead(
 		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
 			? digest(JSON.stringify(prior))
 			: prior?.continuedFrom;
+	let replay: Reviewed["moved"];
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -4886,7 +4891,7 @@ async function reviewHead(
 		decisionStatuses,
 		floor: {
 			level: levelAt(sized.size),
-			head: reviewedHead,
+			head: replay?.head ?? reviewedHead,
 			...(floorPull !== undefined && { pull: floorPull }),
 		},
 	});
@@ -4978,7 +4983,7 @@ async function reviewHead(
 			}));
 		});
 		const handBacks = tiebreaks.filter((each) => holdsDiff(each, reviewedHead, from));
-		if (outstanding.length === 0 && handBacks.length === 0)
+		if (outstanding.length === 0 && handBacks.length === 0 && !options.releaseMissingUpload?.length)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
 		// the same head reports it again rather than attesting a clear pass.
@@ -5041,6 +5046,7 @@ async function reviewHead(
 			acceptedBy: "maintainer",
 			...(flagged.length > 0 && { decisions: flagged }),
 			decisionStatuses,
+			...(options.releaseMissingUpload && { releaseMissingUpload: options.releaseMissingUpload }),
 			...(original && { moved: original }),
 			postedCheckpoint: postedCheckpoint(earlier, last),
 			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound, runSeat: earlier.runSeat },
@@ -5108,7 +5114,6 @@ async function reviewHead(
 	});
 	let planned = plan(seat());
 	let done: Seated[];
-	let replay: Reviewed["moved"];
 	// A carry has one source diff. Never mix rounds read on different heads in one upload.
 	const source = planned.seats[0]?.session?.rounds.at(-1);
 	if (

@@ -1167,7 +1167,7 @@ describe("the review record", () => {
 					...pr,
 					base: "main",
 				})
-			).size > 0
+			).holds.size > 0
 		);
 	}
 

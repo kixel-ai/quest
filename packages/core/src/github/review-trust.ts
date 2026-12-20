@@ -151,10 +151,8 @@ async function* reviewedCommits(github: GitHubReader, pr: PullRequest) {
  * with the PR's current base counts, as the land gate binds one, so a shared commit's status on another PR, or one set
  * before a retarget, flags nothing here.
  */
-export async function flaggedDecisions(
-	github: GitHubReader,
-	pr: PullRequest & { base: string },
-): Promise<Map<string, string>> {
+export async function flaggedDecisions(github: GitHubReader, pr: PullRequest & { base: string }) {
+	const acceptances = new Map<string, string>();
 	const holds = new Map<string, string>();
 	const reviewed = new Set<string>();
 	const writers = new Map<string, boolean>();
@@ -169,7 +167,9 @@ export async function flaggedDecisions(
 			for (const row of array(await page.json())) {
 				if (row.context !== REVIEW_CONTEXT) continue;
 				const description = typeof row.description === "string" ? row.description : "";
-				if (ATTESTED.exec(description)?.[5] === undefined) continue;
+				const match = ATTESTED.exec(description);
+				const accepted = match?.[3] === "findings accepted" && !match[4] && row.state === "success";
+				if (!match?.[5]) continue;
 				if (await bindingFault(github, pr, sha, row.target_url)) continue;
 				const user = row.creator == null ? null : object(row.creator);
 				const key = user === null ? "" : `${String(user.type)}:${String(user.login).toLowerCase()}`;
@@ -181,11 +181,13 @@ export async function flaggedDecisions(
 					if (fault?.unreadable) throw new Error(fault.why);
 					writers.set(key, fault === null);
 				}
-				if (writers.get(key)) holds.set(string(row.node_id), sha);
+				if (!writers.get(key)) continue;
+				holds.set(string(row.node_id), sha);
+				if (accepted) acceptances.set(string(row.node_id), sha);
 			}
 		}
 	}
-	return holds;
+	return { holds, acceptances };
 }
 
 /** A PR comment, review body, or inline review comment by an account GitHub shows with write access to the PR's repository. */

@@ -18,7 +18,7 @@ import type { Body, Endpoint } from "../src/wire";
 type Unsent = {
 	records: "emptyPolls";
 	queue: "commit";
-	reviews: "risk" | "coveredStatuses";
+	reviews: "risk";
 };
 
 /**
@@ -382,6 +382,7 @@ export const CANONICAL = {
 						scores: { pick: 8, second: 7, third: 6 },
 					},
 					status: "SC_kwDOA",
+					coveredStatuses: ["SC_previous"],
 				},
 			],
 			outcomes: [

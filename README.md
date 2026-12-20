@@ -3381,8 +3381,8 @@ deferred for the given reason on every PR holding it. It is a usage error when n
 reviewed that diff, when a level lacks its second reviewer's
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
-level, which takes another review, or when no finding is open and no tiebreaker
-hand-back of the head awaits the maintainer. A lone `--harness` run cannot stand in for the level's first seat.
+level, which takes another review, or when there is no open finding, tiebreaker
+hand-back, or missing upload to release. A lone `--harness` run cannot stand in for the level's first seat.
 
 After a base merge, `--accept` can attest the merged head directly. The
 rounds stay on the reviewed commit and the merged head records their reuse. The last
@@ -3399,6 +3399,17 @@ locked branch once the maintainer picks another round.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
+
+When a pass stops with `missing verified upload(s)`, a maintainer may release
+specific missing status IDs with `QUEST_USER_ASKED=1 quest review --accept
+<reason> --release-missing-upload <status>`. Repeat the option for multiple
+statuses. Use the checkout that reviewed the current diff. This also accepts
+its open findings and posts the reason, heads and status IDs in a PR comment.
+The decision hold remains for the maintainer’s pick. Only missing uploads for writer statuses on this PR's
+reviewed history qualify. A verified acceptance records the IDs in
+`coveredStatuses` so another checkout can recover the release. A late upload
+still supplies its decisions. Historical records without decisions, unreadable
+uploads and unlisted holds stay pending.
 
 ## Ask for advice
 

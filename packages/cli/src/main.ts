@@ -2282,7 +2282,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and wait for quest records flush on failure. A pass with flagged decisions tries to flush the choices and seats before returning. The upload also includes author access, changed rule and merge-gate flags, and the review checkpoint. Later passes recover missing choices from verified uploads with the host ingest token and current push access. A missing list keeps the hold and prints next stop: decision list incomplete. " +
 				"quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer: it repeats each reviewer's last round of the last reviewed diff against this base, failing as a usage error " +
-				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets success described `findings accepted`, queues the rounds with their findings deferred for that reason, and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, it prints `next stop` and exits 1. With no " +
+				"when none reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a multi-seat level lacks either reviewer's round without --harness, or when there is no open finding, tiebreaker hand-back or missing upload to release; sets success described `findings accepted`, queues the rounds with their findings deferred for that reason, and prints `next done`. After merging the base, --accept can attest the new head directly if the last rounds meet its current level, the changed paths have identical modes and objects on both sides, and the base instructions and REVIEW.md match. Edits to a writer's PR prose do not count. A contributor head needs its own security pass on the current PR body. If refused, run another round only on the user's pick, with --responses for open findings. When no status is set, as for a token that cannot push, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
 				"--head <commit> with --base <commit> and the reviewer --harness, --model, and --effort name reviews that range offline, as a reviewer host does: the change from the merge base of the two commits, which the repository at --root, bare or not, must already hold, to the head, " +
 				"run once by that reviewer in a new session, with no fetch, PR lookup, ingest configuration, size, level, cross-check, status, or post; it saves no review session and leaves no record or checkout behind. " +
@@ -2342,6 +2342,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
 		)
 		.option(
+			"--release-missing-upload <status>",
+			"Release a missing decision upload from this PR’s review history with --accept <reason> (posts the reason on the PR and accepts open findings); repeat for each status",
+			(value: string, previous: string[] = []) => [...previous, value],
+		)
+		.option(
 			"--head <commit>",
 			"Review the range from --base's merge base to this commit offline, with the reviewer --harness, --model, and --effort name, keeping nothing",
 		)
@@ -2366,6 +2371,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				responses?: string;
 				new?: boolean;
 				accept?: string;
+				releaseMissingUpload?: string[];
 				json?: boolean;
 				claudeSession?: string;
 			}) => {
@@ -2424,6 +2430,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
+				if (options.releaseMissingUpload?.length && accept === undefined)
+					throw new UsageError("--release-missing-upload needs --accept <reason>");
+				if (
+					options.releaseMissingUpload &&
+					(options.releaseMissingUpload.some((id) => !id.trim()) ||
+						new Set(options.releaseMissingUpload).size !== options.releaseMissingUpload.length)
+				)
+					throw new UsageError("--release-missing-upload needs distinct nonempty status IDs");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
 				if (
 					accept !== undefined &&
@@ -2480,6 +2494,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							responses,
 							fresh: options.new,
 							accept,
+							releaseMissingUpload: options.releaseMissingUpload,
 							own,
 						},
 						{
