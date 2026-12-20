@@ -1,32 +1,35 @@
-// Fixed read sets. Only the current tab needs its detail queries, and the
-// browser never supplies SQL. Common projections use r for repository,
-// n for number or count, x for time, t for title and s for state.
-import { STREAMS } from "../src/health";
-import * as outcomes from "./outcomes";
+// Fixed read sets for the Grafana-style operator dashboard. Only the current
+// view needs its queries, and the browser never supplies SQL. Common projections
+// use r for repository, n for number or count, x for time, t for title and s for state.
+import { PR_SPEND_ACTIVE_MINUTES, STREAMS } from "../src/health";
 import * as routing from "./routing";
 
 const releases = `SELECT upstream_repository, tag, repository, input_name, current, lag_seconds
     FROM ui_release_propagation
-    ORDER BY upstream_repository, current, repository, input_name`;
-const repositories = `SELECT r.shown AS r, a.archived AS archived, s.began AS seeded,
-     t.last_push AS tree, p.last_pull AS pull
+    WHERE NOT current
+    ORDER BY lag_seconds DESC, upstream_repository, repository, input_name`;
+const repositories = `SELECT r.shown AS r, a.archived AS archived, s.began AS seeded
     FROM v_repositories r
     INNER JOIN (SELECT repository_id, argMax(archived,at) archived FROM app_repositories FINAL WHERE admitted GROUP BY repository_id) a USING (repository_id)
     LEFT JOIN (SELECT repository_id,toNullable(began) began FROM issue_seeds FINAL) s USING (repository_id)
-    LEFT JOIN (SELECT repository_id,maxOrNull(pushed_at) last_push FROM quest_trees FINAL GROUP BY repository_id) t USING (repository_id)
-    LEFT JOIN (SELECT repository_id,maxOrNull(updated_at) last_pull FROM pulls FINAL GROUP BY repository_id) p USING (repository_id)
     ORDER BY r.shown`;
-const issues = `SELECT r.shown AS r, number n, title t, toBool(has(labels,'quest')) AS imported, toBool(has(labels,'bug')) AS bug
-    FROM ui_open_issues i INNER JOIN v_repositories r USING (repository_id) WHERE r.admitted ORDER BY number DESC`;
+const untriagedIssues = `SELECT r.shown AS r, countIf(NOT has(i.labels,'quest')) AS imports
+    FROM (
+        SELECT repository_id, number, labels FROM ui_open_issues
+        UNION ALL
+        SELECT u.repository_id, u.number, u.labels
+        FROM issue_updates AS u FINAL
+        LEFT ANTI JOIN (SELECT DISTINCT repository_id FROM issue_seeds FINAL) AS s USING (repository_id)
+        WHERE u.open
+    ) AS i
+    INNER JOIN v_repositories AS r USING (repository_id)
+    WHERE r.admitted
+    GROUP BY r.shown`;
 const polls = `SELECT if(r.shown='',q.repository,r.shown) r, base,at x,entries.number members, arrayMap(i -> isNotNull(i.testing_since),entries) testing
     FROM ui_queue_backlog q LEFT JOIN v_repositories r USING(repository_id)`;
 const traffic = `SELECT if(v.shown='',q.repository,v.shown) r,base,number n,candidate,state s, at x,duration_ms ms, reason why
     FROM queue_events q LEFT JOIN v_repositories v USING(repository_id)
     WHERE at >= now64(3)-INTERVAL 14 DAY ORDER BY at DESC,ingested_at DESC LIMIT 40 BY r`;
-const queueTimes = `SELECT repository r,day x,base,round(p95_wait_ms) w,round(p95_build_ms) b
-    FROM ui_queue_timings
-    WHERE days=30 AND day>=toDate(now(), 'UTC')-7
-    ORDER BY day`;
 const beats = `SELECT host h,host_status s, last_heartbeat_at x,sessions n,reviews r
     FROM ui_host_coverage
     WHERE days=1 AND host!='(unknown)'
@@ -38,24 +41,17 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
 const modelThroughput = `SELECT model m,status,toBool(status='degraded') degraded,degraded_since since,recent_sessions rn,baseline_sessions bn,recent_throughput rt,baseline_throughput bt,recent_p50 rp,recent_p90 r90,recent_reviewing_p50 rrp,recent_reviewing_p90 rrp90,baseline_reviewing_p50 brrp,baseline_reviewing_p90 brrp90,baseline_p50 bp,baseline_p90 b90,latest_at fresh,top_hosts hosts,hourly_trend trend FROM v_model_throughput ORDER BY status='degraded' DESC,model`;
 const modelThroughputAttention = `SELECT model m,toBool(status='degraded') degraded,degraded_since since,recent_throughput rt,baseline_throughput bt,recent_p50 rp,top_hosts hosts FROM v_model_throughput WHERE status='degraded' ORDER BY model`;
 
-const plans = `SELECT provider p, pool o, account a, window w, max(at) x, argMax((used_percent, resets_at, monthly_usd), at) AS t,
-      tupleElement(t, 1) u, tupleElement(t, 2) r, tupleElement(t, 3) m
-    FROM subscription_quota_samples
-    WHERE at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)+INTERVAL 5 MINUTE
-    GROUP BY provider, pool, account, window
-    ORDER BY pool, account, window`;
-const prices = `SELECT repository r, day x,sum(spend) a, sumOrNull(sub_spend) c, sum(incomplete_count) i, sumMap(incomplete_reasons) reasons, round(sumIf(spend, isNull(sub_spend)),4) un
+const prices = `SELECT repository r, day x,sum(spend) a, sumOrNull(sub_spend) c,
+      sum(incomplete_count) i, round(sumIf(spend, sub_spend IS NULL), 2) un
     FROM ui_spend
-    WHERE days=30 AND day>=toDate(now(), 'UTC')-14
+    WHERE days=30 AND day>=toDate(now(), 'UTC')-30
     GROUP BY repository,day
     ORDER BY day DESC`;
 const changes = `SELECT repository r,day x,merged m,fix_count f,revert_count v
     FROM ui_merges
-    WHERE days=30 AND day>=toDate(now(), 'UTC')-14
+    WHERE days=30 AND day>=toDate(now(), 'UTC')-30 AND day<toDate(now(), 'UTC')
     ORDER BY day DESC`;
 
-// Keep the same complete UTC days as the dashboard charts. A calendar row
-// preserves quiet days even when none of the activity streams has data.
 const activity = `SELECT repository, day, merged AS merges, 0 AS escapes, 0. AS spend,NULL AS sub_spend
  FROM ui_merges WHERE days=30
  UNION ALL SELECT repository,toDate(found_at),0,1,0.,NULL FROM ui_bugs WHERE days=30
@@ -63,8 +59,6 @@ const activity = `SELECT repository, day, merged AS merges, 0 AS escapes, 0. AS 
 const today = "toDate(now(),'UTC')";
 const totals =
 	"sum(merges) AS merged, sum(escapes) AS escaped, round(sum(spend),2) AS spent, round(sumOrNull(sub_spend),2) AS sub_spent";
-// Dashboard links follow a repository through renames. Reports still group by the
-// recorded name, so resolve each event before aggregating dashboard rows only.
 const identity = `(SELECT aliases FROM v_alias_lookup) AS aliases,
  (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders`;
 const shown = `multiIf(mapContains(names,id),names[id],holders[repository]=0,repository,
@@ -72,26 +66,72 @@ const shown = `multiIf(mapContains(names,id),names[id],holders[repository]=0,rep
 const sessions = `WITH ${identity},
  if(repository_id!=0, repository_id, arrayLast(x -> x.1<=named_at,aliases[repository]).2) AS id
  SELECT *, ${shown} AS shown FROM v_sessions`;
-
-// A gate can run outside its caller's checkout. Resolve explicit names at gate
-// start and inherit the session's identity only when the gate omits its name.
 const gates = `WITH ${identity}, arrayLast(x -> x.1<=start,aliases[ifNull(repository,'')]).2 AS id
  SELECT *, if(repository IS NULL, nullIf(s.shown,''), ${shown}) AS project
  FROM host_gate_runs AS g FINAL
  LEFT JOIN (SELECT harness,session,shown FROM (${sessions})) s USING (harness,session)
  WHERE start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)`;
+
 const trends = (project: boolean) => `SELECT x, ${totals},sum(n) AS sessions,sum(g) AS gate_queue_ms FROM (
- SELECT ${today}-toIntervalDay(number+1) AS x,0 AS merges,0 AS escapes,0. AS spend,NULL AS sub_spend,0 AS n,0 AS g FROM numbers(14)
- UNION ALL SELECT day,merges,escapes,spend,sub_spend,0,0 FROM (${activity}) WHERE ${project ? "repository={repo:String} AND" : ""} day>=${today}-14 AND day<${today}
+ SELECT ${today}-toIntervalDay(number+1) AS x,0 AS merges,0 AS escapes,0. AS spend,NULL AS sub_spend,0 AS n,0 AS g FROM numbers(30)
+ UNION ALL SELECT day,merges,escapes,spend,sub_spend,0,0 FROM (${activity}) WHERE ${project ? "repository={repo:String} AND" : ""} day>=${today}-30 AND day<${today}
  UNION ALL SELECT toDate(start),0,0,0.,NULL,1,gate_queue_ms FROM ${project ? `(${sessions})` : "v_sessions"}
- WHERE ${project ? "shown={repo:String} AND" : ""} start>=${today}-14 AND start<${today}
+ WHERE ${project ? "shown={repo:String} AND" : ""} start>=${today}-30 AND start<${today}
  ) GROUP BY x ORDER BY x`;
+
+const ciTrend = (project: boolean) => `WITH ${identity}, resolved AS (
+ WITH arrayLast(x -> x.1<=started_at,aliases[repository]).2 AS id
+ SELECT toDate(started_at, 'UTC') AS x, status, ${shown} AS project FROM ci_runs FINAL
+ WHERE started_at >= ${today} - 30 AND started_at < ${today}
+)
+SELECT x, sum(n) AS n, sum(f) AS f FROM (
+ SELECT ${today}-toIntervalDay(number+1) AS x, toUInt64(0) AS n, toUInt64(0) AS f FROM numbers(30)
+ UNION ALL
+ SELECT x, toUInt64(1), toUInt64(status='failure') FROM resolved ${project ? "WHERE project={repo:String}" : ""}
+) GROUP BY x ORDER BY x`;
+
+const cacheTrendDaily = `SELECT x, sum(h) AS h, sum(m) AS m FROM (
+ SELECT ${today}-toIntervalDay(number+1) AS x, toUInt64(0) AS h, toUInt64(0) AS m FROM numbers(30)
+ UNION ALL
+ SELECT toDate(hour, 'UTC') AS x, sum(hits), sum(misses) FROM cache_savings
+ WHERE cache='tasks' AND hour >= ${today}-30 AND hour < ${today}
+ GROUP BY x
+) GROUP BY x ORDER BY x`;
+
+const activePulls = `WITH (SELECT names FROM v_repository_lookup) AS names,
+ (SELECT holders FROM v_repository_lookup) AS holders,
+ spend AS (
+  SELECT
+   lower(multiIf(
+    repository_id = 0, repository,
+    mapContains(names, repository_id), names[repository_id],
+    holders[repository] IN (0, repository_id), repository,
+    concat(repository, ' (id ', toString(repository_id), ')')
+   )) AS repo,
+   number,
+   sum(cost) AS spend_usd,
+   max(end) AS latest_end
+  FROM v_session_pulls
+  WHERE role != 'coordinating'
+  GROUP BY repo, number
+ )
+SELECT
+ p.repository AS r,
+ p.number AS n,
+ p.title AS t,
+ p.size AS z,
+ round(s.spend_usd, 2) AS a,
+ toBool(s.latest_end >= now64(3) - INTERVAL ${PR_SPEND_ACTIVE_MINUTES} MINUTE) AS active,
+ p.url AS url
+FROM v_open_prs AS p
+INNER JOIN spend AS s ON lower(p.repository) = s.repo AND p.number = s.number
+WHERE s.spend_usd > 0
+ORDER BY s.spend_usd DESC, p.repository, p.number
+LIMIT 12`;
 
 const admitted = "(SELECT shown FROM v_repositories WHERE admitted)";
 const projectNames = "SELECT shown AS r FROM v_repositories WHERE admitted";
 const fresh = (time: string) => `${time} BETWEEN now64(3)-toIntervalMinute({stall:UInt32}) AND now64(3)`;
-// Match classifyPulls against the same history as Projects. A fresh poll,
-// even an empty one, supersedes earlier events for the current head.
 const open = `SELECT p.*, ifNull(p.auto_merge,false) OR ifNull(p.merge_queue,false) OR
  if(${fresh("e.x")} AND e.x>poll.x, e.s IN ('queued','testing'), has(poll.members,p.number)) AS queued
  FROM v_open_prs p
@@ -101,8 +141,6 @@ const open = `SELECT p.*, ifNull(p.auto_merge,false) OR ifNull(p.merge_queue,fal
  LIMIT 1 BY r,event_base,n,candidate) e
  ON p.repository=e.r AND p.base=e.event_base AND p.number=e.n AND p.head_sha=e.candidate
  WHERE p.repository IN ${admitted}`;
-// Event history is sampled separately. A drop on the current head can
-// remain actionable long after newer events push it out of that sample.
 const withDrop = `SELECT p.*, e.x AS dropped_at,e.why AS drop_reason FROM (${open}) p
  LEFT JOIN (
  SELECT * FROM (
@@ -111,22 +149,24 @@ const withDrop = `SELECT p.*, e.x AS dropped_at,e.why AS drop_reason FROM (${ope
  ORDER BY at DESC,ingested_at DESC LIMIT 1 BY r,base,n,candidate
  ) WHERE state='dropped'
  ) e ON p.repository=e.r AND p.base=e.base AND p.number=e.n AND p.head_sha=e.candidate AND NOT p.queued`;
-const states = "sumMap(map(state,toUInt64(1))) AS states";
-const repoSummary = `SELECT r,archived,seeded,tree,pull,if(isNull(seeded),NULL,imports) AS imports,
- draft_count AS draft,ready,merging,p.waiting_count AS waiting,p.maintainers+q.maintainers AS maintainer_waiting,
- states,merged,escaped,spent,sub_spent
+
+const repoSummary = `SELECT r,archived,seeded,coalesce(untriaged.imports,0) AS imports,
+ coalesce(draft_count,0) AS draft,coalesce(ready,0) AS ready,coalesce(merging,0) AS merging,
+ coalesce(p.waiting_count,0) AS waiting,coalesce(p.maintainers,0) AS maintainer_waiting,
+ coalesce(metrics.merged,0) AS merged,coalesce(metrics.escaped,0) AS escaped,
+ metrics.spent AS spent,metrics.sub_spent AS sub_spent,
+ coalesce(prior.merged,0) AS prior_merged,coalesce(prior.escaped,0) AS prior_escaped,
+ prior.spent AS prior_spent,prior.sub_spent AS prior_sub_spent
  FROM (${repositories}) inventory
  LEFT JOIN (SELECT repository r,countIf(draft) AS draft_count,countIf(NOT draft AND NOT queued) AS ready,
  countIf(NOT draft AND queued) AS merging,countIf(waiting>0) AS waiting_count,sum(maintainer_waiting) AS maintainers
  FROM (${open}) GROUP BY r) p USING(r)
- LEFT JOIN (SELECT repository r,sumMapIf(map(state,toUInt64(1)),kind='quest') AS states,sum(maintainer_waiting) AS maintainers
- FROM v_quests GROUP BY r) q USING(r)
  LEFT JOIN (SELECT repository r,${totals} FROM (${activity}) WHERE day>=${today}-7 AND day<${today} GROUP BY r) metrics USING(r)
- LEFT JOIN (SELECT r,countIf(NOT imported) AS imports FROM (${issues}) GROUP BY r) untriaged USING(r)
+ LEFT JOIN (SELECT repository r,${totals} FROM (${activity}) WHERE day>=${today}-14 AND day<${today}-7 GROUP BY r) prior USING(r)
+ LEFT JOIN (${untriagedIssues}) untriaged USING(r)
  ORDER BY r`;
 
 const failing = "(f>0 AND f*2>=n)";
-// The preceding week supplies the baseline for the seven displayed days.
 const ci = (filter: string) => `WITH ${identity}, resolved AS (
  WITH arrayLast(x -> x.1<=started_at,aliases[repository]).2 AS id
  SELECT *,duration_ms,${shown} AS project FROM ci_runs FINAL
@@ -150,119 +190,154 @@ SELECT repository r,workflow w,job j,count() n,countIf(status='failure') f,
  round(sumOrNull(cpu_ms)/3600000,2) h,sumOrNull(nix_built_paths) p
  FROM jobs WHERE started_at>=now64(3)-INTERVAL 7 DAY
  GROUP BY repository,workflow,job HAVING ${filter}
- ORDER BY ${failing} DESC, b DESC, f DESC, n DESC LIMIT 100`;
+ ORDER BY ${failing} DESC, b DESC, f DESC, n DESC LIMIT 40`;
+
+const readerLimit = "LIMIT getSetting('max_result_rows')";
+
+const queueBacklogs = `SELECT * FROM (SELECT r,base,x,length(members) AS depth,NOT (${fresh("x")}) AS stale,
+ NULL AS n,NULL AS reason FROM (${polls}) WHERE r IN ${admitted} AND (depth>=10 OR stale)
+ UNION ALL SELECT repository,base,dropped_at,NULL,false,number,drop_reason FROM (${withDrop}) WHERE dropped_at IS NOT NULL) ORDER BY x DESC LIMIT 100`;
 
 const attention = {
 	pulse: trends(false),
-	needsMe: `SELECT * FROM (
- SELECT repository r,number n,title t,quest q,draft d,review_outcome o,afk_unsure,wait_items,updated_at u,url,
- if(draft,1,0) AS priority FROM (${open})
- WHERE maintainer_waiting>0 OR (NOT draft AND (afk_unsure OR (review_outcome='passed' AND NOT queued)))
- UNION ALL SELECT repository,NULL,title,path,NULL,NULL,false,wait_items,pushed_at,url,2
- FROM v_quests WHERE maintainer_waiting>0 AND repository IN ${admitted}
- ) ORDER BY priority,u DESC LIMIT 100`,
-	ciFailing: ci(`(n>=3 AND ${failing}) OR b>0`),
-	queueBacklogs: `SELECT * FROM (SELECT r,base,x,length(members) AS depth,NOT (${fresh("x")}) AS stale,
- NULL AS n,NULL AS reason FROM (${polls}) WHERE r IN ${admitted} AND (depth>=10 OR stale)
- UNION ALL SELECT repository,base,dropped_at,NULL,false,number,drop_reason FROM (${withDrop}) WHERE dropped_at IS NOT NULL) ORDER BY x DESC LIMIT 100`,
-	wastedChurn: `SELECT repository r,uniqExact((repository_id,number)) closed_prs,
- round(sum(spend_usd),2) wasted_usd,sumOrNull(sub_spend_usd) sub_wasted_usd
- FROM v_wasted_spend WHERE NOT landed AND ended_at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
- GROUP BY r HAVING closed_prs>=3 OR wasted_usd>0 ORDER BY wasted_usd DESC,closed_prs DESC LIMIT 20`,
-	stalePRs: `SELECT repository r,number n,title t,updated_at u,count() OVER () AS total
- FROM v_open_prs WHERE repository IN ${admitted} AND updated_at<now64(3)-INTERVAL 7 DAY ORDER BY updated_at LIMIT 10`,
+	ciTrend: ciTrend(false),
+	cacheTrend: cacheTrendDaily,
+	ciFailing: ci(`(n>=3 AND ${failing}) OR (n>=3 AND b>=3 AND b*4>=n)`),
+	queueBacklogs,
 	hosts: beats,
 	gaps,
 	modelThroughput: modelThroughputAttention,
 	repoSummary,
-	recentSessions: `WITH arrayFirst(x -> isNotNull(x.model) AND (isNull(s.model) OR x.model=s.model),s.models) AS fallback
- SELECT shown r,role,coalesce(s.model,fallback.model) AS model,
- coalesce(s.effort,fallback.effort) AS effort,host,start,end AS finished,cost,pulls,quest,harness
- FROM (${sessions}) s ORDER BY end DESC LIMIT 12`,
 };
 
 const project = {
-	quests: `SELECT repository r,milestone m,title t,path p,size z,state s,requires dep,waits,wait_items,kind,claim_url,url
- FROM v_quests WHERE repository={repo:String} ORDER BY milestone,path LIMIT 5000`,
-	prs: `SELECT repository r,number n,title t,draft d,auto_merge,merge_queue,waiting w,waits,wait_items,afk_unsure,
- quest q,review_outcome o,updated_at u,base,head_sha,url,dropped_at,drop_reason FROM (${withDrop})
- WHERE repository={repo:String} ORDER BY updated_at DESC LIMIT 1000`,
-	polls: `SELECT * FROM (${polls}) WHERE r={repo:String} LIMIT 100`,
-	traffic: `SELECT * FROM (${traffic}) WHERE r={repo:String}`,
-	queueTimes: `SELECT * FROM (${queueTimes}) WHERE r={repo:String} LIMIT 1000`,
 	trends: trends(true),
-	issues: `SELECT * FROM (${issues}) WHERE r={repo:String} AND NOT imported AND
- {repo:String} IN (SELECT shown FROM v_repositories INNER JOIN issue_seeds FINAL USING(repository_id)) LIMIT 1000`,
-	ci: ci("repository={repo:String}"),
+	ciTrend: ciTrend(true),
+	queueTimes: `SELECT repository r,day x,round(max(p95_wait_ms)) w,round(max(p95_build_ms)) b
+    FROM ui_queue_timings
+    WHERE days=30 AND repository={repo:String} AND day>=${today}-14 AND day<${today}
+    GROUP BY r,x ORDER BY x`,
+	ci: ci(`repository={repo:String} AND ((n>=3 AND ${failing}) OR b>0)`),
+	repoSummary: `SELECT * FROM (${repoSummary}) WHERE r={repo:String}`,
 };
-
-// Keep searchable tables and chart inputs intact up to the restricted reader's
-// result ceiling. Exceeding it would fail the whole tab.
-const readerLimit = "LIMIT getSetting('max_result_rows')";
 
 /** Fixed reads for each independently loaded view. */
 export const pages = {
 	attention,
 	projects: {
 		repoSummary,
-		milestones: `SELECT repository r,milestone m,${states} FROM v_quests WHERE kind='quest' AND repository IN ${admitted} GROUP BY r,m ORDER BY r,m LIMIT 5000`,
 		releases,
 	},
 	project,
-
-	"models/summary": {
-		models: `SELECT role r,model m,effort e, size z, sessions n,spend_usd_complete complete,round(spend_usd,2) a,round(sub_spend_usd,2) c,reviewed_pulls p,round(rounds_per_pull,2) l, round(first_round_findings_per_pull,2) f,merged_7d d,escaped_7d b
-    FROM ui_models
-    ORDER BY sessions DESC ${readerLimit}`,
-		dailyModel: `SELECT role r,model m,effort e,size z,toDate(start) x,count() n FROM v_priced_sessions
-    WHERE start>=toDate(now(), 'UTC')-14 AND start<toDate(now(), 'UTC') GROUP BY ALL ORDER BY x DESC ${readerLimit}`,
-		writers: `${routing.writers("true")} ${readerLimit}`,
-	},
-	"models/reviewers": { reviewers: `${routing.reviewers("true")} ${readerLimit}` },
-	"models/decisions": {
-		merges: outcomes.merges("30", "true"),
-		decisions: `${outcomes.decisions("30", "true")} LIMIT 1000`,
-	},
-	"models/experiments": { designs: routing.designs, experiments: `${routing.experiments("true")} LIMIT 1000` },
-	"models/coverage": { prCoverage: `${routing.coverage("true", "30")} LIMIT 1000` },
 	"models/spend": {
-		wasted: `${outcomes.wasted("30", "true")} ${readerLimit}`,
-		pools: `SELECT day x, provider p, pool o, accounts n, weekly_burn_percent b, capacity_usd c, seat_usd s, api_usd a,
-      api_complete ok, coverage v, gaps g, unknown_intervals u
-    FROM v_subscription_cost
-    WHERE day>=toDate(now(), 'UTC')-30
-    ORDER BY day`,
+		pulse: trends(false),
+		shifts: `SELECT model m,day x,sum(spend) a,sumOrNull(sub_spend) c
+    FROM ui_spend
+    WHERE days=30 AND day>=${today}-14 AND day<${today}
+    GROUP BY model,day ORDER BY day DESC ${readerLimit}`,
+		prices: `${prices} ${readerLimit}`,
+		changes: `${changes} ${readerLimit}`,
+		wastedTrend: `SELECT toString(toMonday(toDate(ended_at))) AS week,
+      uniqExactIf((repository_id,number), NOT landed) AS closed_prs,
+      uniqExactIf((repository_id,number), landed) AS merged_prs,
+      round(sumIf(spend_usd, NOT landed), 2) AS wasted_usd,
+      round(sumOrNullIf(sub_spend_usd, NOT landed), 2) AS sub_wasted_usd
+    FROM v_wasted_spend
+    WHERE toDate(ended_at) >= ${today}-28 AND toDate(ended_at) < ${today}
+    GROUP BY week
+    ORDER BY week DESC`,
+		activePulls,
 		costs: `SELECT p.repository r,p.number n,p.title t,round(cost,2) a,round(fix_cost,2) f,round(total_cost,2) c,total_cost_complete ok
     FROM v_pr_cost p INNER JOIN v_landed l
       ON p.repository_id=l.repository_id AND p.number=l.number
       AND if(p.repository_id=0,p.repository,'')=if(l.repository_id=0,l.repository,'')
     WHERE l.landed_at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
-    ORDER BY total_cost DESC,r,n LIMIT 22`,
-		shifts: `SELECT model m,day x,sum(spend) a,sumOrNull(sub_spend) c
-    FROM ui_spend
-    WHERE days=30 AND day>=toDate(now(), 'UTC')-14 AND day<toDate(now(), 'UTC')
-    GROUP BY model,day ORDER BY day DESC ${readerLimit}`,
-		throughput: modelThroughput,
-		prices: `${prices} ${readerLimit}`,
-		changes: `${changes} ${readerLimit}`,
-		budget: `SELECT toDate(start) x,count() n
-    FROM v_sessions
-    WHERE start>=toDate(now(), 'UTC')-14
-    GROUP BY x
-    ORDER BY x`,
+    ORDER BY total_cost DESC,r,n LIMIT 12`,
 		repositories: projectNames,
 	},
 	"models/quality": {
-		quality: `WITH coalesce(landed.at, bugs.culprit_merged) AS landed_at
-    SELECT culprit_repository r,culprit n,fix_repository b,fix f,found_at x,found a,
-      round(fix_cost,2) c,dateDiff('second',landed_at,found_at)/86400 l
-    FROM v_escaped_bugs bugs
-    LEFT JOIN (SELECT repository_id,number,toNullable(landed_at) AS at FROM v_landed WHERE repository_id!=0) landed
-      ON landed.repository_id=bugs.culprit_repository_id AND landed.number=bugs.culprit
-    WHERE found_at BETWEEN toDate(now(), 'UTC')-14 AND now64(3) AND (landed_at IS NULL OR found_at>=landed_at)
-    ORDER BY found_at DESC ${readerLimit}`,
-		changes: `${changes} ${readerLimit}`,
+		pulse: trends(false),
+		escapesByRepo: `WITH bugs AS (
+      SELECT repository AS r,
+        countIf(toDate(found_at) >= ${today}-7) AS e7,
+        countIf(toDate(found_at) < ${today}-7) AS e_prior,
+        countIf(toDate(found_at) >= ${today}-7 AND found='person') AS people,
+        countIf(toDate(found_at) >= ${today}-7 AND found='check') AS checks,
+        countIf(toDate(found_at) >= ${today}-7 AND found='reviewer') AS reviewers
+      FROM ui_bugs
+      WHERE days=30 AND toDate(found_at) >= ${today}-14 AND toDate(found_at) < ${today}
+      GROUP BY r
+    ), merges AS (
+      SELECT repository AS r,
+        sumIf(merged, day >= ${today}-7) AS m7,
+        sumIf(merged, day < ${today}-7) AS m_prior
+      FROM ui_merges
+      WHERE days=30 AND day >= ${today}-14 AND day < ${today}
+      GROUP BY r
+    )
+    SELECT coalesce(b.r, m.r) AS r,
+      coalesce(b.e7, 0) AS e7, coalesce(m.m7, 0) AS m7,
+      coalesce(b.e_prior, 0) AS e_prior, coalesce(m.m_prior, 0) AS m_prior,
+      coalesce(b.people, 0) AS people, coalesce(b.checks, 0) AS checks, coalesce(b.reviewers, 0) AS reviewers
+    FROM bugs b FULL OUTER JOIN merges m ON b.r = m.r
+    WHERE coalesce(b.e7, 0) > 0 OR coalesce(b.e_prior, 0) > 0
+    ORDER BY e7 DESC, m7 DESC`,
+		escapesTrend: `SELECT x, sum(people) AS people, sum(checks) AS checks, sum(reviewers) AS reviewers, sum(other) AS other FROM (
+      SELECT ${today}-toIntervalDay(number+1) AS x, toUInt64(0) AS people, toUInt64(0) AS checks, toUInt64(0) AS reviewers, toUInt64(0) AS other FROM numbers(30)
+      UNION ALL
+      SELECT toDate(found_at) AS x,
+        toUInt64(found='person'), toUInt64(found='check'), toUInt64(found='reviewer'),
+        toUInt64(found NOT IN ('person','check','reviewer'))
+      FROM ui_bugs
+      WHERE days=30 AND toDate(found_at) >= ${today}-30 AND toDate(found_at) < ${today}
+    ) GROUP BY x ORDER BY x`,
 		repositories: projectNames,
+	},
+	"models/health": {
+		throughput: modelThroughput,
+		designs: routing.designs,
+		experiments: `${routing.experiments("true")} LIMIT 200`,
+		models: `SELECT ifNull(model, 'Unattributed') m, ifNull(effort, '') e,
+      uniqExactMerge(sessions_state) AS n,
+      round(sum(spend), 2) AS a,
+      round(sumOrNull(sub_spend), 2) AS c
+    FROM ui_spend
+    WHERE days=30 AND day>=${today}-14 AND day<${today}
+    GROUP BY m, e
+    HAVING n >= 10
+    ORDER BY a DESC
+    LIMIT 15`,
+	},
+	"system/ci": {
+		ciTrend: ciTrend(false),
+		queueTrend: `SELECT day x, round(max(p95_wait_ms)) w, round(max(p95_build_ms)) b
+    FROM ui_queue_timings
+    WHERE days=30 AND day>=${today}-14 AND day<${today}
+    GROUP BY x ORDER BY x`,
+		queueBacklogs,
+		ci: ci(`(n>=3 AND ${failing}) OR b>0`),
+		benchmark: `SELECT repository r, benchmark t, measure m,unit u,value v,round(change_pct,1) b,at x
+    FROM ui_benchmarks
+    WHERE days=7 AND change_pct IS NOT NULL
+    ORDER BY abs(change_pct) DESC LIMIT 12`,
+		flakes: `SELECT repository r,task k,test t,flaky f,executions n
+    FROM ui_flakes
+    WHERE days=7 AND flaky>0
+    ORDER BY flaky DESC LIMIT 12`,
+		releases,
+		repositories: projectNames,
+	},
+	"system/caches": {
+		cacheTrend: `SELECT hour x,cache k, sumIf(counter_value,counter='actionHits') h,sumIf(counter_value,counter='actionMisses') m,sum(hits) a,sum(misses) b
+    FROM cache_savings
+    WHERE hour>=${today}-14 AND ((cache='mbx' AND counter IN ('actionHits','actionMisses')) OR cache='tasks')
+    GROUP BY hour,cache
+    ORDER BY hour`,
+		ratios: `SELECT repository r, task k, sum(hits) h, sum(lookups) n, round(sum(saved_seconds)) s
+    FROM ui_task_cache
+    WHERE days=7 AND authenticated
+    GROUP BY ALL
+    ORDER BY n DESC LIMIT 18`,
 	},
 	"system/fleet": {
 		beats,
@@ -270,48 +345,14 @@ export const pages = {
     FROM ui_host_saturation
     WHERE days=7
     ORDER BY hour DESC LIMIT 1000) ORDER BY x`,
-	},
-	"system/plans": {
 		quota: `SELECT resource r,host h, argMax(tuple(100 * (1 - used / nullIf(limit, 0))), at).1 p,max(at) x
     FROM quota_samples FINAL
     WHERE at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
     GROUP BY r,h
     ORDER BY x DESC`,
-		plans,
-	},
-	"system/ci": {
-		ci: ci("true"),
-		benchmark: `SELECT repository r, benchmark t, measure m,unit u,value v,round(change_pct,1) b,at x
-    FROM ui_benchmarks
-    WHERE days=7 AND change_pct IS NOT NULL
-    ORDER BY abs(change_pct) DESC LIMIT 16`,
-		flakes: `SELECT repository r,task k,test t,flaky f,executions n
-    FROM ui_flakes
-    WHERE days=7 AND flaky>0
-    ORDER BY flaky DESC LIMIT 12`,
-		repositories: projectNames,
-	},
-	"system/caches": {
-		cacheTrend: `SELECT hour x,cache k, sumIf(counter_value,counter='actionHits') h,sumIf(counter_value,counter='actionMisses') m,sum(hits) a,sum(misses) b
-    FROM cache_savings
-    WHERE hour>=toDate(now(), 'UTC')-14 AND ((cache='mbx' AND counter IN ('actionHits','actionMisses')) OR cache='tasks')
-    GROUP BY hour,cache
-    ORDER BY hour`,
-		cacheMore: `SELECT cache k,counter c,sum(count) n
-    FROM ui_host_cache_counts
-    WHERE days=7
-    GROUP BY ALL
-    ORDER BY n DESC`,
-		ratios: `SELECT repository r, task k, sum(hits) h, sum(lookups) n, round(sum(saved_seconds)) s
-    FROM ui_task_cache
-    WHERE days=7 AND authenticated
-    GROUP BY ALL
-    ORDER BY n DESC LIMIT 18`,
-	},
-	"system/commands": {
 		cpu: `SELECT host h,project r,command c,count() n,round(sumOrNull(cpu_ms)/3600000,2) t,
     round(max(peak_memory_bytes)/1073741824,1) m,countIf(exit!=0 AND NOT cancelled) f
-    FROM (${gates}) GROUP BY ALL ORDER BY t DESC LIMIT 22`,
+    FROM (${gates}) GROUP BY ALL ORDER BY t DESC LIMIT 12`,
 		waits: `SELECT host h,project r,command c,part.1 y,count() n,round(sum(part.2)/1000,1) t FROM (
       SELECT host,project,command,if(waited_load_ms IS NULL,
         [(ifNull(wait_reason,'unknown'),dateDiff('millisecond',start,ifNull(admitted,end)))],
@@ -322,7 +363,7 @@ export const pages = {
       SELECT w.host,nullIf(s.shown,''),NULL,[(ifNull(w.wait_reason,'unknown'),dateDiff('millisecond',w.start,w.end))]
       FROM host_admit_waits w FINAL LEFT JOIN (${sessions}) s USING (harness,session)
       WHERE w.start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
-    ) ARRAY JOIN parts AS part GROUP BY ALL ORDER BY t DESC LIMIT 30`,
+    ) ARRAY JOIN parts AS part GROUP BY ALL ORDER BY t DESC LIMIT 12`,
 		repositories: projectNames,
 	},
 	"system/sources": {
@@ -334,11 +375,6 @@ export const pages = {
     FROM task_cache_events
     UNION ALL SELECT 'subscription_quota_samples',count(),maxOrNull(ingested_at)
     FROM subscription_quota_samples`,
-		catalog: `SELECT table AS name,groupArray(c.name) AS fields FROM system.columns AS c
-    WHERE database=currentDatabase() AND table!='schema_migrations' AND NOT startsWith(table,'.inner') GROUP BY table ORDER BY table`,
-		repositories,
-		plans,
-		prices: `${prices} ${readerLimit}`,
 	},
 } satisfies Record<string, Record<string, string>>;
 

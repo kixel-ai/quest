@@ -2,7 +2,18 @@ import { createHash } from "node:crypto";
 import { dashboardHosts, historySQL } from "./hosts";
 import { readFileSync } from "node:fs";
 import type { Verify } from "../src/access";
-import { GAPS, type HealthConfig, QUEUE_STALL_MINUTES, STREAM_STATUSES, classify, streamPolicy } from "../src/health";
+import {
+	GAPS,
+	type HealthConfig,
+	QUEUE_STALL_MINUTES,
+	STREAM_STATUSES,
+	cacheHitRate,
+	classify,
+	escapeRate,
+	runawaySessions,
+	spendAnomaly,
+	streamPolicy,
+} from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
 
 import { json, text } from "@kixel-ai/quest-protocol/http";
@@ -12,7 +23,6 @@ import { type Page, pages } from "./pages";
 const files: [string, string, string][] = [
 	["/", "text/html", "./ui/index.html"],
 	["/dashboard.js", "text/javascript", "./ui/dashboard.js"],
-	["/pipeline.js", "text/javascript", "./ui/pipeline.js"],
 	["/display.js", "text/javascript", "./ui/display.js"],
 	["/dashboard.css", "text/css", "./ui/dashboard.css"],
 	["/logo.svg", "image/svg+xml", "../../../design/theme/logo.svg"],
@@ -36,12 +46,6 @@ const defaultsHeaders = {
 	"X-Content-Type-Options": "nosniff",
 	"Referrer-Policy": "no-referrer",
 };
-const reports = Object.entries(queries).map(([id, query]) => ({
-	id,
-	title: query.title,
-	description: "description" in query ? query.description : "",
-	filters: Object.keys(defaults).filter((key) => query.sql.includes("{" + key + ":")),
-}));
 
 async function read(db: Connection, sql: string, params: Record<string, string> = {}) {
 	const response = await send(
@@ -108,7 +112,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 					}
 					if (
 						(page === "attention" && key === "modelThroughput") ||
-						(page === "models/spend" && key === "throughput")
+						(page === "models/health" && key === "throughput")
 					) {
 						console.error("Dashboard throughput read failed", error);
 						return null;
@@ -117,6 +121,28 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				});
 			}),
 		);
+		// Share `/api/health` anomaly detectors so dashboard alerts never drift from automated alerts.
+		if (page === "attention") {
+			const signal = AbortSignal.timeout(20_000);
+			const soft = (label: string) => (error: unknown) => {
+				console.error(`Dashboard ${label} read failed`, error);
+				return { ok: true as const, error: error instanceof Error ? error.message : String(error) };
+			};
+			const [spend, escapes, caches, runaways] = await Promise.all([
+				spendAnomaly(db, at, signal).catch(soft("spendAnomaly")),
+				escapeRate(db, at, signal).catch(soft("escapeRate")),
+				cacheHitRate(db, signal).catch(soft("cacheHitRate")),
+				runawaySessions(db, signal, at).catch(soft("runawaySessions")),
+			]);
+			data.anomalies = { spend, escapeRate: escapes, cacheHitRate: caches, runawaySessions: runaways };
+		}
+		if (page === "models/spend") {
+			const signal = AbortSignal.timeout(20_000);
+			data.runaways = await runawaySessions(db, signal, at).catch((error: unknown) => {
+				console.error("Dashboard runawaySessions read failed", error);
+				return null;
+			});
+		}
 		const policy = streamPolicy(health, at);
 		const classified = (rows: Record<string, unknown>[]) =>
 			rows.map((row) => {
@@ -135,13 +161,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 			data.events = classified(data.events as Record<string, unknown>[]).sort(
 				(a, b) => STREAM_STATUSES.indexOf(a.st) - STREAM_STATUSES.indexOf(b.st),
 			);
-			Object.assign(data, { reports, defaults });
 		}
-		if (page.startsWith("models/"))
-			Object.assign(data, {
-				reports: reports.filter(({ id }) => id in pages[page]),
-				defaults,
-			});
 		if (page === "attention" || page === "system/fleet") {
 			const rows = (page === "attention" ? data.hosts : data.beats) as {
 				h: string;

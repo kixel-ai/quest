@@ -228,18 +228,12 @@ test("split views require Access and GET, and reject invalid selectors", async (
 		"attention",
 		"projects",
 		"project",
-		"models/summary",
-		"models/reviewers",
-		"models/decisions",
-		"models/experiments",
-		"models/coverage",
 		"models/spend",
 		"models/quality",
-		"system/fleet",
-		"system/plans",
+		"models/health",
 		"system/ci",
 		"system/caches",
-		"system/commands",
+		"system/fleet",
 		"system/sources",
 	]) {
 		const path = "/dashboard/" + page;
@@ -284,8 +278,9 @@ test("split views handle an admitted repository without telemetry", async () => 
 		const { data } = (await res.json()) as { data: Record<string, unknown[]> };
 		for (const key of Object.keys(queries)) expect(Array.isArray(data[key]), name + "." + key).toBe(true);
 		if (name === "attention") {
-			expect(data.needsMe).toEqual([]);
-			expect(data.pulse).toHaveLength(14);
+			expect(data.pulse).toHaveLength(30);
+			expect(data.ciTrend).toHaveLength(30);
+			expect(data.cacheTrend).toHaveLength(30);
 		}
 	}
 });

@@ -135,10 +135,6 @@ const table = (heads, rows, cls = "") =>
 	!rows.length
 		? empty("No records in this view.")
 		: `<div class="scroller"><table class="${cls}"><thead><tr>${join(heads, (h) => `<th>${h}</th>`)}</tr></thead><tbody>${join(rows, (row) => `<tr>${join(row, (cell) => `<td>${cell ?? "—"}</td>`)}</tr>`)}</tbody></table></div>`;
-function action(i, c, title, sub, act) {
-	const content = `<span class="tile ${c}">${icon(i, 17)}</span><span style="min-width:0"><b>${title}</b><small>${sub}</small></span><span class="end">${icon("chev", 14)}</span>`;
-	return act.startsWith("#") ? `<a href="${e(act)}" class="action">${content}</a>` : button(act, content, "action");
-}
 const meter = (p, c = "green") =>
 	`<span class="track ${c}">${p == null ? "" : `<i style="width:${Math.max(0, Math.min(p, 100))}%"></i>`}</span>`;
 let gid = 0;
@@ -182,29 +178,6 @@ function chart(data, color = "green", big = false, labels = [], format = num) {
 	return `<svg aria-hidden="true" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" width="100%" height="100%" class="${color}"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".23"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>${big ? [0.15, 0.5, 0.85].map((k) => `<path d="M0 ${k * h}h${w}" stroke="var(--line)" stroke-dasharray="4 3"/>`).join("") : ""}<path d="${area}" fill="url(#${id})"/><path d="${line}" stroke="currentColor" vector-effect="non-scaling-stroke" fill="none" stroke-width="${big ? 2.5 : 1.8}" stroke-linecap="round" stroke-linejoin="round"/>${points}</svg>`;
 }
 
-/**
- * An XY chart of `points` ({ label, x, y, faint }), each a dot with its label as a tip. A point missing either value is
- * left out rather than drawn at zero, so a cell without a measurement never reads as a perfect one.
- */
-function scatter(points, formatX = num, formatY = num) {
-	const shown = points.filter((p) => [p.x, p.y].every((v) => v != null && Number.isFinite(Number(v))));
-	if (!shown.length) return empty("No cell has both values yet.");
-	const w = 1000,
-		h = 240,
-		pad = 12,
-		xs = shown.map((p) => Number(p.x)),
-		ys = shown.map((p) => Number(p.y)),
-		[x0, x1] = [Math.min(...xs), Math.max(...xs)],
-		[y0, y1] = [Math.min(0, ...ys), Math.max(...ys)],
-		at = (v, lo, hi, size) => pad + (hi === lo ? 0.5 : (v - lo) / (hi - lo)) * (size - 2 * pad);
-	const dots = join(
-		shown,
-		(p) =>
-			`<circle cx="${at(Number(p.x), x0, x1, w)}" cy="${h - at(Number(p.y), y0, y1, h)}" r="5" fill="currentColor" fill-opacity="${p.faint ? 0.35 : 0.85}" stroke="var(--panel)" stroke-width="1.2" data-tip="${e(p.label + " · " + formatX(p.x) + " · " + formatY(p.y))}"/>`,
-	);
-	return `<svg role="img" aria-label="${num(shown.length)} cells" viewBox="0 0 ${w} ${h}" width="100%" class="blue">${[0.25, 0.5, 0.75].map((k) => `<path d="M0 ${k * h}h${w}" stroke="var(--line)" stroke-dasharray="4 3"/>`).join("")}${dots}</svg><div class="axis"><span>${formatX(x0)}</span><span>${formatX(x1)}</span></div><small>${formatY(y0)} – ${formatY(y1)}</small>`;
-}
-
 export {
 	$,
 	e,
@@ -236,61 +209,22 @@ export {
 	note,
 	tabs,
 	table,
-	action,
 	meter,
 	chart,
-	scatter,
 };
-
-/** Compact cache counter with a decimal scale. */
-export function bytes(n) {
-	if (n == null || !Number.isFinite(Number(n))) return "—";
-	const units = ["B", "KB", "MB", "GB", "TB"];
-	let i = 0;
-	while (n >= 1000 && i < units.length - 1) {
-		n /= 1000;
-		i++;
-	}
-	return num(n) + " " + units[i];
-}
-
-/** A count followed by its unit. */
-export const plural = (n, unit) => num(n) + " " + unit + (n === 1 ? "" : "s");
-
-/** Humanize durations embedded in timeline descriptions, leaving sub-second detail intact. */
-export const formatMsText = (text) =>
-	text?.replace(/(?<!\.)\b(\d+(?:\.\d+)?)\s*ms\b/g, (match, ms) =>
-		Number(ms) >= 1000 ? duration(Number(ms) / 1000) : match,
-	);
-
-/** Compare milestone components in the same numeric order as MILESTONE_ORDER. */
-export function sortMilestones(a, b) {
-	const key = (name) => name.replace(/\d+/g, (digits) => digits.padStart(20, "0"));
-	const x = key(a),
-		y = key(b);
-	if (x !== y) return x < y ? -1 : 1;
-	return a === b ? 0 : a < b ? -1 : 1;
-}
 
 /** Canonical route names and labels, with the default tab first. */
 export const sections = {
-	projects: { quests: "Quests", queue: "PRs & Queue", ci: "CI & Trends" },
 	models: {
-		summary: "By model",
-		reviewers: "Reviewer ROI",
-		decisions: "Decisions",
-		experiments: "Experiments",
-		coverage: "Coverage",
 		spend: "Spend",
 		quality: "Quality",
+		health: "Model Health",
 	},
 	system: {
-		fleet: "Fleet",
-		ci: "CI",
+		ci: "CI & Queue",
 		caches: "Caches",
-		commands: "CPU & waits",
-		plans: "Limits & Plans",
-		sources: "Sources",
+		fleet: "Fleet",
+		sources: "Telemetry",
 	},
 };
 
@@ -298,22 +232,22 @@ export const sections = {
 export function parseRoute(hash) {
 	const [page, ...parts] = hash.replace(/^#/, "").split("/");
 	if (page === "projects") {
-		const [owner, name, tab = "quests"] = parts;
+		const [owner, name] = parts;
 		if (
 			parts.length >= 2 &&
 			parts.length <= 3 &&
 			/^[a-zA-Z0-9-]{1,39}$/.test(owner) &&
-			/^[a-zA-Z0-9_.-]{1,100}$/.test(name) &&
-			Object.hasOwn(sections.projects, tab)
+			/^[a-zA-Z0-9_.-]{1,100}$/.test(name)
 		)
-			return { page, repo: owner + "/" + name, tab };
+			return { page, repo: owner + "/" + name };
 		return { page };
 	}
 	if (page === "models" || page === "system") {
 		const tabs = sections[page];
+		const requested = page === "models" && parts[0] === "experiments" ? "health" : parts[0];
 		return {
 			page,
-			tab: parts.length === 1 && Object.hasOwn(tabs, parts[0]) ? parts[0] : Object.keys(tabs)[0],
+			tab: parts.length === 1 && Object.hasOwn(tabs, requested) ? requested : Object.keys(tabs)[0],
 		};
 	}
 	return { page: "attention" };

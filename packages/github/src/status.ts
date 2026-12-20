@@ -16,7 +16,6 @@ import { enabledHead } from "./activity";
 import { EJECTED, LAND_CHECK } from "./land";
 import {
 	afkUnsure,
-	spendStatus,
 	type Check,
 	type PullRequest,
 	type Reaction,
@@ -121,10 +120,8 @@ export interface Known {
 	snapshot?: Snapshot;
 	/** The PR's {@link reviewStatuses}, read with `snapshot` and again along with it. */
 	reviews?: ReviewStatus[];
-	/** The PR's signals, verified writer comment bodies, and the head they were read on, read again when the head has moved since. */
-	signals?: { head: string; signals: Signal[]; writerBodies: string[] };
-	/** Pre-fetched non-coordinator lifetime spend (USD) for this PR, or null if unavailable. */
-	spendUsd?: number | null;
+	/** The PR's signals and the head they were read on, read again when the head has moved since. */
+	signals?: { head: string; signals: Signal[] };
 }
 
 /** Read the paged PR state, then the state commands’ ownership snapshot, reusing what `known` holds. */
@@ -266,21 +263,7 @@ export async function pullRequestStatus(
 			required.has(login({ __typename: "Bot", login: due.reviewer })!),
 		);
 	}
-	let spend: Status["spend"];
-	if (status.state === "open" && (known.spendUsd !== undefined || deps.spend !== undefined)) {
-		const target = spendTargetOf(pr, first!);
-		const key = `${target.repository.toLowerCase()}#${target.number}`;
-		const usd = known.spendUsd !== undefined ? known.spendUsd : ((await deps.spend!([target])).get(key) ?? null);
-		if (usd !== null)
-			spend = spendStatus(usd, typeof first!.body === "string" ? first!.body : "", signaled.writerBodies);
-	}
-	return {
-		...status,
-		...(spend === undefined ? {} : { spend }),
-		holds: ownership.holds,
-		starterHold: ownership.starter,
-		duplicates: [],
-	};
+	return { ...status, holds: ownership.holds, starterHold: ownership.starter, duplicates: [] };
 }
 
 /**
@@ -298,7 +281,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 	const snapshots = await readSnapshots(github, pulls);
 	const reviews = await reviewStatusesOf(github, pulls);
 	// Signals batch per repository too, sharing the reads of who can push.
-	const signals = new Map<string, Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>>();
+	const signals = new Map<string, Map<number, { head: string; signals: Signal[] }>>();
 	for (const pull of pulls) {
 		const key = `${pull.owner}/${pull.repo}`.toLowerCase();
 		if (signals.has(key)) continue;
@@ -310,20 +293,10 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 			await readSignals(github, pull, [...new Set(numbers)], undefined, { unreadable: "contributor" }),
 		);
 	}
-	const openSpends =
-		deps.spend === undefined
-			? null
-			: await deps.spend(
-					pulls.flatMap((pull, index) =>
-						lower(states[index]!.state) === "open" ? [spendTargetOf(pull, states[index]!)] : [],
-					),
-				);
 	const required = new Map<string, Promise<Needs>>();
 	const access = new Map<string, Promise<Author | null>>();
 	const statuses: Status[] = [];
 	for (const [index, pull] of pulls.entries()) {
-		const target = spendTargetOf(pull, states[index]!);
-		const spendKey = `${target.repository.toLowerCase()}#${target.number}`;
 		const known: Known = {
 			state: states[index]!,
 			access,
@@ -331,7 +304,6 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 			snapshot: snapshots[index]!,
 			reviews: reviews[index]!,
 			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,
-			...(openSpends === null ? {} : { spendUsd: openSpends.get(spendKey) ?? null }),
 		};
 		statuses.push(await pullRequestStatus(pull, deps, known));
 	}
@@ -579,23 +551,6 @@ export function landingStoppedOf(pull: ObjectValue): Status["landingStopped"] {
 				actor: actor(stopped.actor ?? stopped.author),
 				at: string(stopped.createdAt),
 			};
-}
-
-/** Canonical base repository identity and PR number from GitHub's returned PR state. */
-function spendTargetOf(
-	pr: PullRequest,
-	state: ObjectValue,
-): { repository: string; repositoryId: number | null; number: number } {
-	const baseRepo = state.baseRepository == null ? null : object(state.baseRepository);
-	const repositoryId =
-		typeof baseRepo?.databaseId === "number" && Number.isSafeInteger(baseRepo.databaseId) && baseRepo.databaseId > 0
-			? baseRepo.databaseId
-			: null;
-	const repository =
-		typeof baseRepo?.nameWithOwner === "string" && baseRepo.nameWithOwner !== ""
-			? baseRepo.nameWithOwner
-			: `${pr.owner}/${pr.repo}`;
-	return { repository, repositoryId, number: pr.number };
 }
 
 /**

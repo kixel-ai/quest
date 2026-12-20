@@ -55,14 +55,6 @@ export {
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
-	DEFAULT_PR_SPEND_CAP,
-	PR_SPEND_CAP,
-	type SpendStatus,
-	effectiveSpendCap,
-	prSpendCap,
-	spendStatus,
-} from "./spend";
-export {
 	INSTRUCTIONS,
 	PROTECTED,
 	type ProtectedPath,

@@ -2,7 +2,6 @@
 // - `GET /healthz`, unauthenticated: whether ClickHouse answers the read-only user, with no details.
 // - `GET /api/health`, with a query token: structured freshness checks, HTTP 503 while any is degraded.
 
-import { DEFAULT_PR_SPEND_CAP, PR_SPEND_CAP } from "@kixel-ai/quest-core";
 import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";
 import type { RedeliveryState } from "./redelivery";
@@ -16,8 +15,17 @@ const TIMEOUT = 5_000;
 export const STALE_MINUTES = 120;
 /** How long a queue may wait for progress or a fresh snapshot, in minutes; {@link classify} calls snapshots stale past it. */
 export const QUEUE_STALL_MINUTES = 60;
-/** How recently an over-cap open PR must have non-coordinator activity before `/api/health` degrades. */
+/** How recently a high-spend open PR must have activity to be marked active in `/api/health`. */
 export const PR_SPEND_ACTIVE_MINUTES = 60;
+/** Rolling 24h spend ratio over the prior 7-day daily average that flags a spend spike (calibrated on 30d live history: steady days 0.57–1.79×, true spikes 2.51×/2.94×). */
+export const SPEND_SPIKE_RATIO = 2;
+/** Minimum baseline active days required before flagging a spend spike. */
+export const SPEND_BASELINE_MIN_DAYS = 3;
+/** Minimum merges in both recent (7d) and baseline (prior 21d) windows before flagging an escape-rate regression. */
+export const ESCAPE_MIN_MERGES = 20;
+/** Minimum relative jump and percentage-point jump (0.03 = 3 pp) to flag an escape-rate regression. */
+export const ESCAPE_SPIKE_RATIO = 1.5;
+export const ESCAPE_MIN_DELTA = 0.03;
 /** The ClickHouse-owned streams whose freshness `/api/health` reports from `ui_ingestion_health`. */
 export const STREAMS = [
 	"queue_snapshots",
@@ -214,22 +222,10 @@ export interface Health {
 			  };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
 		queue: QueueCheck | { ok: false; error: string };
-		/** Informational: open PRs whose non-coordinator lifetime API spend reached their size cap. */
-		prSpend:
-			| {
-					ok: true;
-					activeMinutes: number;
-					exceeded: {
-						repository: string;
-						number: number;
-						size: string | null;
-						spendUsd: number;
-						capUsd: number;
-						active: boolean;
-						url: string | null;
-					}[];
-			  }
-			| { ok: true; error: string };
+		/** Informational: rolling 24h API spend vs prior 7d daily baseline plus highest-spend active PRs. */
+		spendAnomaly: SpendAnomaly;
+		/** Informational: 7d escape rate regression against the prior 21d baseline. */
+		escapeRate: EscapeRate;
 		/** Informational: the queue check alone degrades on queue snapshots. */
 		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
 		/** Informational per-model throughput degradation. */
@@ -238,6 +234,36 @@ export interface Health {
 		runawaySessions: RunawaySessions;
 	};
 }
+
+export type SpendAnomaly =
+	| {
+			ok: true;
+			status: "ok" | "elevated" | "insufficient-data";
+			spikeRatio: number;
+			recent24hUsd: number;
+			baselineDailyUsd: number | null;
+			ratio: number | null;
+			topRepos: { repository: string; spendUsd: number }[];
+			topPulls: {
+				repository: string;
+				number: number;
+				size: string | null;
+				spendUsd: number;
+				active: boolean;
+				url: string | null;
+			}[];
+	  }
+	| { ok: true; error: string };
+
+export type EscapeRate =
+	| {
+			ok: true;
+			status: "ok" | "degraded" | "insufficient-data";
+			recent7d: { merged: number; escaped: number; rate: number | null };
+			baseline21d: { merged: number; escaped: number; rate: number | null };
+			topRepos: { repository: string; merged: number; escaped: number; rate: number | null }[];
+	  }
+	| { ok: true; error: string };
 
 export interface RunawaySession {
 	harness: string;
@@ -449,7 +475,10 @@ function compare(row: { recent_lookups: string; recent_hits: string; base_lookup
 	return { recent, baseline, sampled, ok };
 }
 
-async function cacheHitRate(readonly: Connection, signal: AbortSignal): Promise<Health["checks"]["cacheHitRate"]> {
+export async function cacheHitRate(
+	readonly: Connection,
+	signal: AbortSignal,
+): Promise<Health["checks"]["cacheHitRate"]> {
 	// The baseline is the week before the recent window, so a fresh drop never dilutes its own baseline.
 	const windows = (lookups: string, hits: string) => `
 		sumIf(${lookups}, hour >= now() - INTERVAL ${RECENT_HOURS} HOUR) AS recent_lookups,
@@ -485,72 +514,200 @@ async function cacheHitRate(readonly: Connection, signal: AbortSignal): Promise<
 	return { ok: r.ok && h.ok, remote: r, host: h };
 }
 
-async function prSpend(readonly: Connection, at: number, signal: AbortSignal): Promise<Health["checks"]["prSpend"]> {
-	type Row = {
+export async function spendAnomaly(readonly: Connection, at: number, signal: AbortSignal): Promise<SpendAnomaly> {
+	type TotalsRow = {
+		recent_24h_usd: string | number;
+		baseline_usd: string | number;
+		baseline_days: string | number;
+	};
+	type RepoRow = { repository: string; spend_usd: string | number };
+	type PullRow = {
 		repository: string;
 		number: string | number;
 		size: string | null;
 		spend_usd: string | number;
-		cap_usd: string | number;
 		active: number | boolean;
 		url: string | null;
 	};
-	const cutoff = at - PR_SPEND_ACTIVE_MINUTES * 60_000;
-	const found = await select<Row>(
-		readonly,
-		`WITH (SELECT names FROM v_repository_lookup) AS names,
-			(SELECT holders FROM v_repository_lookup) AS holders,
-			spend AS (
-				SELECT
-					lower(multiIf(
-						repository_id = 0, repository,
-						mapContains(names, repository_id), names[repository_id],
-						holders[repository] IN (0, repository_id), repository,
-						concat(repository, ' (id ', toString(repository_id), ')')
-					)) AS repo,
-					number,
-					sum(cost) AS spend_usd,
-					max(end) AS latest_end
-				FROM v_session_pulls
-				WHERE role != 'coordinating'
-				GROUP BY repo, number
-			)
-		SELECT
-			p.repository AS repository,
-			p.number AS number,
-			p.size AS size,
-			round(s.spend_usd, 2) AS spend_usd,
-			multiIf(
-				p.size = 'XS', ${PR_SPEND_CAP.XS},
-				p.size = 'S', ${PR_SPEND_CAP.S},
-				p.size = 'M', ${PR_SPEND_CAP.M},
-				p.size = 'L', ${PR_SPEND_CAP.L},
-				p.size = 'XL', ${PR_SPEND_CAP.XL},
-				${DEFAULT_PR_SPEND_CAP}
-			) AS cap_usd,
-			toUnixTimestamp64Milli(s.latest_end) >= {cutoff:Int64} AS active,
-			p.url AS url
-		FROM v_open_prs AS p
-		INNER JOIN spend AS s ON lower(p.repository) = s.repo AND p.number = s.number
-		WHERE round(s.spend_usd, 2) >= cap_usd
-		ORDER BY active DESC, s.spend_usd DESC, p.repository, p.number
-		LIMIT 50`,
-		{ param_cutoff: String(cutoff) },
-		signal,
-	);
-	const exceeded = found.map((row) => ({
-		repository: row.repository,
-		number: Number(row.number),
-		size: row.size,
-		spendUsd: Number(row.spend_usd),
-		capUsd: Number(row.cap_usd),
-		active: Boolean(Number(row.active)),
-		url: row.url,
-	}));
-	return { ok: true, activeMinutes: PR_SPEND_ACTIVE_MINUTES, exceeded };
+	const cutoffIso = new Date(at).toISOString();
+	const activeCutoff = at - PR_SPEND_ACTIVE_MINUTES * 60_000;
+	const [[totals], repoRows, pullRows] = await Promise.all([
+		select<TotalsRow>(
+			readonly,
+			`SELECT
+				round(sumIf(cost, end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 24 HOUR), 2) AS recent_24h_usd,
+				round(sumIf(cost, end < parseDateTime64BestEffort({cutoff:String}) - INTERVAL 24 HOUR), 2) AS baseline_usd,
+				uniqExactIf(toDate(end), end < parseDateTime64BestEffort({cutoff:String}) - INTERVAL 24 HOUR) AS baseline_days
+			FROM v_sessions
+			WHERE end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 8 DAY
+				AND end <= parseDateTime64BestEffort({cutoff:String})`,
+			{ param_cutoff: cutoffIso },
+			signal,
+		),
+		select<RepoRow>(
+			readonly,
+			`WITH (SELECT names FROM v_repository_lookup) AS names
+			SELECT
+				if(repository_id != 0 AND mapContains(names, repository_id), names[repository_id], repository) AS repository,
+				round(sum(cost), 2) AS spend_usd
+			FROM v_sessions
+			WHERE end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 24 HOUR
+				AND end <= parseDateTime64BestEffort({cutoff:String})
+				AND cost > 0
+			GROUP BY repository
+			ORDER BY spend_usd DESC, repository
+			LIMIT 5`,
+			{ param_cutoff: cutoffIso },
+			signal,
+		),
+		select<PullRow>(
+			readonly,
+			`WITH (SELECT names FROM v_repository_lookup) AS names,
+				(SELECT holders FROM v_repository_lookup) AS holders,
+				spend AS (
+					SELECT
+						lower(multiIf(
+							repository_id = 0, repository,
+							mapContains(names, repository_id), names[repository_id],
+							holders[repository] IN (0, repository_id), repository,
+							concat(repository, ' (id ', toString(repository_id), ')')
+						)) AS repo,
+						number,
+						sum(cost) AS spend_usd,
+						max(end) AS latest_end
+					FROM v_session_pulls
+					WHERE role != 'coordinating'
+					GROUP BY repo, number
+				)
+			SELECT
+				p.repository AS repository,
+				p.number AS number,
+				p.size AS size,
+				round(s.spend_usd, 2) AS spend_usd,
+				toUnixTimestamp64Milli(s.latest_end) >= {activeCutoff:Int64} AS active,
+				p.url AS url
+			FROM v_open_prs AS p
+			INNER JOIN spend AS s ON lower(p.repository) = s.repo AND p.number = s.number
+			WHERE s.spend_usd > 0
+			ORDER BY active DESC, s.spend_usd DESC, p.repository, p.number
+			LIMIT 5`,
+			{ param_activeCutoff: String(activeCutoff) },
+			signal,
+		),
+	]);
+	const recent24hUsd = Number(totals?.recent_24h_usd ?? 0);
+	const baselineDays = Number(totals?.baseline_days ?? 0);
+	const baselineDailyUsd =
+		baselineDays >= SPEND_BASELINE_MIN_DAYS
+			? Math.round((Number(totals?.baseline_usd ?? 0) / 7) * 100) / 100
+			: null;
+	const ratio =
+		baselineDailyUsd !== null && baselineDailyUsd > 0
+			? Math.round((recent24hUsd / baselineDailyUsd) * 100) / 100
+			: null;
+	const status: "ok" | "elevated" | "insufficient-data" =
+		baselineDailyUsd === null || baselineDailyUsd <= 0
+			? "insufficient-data"
+			: recent24hUsd >= baselineDailyUsd * SPEND_SPIKE_RATIO
+				? "elevated"
+				: "ok";
+	return {
+		ok: true,
+		status,
+		spikeRatio: SPEND_SPIKE_RATIO,
+		recent24hUsd,
+		baselineDailyUsd,
+		ratio,
+		topRepos: repoRows.map((row) => ({ repository: row.repository, spendUsd: Number(row.spend_usd) })),
+		topPulls: pullRows.map((row) => ({
+			repository: row.repository,
+			number: Number(row.number),
+			size: row.size,
+			spendUsd: Number(row.spend_usd),
+			active: Boolean(Number(row.active)),
+			url: row.url,
+		})),
+	};
 }
 
-async function runawaySessions(readonly: Connection, signal: AbortSignal, at: number): Promise<RunawaySessions> {
+export async function escapeRate(readonly: Connection, at: number, signal: AbortSignal): Promise<EscapeRate> {
+	type WindowRow = {
+		recent_merged: string | number;
+		recent_escaped: string | number;
+		base_merged: string | number;
+		base_escaped: string | number;
+	};
+	type RepoRow = { repository: string; merged: string | number; escaped: string | number };
+	const todayIso = new Date(at).toISOString().slice(0, 10);
+	const [[summary], repoRows] = await Promise.all([
+		select<WindowRow>(
+			readonly,
+			`WITH toDate({today:String}) AS d
+			SELECT
+				sumIf(merged, day >= d - 7) AS recent_merged,
+				sumIf(escaped, day >= d - 7) AS recent_escaped,
+				sumIf(merged, day < d - 7) AS base_merged,
+				sumIf(escaped, day < d - 7) AS base_escaped
+			FROM (
+				SELECT day, merged, toUInt64(0) AS escaped FROM ui_merges WHERE days = 30 AND day >= d - 28 AND day < d
+				UNION ALL
+				SELECT toDate(found_at), toUInt64(0), toUInt64(1) FROM ui_bugs WHERE days = 30 AND toDate(found_at) >= d - 28 AND toDate(found_at) < d
+			)`,
+			{ param_today: todayIso },
+			signal,
+		),
+		select<RepoRow>(
+			readonly,
+			`WITH toDate({today:String}) AS d
+			SELECT repository, sum(merged) AS merged, sum(escaped) AS escaped
+			FROM (
+				SELECT repository, merged, toUInt64(0) AS escaped FROM ui_merges WHERE days = 30 AND day >= d - 7 AND day < d
+				UNION ALL
+				SELECT repository, toUInt64(0), toUInt64(1) FROM ui_bugs WHERE days = 30 AND toDate(found_at) >= d - 7 AND toDate(found_at) < d
+			)
+			GROUP BY repository
+			HAVING escaped > 0
+			ORDER BY escaped DESC, repository
+			LIMIT 5`,
+			{ param_today: todayIso },
+			signal,
+		),
+	]);
+	const rm = Number(summary?.recent_merged ?? 0);
+	const re = Number(summary?.recent_escaped ?? 0);
+	const bm = Number(summary?.base_merged ?? 0);
+	const be = Number(summary?.base_escaped ?? 0);
+	const recentRate = rm > 0 ? re / rm : null;
+	const baseRate = bm > 0 ? be / bm : null;
+	const status: "ok" | "degraded" | "insufficient-data" =
+		rm < ESCAPE_MIN_MERGES || bm < ESCAPE_MIN_MERGES || recentRate === null || baseRate === null
+			? "insufficient-data"
+			: recentRate >= baseRate * ESCAPE_SPIKE_RATIO && recentRate - baseRate >= ESCAPE_MIN_DELTA
+				? "degraded"
+				: "ok";
+	return {
+		ok: true,
+		status,
+		recent7d: {
+			merged: rm,
+			escaped: re,
+			rate: recentRate === null ? null : Math.round(recentRate * 10000) / 10000,
+		},
+		baseline21d: { merged: bm, escaped: be, rate: baseRate === null ? null : Math.round(baseRate * 10000) / 10000 },
+		topRepos: repoRows.map((row) => {
+			const merged = Number(row.merged);
+			const escaped = Number(row.escaped);
+			return {
+				repository: row.repository,
+				merged,
+				escaped,
+				rate: merged > 0 ? Math.round((escaped / merged) * 10000) / 10000 : null,
+			};
+		}),
+	};
+}
+
+export async function runawaySessions(readonly: Connection, signal: AbortSignal, at: number): Promise<RunawaySessions> {
 	type Row = {
 		harness: string;
 		session: string;
@@ -702,7 +859,7 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, backlog, spend, reports, throughput, runaway] = await Promise.all([
+	const [clickhouse, beats, caches, backlog, spend, escapes, reports, throughput, runaway] = await Promise.all([
 		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
 			...failed(error),
@@ -712,7 +869,14 @@ export async function handleHealth(
 		policy.disabled.includes("queue_snapshots")
 			? { ok: true as const, status: "disabled" as const }
 			: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
-		prSpend(query.readonly, at, signal).catch((error: unknown) => ({ ok: true as const, error: message(error) })),
+		spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+		escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
 		streams(query.readonly, policy, signal).then(
 			(list) => ({ ok: true as const, streams: list }),
 			(error: unknown) => ({ ok: true as const, error: message(error) }),
@@ -732,7 +896,8 @@ export async function handleHealth(
 		webhookRedelivery: webhookRedelivery(config.redelivery()),
 		cacheHitRate: caches,
 		queue: backlog,
-		prSpend: spend,
+		spendAnomaly: spend,
+		escapeRate: escapes,
 		streams: reports,
 		modelThroughput: throughput,
 		runawaySessions: runaway,

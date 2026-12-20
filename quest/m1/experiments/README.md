@@ -2,6 +2,6 @@
 
 ## Goal
 
-Build one declarative experiment registry in `@kixel-ai/quest-core` supporting 2-arm and N-arm experiments across writers and reviewers, record multiple concurrent experiment assignments per session, and render live per-surface readouts in `kixel.quest`'s `#models/experiments` UI. Launch the Claude review experiments (`claude-ask` at 25% across `XS`–`XL` and `xl-opus-xhigh` at 25% on `XL`) on the framework once deployed.
+Build one declarative experiment registry in `@kixel-ai/quest-core` supporting 2-arm and N-arm experiments across writers and reviewers, record multiple concurrent experiment assignments per session, and render live per-surface readouts in `kixel.quest`'s `#models/health` (`#models/experiments` alias) UI. Launch the Claude review experiments (`claude-ask` at 25% across `XS`–`XL` and `xl-opus-xhigh` at 25% on `XL`) on the framework once deployed.
 
-Non-goals: runtime or remote feature-flag toggling outside git, automated winner promotion, or retiring `#models/reviewers` lifetime cells.
+Non-goals: runtime or remote feature-flag toggling outside git or automated winner promotion. Detailed per-reviewer/writer cell matrices stay queryable via ClickHouse (`quest query` on `ui_reviewer_pulls` / `v_model_cells`) after the 2026-12-20 operator dashboard diet.

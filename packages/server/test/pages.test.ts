@@ -7,7 +7,7 @@ import { sharedClickHouse, concurrent } from "./clickhouse";
 import { populate, syntheticWriter } from "./fixture";
 import { seedIssues, issueEvent } from "../src/shared/issues";
 import { admit, breakage, iso, pull, repositoryId, reviewRun, round, session, snapshot, DAY } from "./seed";
-import { exec, insert, rows, type Connection } from "../src/shared/clickhouse";
+import { insert, rows, type Connection } from "../src/shared/clickhouse";
 
 let db: Connection;
 let at = Date.now();
@@ -48,45 +48,30 @@ test("every tab reads a populated store as the restricted reader", async () => {
 			expect(JSON.stringify(data.repoSummary)).not.toContain("quest/m");
 		}
 		if (name === "attention") {
-			expect(data.pulse).toHaveLength(14);
-			expect(data.recentSessions).toHaveLength(12);
-			expect(data.stalePRs.length).toBeLessThanOrEqual(10);
+			expect(data.pulse).toHaveLength(30);
+			expect(data.ciTrend).toHaveLength(30);
+			expect(data.cacheTrend).toHaveLength(30);
+			expect(data.anomalies).toMatchObject({
+				spend: { ok: true },
+				escapeRate: { ok: true },
+				cacheHitRate: { ok: expect.any(Boolean) },
+				runawaySessions: { ok: true },
+			});
 			expect(data.hosts).toContainEqual(expect.objectContaining({ h: "absent", s: "missing" }));
 		}
 		if (name === "projects") {
-			expect(data.milestones).toHaveLength(12);
-			expect(data.releases).toHaveLength(2);
+			expect(data.releases).toHaveLength(1);
 		}
 		if (name === "project") {
-			expect(data.trends).toHaveLength(14);
-			expect(data.quests.length).toBeGreaterThan(0);
-			for (const key of ["quests", "prs", "polls", "traffic", "queueTimes", "issues", "ci"])
+			expect(data.trends).toHaveLength(30);
+			expect(data.ciTrend).toHaveLength(30);
+			expect(data.repoSummary).toEqual([expect.objectContaining({ r: repository })]);
+			for (const key of ["queueTimes", "ci"])
 				for (const row of data[key]!) expect(row).toMatchObject({ r: repository });
 		}
-		if (name === "models/reviewers") {
-			expect(data.reviewers.length).toBeGreaterThan(0);
-			expect(data.writers).toBeUndefined();
-		}
-		if (name === "system/sources")
-			expect(data.reports).toContainEqual(
-				expect.objectContaining({ id: "prBugs", title: "PR culprits and fixes" }),
-			);
-		if (name === "models/decisions" || name === "models/spend") {
-			const report = name === "models/decisions" ? "decisions" : "wasted";
-			expect(data[report]!.length).toBeGreaterThan(0);
-			expect(data.reports).toContainEqual(
-				expect.objectContaining({
-					id: report,
-					filters: expect.arrayContaining(["days", "repo"]),
-				}),
-			);
-			expect((await get<unknown>("/reports/" + report + "?days=30")).rows).toEqual(data[report]!.slice(0, 100));
-		}
-		if (name === "models/summary") expect(data.writers.length).toBeGreaterThan(0);
-		if (name === "models/coverage") expect(data.prCoverage.length).toBeGreaterThan(0);
 		if (name === "models/spend") expect(data.prices.length).toBeGreaterThan(0);
 		if (name === "system/fleet") expect(data.expected).toEqual(["absent"]);
-		if (name === "models/experiments") {
+		if (name === "models/health") {
 			const arms = new Set((data.experiments as { cell: string }[]).map((row) => row.cell));
 			expect(arms.has(`arm:${WRITER_EXPERIMENTS[0]!.id}:A`)).toBe(true);
 			for (const arm of ["A", "B"]) expect(arms.has(`arm:${syntheticWriter.id}:${arm}`)).toBe(false);
@@ -94,7 +79,6 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		if (name === "projects") {
 			expect(data.releases).toMatchObject([
 				{ upstream_repository: repository, tag: "v1", repository: "moq-dev/moq", current: false },
-				{ upstream_repository: repository, tag: "v1", repository: "kixel-ai/site", current: true },
 			]);
 			expect(data.repoSummary.every((r) => r.seeded === null)).toBe(true);
 		}
@@ -127,19 +111,13 @@ test("an empty listing, issue edits, late webhooks and PRs remain distinct acros
 	]);
 	await event({ ...base, labels: [{ name: "Quest" }], updated_at: new Date(at + 2000).toISOString() });
 	await event({ ...base, state: "closed" });
-	const current = () => get(pathFor("project")).then((r) => r.data);
-	at += 60_000;
-	expect((await get(pathFor("project"))).data.issues).toEqual([
-		{ r: repository, n: 1, t: "one", imported: false, bug: false },
-	]);
 	const imports = async () =>
 		(await get("/dashboard/projects")).data.repoSummary.find((x) => x.r === repository)?.imports;
+	at += 60_000;
 	expect(await imports()).toBe(1);
 	await seedIssues(db, id, new Date(at).toISOString(), []);
-	expect((await current()).issues.length).toBe(1);
+	expect(await imports()).toBe(1);
 	at += 60_000;
-	const refreshed = await current();
-	expect(refreshed.issues).toEqual([]);
 	expect(await imports()).toBe(0);
 });
 
@@ -250,7 +228,7 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 	expect(new Set(events.map((x) => x.at)).size).toBe(events.length);
 });
 
-test("Project detail reads issues and GitHub merge flags under the current repository name", async () => {
+test("Project detail summarizes untriaged issues and GitHub merge flags under the current repository name", async () => {
 	const old = "backlog/before";
 	const r = "backlog/after";
 	const repository_id = repositoryId(old);
@@ -260,10 +238,7 @@ test("Project detail reads issues and GitHub merge flags under the current repos
 	await insert(db, "repository_names", [{ repository_id, name: r, at: iso(at), source: "repository.renamed" }]);
 	at += 60_000;
 	const { data } = await get("/dashboard/project?repo=" + encodeURIComponent(r));
-	expect(data.issues).toContainEqual(expect.objectContaining({ r, n: 11, imported: false }));
-	expect(data.prs).toContainEqual(
-		expect.objectContaining({ r, n: 12, d: false, auto_merge: false, merge_queue: true }),
-	);
+	expect(data.repoSummary).toEqual([expect.objectContaining({ r, imports: 1, merging: 1, ready: 0, draft: 0 })]);
 });
 
 test("attention separates hand-backs and merge picks from queued work", async () => {
@@ -356,45 +331,34 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 	);
 	at += 60_000;
 	const { data } = await get("/dashboard/attention");
-	expect(data.needsMe.filter((row) => (row as { r: string }).r === repository)).toMatchObject([
-		{ n: 2, afk_unsure: true },
-		{ n: 3, o: "passed" },
-		{ n: 8, wait_items },
-		{ n: 1, d: true, wait_items },
-		{ n: null, q: "quest/m0/a.md", wait_items },
-	]);
 	expect(data.queueBacklogs).toContainEqual(expect.objectContaining({ r: repository, n: 3, reason: "conflict" }));
 	expect(data.ciFailing).toContainEqual(expect.objectContaining({ r: repository, j: "gate" }));
 	expect(data.hosts).toContainEqual(expect.objectContaining({ h: "quiet", s: "stale" }));
-	expect(data.recentSessions).toContainEqual(
-		expect.objectContaining({ r: repository, model: "fallback", effort: "high", pulls: [1] }),
-	);
 	expect(data.repoSummary).toContainEqual(
 		expect.objectContaining({
 			r: repository,
 			draft: 2,
 			ready: 3,
 			merging: 4,
-			maintainer_waiting: 3,
-			states: { waiting: 1 },
+			maintainer_waiting: 2,
 		}),
 	);
 	const path = "/dashboard/project?repo=" + repository;
 	const detail = (await get(path)).data;
-	expect(detail.quests).toMatchObject([{ r: repository, wait_items }]);
-	expect(detail.prs).toHaveLength(9);
-	expect(detail.prs[0]).toMatchObject({ wait_items });
-	expect(detail.prs).toContainEqual(expect.objectContaining({ n: 3, drop_reason: "conflict" }));
+	expect(detail.repoSummary).toEqual([expect.objectContaining({ r: repository, draft: 2, ready: 3, merging: 4 })]);
 	await insert(db, "pulls", [pull({ repository, number: 10 })]);
-	expect((await get(pathFor("project"))).data.prs).not.toEqual(detail.prs);
-	expect((await get(path)).data.prs).toHaveLength(9);
+	expect((await get(path)).data.repoSummary).toEqual([expect.objectContaining({ r: repository, ready: 3 })]);
 	at += 60_000;
-	expect((await get(path)).data.prs).toHaveLength(10);
+	expect((await get(path)).data.repoSummary).toEqual([expect.objectContaining({ r: repository, ready: 4 })]);
 });
 
-test("weekly spend includes closed repositories even after many merged-only groups", async () => {
+test("weekly spend summarizes closed-unmerged PRs across repositories", async () => {
 	const ended = iso(Date.now() - DAY);
 	const repository = "weekly/waste";
+	const before = ((await get("/dashboard/models/spend")).data.wastedTrend as { closed_prs: number }[]).reduce(
+		(total, row) => total + Number(row.closed_prs),
+		0,
+	);
 	await insert(db, "pulls", [
 		...Array.from({ length: 500 }, (_, i) =>
 			pull({ repository: "weekly/merged" + i, state: "merged", merged_at: ended }),
@@ -402,12 +366,14 @@ test("weekly spend includes closed repositories even after many merged-only grou
 		pull({ repository, state: "closed", closed_at: ended }),
 	]);
 	at += 60_000;
-	expect((await get("/dashboard/models/spend")).data.wasted).toContainEqual(
-		expect.objectContaining({ repository, all_models: true, closed_prs: 1 }),
+	const after = ((await get("/dashboard/models/spend")).data.wastedTrend as { closed_prs: number }[]).reduce(
+		(total, row) => total + Number(row.closed_prs),
+		0,
 	);
+	expect(after).toBe(before + 1);
 });
 
-test("Quality retains earlier days across large incident batches", async () => {
+test("Quality aggregates large incident batches cleanly by repository", async () => {
 	const recent = iso(Date.now() - DAY);
 	const earlier = iso(Date.now() - 2 * DAY);
 	const title = "界".repeat(250);
@@ -418,20 +384,8 @@ test("Quality retains earlier days across large incident batches", async () => {
 	]);
 	at += 60_000;
 	const { data } = await get("/dashboard/models/quality");
-	expect(data.quality).toContainEqual(expect.objectContaining({ n: 99999 }));
-	// Repeating a hidden title per incident can exceed the reader's byte budget before its row limit.
-	expect(JSON.stringify(data.quality).includes(title)).toBe(false);
-});
-
-test("Decisions still loads when grouping by build exceeds the reader limit", async () => {
-	await exec(
-		db,
-		`INSERT INTO decisions (repository, harness, session, ordinal, at, title, role, model, effort, category, rules_version)
- SELECT 'org/builds','codex',toString(number),1,now64(3),'Pick','implementing','gpt','high','scope',toString(number)
- FROM numbers(50001)`,
-	);
-	at += 60_000;
-	expect((await get("/dashboard/models/decisions")).data.decisions.length).toBeGreaterThan(0);
+	expect(data.escapesByRepo.length).toBeGreaterThan(0);
+	expect(JSON.stringify(data.escapesByRepo).includes(title)).toBe(false);
 });
 
 test("System links keep their repository when another project takes its name", async () => {
@@ -450,20 +404,22 @@ test("System links keep their repository when another project takes its name", a
 	const job = { repository: old, workflow: "ops", job: "build", attempt: 1 };
 	await insert(db, "ci_runs", [
 		{ ...job, run_id: 1, status: "failure", started_at: iso(start), ended_at: iso(start + 1000) },
-		{ ...job, run_id: 2, status: "success", started_at: iso(start + 90000), ended_at: iso(start + 91000) },
+		{ ...job, run_id: 2, status: "failure", started_at: iso(start + 1000), ended_at: iso(start + 2000) },
+		{ ...job, run_id: 3, status: "failure", started_at: iso(start + 2000), ended_at: iso(start + 3000) },
+		{ ...job, run_id: 4, status: "success", started_at: iso(start + 90000), ended_at: iso(start + 91000) },
 	]);
 	at += 60_000;
-	const { data } = await get("/dashboard/system/commands");
+	const { data } = await get("/dashboard/system/fleet");
 	for (const key of ["cpu", "waits"]) {
 		expect(data[key]).toContainEqual(expect.objectContaining({ h: caller.host, r: "ops/current" }));
 		expect(data[key]).not.toContainEqual(expect.objectContaining({ h: caller.host, r: old }));
 	}
 	const { data: ci } = await get("/dashboard/system/ci");
-	expect(ci.ci).toContainEqual(expect.objectContaining({ w: "ops", r: "ops/current", n: 1, f: 1 }));
-	expect(ci.ci).toContainEqual(expect.objectContaining({ w: "ops", r: old, n: 1, f: 0 }));
+	expect(ci.ci).toContainEqual(expect.objectContaining({ w: "ops", r: "ops/current", n: 3, f: 3 }));
+	expect(ci.ci).not.toContainEqual(expect.objectContaining({ w: "ops", r: old }));
 
 	const filter = "?days=7&repo=" + encodeURIComponent(old);
-	expect((await get("/reports/ciRuns" + filter)).rows).toContainEqual(expect.objectContaining({ runs: 2 }));
+	expect((await get("/reports/ciRuns" + filter)).rows).toContainEqual(expect.objectContaining({ runs: 4 }));
 	for (const report of ["hostCommands", "hostWaits"]) {
 		expect((await get("/reports/" + report + filter)).rows).toContainEqual(
 			expect.objectContaining({ host: caller.host }),
@@ -472,9 +428,9 @@ test("System links keep their repository when another project takes its name", a
 });
 
 test("model throughput dashboard queries preserve health semantics", () => {
-	const throughput = pages["models/spend"].throughput;
+	const throughput = pages["models/health"].throughput;
 	expect(throughput).toContain("hourly_trend trend");
 	expect(throughput).toContain("FROM v_model_throughput");
 	expect(pages.attention.modelThroughput).toContain("FROM v_model_throughput");
-	expect(pages["models/spend"].throughput).toContain("brrp");
+	expect(pages["models/health"].throughput).toContain("brrp");
 });

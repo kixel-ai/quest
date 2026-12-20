@@ -723,7 +723,6 @@ comes last, and a missing value prints as `-`:
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
 | `runaway-sessions` | Plain output only, after the PR records. `runaway-sessions N` reports recent cost-p98 crossings, and `runaway-sessions rotate` asks the invoking flagged session to rotate. |
 | `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
-| `spend` | `<usd>/<cap> ok\|exceeded` (plus `(<size>)` when sized): non-coordinator lifetime PR API spend compared against the PR body's per-size cap (`XS $15`, `S $25`, `M $60`, `L $100`, `XL $150`, defaulting to `M`) plus verified top-level PR spend-approval comments (`Spend approved: continue` or `Spend approved: $<N>`). Only printed on open PRs when Kixel Quest query access is configured; inspect per-session spend via `quest query` on `v_session_pulls`. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
 
@@ -747,7 +746,7 @@ requirement names one, its app, as GitHub and `quest land` do, and leaves out
 same facts as one object with the fields `url`, `state`, `draft`, `head`,
 `mergeable`, `mergeState`, `reviewDecision`, `autoMerge`, `mergeQueue`,
 `landingStopped`, `checks` (`state`, `passed`, `failing`, `pending`, `expected`), `reviews`, `checkpoints` (`reviewer`, `round`, `url`), `reactions`,
-`threads`, `signals` (`kind`, `url`, `author`, `text`), `spend` (`usd`, `cap`, `size`, `exceeded`, when query access is configured), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
+`threads`, `signals` (`kind`, `url`, `author`, `text`), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
 as in `quest wait`. Any PR state exits 0, invalid arguments exit 2, and other
 failures exit 1.
 
@@ -1008,7 +1007,7 @@ Other failures and unresolved conflicts go back to the author
 for `/quest-iterate`. A running `/quest-run`, `/quest-afk` or `/quest-yolo`
 dispatches repairs and requeues a standing pick automatically across conflicts
 and distinct failures, asking the maintainer only if the same failure repeats
-twice with no new understanding, a spend cap hits, or a repair hits an `Ask first`
+twice with no new understanding or a repair hits an `Ask first`
 gate or review lock. Repairs use a leased push and must pass the review and
 contributor checks before re-enqueue. The watcher records a successful
 requeue before announcing it. A refused announcement retries only the comment,
@@ -3950,18 +3949,10 @@ Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Wit
 dashboard is disabled. Cloudflare Access protects the page, assets and named read-only reports.
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
 
-Attention shows PRs needing a pick, maintainer waits, failures and recent sessions.
-Projects groups milestones, PRs, queue history, CI and trends by repository.
-Select a repository to open its workspace or bookmark a tab such as
-`#projects/owner/repo/queue`. Drafts count first. Merging includes GitHub auto-merge,
-GitHub's native queue and candidates in a fresh Quest poll. The PR list can also
-infer queue activity from recent events. Ready covers the remaining open PRs.
-After the initial GraphQL seed, signed enqueue and dequeue deliveries update
-native membership without API calls.
+Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, and cache hit detectors alongside model throughput, CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
+Backlog (`#projects`) lists repositories by actionable untriaged issue and PR counts (with `#projects/owner/repo` trend drill-downs and lagging upstream releases). Drafts count first; Merging includes GitHub auto-merge, GitHub's native queue, and candidates in a fresh Quest poll; Ready covers the remaining open PRs. After the initial GraphQL seed, signed enqueue and dequeue deliveries update native membership without API calls.
 
-Models & Spend shows cost and quality by role, size and effort. System separates
-host samples, sender heartbeats, GitHub limits and cache sources. System → Sources
-lists ingestion times, the searchable ClickHouse catalog and on-demand reports.
+Spend & Quality (`#models/spend`, `#models/quality`, `#models/health`; `#models/experiments` redirects to `#models/health`) tracks consolidated spend trends, active runaway sessions, highest-spend open PRs, escape-rate trends, model throughput, and active A/B experiment readouts. System (`#system/ci`, `#system/caches`, `#system/fleet`, `#system/sources`) tracks CI/queue trends and backlogs, cache hit rates, host health and GitHub limits, and telemetry stream freshness.
 
 While visible, the page refreshes every minute and pauses in an open detail drawer.
 The dashboard migration removes the old database account. Coordinate the package upgrade with removal
@@ -4100,7 +4091,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, spend caps, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
+| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
 | `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS, architecture and Nix constraints, available models, placement rules, `quest gate admit --probe` capacity and fresh provider quota headroom (preferring `agy` headroom for `agy`-led work), and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |

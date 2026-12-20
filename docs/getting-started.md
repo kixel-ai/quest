@@ -72,7 +72,7 @@ asks only when landing genuinely needs you: irreversible/high-blast-radius
 changes (releases, destructive production data/schema changes, `CODEOWNERS` or
 merge-gate/workflow-permission widenings), dramatic changes in direction
 (overriding a settled plan/goal, major API/wire/architecture pivots, untracked
-feature/API PRs), non-bot external PRs, spend caps, review locks, or unsettled
+feature/API PRs), non-bot external PRs, review locks, or unsettled
 decisions. Trivial
 post-review edits skip re-review, except on a PR changing `.github/workflows/`
 or `.github/actions/`, which still requires a review covering the head.

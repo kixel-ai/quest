@@ -45,7 +45,6 @@ import {
 	type Size,
 	type SeatRole,
 	storedSize,
-	spendStatus,
 	type FindingOutcome,
 	type FindingRef,
 	type PostedCheckpoint,
@@ -763,9 +762,7 @@ export interface ReviewDependencies {
 		root: string,
 		base: string,
 		branch: string,
-	) => Promise<(Contributor & { writer: boolean; comments?: WriterComment[]; spendComments?: string[] }) | null>;
-	/** Non-coordinator lifetime API spend (USD) recorded for `pull`, or null when unavailable. */
-	spend?: (pull: IdentifiedPull) => Promise<number | null>;
+	) => Promise<(Contributor & { writer: boolean; comments?: WriterComment[] }) | null>;
 	/**
 	 * Queues a session for a records flush, as the stop hook does an interactive one, since no hook runs in a
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
@@ -4819,22 +4816,6 @@ async function reviewHead(
 		),
 	};
 	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkoutRoot });
-	// Spend circuit breaker: checked lazily before any fresh reviewer turn (so zero-cost unchanged replays still
-	// succeed) on open writer PRs that crossed their PR-body size cap (plus verified top-level `Spend approved:`
-	// comments), independent of `--size`, `QUEST_USER_ASKED=1`, and `QUEST_AFK_UNLOCK=1`.
-	let spendPromise: Promise<void> | undefined;
-	const spendCheck = (): Promise<void> => {
-		if (!writerPR || !checked || !author || options.own || options.accept !== undefined) return Promise.resolve();
-		return (spendPromise ??= (async () => {
-			const usd = (await deps.spend?.(checked)) ?? null;
-			if (usd === null) return;
-			const spent = spendStatus(usd, author.body, author.spendComments ?? []);
-			if (spent.exceeded)
-				throw new ReviewInputError(
-					`PR spend $${spent.usd.toFixed(2)} reached the $${spent.cap.toFixed(2)} cap for size ${spent.size ?? "M"}, so no reviewer ran; investigate and explain why (via \`quest query\` on \`v_session_pulls\` and PR/review history) before asking the user for permission to continue, then post a top-level PR comment opening with "Spend approved: continue" (or "Spend approved: $<N>")`,
-				);
-		})());
-	};
 
 	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
 	const tiebreaks = prior?.tiebreaks ?? [];
@@ -4869,7 +4850,6 @@ async function reviewHead(
 		diffs: statePath.replace(/\.json$/, ""),
 		env: deps.env,
 		queued,
-		spendCheck,
 	};
 	const base = { ref: baseRef, sha: baseSha };
 	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
@@ -6196,8 +6176,6 @@ interface Shared {
 	 * turn before another's CLI is found unable to run; it rejects once the run stops.
 	 */
 	ready: () => Promise<void>;
-	/** Enforces the PR spend cap once before any fresh reviewer turn starts. */
-	spendCheck: () => Promise<void>;
 }
 
 /**
@@ -6478,7 +6456,6 @@ async function reviewWith(
 		};
 	}
 
-	await shared.spendCheck();
 	const cli = await prepare(harness, root, shared.env, shared.signal, picked.model);
 	await shared.ready();
 

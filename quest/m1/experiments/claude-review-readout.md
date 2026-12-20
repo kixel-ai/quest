@@ -2,7 +2,7 @@
 
 ## Goal
 
-Once the CLI pilot release has rolled out across agent hosts and accumulated a mature cross-repo sample, read out both 25% Claude review experiments (`claude-ask` across `XS`–`XL` and `xl-opus-xhigh` on `XL`) using `#models/experiments` and ClickHouse (`quest query`), and propose to the maintainer whether to promote, widen, or drop each treatment.
+Once the CLI pilot release has rolled out across agent hosts and accumulated a mature cross-repo sample, read out both 25% Claude review experiments (`claude-ask` across `XS`–`XL` and `xl-opus-xhigh` on `XL`) using `#models/health` (`#models/experiments` alias) and ClickHouse (`quest query`), and propose to the maintainer whether to promote, widen, or drop each treatment.
 
 Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/model-check.md)) or building new dashboard views.
 
@@ -20,7 +20,7 @@ Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/mod
 
 ## Waiting
 
-- Live pilot sample: wait at least 14 days after the CLI pilot release rolls out across agent hosts so both `claude-ask` and `xl-opus-xhigh` accumulate mature merged PRs with 7-day escape windows in ClickHouse (`#models/experiments`).
+- Live pilot sample: wait at least 14 days after the CLI pilot release rolls out across agent hosts so both `claude-ask` and `xl-opus-xhigh` accumulate mature merged PRs with 7-day escape windows in ClickHouse (`#models/health`).
 
 ## Related
 

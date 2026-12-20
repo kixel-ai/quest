@@ -33,11 +33,10 @@ import {
 	type WriterComment,
 	attestation,
 	bodyDigest,
-	boundComments,
 	flaggedDecisions,
-	rawWriterComments,
 	reviewTarget,
 	securityFinding,
+	writerComments,
 } from "@kixel-ai/quest-github/review-trust";
 import { GitError, git } from "./git";
 import { version } from "./version";
@@ -672,16 +671,14 @@ export async function reviewAuthor(
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
-): Promise<(Contributor & { writer: boolean; comments: WriterComment[]; spendComments: string[] }) | null> {
+): Promise<(Contributor & { writer: boolean; comments: WriterComment[] }) | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	if ("skipped" in pull) return null;
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const author = await pull.author();
-	const activity =
-		pull.canPush === false
-			? { comments: [], spendBodies: [] }
-			: await rawWriterComments(pull.reader, { owner, repo, number: pull.number });
-	return { ...author, comments: boundComments(activity.comments), spendComments: activity.spendBodies };
+	const comments =
+		pull.canPush === false ? [] : await writerComments(pull.reader, { owner, repo, number: pull.number });
+	return { ...author, comments };
 }
 
 /**

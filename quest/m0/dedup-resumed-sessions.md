@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ensure resumed, compacted, or forked Claude Code and Antigravity (`agy`) sessions that carry cumulative transcript prefixes under new session UUIDs are counted once in Quest's session telemetry and PR spend calculations, so spend caps never fire on double-counted spend.
+Ensure resumed, compacted, or forked Claude Code and Antigravity (`agy`) sessions that carry cumulative transcript prefixes under new session UUIDs are counted once in Quest's session telemetry and PR spend calculations, so spend visibility and anomaly alerts never fire on double-counted spend.
 
 Non-goals: changing Codex's existing `forked_from_id` handling or retroactively rewriting local host JSONL files.
 

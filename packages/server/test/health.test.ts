@@ -447,8 +447,9 @@ test("a sharp cache hit-rate drop degrades only above the minimum lookup floor",
 	});
 });
 
-test("prSpend reports active and idle over-cap PRs informationally and ignores coordinating spend", async () => {
+test("spendAnomaly detects 24h spend spikes against the 7d baseline and surfaces top active PRs without caps", async () => {
 	const now = Date.now();
+	const DAY = 24 * HOUR;
 	const iso = (ms: number) => new Date(ms).toISOString();
 	await exec(db, "TRUNCATE TABLE pulls");
 	await exec(db, "TRUNCATE TABLE sessions");
@@ -460,7 +461,7 @@ test("prSpend reports active and idle over-cap PRs informationally and ignores c
 				repository_id: 99,
 				repository: "org/app",
 				number: 10,
-				title: "Small PR",
+				title: "Active PR",
 				state: "open",
 				draft: false,
 				author: "kixelated",
@@ -502,8 +503,23 @@ test("prSpend reports active and idle over-cap PRs informationally and ignores c
 				updated_at: iso(now - 3 * HOUR),
 			},
 		]);
-		// Coordinator spend on PR #11 never trips the cap; active PR #10 ($30) sorts ahead of idle PR #12 ($80).
+		// 7 baseline days averaging $100/day ($700 total over prior 7d), then $310 in the last 24h (3.1x -> elevated).
+		const baseline = Array.from({ length: 7 }, (_, i) => ({
+			harness: "codex",
+			session: `base-${i}`,
+			repository_id: 99,
+			repository: "org/app",
+			named_at: iso(now - (i + 2) * DAY + 10 * 60_000),
+			pulls: [],
+			role: "implementing",
+			cost: 100,
+			complete: true,
+			start: iso(now - (i + 2) * DAY),
+			end: iso(now - (i + 2) * DAY + 10 * 60_000),
+			host: "fedora",
+		}));
 		await insert(db, "sessions", [
+			...baseline,
 			{
 				harness: "claude",
 				session: "coord-11",
@@ -564,16 +580,20 @@ test("prSpend reports active and idle over-cap PRs informationally and ignores c
 		const active = await check(now);
 		expect(active.status).toBe(200);
 		const activeBody = (await active.json()) as Health;
-		expect(activeBody.checks.prSpend).toEqual({
+		expect(activeBody.checks.spendAnomaly).toEqual({
 			ok: true,
-			activeMinutes: 60,
-			exceeded: [
+			status: "elevated",
+			spikeRatio: 2,
+			recent24hUsd: 310,
+			baselineDailyUsd: 100,
+			ratio: 3.1,
+			topRepos: [{ repository: "org/app", spendUsd: 310 }],
+			topPulls: [
 				{
 					repository: "org/app",
 					number: 10,
 					size: "S",
 					spendUsd: 30,
-					capUsd: 25,
 					active: true,
 					url: "https://github.com/org/app/pull/10",
 				},
@@ -582,19 +602,25 @@ test("prSpend reports active and idle over-cap PRs informationally and ignores c
 					number: 12,
 					size: "S",
 					spendUsd: 80,
-					capUsd: 25,
 					active: false,
 					url: "https://github.com/org/app/pull/12",
 				},
 			],
 		});
+		expect(activeBody.checks.escapeRate).toEqual({
+			ok: true,
+			status: "insufficient-data",
+			recent7d: { merged: 0, escaped: 0, rate: null },
+			baseline21d: { merged: 0, escaped: 0, rate: null },
+			topRepos: [],
+		});
 		// Once PR #10 has been idle for over an hour, both are idle and ordered by spend_usd DESC.
 		const idle = await check(now + 2 * HOUR);
 		expect(idle.status).toBe(200);
 		const idleBody = (await idle.json()) as Health;
-		expect(idleBody.checks.prSpend).toMatchObject({
+		expect(idleBody.checks.spendAnomaly).toMatchObject({
 			ok: true,
-			exceeded: [
+			topPulls: [
 				{ repository: "org/app", number: 12, active: false },
 				{ repository: "org/app", number: 10, active: false },
 			],

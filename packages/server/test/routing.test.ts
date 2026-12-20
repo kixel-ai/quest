@@ -489,16 +489,10 @@ test("merged PR coverage splits each host's measured PRs from those no session n
 	]);
 });
 
-test("the Models tab reads the same cells across every repository", async () => {
+test("the Models health tab reads the same experiment cells across every repository", async () => {
 	const read = (sql: string) =>
 		rows<Record<string, unknown>>(reader, sql, { output_format_json_quote_64bit_integers: "0" });
-	const [writers, reviewers, experiments] = await Promise.all([
-		read(pages["models/summary"].writers),
-		read(pages["models/reviewers"].reviewers),
-		read(pages["models/experiments"].experiments),
-	]);
-	expect(writers).toEqual(await data("writers"));
-	expect(reviewers).toEqual(await data("reviewers"));
+	const experiments = await read(pages["models/health"].experiments);
 	expect(experiments.map((row) => row.cell)).toEqual((await data("experiments")).map((row) => row.cell));
 });
 

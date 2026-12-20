@@ -398,31 +398,13 @@ export function verifiedWriterComments(
 	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
-/**
- * Raw top-level conversation comment bodies on `pull` posted by verified non-bot accounts in `writers`, sorted
- * chronologically (oldest first). Preserves leading indentation (so indented code examples cannot match) and excludes
- * review bodies and inline review comments (including pending review drafts).
- */
-export function verifiedWriterConversationBodies(pull: Activity, writers: ReadonlySet<string>): string[] {
-	const found: { at: string; body: string }[] = [];
-	for (const row of pull.comments) {
-		const body = typeof row.body === "string" ? row.body : "";
-		const at = row.createdAt;
-		const user = row.author == null ? null : object(row.author);
-		if (body.trim() === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
-		if (!writers.has(string(user.login))) continue;
-		found.push({ at, body });
-	}
-	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((entry) => entry.body);
-}
-
 export async function readSignals(
 	client: GitHubReader,
 	repository: Repository,
 	numbers: number[],
 	carried?: ReadonlyMap<number, Carried>,
 	options?: { unreadable?: UnreadableAccess },
-): Promise<Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>> {
+): Promise<Map<number, { head: string; signals: Signal[] }>> {
 	const pulls = await readActivity(client, repository, numbers);
 	for (const [number, pull] of pulls)
 		if (pull.moved) throw new Error(`the head of PR #${number} changed while it was read; retry`);
@@ -437,13 +419,12 @@ export async function readSignals(
 		),
 	]);
 	const writers = await writersOf(client, repository, actors, options?.unreadable);
-	const read = new Map<number, { head: string; signals: Signal[]; writerBodies: string[] }>();
-	const byPull = new Map<number, { pull: Activity; found: Found[]; writerBodies: string[] }>();
+	const read = new Map<number, { head: string; signals: Signal[] }>();
+	const byPull = new Map<number, { pull: Activity; found: Found[] }>();
 	const needed = new Map<string, { key: string; number: number; commit: string }>();
 	for (const [number, pull] of pulls) {
 		const found = signals(pull, writers, carried?.get(number));
-		const writerBodies = verifiedWriterConversationBodies(pull, writers);
-		byPull.set(number, { pull, found, writerBodies });
+		byPull.set(number, { pull, found });
 		// Only a commit with a bot's finding pays for reading which accounts post the checks its base requires.
 		for (const { poster, commit } of found) {
 			if (!poster || !commit) continue;
@@ -452,7 +433,7 @@ export async function readSignals(
 		}
 	}
 	const required = await readRequiredPosters(client, repository, [...needed.values()]);
-	for (const [number, { pull, found, writerBodies }] of byPull) {
+	for (const [number, { pull, found }] of byPull) {
 		read.set(number, {
 			head: pull.head,
 			signals: found
@@ -462,7 +443,6 @@ export async function readSignals(
 						(!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster)),
 				)
 				.map(({ kind, url, author, text }) => ({ kind, url, author, text })),
-			writerBodies,
 		});
 	}
 	return read;

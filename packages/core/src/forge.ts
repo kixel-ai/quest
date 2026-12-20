@@ -1,7 +1,6 @@
 // What quest reads from and writes to a forge, as interfaces with a backend per forge: pull request, check, review,
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. Writes go to the forge itself.
-import type { SpendStatus } from "./spend";
 
 /** A repository on its forge, by owner and name. */
 export interface Repository {
@@ -164,8 +163,6 @@ export interface Status {
 	 * `/quest-back` settles them; absent from a Kixel Quest predating it.
 	 */
 	afkUnsure?: number;
-	/** Non-coordinator lifetime PR spend against its per-size cap, when Kixel Quest query access is configured. */
-	spend?: SpendStatus;
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */

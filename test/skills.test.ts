@@ -237,7 +237,7 @@ test("non-plan/non-import PR decisions auto-apply quest advise verdicts and ask 
 	expect(CONTEXT).toContain("Exception: in `/quest-run`");
 	expect(guideSections(["Coordination"])).toContain("Advisor decision");
 	expect(skill("run")!.body).toMatch(/quest advise[^\n]*auto-apply `revise`, `keep`, or `accept`/);
-	expect(skill("run")!.body).toMatch(/Ask the user only on[^\n]*spend \.\.\. exceeded[^\n]*advisor `drop` verdicts/);
+	expect(skill("run")!.body).toMatch(/Ask the user only on[^\n]*advisor `drop` verdicts/);
 	expect(skill("review")!.body).toContain("At `next revise`");
 	expect(skill("iterate")!.body).toContain("At `next revise`");
 	expect(skill("advice")!.body).toContain("`drop`: stop and ask the user");
@@ -252,17 +252,6 @@ test("coordinators fall through per quest/PR after two consecutive capacity, 429
 	expect(skill("run")!.body).toContain("2 consecutive capacity/429/disconnect failures on that quest");
 	expect(skill("run")!.body).toContain("Wait out rate/usage limits per Quests.");
 	expect(skill("yolo")!.instructions).toContain("for that quest/PR");
-});
-
-test("spend cap overruns instruct investigating and explaining why via quest query on v_session_pulls", () => {
-	expect(guideSections(["Questions"])).toMatch(
-		/spend \.\.\. exceeded[^\n]*investigate and explain[^\n]*quest query[^\n]*v_session_pulls/,
-	);
-	expect(skill("run")!.body).toMatch(/`spend \.\.\. exceeded` \(investigate\/explain why first\)/);
-	expect(skill("iterate")!.body).toMatch(
-		/spend \.\.\. exceeded[^\n]*investigate why[^\n]*quest query[^\n]*v_session_pulls/,
-	);
-	expect(skill("afk")!.body).toMatch(/spend caps, investigate via `quest query` on `v_session_pulls`/);
 });
 
 test("coordinators own open writer PRs and avoid shared-worktree/narrow-runtimeMode/polling traps", () => {

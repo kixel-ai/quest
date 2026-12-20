@@ -24,7 +24,7 @@ import {
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { history } from "./history";
-import { pullAuthor, verifiedWriterComments, verifiedWriterConversationBodies, writersOf } from "./signals";
+import { pullAuthor, verifiedWriterComments, writersOf } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -225,12 +225,9 @@ export function boundComments(comments: WriterComment[], budget = WRITER_COMMENT
 
 /**
  * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
- * now, oldest first, before prompt truncation, alongside raw top-level conversation comment bodies for spend approvals.
+ * now, oldest first, bounded for reviewer prompts.
  */
-export async function rawWriterComments(
-	github: GitHubReader,
-	pr: PullRequest,
-): Promise<{ comments: WriterComment[]; spendBodies: string[] }> {
+export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
 	const activity = (await readActivity(github, pr, [pr.number])).get(pr.number)!;
 	if (activity.moved) throw new Error(`the head of PR #${pr.number} changed while it was read; retry`);
 	const actors = [
@@ -244,18 +241,7 @@ export async function rawWriterComments(
 		),
 	];
 	const writers = await writersOf(github, pr, actors, "contributor");
-	return {
-		comments: verifiedWriterComments(activity, writers),
-		spendBodies: verifiedWriterConversationBodies(activity, writers),
-	};
-}
-
-/**
- * The conversation comments, review bodies, and inline review comments on `pr` by users GitHub shows with write access
- * now, oldest first, bounded for reviewer prompts.
- */
-export async function writerComments(github: GitHubReader, pr: PullRequest): Promise<WriterComment[]> {
-	return boundComments((await rawWriterComments(github, pr)).comments);
+	return boundComments(verifiedWriterComments(activity, writers));
 }
 
 /** The most files GitHub's compare API lists. */

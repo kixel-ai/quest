@@ -24,7 +24,6 @@ import {
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
-	spendStatus,
 } from "../packages/core/src";
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { agyHook, hook } from "../packages/cli/src/hooks";
@@ -278,7 +277,7 @@ test.each(["t3/work", null])("a refused Codex iteration on %p still counts towar
 	const spend = records
 		.filter((r) => r.role !== "coordinating" && r.pulls.includes(3))
 		.reduce((sum, r) => sum + r.cost, 0);
-	expect(spendStatus(spend, "## Models\n- Size: M", []).exceeded).toBe(true);
+	expect(spend).toBe(61);
 });
 
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));

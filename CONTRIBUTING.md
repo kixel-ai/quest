@@ -69,7 +69,7 @@ on the PR. On `landing-stopped`, a running `/quest-run`, `/quest-afk` or
 `unreviewed` on the same head. Contributor clearance and maintainer decisions
 still gate requeueing. A standing merge pick repairs and requeues automatically
 across conflicts and distinct failures, asking only if the same failure repeats
-twice with no new understanding, a spend cap hits, or a repair hits an `Ask first`
+twice with no new understanding or a repair hits an `Ask first`
 gate or review lock.
 
 ## Releases

@@ -33,10 +33,6 @@ export interface GitHubReadDependencies {
 	isolation?: Isolation;
 	/** Optional checkout reads, with GitHub as the authority on misses. */
 	localHistory?: (remote: History, base: string, baseSha?: string) => History;
-	/** Optional non-coordinator lifetime PR spend lookup (USD by lowercase `owner/repo#number`). */
-	spend?: (
-		pulls: readonly { repository: string; repositoryId: number | null; number: number }[],
-	) => Promise<Map<string, number>>;
 }
 
 /**
@@ -61,7 +57,6 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		readToken: deps.token,
 		isolation: deps.isolation,
 		localHistory: deps.localHistory,
-		...(deps.spend === undefined ? {} : { spend: deps.spend }),
 		quota: deps.quota,
 		...(deps.cache === undefined ? {} : { cache: deps.cache }),
 	};

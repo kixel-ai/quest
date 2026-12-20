@@ -797,11 +797,12 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		expect((await data(report, filter)).rows).toContainEqual(
 			expect.objectContaining({ incomplete_sessions: 2, incomplete_reasons: counts }),
 		);
-	expect(await rows(reader, pages["models/spend"].prices)).toContainEqual(
-		expect.objectContaining({ r: repository, i: 2, reasons: counts }),
+	expect(await rows(reader, pages["models/spend"].prices)).toContainEqual(expect.objectContaining({ r: repository }));
+	const escapes = await rows<{ r: string; f: number }>(
+		reader,
+		"SELECT repository r, fix f FROM ui_bugs WHERE days = 1",
 	);
-	const escapes = await rows<{ r: string; f: number; l: number }>(reader, pages["models/quality"].quality);
-	expect(escapes.filter((row) => row.r === repository)).toEqual([expect.objectContaining({ f: 4, l: 0 })]);
+	expect(escapes.filter((row) => row.r === repository)).toEqual([expect.objectContaining({ f: 4 })]);
 	expect(await rows(reader, pages["models/spend"].costs)).toContainEqual(
 		expect.objectContaining({ r: repository, n: 1, a: 5 }),
 	);
@@ -965,7 +966,7 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 			reset: at,
 		})),
 	);
-	expect(await rows(reader, pages["system/plans"].quota)).toContainEqual({
+	expect(await rows(reader, pages["system/fleet"].quota)).toContainEqual({
 		h: host,
 		r: "core",
 		p: 25,
@@ -2311,9 +2312,6 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 	expect(all?.wasted_usd).toBeCloseTo(58.005, 3);
 	expect(all?.merged_per_pr_usd).toBeCloseTo(58.005, 3);
 	expect(all?.sub_wasted_usd).toBeCloseTo(1);
-	expect(await rows(reader, pages.attention.wastedChurn)).toContainEqual(
-		expect.objectContaining({ r: current, closed_prs: 2, wasted_usd: 58, sub_wasted_usd: expect.closeTo(1) }),
-	);
 	expect(spend.find((x) => x.model === "gpt-6.3-astra")).toMatchObject({
 		wasted_usd: 22.97,
 		sub_merged_per_pr_usd: 0.5,
@@ -2322,8 +2320,8 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 	expect(spend.find((x) => !x.all_models && x.model === null)?.sub_wasted_usd).toBeNull();
 });
 
-test("the experiments page includes each active arm before telemetry arrives", async () => {
-	const designs = await rows(reader, pages["models/experiments"].designs);
+test("the Model Health page includes each active arm before telemetry arrives", async () => {
+	const designs = await rows(reader, pages["models/health"].designs);
 	expect(designs).toEqual(
 		EXPERIMENTS.flatMap(({ id, surface, control, arms }) =>
 			arms.map(({ arm, label, share }) =>
