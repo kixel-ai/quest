@@ -104,8 +104,12 @@ git clone https://github.com/kixel-ai/quest.git
 cd quest
 bun install --frozen-lockfile
 bun run build
-bun link
+bun --no-env-file dist/quest.js --version
 ```
+
+Run the built CLI with `bun --no-env-file /path/to/quest/dist/quest.js`
+from the repository you want to work on. For a host-wide `quest` command,
+use one of the installers above.
 
 With Nix, `nix run github:kixel-ai/quest -- --help` builds and runs it instead.
 Native Windows needs no WSL for Quest: see [installation and removal](docs/windows.md).
@@ -123,7 +127,8 @@ extracting it with `tar`. Use your package manager for Nix or mise installs
 and rebuild source checkouts.
 
 The [CSV export example](examples/export/quest/README.md) is a small, working
-quest tree. From this checkout:
+quest tree. Run these examples from the checkout root. If you built from
+source, replace `quest` in each command with `bun --no-env-file dist/quest.js`.
 
 ```console
 $ quest --root examples/export check
