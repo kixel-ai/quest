@@ -418,7 +418,7 @@ if (argv[1] === "review") {
 	message(JSON.stringify({ findings: [], overall_correctness: "patch is correct" }));
 	event({ type: "turn.completed", usage: zero });
 } else if (!findingsTurn) {
-	const threadId = stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n") ? "thread-tiebreak" : stdin.includes("<peer-findings>\\n") ? "thread-crosscheck" : "thread-ask";
+	const threadId = stdin.startsWith("The branch is now at ") ? "thread-" + require("node:crypto").randomUUID().slice(0, 8) : stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n") ? "thread-tiebreak" : stdin.includes("<peer-findings>\\n") ? "thread-crosscheck" : "thread-ask";
 	event({ type: "thread.started", thread_id: threadId });
 	message(${ASK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });

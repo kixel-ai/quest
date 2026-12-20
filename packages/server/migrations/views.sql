@@ -2773,3 +2773,26 @@ SELECT model,status,
  arraySort(x -> x.1, arrayFilter(x -> x.1 >= toStartOfHour(now64(3))-INTERVAL 7 DAY AND x.1 <= toStartOfHour(now64(3)), hourly_values)) AS hourly_trend
 FROM projected
 COMMENT 'Single-pass per-model throughput and duration metrics';
+
+CREATE OR REPLACE VIEW v_review_scores AS
+WITH landed AS (
+	SELECT repository_id AS id, number, min(landed_at) AS landed_at
+	FROM v_landed WHERE repository_id != 0 GROUP BY id, number
+), mature AS (
+	SELECT l.id AS id, l.number AS number,
+		countIf(b.culprit != 0 AND b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped
+	FROM landed AS l LEFT JOIN v_breakages AS b ON b.repository_id = l.id AND b.culprit = l.number
+	WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
+	GROUP BY l.id, l.number
+)
+SELECT toMonday(if(s.session = '', r.named_at, s.start)) AS week, r.seat AS seat, r.model AS model, r.effort AS effort,
+	r.score AS score, count() AS rounds,
+	uniqExactIf((r.id, r.number), m.id != 0) AS mature_prs,
+	uniqExactIf((r.id, r.number), m.escaped) AS escaped_prs_7d
+FROM v_review_rounds AS r LEFT JOIN (SELECT harness, session, start FROM v_sessions) AS s
+	ON s.harness = r.harness AND s.session = r.session
+LEFT JOIN mature AS m ON r.id = m.id AND r.number = m.number
+WHERE r.seat != 'shadow' AND r.score IS NOT NULL
+GROUP BY week, seat, model, effort, score
+ORDER BY week, seat, model, effort, score
+COMMENT 'Weekly gating reviewer score distributions with distinct PRs aged seven days and those with escapes in their first week, per score bucket';

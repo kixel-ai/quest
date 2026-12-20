@@ -1042,7 +1042,7 @@ function reviewRun(
 ): ReviewedRun {
 	// Ingest keys a run by its first turn. Leave the CLI's finding order alone.
 	const rounds = [...reviewed.rounds];
-	const index = rounds.findIndex((round) => round.seat === reviewed.checkpoint.runSeat);
+	const index = rounds.findIndex((round) => round.seat === reviewed.runSeat);
 	if (index > 0) rounds.unshift(...rounds.splice(index, 1));
 	return {
 		repository: pull.repository,

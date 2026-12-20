@@ -339,8 +339,8 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 	expect(await schemaSnapshot(db)).toEqual(before);
 });
 
-async function schemaSnapshot(connection: Connection) {
-	const excluded = "('schema_migrations', 'otel_spans', 'breakages', 'transcripts')";
+async function schemaSnapshot(connection: Connection, legacy = false) {
+	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores'" : ""})`;
 	return {
 		columns: await rows(
 			connection,
@@ -368,7 +368,7 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 		const ddl = sql.replace(/^(REFRESH EVERY .*\nENGINE = .*)\nAS /gm, "$1\nEMPTY AS ");
 		for (const statement of statements(ddl)) await exec(legacyDb, statement);
 		const expected = await schemaSnapshot(legacyDb);
-		const actual = await schemaSnapshot(db);
+		const actual = await schemaSnapshot(db, true);
 		expect(actual.columns).toEqual(expected.columns);
 		// ClickHouse froze the wildcard before ingested_at existed. Recreating the view must exclude it.
 		const gate = expected.tables.find((table) => table.name === "v_host_gate_runs")!;
@@ -1067,6 +1067,7 @@ test("quest query runs SQL and --schema through the server", async () => {
 		"v_open_prs",
 		"v_pr_cost",
 		"v_model_cells",
+		"v_review_scores",
 		"v_escaped_bugs",
 		"v_host_health",
 	])

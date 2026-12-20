@@ -183,7 +183,16 @@ fakes("a finding carried forward then fixed has an outcome on both posted rounds
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
 	try {
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({
+				score: 6,
+				rationale: "Needs work.",
+				findings: [FINDING],
+			}),
+		);
 		const first = await quest("--root", repo, "review");
+		stubEnv("FAKE_REPLY", undefined);
 		expect(first.code, first.stderr).toBe(0);
 		stubEnv("FAKE_DISPOSITION", "open");
 		const second = await quest("--root", repo, "review", "--responses", responses);
@@ -340,18 +349,17 @@ fakes(
 					target_url: `https://github.com/acme/widget/compare/${base}...${head}`,
 				},
 			]);
-			const run = (round: number, score: number) => ({
+			const run = (round: number) => ({
 				authorAccess: "write",
 				changedCodeowners: false,
 				changedGithub: false,
 				changedRules: false,
 				checkpoint: {
 					round,
-					remaining: 3 - round,
 					locked: false,
+					remaining: round === 2 ? 2 : 0,
 					afkUnlocked: false,
-					answered: [],
-					scores: { pick: score, second: score },
+					scores: { pick: 8, second: 8 },
 				},
 				repository: "acme/widget",
 				number: 7,
@@ -389,7 +397,7 @@ fakes(
 					repositoryId: 3001,
 					runs: [
 						{
-							...run(1, 8),
+							...run(1),
 							disputes: [],
 							head,
 							outcome: "findings open",
@@ -415,7 +423,7 @@ fakes(
 			stubEnv(
 				"FAKE_REPLY",
 				JSON.stringify({
-					score: 9,
+					score: 8,
 					rationale: "Fixes #3.",
 					recommendation: null,
 					findings: [{ ...FINDING, line: null, title: "Still off" }],
@@ -438,7 +446,7 @@ fakes(
 			const kept = git(s.repo, "rev-parse", "HEAD");
 			const again = {
 				round: 2,
-				score: 9,
+				score: 8,
 				rationale: "Fixes #3.",
 				findings: [
 					{
@@ -487,7 +495,7 @@ fakes(
 				repositoryId: 3001,
 				runs: [
 					{
-						...run(2, 9),
+						...run(2),
 						head: kept,
 						outcome: "findings open",
 						order: 2,
@@ -546,7 +554,7 @@ fakes(
 				repositoryId: 3001,
 				runs: [
 					{
-						...run(2, 9),
+						...run(2),
 						head: kept,
 						outcome: "findings accepted",
 						acceptedBy: "maintainer",
@@ -916,7 +924,16 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 	onGitHub(s.repo, [{ number: 5, body: "" }]);
 	try {
 		// Level S, moved down to XS: Astra low and Opus medium.
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({
+				score: 6,
+				rationale: "Needs work.",
+				findings: [FINDING],
+			}),
+		);
 		const first = await quest("--root", s.repo, "review", "--size", "S");
+		stubEnv("FAKE_REPLY", undefined);
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.stdout).toContain("\nlevel XS\nexplored -1\n");
 		const seats = ["reviewer codex gpt-6.3-astra low", "reviewer claude claude-opus-5-5 medium second"];
@@ -1021,7 +1038,9 @@ async function atCheckpoint() {
 		expect(s.calls()).toHaveLength(before);
 		return result.stderr;
 	};
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [FINDING] }));
 	expect((await quest("--root", repo, "review")).code).toBe(0);
+	stubEnv("FAKE_REPLY", undefined);
 	expect((await round(quest)).next).toMatch(/^next respond: /);
 	expect(await round(quest)).toMatchObject({ round: 3, next: expect.stringMatching(/^next decide: /) });
 	return { repo, responses, round, refused };
@@ -1042,7 +1061,7 @@ fakes("a Round 3 checkpoint locks the branch and the user's pick unlocks only th
 	expect((await round(asked)).next).toMatch(/^next decide: /);
 });
 
-fakes("an attested --new at a checkpoint starts the sessions, and so the checkpoint, over", async () => {
+fakes("an attested --new at a checkpoint restarts only the sessions", async () => {
 	const { repo, round } = await atCheckpoint();
 	const fresh = await asked("--root", repo, "review", "--new", "--json");
 	expect(fresh.code, fresh.stderr).toBe(0);
@@ -1069,13 +1088,17 @@ fakes("an AFK unlock runs the next two rounds once, never --accept, until the us
 	expect((await round(afk)).round).toBe(8);
 });
 
-fakes("an AFK --new starts the checkpoint over, yet the branch takes no second AFK unlock", async () => {
+fakes("an AFK --new preserves the checkpoint, yet the branch takes no second AFK unlock", async () => {
 	const { repo, round, refused } = await atCheckpoint();
 	const fresh = await afk("--root", repo, "review", "--new", "--json");
 	expect(fresh.code, fresh.stderr).toBe(0);
-	expect(JSON.parse(fresh.stdout)).toMatchObject({ rounds: [{ round: 1 }, { round: 1 }] });
-	expect((await round(quest)).round).toBe(2);
-	expect(await round(quest)).toMatchObject({ round: 3, next: expect.stringMatching(/^next decide: /) });
+	expect(JSON.parse(fresh.stdout)).toMatchObject({
+		rounds: [{ round: 1 }, { round: 1 }],
+	});
+	expect(await round(quest)).toMatchObject({
+		round: 2,
+		next: expect.stringMatching(/^next decide: /),
+	});
 	expect(await refused(afk, "--new")).toContain("QUEST_AFK_UNLOCK=1 already unlocked it once");
 });
 
@@ -1086,7 +1109,16 @@ fakes("an acceptance needs the user's attestation, and a clean Round 3 never loc
 	const responses = join(repo, ".tmp", "responses.md");
 	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
 	try {
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({
+				score: 6,
+				rationale: "Needs work.",
+				findings: [FINDING],
+			}),
+		);
 		const first = await quest("--root", repo, "review");
+		stubEnv("FAKE_REPLY", undefined);
 		expect(first.code, first.stderr).toBe(0);
 		const before = s.calls().length;
 		const unasked = await quest("--root", repo, "review", "--accept", "Fine.");
@@ -1127,7 +1159,16 @@ fakes("a reviewer's new session gains no rounds past the branch's checkpoint", a
 		return JSON.parse(result.stdout) as { rounds: Round[]; next: string };
 	};
 	try {
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({
+				score: 6,
+				rationale: "Needs work.",
+				findings: [FINDING],
+			}),
+		);
 		await run();
+		stubEnv("FAKE_REPLY", undefined);
 		expect((await run("--responses", responses)).next).toMatch(/^next respond: /);
 		// New base instructions start every seat's session over at its Round 1, yet this is the branch's third round.
 		moveBase(repo, (dir) => write(dir, "AGENTS.md", "BASE-ROOT rule, revised\n"));
@@ -1140,31 +1181,41 @@ fakes("a reviewer's new session gains no rounds past the branch's checkpoint", a
 	}
 });
 
-fakes("an acceptance no status attests leaves the checkpoint locked", async () => {
-	const s = setup();
-	const { repo } = s;
-	git(repo, "branch", "-m", "quest-plan/test");
+fakes("acceptance cannot attach a remote lock to older local rounds", async () => {
+	const { repo } = setup();
 	const github = onGitHub(repo, [{ number: 7, body: "" }]);
-	const responses = join(repo, ".tmp", "responses.md");
-	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
-	stubEnv("FAKE_DISPOSITION", "open");
 	try {
-		for (const args of [[], ["--responses", responses], ["--responses", responses]])
-			expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
+		expect((await quest("--root", repo, "review")).code).toBe(0);
 		const fetching = globalThis.fetch;
+		stubEnv("QUEST_INGEST_URL", "https://query.test");
+		stubEnv("QUEST_QUERY_TOKEN", "reader");
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-			init?.method === "POST" &&
-			new URL(input).pathname.includes("/statuses/") &&
-			String(init.body).includes('"success"')
-				? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
-				: fetching(input, init),
+			new URL(input).origin !== "https://query.test"
+				? fetching(input, init)
+				: new Response(
+						JSON.stringify({
+							run: "remote",
+							level: "S",
+							outcome: "findings open",
+							seat: "pick",
+							turn: "codex:remote:2",
+							score: 7,
+							findings: 1,
+							high: [],
+							rulings: [],
+							checkpoint: JSON.stringify({
+								round: 2,
+								locked: true,
+								remaining: 0,
+								afkUnlocked: false,
+								scores: { pick: 7 },
+							}),
+						}),
+					),
 		);
-		const before = github.posts.length;
-		const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
-		expect(unattested.code).toBe(1);
-		expect(github.posts.length).toBe(before);
-		stubGlobal("fetch", fetching);
-		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+		const result = await asked("--root", repo, "review", "--accept", "Fine.");
+		expect(result.stderr).toContain("different reviewer turns");
+		expect(github.posts).toHaveLength(1);
 	} finally {
 		unstubAllGlobals();
 	}

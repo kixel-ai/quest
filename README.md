@@ -2994,9 +2994,8 @@ session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
 names that session on a standalone call, as for `quest implementer`, and
 `CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
-Claude Code session the hook did not name, the review fails. If `/api/query`
-returns HTTP 5xx or is unreachable, the review warns and uses the PR's
-`## Models` Implementer entries plus the local transcript. `--exclude-model`
+Claude Code session the hook did not name, the review fails.
+`--exclude-model`
 names each model to avoid instead, with every model weaker than it. With no
 writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
@@ -3074,7 +3073,7 @@ and `--json` skip detail include the refusal rationale when supplied. Nonempty p
 other schema errors get one repair turn in the same session. That turn must
 confirm review under the same rule and preserve any refusal.
 Each review includes a score from 0 to 10 for how ready the
-head is to land and one sentence on why: 10 lands as is, 7 to 9 lands after the
+head is to land and one sentence on why: 10 lands as is, 9 leaves only low mechanical nits, 7 to 8 lands after the
 findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach.
 Notes never lower the score. A reply without a valid score fails like any
 malformed reply. Each finding is high, medium, or low severity, and its body
@@ -3084,46 +3083,57 @@ note, printed and recorded for the author to take or leave, never numbered,
 answered, or carried to a later round, so a round with only notes passes the
 head. A reviewer that would
 build the change another way reports that approach as its recommendation, which
-informs the author's choice but holds nothing. The score informs; the findings
-and their refutations still decide when the loop ends. Later rounds take
-`--responses`, the author's free-text fixes and refutations, which a round that
-reported findings requires. On non-`quest-plan/*`, non-`quest-import/*` writer
-PRs, a run that still reports findings at Round 3 automatically runs the
-adversarial [advisor](#ask-for-advice) over all open findings: `revise` or
-`keep` grants Rounds 4 and 5 directly, `accept` automatically accepts and defers
-remaining non-security findings once GitHub attests the status, and `drop` locks
-for the maintainer. Round 5+ with findings left (as a circuit breaker),
-`quest-plan/*`, `quest-import/*`, or contributor checkpoints at Round 3+, and
-any advisor hand-back print `next decide` and lock the branch in its saved
-review state: every later `quest review` on it, `--new` and `--accept` included,
-is a usage error that runs nothing unless prefixed with `QUEST_USER_ASKED=1` for
-the user's pick. Unlocking grants two more rounds, so after a Round 3 lock,
-Rounds 4 and 5 run and findings left at Round 5 lock it again. The branch counts
-its rounds across sessions and seats, each run that runs a reviewer adding one,
-so a reviewer's new session gains no rounds; an unlocked `--new` starts the
-checkpoint over at Round 3, and the prefix on an unlocked branch moves nothing.
-An unattended `/quest-afk` session may instead prefix another round or `--new`
-with `QUEST_AFK_UNLOCK=1`, which unlocks the same way but only once until the
-user's next unlock, even across `--new`, and never for `--accept` or a
-`drop`/hand-back lock. A PR's own build is never locked.
+informs the author's choice but holds nothing. A score of 9 or 10 with a medium or high finding is invalid.
+A clean review passes at any valid score. Later rounds take `--responses`,
+the author's fixes and refutations, required after a round with open findings.
+
+A seat stalls if its score stays flat or falls across consecutive rounds
+with open findings. A clean round clears its baseline. An upheld
+reversible medium finding follows the same score rule. A dispute referred to
+the maintainer locks immediately. With query access, Quest reads posted PR
+rounds alongside local progress and keeps the highest review level across
+hosts. Only runs and carries with verified push access for the repository ID
+count. Quest warns once when it skips history without proof. A fresh host
+may miss an older lock if the original records are gone.
+Each reviewed run saves the checkpoint round, lock, remaining authorized
+rounds, AFK use and seat scores for open findings. Unlocks name the reviewer
+turns they answer so concurrent locks survive retries and delayed posts.
+An acceptance saves the state before the pick. Recovery unlocks it from a verified `findings accepted` run with its locked checkpoint on the same diff. A single final GitHub status records each run.
+If a writer or progress lookup times out, loses its connection or returns HTTP
+5xx, Quest warns and uses local history for that lookup. A fresh host may miss
+a remote checkpoint or writer during the outage. Other failures, including
+HTTP 4xx, invalid configuration and malformed results, stop review. Explicit
+queries still fail on outages. Without query credentials,
+only local history is available. Changing sessions or using `--new` preserves
+progress. On paired implementation writer PRs, a stall before Round 5 calls the advisor
+only outside an unlocked two-round window. A stall at the end of that window,
+from Round 5 onward, or on other PRs prints `next decide` and locks the branch, including
+`--new` and `--accept`. The user picks fixing the findings, accepting them,
+dropping the PR, or asking for `/quest-advice`. Prefix the chosen command
+with `QUEST_USER_ASKED=1` to unlock two rounds. Only a new advisor hand-back can lock the first of those rounds. The second checks
+progress again. Attesting an unlocked branch leaves the window unchanged.
+An unattended `/quest-afk`
+session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
+which unlocks the same way but only once until the user's next unlock, even
+across `--new`, and never for `--accept` or an advisor hand-back. A PR's own build is never locked.
 
 From the branch's first round on, once both seats have reviewed the head and
 either still holds a finding, each seat judges the other's findings in a fresh
 read-only turn of its own model: anonymized, with no word of which model raised
 them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
-defer. A finding both seats hold stays open. Outside an eligible Round 3 checkpoint (Rounds 1–2, Rounds 4–5, plan/import/contributor PRs, and reviews with no PR), any finding one seat refuted goes to a focused ruling-only
+defer. A finding both seats hold stays open. Outside an eligible stall before Round 5 (including during unlocked windows), any finding one seat refuted goes to a focused ruling-only
 tiebreaker, the first that can run of the level's advice ladder (Neon, then
 Fable), which rules `uphold` or `dismiss` on each dispute strictly against the
 review rules and code (no whole-PR advice or redesign bias). At an eligible
-Round 3 checkpoint (non-`quest-plan/*`, non-`quest-import/*` writer PRs), the
+stall before Round 5 (non-`quest-plan/*`, non-`quest-import/*` writer PRs), the
 same advice ladder runs the full adversarial `quest advise` prompt over the
 PR's diff, commits, quest, and ALL open findings (disputed and agreed): it
 rules `uphold` or `dismiss` on any disputes and returns a `keep`, `revise`,
 `accept`, or `drop` verdict with approaches, recommendation, rationale, and
 steps; with none able to run, the run fails as an outage. Every dismissed non-security finding closes as refuted (posted with its
 reviewer's score for calibration, printed unnumbered, and refuted in the same
-post). At a Round 3 checkpoint, `revise` blocks
+post). At an eligible stall, `revise` blocks
 passing and prints `next revise` so the writer applies its steps directly
 without prompting the user; `keep` lets the head pass if no open findings remain
 (or prints `next respond` for remaining findings); `accept` automatically accepts
@@ -3221,7 +3231,7 @@ that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, or `failed` and why when an unusable reply left its peer's
 findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
 `tiebreaker` line, a `ruling` line per
-disputed finding over its refutation and ruling, and at Round 3 checkpoints also
+disputed finding over its refutation and ruling, and at eligible stalls also
 `verdict`, `recommendation`, `rationale`, and numbered
 `step` lines; a round's `findings` line counts its open
 findings and adds `closed` and the count of those the tiebreaker closed. Last
@@ -3882,6 +3892,7 @@ first.
 ```sh
 $ quest query "SELECT number, title, total_cost FROM v_pr_cost WHERE repository = 'kixel-ai/quest' ORDER BY total_cost DESC LIMIT 5"
 $ quest query --schema --format markdown
+$ quest query "SELECT * FROM v_review_scores"
 ```
 
 The curated views join and deduplicate the raw tables: `v_quests` (each
@@ -3892,7 +3903,8 @@ GitHub or landed by the trusted merge queue, with the head the queue tested),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
 for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
-`v_model_cells` (cost, review rounds, first-round findings, and 7-day
+`v_review_scores` (weekly scores by seat, model and effort with distinct mature PRs
+and 7-day escapes per score), `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
 their price is complete), `v_sized_sessions` (priced sessions with their routed
