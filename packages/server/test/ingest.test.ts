@@ -1549,6 +1549,62 @@ test("session ingest merges legacy, concurrent and mixed assignments without cha
 	}
 });
 
+test("parallel agy advisors starting in the same second retain each PR's spend", async () => {
+	const advisor = (session: string, pull: number, cost: number, minutes: number) =>
+		record({
+			harness: "agy",
+			session,
+			role: "advising",
+			pulls: [pull],
+			branch: `fix/${pull}`,
+			quest: null,
+			routing: null,
+			waits: [],
+			models: [{ ...record().models[0], model: "gemini-4-neon", cost }],
+			cost,
+			complete: true,
+			end: iso(NOW - minutes * 60_000),
+		});
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		breakages: [],
+		records: [advisor("parallel-a", 91, 2, 10), advisor("parallel-b", 92, 5, 5)],
+	});
+	expect(await select("SELECT number, cost FROM v_pr_cost WHERE number IN (91, 92) ORDER BY number")).toEqual([
+		{ number: 91, cost: 2 },
+		{ number: 92, cost: 5 },
+	]);
+});
+
+test("legacy cumulative Claude resumes collapse, while incremental resumes add", async () => {
+	const start = iso(NOW - 8 * 60 * 60_000);
+	const row = (session: string, pull: number, cost: number, hours: number, accounting?: "incremental") =>
+		record({
+			harness: "claude",
+			session,
+			pulls: [pull],
+			start,
+			end: iso(NOW - hours * 60 * 60_000),
+			cost,
+			accounting,
+			models: [{ ...record().models[0], cost }],
+		});
+	await postTwice(INGEST.records.path, {
+		repositoryId: QUEST_ID,
+		breakages: [],
+		records: [
+			row("legacy-a", 94, 2, 7),
+			row("legacy-b", 94, 5, 6),
+			row("increment-a", 95, 2, 5, "incremental"),
+			row("increment-b", 95, 3, 4, "incremental"),
+		],
+	});
+	expect(await select("SELECT number, cost FROM v_pr_cost WHERE number IN (94, 95) ORDER BY number")).toEqual([
+		{ number: 94, cost: 5 },
+		{ number: 95, cost: 5 },
+	]);
+});
+
 // Last, since its rounds would otherwise show up in earlier whole-table reads.
 test("review-decisions?unrecorded=1 only adds non-open runs without recorded decisions", async () => {
 	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];

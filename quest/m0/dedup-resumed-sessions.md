@@ -16,11 +16,13 @@ Observed evidence (7-day ClickHouse window 2026-12-12 to 2026-12-19, top-level `
   - On a private repository PR, four Claude sessions sharing `start = 2026-12-17T00:34:21.030Z` with monotonic durations (`1345m → 1468m → 1586m → 1664m`) summed `$98.80 + $106.22 + $117.15 + $135.05 = $457.22` instead of `$135.05` (3.4× inflation).
 - **Antigravity (`agy`):** 62 extra rows across 43 duplicate-start groups inflated spend by **+$104** in 7 days (40 `advising` groups = `+$98.09`).
 
-Implementation steps:
-1. **Verify exact duplicate mechanics on both harnesses:** Inspect live Claude Code and Antigravity transcripts (plus `packages/cli/src/records.ts`, `packages/cli/src/send.ts`, and `packages/cli/src/review.ts` / `advise`) to separate true cumulative-prefix continuations (same root conversation/start, monotonic duration/cost, overlapping message IDs) from genuinely distinct concurrent sessions that happen to share a 1-second timestamp (especially `agy` advising/planning parallel sub-calls, whose `start` has 1-second granularity).
-2. **Upstream + sender incremental pricing:** Coordinate with [kixel-ai/token-max#496](https://github.com/kixel-ai/token-max/issues/496) so `token-max sessions` charges each unique API message/request ID once (incremental post-resume deltas per UUID) and bumps/marks its pricing metadata (`catalog_revision` or an explicit incremental-pricing marker forwarded by `packages/cli/src/send.ts`), and fix any Quest-side duplicate queuing/upload path (for example, duplicate `agy` fallback/isolated records).
-3. **ClickHouse view guard (cumulative rows only):** In `packages/server/migrations/` (`v_sessions` / `v_priced_sessions`, automatically fixing `v_session_pulls`, `ui_spend`, and `quest status` / `quest review` spend caps), collapse duplicate-start resumed snapshots to the latest cumulative snapshot **only** for historical/pre-fix cumulative-priced rows (gated on `catalog_revision` / the incremental-pricing marker), so incrementally priced post-fix sessions sum all resumed UUIDs without undercounting while keeping genuinely distinct same-second parallel sessions intact.
-4. **Tests:** Add CLI sender and ClickHouse view tests covering (a) legacy cumulative multi-resume Claude rows collapsing to the latest snapshot, (b) incrementally priced post-fix resumed rows summing every resumed UUID without undercounting, and (c) genuinely distinct same-second parallel `agy` sessions remaining intact.
+Server rollout: the ingest parser accepts `accounting: "incremental"` and legacy Claude snapshots collapse in `v_sessions`. After server deployment, bump token-max to `cdf7118ded3548d017624d85798a2a0fe2b50452` or newer, forward accounting through session parsing, spend records and repricing, and replace the wire fixture's Unsent and Unemitted entries with an emitted example. Cover the CLI sender before closing this quest.
+
+Before closing, compare live Claude and Antigravity transcripts by request ID and trace fallback and isolated `agy` uploads. Check whether the 43 same-start `agy` groups are cumulative prefixes, duplicate uploads or independent parallel advisors. Record the evidence, fix any duplicate path and test that genuine same-second calls keep their spend.
+
+## Waiting
+
+- kixel-ai/quest: Verify the deployed records endpoint accepts incremental accounting before enabling senders.
 
 ## Related
 

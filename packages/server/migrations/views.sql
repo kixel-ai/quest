@@ -371,21 +371,33 @@ COMMENT 'Which repository ID each name resolves to from `since`; holders > 1 mar
 
 -- Consolidated plain views, refreshed on every startup.
 
+-- Only legacy top-level Claude transcripts share a millisecond start across cumulative snapshots.
+-- Parallel agy advisors can share a second, and incremental records each carry their own spend.
 CREATE OR REPLACE VIEW v_sessions AS
+WITH source AS (
+	SELECT *, duration_ms, harness = 'claude' AND parent IS NULL AND accounting IS NULL AS legacy
+	FROM sessions FINAL
+), kept AS (
+	SELECT * FROM source WHERE legacy
+	WINDOW snapshots AS (PARTITION BY host, role, repository_id, repository, start)
+	QUALIFY row_number() OVER (snapshots ORDER BY end DESC, cost DESC, session DESC) = 1
+		OR min(end) OVER snapshots = max(end) OVER snapshots
+		OR min(cost) OVER snapshots = max(cost) OVER snapshots
+		OR argMax(cost, end) OVER snapshots < max(cost) OVER snapshots
+	UNION ALL SELECT * FROM source WHERE NOT legacy
+)
 SELECT
-	harness, session, parent, repository, repository_id, named_at, branch, quest, pulls, role, size, model, effort, arm, cohort,
-	rules_version, breaker_verdict, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens,
-	empty_poll_turns, empty_poll_tokens, cost, complete, unpriced_codes, catalog_revision, start, end, duration_ms,
+	harness, session, parent, accounting, repository, repository_id, named_at, branch, quest, pulls, role, size, model, effort, arm, cohort,
+	rules_version, breaker_verdict, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, empty_poll_turns, empty_poll_tokens, cost, complete, unpriced_codes, catalog_revision, start, end, duration_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-queue'), waits) AS gate_queue_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-run'), waits) AS gate_run_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'pull'), waits) AS pull_wait_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'merge-queue'), waits) AS merge_queue_wait_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits) AS person_wait_ms,
 	models, waits, host,
-	if(notEmpty(experiments), experiments,
-		if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments
-FROM sessions FINAL
-COMMENT 'One row per agent session, with wait totals by kind (ms)';
+	if(notEmpty(experiments), experiments, if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS experiments
+FROM kept
+COMMENT 'One row per agent session, collapsing only legacy cumulative resume snapshots';
 
 
 -- Effective API-value-per-dollar multipliers on $200/mo subscriptions (Claude Ultra, ChatGPT Pro 20x, Google AI
