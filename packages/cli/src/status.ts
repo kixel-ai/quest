@@ -9,6 +9,16 @@ export function statusLines(status: Status): string[] {
 	return statusRecords(status).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
 }
 
+/** Print a coordinator rotation warning when health found recent runaway sessions. */
+export function runawayStatusLine(count: number): string {
+	return `runaway-sessions ${count}`;
+}
+
+/** Print a rotation action only when the current agent session is among the flagged rows. */
+export function runawayRotationLine(): string {
+	return "runaway-sessions rotate";
+}
+
 function statusRecords(status: Status): string[] {
 	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>

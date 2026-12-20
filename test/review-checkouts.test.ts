@@ -130,7 +130,7 @@ fakes("a detached checkout queues each session with the branch --branch names an
 	git(s.repo, "checkout", "-q", "--detach");
 	const queued: Started[] = [];
 	await review({ root: s.repo, branch: "feature" }, { env: process.env, queue: (session) => queued.push(session) });
-	expect(new Set(queued.map((each) => each.role))).toEqual(new Set(["reviewing"]));
+	expect(new Set(queued.map((each) => each.role))).toEqual(new Set(["reviewing", "advising"]));
 	expect(queued.every((each) => each.branch === "feature")).toBe(true);
 });
 

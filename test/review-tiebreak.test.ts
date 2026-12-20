@@ -2,7 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Finding, type Started, TiebreakOutageError, review, sessionFile } from "../packages/cli/src/review";
+import {
+	type Finding,
+	type Reviewed,
+	type Started,
+	TiebreakOutageError,
+	review,
+	sessionFile,
+} from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseDispute, parseTiebreak, ruled, ruledDisputes } from "../packages/cli/src/tiebreak";
 import { parseReviews } from "../packages/core/src/core";
@@ -641,6 +648,18 @@ agyFakes("with no advice model able to run, a disputed finding stops the run as 
 	expect(tiebreaks(s.calls()).some((call) => call.argv.includes("claude-fable-5-2"))).toBe(true);
 });
 
+// Cross-checks can finish in either order. Match their sessions before inspecting the tiebreak attempts.
+function tiebreakAttempts(queued: Started[], result: Reviewed) {
+	const checks = result.tiebreak!.checks;
+	expect(checks.map((check) => check!.harness).sort()).toEqual(["claude", "codex"]);
+	const expected = checks.map((check) =>
+		expect.objectContaining({ harness: check!.harness, session: check!.session, role: "advising" }),
+	);
+	expect(queued.slice(2, 4)).toEqual(expect.arrayContaining(expected));
+	expect(queued.slice(0, 2).map((each) => each.role)).toEqual(["reviewing", "reviewing"]);
+	return queued.slice(4);
+}
+
 agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked tokens", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
@@ -656,8 +675,19 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 	// The agreed finding holds the head; the dismissed one does not.
 	expect(passed(second)).toBe(false);
 	expect(second.rounds.map((round) => round.closed)).toEqual([undefined, [expect.objectContaining({ finding: 1 })]]);
-	expect(queued.filter((each) => each.role === "advising")).toEqual([
-		expect.objectContaining({ harness: "agy", untracked: expect.objectContaining({ model: "gemini-4-neon" }) }),
+	expect(tiebreakAttempts(queued, second)).toEqual([
+		expect.objectContaining({
+			harness: "agy",
+			role: "advising",
+			session: second.tiebreak!.advisor!.session,
+			untracked: expect.objectContaining({
+				model: "gemini-4-neon",
+				effort: "high",
+				input: 1000,
+				cached: 400,
+				output: 90,
+			}),
+		}),
 	]);
 });
 
@@ -1247,18 +1277,13 @@ agyFakes("a tiebreaker that fails over queues every cross-check and tiebreaker s
 	const { run } = await disputedRun(queued, { FAKE_FAILS: "gemini-4-neon", FAKE_CUT: "1" });
 	const out = await run;
 	expect(out.tiebreak?.advisor).toMatchObject({ harness: "claude", model: "claude-fable-5-2" });
-	const kept = queued.slice(2);
-	expect(kept.map((each) => [each.harness, each.role])).toEqual(
-		expect.arrayContaining([
-			["codex", "reviewing"],
-			["claude", "reviewing"],
-			["agy", "advising"],
-			["claude", "advising"],
-		]),
-	);
-	expect(kept).toHaveLength(4);
-	const agy = kept.find((each) => each.harness === "agy")!;
-	const fallback = kept.find((each) => each.harness === "claude" && each.role === "advising")!;
+	const attempts = tiebreakAttempts(queued, out);
+	expect(attempts).toEqual([
+		expect.objectContaining({ harness: "agy", role: "advising" }),
+		expect.objectContaining({ harness: "claude", role: "advising", session: out.tiebreak!.advisor!.session }),
+	]);
+	const agy = attempts[0]!;
+	const fallback = attempts[1]!;
 	expect(agy.untracked).toMatchObject({ input: 300, output: 20 });
 	expect(agy.untracked!.end).toBeLessThanOrEqual(fallback.start);
 });
@@ -1268,8 +1293,9 @@ agyFakes("a 0-token agy 429 tiebreaker failover does not queue an incomplete agy
 	const { run } = await disputedRun(queued, { FAKE_FAILS: "agy", FAKE_LIMITED: "1" });
 	const out = await run;
 	expect(out.tiebreak?.advisor).toMatchObject({ harness: "claude", model: "claude-fable-5-2" });
-	const advising = queued.filter((each) => each.role === "advising");
-	expect(advising.map((each) => each.harness)).toEqual(["claude"]);
+	expect(tiebreakAttempts(queued, out)).toEqual([
+		expect.objectContaining({ harness: "claude", role: "advising", session: out.tiebreak!.advisor!.session }),
+	]);
 });
 
 agyFakes("a tiebreaker outage queues the spent cross-check and tiebreaker sessions", async () => {
@@ -1284,8 +1310,8 @@ agyFakes("a tiebreaker outage queues the spent cross-check and tiebreaker sessio
 	const kept = queued.slice(2);
 	expect(kept.map((each) => [each.harness, each.role]).sort()).toEqual([
 		["agy", "advising"],
-		["claude", "reviewing"],
-		["codex", "reviewing"],
+		["claude", "advising"],
+		["codex", "advising"],
 	]);
 	// The outage holds nothing back, so the next run cross-checks the head again.
 	stubEnv("FAKE_FAILS", undefined);

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { REVIEW_MARK } from "../packages/core/src/core";
 import { GitHubReader } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
-import { statusLines } from "../packages/cli/src/status";
+import { runawayRotationLine, runawayStatusLine, statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
 import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
@@ -715,6 +715,11 @@ test("an invalid PR argument is a usage error before authentication", () => {
 	const output = { stdout: () => {}, stderr: (text: string) => errors.push(text) };
 	expect(main(["status", "https://evil.example/example/project/pull/1"], output)).toBe(2);
 	expect(errors.join("")).toContain("GitHub pull request URL");
+});
+
+test("formats runaway fleet and rotation status lines", () => {
+	expect(runawayStatusLine(3)).toBe("runaway-sessions 3");
+	expect(runawayRotationLine()).toBe("runaway-sessions rotate");
 });
 
 const holdEvent = (id: string, label: string, at = "2026-10-07T11:00:00Z") => ({

@@ -5621,7 +5621,7 @@ async function crossCheck(
 		}
 	};
 	// Each turn spent tokens whatever it ended in, so each is queued for a records flush with its own start/end.
-	const queue = (spent: Answer<unknown, Model>["spent"], fallbackStart: number, role: "reviewing" | "advising") => {
+	const queue = (spent: Answer<unknown, Model>["spent"], fallbackStart: number) => {
 		const fallbackEnd = Math.max(fallbackStart, Date.now());
 		for (const { entry, usage, session, start = fallbackStart, end = fallbackEnd } of spent) {
 			if (session === undefined) continue;
@@ -5629,7 +5629,7 @@ async function crossCheck(
 				harness: entry.harness,
 				session,
 				start,
-				role,
+				role: "advising",
 				...(entry.harness === "agy" && {
 					untracked: {
 						model: entry.model,
@@ -5697,7 +5697,9 @@ async function crossCheck(
 				controller.abort(error);
 				throw error;
 			} finally {
-				queue(spent, start, "reviewing");
+				// Cross-checks are independent audit turns, not review rounds. Keeping them as advising
+				// prevents their spend from being counted as unmatched review-round spend.
+				queue(spent, start);
 			}
 		}),
 	);
@@ -5766,7 +5768,7 @@ async function crossCheck(
 				);
 			throw error;
 		} finally {
-			queue(spent, start, "advising");
+			queue(spent, start);
 		}
 		const { rulings, decide } = ruledDisputes(disputes, answer.value);
 		return {
@@ -5820,7 +5822,7 @@ async function crossCheck(
 			);
 		throw error;
 	} finally {
-		queue(spent, start, "advising");
+		queue(spent, start);
 	}
 	const { rulings, decide } = ruled(disputes, answer.value, shared.manual, shared.contributor !== null);
 	return {

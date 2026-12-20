@@ -138,7 +138,7 @@ import {
 } from "./hooks";
 import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
-import { logWait, pullWaitKind, readWaits } from "./waits";
+import { envSessions, logWait, pullWaitKind, readWaits } from "./waits";
 import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
 import { type FlushDependencies, RECORDS_INTERVAL, flush, startFlush } from "./flush";
 import { lockFile } from "./lock";
@@ -153,7 +153,8 @@ import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, 
 import { CONTEXT_PACKS, contextPacks } from "./context";
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
-import { pullFileLines, statusLines, viewLines } from "./status";
+import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "./status";
+import { runawaySessionSignal } from "./health";
 import { implementerLine, invokingSession, sessionWriter } from "./implementer";
 import { type Fork, runTokenMax, tokenMaxVersion } from "./sessions";
 import { waitForActivity, waitForLanding, WaitTimeout } from "./wait";
@@ -1351,7 +1352,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
 				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them; and, when Kixel Quest query access is configured, a spend line `<usd>/<cap> ok|exceeded` comparing non-coordinator PR spend against its per-size cap (XS $15, S $25, M $60, L $100, XL $150, plus maintainer cap approvals; inspect per-session spend via `quest query` on `v_session_pulls`). " +
-				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
+				"After the PR records in plain output, runaway-sessions N reports recent cost-p98 crossings and runaway-sessions rotate asks the invoking flagged session to rotate. These lines are omitted by --json. A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
 				"and 1 for other failures.",
@@ -1360,21 +1361,38 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--json", "Print a deterministic JSON object per PR")
 		.action((values: string[], options: { json?: boolean }) => {
 			const prs = values.map((value) => pullRequest(value, root()));
-			pending = forge()
-				.statuses(prs)
-				.then(
-					(found) => {
-						for (const { value: status } of found) {
-							if (options.json) print(JSON.stringify(status));
-							else for (const line of statusLines(status)) print(line);
-						}
-						return 0;
-					},
-					(error: unknown) => {
-						warn(error instanceof Error ? error.message : String(error));
-						return 1;
-					},
-				);
+			const current = [
+				...envSessions(process.env),
+				process.env.ANTIGRAVITY_CONVERSATION_ID
+					? { harness: "agy", session: process.env.ANTIGRAVITY_CONVERSATION_ID }
+					: null,
+			].filter((value): value is { harness: string; session: string } => value !== null);
+			pending = Promise.all([
+				forge().statuses(prs),
+				!options.json ? runawaySessionSignal(process.env) : Promise.resolve(null),
+			]).then(
+				([found, runaway]) => {
+					for (const { value: status } of found) {
+						if (options.json) print(JSON.stringify(status));
+						else for (const line of statusLines(status)) print(line);
+					}
+					if (!options.json && runaway !== null && runaway.count > 0) {
+						print(runawayStatusLine(runaway.count));
+						if (
+							current.length === 1 &&
+							runaway.sessions.some(
+								(item) => item.harness === current[0].harness && item.session === current[0].session,
+							)
+						)
+							print(runawayRotationLine());
+					}
+					return 0;
+				},
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
 		});
 
 	const OWNERSHIP =

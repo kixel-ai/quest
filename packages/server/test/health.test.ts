@@ -137,6 +137,43 @@ test("model throughput excludes missing and zero active time and gates sparse wi
 	}
 });
 
+test("runaway sessions reports recent p98 crossings without degrading health", async () => {
+	try {
+		await exec(
+			db,
+			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
+		 SELECT 'test', concat('runaway-', toString(number)), 'kixel-ai/quest', 'coordinating', 'runaway-model', [], 0, 0,
+			if(number = 99, 100000000, 100), 100, if(number = 99, 100, 1), true,
+			if(number = 99, now64(3) - INTERVAL 1 MINUTE, now64(3) - INTERVAL 3 DAY - toIntervalMinute(number)),
+			if(number = 99, now64(3), now64(3) - INTERVAL 3 DAY - toIntervalMinute(number) + INTERVAL 1 SECOND),
+			[], 'host', '{}', (if(number = 99, 1000, 1000), 0, 0, NULL, map())
+		 FROM numbers(100)`,
+		);
+		const response = await get(app(), "/api/health");
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as Health;
+		const check = body.checks.runawaySessions;
+		if (!check.ok || "error" in check) throw new Error("runaway session query failed");
+		expect(check.thresholds.costUsd).toBeGreaterThan(0);
+		expect(check.sessions).toEqual([
+			{
+				harness: "test",
+				session: "runaway-99",
+				repository: "kixel-ai/quest",
+				host: "host",
+				model: "runaway-model",
+				role: "coordinating",
+				costUsd: 100,
+				durationMs: 60_000,
+				cacheReadTokens: 100_000_000,
+				endedAt: expect.any(String),
+			},
+		]);
+	} finally {
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});
+
 test("only an expected host's stale or missing heartbeat degrades, and other hosts stay informational", async () => {
 	const healthy = await get(app({ expectedHosts: ["always"] }), "/api/health");
 	expect(healthy.status).toBe(200);

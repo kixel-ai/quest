@@ -234,8 +234,32 @@ export interface Health {
 		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
 		/** Informational per-model throughput degradation. */
 		modelThroughput: { ok: true; models: ModelThroughput[] } | { ok: true; error: string };
+		/** Informational: top-level target-role sessions crossing the measured seven-day cost p98. */
+		runawaySessions: RunawaySessions;
 	};
 }
+
+export interface RunawaySession {
+	harness: string;
+	session: string;
+	repository: string;
+	host: string;
+	model: string | null;
+	role: string;
+	costUsd: number;
+	durationMs: number;
+	cacheReadTokens: number;
+	endedAt: string;
+}
+
+export type RunawaySessions =
+	| {
+			ok: true;
+			windowHours: number;
+			thresholds: { costUsd: number | null };
+			sessions: RunawaySession[];
+	  }
+	| { ok: true; error: string };
 
 export interface ModelThroughput {
 	model: string;
@@ -526,6 +550,67 @@ async function prSpend(readonly: Connection, at: number, signal: AbortSignal): P
 	return { ok: true, activeMinutes: PR_SPEND_ACTIVE_MINUTES, exceeded };
 }
 
+async function runawaySessions(readonly: Connection, signal: AbortSignal, at: number): Promise<RunawaySessions> {
+	type Row = {
+		harness: string;
+		session: string;
+		repository: string;
+		host: string;
+		model: string | null;
+		role: string;
+		cost: string | number;
+		duration_ms: string | number;
+		cache_read_tokens: string | number;
+		ended_at: string | number;
+	};
+	type Threshold = { sample_count: string | number; cost: string | number | null };
+	const cutoff = new Date(at).toISOString();
+	const thresholds = (
+		await select<Threshold>(
+			readonly,
+			`SELECT count() AS sample_count, quantileExactInclusiveOrNull(0.98)(cost) AS cost
+		FROM (SELECT harness, host, repository, role, start, end, cost, duration_ms, cache_read_tokens, session FROM v_sessions
+			WHERE parent IS NULL AND role IN ('coordinating','planning','implementing','interactive')
+			AND end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 7 DAY - INTERVAL 1 HOUR
+			AND end < parseDateTime64BestEffort({cutoff:String}) - INTERVAL 1 HOUR
+			QUALIFY row_number() OVER (PARTITION BY harness, host, repository, role, start ORDER BY end DESC, cost DESC, session DESC) = 1)`,
+			{ param_cutoff: cutoff },
+			signal,
+		)
+	)[0]!;
+	const count = Number(thresholds.sample_count);
+	const cost = Number(thresholds.cost ?? 0);
+	if (count < 50 || cost <= 0) return { ok: true, windowHours: 1, thresholds: { costUsd: null }, sessions: [] };
+	const rows = await select<Row>(
+		readonly,
+		`SELECT harness,session,repository,host,model,role,cost,duration_ms,cache_read_tokens,toUnixTimestamp64Milli(end) AS ended_at
+		FROM (SELECT harness, host, repository, role, start, end, cost, duration_ms, cache_read_tokens, session, model FROM v_sessions
+			WHERE parent IS NULL AND role IN ('coordinating','planning','implementing','interactive')
+			AND end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 1 HOUR
+			QUALIFY row_number() OVER (PARTITION BY harness, host, repository, role, start ORDER BY end DESC, cost DESC, session DESC) = 1)
+		WHERE cost >= {cost:Float64} ORDER BY cost DESC,ended_at DESC LIMIT 50`,
+		{ param_cutoff: cutoff, param_cost: String(cost) },
+		signal,
+	);
+	return {
+		ok: true,
+		windowHours: 1,
+		thresholds: { costUsd: cost },
+		sessions: rows.map((row) => ({
+			harness: row.harness,
+			session: row.session,
+			repository: row.repository,
+			host: row.host,
+			model: row.model,
+			role: row.role,
+			costUsd: Number(row.cost),
+			durationMs: Number(row.duration_ms),
+			cacheReadTokens: Number(row.cache_read_tokens),
+			endedAt: new Date(Number(row.ended_at)).toISOString(),
+		})),
+	};
+}
+
 async function modelThroughput(
 	readonly: Connection,
 	signal: AbortSignal,
@@ -617,7 +702,7 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, backlog, spend, reports, throughput] = await Promise.all([
+	const [clickhouse, beats, caches, backlog, spend, reports, throughput, runaway] = await Promise.all([
 		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
 			...failed(error),
@@ -636,6 +721,10 @@ export async function handleHealth(
 			ok: true as const,
 			error: message(error),
 		})),
+		runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
 	]);
 	const checks: Health["checks"] = {
 		clickhouse,
@@ -646,6 +735,7 @@ export async function handleHealth(
 		prSpend: spend,
 		streams: reports,
 		modelThroughput: throughput,
+		runawaySessions: runaway,
 	};
 	const ok = Object.values(checks).every((check) => check.ok);
 	const body: Health = { ok, checkedAt: new Date(at).toISOString(), checks };
