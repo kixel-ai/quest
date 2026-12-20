@@ -27,8 +27,7 @@ posts metrics to kixel.quest, which is a public website and dashboard. We're
 focusing on metrics first but the idea is to move spawning/workers/etc to
 kixel.quest eventually" (rejected: a `kixel-quest` binary; a generic Quest
 with no kixel.quest references). `records`, `eval`, `agent`, `worktree`,
-`gate`, and model routing stay here, and [telemetry](/quest/m1/telemetry/README.md)
-plans the posts. ✅ "Leave quest public and don't make it too extensible.
+`gate`, and model routing stay here. Quest posts telemetry to kixel.quest. ✅ "Leave quest public and don't make it too extensible.
 Like we should just ship the allowed models per effort level; don't fuck
 around with letting repos configure any special settings": Quest ships one
 order of models and efforts per quest size and nobody configures it. Claude,

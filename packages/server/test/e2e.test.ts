@@ -141,17 +141,56 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
 	expect(
 		await read(
-			"SELECT session, host, rules_version, unpriced_codes, catalog_revision FROM v_sessions ORDER BY session",
+			"SELECT session, host, pull_wait_ms, rules_version, unpriced_codes, catalog_revision FROM v_sessions ORDER BY session",
 		),
 	).toEqual([
 		{
 			session: "s1",
 			host: "laptop",
+			pull_wait_ms: 300000,
 			unpriced_codes: ["missing_catalog_rate"],
 			catalog_revision: "0123456789abcdef",
 			rules_version: "v0.37.0",
 		},
-		{ session: "s2", host: "laptop", unpriced_codes: [], catalog_revision: null, rules_version: "unknown" },
+		{
+			session: "s2",
+			host: "laptop",
+			pull_wait_ms: 0,
+			unpriced_codes: [],
+			catalog_revision: null,
+			rules_version: "unknown",
+		},
+	]);
+	// Gate runs, turn boundaries and passed-over models live only in the original record.
+	const sessions = await read<{ raw: string }>("SELECT raw FROM sessions ORDER BY session");
+	expect(sessions.map(({ raw }) => JSON.parse(raw))).toEqual(CANONICAL.records.map(({ records }) => records).flat());
+	expect(
+		await read(
+			`SELECT size, model, effort, arm, cohort, shell_groups
+			FROM sessions WHERE session = 's1'`,
+		),
+	).toEqual([
+		{
+			size: "M",
+			model: "claude-opus-5-5",
+			effort: "high",
+			arm: "A",
+			cohort: "m-writer-effort",
+			shell_groups: [
+				{
+					group_id: "a".repeat(64),
+					cpu_ms: 250,
+					shared: false,
+					calls: [
+						{ command: "git", start: "2030-03-04 12:15:00.000", end: "2030-03-04 12:16:00.000", exit: 0 },
+					],
+				},
+			],
+		},
+	]);
+	expect(await read("SELECT incident, culprit, found FROM v_reported_breakages ORDER BY incident")).toEqual([
+		{ incident: "https://alerts.example/1", culprit: 0, found: "canary" },
+		{ incident: "https://alerts.example/2", culprit: 5, found: "reviewer" },
 	]);
 	expect(await read("SELECT number, session, seat FROM v_review_rounds ORDER BY number")).toEqual([
 		{ number: 7, session: "r1", seat: "pick" },
