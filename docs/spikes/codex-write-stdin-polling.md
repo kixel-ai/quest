@@ -18,11 +18,22 @@ and cancellation. Check for a shift to outer `wait` calls as well.
 
 ## Measurement
 
-Deploy the server expansion first. Then enable sending measured sessions,
-including zeroes. Count each model response once, matching an empty stdin
+The CLI sends measured sessions, including zeroes, to the expanded server. Count each model response once, matching an empty stdin
 request to an idle, still-running result. Use its `token_usage_record.usage.input_tokens`
 (includes cached input), never the cumulative task count or the duplicate
 `token_count` event. Token-max separates cache reads in the denominator.
+
+The CLI matches literal, empty `chars` in JS `exec` calls at any yield duration.
+A structured result must identify the running session and have empty output.
+When a script prints only empty `r.output`, a later poll of the same session
+corroborates it. A final blank without that evidence stays uncounted.
+Scripts with dynamic arguments or other tool calls can escape measurement.
+
+On 60 retained December 19 rollouts from one Linux host, empty-input calls
+accounted for 300.3M of 925.2M input tokens (32.5%). Restricting the same
+sample to idle waits gave 719 responses and 94.1M tokens (10.2%). Calls
+returning progress or exit status contribute to the first estimate only.
+This difference reflects measurement, not a rollout effect.
 
 Roll out the fix independently. Validate extraction against retained pre-fix
 rollouts (28% fleet-wide, 27.4–34.9% on Linux hosts in the December 18–19

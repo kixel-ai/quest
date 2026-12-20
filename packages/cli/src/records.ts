@@ -226,6 +226,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			start: iso(s.start),
 			end: iso(s.end),
 			waits: timed,
+			...(local?.emptyPolls && { emptyPolls: local.emptyPolls }),
 			...(turns?.length ? { turns } : {}),
 			gated: s.host === null ? gated : null,
 			// Quest samples no shell calls; the field holds older senders' measurements.
@@ -286,7 +287,7 @@ export function sessionFacts() {
  */
 function readFacts(s: Session): TranscriptFacts | null {
 	try {
-		return transcriptFacts(s.harness, s.files);
+		return transcriptFacts(s.harness, s.files, s);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT" || s.skippedLines > 0) return null;
 		throw error;

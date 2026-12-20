@@ -20,6 +20,8 @@ export interface TranscriptFacts {
 	prRefs: string[];
 	/** Workflow commands are weaker role evidence than loaded skills. */
 	commands: ("start" | "iterate" | "review" | "ready")[];
+	/** Empty Codex write_stdin responses and their per-response input token usage. */
+	emptyPolls?: { turns: number; tokens: number };
 }
 
 const timestamp = (record: Record<string, unknown>): number | undefined => {
@@ -37,11 +39,12 @@ const time = (record: Record<string, unknown>, path: string): number => {
  * The facts of the session whose transcript files token-max listed. A question still open at the end of the
  * transcript has no wait yet; the next record, sent when the session stops again, holds it.
  */
-export function transcriptFacts(harness: string, files: string[]): TranscriptFacts {
+export function transcriptFacts(harness: string, files: string[], window?: UsageWindow): TranscriptFacts {
 	const facts: TranscriptFacts = { prRefs: [], commands: [], skills: [], questions: [], turns: [], delegated: false };
+	const charged = new Set<string>();
 	for (const path of files) {
 		if (harness === "claude") readClaude(path, facts);
-		else if (harness === "codex") readCodex(path, facts);
+		else if (harness === "codex") readCodex(path, facts, charged, window);
 		else if (harness === "agy") readAgy(path, facts);
 		else throw new Error(`quest cannot read a ${harness} transcript`);
 	}
@@ -153,9 +156,61 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 	});
 }
 
-function readCodex(path: string, facts: TranscriptFacts): void {
+type UsageWindow = { start: number; end: number };
+type ResponseUsage = { id: string; tokens: number };
+
+// Match standalone waits only. A script doing other work cannot be charged wholly to polling.
+function pollSession(script: string): number | undefined {
+	const code = script.replace(/^\s*\/\/ @exec:[^\n]*\n/, "").trim();
+	const call = /await\s+tools\.write_stdin\(\s*\{([^{}]*)\}\s*\)/.exec(code);
+	if (
+		!call ||
+		!/^(?:(?:const|let|var)\s+\w+\s*=|text\(\s*(?:JSON\.stringify\(|\()?)?$/.test(code.slice(0, call.index).trim())
+	)
+		return;
+	if (/\btools\./.test(code.slice(call.index + call[0].length))) return;
+	const args = call[1]!;
+	if (!/(?:^|,)\s*["']?chars["']?\s*:\s*(?:""|'')\s*(?:,|$)/.test(args)) return;
+	const id = /(?:^|,)\s*["']?session_id["']?\s*:\s*(\d+)\s*(?:,|$)/.exec(args)?.[1];
+	if (id) return Number(id);
+}
+
+function pollResult(output: unknown, session: number) {
+	if (Array.isArray(output)) {
+		const [header, ...parts] = output;
+		if (
+			typeof header?.text !== "string" ||
+			!header.text.startsWith("Script completed\n") ||
+			!parts.length ||
+			parts.some((p) => typeof p?.text !== "string")
+		)
+			return;
+		output = parts.map((p) => p.text).join("");
+	}
+	if (output === "") return "blank";
+	if (typeof output !== "string") return;
+	if (output.trim() === `SESSION_ID=${session}`) return "running";
+	try {
+		const result = JSON.parse(output);
+		if (result?.session_id === session && result.exit_code == null && result.output === "") return "running";
+	} catch {
+		// Most scripts print just the process output.
+	}
+}
+
+function readCodex(path: string, facts: TranscriptFacts, charged: Set<string>, window?: UsageWindow): void {
 	const asked = new Map<string, { start: number; blocking: boolean }>();
 	const started = new Map<string, number>();
+	type Poll = { session: number; usage?: ResponseUsage };
+	const pending = new Map<string, Poll>();
+	const response: Poll[] = [];
+	const blank = new Map<number, ResponseUsage>();
+	function charge({ id, tokens }: ResponseUsage) {
+		if (!facts.emptyPolls || charged.has(id)) return;
+		charged.add(id);
+		facts.emptyPolls.turns++;
+		facts.emptyPolls.tokens += tokens;
+	}
 	let copiedUntil = 0;
 	eachLine(path, (line, complete) => {
 		const call = /"call_id"\s*:\s*"([^"]+)"/.exec(line)?.[1];
@@ -166,9 +221,10 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 			line.includes('"skills"') ||
 			line.includes('"forked_from_id"') ||
 			/"name"\s*:\s*"(?:exec|exec_command|shell)"/.test(line) ||
-			(call !== undefined && asked.get(call)?.blocking);
+			(call !== undefined && (asked.get(call)?.blocking || pending.has(call)));
 		if (
 			!prior &&
+			!line.includes('"token_usage_record"') &&
 			!line.includes('"task_started"') &&
 			!line.includes('"task_complete"') &&
 			!line.includes('"turn_aborted"')
@@ -199,7 +255,33 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 		}
 		if (record.type === "session_meta" && typeof item.forked_from_id === "string")
 			copiedUntil = time(record, path) + FORK_COPY;
+		if (record.type === "token_usage_record") {
+			const tokens = (item.usage as { input_tokens?: unknown } | undefined)?.input_tokens;
+			const at = timestamp(record);
+			if (
+				typeof item.response_id === "string" &&
+				typeof tokens === "number" &&
+				Number.isSafeInteger(tokens) &&
+				tokens >= 0 &&
+				(!window || (at !== undefined && at >= window.start && at <= window.end))
+			) {
+				facts.emptyPolls ??= { turns: 0, tokens: 0 };
+				for (const poll of response) poll.usage = { id: item.response_id, tokens };
+			}
+			response.length = 0;
+			return;
+		}
 		if (record.type !== "response_item") return;
+		if (item.type === "custom_tool_call_output" && typeof item.call_id === "string") {
+			const poll = pending.get(item.call_id);
+			pending.delete(item.call_id);
+			if (!poll?.usage) return;
+			const result = pollResult(item.output, poll.session);
+			if (result === "running") charge(poll.usage);
+			// Printing only r.output hides exit status. A subsequent poll corroborates a blank result.
+			if (result === "blank") blank.set(poll.session, poll.usage);
+			return;
+		}
 		if ((item.type === "function_call" || item.type === "custom_tool_call") && isDelegateTool(item.name)) {
 			facts.delegated = true;
 			return;
@@ -209,7 +291,17 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 			(item.name === "exec" || item.name === "exec_command" || item.name === "shell")
 		) {
 			if (copiedUntil && (timestamp(record) ?? 0) < copiedUntil) return;
-			for (const command of codexCall(item).commands) {
+			const { script, commands } = codexCall(item);
+			const session = script && pollSession(script);
+			if (typeof session === "number" && typeof item.call_id === "string") {
+				const previous = blank.get(session);
+				if (previous) charge(previous);
+				blank.delete(session);
+				const poll = { session };
+				pending.set(item.call_id, poll);
+				response.push(poll);
+			}
+			for (const command of commands) {
 				if (!command.includes("quest")) continue;
 				for (const { argv } of simpleCommands(command))
 					unwrap(argv, { quest: (args) => addQuestCommand(facts, args) });

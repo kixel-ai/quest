@@ -389,7 +389,7 @@ test("Codex empty polls distinguish unmeasured records from measured zero", asyn
 	expect(
 		(
 			await upload([
-				{ ...base, session: "poll-old" },
+				{ ...base, session: "poll-old", emptyPolls: undefined },
 				{ ...base, session: "poll-zero", emptyPolls: { turns: 0, tokens: 0 } },
 				{ ...base, session: "poll-many", emptyPolls: { turns: 2, tokens: 35 } },
 			])

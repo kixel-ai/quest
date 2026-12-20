@@ -618,6 +618,59 @@ describe("buildRecords", () => {
 		directory,
 	});
 
+	test("Codex records charge idle responses once within the priced window, including cache reads once", () => {
+		const path = join(tempDir(), "rollout.jsonl");
+		const poll = (id: string, text: string, chars = "", time = "10:10:00") => {
+			const timestamp = new Date(at(time)).toISOString();
+			const item = (payload: object) =>
+				line({ timestamp, type: "response_item", payload: { call_id: id, ...payload } });
+			return (
+				item({
+					type: "custom_tool_call",
+					name: "exec",
+					input: `const r = await tools.write_stdin({session_id:42,chars:"${chars}",yield_time_ms:1000}); text(${text.startsWith("{") ? "JSON.stringify(r)" : "r.output"});`,
+				}) +
+				line({
+					timestamp,
+					type: "token_usage_record",
+					payload: { response_id: id, usage: { input_tokens: 20, cached_input_tokens: 15 } },
+				}) +
+				item({
+					type: "custom_tool_call_output",
+					output: [
+						{ type: "input_text", text: "Script completed\nWall time 5.0 seconds\nOutput:\n" },
+						{ type: "input_text", text },
+					],
+				}) +
+				line({ timestamp, type: "event_msg", payload: { type: "token_count" } })
+			);
+		};
+		const idle = JSON.stringify({ session_id: 42, output: "" });
+		const local = session("local", { harness: "codex", files: [path] });
+		const read = () =>
+			parseRecord(
+				buildRecords({
+					repository: "acme/proj",
+					sessions: [local],
+					own: new Map(),
+					reviewers: new Set(),
+					waits: [],
+					emit: new Set([local]),
+					since: 0,
+				}).get(local),
+			);
+		writeFileSync(
+			path,
+			poll("old", idle, "", "09:59:00") +
+				poll("input", idle, "y") +
+				poll("progress", "working") +
+				poll("exit", '{"exit_code":0,"output":""}'),
+		);
+		expect(read().emptyPolls).toEqual({ turns: 0, tokens: 0 });
+		appendFileSync(path, poll("blank", "") + poll("running", idle) + poll("running", idle) + poll("unknown", ""));
+		expect(read().emptyPolls).toEqual({ turns: 2, tokens: 40 });
+	});
+
 	test("ad-hoc investigations are interactive while quest writers implement before opening a PR", () => {
 		const ops = session("ops");
 		const writer = session("writer", {

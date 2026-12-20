@@ -16,7 +16,6 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
-	records: "emptyPolls";
 	queue: "commit";
 	reviews: "risk";
 };
@@ -212,6 +211,7 @@ export const CANONICAL = {
 							until: "checks:passed",
 						},
 					],
+					emptyPolls: { turns: 1, tokens: 1 },
 					turns: [{ start: iso(NOW - HOUR), end: iso(NOW - 30 * MINUTE) }],
 					gated: GATE_COMMANDS.map((name) => ({
 						command: name,
