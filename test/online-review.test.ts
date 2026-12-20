@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import type { GitHub } from "../packages/core/src/github/client";
-import type { Repository } from "../packages/core/src/core";
-import { bodyFindings, readActivity } from "../packages/core/src/github/online-review";
-import { points } from "../packages/core/src/github/points";
-import { readSignals } from "../packages/core/src/github/signals";
+import type { GitHub } from "../packages/github/src/client";
+import type { Repository } from "../packages/core/src";
+import { bodyFindings, readActivity } from "../packages/github/src/online-review";
+import { points } from "../packages/github/src/points";
+import { readSignals } from "../packages/github/src/signals";
 
 const HEAD = "h".repeat(40);
 const bot = (login: string) => ({ __typename: "Bot", login });

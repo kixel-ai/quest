@@ -18,7 +18,7 @@ import {
 	type OutcomesRefused,
 	type RecordUpload,
 	type ReviewUpload,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 
 import { type IngestToken, type Sender, bearer, match } from "./auth";
 import { type Connection, insert, rows as query } from "./shared/clickhouse";

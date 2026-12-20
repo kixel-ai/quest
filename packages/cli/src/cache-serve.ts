@@ -18,7 +18,7 @@ import {
 	parseTaskUpload,
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
-import { InputError } from "@kixel-ai/quest-core/core";
+import { InputError } from "@kixel-ai/quest-core";
 
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import { interrupts } from "./interrupt";

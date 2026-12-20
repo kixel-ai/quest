@@ -1,8 +1,8 @@
 import { describe as group, expect, test } from "bun:test";
 
-import { GitHubReader } from "../packages/core/src/github/client";
-import type { Activity } from "../packages/core/src/github/online-review";
-import { authorOf, canPush, readSignals, signals, tookOver } from "../packages/core/src/github/signals";
+import { GitHubReader } from "../packages/github/src/client";
+import type { Activity } from "../packages/github/src/online-review";
+import { authorOf, canPush, readSignals, signals, tookOver } from "../packages/github/src/signals";
 import { collaborator, collaboratorPermission } from "./collaborator";
 
 const HEAD = "h".repeat(40);

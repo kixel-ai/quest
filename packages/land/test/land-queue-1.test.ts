@@ -10,10 +10,10 @@ import { authenticatedRead } from "../src/land-git";
 import { enqueue } from "../../cli/src/land";
 import { MergeWorktree } from "../src/land";
 
-import { GitHub, memoryResponseCache } from "../../core/src/github/client";
-import { gitAuthentication } from "../../core/src/github/git-auth";
+import { GitHub, memoryResponseCache } from "../../github/src/client";
+import { gitAuthentication } from "../../github/src/git-auth";
 import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../src/land-queue";
-import { pin, QUEUE_CHECK } from "../../core/src/github/land";
+import { pin, QUEUE_CHECK } from "../../github/src/land";
 import { REPOSITORY } from "./land-shared";
 import { readRemoval } from "../src/land-recovery";
 import { createHash } from "node:crypto";

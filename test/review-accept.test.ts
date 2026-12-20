@@ -23,7 +23,7 @@ import {
 	tallied,
 	verdict,
 } from "../packages/cli/src/review";
-import { parseRouting } from "../packages/core/src/core";
+import { parseRouting } from "../packages/core/src";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
 import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";

@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { SKILL_DIRS } from "../packages/core/src/core";
+import { SKILL_DIRS } from "../packages/core/src";
 import { CONTEXT_LIMIT } from "../packages/cli/src/hooks";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../packages/cli/src/context";
 import { CONTEXT, GUIDE_SECTIONS, INLINE_LIMIT, SKILLS, guideSections, skill } from "../packages/cli/src/skills";

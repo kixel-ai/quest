@@ -17,7 +17,7 @@ import {
 	freshHostMetrics,
 	parseHostLogEntry,
 	parseHostMetrics,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { cacheSavingsDirectory } from "./cache-savings";
 import { stateDirectory } from "./send";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";

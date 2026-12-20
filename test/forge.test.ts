@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { WaitTimeout } from "../packages/cli/src/wait";
-import { type GitHubReadDependencies } from "../packages/core/src/github/client";
-import { GitHubForge } from "../packages/core/src/github/forge";
+import { type GitHubReadDependencies } from "../packages/github/src/client";
+import { GitHubForge } from "../packages/github/src/forge";
 import * as wait from "./wait-fakes";
 
 /** A fake GitHub holding open PRs and a merged one, as the claim reads list them. */

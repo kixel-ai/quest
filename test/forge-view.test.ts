@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import type { GitHub } from "../packages/core/src/github/client";
-import { pullView } from "../packages/core/src/github/view";
+import type { GitHub } from "../packages/github/src/client";
+import { pullView } from "../packages/github/src/view";
 describe("GitHub's view", () => {
 	const HEAD = "h".repeat(40);
 	const page = (nodes: object[]) => ({ pageInfo: { hasNextPage: false }, nodes });

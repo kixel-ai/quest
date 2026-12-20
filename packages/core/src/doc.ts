@@ -158,11 +158,8 @@ export function questBranch(path: string): string {
 }
 
 /** The t-shirt sizes a quest's title gives it, smallest first. */
-export const SIZES = ["XS", "S", "M", "L", "XL"] as const;
-export type Size = (typeof SIZES)[number];
-
-/** A stored review level or size with the retired `XXS` and `XXL` levels read as `XS` and `XL`; others unchanged. */
-export const storedSize = (value: unknown): unknown => (value === "XXS" ? "XS" : value === "XXL" ? "XL" : value);
+import { SIZES, type Size } from "@kixel-ai/quest-protocol/constants";
+export { SIZES, storedSize, type Size } from "@kixel-ai/quest-protocol/constants";
 
 /**
  * A quest's size from its literal title, `# [XS|S|M|L|XL] Title`, or null when

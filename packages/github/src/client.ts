@@ -2,7 +2,7 @@
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { type History, type LandingReceipt, type Method, Refusal, type Repository } from "../core";
+import { type History, type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { jsWorkspace, parseBunLock } from "../packages/cli/src/js-workspace";
-import { type ManifestTask } from "../packages/core/src/core";
+import { type ManifestTask } from "../packages/core/src";
 import { inputFiles, unitSelected, type WorkspaceUnit } from "../packages/cli/src/task-cache";
 import { jsFiles } from "./js-fixture";
 import { tempDir } from "./fixture";

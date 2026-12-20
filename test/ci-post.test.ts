@@ -12,7 +12,7 @@ import {
 	parseCi,
 	readJunit,
 	unitNameSegment,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 
 import { type CiPostOptions, batches, ciPost, readReports } from "../packages/cli/src/ci-post";
 import { tempDir } from "./fixture";

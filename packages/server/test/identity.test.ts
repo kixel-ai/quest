@@ -4,14 +4,14 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { INGEST } from "@kixel-ai/quest-core/core";
+import { INGEST } from "@kixel-ai/quest-core";
 
 import { ingestTokens } from "../src/auth";
 import { override } from "../src/breakage-override";
 import { lookups } from "../src/culprits";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
+import type { ObjectValue } from "@kixel-ai/quest-github/client";
 import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
 import { parameters, queries } from "../dashboards/queries";

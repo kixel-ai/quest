@@ -1,7 +1,7 @@
 // `quest advisories`: a repository's unpublished security advisories and their private forks' open PRs, read
 // straight from GitHub and printed, never cached, logged, counted, or sent anywhere else.
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import type { Repository } from "@kixel-ai/quest-core";
 import {
 	GitHubReader,
 	type ObjectValue,
@@ -10,7 +10,7 @@ import {
 	object,
 	repositoryPath,
 	string,
-} from "@kixel-ai/quest-core/github/client";
+} from "@kixel-ai/quest-github/client";
 
 /** An open PR in an advisory's temporary private fork. */
 export interface ForkPull {

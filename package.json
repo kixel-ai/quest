@@ -6,20 +6,13 @@
 	"repository": "github:kixel-ai/quest",
 	"private": true,
 	"type": "module",
-	"exports": {
-		"./core": "./packages/core/src/core/index.ts",
-		"./github": "./packages/core/src/github/index.ts"
-	},
-	"bin": {
-		"quest": "dist/quest.js"
-	},
 	"packageManager": "bun@1.4.5",
 	"scripts": {
-		"build": "bun run bundle && bun scripts/release/executable.ts dist/quest.js",
-		"bundle": "bun build packages/cli/src/bin.ts --target=bun --banner \"#!/usr/bin/env -S bun --no-env-file\" --outfile dist/quest.js",
-		"compile": "mkdir -p dist && cd dist && bun --config=../bunfig.toml build ../packages/cli/src/bin.ts --compile --no-compile-autoload-dotenv --outfile quest",
+		"build": "bun run --cwd packages/cli build",
+		"bundle": "bun run --cwd packages/cli bundle",
+		"compile": "bun run --cwd packages/cli compile",
 		"quest": "bun packages/cli/src/bin.ts",
-		"check": "tsc && tsc -p packages/core/src/core && tsc -p packages/core/src/github && tsc -p packages/protocol && tsc -p packages/server && prettier --cache --check .",
+		"check": "tsc && tsc -p packages/core && tsc -p packages/github && tsc -p packages/protocol && tsc -p packages/server && prettier --cache --check .",
 		"test": "bun scripts/test.ts",
 		"fix": "prettier --write ."
 	},
@@ -36,14 +29,5 @@
 	"trustedDependencies": [],
 	"workspaces": [
 		"packages/*"
-	],
-	"dependencies": {
-		"mdast-util-from-markdown": "2.1.0",
-		"mdast-util-gfm-strikethrough": "2.0.1",
-		"mdast-util-gfm-table": "2.0.1",
-		"micromark-extension-gfm-strikethrough": "2.1.0",
-		"micromark-extension-gfm-table": "2.1.2",
-		"saxes": "6.0.0",
-		"smol-toml": "1.9.1"
-	}
+	]
 }

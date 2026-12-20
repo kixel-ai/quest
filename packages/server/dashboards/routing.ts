@@ -1,4 +1,4 @@
-import { EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/core";
+import { EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core";
 // The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the running A/B
 // arms, merged PR coverage by host, and the PRs behind a cell. Reports filter them by `where`; the Models tab reads
 // them across every repository.

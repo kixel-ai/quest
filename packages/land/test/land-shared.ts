@@ -12,11 +12,11 @@ import { beforeEach, expect } from "bun:test";
 
 import { stubEnv } from "../../../test/stubs";
 import { type Pull, type World, fakeGitHub } from "../../../test/github";
-import { type GitHubDependencies } from "../../core/src/github/client";
+import { type GitHubDependencies } from "../../github/src/client";
 import { type Target } from "../src/land";
-import { pin } from "../../core/src/github/land";
+import { pin } from "../../github/src/land";
 import { candidateBranch, type OwnQueue, ownPass } from "../src/land-queue";
-import { QUEUE_CHECK } from "../../core/src/github/land";
+import { QUEUE_CHECK } from "../../github/src/land";
 
 import { GIT_SETTINGS, configure, initRepository, readRemote, template, tempDir } from "../../../test/fixture";
 

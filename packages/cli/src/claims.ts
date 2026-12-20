@@ -1,5 +1,5 @@
 // Finding where a checkout's claims live, through its git remotes, and reading them there as
-// `packages/core/src/github/claims.ts` decides them. Commands that must not disturb held work look here first,
+// `packages/github/src/claims.ts` decides them. Commands that must not disturb held work look here first,
 // and `quest start` records a claim the same way, judging readiness by the upstream tree.
 import { git } from "./git";
 import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";
@@ -11,9 +11,9 @@ import {
 	object,
 	repositoryPath,
 	string,
-} from "@kixel-ai/quest-core/github/client";
-import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/core";
-import { questBranches } from "@kixel-ai/quest-core/github/claims";
+} from "@kixel-ai/quest-github/client";
+import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core";
+import { questBranches } from "@kixel-ai/quest-github/claims";
 import { landingCheck } from "./landed";
 import { GitHubWrites } from "./writes";
 import { type Snapshot, snapshot } from "./tree";

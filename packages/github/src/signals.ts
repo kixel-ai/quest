@@ -2,7 +2,7 @@
 // online reviewer the base requires, and a maintainer decision recorded in a comment after the head was committed that
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
-import type { Repository, Signal } from "../core";
+import type { Repository, Signal } from "@kixel-ai/quest-core";
 import { type GitHubReader, type ObjectValue, array, object, string } from "./client";
 import { permission } from "./permission";
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";

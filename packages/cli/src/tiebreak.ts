@@ -1,7 +1,7 @@
 // Each reviewer cross-checks the other seat's findings anonymously. The tiebreaker rules on disputes and,
 // at a stall or early score trigger, also advises on the whole PR. `review.ts` runs the turns.
-import { RULINGS } from "@kixel-ai/quest-core/core";
-import { securityFinding } from "@kixel-ai/quest-core/github/review-trust";
+import { RULINGS } from "@kixel-ai/quest-core";
+import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 
 import type { Model } from "./models";
 import type { Finding, Round, Skip } from "./review";

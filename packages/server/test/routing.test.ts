@@ -4,7 +4,7 @@
 
 import { beforeAll, expect, test } from "bun:test";
 
-import { EARLY_ADVISE, REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
+import { EARLY_ADVISE, REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";

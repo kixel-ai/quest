@@ -12,7 +12,7 @@ import type {
 	Status,
 	Watch,
 	WatchOptions,
-} from "../core";
+} from "@kixel-ai/quest-core";
 import { held, openPullRequests } from "./claims";
 import { GitHubReader, type GitHubReadDependencies, object, string } from "./client";
 import { openPullFiles } from "./files";

@@ -6,7 +6,7 @@ import { lstatSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 
-import { MANIFEST_FILE } from "@kixel-ai/quest-core/core";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core";
 import { git } from "./git";
 import { requireProgram, which } from "./program";
 import { inDevShell, nativeOs, rootManifest } from "./test";

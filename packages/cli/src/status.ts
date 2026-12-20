@@ -1,5 +1,5 @@
 // `quest status`, `quest pr view`, and `quest pr list`: a pull request's state, discussion, and files, as stable plain lines.
-import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core/core";
+import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core";
 
 /**
  * Stable plain lines: a record type, then space-separated fields, with any free text last. A line break inside a value,

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { INGEST, parseSubscriptionQuota } from "@kixel-ai/quest-core/core";
+import { INGEST, parseSubscriptionQuota } from "@kixel-ai/quest-core";
 
 import { ingestTokens } from "../src/auth";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";

@@ -2,7 +2,7 @@
 // a time. It holds the `quest:active` label, and the ID of the timeline event
 // that added the label is its hold token, since sessions often share an account.
 // `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
-import { REVIEW_CONTEXT, contributorClearance, unreviewedProtected } from "@kixel-ai/quest-core/github/review-trust";
+import { REVIEW_CONTEXT, contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import {
 	ACTIVE_LABEL,
 	afkUnsure,
@@ -18,8 +18,8 @@ import {
 	Refusal,
 	refused as causedByRefused,
 	withoutHandBack,
-} from "@kixel-ai/quest-core/core";
-import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-core/github/merge";
+} from "@kixel-ai/quest-core";
+import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
 import {
 	currentChecks,
 	updatePull,
@@ -32,15 +32,15 @@ import {
 	requirements,
 	string,
 	repositoryPath,
-} from "@kixel-ai/quest-core/github/client";
+} from "@kixel-ai/quest-github/client";
 import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
 import { retire } from "./retire";
-import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
+import { LAND_CHECK } from "@kixel-ai/quest-github/land";
+import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import type { LandingCheck, LandingHead } from "./landed";
-import { classifyCheck } from "@kixel-ai/quest-core/github/status";
-import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-core/github/hold";
-import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
+import { classifyCheck } from "@kixel-ai/quest-github/status";
+import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-github/hold";
+import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 
 /** Take `pr`, keep the hold `token` names, or skip the label for a fork author who cannot set it. */
 export async function take(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold | null> {

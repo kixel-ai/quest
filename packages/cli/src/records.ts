@@ -6,7 +6,7 @@ import {
 	type SessionRecord,
 	type SessionWait,
 	branchQuest,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";

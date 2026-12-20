@@ -3,7 +3,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { SIZES } from "@kixel-ai/quest-core/core";
+import { SIZES } from "@kixel-ai/quest-core";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { git } from "./git";
 import { REVIEWS, XL_OPUS, type ReviewModel } from "./models";

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { GitHubReader } from "../packages/core/src/github/client";
-import { unreviewedProtected } from "../packages/core/src/github/review-trust";
+import { GitHubReader } from "../packages/github/src/client";
+import { unreviewedProtected } from "../packages/github/src/review-trust";
 import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 describe("the land gate's trust", () => {
 	const passing = "Review: passed";

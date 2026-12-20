@@ -4,7 +4,7 @@ import {
 	type QueueEvent,
 	type QueueSnapshot,
 	type QueueUpload,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { ingestTarget } from "../../cli/src/tokens";
 
 /**

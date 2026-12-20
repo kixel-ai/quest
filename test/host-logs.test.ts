@@ -11,7 +11,7 @@ import {
 	type UnitSaving,
 	parseHostLogEntry,
 	parseHostMetrics,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 import { type HostLogsDependencies, drainLog, hostLogsPass, metricsDirectory } from "../packages/cli/src/host-logs";
 import { tempDir } from "./fixture";
 

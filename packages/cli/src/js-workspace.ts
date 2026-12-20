@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-import { type ManifestTask, isNpmPackageName, matches } from "@kixel-ai/quest-core/core";
+import { type ManifestTask, isNpmPackageName, matches } from "@kixel-ai/quest-core";
 import type { WorkspaceMember } from "./task-cache";
 
 /** One package of a JS workspace and everything its tests read. */

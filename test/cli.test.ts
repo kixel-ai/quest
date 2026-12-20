@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { ADVICE, WRITER_MODELS, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 

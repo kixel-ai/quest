@@ -9,9 +9,9 @@ import {
 	GitHubGraphQLError,
 	GitHubReader,
 	uncharged,
-} from "../packages/core/src/github/client";
-import { CHUNK, eachPull } from "../packages/core/src/github/batch";
-import { reviewStatusesOf } from "../packages/core/src/github/review-trust";
+} from "../packages/github/src/client";
+import { CHUNK, eachPull } from "../packages/github/src/batch";
+import { reviewStatusesOf } from "../packages/github/src/review-trust";
 
 const repo = "/repos/example/project";
 const HEAD = "a".repeat(40);

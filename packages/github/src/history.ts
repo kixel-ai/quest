@@ -1,5 +1,5 @@
 // A PR's repository history read from GitHub's REST API, for the core's check of base merges.
-import type { History, Repository, TreeEntry } from "../core";
+import type { History, Repository, TreeEntry } from "@kixel-ai/quest-core";
 import { array, type GitHubReader, object, repositoryPath, string } from "./client";
 
 const SHA = /^[a-f0-9]{40}$/i;

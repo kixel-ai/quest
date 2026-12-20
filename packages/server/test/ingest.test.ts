@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { INGEST } from "@kixel-ai/quest-core/core";
+import { INGEST } from "@kixel-ai/quest-core";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 import { ingestTokens, tokenDigests } from "../src/auth";

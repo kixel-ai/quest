@@ -1,6 +1,13 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
-import { type PullFiles, type PullTriage, type Repository, afkUnsure, handedBack, isHoldLabel } from "../core";
+import {
+	type PullFiles,
+	type PullTriage,
+	type Repository,
+	afkUnsure,
+	handedBack,
+	isHoldLabel,
+} from "@kixel-ai/quest-core";
 import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { history, recursiveTree } from "./history";
 import { login } from "./online-review";

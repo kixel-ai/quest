@@ -39,7 +39,7 @@ import {
 import { stubbed } from "./job";
 import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
-import { type CommandMetrics, type GateWaited, type WaitReason, argvName, unwrap } from "@kixel-ai/quest-core/core";
+import { type CommandMetrics, type GateWaited, type WaitReason, argvName, unwrap } from "@kixel-ai/quest-core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import {

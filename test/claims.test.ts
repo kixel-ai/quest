@@ -1,13 +1,13 @@
 import { collaborator, collaboratorPermission } from "./collaborator";
 import { expect, test } from "bun:test";
 import { destination } from "../packages/cli/src/claims";
-import { permission } from "../packages/core/src/github/permission";
+import { permission } from "../packages/github/src/permission";
 import { skipped } from "../packages/cli/src/start";
-import { type Claim, type OpenPull, retirement } from "../packages/core/src/core";
-import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
-import { QUEUE_APP, landedComment, landedHeads, landedMarker } from "../packages/core/src/github/claims";
-import { QUEUE_CHECK } from "../packages/core/src/github/land";
-import type { ObjectValue } from "../packages/core/src/github/client";
+import { type Claim, type OpenPull, retirement } from "../packages/core/src";
+import { GitHub, type GitHubDependencies, held } from "../packages/github/src";
+import { QUEUE_APP, landedComment, landedHeads, landedMarker } from "../packages/github/src/claims";
+import { QUEUE_CHECK } from "../packages/github/src/land";
+import type { ObjectValue } from "../packages/github/src/client";
 
 const upstream = { owner: "example", repo: "project" };
 const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });

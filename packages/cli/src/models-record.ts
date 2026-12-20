@@ -1,6 +1,6 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
-import { SIZES } from "@kixel-ai/quest-core/core";
+import { SIZES } from "@kixel-ai/quest-core";
 import { ADVICE, ARM_NAMES, type Arm, WRITER_MODELS, REVIEWS, WRITERS } from "./models";
 
 const SECTION = /^## Models[ \t]*\r?$/m;

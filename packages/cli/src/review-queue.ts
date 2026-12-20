@@ -10,7 +10,7 @@ import {
 	outcomeKey,
 	parseOutcomesRefused,
 	parseReviews,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { requestFlush, stateDirectory, writeFailure } from "./send";
 import { lockFile } from "./lock";
 import { coverage, ingestTarget } from "./tokens";

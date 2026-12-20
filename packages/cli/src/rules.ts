@@ -13,7 +13,7 @@ import {
 	shellScript,
 	simpleCommands,
 	unwrap,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, or single job log, or picked

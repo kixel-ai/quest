@@ -19,7 +19,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
-import { parseHostLogEntry } from "../packages/core/src/core";
+import { parseHostLogEntry } from "../packages/core/src";
 import { ptr } from "bun:ffi";
 import {
 	admit,
@@ -100,7 +100,7 @@ import {
 	START_LIMIT,
 } from "../packages/cli/src/supervise";
 import { requireProgram } from "../packages/cli/src/program";
-import { SHIM_FIRST } from "../packages/core/src/core";
+import { SHIM_FIRST } from "../packages/core/src";
 import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";

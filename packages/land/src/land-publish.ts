@@ -1,13 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { reviewSection } from "@kixel-ai/quest-core/core";
-import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-core/github/client";
+import { reviewSection } from "@kixel-ai/quest-core";
+import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { type Entry, type Plan } from "./land";
 import { push } from "./land-head";
 import { save } from "./land-daemon";
 import { redactTokens } from "./land-checks";
-import type { Carried } from "@kixel-ai/quest-core/github/signals";
-import type { Reason } from "@kixel-ai/quest-core/github/land";
+import type { Carried } from "@kixel-ai/quest-github/signals";
+import type { Reason } from "@kixel-ai/quest-github/land";
 export class Handback extends Error {}
 
 export const COLLECTION_ATTEMPTS = 3;

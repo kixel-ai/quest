@@ -3783,7 +3783,7 @@ With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
 `QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each
 flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
-`HostMetricsUpload` in `packages/core/src/core/host-metrics.ts` defines, with
+`HostMetricsUpload` in `packages/core/src/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
 which only an older `quest` sent. Each entry's `repository` is kept only when the
 ingest server's `GET /ingest/repositories` lists it, read as each pass posts,

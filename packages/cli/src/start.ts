@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
-import { type Claim, type OpenPull, Refusal, questBranch } from "@kixel-ai/quest-core/core";
+import { type Claim, type OpenPull, Refusal, questBranch } from "@kixel-ai/quest-core";
 import {
 	type ClaimDependencies,
 	type Hosting,
@@ -23,8 +23,8 @@ import {
 } from "./claims";
 import { discoveryEnv, GitError, git } from "./git";
 import { requireRemote } from "./github";
-import { ago } from "@kixel-ai/quest-core/github/hold";
-import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-core/github/claims";
+import { ago } from "@kixel-ai/quest-github/hold";
+import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
 
 export interface Started {
 	branch: string;

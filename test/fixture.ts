@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import { expect } from "bun:test";
 
-import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src/core";
+import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src";
 import { git, type RemoteRead } from "../packages/cli/src/land";
 import { type Output, main } from "../packages/cli/src/main";
 import { NIX_CACHE, NIX_CACHE_KEY } from "../packages/cli/src/test";

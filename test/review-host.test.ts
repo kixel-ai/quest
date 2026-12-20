@@ -7,7 +7,7 @@ import { afterEach, expect } from "bun:test";
 import { REVIEW_HARNESSES } from "../packages/cli/src/harness";
 import { REVIEWS } from "../packages/cli/src/models";
 import { exportHead } from "../packages/cli/src/review";
-import { SIZES } from "../packages/core/src/core";
+import { SIZES } from "../packages/core/src";
 import { FINDING, type Setup, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 

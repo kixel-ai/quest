@@ -19,7 +19,7 @@ cd "$work"
 bun install --frozen-lockfile >/dev/null
 
 # The broken format check: two spaces Prettier would collapse.
-printf 'export const  misformatted = 1;\n' >packages/core/src/core/misformatted.ts
+printf 'export const  misformatted = 1;\n' >packages/core/src/misformatted.ts
 
 # Tasks that run `quest` get this worktree's, as the justfile's recipes arrange.
 mkdir -p .tmp/shim

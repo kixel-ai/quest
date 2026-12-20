@@ -10,8 +10,8 @@ import {
 	type WaitingQuest,
 	evidence,
 	waiting,
-} from "@kixel-ai/quest-core/core";
-import { lookupReferences } from "@kixel-ai/quest-core/github/references";
+} from "@kixel-ai/quest-core";
+import { lookupReferences } from "@kixel-ai/quest-github/references";
 import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
 import { requireRemote } from "./github";
 import { git } from "./git";

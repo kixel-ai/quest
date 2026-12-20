@@ -1,4 +1,4 @@
-import { array, link, string } from "@kixel-ai/quest-core/github/client";
+import { array, link, string } from "@kixel-ai/quest-github/client";
 
 /** How much of a sweep's error `/api/health` reports. */
 const ERROR_LIMIT = 500;

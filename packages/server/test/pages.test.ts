@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { pages } from "../dashboards/pages";
 import { queries } from "../dashboards/queries";
-import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { dashboard } from "../dashboards/server";
 import { sharedClickHouse, concurrent } from "./clickhouse";
 import { populate, syntheticWriter } from "./fixture";

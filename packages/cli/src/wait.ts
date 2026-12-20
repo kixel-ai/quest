@@ -1,5 +1,5 @@
 // `quest wait`: poll a pull request's activity through its forge until something happens or the timeout.
-import type { Forge, PullRequest, Repository, Watch } from "@kixel-ai/quest-core/core";
+import type { Forge, PullRequest, Repository, Watch } from "@kixel-ai/quest-core";
 
 const POLL = 5 * 60_000;
 /** Batched landing watches read one GraphQL query per 20 PRs, so polling every 2 minutes catches handbacks promptly. */

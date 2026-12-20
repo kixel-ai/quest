@@ -12,11 +12,11 @@ import {
 	type RunOutcome,
 	type SeatRole,
 	reviewSection,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { ingestGet, requireIngest } from "./tokens";
 import { recorded } from "./models-record";
 import { type ClaimDependencies, ensure, same } from "./claims";
-import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-core/github/claims";
+import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-github/claims";
 import {
 	CLOCK_SKEW,
 	GitHub,
@@ -25,8 +25,8 @@ import {
 	object,
 	repositoryPath,
 	string,
-} from "@kixel-ai/quest-core/github/client";
-import { authorAccess } from "@kixel-ai/quest-core/github/signals";
+} from "@kixel-ai/quest-github/client";
+import { authorAccess } from "@kixel-ai/quest-github/signals";
 import {
 	REVIEW_CONTEXT,
 	type Security,
@@ -38,7 +38,7 @@ import {
 	rawWriterComments,
 	reviewTarget,
 	securityFinding,
-} from "@kixel-ai/quest-core/github/review-trust";
+} from "@kixel-ai/quest-github/review-trust";
 import { GitError, git } from "./git";
 import { version } from "./version";
 import type { Fork } from "./sessions";

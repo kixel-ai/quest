@@ -6,6 +6,7 @@
 		"@kixel-ai/quest-cli": "workspace:*",
 		"@kixel-ai/quest-core": "workspace:*",
 		"commander": "15.1.0",
-		"smol-toml": "1.9.1"
+		"smol-toml": "1.9.1",
+		"@kixel-ai/quest-github": "workspace:*"
 	}
 }

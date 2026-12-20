@@ -15,8 +15,8 @@ import type {
 	WorkerReviewUpload,
 	SessionRecord,
 	SubscriptionQuotaUpload,
-} from "@kixel-ai/quest-core/core";
-import { sessionTiming } from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
+import { sessionTiming } from "@kixel-ai/quest-core";
 
 import type { Sender } from "./auth";
 

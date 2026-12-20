@@ -13,6 +13,7 @@ let
   workspaces = [
     ../packages/server
     ../packages/core
+    ../packages/github
     ../packages/protocol
   ];
 in
@@ -33,6 +34,7 @@ stdenvNoCC.mkDerivation {
       ../packages/server/dashboards
       ../packages/server/migrations
       ../packages/core
+      ../packages/github
       ../packages/protocol/package.json
       ../packages/protocol/src
     ];

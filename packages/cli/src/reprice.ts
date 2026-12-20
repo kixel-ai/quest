@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
-import { type RecordUpload, type SessionRecord, INGEST, parseRecord } from "@kixel-ai/quest-core/core";
+import { type RecordUpload, type SessionRecord, INGEST, parseRecord } from "@kixel-ai/quest-core";
 
 import { query, queryTarget } from "./query";
 import { priced, spendOf } from "./records";

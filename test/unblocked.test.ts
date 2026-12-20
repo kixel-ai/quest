@@ -10,7 +10,7 @@ import {
 	renderBlocker,
 	unblocked,
 	waiting,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 import { TODAY } from "./fixture";
 
 /** A valid tree: each spec quest with its blockers, and the READMEs its directories need as epics. */

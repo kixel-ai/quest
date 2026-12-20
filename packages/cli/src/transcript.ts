@@ -1,5 +1,5 @@
 import { codexCall, FORK_COPY } from "./posted";
-import { simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
+import { simpleCommands, unwrap } from "@kixel-ai/quest-core";
 // What a session's own transcript on this host adds to its record: the quest skills it ran in order, which give its
 // role, along with turn and question timings. No prompt or reply text leaves this module.
 import { CODEX_ASK, claudeSkill, codexReplies, codexSkill, eachLine, parseLine } from "./transcript-parse";

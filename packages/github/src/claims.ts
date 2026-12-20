@@ -10,7 +10,7 @@ import {
 	handedBack,
 	landed,
 	retireBranch,
-} from "../core";
+} from "@kixel-ai/quest-core";
 import { METADATA_TTL, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { login } from "./online-review";
 import { permission } from "./permission";

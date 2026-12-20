@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
-import { type PullFiles } from "../packages/core/src/core";
+import { type PullFiles } from "../packages/core/src";
 import { discoveryEnv } from "../packages/cli/src/git";
 import { type Output, main } from "../packages/cli/src/main";
-import type { GitHub } from "../packages/core/src/github/client";
-import { openPullFiles } from "../packages/core/src/github/files";
+import type { GitHub } from "../packages/github/src/client";
+import { openPullFiles } from "../packages/github/src/files";
 import { configure, initRepository, tempDir } from "./fixture";
 import { KIXEL } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";

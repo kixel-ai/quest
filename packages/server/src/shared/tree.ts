@@ -11,7 +11,7 @@ import {
 	size,
 	standingWaits,
 	waits,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { type Connection, insert } from "./clickhouse";
 import type { Identity } from "./repositories";
 

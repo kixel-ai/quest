@@ -14,7 +14,7 @@ import {
 	lockReach,
 	unitSelected,
 } from "../packages/cli/src/task-cache";
-import type { ManifestTask } from "../packages/core/src/core";
+import type { ManifestTask } from "../packages/core/src";
 import { tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
 

@@ -1,11 +1,11 @@
 import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
 import { parseLandingReport, readLanding } from "../src/land-watch-landing";
 import { zip } from "../../../test/zip";
-import { parseQuestManifest } from "../../core/src/core/manifest";
-import { check as checkDocs, parse as parseDoc } from "../../core/src/core";
+import { parseQuestManifest } from "../../core/src/manifest";
+import { check as checkDocs, parse as parseDoc } from "../../core/src";
 import { committedSources } from "../../cli/src/tree";
-import { bodyDigest, reviewTarget } from "../../core/src/github/review-trust";
-import { EJECTED } from "../../core/src/github/land";
+import { bodyDigest, reviewTarget } from "../../github/src/review-trust";
+import { EJECTED } from "../../github/src/land";
 import { carriedBy, jobsSection } from "../src/land-publish";
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { type GitHubDependencies, memoryResponseCache } from "../../core/src/github/client";
+import { type GitHubDependencies, memoryResponseCache } from "../../github/src/client";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,

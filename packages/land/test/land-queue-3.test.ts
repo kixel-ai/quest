@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { GitHub } from "../../core/src/github/client";
+import { GitHub } from "../../github/src/client";
 import { ownQueue, watchPermissions } from "../src/land-watch";
 import { readRemoval } from "../src/land-recovery";
 import { CACHED_FLAKE, readRemote, run, tempDir } from "../../../test/fixture";

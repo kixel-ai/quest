@@ -6,7 +6,7 @@ import {
 	type Routing,
 	type SessionRecord,
 	UNPRICED_CODE,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import type { TranscriptSession } from "./implementer";
 import { type Started } from "./routing";
 import { githubRepository } from "./github";
@@ -17,7 +17,7 @@ import {
 	link,
 	object,
 	repositoryPath,
-} from "@kixel-ai/quest-core/github/client";
+} from "@kixel-ai/quest-github/client";
 import { reviewSessions } from "./review-record";
 import { buildRecords, coordinates, reachedBranches, sessionFacts } from "./records";
 import { type LoggedWait } from "./waits";

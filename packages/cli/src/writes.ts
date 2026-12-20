@@ -10,7 +10,7 @@ import {
 	type PullRequest,
 	Refusal,
 	handedBack,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import {
 	updatePull,
 	WRITE,
@@ -19,7 +19,7 @@ import {
 	object,
 	repositoryPath,
 	string,
-} from "@kixel-ai/quest-core/github/client";
+} from "@kixel-ai/quest-github/client";
 import { type LandRequest, finish, land, release, take } from "./hold";
 import type { LandingCheck } from "./landed";
 

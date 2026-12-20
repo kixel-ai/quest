@@ -25,7 +25,7 @@ import {
 	parseHeartbeat,
 	parseUpload,
 	spendStatus,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { agyHook, hook } from "../packages/cli/src/hooks";
 import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";

@@ -1,7 +1,7 @@
 // Nix's `--log-format internal-json` stderr, read back into the text Nix would have printed and a tally of what it
 // substituted from where, for opted-in cache-savings logs.
 
-import type { NixSubstitutions } from "@kixel-ai/quest-core/core";
+import type { NixSubstitutions } from "@kixel-ai/quest-core";
 
 /** The arguments that make Nix log what {@link nixLog} reads. */
 export const NIX_JSON_LOG = ["--log-format", "internal-json"];

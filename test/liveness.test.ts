@@ -11,9 +11,9 @@ import {
 	references,
 	waitItems,
 	waiting,
-} from "../packages/core/src/core";
-import { GitHubReader, type ObjectValue } from "../packages/core/src/github/client";
-import { lookupReferences } from "../packages/core/src/github/references";
+} from "../packages/core/src";
+import { GitHubReader, type ObjectValue } from "../packages/github/src/client";
+import { lookupReferences } from "../packages/github/src/references";
 import { TODAY } from "./fixture";
 
 const HERE = { owner: "kixel-ai", repo: "quest" };

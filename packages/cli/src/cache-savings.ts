@@ -1,6 +1,6 @@
 // The opted-in local log of what caching and path skipping saved: one line per `quest test`, under
 // `$XDG_STATE_HOME/quest/cache-savings/`, which each `quest records flush` drains (see host-logs.ts).
-import type { CacheSavingsSummary, TaskResult, UnitSaving } from "@kixel-ai/quest-core/core";
+import type { CacheSavingsSummary, TaskResult, UnitSaving } from "@kixel-ai/quest-core";
 import { appendLog, logDirectory } from "./waits";
 
 /** The directory of the cache-savings log, which opting out of host metrics removes. */

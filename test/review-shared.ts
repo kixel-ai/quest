@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "bun:test";
 
-import { type ReviewUpload, parseReviews } from "../packages/core/src/core";
+import { type ReviewUpload, parseReviews } from "../packages/core/src";
 import { gitRoutes } from "./git-history";
 import { KIXEL, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";

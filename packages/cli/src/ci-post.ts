@@ -17,7 +17,7 @@ import {
 	readJunit,
 	readMetrics,
 	reportDirs,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 
 import { actionsToken, tokenRequest } from "./actions-token";
 import { serverUrl } from "./query";

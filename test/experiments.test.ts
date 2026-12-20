@@ -10,7 +10,7 @@ import {
 	parse,
 	parseRouting,
 	SIZES,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { HARNESSES } from "../packages/cli/src/harness";
 import { WRITER_MODELS, questWriters, reviewShift } from "../packages/cli/src/models";
 

@@ -8,7 +8,7 @@ import {
 	type ReviewRecord,
 	type SecurityPass,
 	protectedReason,
-} from "../core";
+} from "@kixel-ai/quest-core";
 import { eachPull } from "./batch";
 import {
 	GitHubDeadline,

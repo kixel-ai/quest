@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { type PostedRuling, QUERY_LIMIT, parseReviews } from "@kixel-ai/quest-core/core";
+import { type PostedRuling, QUERY_LIMIT, parseReviews } from "@kixel-ai/quest-core";
 
 import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";

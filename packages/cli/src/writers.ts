@@ -1,7 +1,7 @@
 // A PR's writers as Kixel Quest records them: the implementing and iterating sessions' spend on it, read from
 // ClickHouse through `/api/query`, which iterates route on and reviews stay no weaker than.
 
-import { ARMS as ARM_NAMES, type Arm } from "@kixel-ai/quest-core/core";
+import { ARMS as ARM_NAMES, type Arm } from "@kixel-ai/quest-core";
 import { type TranscriptSession, latestModel } from "./implementer";
 import { type Model, armEntry } from "./models";
 import { canonicalModel } from "./models-record";

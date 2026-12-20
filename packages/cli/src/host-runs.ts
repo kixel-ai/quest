@@ -8,7 +8,7 @@ import {
 	HOST_HARNESSES,
 	isPackageUnitName,
 	recipeWord,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { GitError, git } from "./git";
 import { appendLog, envSessions, logDirectory } from "./waits";
 

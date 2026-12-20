@@ -3,7 +3,7 @@ import { join, posix } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { COMMAND_LIMIT, SHIM_FIRST, argvName, commandName, isCommandName } from "../packages/core/src/core";
+import { COMMAND_LIMIT, SHIM_FIRST, argvName, commandName, isCommandName } from "../packages/core/src";
 import { runs } from "../packages/cli/src/program";
 import { tempDir } from "./fixture";
 

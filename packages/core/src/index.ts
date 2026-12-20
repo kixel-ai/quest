@@ -293,7 +293,7 @@ export {
 	type QuotaResource,
 	type QuotaUpload,
 	parseQuota,
-} from "./quota";
+} from "@kixel-ai/quest-protocol/quota";
 export {
 	type GrantClaim,
 	QUOTA_WINDOWS,
@@ -379,7 +379,7 @@ export {
 } from "./forge";
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
-export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
+export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 export {
 	INGEST,
 	INGEST_REPOSITORIES,
@@ -387,7 +387,7 @@ export {
 	type IngestKind,
 	type MergeUpload,
 	parseMerges,
-} from "./ingest";
+} from "@kixel-ai/quest-protocol/ingest";
 export {
 	CI_BENCHMARK_LIMIT,
 	CI_MESSAGE_LIMIT,
@@ -403,7 +403,7 @@ export {
 	type TestStatus,
 	ciMeasurements,
 	parseCi,
-} from "./ci";
+} from "@kixel-ai/quest-protocol/ci";
 export {
 	type Failure,
 	type MetricsPoint,
@@ -422,7 +422,7 @@ export {
 	type QueueSnapshot,
 	type QueueUpload,
 	parseQueue,
-} from "./queue";
+} from "@kixel-ai/quest-protocol/queue";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";
 export {
 	type Experiment,

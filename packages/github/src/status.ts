@@ -25,7 +25,7 @@ import {
 	type Signal,
 	type Status,
 	type Thread,
-} from "../core";
+} from "@kixel-ai/quest-core";
 import { readHoldStatus, readSnapshots, type Snapshot } from "./hold";
 import { eachPull } from "./batch";
 import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";

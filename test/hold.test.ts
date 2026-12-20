@@ -1,20 +1,20 @@
 import { tempDir } from "./fixture";
 import { flushReviews } from "../packages/cli/src/review-queue";
-import { parseMerges } from "../packages/core/src/core";
+import { parseMerges } from "../packages/core/src";
 import { collaborator, collaboratorPermission } from "./collaborator";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
 
-import type { GitHubDependencies, ObjectValue } from "../packages/core/src/github/client";
+import type { GitHubDependencies, ObjectValue } from "../packages/github/src/client";
 import { finish, land, release, take } from "../packages/cli/src/hold";
 import { retirementBody } from "../packages/cli/src/retire";
-import { object } from "../packages/core/src/github/client";
-import { withoutHandBack } from "../packages/core/src/core";
-import { attestation, bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
+import { object } from "../packages/github/src/client";
+import { withoutHandBack } from "../packages/core/src";
+import { attestation, bodyDigest, reviewTarget } from "../packages/github/src/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import { type Output, main } from "../packages/cli/src/main";
-import { Refusal } from "../packages/core/src/core";
+import { Refusal } from "../packages/core/src";
 import * as landedModule from "../packages/cli/src/landed";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 

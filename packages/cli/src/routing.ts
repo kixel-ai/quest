@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { InputError, type Routing, parseRouting } from "@kixel-ai/quest-core/core";
+import { InputError, type Routing, parseRouting } from "@kixel-ai/quest-core";
 import { envSessions, logDirectory } from "./waits";
 import { writeObject } from "./user-config";
 

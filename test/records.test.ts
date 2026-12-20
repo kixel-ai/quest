@@ -11,7 +11,7 @@ import {
 	parseRecord,
 	parseUpload,
 	parseWorkerUpload,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 import { buildRecords } from "../packages/cli/src/records";
 import { transcriptFacts } from "../packages/cli/src/transcript";
 import { type Pull, type Session, sessionRecords } from "../packages/cli/src/sessions";

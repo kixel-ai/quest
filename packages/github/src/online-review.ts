@@ -1,5 +1,5 @@
 import { type GitHubReader, type ObjectValue, array, object } from "./client";
-import type { Repository } from "../core";
+import type { Repository } from "@kixel-ai/quest-core";
 
 /**
  * The finding lines of a review body, `[P1] ...` or `P1 — ...` with a dash after the bare marker, in a list item or

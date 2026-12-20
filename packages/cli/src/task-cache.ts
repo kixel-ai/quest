@@ -32,7 +32,7 @@ import {
 	matches,
 	parseTaskResult,
 	workspaceRoot,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { GitError, git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";

@@ -15,9 +15,9 @@ import {
 	type RequiredCheck,
 	requirements,
 	string,
-} from "@kixel-ai/quest-core/github/client";
-import { landedComment } from "@kixel-ai/quest-core/github/claims";
-import { holds, isQuest, type Repository } from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-github/client";
+import { landedComment } from "@kixel-ai/quest-github/claims";
+import { holds, isQuest, type Repository } from "@kixel-ai/quest-core";
 import { contains, git, tryGit } from "../../cli/src/land";
 import {
 	baseRemote,
@@ -40,9 +40,9 @@ import {
 	unclearedPick,
 } from "./land";
 
-import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-core/github/land";
+import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { carriedBy } from "./land-publish";
-import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
+import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { push, remoteHead } from "./land-head";
 import {
 	account,

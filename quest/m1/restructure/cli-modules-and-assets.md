@@ -24,5 +24,4 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ reorganize `packages/cli/src
 ## Required
 
 - [Slim Quest to its high-value core and trim docs and CLI help](/quest/m1/slim-quest/README.md) - removes deleted commands (`land-*`, `usage`, `messages`, `worktree`, `agent`, `lint`, `scaffold`, `mise`) and trims `main.ts` descriptions first
-- [Split packages/core into core, github, and protocol and slim root package.json](/quest/m1/restructure/split-core-packages.md) - settles the package import graph first
 - [Replace Prettier with root Biome formatter and linter](/quest/m1/restructure/biome.md) - avoids double-formatting massive file moves

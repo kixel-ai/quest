@@ -20,7 +20,7 @@ import {
 	relocate,
 	relocateAll,
 	remove,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { type ClaimDependencies, claims } from "./claims";
 import { GitError, git } from "./git";
 import { checkout, exists, sources, under } from "./tree";

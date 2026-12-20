@@ -1,4 +1,4 @@
-import { type Culprit, type Seat, type Size, SIZES } from "@kixel-ai/quest-core/core";
+import { type Culprit, type Seat, type Size, SIZES } from "@kixel-ai/quest-core";
 import { canonicalModel, recorded } from "./models-record";
 import { parseReview } from "./review-record";
 import type { Pull } from "./sessions";

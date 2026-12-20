@@ -27,6 +27,7 @@ let
         ../tsconfig.json
         ../packages/cli
         ../packages/core
+        ../packages/github
         ../packages/protocol/package.json
         ../packages/protocol/src
         ../assets
@@ -43,6 +44,7 @@ let
         workspaces = [
           ../packages/cli
           ../packages/core
+          ../packages/github
           ../packages/protocol
         ];
         copy = true;

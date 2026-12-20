@@ -3,12 +3,12 @@ import { execFileSync } from "node:child_process";
 
 import { describe, expect, test } from "bun:test";
 
-import { InputError } from "../packages/core/src/core";
+import { InputError } from "../packages/core/src";
 import { upstream } from "../packages/cli/src/claims";
 import { originRepository, pullRequest } from "../packages/cli/src/github";
 import { main } from "../packages/cli/src/main";
 import { GitHubWrites } from "../packages/cli/src/writes";
-import type { GitHubDependencies } from "../packages/core/src/github/client";
+import type { GitHubDependencies } from "../packages/github/src/client";
 import { KIXEL, REPOSITORY } from "./kixel-fakes";
 import { tempDir } from "./fixture";
 

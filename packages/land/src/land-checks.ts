@@ -1,4 +1,4 @@
-import type { GitHub } from "@kixel-ai/quest-core/github/client";
+import type { GitHub } from "@kixel-ai/quest-github/client";
 /** Keep GitHub tokens out of job log excerpts. */
 export function redactTokens(text: string): string {
 	return text.replace(/\b(?:gh[oprsu]_|github_pat_)[A-Za-z0-9_]{20,}/g, "[redacted token]");

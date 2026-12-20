@@ -2,8 +2,8 @@ import { collaborator, collaboratorPermission } from "./collaborator";
 // A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
 
-import { type GitHubReadDependencies } from "../packages/core/src/github/client";
-import { reviewTarget } from "../packages/core/src/github/review-trust";
+import { type GitHubReadDependencies } from "../packages/github/src/client";
+import { reviewTarget } from "../packages/github/src/review-trust";
 
 export const A = "a".repeat(40);
 export const B = "b".repeat(40);

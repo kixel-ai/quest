@@ -7,7 +7,7 @@ import {
 	type HostMetricsUpload,
 	TASK_CACHE_EVENTS_LIMIT,
 	TASK_CACHE_EVENTS_PATH,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 
 import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { pages } from "../dashboards/pages";

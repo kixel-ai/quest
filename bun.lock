@@ -4,15 +4,6 @@
   "workspaces": {
     "": {
       "name": "quest",
-      "dependencies": {
-        "mdast-util-from-markdown": "2.1.0",
-        "mdast-util-gfm-strikethrough": "2.0.1",
-        "mdast-util-gfm-table": "2.0.1",
-        "micromark-extension-gfm-strikethrough": "2.1.0",
-        "micromark-extension-gfm-table": "2.1.2",
-        "saxes": "6.0.0",
-        "smol-toml": "1.9.1",
-      },
       "devDependencies": {
         "@moq/json": "0.22.1",
         "@moq/net": "0.22.1",
@@ -39,8 +30,12 @@
     },
     "packages/cli": {
       "name": "@kixel-ai/quest-cli",
+      "bin": {
+        "quest": "../../dist/quest.js",
+      },
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-github": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
         "@moq/json": "0.22.1",
         "@moq/net": "0.22.1",
@@ -62,11 +57,20 @@
         "smol-toml": "1.9.1",
       },
     },
+    "packages/github": {
+      "name": "@kixel-ai/quest-github",
+      "dependencies": {
+        "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
+        "@noble/hashes": "2.5.0",
+      },
+    },
     "packages/land": {
       "name": "@kixel-ai/quest-land",
       "dependencies": {
         "@kixel-ai/quest-cli": "workspace:*",
         "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-github": "workspace:*",
         "commander": "15.1.0",
         "smol-toml": "1.9.1",
       },
@@ -78,6 +82,7 @@
       "name": "@kixel-ai/quest-server",
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-github": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
         "@moq/json": "0.22.1",
         "@moq/net": "0.22.1",
@@ -85,6 +90,7 @@
       },
     },
   },
+  "trustedDependencies": [],
   "packages": {
     "@cloudflare/kv-asset-handler": ["@cloudflare/kv-asset-handler@0.5.1", "", {}, "sha512-48OysfSW3MkQY1XjkhkpPkgrEkOvgfoyHzA2eyX5wpzFpijC02uWigv3hkNdJdT3C7ybW/U17yYHXeR68pLeww=="],
 
@@ -231,6 +237,8 @@
     "@kixel-ai/quest-cli": ["@kixel-ai/quest-cli@workspace:packages/cli"],
 
     "@kixel-ai/quest-core": ["@kixel-ai/quest-core@workspace:packages/core"],
+
+    "@kixel-ai/quest-github": ["@kixel-ai/quest-github@workspace:packages/github"],
 
     "@kixel-ai/quest-land": ["@kixel-ai/quest-land@workspace:packages/land"],
 

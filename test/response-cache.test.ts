@@ -16,9 +16,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { diskResponseCache } from "../packages/cli/src/response-cache";
-import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "../packages/core/src/github/client";
-import { history } from "../packages/core/src/github/history";
-import { canPush } from "../packages/core/src/github/signals";
+import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "../packages/github/src/client";
+import { history } from "../packages/github/src/history";
+import { canPush } from "../packages/github/src/signals";
 
 const repo = "/repos/example/project";
 const directories: string[] = [];

@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { LABELS, render, resolveConflicts } from "@kixel-ai/quest-core/core";
+import { LABELS, render, resolveConflicts } from "@kixel-ai/quest-core";
 
 /** Git's default conflict marker length. */
 const MARKER_SIZE = 7;

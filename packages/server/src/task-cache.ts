@@ -1,4 +1,4 @@
-import { TASK_CACHE_EVENTS_LIMIT, type TaskCacheEvent } from "@kixel-ai/quest-core/core";
+import { TASK_CACHE_EVENTS_LIMIT, type TaskCacheEvent } from "@kixel-ai/quest-core";
 
 import { bearer, match } from "./auth";
 import { type Connection, insert, rows } from "./shared/clickhouse";

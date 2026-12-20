@@ -21,7 +21,7 @@ import {
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { type Untracked, unlisted, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
 import {
@@ -35,7 +35,7 @@ import {
 	sessionPosts,
 	unsent,
 } from "./decisions";
-import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
+import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-github/client";
 import { destination, isolatedFrom } from "./claims";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";

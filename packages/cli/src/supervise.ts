@@ -17,7 +17,7 @@ import { constants, hostname } from "node:os";
 // Cgroup paths are POSIX paths, also in the tests that parse them on Windows.
 import { join } from "node:path/posix";
 import type { Readable, Writable } from "node:stream";
-import type { CommandMetrics } from "@kixel-ai/quest-core/core";
+import type { CommandMetrics } from "@kixel-ai/quest-core";
 import { CANCEL_GRACE } from "./gate-lifetime";
 import {
 	type Cancellation,

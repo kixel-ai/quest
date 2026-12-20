@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
-import { parseReviews } from "../packages/core/src/core";
+import { parseReviews } from "../packages/core/src";
 import { flushReviews } from "../packages/cli/src/review-queue";
 import { FINDING, KIXEL, fakes, git, write, quest, questFrom, setup } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";

@@ -13,7 +13,7 @@ import {
 	shifted,
 	weaker,
 } from "../packages/cli/src/models";
-import { SIZES, type Size, REFERENCE_LINE, type ReviewUpload, parseReviews } from "../packages/core/src/core";
+import { SIZES, type Size, REFERENCE_LINE, type ReviewUpload, parseReviews } from "../packages/core/src";
 import { ReviewOutageError, authored, pickReviewer, review } from "../packages/cli/src/review";
 import {
 	CLAUDE_LOGGED_OUT,

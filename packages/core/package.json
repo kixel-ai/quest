@@ -3,12 +3,12 @@
 	"private": true,
 	"type": "module",
 	"exports": {
-		"./core": "./src/core/index.ts",
+		".": "./src/index.ts",
 		"./host-grant": "./src/host-grant.ts",
-		"./github": "./src/github/index.ts",
-		"./github/*": "./src/github/*.ts"
+		"./*": "./src/*.ts"
 	},
 	"dependencies": {
+		"@kixel-ai/quest-protocol": "workspace:*",
 		"@noble/hashes": "2.5.0",
 		"mdast-util-from-markdown": "2.1.0",
 		"mdast-util-gfm-strikethrough": "2.0.1",
@@ -16,7 +16,6 @@
 		"micromark-extension-gfm-strikethrough": "2.1.0",
 		"micromark-extension-gfm-table": "2.1.2",
 		"saxes": "6.0.0",
-		"smol-toml": "1.9.1",
-		"@kixel-ai/quest-protocol": "workspace:*"
+		"smol-toml": "1.9.1"
 	}
 }

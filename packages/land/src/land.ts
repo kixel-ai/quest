@@ -13,8 +13,8 @@ import {
 	refused,
 	remove,
 	type Repository,
-} from "@kixel-ai/quest-core/core";
-import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-core/github/land";
+} from "@kixel-ai/quest-core";
+import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-github/land";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -27,15 +27,15 @@ import {
 	type Requirements,
 	string,
 	repositoryPath,
-} from "@kixel-ai/quest-core/github/client";
-import type { WorkflowRun } from "@kixel-ai/quest-core/github/checks";
-import { appOf } from "@kixel-ai/quest-core/github/checks";
-import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github/status";
-import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
+} from "@kixel-ai/quest-github/client";
+import type { WorkflowRun } from "@kixel-ai/quest-github/checks";
+import { appOf } from "@kixel-ai/quest-github/checks";
+import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-github/status";
+import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 
 import { committedSources } from "../../cli/src/tree";
 import { fixEdits } from "../../cli/src/move";
-import { contributorClearance } from "@kixel-ai/quest-core/github/review-trust";
+import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { isolated } from "../../cli/src/resolve";
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }

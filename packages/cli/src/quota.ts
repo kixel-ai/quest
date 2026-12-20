@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel-ai/quest-core/core";
-import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel-ai/quest-core";
+import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { gitHubRequests, REQUEST_HOUR } from "./github-requests";
 import { refusal, refuse, stateDirectory, writeFailure } from "./send";
 import { ingestTarget, telemetryToken, telemetryRecovery } from "./tokens";

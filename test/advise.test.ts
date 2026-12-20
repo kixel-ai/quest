@@ -18,7 +18,7 @@ import {
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
 import { lockFile } from "../packages/cli/src/lock";
-import { SIZES } from "../packages/core/src/core";
+import { SIZES } from "../packages/core/src";
 import { ADVICE as LADDER } from "../packages/cli/src/models";
 import {
 	ABORT_GRACE_MS,

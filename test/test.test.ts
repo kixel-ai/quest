@@ -35,7 +35,7 @@ import {
 	parseTaskUpload,
 	readJunit,
 	unitNameSegment,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 import { reportProblem } from "../packages/cli/src/reports";
 import { pathExecutable } from "../packages/cli/src/program";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../packages/cli/src/task-cache";

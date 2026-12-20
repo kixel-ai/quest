@@ -6,13 +6,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import {
-	type DecisionRecord,
-	type Role,
-	type SessionRecord,
-	afkUnsure,
-	parseDecisions,
-} from "../packages/core/src/core";
+import { type DecisionRecord, type Role, type SessionRecord, afkUnsure, parseDecisions } from "../packages/core/src";
 import { firstSent, sessionAnswers, sessionDecisions, sessionPosts } from "../packages/cli/src/decisions";
 import type { Pull, Session } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";

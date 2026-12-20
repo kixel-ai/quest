@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
-import { REVIEW_MARK } from "../packages/core/src/core";
-import { GitHubReader } from "../packages/core/src/github/client";
+import { REVIEW_MARK } from "../packages/core/src";
+import { GitHubReader } from "../packages/github/src/client";
 import { main } from "../packages/cli/src/main";
 import { runawayRotationLine, runawayStatusLine, statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
-import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
-import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "../packages/core/src/github/review-trust";
+import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/github/src/status";
+import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "../packages/github/src/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,

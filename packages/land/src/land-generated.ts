@@ -4,8 +4,8 @@ import { commandEnvironment, contains, git, tryGit } from "../../cli/src/land";
 import { spawnPiped } from "../../cli/src/program";
 import { BOT, mergeBase } from "./land";
 import { join } from "node:path";
-import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/core";
-import type { Regeneration } from "@kixel-ai/quest-core/github/review-trust";
+import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
+import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { save } from "./land-daemon";
 
 /** Reject conflicts that Git cannot attribute to a declared path. */

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { type Size, branchQuest } from "@kixel-ai/quest-core/core";
+import { type Size, branchQuest } from "@kixel-ai/quest-core";
 import type { HarnessName } from "./harness";
 import { git } from "./git";
 import { lockFile } from "./lock";

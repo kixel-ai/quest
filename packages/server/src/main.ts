@@ -29,7 +29,7 @@
 //   "grant":"/run/secrets/subscribe.jwt","cadenceMs":60000}. Rotate the owner-only JWT before exp.
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
-import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
+import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
 
 import { recordHosts } from "./host-subscription";
 import { github } from "./shared/github";

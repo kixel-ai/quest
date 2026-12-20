@@ -3,8 +3,8 @@ import { createPrivateKey, createSign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-core/github/client";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import { GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-github/client";
+import type { Repository } from "@kixel-ai/quest-core";
 import { git } from "../../cli/src/land";
 import { BOT } from "./land";
 

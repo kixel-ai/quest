@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
+import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
 
 import { queueReporter } from "../../land/src/land-events";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";

@@ -6,7 +6,7 @@
 // Only a terminal sees any of this. Piped output is the plain contract agents
 // and scripts read, and `main.ts` prints it unchanged.
 
-import { type Blocker, type Doc, type Size } from "@kixel-ai/quest-core/core";
+import { type Blocker, type Doc, type Size } from "@kixel-ai/quest-core";
 
 /** stdout is a terminal. Without `colour` (NO_COLOR) the layout stays and the escape codes go. */
 export interface Terminal {

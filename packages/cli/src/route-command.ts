@@ -1,5 +1,5 @@
 import { Command, InvalidArgumentError, Option } from "commander";
-import { InputError, SIZES, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
+import { InputError, SIZES, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core";
 import { HARNESSES } from "./harness";
 import { ARM_NAMES } from "./models";
 

@@ -5,7 +5,7 @@ import { closeSync, constants, mkdirSync, openSync, readdirSync, readFileSync, r
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { type GatedRun, type GateWaited, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core/core";
+import { type GatedRun, type GateWaited, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core";
 
 /** A session a harness names in a command's environment. */
 export interface EnvSession {

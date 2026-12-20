@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import type { CachedResponse, ResponseCache } from "@kixel-ai/quest-core/github/client";
+import type { CachedResponse, ResponseCache } from "@kixel-ai/quest-github/client";
 import { diskCache } from "./disk-cache";
 
 /** The cache's size bound; past it, the least recently used entries go first. */

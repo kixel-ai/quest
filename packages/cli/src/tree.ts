@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { type Doc, type Source, comparePaths, isQuest, parse } from "@kixel-ai/quest-core/core";
+import { type Doc, type Source, comparePaths, isQuest, parse } from "@kixel-ai/quest-core";
 import { discoveryEnv } from "./git";
 
 /**

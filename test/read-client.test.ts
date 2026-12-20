@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { GitHubWrites } from "../packages/cli/src/writes";
-import { GitHub, type GitHubDependencies, GitHubReader, mutates, reading } from "../packages/core/src/github/client";
+import { GitHub, type GitHubDependencies, GitHubReader, mutates, reading } from "../packages/github/src/client";
 
 /** The person's dependencies, recording each GitHub request with its token. */
 function world() {

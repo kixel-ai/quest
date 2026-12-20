@@ -3,10 +3,10 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src/core";
+import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src";
 import { attributeGitHubRequests, countGitHubRequests, gitHubRequests } from "../packages/cli/src/github-requests";
 import { diskResponseCache } from "../packages/cli/src/response-cache";
-import { GitHub, METADATA_TTL } from "../packages/core/src/github/client";
+import { GitHub, METADATA_TTL } from "../packages/github/src/client";
 import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
 import { stateDirectory } from "../packages/cli/src/send";
 import { createHash } from "node:crypto";

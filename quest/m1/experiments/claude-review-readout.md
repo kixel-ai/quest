@@ -12,7 +12,7 @@ Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/mod
 - Compare for each experiment:
   - API list-price and `$200/mo` subscription-effective cost per PR and per fixed finding (and Claude cache-read/write token burn).
   - Findings/PR, fixed %, refuted %, unique catches per shared PR (findings Codex missed), wrong-approach PRs, and mature 7-day escapes with Wilson 95% confidence bounds.
-- Put promote / widen / drop decisions for both `claude-ask` (all sizes vs small/medium sizes only) and `xl-opus-xhigh` to the maintainer with the evidence and retire ended cohorts from `packages/core/src/core/experiments.ts`.
+- Put promote / widen / drop decisions for both `claude-ask` (all sizes vs small/medium sizes only) and `xl-opus-xhigh` to the maintainer with the evidence and retire ended cohorts from `packages/core/src/experiments.ts`.
 
 ## Role
 

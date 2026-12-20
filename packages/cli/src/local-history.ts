@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { devNull } from "node:os";
-import type { History, TreeEntry } from "@kixel-ai/quest-core/core";
+import type { History, TreeEntry } from "@kixel-ai/quest-core";
 import { discoveryEnv } from "./git";
 
 const SHA = /^[a-f0-9]{40}$/i;

@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { CI_NAME_LIMIT, type CommandMetrics } from "@kixel-ai/quest-core/core";
+import { CI_NAME_LIMIT, type CommandMetrics } from "@kixel-ai/quest-core";
 
 import { follow, forwards, interrupts, requested } from "./interrupt";
 import { NIX_JSON_LOG, nixLog } from "./nix-log";

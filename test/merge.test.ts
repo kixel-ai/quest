@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { spawnPiped } from "../packages/cli/src/program";
-import { merge, render } from "../packages/core/src/core";
-import { type Change, diff } from "../packages/core/src/core/xdiff";
+import { merge, render } from "../packages/core/src";
+import { type Change, diff } from "../packages/core/src/xdiff";
 import { tempDir } from "./fixture";
 import { gitHistory, repository } from "./git-history";
 

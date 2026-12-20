@@ -1,6 +1,6 @@
 // A review's size raised one rung when the change's diff outgrows the size it was labeled.
 
-import type { Size } from "@kixel-ai/quest-core/core";
+import type { Size } from "@kixel-ai/quest-core";
 import { git } from "./git";
 import { shifted } from "./models";
 

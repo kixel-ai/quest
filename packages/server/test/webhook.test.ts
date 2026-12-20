@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { afkUnsure, handBackWaits, onMaintainer, parse, waits } from "@kixel-ai/quest-core/core";
+import { afkUnsure, handBackWaits, onMaintainer, parse, waits } from "@kixel-ai/quest-core";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";

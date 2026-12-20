@@ -3,9 +3,9 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { isQuest } from "@kixel-ai/quest-core/core";
-import { array, link, object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
-import { gitAuthentication } from "@kixel-ai/quest-core/github/git-auth";
+import { isQuest } from "@kixel-ai/quest-core";
+import { array, link, object, string, type ObjectValue } from "@kixel-ai/quest-github/client";
+import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { id as githubId, identity } from "./repositories";
 

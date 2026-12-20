@@ -6,7 +6,7 @@ import {
 	currentContexts,
 	latestContexts,
 	type WorkflowRun,
-} from "../packages/core/src/github/checks";
+} from "../packages/github/src/checks";
 
 const ACTIONS = 15368;
 const run = (name: string, databaseId: number, conclusion: string | null, app = ACTIONS) => ({

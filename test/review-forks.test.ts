@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 
 import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
-import { WRITER_COMMENT_BUDGET, boundComments } from "../packages/core/src/github/review-trust";
+import { WRITER_COMMENT_BUDGET, boundComments } from "../packages/github/src/review-trust";
 import { configureIngest } from "./kixel-fakes";
 import { FINDING, KIXEL, at, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";

@@ -2,8 +2,8 @@
 // has no pulls row, so its breakage would lack the merge time and size the host's sender once read from GitHub.
 // After a delivery or seed that may admit such a reference, the server reads each missing culprit from GitHub once.
 
-import { recordedSize } from "@kixel-ai/quest-core/core";
-import { type ObjectValue } from "@kixel-ai/quest-core/github/client";
+import { recordedSize } from "@kixel-ai/quest-core";
+import { type ObjectValue } from "@kixel-ai/quest-github/client";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 
 /** PR `number` of the repository with ID `repository`, as its installation reads it, or null when it has none. */

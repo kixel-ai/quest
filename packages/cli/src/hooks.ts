@@ -7,14 +7,7 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import {
-	type Repository,
-	programName,
-	questCommand,
-	shellScript,
-	simpleCommands,
-	unwrap,
-} from "@kixel-ai/quest-core/core";
+import { type Repository, programName, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 
 import { version } from "./version";
 import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand } from "./rules";

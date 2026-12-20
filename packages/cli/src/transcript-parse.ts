@@ -5,7 +5,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Repository } from "@kixel-ai/quest-core/core";
+import type { Repository } from "@kixel-ai/quest-core";
 import { type Remote, githubRepository, readRemote, remoteRepository } from "./github";
 import { RECOMMENDED, checkoutRoot } from "./rules";
 

@@ -2,14 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	DEFAULT_PR_SPEND_CAP,
-	PR_SPEND_CAP,
-	effectiveSpendCap,
-	prSpendCap,
-	spendStatus,
-} from "../packages/core/src/core";
-import { pullRequestStatus } from "../packages/core/src/github/status";
+import { DEFAULT_PR_SPEND_CAP, PR_SPEND_CAP, effectiveSpendCap, prSpendCap, spendStatus } from "../packages/core/src";
+import { pullRequestStatus } from "../packages/github/src/status";
 import { parsePullSpends, pullSpendSql, readPullSpends, spendKey } from "../packages/cli/src/spend";
 import { statusLines } from "../packages/cli/src/status";
 import { review } from "../packages/cli/src/review";

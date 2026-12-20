@@ -9,8 +9,8 @@ import { ACTIONS_APP, type Pull } from "../../../test/github";
 import { commandEnvironment } from "../../cli/src/land";
 import { UPHELD, admissionChecks, mergeBase, parseCandidateCheck, resolveQueue } from "../src/land";
 
-import { pin } from "../../core/src/github/land";
-import { GitHub, GitHubReader, reading, requirements } from "../../core/src/github/client";
+import { pin } from "../../github/src/land";
+import { GitHub, GitHubReader, reading, requirements } from "../../github/src/client";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,

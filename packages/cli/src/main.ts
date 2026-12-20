@@ -48,10 +48,10 @@ import {
 	type QueryFormat,
 	CI_STATUSES,
 	type CiStatus,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { cancelled, interrupts } from "./interrupt";
-import type { Hold, PullRequest } from "@kixel-ai/quest-core/core";
+import type { Hold, PullRequest } from "@kixel-ai/quest-core";
 import { GitHubWrites } from "./writes";
 import {
 	type ClaimDependencies,
@@ -64,7 +64,7 @@ import {
 	upstreamRefs,
 } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
-import { GitHubForge } from "@kixel-ai/quest-core/github/forge";
+import { GitHubForge } from "@kixel-ai/quest-github/forge";
 import { which } from "./program";
 import { PENDING_MS, admission, probe as probeAdmission, processAdmission } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
@@ -77,9 +77,9 @@ import { localHistory } from "./local-history";
 import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
-import { GitHub, reading, type GitHubDependencies } from "@kixel-ai/quest-core/github/client";
+import { GitHub, reading, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { setTimeout as sleep } from "node:timers/promises";
-import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
+import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { currentBranch, landed, landingCheck } from "./landed";
 import { type Report, fixQuests, moveQuests, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";

@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { REPOSITORY, git, queued, report, queueSetup, questOnPath } from "./land-shared";
-import { GitHub } from "../../core/src/github/client";
-import { landedComment, mergedPulls } from "../../core/src/github/claims";
+import { GitHub } from "../../github/src/client";
+import { landedComment, mergedPulls } from "../../github/src/claims";
 import { readRemoval } from "../src/land-recovery";
 
 questOnPath();

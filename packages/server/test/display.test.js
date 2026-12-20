@@ -41,7 +41,7 @@ test("format measurements and singular counts without inventing missing values",
 });
 
 test("milestone order matches Quest for versions, numeric runs and ties", async () => {
-	const { comparePaths } = await import("@kixel-ai/quest-core/core");
+	const { comparePaths } = await import("@kixel-ai/quest-core");
 	const names = ["m10", "m9", "m09", "backlog", "0.23.0", "0.22.x", "0.22.10", "0.22.2", "m1", "M1", ""];
 	expect(names.toSorted(sortMilestones)).toEqual(names.toSorted(comparePaths));
 });

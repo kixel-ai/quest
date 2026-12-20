@@ -1,5 +1,5 @@
-import { mergedPull } from "@kixel-ai/quest-core/github/claims";
-import { GitHubReader, object, string } from "@kixel-ai/quest-core/github/client";
+import { mergedPull } from "@kixel-ai/quest-github/claims";
+import { GitHubReader, object, string } from "@kixel-ai/quest-github/client";
 import { type Connection, exec, rows, insert } from "./clickhouse";
 import { fetchTree, github } from "./github";
 import { writeTree } from "./tree";

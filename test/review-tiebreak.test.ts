@@ -12,7 +12,7 @@ import {
 } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseDispute, parseTiebreak, ruled, ruledDisputes } from "../packages/cli/src/tiebreak";
-import { EARLY_ADVISE, drawExperiment, parseReviews } from "../packages/core/src/core";
+import { EARLY_ADVISE, drawExperiment, parseReviews } from "../packages/core/src";
 import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";

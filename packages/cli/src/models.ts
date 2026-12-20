@@ -2,8 +2,8 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import { XL_OPUS_XHIGH, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core/core";
-import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core/core";
+import { XL_OPUS_XHIGH, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core";
+import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
 /** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors and planning). */

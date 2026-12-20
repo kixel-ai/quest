@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
-import type { Size } from "../packages/core/src/core";
+import type { Size } from "../packages/core/src";
 import { type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";

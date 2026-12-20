@@ -11,9 +11,9 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { QUOTA_AGE, QUOTA_REQUEST_LIMIT } from "@kixel-ai/quest-core/core";
-import { type Isolation, repositoryMetadata, sensitive, uncharged } from "@kixel-ai/quest-core/github/client";
-import { points } from "@kixel-ai/quest-core/github/points";
+import { QUOTA_AGE, QUOTA_REQUEST_LIMIT } from "@kixel-ai/quest-core";
+import { type Isolation, repositoryMetadata, sensitive, uncharged } from "@kixel-ai/quest-github/client";
+import { points } from "@kixel-ai/quest-github/points";
 
 export const REQUEST_HOUR = 3_600_000;
 

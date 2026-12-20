@@ -5,7 +5,13 @@
 
 import { SaxesParser } from "saxes";
 
-import { CI_MESSAGE_LIMIT, CI_NAME_LIMIT, type CiBenchmark, type CiTest, type TestStatus } from "./ci";
+import {
+	CI_MESSAGE_LIMIT,
+	CI_NAME_LIMIT,
+	type CiBenchmark,
+	type CiTest,
+	type TestStatus,
+} from "@kixel-ai/quest-protocol/ci";
 import { isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 
 /** One report directory: its task and crate, and its files' paths. */

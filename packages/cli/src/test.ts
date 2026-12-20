@@ -37,7 +37,7 @@ import {
 	taskNamesFit,
 	unitMatches,
 	unitNameSegment,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
 import { hostCpuFeatures } from "./cpu-features";
 import { GROUP_TREE } from "./gate";

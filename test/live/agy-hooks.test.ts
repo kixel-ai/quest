@@ -14,7 +14,7 @@ if (process.env.QUEST_LIVE !== "1")
 		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
 	);
 
-import { REFERENCE_LINE } from "../../packages/core/src/core";
+import { REFERENCE_LINE } from "../../packages/core/src";
 import { strippedEnvironment } from "../../packages/cli/src/harness";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/hooks";
 import { RULES } from "../../packages/cli/src/rules";

@@ -8,9 +8,8 @@
 // here-document or quote gave, becomes `?` or is left out, so a misreading costs the audit detail, never a secret.
 
 import { programName, shellScript, unwrap } from "./wrappers";
-
-/** The longest name a record keeps, in characters; names past it are left out. */
-export const COMMAND_LIMIT = 200;
+import { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
+export { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
 
 /** A program's name: a path's last part, short and of plain characters, or `?` for one written otherwise. */
 const PROGRAM = /^(?:[A-Za-z0-9._+][A-Za-z0-9._+-]{0,31}|\?)$/;

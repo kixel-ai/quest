@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HostMetricsUpload } from "@kixel-ai/quest-core/core";
+import type { HostMetricsUpload } from "@kixel-ai/quest-core";
 import type { Sender } from "./auth";
 import { type Rows, Unfit } from "./rows";
 

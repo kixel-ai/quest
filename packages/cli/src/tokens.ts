@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { INGEST_REPOSITORIES } from "@kixel-ai/quest-core/core";
+import { INGEST_REPOSITORIES } from "@kixel-ai/quest-core";
 import { SERVER_URL } from "./query";
 import { type Target, configDirectory, httpsOrigin, readTarget } from "./user-config";
 

@@ -8,7 +8,7 @@
 // unit's packages, reads, and input files, which must match across builds that claim identical cache keys.
 import { cpuUsage } from "node:process";
 
-import { unitMatches } from "@kixel-ai/quest-core/core";
+import { unitMatches } from "@kixel-ai/quest-core";
 import { git } from "../../packages/cli/src/git";
 import { jsWorkspace } from "../../packages/cli/src/js-workspace";
 import { digest, inputFiles, treeFiles } from "../../packages/cli/src/task-cache";

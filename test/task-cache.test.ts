@@ -50,7 +50,7 @@ import {
 	readJunit,
 	splitJunit,
 	workspaceRoot,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 import { initRepository, tempDir } from "./fixture";
 
 const cargoUnit = (crate: CargoCrate, workspace: Pick<CargoWorkspace, "dirs">): WorkspaceUnit => ({

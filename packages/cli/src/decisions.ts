@@ -14,7 +14,7 @@ import {
 	type Role,
 	type SessionRecord,
 	handBackWaits,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import {
 	type Answer,
 	eachLine,
@@ -27,7 +27,7 @@ import {
 } from "./transcript-parse";
 import { FORK_COPY, PULL_URL, type Posted, postedEntries } from "./posted";
 import { RECOMMENDED } from "./rules";
-import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
+import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-github/client";
 import { digest, readObject, writeObject } from "./user-config";
 import { type Pull, type Session, headedAt } from "./sessions";
 import { reachedBranches } from "./records";

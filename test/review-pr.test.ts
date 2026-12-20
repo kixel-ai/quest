@@ -2,7 +2,7 @@ import { flushReviews } from "../packages/cli/src/review-queue";
 import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
-import { bodyDigest } from "../packages/core/src/github/review-trust";
+import { bodyDigest } from "../packages/github/src/review-trust";
 import { pullMerged, selectPull } from "../packages/cli/src/review-record";
 import { type Started, review, savedReview } from "../packages/cli/src/review";
 import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";

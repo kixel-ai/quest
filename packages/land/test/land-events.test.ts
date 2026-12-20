@@ -1,7 +1,7 @@
 // Queue events the `quest land` daemon reports to the ingest server.
 import { expect, test } from "bun:test";
-import { parseQueue, type QueueSnapshot } from "@kixel-ai/quest-core/core";
-import type { GitHub } from "@kixel-ai/quest-core/github/client";
+import { parseQueue, type QueueSnapshot } from "@kixel-ai/quest-core";
+import type { GitHub } from "@kixel-ai/quest-github/client";
 import { queueReporter } from "../src/land-events";
 import { observeQueue } from "../src/land-watch";
 

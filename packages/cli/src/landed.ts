@@ -20,7 +20,7 @@ import {
 	issueOwners,
 	issueReferences,
 	parse,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { discoveryEnv } from "./git";
 import { conflicted } from "./land";
 import { type RootFile, manifestProblems } from "./test";

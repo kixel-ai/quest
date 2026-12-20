@@ -1,5 +1,12 @@
 // Polls of a pull request's activity on GitHub, as `quest wait` reports it: the GitHub backend's watch.
-import { type Answer, InputError, type PullRequest, type Watch, type WaitEvent, type WatchPoll } from "../core";
+import {
+	type Answer,
+	InputError,
+	type PullRequest,
+	type Watch,
+	type WaitEvent,
+	type WatchPoll,
+} from "@kixel-ai/quest-core";
 import {
 	actor,
 	array,

@@ -7,7 +7,7 @@ import {
 	QUEUE_REASON_LIMIT,
 	parseCi,
 	parseQueue,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 
 const sha = "a".repeat(40);
 

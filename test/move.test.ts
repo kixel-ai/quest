@@ -6,9 +6,9 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { emptiedEpics, move, remove } from "../packages/core/src/core";
-import { GitHubForge } from "../packages/core/src/github/forge";
-import { reading, type GitHubDependencies } from "../packages/core/src/github/client";
+import { emptiedEpics, move, remove } from "../packages/core/src";
+import { GitHubForge } from "../packages/github/src/forge";
+import { reading, type GitHubDependencies } from "../packages/github/src/client";
 import { main } from "../packages/cli/src/main";
 import { EPIC_README, M0_README, ROOT_README, TWO, Tree, initRepository, tempDir } from "./fixture";
 

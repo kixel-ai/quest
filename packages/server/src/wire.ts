@@ -17,7 +17,7 @@ import {
 	parseSubscriptionQuota,
 	parseTaskCacheEvent,
 	parseUpload,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 
 /** Each endpoint's body parser, by the kind of post it takes; `now` is the receipt time, epoch ms. */
 export const PARSERS = {

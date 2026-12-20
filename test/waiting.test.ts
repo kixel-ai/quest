@@ -15,7 +15,7 @@ import {
 	waiting,
 	waitLine,
 	withoutHandBack,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 import { TODAY } from "./fixture";
 
 const handBackProblems = (body: string) => handBackItems(body).flatMap((item) => item.problems);

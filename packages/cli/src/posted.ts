@@ -6,7 +6,7 @@
 // body it read counts for whoever first posted it, wherever that ran, with no body history or time window to read.
 import { basename } from "node:path";
 
-import { type SimpleCommand, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core/core";
+import { type SimpleCommand, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 import { eachLine, parseLine } from "./transcript-parse";
 
 /** One post of a PR body by the session, and the `Agent:` entries it introduced, in the order it wrote them. */

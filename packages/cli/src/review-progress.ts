@@ -5,7 +5,7 @@ import {
 	SIZES,
 	type Size,
 	storedSize,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import { higher } from "./models";
 import { type QueryDependencies, reviewQuery } from "./query";
 import { repositoryFilter, type WrittenPull } from "./writers";

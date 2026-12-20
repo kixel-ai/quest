@@ -14,6 +14,7 @@ let
     ../packages/land
     ../packages/cli
     ../packages/core
+    ../packages/github
     ../packages/protocol
   ];
 in
@@ -29,6 +30,7 @@ stdenvNoCC.mkDerivation {
       ../packages/land/package.json
       ../packages/cli
       ../packages/core
+      ../packages/github
       ../packages/protocol/src
       ../packages/protocol/package.json
       ../assets

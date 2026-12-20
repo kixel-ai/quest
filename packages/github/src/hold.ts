@@ -8,7 +8,7 @@ import {
 	handedBack,
 	isHoldLabel,
 	latestHold,
-} from "../core";
+} from "@kixel-ai/quest-core";
 import {
 	GitHubReader,
 	type GitHubReadDependencies,

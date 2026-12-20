@@ -41,8 +41,8 @@ export type WorkspaceKind = (typeof WORKSPACES)[number];
  * tier also runs every tier before it, except that weekly stands alone: a weekly run runs only weekly tests, and no
  * other tier's run includes them.
  */
-export const TASK_TIERS = ["pr", "gate", "nightly", "release-gate", "weekly"] as const;
-export type TaskTier = (typeof TASK_TIERS)[number];
+import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-protocol/constants";
+export { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-protocol/constants";
 
 /**
  * When a test starts within a `pr` or `gate` run: every selected `fast` test, such as a format, lint, or type check,

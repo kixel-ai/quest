@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { REFERENCE_LINE } from "../packages/core/src/core";
+import { REFERENCE_LINE } from "../packages/core/src";
 import {
 	AGY_HOOKS,
 	AGY_HOOK_COMMAND,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ACTIVE_LABEL, HOLD_PREFIX, heldToken, isHoldLabel, latestHold } from "../packages/core/src/core";
+import { ACTIVE_LABEL, HOLD_PREFIX, heldToken, isHoldLabel, latestHold } from "../packages/core/src";
 
 const added = { id: "first", label: ACTIVE_LABEL, time: 1 };
 

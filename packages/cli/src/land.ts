@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import type { LandingReceipt, Method, Repository } from "@kixel-ai/quest-core/core";
-import { pin } from "@kixel-ai/quest-core/github/land";
-import { type GitHub, type ObjectValue, array, object, string } from "@kixel-ai/quest-core/github/client";
+import type { LandingReceipt, Method, Repository } from "@kixel-ai/quest-core";
+import { pin } from "@kixel-ai/quest-github/land";
+import { type GitHub, type ObjectValue, array, object, string } from "@kixel-ai/quest-github/client";
 import { programEnvironment } from "./program";
 /** The repository setting that allows each merge method. */
 export const ALLOWS: Record<Method, string> = {

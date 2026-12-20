@@ -14,11 +14,11 @@ import {
 	object,
 	type ObjectValue,
 	string,
-} from "@kixel-ai/quest-core/github/client";
-import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core/core";
-import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
+} from "@kixel-ai/quest-github/client";
+import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core";
+import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
-import type { Reason } from "@kixel-ai/quest-core/github/land";
+import type { Reason } from "@kixel-ai/quest-github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
 import { COLLECTION_ATTEMPTS, carriedOf, quoted, post } from "./land-publish";
@@ -53,8 +53,8 @@ import {
 import { queueReporter, type QueueReporter } from "./land-events";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import { pruneLogs } from "./land-prune";
-import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
-import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
+import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
+import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 
 export interface WatchOptions {
 	base?: string;

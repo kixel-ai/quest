@@ -60,7 +60,7 @@ import {
 	parse,
 	parseWorkerReviews,
 	size as questSize,
-} from "@kixel-ai/quest-core/core";
+} from "@kixel-ai/quest-core";
 import {
 	LINE_LIMIT,
 	LOGINS,
@@ -129,7 +129,7 @@ import {
 	ruledDisputes,
 	tiebreakPrompt,
 } from "./tiebreak";
-import { type WriterComment, securityFinding } from "@kixel-ai/quest-core/github/review-trust";
+import { type WriterComment, securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { advance, recover, snapshot, unlock, type Attempt, type Checkpoint } from "./review-progress";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */

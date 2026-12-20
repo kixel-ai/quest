@@ -1,4 +1,6 @@
-import { SIZES, type Size, storedSize } from "./doc";
+import { SIZES, type Size } from "./doc";
+import { storedSize, TIERS, type Tier } from "@kixel-ai/quest-protocol/constants";
+export { TIERS, type Tier } from "@kixel-ai/quest-protocol/constants";
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -99,8 +101,6 @@ export interface PostedDispute {
 }
 
 /** The risk tiers an older `quest` classified heads at, from least risk to most, which Kixel Quest still reads. */
-export const TIERS = ["low", "medium", "high"] as const;
-export type Tier = (typeof TIERS)[number];
 
 /**
  * The head's risk tier before and after review, and the model that classified it, null when a path or default set it,

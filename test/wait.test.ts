@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { main } from "../packages/cli/src/main";
-import { InputError } from "../packages/core/src/core";
+import { InputError } from "../packages/core/src";
 import { pullRequest } from "../packages/cli/src/github";
 import { LAND_POLL, waitForLanding, WaitTimeout } from "../packages/cli/src/wait";
-import { reading } from "../packages/core/src/github/client";
-import { GitHubForge } from "../packages/core/src/github/forge";
-import { pin } from "../packages/core/src/github/land";
+import { reading } from "../packages/github/src/client";
+import { GitHubForge } from "../packages/github/src/forge";
+import { pin } from "../packages/github/src/land";
 import {
 	A,
 	B,

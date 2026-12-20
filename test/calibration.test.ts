@@ -12,7 +12,7 @@ import {
 	parseDecisions,
 	parseReviews,
 	parseWorkerReviews,
-} from "../packages/core/src/core";
+} from "../packages/core/src";
 
 const A = "a".repeat(40);
 
