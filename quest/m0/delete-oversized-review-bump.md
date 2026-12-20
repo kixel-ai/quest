@@ -19,4 +19,3 @@ Decided 2026-12-20 (maintainer, `/quest-plan`): ✅ Delete `packages/cli/src/ove
 ## Related
 
 - [Split CLI modules and assets](/quest/m1/restructure/cli-modules-and-assets.md) - remove `oversized.ts` from its planned `review/` module list
-- [Cut quest-import cost via routing, handoff, and batching](/quest/m0/quest-import-routing-and-batching.md) - sibling quest reducing multi-quest PR review inflation

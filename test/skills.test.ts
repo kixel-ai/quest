@@ -75,7 +75,9 @@ test("import loops independently and keeps triage read-only for delegates", () =
 	const { body, instructions } = skill("import")!;
 	expect(instructions).toContain("# /quest-merge");
 	expect(body).toMatch(/read-only triage[^\n]*no edits or GitHub writes/i);
-	expect(body).toContain("quest models M --role advice");
+	expect(body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
+	expect(skill("run")!.body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
+	expect(body).toMatch(/`Fix`.*`quest models XS`/);
 	expect(body).toContain("quest models <size> --role advice");
 	expect(body).toContain("Stop when idle");
 	expect(body).toContain("blank-line spacing");

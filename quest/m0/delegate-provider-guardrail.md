@@ -18,7 +18,3 @@ Decided 2026-12-20 (maintainer, `/quest-plan`): ✅ Enforce explicit `delegate_t
    - Leave non-Quest repositories untouched so default T3 Code inheritance keeps working outside Quest repos.
    - Add unit tests in `test/hooks.test.ts` covering non-Quest passthrough, Quest-repo remote missing-provider denial, Quest-repo Antigravity missing-provider denial, and explicit `providerInstanceId` + `model` acceptance.
 2. Note overlap with open PR `#2295` (`packages/cli/src/hooks.ts`): merge cleanly if it lands first.
-
-## Related
-
-- [Cut quest-import cost via routing, handoff, and batching](/quest/m0/quest-import-routing-and-batching.md) - sibling prose rules requiring explicit `delegate_task` provider/model

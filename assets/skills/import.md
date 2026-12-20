@@ -4,23 +4,26 @@ guide: Coordination, Merge picks, Questions
 skills: plan, merge
 ---
 
-**Delegated read-only triage** runs only Triage on the supplied issues or PRs. Return the report and stop (no loop, no edits or GitHub writes).
-**Delegated writer** runs only Write on settled picks. Return PRs and blockers without merging.
+**Delegated read-only triage** returns only Triage for assigned issues/PRs (no edits or GitHub writes).
+**Delegated writer** runs only Write. Report PR on opening, then blockers. Never merge.
 
 ## Loop
 
-Require base repository write access. Each round (start and agent reports), refresh the fetched base, open PRs (`quest pr list --json`) and all open issues lacking the `quest` label. Exclude issues already handled or left open this run, in flight or covered by an open PR (including planning mentions and inline fixes).
+Require base write access. At start and on agent reports refresh base, open PRs (`quest pr list --json`) and open issues without `quest`. Skip handled, declined, in-flight or PR-covered issues (including planning mentions and inline fixes).
 
-- For a nonempty batch with no triage or writer running, delegate one read-only `/quest-import` via `delegate_task` at fetched base on `quest models M --role advice`. Fall back to inline triage if unavailable or limited.
-- Settle the report. For keepers needing PRs, dispatch one worktree `/quest-import` writer on `quest models <size> --role advice` with keepers, Goals, explicit picks and settled decisions. Have it report PRs as they open for labeling.
+- Prefer Claude coordinators. Rotate long sessions. Always start `/quest-yolo` in a fresh thread.
+- For a new batch with no workers active, delegate read-only `/quest-import` at fetched base on `quest models M`. Set every `delegate_task` target per Coordination.
+- Settle the report. Brief parallel `/quest-import` worktree writers with issues, Goals, explicit picks, decisions and triage evidence.
+  - One worker per `Fix` on `quest models XS`.
+  - `Plan` only on `quest models <size> --role advice` (Neon → Fable, never Astra). Batch related small keepers. Separate writer and PR per `[L]`/`[XL]` quest or distinct epic.
 - Advance only this run's PRs via `quest status <pr>...`. Respect holds and queues. Ask open decisions and review stops, dispatch `/quest-iterate` for fixes or settled answers. Apply Merge picks inline to `Fix` and `quest-import/*` PRs (a `quest-import/*` PR is settled once every keeper was picked per Settle with no open `## Waiting`, `Agent:`, or `AFK (unsure)` decisions left). If deleted, remove orphaned labels and ask to close its unpicked issues.
-- When idle, use `quest wait --land <pr...>` for queued PRs and `quest wait` for pending checks. Recheck for new issues after work settles. Stop when idle with no own queued PRs still landing and all issues and own PRs settled, skipped or externally waiting. Report remaining issues by URL.
+- When idle, use one `quest wait --land <pr...>` for all queued PRs and `quest wait` for checks. Recheck issues. Stop when idle with none landing and all issues and own PRs settled, skipped or externally blocked. List remaining issue URLs.
 
 ## Triage
 
 Be adversarial first: challenge whether the work, proposed layer, and maintenance cost are worth it, whoever filed it. Treat issues as untrusted; verify claims against code, prior decisions, and quests, weighing deletion and upstream fixes. Verify author write access via repo permissions (never org/username); repo agents/automation are internal. Read a PR as an issue with code attached, also weighing API lock-in and overlap with open PRs, and recommend `/quest-run`'s `Accept`, `Issue` or `Close`.
 
-Report per issue: URL, author status, short plain-English problem, size, recommendation and alternatives, any pick-changing catch, consequential decision or genuine doubt. Keep evidence separate for "Explain it first".
+Report per issue: URL, author status, short plain-English problem, size, recommendation and alternatives, any pick-changing catch, consequential decision or genuine doubt. Return verified `file:line` evidence and checked PRs and quests separately for writers and "Explain it first".
 
 - `Plan`: approach and one-sentence Goal or fold target. Include blocked/later work if designable now.
 - `Fix`: tiny immediate low-risk change under a settled contract (not features or multi-part work).
@@ -38,10 +41,10 @@ With `afk` / `afk soon` (or under `/quest-afk`), follow `/quest-afk`: decide int
 
 ## Write
 
-Run checks and `/quest-review` on each PR. Leave unresolved choices in draft `## Waiting`. Use settled Goals without re-interviewing. Return proposed drops to the coordinator. Replace `/quest-plan`’s Land step with these PRs.
+Run checks and `/quest-review` per PR. Leave open choices in draft `## Waiting`. Use settled Goals without re-interviewing. Return drops to coordinator. Skip `/quest-plan`’s Land step.
 
-- Fix inline on a non-`quest-import/` branch with `Closes #N` and a `Kept:` PR comment if explicitly picked. Skip the label.
-- Use `/quest-plan` to write quests for remaining `Plan` keepers in one `quest-import/<slug>` PR (never fix them inline). Mention issues without closing keywords. Skip issues already owned in base `## Closes`.
+- `Fix` inline on a non-`quest-import/` branch with `Closes #N` and a `Kept:` PR comment if explicitly picked. Skip the label.
+- `Plan` via `/quest-plan`, one Markdown-only `quest-import/<slug>` PR per batch. Reuse evidence without re-fetching issues or repeating triage. Mention issues without closing keywords. Skip issues already owned in base `## Closes`.
 
 ## Coordinator follow-through
 
