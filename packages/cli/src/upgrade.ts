@@ -32,6 +32,15 @@ async function download(url: string) {
 	return response;
 }
 
+// Windows can keep a renamed image locked until its process exits. Retry on the next invocation.
+function removeImage(path: string) {
+	try {
+		unlinkSync(path);
+	} catch (error) {
+		if (!["ENOENT", "EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+	}
+}
+
 /** Check or replace the running standalone release with a verified platform archive. */
 export async function upgrade(
 	options: { version?: string; check?: boolean },
@@ -39,19 +48,29 @@ export async function upgrade(
 		path,
 		compiled,
 		current,
+		windows = process.platform === "win32",
 		releases = "https://github.com/kixel-ai/quest/releases",
-	}: ReturnType<typeof installation> & { releases?: string },
+	}: ReturnType<typeof installation> & { releases?: string; windows?: boolean },
 ): Promise<string> {
 	if (path.startsWith("/nix/store/"))
 		throw new Error("Nix manages Quest. Run nix profile upgrade quest or update your flake input.");
 	if (/[\\/]mise[\\/]installs[\\/]/i.test(path))
 		throw new Error("mise manages Quest. Run mise upgrade github:kixel-ai/quest");
 	if (!compiled || current === "dev") throw new Error("This is a checkout build. Update and rebuild it from source.");
+	const prefix = basename(path) + ".quest-upgrade-";
+	if (windows) {
+		for (const file of readdirSync(dirname(path))) {
+			if (
+				file.startsWith(prefix) &&
+				/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.old$/.test(file.slice(prefix.length))
+			)
+				removeImage(join(dirname(path), file));
+		}
+	}
 	const tag = options.version ?? (await latest(releases));
 	if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(`Expected a release tag like v1.2.3, got ${tag}`);
 	if (tag === "v" + current) return `Quest ${tag} is already up to date`;
 
-	const windows = process.platform === "win32";
 	const arch = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x86_64" : null;
 	const target = windows
 		? "pc-windows-msvc.zip"
@@ -68,7 +87,10 @@ export async function upgrade(
 	const expected = matches[0]?.slice(0, 64);
 	if (matches.length !== 1 || !/^[a-f0-9]{64}$/.test(expected))
 		throw new Error(`Missing or ambiguous SHA-256 for ${asset}`);
-	if (options.check) return `Quest v${current} → ${tag} available`;
+	if (options.check) {
+		const status = tag.slice(1).localeCompare(current, "en", { numeric: true }) < 0 ? "(downgrade)" : "available";
+		return `Quest v${current} → ${tag} ${status}`;
+	}
 
 	const stage = mkdtempSync(join(dirname(path), ".quest-"));
 	const name = windows ? "quest.exe" : "quest";
@@ -95,7 +117,6 @@ export async function upgrade(
 			return result;
 		}
 		// A running Windows image can be renamed but may stay locked until exit.
-		const prefix = basename(path) + ".quest-upgrade-";
 		const aside = join(dirname(path), prefix + randomUUID() + ".old");
 		renameSync(path, aside);
 		try {
@@ -104,20 +125,7 @@ export async function upgrade(
 			renameSync(aside, path);
 			throw error;
 		}
-		// Sweep our previous images too, once the processes that locked them have exited.
-		for (const file of readdirSync(dirname(path))) {
-			if (
-				!file.startsWith(prefix) ||
-				!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.old$/.test(file.slice(prefix.length))
-			)
-				continue;
-			try {
-				unlinkSync(join(dirname(path), file));
-			} catch (error) {
-				if (!["ENOENT", "EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? ""))
-					throw error;
-			}
-		}
+		removeImage(aside);
 		return result;
 	} finally {
 		rmSync(stage, { recursive: true, force: true });

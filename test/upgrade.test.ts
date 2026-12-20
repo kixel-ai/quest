@@ -33,6 +33,26 @@ test("managed installations give their own upgrade commands", async () => {
 	}
 });
 
+test("a current Windows install removes only its own previous images", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "quest-upgrade-"));
+	try {
+		const path = join(dir, "custom.exe");
+		const suffix = ".quest-upgrade-12345678-abcd-abcd-abcd-123456789abc.old";
+		const install = { path, compiled: true, current: "1.2.3", windows: true };
+		writeFileSync(path, "current");
+		writeFileSync(path + ".old", "backup");
+		writeFileSync(join(dir, "other.exe" + suffix), "other");
+		const before = readdirSync(dir).sort();
+		for (const check of [false, true]) {
+			writeFileSync(path + suffix, "previous");
+			await upgrade({ version: "v1.2.3", check }, install);
+			expect(readdirSync(dir).sort()).toEqual(before);
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("release redirect, check, verified replacement and corrupt download", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "quest-upgrade-"));
 	const path = join(dir, "custom");
@@ -82,9 +102,12 @@ test("release redirect, check, verified replacement and corrupt download", async
 			releases: `http://127.0.0.1:${address.port}/releases`,
 		};
 		const before = readdirSync(dir).sort();
-		expect(await upgrade({ check: true }, install)).toContain("v1.2.3");
+		expect(await upgrade({ check: true }, install)).toBe("Quest v1.0.0 → v1.2.3 available");
 		expect(await upgrade({ version: "v1.2.3" }, { ...install, current: "1.2.3" })).toContain("already up to date");
 		expect(requests).toEqual(["/releases/latest", "/releases/download/v1.2.3/SHA256SUMS"]);
+		expect(await upgrade({ check: true, version: "v1.2.3" }, { ...install, current: "1.10.0" })).toBe(
+			"Quest v1.10.0 → v1.2.3 (downgrade)",
+		);
 		await expect(upgrade({ check: true, version: "v999.0.0" }, install)).rejects.toThrow("HTTP 404");
 		expect(readdirSync(dir).sort()).toEqual(before);
 		await expect(upgrade({ version: "v1.2.3" }, install)).rejects.toThrow("SHA-256");

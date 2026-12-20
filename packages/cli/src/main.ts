@@ -894,7 +894,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("upgrade")
 		.description("Update a standalone Quest installation from verified GitHub Releases")
 		.option("--version <tag>", "Select a release tag (default: latest)")
-		.option("--check", "Report the available version without installing it")
+		.option("--check", "Report the target version and flag downgrades without installing")
 		.action((options: { version?: string; check?: boolean }) => {
 			settle(upgrade(options, installation(out.entry ?? [process.argv[1], process.execPath])), print);
 		});

@@ -116,6 +116,8 @@ retain their Intel macOS (`x86_64-apple-darwin`) archives.
 For a standalone installer or archive build, run `quest upgrade --check`
 to see the latest release, then `quest upgrade` to install it. To select a
 specific release, use `quest upgrade --version <tag>` (for example, `v0.39.14`).
+Add `--check` to preview the change. Quest labels older releases as downgrades.
+On Windows, even a check removes unlocked images left by earlier upgrades.
 Quest verifies the platform archive against the release’s `SHA256SUMS` before
 extracting it with `tar`. Use your package manager for Nix or mise installs
 and rebuild source checkouts.
@@ -2278,15 +2280,19 @@ reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
 read-only org token in `QUEST_TASK_CACHE_TOKEN` and skip remote lookup cleanly
 when no token is configured locally.
 
-To share passes across accounts or hosts, start one server with a dedicated
+To share passes across accounts or hosts, first set `task_cache = "public"`
+or `"private"` under `[repo]` in the client repository’s `quest.toml`. Without
+it, Quest skips remote lookups and uploads even with `QUEST_TASK_CACHE_URL` set.
+
+Start one server with a dedicated
 directory and two files, each holding a different random base64url token.
 
 ```sh
-quest cache serve --listen 127.0.0.1:8080 --dir ~/.cache/quest/served-tasks \
+quest cache serve --listen 127.0.0.1:0 --dir ~/.cache/quest/served-tasks \
   --read-token-file /run/secrets/cache-read --write-token-file /run/secrets/cache-write
 ```
 
-Use a direct loopback or Tailscale IP in `--listen` and set
+Port `0` selects a free port. Use a direct loopback or Tailscale IP in `--listen` and set
 `QUEST_TASK_CACHE_URL` on clients to the URL the server prints. Both files are required
 outside loopback. Tokens apply to all repositories on this server. It keeps
 the most recently used passes up to `--max-bytes` (256 MiB by default).
@@ -2297,7 +2303,8 @@ SIGHUP drain uploads before exit.
 or plain HTTP to `127.0.0.1`, `[::1]`, or a Tailscale address (`100.64.0.0/10`,
 `fd7a:115c:a1e0::/48`). Use `QUEST_TASK_CACHE_URL_TOKEN` for reads or
 `QUEST_TASK_CACHE_URL_WRITE_TOKEN` to read and upload passes. `--no-local-cache`
-disables uploads. Without a token, public repositories read anonymously and
+disables uploads. A local disk hit skips execution and never uploads the cached pass.
+Without a token, public repositories read anonymously and
 private ones skip the lookup. Give a write token only to accounts that never
 run unreviewed code. Only the configured server gets its token. A presigned
 Kixel Quest storage URL gets none. `QUEST_TASK_CACHE_FALLBACK_URL`, such as
