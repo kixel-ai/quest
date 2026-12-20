@@ -11,7 +11,7 @@ import {
 	string,
 	workflowKey,
 } from "./client";
-import { appOf, checksState, contextOutcome } from "./checks";
+import { appOf, contextOutcome } from "./checks";
 import { enabledHead } from "./activity";
 import { EJECTED, LAND_CHECK } from "./land";
 import {
@@ -407,7 +407,7 @@ export function unreported(found: Reported[], needs: Needs): string[] {
 
 /**
  * The PR's state from its pages. `current` holds the head's checks that count, from {@link currentChecks}; a
- * check is required when the base requires it or its workflow, and a requirement nothing reports is pending.
+ * check is required when the base requires it or its workflow, and a requirement nothing reports is expected.
  */
 function summarize(
 	pull: ObjectValue,
@@ -421,24 +421,20 @@ function summarize(
 	const url = string(pull.url);
 	const missing = unreported(current.map(reported), needs);
 	// The rollup's own state counts runs a newer run of the same check replaced.
-	const state = checksState(current);
-	const checks = {
-		state:
-			rollup === null && missing.length === 0
-				? null
-				: lower(state === "SUCCESS" && missing.length > 0 ? "PENDING" : state),
-		passed: 0,
-		failing: [],
-		pending: [],
-	} as Status["checks"];
+	const checks: Status["checks"] = { state: null, passed: 0, failing: [], pending: [], expected: [] };
 	for (const context of current) {
 		const { check, outcome } = classifyCheck(context);
 		const workflow = reported(context).workflow;
 		if (workflow !== undefined && needs.workflows.includes(workflow)) check.required = true;
 		if (outcome === "passed") checks.passed++;
+		else if (check.result === "expected") checks.expected.push(check);
 		else checks[outcome].push(check);
 	}
-	for (const name of missing) checks.pending.push({ name, required: true, result: "expected", url: null });
+	for (const name of missing) checks.expected.push({ name, required: true, result: "expected", url: null });
+	if (checks.failing.length) checks.state = "failure";
+	else if (checks.pending.length) checks.state = "pending";
+	else if (checks.expected.length) checks.state = "expected";
+	else if (rollup !== null) checks.state = "success";
 
 	const reactions: Reaction[] = [];
 	const reacted = (owner: ObjectValue, target: string) => {

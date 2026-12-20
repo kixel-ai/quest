@@ -514,14 +514,23 @@ describe("taking a PR", () => {
 		expect(pull.labels).toEqual(["quest:active"]);
 	});
 
-	test("refuses a draft its starter still holds, and takes one handed back", async () => {
+	test("refuses a draft its starter still holds, and takes one handed back or with takeover", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
 		expect(await refused(take(PR, null, pull.deps()))).toContain("its starter still holds");
 		expect(pull.writes).toEqual([]);
 
-		pull.body = "Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick one.\r\n";
-		expect((await take(PR, null, pull.deps()))?.label).toBe("quest:active");
+		const taken = await take(PR, null, pull.deps(), { takeover: true });
+		expect(taken).toEqual({ label: "quest:active", token: "LabeledEvent_1" });
+		// Even with --takeover, an active quest:active hold from another session is still refused.
+		expect(await refused(take(PR, null, pull.deps(), { takeover: true }))).toContain(
+			"held by quest:active, added just now, so stop and report it",
+		);
+
+		const handed = new FakePull();
+		handed.draft = true;
+		handed.body = "Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick one.\r\n";
+		expect((await take(PR, null, handed.deps()))?.label).toBe("quest:active");
 	});
 
 	test("refuses a merged or closed PR", async () => {
@@ -569,6 +578,13 @@ describe("taking a PR", () => {
 		expect(await refused(take(PR, "LabeledEvent_99", pull.deps()))).toContain("is not an event");
 		expect(pull.labels).toEqual(["quest:active"]);
 		expect(current?.token).toBe("LabeledEvent_2");
+	});
+
+	test("CLI rejects --takeover combined with a hold token", () => {
+		const errors: string[] = [];
+		const output: Output = { stdout: () => {}, stderr: (text) => errors.push(text) };
+		expect(main(["iterate", "--takeover", URL_, "LabeledEvent_1"], output)).toBe(2);
+		expect(errors.join("")).toContain("--takeover cannot be combined with a hold token");
 	});
 });
 

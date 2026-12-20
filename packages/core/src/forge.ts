@@ -126,7 +126,7 @@ export interface Status {
 	 * null once the PR is queued again.
 	 */
 	landingStopped: { reason: string; actor: string; at: string } | null;
-	checks: { state: string | null; passed: number; failing: Check[]; pending: Check[] };
+	checks: { state: string | null; passed: number; failing: Check[]; pending: Check[]; expected: Check[] };
 	/** Each reviewer's latest submitted review, oldest first. */
 	reviews: Review[];
 	/** The online reviewers whose rounds on the head have reached the point where the user decides. */
@@ -445,10 +445,10 @@ export interface ForgeWrites {
 	resolve(pull: PullRequest, thread: string): Promise<void>;
 	/**
 	 * Take a PR for this session, or with `token` keep the hold it names. Refuses while the PR is merged or closed,
-	 * another session holds it, or it is a draft its starter still holds. GitHub returns null for a fork author
-	 * who cannot label their PR and did not supply a token.
+	 * another session holds it, or (without `takeover`) it is a draft its starter still holds. GitHub returns null for a
+	 * fork author who cannot label their PR and did not supply a token.
 	 */
-	hold(pull: PullRequest, token: string | null): Promise<Hold | null>;
+	hold(pull: PullRequest, token: string | null, options?: { takeover?: boolean }): Promise<Hold | null>;
 	/**
 	 * Mark a draft ready for review. With `token`, as the session holding it: also drop its body's `## Waiting`
 	 * section, keeping the hold it returns. Without one, it refuses while any session holds the PR.

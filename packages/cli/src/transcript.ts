@@ -69,7 +69,9 @@ function addQuestCommand(facts: TranscriptFacts, [action, ...args]: string[]) {
 	if (action === "review") {
 		const flag = args.indexOf("--pr");
 		ref = flag < 0 ? args.find((a) => a.startsWith("--pr="))?.slice(5) : args[flag + 1];
-	} else if (action !== "iterate" && action !== "ready") return;
+	} else if (action === "iterate") {
+		ref = args.find((a) => a !== "--takeover");
+	} else if (action !== "ready") return;
 	if (!ref || !/^(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/)?[1-9]\d*$/i.test(ref)) return;
 	facts.prRefs.push(ref.toLowerCase());
 	if (action !== "review") facts.commands.push(action);

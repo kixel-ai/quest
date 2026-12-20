@@ -43,12 +43,17 @@ import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-g
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 
 /** Take `pr`, keep the hold `token` names, or skip the label for a fork author who cannot set it. */
-export async function take(pr: PullRequest, token: string | null, deps: GitHubDependencies): Promise<Hold | null> {
+export async function take(
+	pr: PullRequest,
+	token: string | null,
+	deps: GitHubDependencies,
+	options?: { takeover?: boolean },
+): Promise<Hold | null> {
 	const labels = new Labels(pr, deps);
 	const snapshot = await labels.read();
 	open(snapshot);
 	if (token !== null) return keep(snapshot, token, deps.now());
-	unheld(snapshot, undefined, deps.now());
+	unheld(snapshot, undefined, deps.now(), options?.takeover);
 	if (snapshot.forkAuthorWithoutLabels) {
 		deps.warn(`${snapshot.url}: you cannot label your fork PR upstream, so you are continuing without a hold`);
 		return null;
@@ -524,12 +529,12 @@ function settledAfk(snapshot: Snapshot): void {
 
 /**
  * Refuse while another session holds the PR: a hold label other than `mine`,
- * or, when this session holds none, a draft its starter still holds.
+ * or, when this session holds none and is not taking over, a draft its starter still holds.
  */
-function unheld(snapshot: Snapshot, mine: string | undefined, now: number): void {
+function unheld(snapshot: Snapshot, mine: string | undefined, now: number, takeover = false): void {
 	const other = snapshot.labels.find((name) => name !== mine);
 	if (other !== undefined) throw new Refusal(holder(snapshot, other, now));
-	if (mine === undefined && starterHeld(snapshot)) {
+	if (mine === undefined && !takeover && starterHeld(snapshot)) {
 		throw new Refusal(
 			`${snapshot.url} is a draft its starter still holds: its body has no ## Waiting section, so taking it over is the user's choice`,
 		);

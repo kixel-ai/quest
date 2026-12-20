@@ -23,6 +23,7 @@ function statusRecords(status: Status): string[] {
 	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
+	const { state, passed, failing, pending, expected } = status.checks;
 	return [
 		`url ${status.url}`,
 		status.author === null ? "author -" : `author ${status.author.login} ${status.author.access}`,
@@ -48,9 +49,10 @@ function statusRecords(status: Status): string[] {
 		status.landingStopped === null
 			? "landing-stopped -"
 			: `landing-stopped ${status.landingStopped.reason} ${status.landingStopped.actor} ${status.landingStopped.at}`,
-		`checks ${dash(status.checks.state)} passed=${status.checks.passed} failing=${status.checks.failing.length} pending=${status.checks.pending.length}`,
-		...status.checks.failing.map((c) => check("failing", c)),
-		...status.checks.pending.map((c) => check("pending", c)),
+		`checks ${dash(state)} passed=${passed} failing=${failing.length} pending=${pending.length}${expected.length ? ` expected=${expected.length}` : ""}`,
+		...failing.map((c) => check("failing", c)),
+		...pending.map((c) => check("pending", c)),
+		...expected.map((c) => `check expected ${c.required ? "required" : "optional"} ${dash(c.url)} ${c.name}`),
 		...status.reviews.map(
 			(r) => `review ${r.current ? "current" : "stale"} ${r.state} ${r.reviewer} ${r.submittedAt} ${r.url}`,
 		),

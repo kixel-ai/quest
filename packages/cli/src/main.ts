@@ -1326,7 +1326,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"call costs far less quota than a call per PR; any failed read fails the whole call.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
 				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, decisions (only with a counting review), security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
-				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
+				"landing-stopped, and checks, whose state and counts follow the checks that count (expected, with pending=0 expected=N, when nothing is running and an open PR's base requires checks or workflows nothing reports yet); review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
 				"decisions gives pending when the counted pass flags unsettled decisions, otherwise clear. Pending holds automatic merge selection only while its flagged choices remain unsettled, never a maintainer's pick. " +
@@ -1342,10 +1342,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"actor, and time, until the PR enters the merge queue or auto-merge again; author gives the PR author's login and whether they can push to " +
 				"the base, write or read (an owner, or a collaborator whose permission allows it; a bot or anyone else reads), or - when the forge does not say, " +
 				"read marks a contributor's PR. Then " +
-				"a check line per failing or pending check, marked required or optional, counting only each check's latest run (by name, app, and workflow file) " +
+				"a check line per failing, pending, or expected check, marked required or optional, counting only each check's latest run (by name, app, and workflow file) " +
 				"and dropping a cancelled check once a newer GitHub Actions run of its workflow exists on the head (reading the head's " +
-				"workflow runs, which needs Actions read access); a required check or workflow nothing reports prints as pending required " +
-				"expected, with its name, followed by (from app <id>) when the requirement names an app, or the workflow's repository and path, as owner/name:path; a review line per " +
+				"workflow runs, which needs Actions read access); a required check or workflow nothing reports prints as check expected required - " +
+				"with its name, followed by (from app <id>) when the requirement names an app, or the workflow's repository and path, as owner/name:path; a review line per " +
 				"reviewer's latest review, marked current or stale against the head; a checkpoint line per bot " +
 				"reviewer that approves or requests changes, its round, and its review, when that review is of the " +
 				"head, while its latest verdict on the head is neither an approval nor a dismissal, and ends its third, sixth, ... round (one commit it reviewed), as " +
@@ -1401,7 +1401,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		"release. On GitHub, a taken PR carries the quest:active label; iterate prints a hold token, the ID of the timeline " +
 		"event that added it, since sessions often share an account. A command refuses while a quest:active " +
 		"label it holds no token for is on the PR, and while the PR is merged, closed, or a draft its starter still " +
-		"holds (one whose body has no Waiting heading). A refusal names the holder's label and age, never its " +
+		"holds (no Waiting heading, unless using iterate --takeover). A refusal names the holder's label and age, never its " +
 		"token; status shows the token, and releasing a stale hold with it is the user's choice. Given a token, a command refuses " +
 		"unless the token is still the latest add of its label. When two sessions add the label at once, the " +
 		"first added keeps the PR; GitHub records no event when a label already on the PR is added again, so two " +
@@ -1415,15 +1415,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push")
 		.description(
 			"Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push. " +
-				"Given the token of a hold this session already has, it keeps that hold. A GitHub fork author " +
+				"Given the token of a hold this session already has, it keeps that hold. Pass --takeover to take a " +
+				"starter-held draft (no ## Waiting heading) without editing its body first; active quest:active labels " +
+				"still require release with their token. A GitHub fork author " +
 				"who cannot set labels can proceed on their own unheld PR without a token: iterate prints a " +
 				`notice to stderr and nothing to stdout.\n\n${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("[token]", "Hold token this session already has")
-		.action((value: string, token: string | undefined) => {
+		.option("--takeover", "Take a starter-held draft (no ## Waiting) without editing its body")
+		.action((value: string, token: string | undefined, options: { takeover?: boolean }) => {
+			if (options.takeover && token !== undefined)
+				throw new InputError("--takeover cannot be combined with a hold token");
 			const { pull, writes } = located(value);
-			printToken(writes.hold(pull, token ?? null));
+			printToken(writes.hold(pull, token ?? null, { takeover: options.takeover }));
 		});
 
 	program

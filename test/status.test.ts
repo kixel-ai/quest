@@ -99,12 +99,12 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"auto-merge -",
 		"merge-queue -",
 		"landing-stopped -",
-		"checks failure passed=2 failing=3 pending=2",
+		"checks failure passed=2 failing=3 pending=1 expected=1",
 		"check failing required failure https://github.com/example/project/actions/runs/1/job/lint lint",
 		"check failing optional cancelled https://github.com/example/project/actions/runs/1/job/docs docs",
 		"check failing optional error - ci/legacy",
 		"check pending required in_progress https://github.com/example/project/actions/runs/1/job/test test",
-		"check pending required expected - deploy",
+		"check expected required - deploy",
 		`review stale changes_requested bob 2026-10-07T12:02:00Z ${URL_}#pullrequestreview-2`,
 		`review current commented alice 2026-10-07T12:03:00Z ${URL_}#pullrequestreview-3`,
 		`review stale commented gone 2026-10-07T12:05:00Z ${URL_}#pullrequestreview-5`,
@@ -403,7 +403,7 @@ test("drops a cancelled check a newer run of its workflow replaced, as on kixela
 		runs: runs("2026-11-12T23:42:56Z"),
 	});
 	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks).toEqual({ state: "success", passed: 1, failing: [], pending: [] });
+	expect(status.checks).toEqual({ state: "success", passed: 1, failing: [], pending: [], expected: [] });
 	// A rerun of the cancelled run started later, so its run is the newest and its cancellation counts.
 	const rerun = setup([pull({ checks: checks(), reviews: page([]), threads: page([]) })], {
 		runs: runs("2026-11-12T23:40:00Z"),
@@ -411,7 +411,7 @@ test("drops a cancelled check a newer run of its workflow replaced, as on kixela
 	expect((await pullRequestStatus(pr, rerun.deps)).checks.state).toBe("failure");
 });
 
-test("a required check or workflow nothing reports is pending, except the gate's own check", async () => {
+test("a required check or workflow nothing reports is expected, except the gate's own check", async () => {
 	const job = (name: string, workflow: string) => ({
 		...run(name, "COMPLETED", "SUCCESS", false),
 		databaseId: 1,
@@ -443,13 +443,21 @@ test("a required check or workflow nothing reports is pending, except the gate's
 	});
 	const status = await pullRequestStatus(pr, fixture.deps);
 	expect(statusLines(status).filter((line) => line.startsWith("check"))).toEqual([
-		"checks pending passed=1 failing=0 pending=2",
-		"check pending required expected - lint",
-		"check pending required expected - example/project:.github/workflows/pr.yml",
+		"checks expected passed=1 failing=0 pending=0 expected=2",
+		"check expected required - lint",
+		"check expected required - example/project:.github/workflows/pr.yml",
 	]);
-	// With no checks on the head at all, the requirements still leave it pending.
+	// With no checks on the head at all, the requirements still leave it expected (unreported, not running).
 	const empty = setup([pull({ checks: null, reviews: page([]), threads: page([]) })], { rules });
-	expect((await pullRequestStatus(pr, empty.deps)).checks.state).toBe("pending");
+	const emptyStatus = await pullRequestStatus(pr, empty.deps);
+	expect(emptyStatus.checks.state).toBe("expected");
+	expect(statusLines(emptyStatus).filter((line) => line.startsWith("check"))).toEqual([
+		"checks expected passed=0 failing=0 pending=0 expected=4",
+		"check expected required - test",
+		"check expected required - lint",
+		"check expected required - example/project:.github/workflows/ci.yml",
+		"check expected required - example/project:.github/workflows/pr.yml",
+	]);
 });
 
 test("a base's requirements read once give the status a read of its own would, and another base's are refused", async () => {
@@ -480,7 +488,7 @@ test("a base's requirements read once give the status a read of its own would, a
 	const before = shared.reads.length;
 	expect(await pullRequestStatus(pr, shared.deps, { base: { ...pr, branch: "main", needs } })).toEqual(expected);
 	expect(shared.reads).toHaveLength(before);
-	expect(expected.checks.pending.map((check) => check.name)).toEqual([
+	expect(expected.checks.expected.map((check) => check.name)).toEqual([
 		"lint",
 		"example/project:.github/workflows/pr.yml",
 	]);
@@ -502,7 +510,7 @@ test("a base's requirements read once give the status a read of its own would, a
 	).toEqual(expected);
 });
 
-test("a required check from another app than its requirement names stays pending, and a closed PR reads no requirements", async () => {
+test("a required check from another app than its requirement names stays expected, and a closed PR reads no requirements", async () => {
 	const rules = [
 		{
 			type: "required_status_checks",
@@ -520,8 +528,8 @@ test("a required check from another app than its requirement names stays pending
 	};
 	const open = setup([pull({ checks: page([test]), reviews: page([]), threads: page([]) })], { rules });
 	expect(statusLines(await pullRequestStatus(pr, open.deps)).filter((line) => line.startsWith("check"))).toEqual([
-		"checks pending passed=1 failing=0 pending=1",
-		"check pending required expected - test (from app 99)",
+		"checks expected passed=1 failing=0 pending=0 expected=1",
+		"check expected required - test (from app 99)",
 	]);
 	// A merged PR's base may be gone, and nothing it requires can change the PR anymore.
 	const merged = setup([pull({ state: "MERGED", checks: page([test]), reviews: page([]), threads: page([]) })], {
@@ -552,6 +560,7 @@ test("a replacing run that has not started yet stands in by its creation time", 
 		passed: 0,
 		failing: [],
 		pending: [],
+		expected: [],
 	});
 });
 
@@ -570,8 +579,8 @@ test("a required workflow matches its repository as well as its path", async () 
 		rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 2 }] } }],
 	});
 	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks.state).toBe("pending");
-	expect(status.checks.pending.map((check) => check.name)).toEqual([`example/policies:${CI}`]);
+	expect(status.checks.state).toBe("expected");
+	expect(status.checks.expected.map((check) => check.name)).toEqual([`example/policies:${CI}`]);
 });
 
 test.each([
@@ -605,7 +614,7 @@ test.each([
 	},
 );
 
-test("a required workflow whose only job a queued run replaced is pending", async () => {
+test("a required workflow whose only job a queued run replaced is expected", async () => {
 	const build = {
 		...run("build", "COMPLETED", "CANCELLED", false),
 		databaseId: 1,
@@ -623,8 +632,8 @@ test("a required workflow whose only job a queued run replaced is pending", asyn
 		],
 	});
 	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks.state).toBe("pending");
-	expect(status.checks.pending.map((check) => check.name)).toEqual([`example/project:${CI}`]);
+	expect(status.checks.state).toBe("expected");
+	expect(status.checks.expected.map((check) => check.name)).toEqual([`example/project:${CI}`]);
 });
 
 test("counts only each check's newest run from its app", async () => {

@@ -98,8 +98,8 @@ export class GitHubWrites implements ForgeWrites {
 		);
 	}
 
-	hold(pull: PullRequest, token: string | null): Promise<Hold | null> {
-		return take(pull, token, this.deps);
+	hold(pull: PullRequest, token: string | null, options?: { takeover?: boolean }): Promise<Hold | null> {
+		return take(pull, token, this.deps, options);
 	}
 
 	ready(pull: PullRequest, token: string | null): Promise<Hold | null> {

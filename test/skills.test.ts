@@ -264,3 +264,16 @@ test("spend cap overruns instruct investigating and explaining why via quest que
 	);
 	expect(skill("afk")!.body).toMatch(/spend caps, investigate via `quest query` on `v_session_pulls`/);
 });
+
+test("coordinators own open writer PRs and avoid shared-worktree/narrow-runtimeMode/polling traps", () => {
+	const coord = guideSections(["Coordination"]);
+	expect(coord).toContain("omitting `runtimeMode`");
+	expect(coord).toContain("spawn_agent");
+	expect(coord).toContain("for the child to run, never the coordinator");
+	const run = skill("run")!.body;
+	expect(run).toContain("Own every open writer PR");
+	expect(run).toContain("quest iterate --takeover");
+	expect(run).toContain("never `expected`/unreported queue checks");
+	expect(run).toContain("Never skip `starter-hold` on a draft your own delegate finished");
+	expect(skill("iterate")!.body).toContain("--takeover");
+});

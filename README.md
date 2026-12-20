@@ -714,8 +714,8 @@ comes last, and a missing value prints as `-`:
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
 | `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest-land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
-| `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
-| `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
+| `checks` | `failure` if any check fails, else `pending` if any is running or queued, else `expected` if a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` (plus `expected=` when nonzero) counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
+| `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name; or `expected`, `required` or `optional`, details URL (or `-`), and name for a check or required workflow nothing reports yet (including checks awaiting startup and queue-only checks), followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
 | `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
@@ -746,7 +746,7 @@ requirement names one, its app, as GitHub and `quest land` do, and leaves out
 `quest land`'s check, which no head carries. `--json` prints the
 same facts as one object with the fields `url`, `state`, `draft`, `head`,
 `mergeable`, `mergeState`, `reviewDecision`, `autoMerge`, `mergeQueue`,
-`landingStopped`, `checks` (`state`, `passed`, `failing`, `pending`), `reviews`, `checkpoints` (`reviewer`, `round`, `url`), `reactions`,
+`landingStopped`, `checks` (`state`, `passed`, `failing`, `pending`, `expected`), `reviews`, `checkpoints` (`reviewer`, `round`, `url`), `reactions`,
 `threads`, `signals` (`kind`, `url`, `author`, `text`), `spend` (`usd`, `cap`, `size`, `exceeded`, when query access is configured), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
 as in `quest wait`. Any PR state exits 0, invalid arguments exit 2, and other
 failures exit 1.
@@ -839,6 +839,7 @@ the PR and usually take a hold:
 
 ```sh
 quest iterate 128            # add quest:active, printing a hold token
+quest iterate --takeover 128 # take a starter-held draft without editing its body
 quest ready 128 <token>      # drop "Waiting" and mark it ready
 quest release 128 <token>    # hand it back
 quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
@@ -861,7 +862,7 @@ A taken PR carries the `quest:active` label while an agent works on it.
 Sessions often share a GitHub account, so taking it prints a hold token: the
 ID of the timeline event that added the label. Every command refuses while a
 `quest:active` label it holds no token for is on the PR; a draft its starter still holds, one without a
-`## Waiting` section; and a merged or closed PR, since a push after
+`## Waiting` section (unless `quest iterate --takeover` is passed); and a merged or closed PR, since a push after
 the merge brings the branch back. The refusal names the holder's label and
 age, never its token, so a refused session is not handed the means to carry
 on. That is a prompt to stop, not a lock: `quest status` still shows the token,
@@ -4003,8 +4004,8 @@ The flake's `server` package is what a host runs: `kixel-quest-server`, configur
 
 Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
-can set the entry's provider, model, and effort, else as native subagents on
-the same harness.
+can set the entry's provider, model, and effort, otherwise only through native
+workers that match the entry and isolate each worktree.
 
 For each new delegated or native start, iterate, or review session, the
 coordinator puts a filled-in command like this first in the brief. The child
