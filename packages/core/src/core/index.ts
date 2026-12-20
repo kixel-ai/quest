@@ -431,5 +431,6 @@ export {
 	REVIEW_SHIFT,
 	CLAUDE_ASK,
 	XL_OPUS_XHIGH,
+	EARLY_ADVISE,
 	drawExperiment,
 } from "./experiments";

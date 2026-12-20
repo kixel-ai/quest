@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
 	CLAUDE_ASK,
+	EARLY_ADVISE,
 	XL_OPUS_XHIGH,
 	drawExperiment,
 	EXPERIMENTS,
@@ -40,7 +41,13 @@ test("routing accepts independent assignments and rejects malformed maps", () =>
 
 test("every first byte preserves the original writer and reviewer draws", () => {
 	const byte = (key: string) => createHash("sha256").update(key).digest()[0]!;
-	const seen = [new Set<number>(), new Set<number>(), new Set<number>(), new Set<number>()] as const;
+	const seen = [
+		new Set<number>(),
+		new Set<number>(),
+		new Set<number>(),
+		new Set<number>(),
+		new Set<number>(),
+	] as const;
 	for (let i = 0; seen.some((s) => s.size < 256); i++) {
 		const path = `quest/m1/π-${i}.md`,
 			key = `owner/repo#${i + 1}`;
@@ -58,12 +65,13 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 				);
 			}
 		expect(reviewShift(key).shift).toBe(review < 64 ? -1 : review < 128 ? 1 : 0);
-		for (const [pilot, prefix, bytes] of [
-			[CLAUDE_ASK, "claude-ask", seen[2]],
-			[XL_OPUS_XHIGH, "xl-opus-xhigh", seen[3]],
+		for (const [pilot, prefix, threshold, bytes] of [
+			[CLAUDE_ASK, "claude-ask", 64, seen[2]],
+			[XL_OPUS_XHIGH, "xl-opus-xhigh", 64, seen[3]],
+			[EARLY_ADVISE, "early-advise", 192, seen[4]],
 		] as const) {
 			const digest = byte(`${prefix}:${key}`);
-			expect(drawExperiment(pilot, key)).toBe(digest < 64 ? "B" : "A");
+			expect(drawExperiment(pilot, key)).toBe(digest < threshold ? "B" : "A");
 			bytes.add(digest);
 		}
 		seen[0].add(writer);

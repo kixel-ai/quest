@@ -1334,7 +1334,7 @@ fakes("a later Claude round keeps the effort draw and skips the whole-change dra
 	git(s.repo, "commit", "-qam", "update");
 	await run();
 	expect(queued.filter((q) => q.harness === "claude").map((q) => q.routing?.experiments)).toEqual([
-		{ "review-shift": "nominal", "claude-ask": "A", "xl-opus-xhigh": "B" },
-		{ "review-shift": "nominal", "xl-opus-xhigh": "B" },
+		{ "review-shift": "nominal", "early-advise": "B", "claude-ask": "A", "xl-opus-xhigh": "B" },
+		{ "review-shift": "nominal", "early-advise": "B", "xl-opus-xhigh": "B" },
 	]);
 });

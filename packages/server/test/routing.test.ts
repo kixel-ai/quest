@@ -4,7 +4,7 @@
 
 import { beforeAll, expect, test } from "bun:test";
 
-import { REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
+import { EARLY_ADVISE, REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core/core";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";
@@ -653,4 +653,89 @@ test("concurrent review draws collapse restarts", async () => {
 		missed_bugs: 1,
 	});
 	expect((await data("cellPulls", { cell: "arm:review-shift:up" })).map((x) => x.number)).toEqual([3]);
+});
+
+test("reviewer experiment readout includes advising sessions on the PR", async () => {
+	const repo = "routing/advise-cost";
+	await admit(db, repo);
+	await insert(db, "pulls", [
+		pull({
+			repository: repo,
+			number: 10,
+			head_sha: sha(10),
+			size: "M",
+			state: "merged",
+			opened_at: iso(NOW - 2 * DAY),
+			merged_at: iso(NOW - DAY),
+			updated_at: iso(NOW - DAY),
+		}),
+	]);
+	await insert(db, "sessions", [
+		session({
+			repository: repo,
+			session: "rev-10",
+			harness: "codex",
+			model: SOL.model,
+			effort: SOL.effort,
+			role: "reviewing",
+			pulls: [10],
+			cost: 2,
+			models: [spend(SOL.model, SOL.effort, 2)],
+			experiments: { [EARLY_ADVISE.id]: "B" },
+		}),
+		session({
+			repository: repo,
+			session: "adv-10",
+			harness: "agy",
+			model: null,
+			effort: null,
+			role: "advising",
+			pulls: [10, 11],
+			cost: 3,
+			models: [spend("gemini-4-neon", "high", 2), spend(OPUS.model, OPUS.effort, 1)],
+		}),
+	]);
+	await insert(db, "review_rounds", [
+		round({
+			repository: repo,
+			number: 10,
+			head: sha(10),
+			run: "run-10",
+			harness: "codex",
+			session: "rev-10",
+			model: SOL.model,
+			effort: SOL.effort,
+			seat: "pick",
+			round: 1,
+			score: 4,
+			findings: 1,
+		}),
+	]);
+	const query = experimentQueries([EARLY_ADVISE]);
+	const readArm = async () => {
+		const arms = await rows<Record<string, unknown>>(reader, query.experiments(`repository = '${repo}'`), {
+			output_format_json_quote_64bit_integers: "0",
+			use_query_cache: "0",
+		});
+		return arms.find((r) => r.cell === "arm:early-advise:B")!;
+	};
+	const armB = await readArm();
+	expect(armB).toMatchObject({
+		prs: 1,
+		per_pr_usd: 3.5,
+		mean_usd: 3.5,
+		spend_usd_complete: true,
+	});
+	expect(armB.sub_usd_complete).toBeTruthy();
+	const known = 2 / 19.42 + 1 / 48.04 + 0.5 / 66.07;
+	expect(armB.sub_per_pr_usd).toBeCloseTo(known, 9);
+
+	// Unattributed cost still counts at API prices and leaves the known subscription subtotal intact.
+	await insert(db, "sessions", [
+		session({ repository: repo, session: "adv-residual", role: "advising", pulls: [10], model: null, cost: 1 }),
+	]);
+	const partial = await readArm();
+	expect(partial).toMatchObject({ per_pr_usd: 4.5, spend_usd_complete: true });
+	expect(partial.sub_usd_complete).toBeFalsy();
+	expect(partial.sub_per_pr_usd).toBeCloseTo(known, 9);
 });

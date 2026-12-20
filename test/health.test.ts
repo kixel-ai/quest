@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { runawaySessionSignal } from "../packages/cli/src/health";
+import { tempDir } from "./fixture";
 
 const body = (sessions: unknown[]) =>
 	JSON.stringify({ checks: { runawaySessions: { ok: true, sessions, thresholds: { costUsd: 1 } } } });
@@ -16,7 +17,7 @@ test("runawaySessionSignal reads 200 and 503 health bodies and keeps only identi
 });
 
 test("runawaySessionSignal fails open for missing or malformed telemetry configuration and network errors", async () => {
-	expect(await runawaySessionSignal({})).toBeNull();
+	expect(await runawaySessionSignal({ XDG_CONFIG_HOME: tempDir() })).toBeNull();
 	expect(await runawaySessionSignal({ QUEST_INGEST_URL: "not a url", QUEST_QUERY_TOKEN: "secret" })).toBeNull();
 	const fetcher = (async () => {
 		throw new Error("offline");

@@ -3122,21 +3122,26 @@ either still holds a finding, each seat judges the other's findings in a fresh
 read-only turn of its own model: anonymized, with no word of which model raised
 them, given its own findings, the review rules, and any author's responses, and
 told to agree or refute each with a `path:line` or concrete behavior rather than
-defer. A finding both seats hold stays open. Outside an eligible stall before Round 5 (including during unlocked windows), any finding one seat refuted goes to a focused ruling-only
-tiebreaker, the first that can run of the level's advice ladder (Neon, then
-Fable), which rules `uphold` or `dismiss` on each dispute strictly against the
-review rules and code (no whole-PR advice or redesign bias). At an eligible
-stall before Round 5 (non-`quest-plan/*`, non-`quest-import/*` writer PRs), the
-same advice ladder runs the full adversarial `quest advise` prompt over the
-PR's diff, commits, quest, and ALL open findings (disputed and agreed): it
-rules `uphold` or `dismiss` on any disputes and returns a `keep`, `revise`,
-`accept`, or `drop` verdict with approaches, recommendation, rationale, and
-steps; with none able to run, the run fails as an outage. Every dismissed non-security finding closes as refuted (posted with its
+defer. A finding both seats hold stays open. When the full advisor does
+not run, any disputed findings go to a ruling-only tiebreaker, the first
+available model on the level's advice ladder (Neon, then Fable). It rules
+`uphold` or `dismiss` against the review rules and code.
+
+On paired implementation writer PRs, the same ladder runs the full advisor at
+eligible stalls. In the 75% `early-advise` group it also runs outside unlocked
+windows when a reviewer has fresh open findings and the lowest score is **4 or
+below in Round 1** (effective M/L/XL) or **7 or below in Round 2** (any size).
+A stall takes precedence, so a low-scoring stall gets one call. Only a stall
+can grant two more rounds or defer findings.
+
+The advisor reads the diff, commits, quest and all open findings, rules on
+disputes and returns a verdict with approaches, recommendation, rationale and
+steps. If no advisor can run, the review reports an outage. Every dismissed non-security finding closes as refuted (posted with its
 reviewer's score for calibration, printed unnumbered, and refuted in the same
-post). At an eligible stall, `revise` blocks
+post). When the advisor runs, `revise` blocks
 passing and prints `next revise` so the writer applies its steps directly
 without prompting the user; `keep` lets the head pass if no open findings remain
-(or prints `next respond` for remaining findings); `accept` automatically accepts
+(or prints `next respond` for remaining findings); at the stall checkpoint, `accept` automatically accepts
 and defers remaining non-security open findings and passes as `findings
 accepted` once GitHub attests the status; only `drop` or a disputed `Security
 pass:` finding prints `next decide` and locks the branch for the maintainer
@@ -3231,7 +3236,7 @@ that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, or `failed` and why when an unusable reply left its peer's
 findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
 `tiebreaker` line, a `ruling` line per
-disputed finding over its refutation and ruling, and at eligible stalls also
+disputed finding over its refutation and ruling, and when the advisor ran also
 `verdict`, `recommendation`, `rationale`, and numbered
 `step` lines; a round's `findings` line counts its open
 findings and adds `closed` and the count of those the tiebreaker closed. Last

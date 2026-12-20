@@ -75,8 +75,22 @@ export const CLAUDE_ASK = reviewer("claude-ask", SIZES, "direct ask", "/code-rev
 /** Claude effort on the effective XL review ladder. */
 export const XL_OPUS_XHIGH = reviewer("xl-opus-xhigh", ["XL"], "opus xhigh", "opus high");
 
+/** Score-triggered automatic advisor before Round 3 (75% treatment / 25% control). */
+export const EARLY_ADVISE = {
+	id: "early-advise",
+	surface: "reviewer",
+	sizes: SIZES,
+	control: "A",
+	hashPrefix: "early-advise",
+	start: "2026-12-19",
+	arms: [
+		{ arm: "B", share: 192, label: "Stalls + R1<=4 (M+) / R2<=7" },
+		{ arm: "A", share: 64, label: "Stalls only" },
+	],
+} as const satisfies Experiment;
+
 /** All active draws. */
-export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_SHIFT, CLAUDE_ASK, XL_OPUS_XHIGH] as const;
+export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_SHIFT, CLAUDE_ASK, XL_OPUS_XHIGH, EARLY_ADVISE] as const;
 
 /** Draw from the bare quest path or a domain-separated PR key. */
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {

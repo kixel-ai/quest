@@ -37,6 +37,7 @@ import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
 	CLAUDE_ASK,
+	EARLY_ADVISE,
 	XL_OPUS_XHIGH,
 	REVIEW_SHIFT,
 	drawExperiment,
@@ -110,6 +111,7 @@ import { save, saveText } from "./state-io";
 import type { Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
+	type AdviceTrigger,
 	type CrossRuling,
 	DISPUTE_SCHEMA,
 	TIEBREAK_SCHEMA,
@@ -5065,6 +5067,7 @@ async function reviewHead(
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
+	const earlyAdviseArm = auto && draw ? drawExperiment(EARLY_ADVISE, draw.key) : undefined;
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
 	const routing = (entry: ReviewModel, opening: Opening): Routing => ({
@@ -5075,6 +5078,7 @@ async function reviewHead(
 		...(draw && {
 			experiments: {
 				[REVIEW_SHIFT.id]: draw.arm,
+				...(earlyAdviseArm && { [EARLY_ADVISE.id]: earlyAdviseArm }),
 				...(entry.harness === "claude" && {
 					...(xl && { [XL_OPUS_XHIGH.id]: xl }),
 					...("full" in opening && { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, draw.key) }),
@@ -5191,26 +5195,25 @@ async function reviewHead(
 	const reviewed = firstRun !== undefined;
 	const round = checkpoint.round + (reviewed ? 1 : 0);
 	const manualBranch = branch.startsWith("quest-plan/") || branch.startsWith("quest-import/");
-	// From Round 1, each seat judges the findings its peer holds, and the adversarial advisor rules on disputed findings
-	// (or on agreed findings at the stall checkpoint of non-plan, non-import writer PRs). A lone --harness run
-	// has no peer.
 	const paired = auto && done.length === 2 && reviewed;
-	const checkpointAdvise =
-		!options.own &&
-		!manualBranch &&
-		writerPR &&
-		round < 5 &&
-		checkpoint.unlockedUntilRound === null &&
-		ran.some(
-			(r) => !r.unchanged && openFindings(r).length > 0 && r.score <= (checkpoint.scores[r.seat ?? "pick"] ?? -1),
-		);
+	// A stall takes precedence over a low score. Only a stall can authorize deferral or unlock more rounds.
+	let trigger: AdviceTrigger | null = null;
+	if (paired && !options.own && !manualBranch && writerPR && round < 5 && checkpoint.unlockedUntilRound === null) {
+		const freshOpen = ran.filter((r) => !r.unchanged && openFindings(r).length > 0);
+		if (freshOpen.some((r) => r.score <= (checkpoint.scores[r.seat ?? "pick"] ?? -1))) trigger = "stall";
+		else if (freshOpen.length && earlyAdviseArm === "B") {
+			const minScore = Math.min(...ran.map((r) => r.score));
+			if ((round === 1 && minScore <= 4 && higher(level, "M") === level) || (round === 2 && minScore <= 7))
+				trigger = { round, minScore };
+		}
+	}
 	const tiebreak = paired
 		? await crossCheck(
 				{
 					...shared,
 					level,
 					manual: manualBranch,
-					checkpointAdvise,
+					trigger,
 					signal: options.signal,
 				},
 				seats,
@@ -5267,18 +5270,17 @@ async function reviewHead(
 				reason: `The tiebreaker dismissed it: ${closure.reason}`,
 			});
 	}
-	// When the adversarial advisor returns `accept` on an implementation writer PR with no open `Security pass:`
+	// When the advisor returns `accept` on an implementation writer PR with no open `Security pass:`
 	// finding and no existing hand-back lock on the same diff, defer remaining open findings — committing acceptance
 	// to local history, sessions, and tallies ONLY once GitHub attests the status, matching `--accept`'s ordering.
 	// An unchanged same-head rerun replays the already-attested advisor acceptance so it never turns into a clean pass.
 	const hasSecurityOpen = rounds.some((r) => openFindings(r).some((finding) => securityFinding(finding.title)));
 	const hasOpen = rounds.some((r) => openFindings(r).length > 0);
 	const advisorAccepted =
+		trigger === "stall" &&
 		tiebreak?.verdict === "accept" &&
 		!tiebreak.decide &&
 		handBack === undefined &&
-		!manualBranch &&
-		writerPR &&
 		!hasSecurityOpen &&
 		hasOpen
 			? `Advisor (${tiebreak.recommendation}): ${flat(tiebreak.rationale!)}`
@@ -5351,7 +5353,7 @@ async function reviewHead(
 			};
 		if (committed !== undefined)
 			return { ...(gate.lockedTurns.length > 0 ? unlock(gate, false) : gate), scores: {} };
-		if (checkpointAdvise && (tiebreak?.verdict === "keep" || tiebreak?.verdict === "revise"))
+		if (trigger === "stall" && (tiebreak?.verdict === "keep" || tiebreak?.verdict === "revise"))
 			return { ...gate, lockedTurns: [], unlockedUntilRound: round + 2 };
 		return gate;
 	};
@@ -5572,7 +5574,7 @@ async function crossCheck(
 	> & {
 		level: Size;
 		manual: boolean;
-		checkpointAdvise: boolean;
+		trigger: AdviceTrigger | null;
 		signal: AbortSignal | undefined;
 	},
 	seats: Seat[],
@@ -5721,7 +5723,7 @@ async function crossCheck(
 		...(shared.given.body !== null && { body: shared.given.body }),
 		checks: summary,
 	};
-	if (disputes.length === 0 && !shared.checkpointAdvise)
+	if (disputes.length === 0 && shared.trigger === null)
 		return {
 			...reviewed,
 			advisor: null,
@@ -5738,9 +5740,8 @@ async function crossCheck(
 	const spent: Answer<unknown, Model>["spent"] = [];
 	const skipped: Skip[] = [];
 	const start = Date.now();
-	if (!shared.checkpointAdvise) {
-		// Round 1-2 disputes (and non-checkpoint disputes) run a focused ruling-only tiebreaker; whole-PR adversarial
-		// advice is saved for stall checkpoints.
+	if (shared.trigger === null) {
+		// Outside an eligible advisor trigger, disputes run a focused ruling-only tiebreaker without whole-PR advice.
 		let answer: Answer<ReturnType<typeof parseDispute>, Model>;
 		try {
 			answer = await question(ADVICE[shared.level].models, {
@@ -5779,6 +5780,7 @@ async function crossCheck(
 			decide,
 		};
 	}
+	const occasion = shared.trigger === "stall" ? "the stall checkpoint" : `Round ${shared.trigger.round}`;
 	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
 		// Contributor commit bodies are untrusted, so pass subjects only on contributor PRs.
@@ -5797,9 +5799,10 @@ async function crossCheck(
 				disputes,
 				agreed,
 				responses,
+				trigger: shared.trigger,
 			}),
 			who: "tiebreaker",
-			task: disputes.length > 0 ? "rule on the disputed findings" : "advise on the stall checkpoint",
+			task: disputes.length > 0 ? "rule on the disputed findings" : `advise on ${occasion}`,
 			// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
 			failover: true,
 			parse: (value) => parseTiebreak(value, ids),
@@ -5813,7 +5816,7 @@ async function crossCheck(
 			throw new TiebreakOutageError(
 				disputes.length > 0
 					? `no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`
-					: `no advisor could evaluate the stall checkpoint, so the run stops: ${error.message}`,
+					: `no advisor could evaluate ${occasion}, so the run stops: ${error.message}`,
 			);
 		throw error;
 	} finally {

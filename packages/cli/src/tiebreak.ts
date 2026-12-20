@@ -1,8 +1,5 @@
-// The cross-check and advisor tiebreaker of `quest review`: once both seats have reviewed a head, each seat judges,
-// anonymized, the findings its peer holds alone, and any finding the peer refutes goes to the adversarial advisor,
-// which rules on each dispute and issues a keep/revise/accept/drop verdict that the workflow follows automatically
-// (handing back to the maintainer only on `drop` or a disputed `Security pass:` finding). Only prompts, schemas, and
-// rulings live here; `review.ts` runs the turns.
+// Each reviewer cross-checks the other seat's findings anonymously. The tiebreaker rules on disputes and,
+// at a stall or early score trigger, also advises on the whole PR. `review.ts` runs the turns.
 import { RULINGS } from "@kixel-ai/quest-core/core";
 import { securityFinding } from "@kixel-ai/quest-core/github/review-trust";
 
@@ -147,7 +144,7 @@ export const CROSS_SCHEMA = {
 	},
 } as const;
 
-/** A Round 1-2 dispute tiebreaker's reply schema: rulings only, saving whole-PR advice for Round 3 checkpoints. */
+/** Ruling-only reply schema for disputes outside an advisor turn. */
 export const DISPUTE_SCHEMA = {
 	type: "object",
 	additionalProperties: false,
@@ -319,10 +316,6 @@ export function crossPrompt(input: {
 	].join("\n\n");
 }
 
-/**
- * A Round 1-2 dispute tiebreaker's turn: rules `uphold` or `dismiss` on each disputed finding strictly against the
- * review rules and code, without whole-PR advice or redesign bias (saved for Round 3 checkpoints).
- */
 function formatDisputes(disputes: Dispute[]): string {
 	return disputes
 		.map(
@@ -337,10 +330,7 @@ const RULING_GUIDANCE =
 	"`uphold` when it is a real defect the change should fix, `dismiss` when the refutation holds. Set `irreversible` when the finding, " +
 	"if real, is an irreversible loss as the review rules define it: data, money, secrets, a security boundary breached, or a bad merge.";
 
-/**
- * The focused ruling-only dispute prompt (used outside Round 3 checkpoints): asks the tiebreaker only to rule
- * `uphold` or `dismiss` on each disputed finding without running whole-PR adversarial advice.
- */
+/** Request a ruling on each dispute without whole-PR advice. */
 export function disputePrompt(input: {
 	context: string[];
 	disputes: Dispute[];
@@ -355,12 +345,10 @@ export function disputePrompt(input: {
 	].join("\n\n");
 }
 
-/**
- * The Round 3 checkpoint tiebreaker-advisor's turn: uses the adversarial `quest advise` framing to evaluate the whole
- * PR (its goal, commits, quest, and EVERY open finding — both disputed findings to rule on and agreed findings for
- * context), returning a decisive verdict and steps that the workflow applies automatically on eligible writer PRs
- * (handing back only on `drop` or a disputed `Security pass:` finding).
- */
+/** A score alone never gives the advisor authority to defer findings. */
+export type AdviceTrigger = "stall" | { round: number; minScore: number };
+
+/** Request rulings on disputes and a verdict on the whole PR, including agreed findings. */
 export function tiebreakPrompt(input: {
 	context: string[];
 	commits: string;
@@ -369,13 +357,18 @@ export function tiebreakPrompt(input: {
 	/** Open findings that were not disputed (agreed by both seats or unchecked), shown so `accept` sees everything it would defer. */
 	agreed?: { id: string; finding: Finding }[];
 	responses: string | undefined;
+	trigger: AdviceTrigger;
 }): string {
 	const disputed = formatDisputes(input.disputes);
 	const agreed = input.agreed ?? [];
+	const { trigger } = input;
 	const opening =
-		input.disputes.length > 0
-			? "Two independent reviewers disagree on findings in this PR, so you act as both tiebreaker and adversarial advisor. "
-			: "This PR reached its review stall checkpoint with open findings, so you act as adversarial advisor. ";
+		(trigger === "stall"
+			? "This PR reached its review stall checkpoint with open findings. "
+			: `This PR scored ${trigger.minScore}/10 in Round ${trigger.round} with open findings. `) +
+		(input.disputes.length > 0
+			? "Two independent reviewers disagree on findings, so you act as both tiebreaker and advisor. "
+			: "You act as advisor. ");
 	return [
 		...input.context,
 		input.quest === null
@@ -388,23 +381,25 @@ export function tiebreakPrompt(input: {
 			"prefer deleting code, unifying duplicate paths, cutting unnecessary scope, or redesigning cleanly over patching around complexity, " +
 			"especially where earlier rounds piled on workarounds. You may freely challenge and recommend overriding settled maintainer decisions " +
 			"whenever reality in the codebase clashes with them or a meaningfully simpler long-term alternative exists: call out any such reversal " +
-			"explicitly with concrete evidence. Be adversarial and biased toward `revise` whenever a meaningfully simpler design, scope cut, or real defect exists.\n\n" +
+			"explicitly with concrete evidence. Do not default to `revise` for minor polish or marginal cleanup when the current approach is sound — prefer `keep` — but issue `revise` decisively whenever a systemic design issue, broken abstraction, meaningful simplification, or real defect warrants changing the PR.\n\n" +
 			(input.disputes.length > 0
 				? `1. **Rule on each disputed finding** in \`<disputed-findings>\` ${RULING_GUIDANCE} ` +
 					"Return rulings ONLY for IDs in `<disputed-findings>` (never for `<agreed-findings>`).\n\n"
 				: "1. **Disputed findings:** none — return an empty `rulings` array `[]`.\n\n") +
-			"2. **Give the adversarial advice verdict for the PR as a whole** weighing ALL open findings below (both disputed and agreed): compare two or three concrete approaches grounded in the change " +
+			"2. **Give the advisor verdict for the PR as a whole** weighing ALL open findings below (both disputed and agreed): compare two or three concrete approaches grounded in the change " +
 			"and every open finding, with what each costs and risks, then recommend one — naming it exactly as you named it among `approaches` — " +
 			"explain why in `rationale`, and list the concrete `steps` it takes. Its `verdict` is:\n" +
 			"- `revise` to change the PR (simplify, restructure, cut scope, or fix open defects; blocks passing so the writer applies your steps directly);\n" +
 			"- `keep` to retain the current design as-is (dismissed non-security findings close; any upheld or agreed open findings still need in-place fixes, or the head passes if none remain);\n" +
-			"- `accept` to keep the change as-is and accept/defer EVERY remaining non-security open finding below (both upheld and agreed) without further edits — choose `accept` ONLY if you explicitly judge every remaining open finding safe to defer (never use `accept` to waive a `Security pass:` finding);\n" +
+			(trigger !== "stall"
+				? "- `accept` is reserved for a stall checkpoint. Use `keep`, `revise`, or `drop` here.\n"
+				: "- `accept` to keep the change as-is and accept/defer EVERY remaining non-security open finding below (both upheld and agreed) without further edits — choose `accept` ONLY if you explicitly judge every remaining open finding safe to defer (never use `accept` to waive a `Security pass:` finding);\n") +
 			"- `drop` to close the PR because its premise is wrong or not worth landing (hands back to the maintainer).\n\n" +
 			"Read what the quest links to where it bears on the goal. Do not edit code.",
 		...(input.disputes.length > 0 ? [`<disputed-findings>\n${disputed}\n</disputed-findings>`] : []),
 		...(agreed.length > 0
 			? [
-					"Open findings both reviewers agreed on (or unchecked); do NOT emit `rulings` for these, but weigh them in your verdict (an `accept` verdict defers them too):\n\n" +
+					"Open findings both reviewers agreed on (or unchecked); do NOT emit `rulings` for these, but weigh them in your verdict:\n\n" +
 						`<agreed-findings>\n${listed(agreed)}\n</agreed-findings>`,
 				]
 			: []),

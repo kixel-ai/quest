@@ -264,7 +264,7 @@ export function advisePrompt(input: {
 			"prioritizing the best long-term architectural direction and simplicity: prefer deleting code, unifying duplicate paths, " +
 			"or cutting unnecessary scope over patching around complexity. You may freely challenge and recommend overriding settled " +
 			"maintainer decisions whenever reality in the codebase clashes with them or a meaningfully simpler long-term alternative exists: " +
-			"call out any such reversal explicitly with concrete evidence. Be adversarial and biased toward `revise` whenever a meaningfully simpler design, scope cut, or real defect exists. " +
+			"call out any such reversal explicitly with concrete evidence. Do not default to `revise` for minor polish or marginal cleanup when the current approach is sound — prefer `keep` — but issue `revise` decisively whenever a systemic design issue, broken abstraction, meaningful simplification, or real defect warrants changing the PR. " +
 			"Answer the question asked. Compare two or three approaches grounded in the choices and constraints the question gives, with what each costs " +
 			"and risks, then recommend one, naming it exactly as you named it among the approaches, and list the " +
 			"concrete steps it takes. Its verdict is `keep` to retain the current design when no findings are open, " +

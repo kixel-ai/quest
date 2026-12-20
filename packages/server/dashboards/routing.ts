@@ -112,7 +112,11 @@ const subscriptions = `SELECT dest.1 AS id, dest.2 AS unresolved, dest.3 AS numb
 
 // Collapse all seats (including restarts) before expanding a PR into concurrent review experiments.
 // Draws are deterministic per PR key, so overlapping seats agree on their common keys.
+// Include PR advising spend (tiebreaker and advisor turns) so reviewer experiments that change advisor frequency
+// reflect their full review-and-advisor cost.
 const reviewed = `WITH
+	(SELECT aliases FROM v_alias_lookup) AS aliases,
+	(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
 	reviews AS (
 		SELECT repository_id, repository, number, any(size) AS review_size, maxMap(experiments) AS draws, sum(cost) AS usd,
 			sumOrNull(sub_cost) AS sub, sum(incomplete_rounds)=0 AS priced, priced AND countIf(sub_cost IS NULL)=0 AS sub_complete,
@@ -120,6 +124,23 @@ const reviewed = `WITH
 			sum(fixed+refuted+deferred) AS settled, sum(unique_fixed) AS catches, max(shared) AS shared_head,
 			max(wrong_approach) AS wrong, max(missed_bugs) AS missed
 		FROM ui_reviewer_pulls GROUP BY repository_id, repository, number
+	), advising AS (
+		SELECT id, unresolved, pull_number, count() AS sessions, sum(share_usd) AS usd,
+			sumOrNull(share_sub) AS sub, min(complete)::Bool AS priced, min(sub_priced)::Bool AS sub_complete
+		FROM (
+			-- Advising turns have no routing model. As in v_wasted_spend, cap the parts at the session
+			-- total and leave any residual unpriced on subscriptions before splitting across PRs.
+			WITH arraySum(m -> m.cost, models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale,
+				arrayFilter(m -> mapContains(multipliers, ifNull(m.model, '')), models) AS known
+			SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+				if(id = 0, repository, '') AS unresolved,
+				arrayJoin(pulls) AS pull_number, cost / length(pulls) AS share_usd, cost_complete AS complete,
+				if(empty(known), NULL, arraySum(m -> m.cost / multipliers[ifNull(m.model, '')], known) * scale / length(pulls)) AS share_sub,
+				cost_complete AND notEmpty(known) AND length(known) = length(models) AND cost - recorded <= 1e-9 AS sub_priced
+			FROM v_priced_sessions
+			WHERE role = 'advising' AND notEmpty(pulls)
+		)
+		GROUP BY id, unresolved, pull_number
 	), outcomes AS (
 		SELECT repository_id, repository, number, minOrNull(landed_at) AS landed, max(mature_7d) AS mature,
 			max(mature_7d AND escaped_7d) AS escaped FROM v_merge_outcomes GROUP BY repository_id, repository, number
@@ -127,13 +148,15 @@ const reviewed = `WITH
 	SELECT p.repository AS repository, p.number AS number, p.title AS title,
 		if(position(p.repository,' ')=0,concat('https://github.com/',p.repository,'/pull/',toString(p.number)),NULL) AS pr_url,
 		coalesce(p.size,r.review_size) AS size, p.opened_at AS started_at, l.landed AS landed_at, l.mature AS mature_7d, l.escaped AS escaped_7d,
-		r.draws AS experiments, r.usd AS review_cost, r.priced AS review_complete,
-		r.sub AS sub_cost, r.sub_complete AS sub_complete, r.n AS rounds, r.found AS findings, r.fixes AS fixed,
+		r.draws AS experiments, r.usd + a.usd AS review_cost, (r.priced AND (a.sessions = 0 OR a.priced)) AS review_complete,
+		coalesce(r.sub + a.sub, r.sub, a.sub) AS sub_cost,
+		(r.sub_complete AND (a.sessions = 0 OR a.sub_complete)) AS sub_complete, r.n AS rounds, r.found AS findings, r.fixes AS fixed,
 		r.rejected AS refuted, r.settled AS settled, r.catches AS catches, r.shared_head AS shared, r.wrong AS wrong,
 		r.missed AS missed
 	FROM v_pulls AS p
 	INNER JOIN reviews AS r USING (repository_id,repository,number)
 	LEFT JOIN outcomes AS l USING (repository_id,repository,number)
+	LEFT JOIN advising AS a ON (p.repository_id,if(p.repository_id=0,p.repository,''),p.number)=(a.id,a.unresolved,a.pull_number)
 	WHERE r.n>0`;
 
 /** Expand each source once for all its active draws, shared by the report and the drill-down. */

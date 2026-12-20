@@ -3,7 +3,7 @@ import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { REFERENCE_LINE } from "../packages/core/src/core";
+import { EARLY_ADVISE, REFERENCE_LINE, drawExperiment } from "../packages/core/src/core";
 import { bodyDigest } from "../packages/core/src/github/review-trust";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
 import { FINDING, at, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
@@ -746,11 +746,16 @@ fakes.each([
 	expect(turns).toHaveLength(ask === "B" ? 1 : 2);
 	expect(turns[0]!.stdin.startsWith("/code-review ")).toBe(ask === "A");
 	expect(turns[0]!.argv.includes("--json-schema")).toBe(ask === "B");
+	const early = "harness" in row ? undefined : drawExperiment(EARLY_ADVISE, `acme/widget#${number}`);
 	expect(queued.find((q) => q.harness === "claude")?.routing?.experiments).toEqual({
 		"review-shift": shift,
 		"claude-ask": ask,
+		...(early && { "early-advise": early }),
 		...(xl && { "xl-opus-xhigh": xl }),
 	});
 	if (!("harness" in row))
-		expect(queued.find((q) => q.harness === "codex")?.routing?.experiments).toEqual({ "review-shift": shift });
+		expect(queued.find((q) => q.harness === "codex")?.routing?.experiments).toEqual({
+			"review-shift": shift,
+			"early-advise": early,
+		});
 });
