@@ -2819,9 +2819,10 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-`XS`, `L`, and `XL` code quests vary Astra's effort by path hash. Arm A (75%)
-uses the effort above. Arm B (25%) uses low for `XS` (`xs-astra-effort`),
-medium for `L` (`l-astra-medium`), and high for `XL` (`xl-astra-high`).
+`XS`, `L`, and `XL` code quests vary Astra's effort by path hash. Arm A uses
+the effort above. Arm B uses low for 25% of `XS` quests (`xs-astra-effort`),
+medium for 75% of `L` quests (`l-astra-medium-75`), and high for 75% of `XL`
+quests (`xl-astra-high-75`).
 PRs in ended cohorts, including `s-neon-astra`
 and `m-neon-writer`, retain their recorded arms for attribution. Iterates on
 those PRs use the current size's ladder.
@@ -2914,12 +2915,10 @@ and uses its saved rounds without creating a worktree.
 
 `quest review` has a model no weaker than the PR's writers review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
-and effort from its review level: the PR's size. To measure the rungs beside each
-one, a quarter of PRs review one rung lower and another quarter one rung higher,
-held within `XS`..`XL`:
-the first byte of `sha256("review:<owner/repo>#<number>")` below 64 moves down, 64
-to 127 up, so every round and host of a PR draws the same, and the report names
-the move on an `explored -1` or `explored +1` line. A branch with no PR yet draws
+and effort from its review level: the PR's size. A quarter of PRs draw
+one rung lower, bounded at `XS`. The first byte of
+`sha256("review:<owner/repo>#<number>")` below 64 selects that arm across
+rounds and hosts. The report marks the move with `explored -1`. A branch with no PR yet draws
 none. Session records include the draw in `routing.experiments`. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
 later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
@@ -2934,13 +2933,13 @@ its usage limit) or explicitly declines with `reviewed=false`:
 | Level | Codex | Claude Code | Backup (Antigravity) |
 |---|---|---|---|
 | `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium | `gemini-4-neon` medium |
-| `S` | `gpt-6.3-astra` medium | `claude-opus-5-5` medium | `gemini-4-neon` medium |
-| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` high |
-| `L` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` high |
-| `XL` | `gpt-6.3-astra` xhigh | `claude-opus-5-5` high | `gemini-4-neon` high |
+| `S` | `gpt-6.3-astra` low | `claude-opus-5-5` medium | `gemini-4-neon` medium |
+| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` medium |
+| `L` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` medium |
+| `XL` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` medium |
 
-At effective level `XL`, an independent quarter of PRs run Opus at `xhigh`
-unless the run specifies `--harness` or `--effort`.
+In the `review-astra-effort` control group, an independent quarter of PRs
+use Astra at medium for effective level `S`, high for `L`, and xhigh for `XL`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -3131,7 +3130,8 @@ told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. When the full advisor does
 not run, any disputed findings go to a ruling-only tiebreaker, the first
 available model on the level's advice ladder (Neon, then Fable). It rules
-`uphold` or `dismiss` against the review rules and code.
+`uphold` or `dismiss` against the review rules and code. At levels `M` through
+`XL`, 75% of PRs use medium effort for these rulings and 25% use high effort.
 
 On paired implementation writer PRs, the same ladder runs the full advisor at
 eligible stalls. In the 75% `early-advise` group it also runs outside unlocked

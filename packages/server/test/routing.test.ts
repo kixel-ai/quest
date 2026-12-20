@@ -150,7 +150,7 @@ beforeAll(async () => {
 		session({
 			repository: REPOSITORY,
 			session: "rv3",
-			experiments: { "review-shift": "up" },
+			experiments: { "review-shift-down": "down" },
 			start: iso(NOW - DAY),
 			harness: "codex",
 			role: "reviewing",
@@ -161,7 +161,7 @@ beforeAll(async () => {
 		session({
 			repository: REPOSITORY,
 			session: "rv3b",
-			experiments: { "review-shift": "down", breaker: "control", "second-review": "A" },
+			experiments: { "review-shift-down": "nominal", breaker: "control", "second-review": "A" },
 			harness: "codex",
 			role: "reviewing",
 			pulls: [3],
@@ -454,9 +454,9 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 test("one design per A/B sizes each arm by its share, matching the readout's ~685 per arm at 50/50", () => {
 	const even = { ...syntheticWriter, arms: syntheticWriter.arms.map((a) => ({ ...a, share: 128 })) };
 	expect(targets(even)).toEqual({ A: 686, B: 686 });
-	const [down, up, control] = REVIEW_SHIFT.arms;
+	const [down, control] = REVIEW_SHIFT.arms;
 	const smaller = { ...down, share: 32 },
-		larger = { ...up, share: 96 };
+		larger = { arm: "up", share: 96, label: "One rung up" };
 	const low = targets({ ...REVIEW_SHIFT, arms: [control, smaller] });
 	const high = targets({ ...REVIEW_SHIFT, arms: [control, larger] });
 	expect(targets({ ...REVIEW_SHIFT, arms: [smaller, larger, control] })).toEqual({
@@ -607,8 +607,8 @@ test("historical writer arms and restarted seats retain the first assignment per
 			`SELECT effort, experiments FROM ui_reviewer_pulls WHERE repository = '${REPOSITORY}' AND number = 3 ORDER BY effort`,
 		),
 	).toEqual([
-		{ effort: "high", experiments: { "review-shift": "up", breaker: "control", "second-review": "A" } },
-		{ effort: "medium", experiments: { "review-shift": "up", breaker: "control", "second-review": "A" } },
+		{ effort: "high", experiments: { "review-shift-down": "down", breaker: "control", "second-review": "A" } },
+		{ effort: "medium", experiments: { "review-shift-down": "down", breaker: "control", "second-review": "A" } },
 	]);
 });
 
@@ -623,7 +623,7 @@ test("concurrent review draws collapse restarts", async () => {
 		output_format_json_quote_64bit_integers: "0",
 	});
 	const arm = (cell: string) => arms.find((r) => r.cell === cell);
-	expect(arm("arm:review-shift:up")).toMatchObject({
+	expect(arm("arm:review-shift-down:down")).toMatchObject({
 		prs: 1,
 		rounds: 2,
 		findings_per_pr: 4,
@@ -633,7 +633,7 @@ test("concurrent review draws collapse restarts", async () => {
 		per_pr_usd: 1,
 		fixed_pct: 100,
 	});
-	expect(arm("arm:review-shift:nominal")).toBeUndefined();
+	expect(arm("arm:review-shift-down:nominal")).toBeUndefined();
 	expect(arm("arm:second-review:A")).toMatchObject({
 		prs: 1,
 		rounds: 2,
@@ -646,7 +646,7 @@ test("concurrent review draws collapse restarts", async () => {
 		unique_per_pr: 2,
 		missed_bugs: 1,
 	});
-	expect((await data("cellPulls", { cell: "arm:review-shift:up" })).map((x) => x.number)).toEqual([3]);
+	expect((await data("cellPulls", { cell: "arm:review-shift-down:down" })).map((x) => x.number)).toEqual([3]);
 });
 
 test("reviewer experiment readout includes advising sessions on the PR", async () => {

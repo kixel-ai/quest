@@ -325,11 +325,19 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	});
 	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
 	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
-	expect(tree.run("models", "L", "--role", "advice", "--arm", "A", "--cohort", "l-astra-medium").code).toBe(2);
+	expect(tree.run("models", "L", "--role", "advice", "--arm", "A", "--cohort", "l-astra-medium-75").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
-	for (const ended of ["xs-astra-low", "s-neon-writer", "s-neon-opus", "s-neon-astra", "m-neon-writer"])
+	for (const ended of [
+		"xs-astra-low",
+		"s-neon-writer",
+		"s-neon-opus",
+		"s-neon-astra",
+		"m-neon-writer",
+		"l-astra-medium",
+		"xl-astra-high",
+	])
 		expect(arm("XS", "B", ended)).toMatchObject({
 			code: 2,
 			stderr: expect.stringContaining(`cohort ${ended} has ended`),
@@ -339,17 +347,17 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 		stdout: "codex\tgpt-6.3-astra\tlow\n",
 		stderr: "",
 	});
-	expect(arm("S", "A", "l-astra-medium")).toEqual({
+	expect(arm("S", "A", "l-astra-medium-75")).toEqual({
 		code: 0,
 		stdout: "codex\tgpt-6.3-astra\thigh\n",
 		stderr: "",
 	});
-	expect(arm("L", "B", "l-astra-medium")).toEqual({
+	expect(arm("L", "B", "l-astra-medium-75")).toEqual({
 		code: 0,
 		stdout: "codex\tgpt-6.3-astra\tmedium\n",
 		stderr: "",
 	});
-	expect(arm("XL", "B", "xl-astra-high")).toEqual({
+	expect(arm("XL", "B", "xl-astra-high-75")).toEqual({
 		code: 0,
 		stdout: "codex\tgpt-6.3-astra\thigh\n",
 		stderr: "",

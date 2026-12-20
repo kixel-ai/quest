@@ -422,7 +422,8 @@ export {
 	WRITER_EXPERIMENTS,
 	REVIEW_SHIFT,
 	CLAUDE_ASK,
-	XL_OPUS_XHIGH,
+	REVIEW_ASTRA_EFFORT,
+	DISPUTE_MEDIUM,
 	EARLY_ADVISE,
 	drawExperiment,
 } from "./experiments";

@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
 	CLAUDE_ASK,
+	DISPUTE_MEDIUM,
 	EARLY_ADVISE,
-	XL_OPUS_XHIGH,
+	REVIEW_ASTRA_EFFORT,
 	drawExperiment,
 	EXPERIMENTS,
 	WRITER_EXPERIMENTS,
@@ -47,6 +48,7 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 		new Set<number>(),
 		new Set<number>(),
 		new Set<number>(),
+		new Set<number>(),
 	] as const;
 	for (let i = 0; seen.some((s) => s.size < 256); i++) {
 		const path = `quest/m1/π-${i}.md`,
@@ -56,19 +58,16 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 		if (!seen[0].has(writer))
 			for (const size of SIZES) {
 				const { arm } = questWriters(parse(path, `# [${size}] Test\n`));
-				expect(arm).toBe(
-					WRITER_EXPERIMENTS.some((experiment) => experiment.sizes[0] === size)
-						? writer < 64
-							? "B"
-							: "A"
-						: null,
-				);
+				const experiment = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === size);
+				const threshold = experiment?.arms.find((each) => each.arm === "B")?.share;
+				expect(arm).toBe(threshold === undefined ? null : writer < threshold ? "B" : "A");
 			}
-		expect(reviewShift(key).shift).toBe(review < 64 ? -1 : review < 128 ? 1 : 0);
+		expect(reviewShift(key).shift).toBe(review < 64 ? -1 : 0);
 		for (const [pilot, prefix, threshold, bytes] of [
 			[CLAUDE_ASK, "claude-ask", 64, seen[2]],
-			[XL_OPUS_XHIGH, "xl-opus-xhigh", 64, seen[3]],
-			[EARLY_ADVISE, "early-advise", 192, seen[4]],
+			[REVIEW_ASTRA_EFFORT, "review-astra-effort", 192, seen[3]],
+			[DISPUTE_MEDIUM, "dispute-medium", 192, seen[4]],
+			[EARLY_ADVISE, "early-advise", 192, seen[5]],
 		] as const) {
 			const digest = byte(`${prefix}:${key}`);
 			expect(drawExperiment(pilot, key)).toBe(digest < threshold ? "B" : "A");
@@ -93,10 +92,8 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 		for (const { arm } of experiment.arms) {
 			const entry = models[arm];
 			expect(HARNESSES).toContain(entry.harness);
-			expect(entry).toMatchObject({
-				model: expect.stringMatching(/.+/),
-				effort: expect.stringMatching(/.+/),
-			});
+			expect(entry.model).toMatch(/.+/);
+			expect(entry.effort).toMatch(/.+/);
 		}
 	}
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());

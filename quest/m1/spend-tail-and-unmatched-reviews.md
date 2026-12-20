@@ -4,7 +4,7 @@
 
 Quantify and fix what drives the `$2,665/week` of top-level `reviewing` sessions missing from `v_review_rounds`, and surface runaway 15–40h non-PR/coordinator sessions (`$75–$475` each) via an informational `/api/health` check (`ok: true`) and coordinator rotation signal grounded in ClickHouse session distributions.
 
-Non-goals: changing per-size PR review model ladders (owned by [model-check.md](/quest/m1/model-check.md)) or concluding the `claude-ask` / `xl-opus-xhigh` pilots (owned by [claude-review-readout.md](/quest/m1/experiments/claude-review-readout.md)).
+Non-goals: changing per-size PR review model ladders (owned by [model-check.md](/quest/m1/model-check.md)) or concluding the `claude-ask` pilot (owned by [claude-review-readout.md](/quest/m1/experiments/claude-review-readout.md)).
 
 ## Plan
 

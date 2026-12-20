@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
 import { questExecutable } from "./program";
 import { type QuotaDependencies, quotaPass } from "./quota";
@@ -180,6 +181,8 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, backfi
 	);
 	await step(() => quotaPass(deps));
 	await step(() => hostLogsPass(deps));
+	// Refresh the local runaway-session snapshot for Stop-hook rotation notices without affecting flush status.
+	await runawaySessionSignal(deps.env, deps.fetch, deps.now()).catch(() => null);
 	return ok;
 }
 

@@ -12,6 +12,7 @@ import { type Repository, programName, questCommand, shellScript, simpleCommands
 import { version } from "./version";
 import { type StopInput, attended, broken, checkoutRoot, questRoot, runningTasks, standaloneCommand } from "./rules";
 import { stubFindings } from "./setup";
+import { isCachedRunawaySession } from "./health";
 import { CONTEXT } from "./skills";
 import { languageContext } from "./context";
 import { queue } from "./send";
@@ -427,6 +428,14 @@ export interface HookDependencies {
 	flush?: () => void;
 }
 
+/** Codex-only exec guidance keeping long builds/tests from burning model turns on 1s empty write_stdin polls. */
+export const CODEX_POLL_RULE =
+	"Codex shell waits: for long-running commands (`quest gate`, builds, tests, `quest review`, `quest wait`), pass a long `yield_time_ms` (e.g. `60000`–`300000`) to `exec_command` and `write_stdin`, or loop `write_stdin` inside one `exec` script until the command outputs or exits; never burn separate model turns polling with `yield_time_ms: 1000`.";
+
+/** Stop-hook notice alerting a session that crossed the 7-day p98 runaway-session spend threshold. */
+export const RUNAWAY_ROTATION_NOTICE =
+	"quest: this session crossed the 7-day p98 spend threshold (runaway-sessions rotate); wrap up, hand off state, and rotate to a fresh session.";
+
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
 const BLOCK_ON_TASKS =
 	"Use the harness's wait to finish each command, or stop it if you no longer need the result, then end your turn. A subagent's background commands stop when it ends. A shell watcher holds incoming messages until its command returns.";
@@ -468,8 +477,19 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
 			}
+			const harness = deps.codex === true ? "codex" : "claude";
 			const languages = deps.codex ? languageContext(root) : "";
-			const context = languages === "" ? `${CONTEXT}${note}` : `${CONTEXT}${note}\n${languages}`;
+			const runaway =
+				event === "SessionStart" &&
+				typeof value.session_id === "string" &&
+				isCachedRunawaySession(deps.env, harness, value.session_id);
+			const parts = [
+				`${CONTEXT}${note}`,
+				...(deps.codex ? [CODEX_POLL_RULE] : []),
+				...(languages === "" ? [] : [languages]),
+				...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
+			];
+			const context = parts.join("\n");
 			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
 			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
 			const id =
@@ -481,7 +501,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			let kept: string | null = null;
 			if (typeof id === "string" && typeof value.transcript_path === "string")
 				try {
-					keepStart(root, deps.codex === true ? "codex" : "claude", id, value.transcript_path, deps.env);
+					keepStart(root, harness, id, value.transcript_path, deps.env);
 				} catch (error) {
 					kept = `quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`;
 				}
@@ -497,21 +517,28 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				value.tool_input === null
 			)
 				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
-			const respond = (result: object | undefined) =>
-				result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+			const deny = (permissionDecisionReason: string) =>
+				JSON.stringify({
+					hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason },
+				});
 			if (value.tool_name === (deps.codex ? CODEX_DELEGATE : CLAUDE_DELEGATE))
-				return delegationDenied(value.cwd, value.tool_input, deps.env)
-					? respond({ permissionDecision: "deny", permissionDecisionReason: DELEGATION_REASON })
-					: "";
+				return delegationDenied(value.cwd, value.tool_input, deps.env) ? deny(DELEGATION_REASON) : "";
+			const respond = (result: object | undefined) => {
+				const harness = deps.codex ? "codex" : "claude";
+				if (typeof value.session_id === "string" && isCachedRunawaySession(deps.env, harness, value.session_id))
+					result = { ...result, additionalContext: RUNAWAY_ROTATION_NOTICE };
+				return result === undefined
+					? ""
+					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+			};
 			if (questRoot(value.cwd) !== null) {
 				const rules = broken({ tool: value.tool_name, input: value.tool_input });
-				if (rules.length)
-					return respond({ permissionDecision: "deny", permissionDecisionReason: rules.join("\n") });
+				if (rules.length) return deny(rules.join("\n"));
 				if (deps.codex && value.tool_name === "Bash" && typeof value.tool_input.command === "string")
 					return respond(codexRoute(value.tool_input, value.tool_input.command, value.session_id, deps.env));
 			}
 			// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
-			return deps.codex ? "" : respond(claudeRoute(value));
+			return deps.codex ? respond(undefined) : respond(claudeRoute(value));
 		}
 		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.
 		case "PostToolUse":
@@ -829,5 +856,7 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 			`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
 		];
 	}
+	if (value.hook_event_name === "Stop" && isCachedRunawaySession(deps.env, harness, session))
+		notices = [...notices, RUNAWAY_ROTATION_NOTICE];
 	return notices.length ? JSON.stringify({ systemMessage: notices.join("\n") }) : "";
 }

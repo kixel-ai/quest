@@ -39,14 +39,14 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(higher("L", "M")).toBe("L");
 	expect(higher("M", "XL")).toBe("XL");
 
-	// Each level seats two reviewers (Codex + Claude first), with Antigravity Neon third as backup; primary efforts rise strictly.
+	// Each level seats two reviewers (Codex + Claude first), with Antigravity Neon medium third as backup; efforts never weaken.
 	const named = (models: readonly Model[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(SIZES.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
 		["XS", 2, ["codex gpt-6.3-astra low", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
-		["S", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
-		["M", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
-		["L", 2, ["codex gpt-6.3-astra high", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
-		["XL", 2, ["codex gpt-6.3-astra xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
+		["S", 2, ["codex gpt-6.3-astra low", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
+		["M", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 high", "agy gemini-4-neon medium"]],
+		["L", 2, ["codex gpt-6.3-astra medium", "claude claude-opus-5-5 high", "agy gemini-4-neon medium"]],
+		["XL", 2, ["codex gpt-6.3-astra high", "claude claude-opus-5-5 high", "agy gemini-4-neon medium"]],
 	]);
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
@@ -57,13 +57,12 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		expect(models.map((e) => e.model)).toEqual(["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-neon"]);
 		expect(models.map((e) => e.model)).not.toContain("claude-sonnet-5-5");
 		if (i === 0) continue;
-		// No seat weakens and at least one primary seat strengthens.
+		// No seat weakens as PR size increases.
 		const [codex, claude, agy] = models;
 		const [lowerCodex, lowerClaude, lowerAgy] = REVIEWS[SIZES[i - 1]!].models;
 		expect(rank(codex!)).toBeGreaterThanOrEqual(rank(lowerCodex!));
 		expect(rank(claude!)).toBeGreaterThanOrEqual(rank(lowerClaude!));
 		expect(rank(agy!)).toBeGreaterThanOrEqual(rank(lowerAgy!));
-		expect(rank(codex!) + rank(claude!)).toBeGreaterThan(rank(lowerCodex!) + rank(lowerClaude!));
 	}
 
 	// Neon fills the second seat when either primary cannot run; two harnesses down leaves one seat empty (outage).
@@ -80,20 +79,19 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	}
 	expect(seated("XL", () => true)).toEqual(["gpt-6.3-astra", "claude-opus-5-5"]);
 
-	// A quarter of PRs review a rung down and a quarter a rung up, drawn per PR so every round of it draws the same.
+	// A quarter of PRs review a rung down and three quarters stay nominal, drawn per PR so every round draws the same.
 	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
 	const share = (shift: number) => pulls.filter((pull) => reviewShift(pull).shift === shift).length / pulls.length;
 	for (const [shift, expected] of [
 		[-1, 0.25],
-		[1, 0.25],
-		[0, 0.5],
+		[0, 0.75],
 	] as const) {
 		expect(Math.abs(share(shift) - expected)).toBeLessThan(0.03);
 	}
-	// The first byte of sha256("review:<PR>"), as `sha256sum` gives it: #1002's 0x0c moves down, acme/widget#6's
-	// 0x71 up, and #999's 0xb2 stays.
+	// The first byte of sha256("review:<PR>"), as `sha256sum` gives it: #1002's 0x0c moves down, and acme/widget#6's
+	// 0x71 and #999's 0xb2 stay nominal.
 	expect(reviewShift("kixel-ai/quest#1002").shift).toBe(-1);
-	expect(reviewShift("acme/widget#6").shift).toBe(1);
+	expect(reviewShift("acme/widget#6").shift).toBe(0);
 	expect(reviewShift("kixel-ai/quest#999").shift).toBe(0);
 	expect(SIZES.map((level) => [shifted(level, -1), shifted(level, 1)])).toEqual([
 		["XS", "S"],
@@ -109,9 +107,10 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		return `${harness} ${model} ${effort}`;
 	};
 	expect(at("XS", none)).toBe("codex gpt-6.3-astra low");
-	expect(at("S", none)).toBe("codex gpt-6.3-astra medium");
-	expect(at("L", none)).toBe("codex gpt-6.3-astra high");
-	expect(at("XL", none)).toBe("codex gpt-6.3-astra xhigh");
+	expect(at("S", none)).toBe("codex gpt-6.3-astra low");
+	expect(at("M", none)).toBe("codex gpt-6.3-astra medium");
+	expect(at("L", none)).toBe("codex gpt-6.3-astra medium");
+	expect(at("XL", none)).toBe("codex gpt-6.3-astra high");
 
 	// The writer's own model may review: Opus's and Astra's work keep each level's first entry.
 	const byOpus = authored({}, ["claude-opus-5-5"]);
@@ -138,14 +137,14 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(outrankable("claude-sonnet-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.
 	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" }, () => false)).toEqual({
-		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "high" },
+		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "medium" },
 		at: 0,
 	});
 	// A saved session spelled another way is still the excluded model.
 	expect(
 		authored({ exclude: ["gpt-6.2-astra"] })({ harness: "codex", model: "openai/gpt-6.2-astra", effort: "medium" }),
 	).toBe(true);
-	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.3-astra medium");
+	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.3-astra low");
 	// --exclude-model avoids every model weaker than one it names too.
 	const sonnet = { harness: "claude" as const, model: "claude-sonnet-5-5", effort: "high" };
 	expect(authored({ exclude: ["claude-opus-5-5"] })(sonnet)).toBe(true);
@@ -304,14 +303,14 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.stdout).toMatch(/^size L quest\/m0\/big.md\n/);
-	expect(result.stdout).toContain("\nreviewer codex gpt-6.3-astra high\n");
+	expect(result.stdout).toContain("\nreviewer codex gpt-6.3-astra medium\n");
 	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 
 	// --size overrides the quest's, though never below the level the branch already reviewed at, even with --new.
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
 	expect(sized.stdout).toMatch(/^size S --size\n/);
 	expect(sized.stdout).toContain("\nlevel L held\n");
-	expect(sized.stdout).toContain("\nreviewer codex gpt-6.3-astra high\n");
+	expect(sized.stdout).toContain("\nreviewer codex gpt-6.3-astra medium\n");
 	expect(sized.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 	const invalid = await quest("--root", s.repo, "review", "--size", "XXL", "--new");
 	expect(invalid.code).not.toBe(0);
@@ -474,12 +473,12 @@ fakes.each([
 	[
 		"reset",
 		"gpt-6.3-astra",
-		`too few level M reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets ${codexReset}), gemini-4-neon high (agy is not installed`,
+		`too few level M reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets ${codexReset}), gemini-4-neon medium (agy is not installed`,
 	],
 	[
 		"unknown",
 		"claude-opus-5-5",
-		"too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit; resets unknown), gemini-4-neon high (agy is not installed",
+		"too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit; resets unknown), gemini-4-neon medium (agy is not installed",
 	],
 ] as const)(
 	"a usage limit on either seat without the backup exits 3 with its reset, and records no round (%s on %s)",
@@ -518,7 +517,7 @@ agyFakes(
 		const result = await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
 		expect(result.rounds.map((r) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual([
 			"codex gpt-6.3-astra medium",
-			"agy gemini-4-neon high",
+			"agy gemini-4-neon medium",
 		]);
 		expect(result.skipped).toEqual([
 			expect.objectContaining({
@@ -537,7 +536,7 @@ agyFakes(
 			expect.objectContaining({
 				harness: "agy",
 				session: "conversation-1",
-				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "high", input: 1000 }),
+				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "medium", input: 1000 }),
 			}),
 		);
 	},
@@ -807,7 +806,7 @@ agyFakes("an Antigravity throttle's retry delay is waited out in-process, and a 
 	stubEnv("FAKE_LIMITED", "throttle");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("gemini-4-neon high (agy hit a rate limit; resets ");
+	expect(result.stderr).toContain("gemini-4-neon medium (agy hit a rate limit; resets ");
 	// One launch and three retries before the seat is given up.
 	const agy = () => s.calls().filter((c) => c.argv.includes("gemini-4-neon")).length;
 	expect(agy()).toBe(4);
@@ -825,7 +824,7 @@ agyFakes("a primary at its limit and Antigravity at its subscription quota exit 
 	expect(result.stderr).toContain(
 		"error: too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit",
 	);
-	const reset = /gemini-4-neon high \(agy hit its usage limit; resets (\S+)\)/.exec(result.stderr)?.[1];
+	const reset = /gemini-4-neon medium \(agy hit its usage limit; resets (\S+)\)/.exec(result.stderr)?.[1];
 	expect(Date.parse(reset ?? "") - Date.now()).toBeGreaterThan(54 * 3_600_000);
 });
 
@@ -839,7 +838,7 @@ agyFakes(
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code).toBe(3);
 		expect(result.stderr).toContain(
-			"error: too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit; resets unknown), gemini-4-neon high (",
+			"error: too few level M reviewers could run: claude-opus-5-5 high (claude hit its usage limit; resets unknown), gemini-4-neon medium (",
 		);
 		expect(result.stderr).toContain("printed no result");
 	},

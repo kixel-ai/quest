@@ -2,7 +2,7 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import { XL_OPUS_XHIGH, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core";
+import { REVIEW_ASTRA_EFFORT, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
@@ -78,38 +78,44 @@ export interface Ladder<T extends Model = Model> {
 /**
  * The review ladder: every level seats two reviewers of different families, Codex and Claude first, with Antigravity
  * Neon third as a backup when either primary seat cannot run (missing, logged out, or at its usage limit); fewer than
- * two runnable models is still an outage. M upgrades the cheaper Opus seat before L upgrades Astra, and Opus defaults to
- * `high` for reviews (`xhigh` `/code-review` runs burned disproportionate Claude quota). Neon has very low refute
- * rates but lower recall than Opus, so it fills a seat only on fallback. Most of Sonnet's findings were refuted, so
- * it never reviews.
+ * two runnable models is still an outage. M upgrades the cheaper Opus seat to `high` (`xhigh` `/code-review` runs
+ * burned disproportionate quota), Astra stays one rung leaner on S/L/XL where `high`/`xhigh` reviews cost 5–10× Opus
+ * per subscription dollar without cutting escapes, and Neon backup stays at `medium` where `high` burned 10–15× Opus
+ * with ~20% escapes. Most of Sonnet's findings were refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
-	S: { seats: 2, models: [astra("medium"), opus("medium"), neon("medium")] },
-	M: { seats: 2, models: [astra("medium"), opus("high"), neon("high")] },
-	L: { seats: 2, models: [astra("high"), opus("high"), neon("high")] },
-	XL: { seats: 2, models: [astra("xhigh"), opus("high"), neon("high")] },
+	S: { seats: 2, models: [astra("low"), opus("medium"), neon("medium")] },
+	M: { seats: 2, models: [astra("medium"), opus("high"), neon("medium")] },
+	L: { seats: 2, models: [astra("medium"), opus("high"), neon("medium")] },
+	XL: { seats: 2, models: [astra("high"), opus("high"), neon("medium")] },
 };
 
-/** The treatment seat advertised to reviewer hosts. */
-export const XL_OPUS = opus("xhigh");
+/** Prior higher Astra review efforts kept as the 25% control arm of `REVIEW_ASTRA_EFFORT` and advertised to reviewer hosts. */
+export const CONTROL_REVIEW_ASTRA: Partial<Record<Size, ReviewModel>> = {
+	S: astra("medium"),
+	L: astra("high"),
+	XL: astra("xhigh"),
+};
 
-/** Apply the effort pilot to the effective ladder before ranking and choosing seats. */
+/** Apply the Astra effort A/B to the effective ladder before ranking and choosing seats. */
 export function reviewLadder(level: Size, key?: string) {
 	const ladder = REVIEWS[level];
-	const xl = key && XL_OPUS_XHIGH.sizes.includes(level) ? drawExperiment(XL_OPUS_XHIGH, key) : undefined;
-	if (xl !== "B") return { ladder, xl };
-	const models = ladder.models.map((entry) => (entry.harness === "claude" ? XL_OPUS : entry));
-	return { ladder: { ...ladder, models }, xl };
+	const astraArm =
+		key && REVIEW_ASTRA_EFFORT.sizes.includes(level) ? drawExperiment(REVIEW_ASTRA_EFFORT, key) : undefined;
+	const control = CONTROL_REVIEW_ASTRA[level];
+	if (astraArm !== "A" || !control) return { ladder, astraArm };
+	const models = ladder.models.map((entry) => (entry.harness === "codex" ? control : entry));
+	return { ladder: { ...ladder, models }, astraArm };
 }
 
-/** How many rungs a PR's review moves from its nominal level, to measure the rungs beside it. */
+/** How many rungs a PR's review moves from its nominal level, to measure the rung below it. */
 export type Shift = -1 | 0 | 1;
 
 /** Draw once per PR across rounds and hosts. */
 export function reviewShift(key: string) {
 	const arm = drawExperiment(REVIEW_SHIFT, key);
-	return { key, arm, shift: ({ down: -1, nominal: 0, up: 1 } as const)[arm] };
+	return { key, arm, shift: ({ down: -1, nominal: 0 } as const)[arm] };
 }
 
 /** `level` moved `shift` rungs, held within XS..XL. */
@@ -148,8 +154,8 @@ type Writer = (typeof WRITER_EXPERIMENTS)[number];
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
 export const WRITER_MODELS = {
 	"xs-astra-effort": { A: WRITERS.XS[0]!, B: astra("low") },
-	"l-astra-medium": { A: WRITERS.L[0]!, B: astra("medium") },
-	"xl-astra-high": { A: WRITERS.XL[0]!, B: astra("high") },
+	"l-astra-medium-75": { A: WRITERS.L[0]!, B: astra("medium") },
+	"xl-astra-high-75": { A: WRITERS.XL[0]!, B: astra("high") },
 } satisfies { [E in Writer as E["id"]]: Record<E["arms"][number]["arm"], Model> };
 
 /**

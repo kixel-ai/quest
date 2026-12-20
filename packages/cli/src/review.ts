@@ -37,8 +37,9 @@ import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
 	CLAUDE_ASK,
+	DISPUTE_MEDIUM,
 	EARLY_ADVISE,
-	XL_OPUS_XHIGH,
+	REVIEW_ASTRA_EFFORT,
 	REVIEW_SHIFT,
 	drawExperiment,
 	SIZES,
@@ -1711,6 +1712,9 @@ export function codexFlags(context: Context): string[] {
 		// turn with its connection error, which reports the seat as out.
 		"-c",
 		"features.unbounded_connection_retries=false",
+		// Allow long blocking waits inside Codex unified exec instead of short empty-stdin polling loops.
+		"-c",
+		"background_terminal_max_timeout=300000",
 		...(context.tools === "" ? CODEX_NO_TOOLS : []),
 		...(process.platform === "win32" ? CODEX_WINDOWS_SANDBOX : []),
 		"-m",
@@ -5069,7 +5073,7 @@ async function reviewHead(
 		};
 	}
 
-	const { ladder, xl } = reviewLadder(level, auto && options.effort === undefined ? draw?.key : undefined);
+	const { ladder, astraArm } = reviewLadder(level, auto && options.effort === undefined ? draw?.key : undefined);
 	const lineup = seating(level, options, avoided, ladder);
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
@@ -5096,6 +5100,9 @@ async function reviewHead(
 		return seated;
 	};
 	const earlyAdviseArm = auto && draw ? drawExperiment(EARLY_ADVISE, draw.key) : undefined;
+	const disputeArm =
+		auto && draw && DISPUTE_MEDIUM.sizes.includes(level) ? drawExperiment(DISPUTE_MEDIUM, draw.key) : undefined;
+	const astraModel = ladder.models.find((each) => each.harness === "codex")?.model;
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
 	const routing = (entry: ReviewModel, opening: Opening): Routing => ({
@@ -5107,10 +5114,13 @@ async function reviewHead(
 			experiments: {
 				[REVIEW_SHIFT.id]: draw.arm,
 				...(earlyAdviseArm && { [EARLY_ADVISE.id]: earlyAdviseArm }),
-				...(entry.harness === "claude" && {
-					...(xl && { [XL_OPUS_XHIGH.id]: xl }),
-					...("full" in opening && { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, draw.key) }),
-				}),
+				...(disputeArm && { [DISPUTE_MEDIUM.id]: disputeArm }),
+				...(entry.harness === "codex" &&
+					astraArm &&
+					astraModel &&
+					sameModel(entry.model, astraModel) && { [REVIEW_ASTRA_EFFORT.id]: astraArm }),
+				...(entry.harness === "claude" &&
+					"full" in opening && { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, draw.key) }),
 			},
 		}),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
@@ -5242,6 +5252,7 @@ async function reviewHead(
 					level,
 					manual: manualBranch,
 					trigger,
+					disputeMedium: disputeArm === "B",
 					signal: options.signal,
 				},
 				seats,
@@ -5603,6 +5614,7 @@ async function crossCheck(
 		level: Size;
 		manual: boolean;
 		trigger: AdviceTrigger | null;
+		disputeMedium?: boolean;
 		signal: AbortSignal | undefined;
 	},
 	seats: Seat[],
@@ -5771,9 +5783,10 @@ async function crossCheck(
 	const start = Date.now();
 	if (shared.trigger === null) {
 		// Outside an eligible advisor trigger, disputes run a focused ruling-only tiebreaker without whole-PR advice.
+		const tiebreakers = shared.disputeMedium ? ADVICE.S.models : ADVICE[shared.level].models;
 		let answer: Answer<ReturnType<typeof parseDispute>, Model>;
 		try {
-			answer = await question(ADVICE[shared.level].models, {
+			answer = await question(tiebreakers, {
 				schema: DISPUTE_SCHEMA,
 				prompt: disputePrompt({ context, disputes, responses }),
 				who: "tiebreaker",

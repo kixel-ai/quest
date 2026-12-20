@@ -8,11 +8,11 @@ Each milestone, audit `quest`'s built-in model tables (`packages/cli/src/models.
 
 Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December frozen trials and baselines stay in git history and the [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)).
 
-Current ladders in `packages/cli/src/models.ts` (as of 2026-12-17, calibrated for $200/mo subscriptions):
+Current ladders in `packages/cli/src/models.ts` (2026-12-20):
 
-- **`WRITERS`** use Astra 6.3 first at every size (XS–M medium, L high, XL xhigh). Opus 5.5 and Neon cover outages and quota limits. Effort pilots lower Astra's effort on 25% of XS quests to low (`xs-astra-effort`), L to medium (`l-astra-medium`), and XL to high (`xl-astra-high`).
-- **`REVIEWS` (`XS`–`XL`, 2 cross-family seats, Neon backup 3rd, `±1` `reviewShift` exploration):** `XS`: Astra 6.3 low + Opus med (fallback Neon med); `S`: Astra 6.3 med + Opus med (fallback Neon med); `M`: Astra 6.3 med + Opus high (fallback Neon high); `L`: Astra 6.3 high + Opus high (fallback Neon high); `XL`: Astra 6.3 xhigh + Opus high (fallback Neon high).
-- **`ADVICE`** (also the review tiebreaker): Neon → Fable (`XS`/`S`: Neon med, Fable high; `M`-`XL`: Neon high, Fable xhigh). Pre-start `quest advise --quest` was removed on 2026-12-15.
+- **Writers** start with Astra 6.3 (XS–M medium, L high, XL xhigh). Opus 5.5 and Neon cover outages and quota limits. Effort pilots lower 25% of XS quests to low (`xs-astra-effort`), 75% of L to medium (`l-astra-medium-75`), and 75% of XL to high (`xl-astra-high-75`).
+- **Reviews** draw one rung down on 25% of PRs. Astra runs low for XS/S, medium for M/L and high for XL, with 25% of S/L/XL retaining the next higher effort. Opus runs medium for XS/S and high for M–XL. Neon backs up either seat at medium.
+- **Advice** runs Neon then Fable at medium for XS/S and high for M–XL. Ruling-only disputes use medium effort on 75% of M–XL PRs.
 
 What to check each milestone:
 

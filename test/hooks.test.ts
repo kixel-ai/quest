@@ -16,9 +16,11 @@ import {
 	CLAUDE_HOOKS,
 	CODEX_HOOKS,
 	CODEX_HOOK_COMMAND,
+	CODEX_POLL_RULE,
 	CONTEXT_LIMIT,
 	HOOK_COMMAND,
 	PACKS_HOOK_COMMAND,
+	RUNAWAY_ROTATION_NOTICE,
 	type Target,
 	hookState,
 	agyHook,
@@ -27,6 +29,7 @@ import {
 	setup,
 	targets,
 } from "../packages/cli/src/hooks";
+import { cacheRunawaySessions } from "../packages/cli/src/health";
 import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../packages/cli/src/rules";
 import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
@@ -327,7 +330,7 @@ test.each(["SessionStart", "SubagentStart"])(
 		});
 		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(CONTEXT);
 		expect(JSON.parse(hook(input, { env: {}, codex: true })).hookSpecificOutput.additionalContext).toBe(
-			`${CONTEXT}\n${packs}`,
+			`${CONTEXT}\n${CODEX_POLL_RULE}\n${packs}`,
 		);
 		expect(hook({ ...input, cwd: checkout(null) }, { env: {}, packs: true })).toBe("");
 	},
@@ -1091,4 +1094,62 @@ test("quest context prints the rules for a hookless harness, lists its packs, an
 	expect(missing.code).toBe(2);
 	expect(missing.stderr).toContain("no context pack named nope");
 	expect(run("--root", root, "context", "--list", "rust").stderr).toContain("--list takes no names");
+});
+
+test("Stop hook emits a rotation notice when the session is cached as runaway and ignores stale or other sessions", () => {
+	const dir = tempDir();
+	const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state") };
+	const cwd = initRepository();
+	writeFileSync(join(cwd, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	const transcript = join(dir, "rollout.jsonl");
+	writeFileSync(transcript, "");
+	const stop = {
+		hook_event_name: "Stop",
+		cwd,
+		session_id: "sess-runaway",
+		transcript_path: transcript,
+		turn_id: "t1",
+	};
+
+	// Uncached: no rotation notice.
+	expect(hook(stop, { env, codex: true })).toBe("");
+	const pre = {
+		hook_event_name: "PreToolUse",
+		cwd,
+		session_id: "sess-runaway",
+		tool_name: "Bash",
+		tool_input: { command: "echo hi" },
+	};
+	expect(hook(pre, { env, codex: true })).toBe("");
+
+	// Cached fresh: delivers the notice to the model (PreToolUse + resumed SessionStart additionalContext)
+	// and to the human (Stop systemMessage), and never to another session.
+	cacheRunawaySessions(env, { count: 1, sessions: [{ harness: "codex", session: "sess-runaway" }] });
+	const warned = JSON.parse(hook(stop, { env, codex: true })) as { systemMessage: string };
+	expect(warned.systemMessage).toContain(RUNAWAY_ROTATION_NOTICE);
+	expect(hook({ ...stop, session_id: "sess-other" }, { env, codex: true })).toBe("");
+	const preWarned = JSON.parse(hook(pre, { env, codex: true })) as {
+		hookSpecificOutput: { hookEventName: string; additionalContext: string };
+	};
+	expect(preWarned.hookSpecificOutput).toEqual({
+		hookEventName: "PreToolUse",
+		additionalContext: RUNAWAY_ROTATION_NOTICE,
+	});
+	expect(hook({ ...pre, session_id: "sess-other" }, { env, codex: true })).toBe("");
+	const resumed = JSON.parse(
+		hook(
+			{ hook_event_name: "SessionStart", cwd, session_id: "sess-runaway", source: "resume" },
+			{ env, codex: true },
+		),
+	) as { hookSpecificOutput: { additionalContext: string } };
+	expect(resumed.hookSpecificOutput.additionalContext).toContain(RUNAWAY_ROTATION_NOTICE);
+
+	// Stale cache (>2h old): ignored.
+	cacheRunawaySessions(
+		env,
+		{ count: 1, sessions: [{ harness: "codex", session: "sess-runaway" }] },
+		Date.now() - 3 * 60 * 60_000,
+	);
+	expect(hook(stop, { env, codex: true })).toBe("");
+	expect(hook(pre, { env, codex: true })).toBe("");
 });

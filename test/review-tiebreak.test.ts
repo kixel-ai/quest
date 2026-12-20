@@ -238,14 +238,14 @@ agyFakes(
 		expect(first.code, first.stderr).toBe(0);
 		const out = JSON.parse(first.stdout);
 		expect(out.next).toStartWith("next done");
-		// Neon answered at M's high effort with a focused ruling-only prompt (no commits or whole-PR advice).
+		// Neon answered at medium effort (DISPUTE_MEDIUM arm B on #7) with a focused ruling-only prompt (no commits or whole-PR advice).
 		const [ruling] = tiebreaks(s.calls());
-		expect(ruling!.argv.join(" ")).toContain("--model gemini-4-neon --effort high");
+		expect(ruling!.argv.join(" ")).toContain("--model gemini-4-neon --effort medium");
 		expect(ruling!.stdin).toContain("Refutation by the other reviewer: Checked src/lib.ts:2.");
 		expect(ruling!.stdin).not.toContain("<commits>");
 		expect(ruling!.stdin).not.toContain("<agreed-findings>");
 		expect(out.tiebreak).toMatchObject({
-			advisor: { harness: "agy", model: "gemini-4-neon", effort: "high" },
+			advisor: { harness: "agy", model: "gemini-4-neon", effort: "medium" },
 			verdict: null,
 			approaches: [],
 			recommendation: null,
@@ -662,10 +662,10 @@ agyFakes("a cross-check turn that crashes is a failed check, not a failed run", 
 });
 
 agyFakes("with no advice model able to run, a disputed finding stops the run as an outage", async () => {
-	// agy offline, and Fable high rejected.
+	// agy offline, and Fable rejected.
 	const { s, second } = await twoRounds(MEDIUM, {
 		FAKE_CROSS: JSON.stringify({ A1: "refute" }),
-		FAKE_FAILS: "agy,claude-fable-5-2:high",
+		FAKE_FAILS: "agy,claude-fable-5-2",
 		FAKE_OFFLINE: "1",
 		FAKE_REJECTED: "status",
 	});
@@ -1003,12 +1003,12 @@ async function mixedReview() {
 	const review = resizeReview();
 	const { run, acceptAtStall } = review;
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute" }));
-	expect(await acceptAtStall("S", [MEDIUM])).toContain("next done: the advisor accepted");
+	expect(await acceptAtStall("M", [MEDIUM])).toContain("next done: the advisor accepted");
 
-	// Only the second reviewer changes effort from S to M.
+	// Only the first reviewer changes effort from M to XL; the second replays its accepted round.
 	stubEnv("FAKE_CROSS", undefined);
 	stubEnv("FAKE_DISPOSITION", undefined);
-	const report = await run("M", [HIGH]);
+	const report = await run("XL", [HIGH]);
 	expect(report).toContain("next respond:");
 	return { ...review, report };
 }
@@ -1017,9 +1017,9 @@ agyFakes("a maintainer defers only the new finding after an advisor-accepted rou
 	const { github, run } = await mixedReview();
 	stubEnv("QUEST_USER_ASKED", "1");
 	const reason = "Defer the off-by-one fix.";
-	expect(await run("M", [], "--accept", reason)).toContain("next done: the maintainer accepted");
+	expect(await run("XL", [], "--accept", reason)).toContain("next done: the maintainer accepted");
 	const deferred = github.posts.at(-1)!.outcomes.filter((each) => each.outcome === "deferred");
-	expect(deferred).toMatchObject([{ harness: "claude", finding: 1, reason }]);
+	expect(deferred).toMatchObject([{ harness: "codex", finding: 1, reason }]);
 });
 
 agyFakes("a replayed acceptance leaves the first response number for the fresh reviewer", async () => {
@@ -1029,8 +1029,8 @@ agyFakes("a replayed acceptance leaves the first response number for the fresh r
 	expect(report).not.toContain("found nothing");
 	write(repo, ".tmp/responses.md", "1. Fixed the off-by-one.\n");
 	stubEnv("QUEST_USER_ASKED", "1");
-	const next = JSON.parse(await run("M", [], "--responses", join(repo, ".tmp/responses.md"), "--json"));
-	expect(next.rounds[1].earlier.findings).toMatchObject([{ number: 1, title: HIGH.title }]);
+	const next = JSON.parse(await run("XL", [], "--responses", join(repo, ".tmp/responses.md"), "--json"));
+	expect(next.rounds[0].earlier.findings).toMatchObject([{ number: 1, title: HIGH.title }]);
 });
 
 agyFakes("an unattested advisor accept uploads real rounds as findings open and commits no acceptance", async () => {
@@ -1294,9 +1294,9 @@ agyFakes("a 0-token agy 429 tiebreaker failover does not queue an incomplete agy
 
 agyFakes("a tiebreaker outage queues the spent cross-check and tiebreaker sessions", async () => {
 	const queued: Started[] = [];
-	// Neon's turn is cut off after spending tokens, and Fable high is logged out.
+	// Neon's turn is cut off after spending tokens, and Fable is logged out.
 	const { s, run } = await disputedRun(queued, {
-		FAKE_FAILS: "gemini-4-neon,claude-fable-5-2:high",
+		FAKE_FAILS: "gemini-4-neon,claude-fable-5-2",
 		FAKE_CUT: "1",
 		FAKE_LOGGED_OUT: "1",
 	});

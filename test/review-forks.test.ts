@@ -297,29 +297,29 @@ fakes(
 fakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const first = await quest("--root", s.repo, "review", "--json", "--size", "S");
+	const first = await quest("--root", s.repo, "review", "--json", "--size", "M");
 	expect(first.code, first.stderr).toBe(0);
 	const calls = s.calls().length;
-	const again = await quest("--root", s.repo, "review", "--json", "--size", "S");
+	const again = await quest("--root", s.repo, "review", "--json", "--size", "M");
 	expect(again.code, again.stderr).toBe(0);
 	expect(s.calls()).toHaveLength(calls);
 	const rounds: Round[] = JSON.parse(first.stdout).rounds;
-	expect(rounds.map((round) => round.effort)).toEqual(["medium", "medium"]);
+	expect(rounds.map((round) => round.effort)).toEqual(["medium", "high"]);
 	expect(JSON.parse(again.stdout).rounds).toEqual(
 		rounds.map((round: object) => ({ ...round, usage: [], unchanged: true })),
 	);
-	// M medium (level M) keeps Astra medium, whose passing round on this head stands, and seats Opus at high in a
-	// session of its own, since its effort changed, which reviews the head.
-	const resized = await quest("--root", s.repo, "review", "--json", "--size", "M");
+	// XL keeps Opus high, whose passing round on this head stands, and seats Astra at high in a session of its own,
+	// since its effort changed, which reviews the head.
+	const resized = await quest("--root", s.repo, "review", "--json", "--size", "XL");
 	expect(resized.code, resized.stderr).toBe(0);
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
 	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
-		["gpt-6.3-astra", "pick", true],
-		["claude-opus-5-5", "second", false],
+		["gpt-6.3-astra", "pick", false],
+		["claude-opus-5-5", "second", true],
 	]);
-	expect(grown[1]).toMatchObject({ size: "M", sizeFrom: "--size" });
+	expect(grown[0]).toMatchObject({ size: "XL", sizeFrom: "--size" });
 	const thirdCalls = s.calls().length;
-	const repeated = (await quest("--root", s.repo, "review", "--size", "M")).stdout;
+	const repeated = (await quest("--root", s.repo, "review", "--size", "XL")).stdout;
 	expect(s.calls()).toHaveLength(thirdCalls);
 	expect(repeated.split("unchanged round 1 reviewed this head and found nothing; no reviewer ran\n")).toHaveLength(3);
 
@@ -889,10 +889,10 @@ fakes("the PR's Models record sizes the review", async () => {
 		expect(flagged.stderr).toBe("");
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ low\n/);
 
-		// The writer's own model may review it: Astra reviews Astra's work (level S: Astra medium).
+		// The writer's own model may review it: Astra reviews Astra's work (level S: Astra low).
 		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.3-astra, high effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
-			"reviewer codex gpt-6.3-astra medium\n",
+			"reviewer codex gpt-6.3-astra low\n",
 		);
 		// A latest implementer whose model is unknown avoids nothing (level M: Astra medium + Opus high).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
@@ -900,10 +900,10 @@ fakes("the PR's Models record sizes the review", async () => {
 			"reviewer codex gpt-6.3-astra medium\n",
 		);
 
-		// Level L runs Astra high + Opus high, whoever wrote it.
+		// Level L runs Astra medium + Opus high, whoever wrote it.
 		pull.body = body("- Size: L", fable);
 		const wrote = await quest("--root", s.repo, "review", "--new");
-		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.3-astra high\n/);
+		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.3-astra medium\n/);
 		expect(wrote.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 
 		// A malformed field fails the round, unless the flag that replaces it is given.
@@ -1233,17 +1233,17 @@ fakes("a clean round repeated at a resized level counts toward --accept at that 
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	try {
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-		const clean = await quest("--root", s.repo, "review", "--size", "S");
+		const clean = await quest("--root", s.repo, "review", "--size", "M");
 		expect(clean.code, clean.stderr).toBe(0);
-		expect(clean.stdout).toContain("\nlevel S\n");
+		expect(clean.stdout).toContain("\nlevel M\n");
 		for (const { stdin } of reviewed(s.calls())) expect(stdin).not.toContain("cannot push to the base");
-		// Level M seats Sol at xhigh, which reviews anew, and Opus at medium as at S, whose clean round repeats.
+		// Level XL seats Astra at high, which reviews anew, and Opus at high as at M, whose clean round repeats.
 		stubEnv("FAKE_REPLY", undefined);
-		const resized = await quest("--root", s.repo, "review", "--size", "M");
+		const resized = await quest("--root", s.repo, "review", "--size", "XL");
 		expect(resized.code, resized.stderr).toBe(0);
-		expect(resized.stdout).toContain("\nlevel M\n");
+		expect(resized.stdout).toContain("\nlevel XL\n");
 		expect(resized.stdout).toContain("found nothing; no reviewer ran");
-		const accepted = await asked("--root", s.repo, "review", "--size", "M", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--size", "XL", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.statuses.at(-1)).toMatchObject({ state: "success" });
 	} finally {

@@ -3,7 +3,13 @@ import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { EARLY_ADVISE, REFERENCE_LINE, drawExperiment } from "../packages/core/src";
+import {
+	DISPUTE_MEDIUM,
+	EARLY_ADVISE,
+	REFERENCE_LINE,
+	REVIEW_ASTRA_EFFORT,
+	drawExperiment,
+} from "../packages/core/src";
 import { bodyDigest } from "../packages/github/src/review-trust";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
 import { FINDING, at, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
@@ -698,33 +704,30 @@ fakes.each([
 		size: "XL",
 		shift: "nominal",
 		ask: "A",
-		xl: null,
 		effort: "high",
 		override: "medium",
 	},
-	{ number: 41, size: "L", shift: "up", ask: "B", xl: "B", effort: "xhigh" },
+	{ number: 41, size: "L", shift: "nominal", ask: "B", effort: "high" },
 	{
 		number: 7,
 		size: "XL",
 		shift: "nominal",
 		ask: "A",
-		xl: "A",
 		effort: "high",
 	},
-	{ number: 14, size: "XL", shift: "down", ask: "B", xl: null, effort: "high" },
+	{ number: 14, size: "XL", shift: "down", ask: "B", effort: "high" },
 	{
 		number: 1,
 		size: "XL",
 		shift: "nominal",
 		ask: "A",
-		xl: null,
 		effort: "high",
 		harness: "claude",
 	},
 ] as const)("Claude pilots run and record only eligible treatments %p", async (row) => {
 	const s = setup(null);
 	const queued: Started[] = [];
-	const { number, size, shift, ask, xl, effort } = row;
+	const { number, size, shift, ask, effort } = row;
 	await review(
 		{
 			root: s.repo,
@@ -746,16 +749,21 @@ fakes.each([
 	expect(turns).toHaveLength(ask === "B" ? 1 : 2);
 	expect(turns[0]!.stdin.startsWith("/code-review ")).toBe(ask === "A");
 	expect(turns[0]!.argv.includes("--json-schema")).toBe(ask === "B");
-	const early = "harness" in row ? undefined : drawExperiment(EARLY_ADVISE, `acme/widget#${number}`);
+	const key = `acme/widget#${number}`;
+	const early = "harness" in row ? undefined : drawExperiment(EARLY_ADVISE, key);
+	const dispute = "harness" in row ? undefined : drawExperiment(DISPUTE_MEDIUM, key);
+	const astra = "harness" in row || "override" in row ? undefined : drawExperiment(REVIEW_ASTRA_EFFORT, key);
 	expect(queued.find((q) => q.harness === "claude")?.routing?.experiments).toEqual({
-		"review-shift": shift,
+		"review-shift-down": shift,
 		"claude-ask": ask,
 		...(early && { "early-advise": early }),
-		...(xl && { "xl-opus-xhigh": xl }),
+		...(dispute && { "dispute-medium": dispute }),
 	});
 	if (!("harness" in row))
 		expect(queued.find((q) => q.harness === "codex")?.routing?.experiments).toEqual({
-			"review-shift": shift,
+			"review-shift-down": shift,
 			"early-advise": early,
+			"dispute-medium": dispute,
+			...(astra && { "review-astra-effort": astra }),
 		});
 });

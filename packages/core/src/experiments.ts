@@ -19,6 +19,7 @@ const writer = <const Id extends string>(
 	control: string,
 	alternative: string,
 	start = "2026-12-15",
+	share = 64,
 ) =>
 	({
 		id,
@@ -28,52 +29,75 @@ const writer = <const Id extends string>(
 		hashPrefix: "",
 		start,
 		arms: [
-			{ arm: "B", share: 64, label: alternative },
-			{ arm: "A", share: 192, label: control },
+			{ arm: "B", share, label: alternative },
+			{ arm: "A", share: 256 - share, label: control },
 		],
 	}) as const satisfies Experiment;
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS = [
 	writer("xs-astra-effort", "XS", "Astra medium", "Astra low", "2026-12-17"),
-	writer("l-astra-medium", "L", "Astra high", "Astra medium"),
-	writer("xl-astra-high", "XL", "Astra xhigh", "Astra high"),
+	writer("l-astra-medium-75", "L", "Astra high", "Astra medium", "2026-12-20", 192),
+	writer("xl-astra-high-75", "XL", "Astra xhigh", "Astra high", "2026-12-20", 192),
 ];
 
-/** Review level relative to the PR's nominal size. */
+/** Review level relative to the PR's nominal size (75% nominal / 25% one rung down; `up` retired after audit). */
 export const REVIEW_SHIFT = {
-	id: "review-shift",
+	id: "review-shift-down",
 	surface: "reviewer",
 	sizes: SIZES,
 	control: "nominal",
 	hashPrefix: "review",
-	start: "2026-12-06",
+	start: "2026-12-20",
 	arms: [
 		{ arm: "down", share: 64, label: "One rung down" },
-		{ arm: "up", share: 64, label: "One rung up" },
-		{ arm: "nominal", share: 128, label: "Nominal level" },
+		{ arm: "nominal", share: 192, label: "Nominal level" },
 	],
 } as const satisfies Experiment;
 
-const reviewer = <const Id extends string>(id: Id, sizes: readonly Size[], treatment: string, control: string) =>
+const reviewer = <const Id extends string>(
+	id: Id,
+	sizes: readonly Size[],
+	treatment: string,
+	control: string,
+	start = "2026-12-17",
+	share = 64,
+) =>
 	({
 		id,
 		surface: "reviewer",
 		sizes,
 		control: "A",
 		hashPrefix: id,
-		start: "2026-12-17",
+		start,
 		arms: [
-			{ arm: "B", share: 64, label: treatment },
-			{ arm: "A", share: 192, label: control },
+			{ arm: "B", share, label: treatment },
+			{ arm: "A", share: 256 - share, label: control },
 		],
 	}) as const satisfies Experiment;
 
 /** How Claude reads the whole change on its first round. */
 export const CLAUDE_ASK = reviewer("claude-ask", SIZES, "direct ask", "/code-review");
 
-/** Claude effort on the effective XL review ladder. */
-export const XL_OPUS_XHIGH = reviewer("xl-opus-xhigh", ["XL"], "opus xhigh", "opus high");
+/** Lower Codex Astra effort on S, L, and XL reviews (75% lower effort / 25% prior higher effort control). */
+export const REVIEW_ASTRA_EFFORT = reviewer(
+	"review-astra-effort",
+	["S", "L", "XL"],
+	"lower Astra effort",
+	"prior Astra effort",
+	"2026-12-20",
+	192,
+);
+
+/** Medium-effort tiebreaker on M–XL ruling-only disputes (75% medium / 25% high control). */
+export const DISPUTE_MEDIUM = reviewer(
+	"dispute-medium",
+	["M", "L", "XL"],
+	"medium tiebreaker",
+	"high tiebreaker",
+	"2026-12-20",
+	192,
+);
 
 /** Score-triggered automatic advisor before Round 3 (75% treatment / 25% control). */
 export const EARLY_ADVISE = {
@@ -90,7 +114,14 @@ export const EARLY_ADVISE = {
 } as const satisfies Experiment;
 
 /** All active draws. */
-export const EXPERIMENTS = [...WRITER_EXPERIMENTS, REVIEW_SHIFT, CLAUDE_ASK, XL_OPUS_XHIGH, EARLY_ADVISE] as const;
+export const EXPERIMENTS = [
+	...WRITER_EXPERIMENTS,
+	REVIEW_SHIFT,
+	CLAUDE_ASK,
+	REVIEW_ASTRA_EFFORT,
+	DISPUTE_MEDIUM,
+	EARLY_ADVISE,
+] as const;
 
 /** Draw from the bare quest path or a domain-separated PR key. */
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {

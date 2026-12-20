@@ -347,7 +347,7 @@ fakes("a gateway that rejects Codex's key names the key and the gateway", async 
 	stubEnv("FAKE_FAILS", "codex");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("gemini-4-neon high (agy is not installed");
+	expect(result.stderr).toContain("gemini-4-neon medium (agy is not installed");
 	expect(result.stderr).toContain(
 		"codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`",
 	);

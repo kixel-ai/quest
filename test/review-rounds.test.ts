@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
-import type { Size } from "../packages/core/src";
+import { DISPUTE_MEDIUM, type Size, drawExperiment } from "../packages/core/src";
 import { type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
@@ -367,11 +367,11 @@ fakes(
 				rulesVersion: "dev",
 				level: "S",
 			});
-			// The body's `## Models` record sizes the PR S (level S: Astra medium and Opus medium).
+			// The body's `## Models` record sizes the PR S (level S: Astra low and Opus medium).
 			const seat = {
 				harness: "codex",
 				model: "gpt-6.3-astra",
-				effort: "medium",
+				effort: "low",
 				seat: "pick",
 				session: "thread-1",
 			};
@@ -594,7 +594,7 @@ fakes("a level L seat that cannot run, without the backup, is an outage that sto
 		stubEnv("FAKE_LIMITED", "reset");
 		const astra = await quest("--root", s.repo, "review", "--size", "L");
 		expect(astra.stderr).toContain(
-			`error: too few level L reviewers could run: gpt-6.3-astra high (codex hit its usage limit; resets ${codexReset})`,
+			`error: too few level L reviewers could run: gpt-6.3-astra medium (codex hit its usage limit; resets ${codexReset})`,
 		);
 		expect(astra.code).toBe(3);
 		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
@@ -864,7 +864,7 @@ fakes(
 			const first = await quest("--root", s.repo, "review", "--size", "XL");
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
-				"reviewer codex gpt-6.3-astra xhigh",
+				"reviewer codex gpt-6.3-astra high",
 				"reviewer claude claude-opus-5-5 high second",
 			]);
 			// Each seat's finding numbers after the seats before it.
@@ -890,7 +890,7 @@ fakes(
 			expect(settled.code, settled.stderr).toBe(0);
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
-				"reviewer codex gpt-6.3-astra xhigh",
+				"reviewer codex gpt-6.3-astra high",
 				"reviewer claude claude-opus-5-5 high second",
 			]);
 			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one\n");
@@ -908,14 +908,14 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "XL");
 	expect(out.stderr).toContain(
-		"error: too few level XL reviewers could run: gpt-6.3-astra xhigh (codex is not logged in",
+		"error: too few level XL reviewers could run: gpt-6.3-astra high (codex is not logged in",
 	);
 	expect(out.code).toBe(3);
 	// --harness runs one reviewer alone, which cannot certify the head.
 	stubEnv("FAKE_FAILS", "claude");
 	const alone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "codex", "--new");
 	expect(alone.code, alone.stderr).toBe(0);
-	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.3-astra xhigh"]);
+	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.3-astra high"]);
 });
 
 fakes("a quarter of PRs each review a rung down or up, the same every round, under the level's floor", async () => {
@@ -980,13 +980,13 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 		const { level, explored } = await review({ root: s.repo, size, fresh: true }, deps(number));
 		return [level, explored];
 	};
-	// acme/widget#14 draws a rung down, #16 and #21 a rung up, and #11 neither.
+	// acme/widget#14 draws a rung down; #16, #21, and #11 stay nominal (no upward shift).
 	restart(10);
 	expect(await at("XS", 14)).toEqual(["XS", -1]);
 	restart(11);
-	expect(await at("XL", 16)).toEqual(["XL", 1]);
+	expect(await at("XL", 16)).toEqual(["XL", 0]);
 	restart(12);
-	expect(await at("M", 21)).toEqual(["L", 1]);
+	expect(await at("M", 21)).toEqual(["M", 0]);
 	restart(13);
 	expect(await at("M", 11)).toEqual(["M", 0]);
 	restart(14);
@@ -1006,7 +1006,7 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 		const same = await asked("--root", s.repo, "review", "--size", "S", "--accept", "Fine.");
 		expect(same.code, same.stderr).toBe(0);
 		expect(reviewersOf(same.stdout)).toEqual([
-			"reviewer codex gpt-6.3-astra medium",
+			"reviewer codex gpt-6.3-astra low",
 			"reviewer claude claude-opus-5-5 medium second",
 		]);
 	} finally {
@@ -1333,8 +1333,9 @@ fakes("a later Claude round keeps the effort draw and skips the whole-change dra
 	write(s.repo, "src/lib.ts", "export const x = 10;\n");
 	git(s.repo, "commit", "-qam", "update");
 	await run();
+	const dispute = drawExperiment(DISPUTE_MEDIUM, "acme/widget#1");
 	expect(queued.filter((q) => q.harness === "claude").map((q) => q.routing?.experiments)).toEqual([
-		{ "review-shift": "nominal", "early-advise": "B", "claude-ask": "A", "xl-opus-xhigh": "B" },
-		{ "review-shift": "nominal", "early-advise": "B", "xl-opus-xhigh": "B" },
+		{ "review-shift-down": "nominal", "early-advise": "B", "dispute-medium": dispute, "claude-ask": "A" },
+		{ "review-shift-down": "nominal", "early-advise": "B", "dispute-medium": dispute },
 	]);
 });
