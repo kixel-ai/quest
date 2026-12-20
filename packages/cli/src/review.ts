@@ -108,7 +108,7 @@ import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { raiseOversized } from "./oversized";
 import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./state-io";
-import type { Untracked } from "./advise";
+import type { Captured, Untracked } from "./advise";
 import {
 	CROSS_SCHEMA,
 	type AdviceTrigger,
@@ -1190,6 +1190,8 @@ interface Turn {
 	workspace?: { dir: string; cwd: string; keep?: true; diffs?: string[] };
 	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
 	sandbox?: string;
+	/** Isolated Antigravity state to export before the workspace is removed. */
+	antigravityDir?: string;
 }
 
 interface Reply {
@@ -1212,6 +1214,8 @@ interface Reply {
 	limited?: { until: number | null; outranksLogin: boolean; retry?: number; kind?: LimitKind };
 	/** Each file read the turn finished, by the path as the CLI gave it, where the CLI reports its reads, as agy does. */
 	reads?: { path: string; read: boolean }[];
+	/** token-max's priced export captured before an isolated Antigravity home is removed. */
+	captured?: Captured;
 }
 
 interface Reader {
@@ -2288,6 +2292,7 @@ export function agyTurn(context: Context, prompt: string, schema: boolean, sessi
 			...(diffs !== undefined && { diffs }),
 			...(context.isolatedDir !== undefined && { keep: true as const }),
 		},
+		...(sandbox && { antigravityDir: join(dir, AGY_HOME, ".gemini", "antigravity-cli") }),
 		sandbox: sandbox?.profile,
 	};
 }
@@ -2862,6 +2867,7 @@ interface Cli {
 	failed?: string;
 	/** What that failed turn reported spending before it ended, where its CLI reports it. */
 	failedUsage?: Reply["usage"];
+	failedCaptured?: Captured;
 }
 
 const names = (list: string[]) => list.join(" and ");
@@ -3072,6 +3078,30 @@ export async function reviewerEnvironment(
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
 async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
+	const capture = async (session: string | undefined): Promise<Captured | undefined> => {
+		if (cli.harness !== "agy" || call.antigravityDir === undefined || session === undefined) return undefined;
+		try {
+			const { runTokenMax } = await import("./sessions");
+			const found = runTokenMax(
+				new Date((cli.now ?? Date.now)() - 24 * 60 * 60 * 1000),
+				{ harness: "agy", session },
+				{ antigravityDir: call.antigravityDir },
+			)?.filter((each) => each.id !== null);
+			const root = found?.find((each) => each.id === session);
+			return root === undefined
+				? undefined
+				: {
+						start: root.start,
+						end: root.end,
+						models: root.models,
+						cost: root.cost,
+						complete: root.complete,
+						...(root.catalogRevision !== undefined && { catalogRevision: root.catalogRevision }),
+					};
+		} catch {
+			return undefined;
+		}
+	};
 	// Stderr diagnostics are not progress. Even a chatty CLI must eventually finish.
 	const deadline = new AbortController();
 	const signal = cli.signal ? AbortSignal.any([cli.signal, deadline.signal]) : deadline.signal;
@@ -3102,6 +3132,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 				const cut = reader.reply(1, "");
 				cli.failed = cut.session;
 				cli.failedUsage = cut.usage;
+				cli.failedCaptured = await capture(cut.session);
 			}
 			throw error;
 		} finally {
@@ -3116,6 +3147,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 		// A CLI ended by a signal has no exit code, and fails.
 		const code = ran.code ?? 1;
 		const reply = reader.reply(code, stderr);
+		reply.captured = await capture(reply.session);
 		// Some CLIs report provider failures as ordinary messages on successful exits.
 		const message = reply.text?.trim() ?? "";
 		if (API_ERROR.test(message) || LOGIN_ERROR.test(message) || POLICY.test(message)) reply.error ??= message;
@@ -3133,6 +3165,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 			if (reply.session !== undefined && !rejected) {
 				cli.failed = reply.session;
 				cli.failedUsage = reply.usage;
+				cli.failedCaptured = reply.captured;
 			}
 			throw error;
 		}
@@ -3141,6 +3174,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 			if (reply.session !== undefined) {
 				cli.failed = reply.session;
 				cli.failedUsage = reply.usage;
+				cli.failedCaptured = reply.captured;
 			}
 			throw new UnreviewedError("reviewed=false", `${model} could not read ${missed.join(", ")}`);
 		}
@@ -4421,7 +4455,14 @@ export interface Answer<T = unknown, E extends Model = ReviewModel> {
 	session: string;
 	value: T;
 	usage: Omit<Usage, "turn"> | null;
-	spent: { entry: E; usage: Omit<Usage, "turn"> | null; session?: string; start: number; end: number }[];
+	spent: {
+		entry: E;
+		usage: Omit<Usage, "turn"> | null;
+		session?: string;
+		start: number;
+		end: number;
+		captured?: Captured;
+	}[];
 }
 
 /**
@@ -4493,7 +4534,14 @@ export async function ask<T, E extends Model = ReviewModel>(
 				const usage = reported(cli.failedUsage) ? cli.failedUsage : null;
 				if (!(entry.harness === "agy" && error instanceof ReviewLimitError && usage === null)) {
 					const attemptEnd = Math.max(attemptStart, now());
-					spent.push({ entry, usage, session: cli.failed, start: attemptStart, end: attemptEnd });
+					spent.push({
+						entry,
+						usage,
+						session: cli.failed,
+						start: attemptStart,
+						end: attemptEnd,
+						captured: cli.failedCaptured,
+					});
 				}
 			}
 			if (error instanceof ReviewerUnavailableError) {
@@ -4521,6 +4569,7 @@ export async function ask<T, E extends Model = ReviewModel>(
 			start: attemptStart,
 			end: attemptEnd,
 			...(reply.session !== undefined && { session: reply.session }),
+			...(reply.captured && { captured: reply.captured }),
 		});
 		// A model that answered with no session, or unusably, passes the question on like one that could not run.
 		let value: T;
@@ -5620,7 +5669,7 @@ async function crossCheck(
 	// Each turn spent tokens whatever it ended in, so each is queued for a records flush with its own start/end.
 	const queue = (spent: Answer<unknown, Model>["spent"], fallbackStart: number) => {
 		const fallbackEnd = Math.max(fallbackStart, Date.now());
-		for (const { entry, usage, session, start = fallbackStart, end = fallbackEnd } of spent) {
+		for (const { entry, usage, session, captured, start = fallbackStart, end = fallbackEnd } of spent) {
 			if (session === undefined) continue;
 			shared.queued({
 				harness: entry.harness,
@@ -5635,6 +5684,7 @@ async function crossCheck(
 						cached: usage?.cached ?? 0,
 						output: usage?.output ?? 0,
 						end: Math.max(start, end),
+						...(captured && { captured }),
 					},
 				}),
 			});
@@ -6213,7 +6263,7 @@ interface FreshRound {
 	first: number;
 	responses?: string;
 	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
-	opened?: (session: string, tokens: Omit<Usage, "turn">[]) => void;
+	opened?: (session: string, tokens: Omit<Usage, "turn">[], captured?: Captured) => void;
 	retryBudget?: RetryBudget;
 }
 
@@ -6242,6 +6292,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 	let phase: Usage["turn"] | "repair" = "findings";
 	const retryBudget = round.retryBudget ?? { retries: 0 };
 	let failedLimited = false;
+	const captured = new Map<string, Captured>();
 	// A repair counts as findings usage.
 	const step = async (call: () => Turn, name: Usage["turn"] | "repair") => {
 		phase = name;
@@ -6249,6 +6300,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		for (;;) {
 			cli.failed = undefined;
 			cli.failedUsage = undefined;
+			cli.failedCaptured = undefined;
 			try {
 				done = await turn(cli, call(), cwd, context.model, phase);
 				break;
@@ -6270,14 +6322,16 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 				const spent = cli.failedUsage as Reply["usage"];
 				const failed = cli.failed as string | undefined;
 				const tokens = spent !== undefined && reported(spent) ? [spent] : [];
+				if (failed !== undefined && cli.failedCaptured) captured.set(failed, cli.failedCaptured);
 				// As below, an `agy` 429 that reported no tokens opened no session worth recording.
 				if (failed !== undefined && failed !== session && (harness !== "agy" || tokens.length > 0))
-					round.opened?.(failed, tokens);
+					round.opened?.(failed, tokens, cli.failedCaptured);
 				else if (spent !== undefined && reported(spent))
 					usage.push({ turn: phase === "repair" ? "findings" : phase, ...spent });
 				// Recorded once here, so a cancelled wait never records it again.
 				cli.failed = undefined;
 				cli.failedUsage = undefined;
+				cli.failedCaptured = undefined;
 				await sleep(Math.max(0, retry - Date.now()), undefined, { signal: cli.signal });
 			}
 		}
@@ -6285,9 +6339,11 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: missing session`);
 		if (session !== undefined && done.session !== session) {
 			cli.failed = done.session;
+			if (done.captured) captured.set(done.session, done.captured);
 			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: session mismatch`);
 		}
 		session = done.session;
+		if (done.captured) captured.set(done.session, done.captured);
 		if (done.structured === undefined && !done.text?.trim())
 			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: no review output`);
 		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
@@ -6348,7 +6404,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 						? [cli.failedUsage]
 						: [];
 			if (harness === "agy" && id !== session && failedLimited && tokens.length === 0) continue;
-			round.opened?.(id, tokens);
+			round.opened?.(id, tokens, id === cli.failed ? (cli.failedCaptured ?? captured.get(id)) : captured.get(id));
 		}
 	}
 }
@@ -6503,7 +6559,7 @@ async function reviewWith(
 			earlier,
 			first,
 			responses: answered,
-			opened: (id, tokens) =>
+			opened: (id, tokens, captured) =>
 				shared.queued({
 					harness,
 					session: id,
@@ -6517,6 +6573,7 @@ async function reviewWith(
 							cached: tokens.reduce((sum, u) => sum + u.cached, 0),
 							output: tokens.reduce((sum, u) => sum + u.output, 0),
 							end: Math.max(started, Date.now()),
+							...(captured && { captured }),
 						},
 					}),
 					...(routing && { routing }),

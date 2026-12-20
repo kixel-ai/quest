@@ -1,17 +1,16 @@
-# [M] Retire Quest's Antigravity pricing once isolated turns are covered
+# [M] Retire Quest's Antigravity pricing after isolated-turn verification
 
 ## Goal
 
-Use token-max as the sole source of Antigravity spend without losing usage from temporary macOS homes or counting a session twice.
+Remove Quest's reported-token Antigravity fallback once live isolated native and T3 turns are proven to export through token-max and deduplicate in `v_priced_sessions`.
 
 ## Plan
 
-[The writer verification](https://github.com/kixel-ai/quest/pull/1977) reconciled native and T3 writers, but token-max omitted 10 of 20 saved advice sessions with usage on macOS. A turn with 974,507 input and 36,115 output tokens would lose $1.14102825. In `packages/cli/src/review.ts`, `agySandbox` sets a private home inside the workspace that Quest removes before a later flush.
-
-- Capture priced usage without retaining transcripts or weakening isolation. Compare saved advice, tiebreak and review sessions against token-max after cleanup, including failed turns. Investigate zero-token incomplete records separately. Keep unknown spend incomplete unless zero is verified.
-- Verify live native and T3 writers, review and advice in `v_priced_sessions`. Test that the sender counts each conversation once even when both sources have it.
-- Only with coverage proven, remove Quest's reported-token pricing and rates from advise, review and sender, updating help, README and tests.
+- Exercise native and T3 advice, tiebreak, and review turns on macOS with isolated `agySandbox` homes.
+- Verify each isolated turn, including failed turns, is exported by token-max after cleanup and that the sender counts a conversation once when both the captured home and the normal source contain it.
+- Investigate zero-token incomplete records separately and keep unknown spend incomplete unless zero is verified.
+- Once that coverage is proven, remove Quest's reported-token pricing and rates from advise, review, and sender, updating help, README, and tests.
 
 ## Waiting
 
-- kixel-ai/token-max: [Support pricing isolated turns](https://github.com/kixel-ai/token-max/issues/490) or confirm how Quest can capture a priced record before cleanup.
+- Maintainer (action): run the live macOS native and T3 isolated-turn soak, then verify the resulting advice, tiebreak, and review records in `v_priced_sessions`, including one conversation present in both capture sources.

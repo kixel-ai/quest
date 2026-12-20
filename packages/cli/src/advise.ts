@@ -57,7 +57,11 @@ export interface Untracked {
 	output: number;
 	/** The turn's end, epoch ms. */
 	end: number;
+	/** The priced session captured from an isolated Antigravity home before cleanup. */
+	captured?: Captured;
 }
+
+export type Captured = Pick<Session, "start" | "end" | "models" | "cost" | "complete" | "catalogRevision">;
 
 /** One session an advise run started. */
 export interface AdviseSession {
@@ -66,7 +70,7 @@ export interface AdviseSession {
 	effort: string;
 	session: string;
 	/** Its tokens, for an agy session token-max may not list; null when it reported none. */
-	usage: Omit<Untracked, "model" | "effort" | "end"> | null;
+	usage: Pick<Untracked, "input" | "cached" | "output"> | null;
 }
 
 /** One `quest advise` run on a branch. */
@@ -429,6 +433,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 										session: each.session,
 										usage: each.usage,
 									} satisfies AdviseSession,
+									captured: each.captured,
 									start: each.start,
 									end: Math.max(each.start, each.end),
 								},
@@ -451,7 +456,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 					state.calls.push(call);
 					save(path, state);
 					kept = call;
-					for (const { session, start: sessionStart, end: sessionEnd } of attempted)
+					for (const { session, captured, start: sessionStart, end: sessionEnd } of attempted)
 						deps.queue({
 							harness: session.harness,
 							session: session.session,
@@ -461,7 +466,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 							pull: call.pull,
 							...(pull?.fork && { base: pull.fork }),
 							role: "advising",
-							...(session.harness === "agy" && { untracked: untracked(session, sessionEnd) }),
+							...(session.harness === "agy" && { untracked: untracked(session, sessionEnd, captured) }),
 						});
 				}
 			}
@@ -492,13 +497,14 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 }
 
 /** An agy session's tokens as the sender keeps them, zero when it reported none, which pricing marks incomplete. */
-export const untracked = (session: AdviseSession, end: number): Untracked => ({
+export const untracked = (session: AdviseSession, end: number, captured?: Untracked["captured"]): Untracked => ({
 	model: session.model,
 	effort: session.effort,
 	input: session.usage?.input ?? 0,
 	cached: session.usage?.cached ?? 0,
 	output: session.usage?.output ?? 0,
 	end,
+	...(captured && { captured }),
 });
 
 /**
@@ -531,6 +537,28 @@ export function untrackedSession(input: {
 	untracked: Untracked;
 }): Session {
 	const spent = priced(input.untracked);
+	if (input.untracked.captured) {
+		const captured = input.untracked.captured;
+		return {
+			host: null,
+			harness: input.harness,
+			id: input.session,
+			parent: null,
+			review: false,
+			cwd: input.cwd,
+			repositories: null,
+			branches: [],
+			start: captured.start,
+			end: captured.end,
+			models: captured.models,
+			cost: captured.cost,
+			complete: captured.complete,
+			...(captured.catalogRevision !== undefined && { catalogRevision: captured.catalogRevision }),
+			files: [],
+			skippedLines: 0,
+			deferredBytes: 0,
+		};
+	}
 	return {
 		host: null,
 		harness: input.harness,
