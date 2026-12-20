@@ -121,7 +121,7 @@ test("setup replaces an earlier version's entries, including one sharing a group
 	const settings = read(path);
 	expect(settings.hooks.PreToolUse).toEqual([
 		{ matcher: "Bash", hooks: [theirs] },
-		{ matcher: "Bash|AskUserQuestion", hooks: [ours] },
+		{ matcher: "Bash|AskUserQuestion|mcp__t3-code__delegate_task", hooks: [ours] },
 	]);
 	expect(settings.hooks.SessionStart).toEqual([
 		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
@@ -137,6 +137,9 @@ test("Codex's hooks file gets its hooks and their settings, but no timeout", () 
 	expect(setup(codex)).toEqual([`${path}: installed Quest's hooks`]);
 	const settings = read(path);
 	expect(settings.env).toBeUndefined();
+	expect(settings.hooks.PreToolUse).toEqual([
+		{ matcher: "Bash|request_user_input|request_user_input_async|mcp__t3_code__delegate_task", hooks: [codexOurs] },
+	]);
 	expect(settings.hooks.SessionStart).toEqual([
 		{ matcher: CODEX_HOOKS[0]!.matcher, hooks: [{ ...codexOurs, additionalContextLimit: CONTEXT_LIMIT }] },
 	]);
@@ -174,7 +177,7 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 	const handler = { type: "command", command: AGY_HOOK_COMMAND };
 	const installed = {
 		SessionStart: [handler],
-		PreToolUse: [{ matcher: "run_command|ask_question", hooks: [handler] }],
+		PreToolUse: [{ matcher: "run_command|ask_question|call_mcp_tool", hooks: [handler] }],
 		Stop: [handler],
 	};
 	writeFileSync(path, JSON.stringify(theirs));
@@ -723,6 +726,53 @@ const agyDenial = (output: string) => {
 	expect(parsed.decision).toBe("deny");
 	return parsed.reason as string;
 };
+
+test("T3 delegation requires an explicit route remotely or from Antigravity in repositories with a quest tree", () => {
+	const cwd = checkout(null);
+	const root = dirname(dirname(cwd));
+	const remote = { environmentId: "remote" };
+	const route = { providerInstanceId: "antigravity", model: "gemini" };
+	const agy = { ANTIGRAVITY_CONVERSATION_ID: "c1" };
+	const reason = "Set both target.providerInstanceId and target.model when delegating remotely or from Antigravity.";
+	const call = (args: Record<string, unknown>, env: NodeJS.ProcessEnv, denied: boolean) => {
+		for (const [codex, tool_name] of [
+			[false, "mcp__t3-code__delegate_task"],
+			[true, "mcp__t3_code__delegate_task"],
+		] as const) {
+			const result = hook({ hook_event_name: "PreToolUse", cwd, tool_name, tool_input: args }, { env, codex });
+			if (denied)
+				expect(JSON.parse(result).hookSpecificOutput).toMatchObject({
+					permissionDecision: "deny",
+					permissionDecisionReason: reason,
+				});
+			else expect(result).toBe("");
+		}
+		const result = agyHook(
+			agyInput(cwd, "call_mcp_tool", { ServerName: "t3-code", ToolName: "delegate_task", Arguments: args }),
+			env,
+		);
+		if (denied) expect(agyDenial(result)).toBe(reason);
+		else expect(result).toBe("");
+	};
+	writeFileSync(join(root, "AGENTS.md"), REFERENCE_LINE);
+	call({ target: remote }, agy, false);
+	rmSync(join(root, "AGENTS.md"));
+	mkdirSync(join(root, "quest"));
+	writeFileSync(join(root, "quest", "README.md"), "# Quests");
+	call({}, {}, false);
+	call({}, agy, true);
+	call({ target: remote }, {}, true);
+	call({ target: { ...remote, model: route.model } }, {}, true);
+	call({ target: { ...remote, providerInstanceId: route.providerInstanceId } }, {}, true);
+	call({ target: { ...remote, ...route } }, agy, false);
+	call({ target: route }, agy, false);
+	expect(
+		agyHook(agyInput(cwd, "call_mcp_tool", { ServerName: "other", ToolName: "delegate_task", Arguments: {} }), agy),
+	).toBe("");
+	expect(
+		agyHook(agyInput(cwd, "call_mcp_tool", { ServerName: "t3-code", ToolName: "task_status", Arguments: {} }), agy),
+	).toBe("");
+});
 
 test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);

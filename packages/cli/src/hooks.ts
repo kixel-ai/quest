@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { type Repository, programName, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 
 import { version } from "./version";
-import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand } from "./rules";
+import { type StopInput, attended, broken, checkoutRoot, questRoot, runningTasks, standaloneCommand } from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import { languageContext } from "./context";
@@ -53,6 +53,11 @@ const SESSION = "startup|resume|clear|compact";
 // Claude Code caps SessionEnd at 60 seconds, and defaults each hook to 1.5 seconds.
 const SESSION_END_TIMEOUT = 60;
 
+// PreToolUse probes with a t3-code MCP server: Claude Code 2.1.353 preserves the hyphen,
+// Codex 0.179.0 normalizes it, and agy 1.5.27 wraps MCP calls in call_mcp_tool.
+const CLAUDE_DELEGATE = "mcp__t3-code__delegate_task";
+const CODEX_DELEGATE = "mcp__t3_code__delegate_task";
+
 /**
  * The entries `quest setup` installs for Claude Code. SessionStart prints the
  * rules; SubagentStart gives each subagent the same rules, since it starts
@@ -69,7 +74,7 @@ export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION, command: PACKS_HOOK_COMMAND },
 	{ event: "SubagentStart" },
 	{ event: "SubagentStart", command: PACKS_HOOK_COMMAND },
-	{ event: "PreToolUse", matcher: "Bash|AskUserQuestion" },
+	{ event: "PreToolUse", matcher: `Bash|AskUserQuestion|${CLAUDE_DELEGATE}` },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
 	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },
@@ -90,7 +95,7 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 	},
 	{
 		event: "PreToolUse",
-		matcher: "Bash|request_user_input|request_user_input_async",
+		matcher: `Bash|request_user_input|request_user_input_async|${CODEX_DELEGATE}`,
 		command: CODEX_HOOK_COMMAND,
 	},
 	{ event: "Stop", command: CODEX_HOOK_COMMAND },
@@ -108,7 +113,7 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
  */
 export const AGY_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", command: AGY_HOOK_COMMAND },
-	{ event: "PreToolUse", matcher: "run_command|ask_question", command: AGY_HOOK_COMMAND },
+	{ event: "PreToolUse", matcher: "run_command|ask_question|call_mcp_tool", command: AGY_HOOK_COMMAND },
 	{ event: "Stop", command: AGY_HOOK_COMMAND },
 ];
 
@@ -192,6 +197,18 @@ export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 type Json = Record<string, unknown>;
+
+// Delegation follows the quest tree even when the checkout lacks the instruction stub used by other rules.
+function delegationDenied(cwd: string, input: unknown, env: NodeJS.ProcessEnv): boolean {
+	const target = isObject(input) && isObject(input.target) ? input.target : {};
+	if (!target.environmentId && !env.ANTIGRAVITY_CONVERSATION_ID) return false;
+	if ([target.providerInstanceId, target.model].every((field) => typeof field === "string" && field.trim() !== ""))
+		return false;
+	return existsSync(join(checkoutRoot(cwd), "quest", "README.md"));
+}
+
+const DELEGATION_REASON =
+	"Set both target.providerInstanceId and target.model when delegating remotely or from Antigravity.";
 
 /**
  * Set Quest's settings in `target`'s file: its hooks (in Antigravity's, its
@@ -482,6 +499,10 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
 			const respond = (result: object | undefined) =>
 				result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+			if (value.tool_name === (deps.codex ? CODEX_DELEGATE : CLAUDE_DELEGATE))
+				return delegationDenied(value.cwd, value.tool_input, deps.env)
+					? respond({ permissionDecision: "deny", permissionDecisionReason: DELEGATION_REASON })
+					: "";
 			if (questRoot(value.cwd) !== null) {
 				const rules = broken({ tool: value.tool_name, input: value.tool_input });
 				if (rules.length)
@@ -563,6 +584,13 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 			throw new Error("the hook's input names no cwd or hookEventName; upgrade Antigravity to 1.5.4 or later");
 	} catch (error) {
 		return agyDeny(error);
+	}
+	if (value.hookEventName === "PreToolUse" && value.toolCall?.name === "call_mcp_tool") {
+		const args = value.toolCall.args;
+		if (!isObject(args) || args.ServerName !== "t3-code" || args.ToolName !== "delegate_task") return "";
+		return delegationDenied(value.cwd, args.Arguments, env)
+			? JSON.stringify({ decision: "deny", reason: DELEGATION_REASON })
+			: "";
 	}
 	// Only a repository that uses Quest has its calls checked, or denied when they cannot be, and its sessions kept.
 	const root = questRoot(value.cwd);

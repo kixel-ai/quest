@@ -4165,8 +4165,12 @@ turn ends on in the hook's checkout, and
 Rerun `quest setup` after upgrading to remove obsolete Claude Code worktree hooks.
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
-hook on shell commands and question dialogs denies, with the rule as the reason:
+hook denies the following calls and explains why:
 
+- a T3 `delegate_task` call missing `target.providerInstanceId` or `target.model`
+  when `target.environmentId` or `ANTIGRAVITY_CONVERSATION_ID` is set. This
+  check applies wherever the checkout has `quest/README.md`, independently of
+  the `Quests: ` line.
 - a `git push` whose refspecs lack a `:`;
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
@@ -4182,11 +4186,10 @@ hook on shell commands and question dialogs denies, with the rule as the reason:
   or more options none of which ends with `(Recommended)` (for `ask_question`,
   whose own tool description puts the mark first, starts or ends with it).
 
-It never runs on file reads or edits.
-
 Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
-its `run_command` and `ask_question` calls, since
-its hook output can only allow, deny, or ask. It blocks in every writable
+its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation
+is checked inside `call_mcp_tool`. Antigravity's
+hook output can only allow, deny, or ask. It blocks in every writable
 mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
 hook fails, so `quest hook --agy` denies the call instead, naming why; only a
 `quest` missing from its `PATH` lets calls through unchecked. Its `SessionStart`

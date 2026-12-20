@@ -3069,8 +3069,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Handle the Claude Code, Codex, or Antigravity hook event whose JSON input arrives on stdin, for the entries " +
 				"`quest setup` installs, in a repository whose root AGENTS.md or CLAUDE.md, in the checkout holding " +
-				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
-				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
+				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes. Independently of that line, " +
+				"in checkouts with quest/README.md, PreToolUse requires target.providerInstanceId and target.model on T3 " +
+				"delegate_task calls when target.environmentId or ANTIGRAVITY_CONVERSATION_ID is set. " +
+				"SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
 				"additional context; with --packs, they print the primary language packs `quest context --help` " +
 				"describes instead, which Codex's start hook adds beside the rules. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
 				"repositories the checkout's origin fetches from and pushes to, and its branch, under " +
@@ -3095,8 +3097,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`its passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. Claude Code's and Codex's Stop and SubagentStop ` +
 				"report a flush failure once as a system message. Without ingest configuration, hooks silently skip queueing. PostToolUse events, which older setups installed, print nothing. " +
 				"Exits 1 on malformed input or an event it does not handle.\n\n" +
-				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. Its PreToolUse run_command " +
-				"and ask_question calls get the same checks, with no context or routing; " +
+				"With --agy, the event is Antigravity's SessionStart, PreToolUse, or Stop. PreToolUse checks run_command, " +
+				"ask_question and T3 delegation via call_mcp_tool. " +
 				"Antigravity runs a call whose hook fails, so instead of exiting 1 it denies the call, naming why. " +
 				"SessionStart keeps where the conversation started, and Stop notes its branch, queues its record, and starts a flush.",
 		)
