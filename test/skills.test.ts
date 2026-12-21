@@ -71,19 +71,26 @@ test("a skill prints its own instructions first, then what it builds on, each on
 	expect(text.split("\n## Questions\n").length).toBe(2);
 });
 
-test("import loops independently and keeps triage read-only for delegates", () => {
+test("run/yolo integrate async issue triage and import stays usable standalone and for delegates", () => {
 	const { body, instructions } = skill("import")!;
+	const issues = guideSections(["Issues"]);
 	expect(instructions).toContain("# /quest-merge");
 	expect(body).toMatch(/read-only triage[^\n]*no edits or GitHub writes/i);
-	expect(body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
-	expect(skill("run")!.body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
-	expect(body).toMatch(/`Fix`.*`quest models XS`/);
-	expect(body).toContain("quest models <size> --role advice");
 	expect(body).toContain("Stop when idle");
-	expect(body).toContain("blank-line spacing");
-	expect(body).toContain("selectable options");
-	expect(body).toContain("Author unconfirmed");
-	expect(skill("run")!.body).toContain("Never triage or list GitHub issues");
+	expect(issues).toMatch(/read-only `\/quest-import`.*`quest models M`/);
+	expect(issues).toMatch(/`Fix`.*`quest models XS`/);
+	expect(issues).toContain("quest models <size> --role advice");
+	expect(issues).toContain("blank-line spacing");
+	expect(issues).toContain("selectable options");
+	expect(issues).toContain("Author unconfirmed");
+	for (const name of ["run", "yolo", "import"]) {
+		expect(skill(name)!.instructions.split(issues)).toHaveLength(2);
+	}
+	expect(skill("run")!.body).not.toContain("Never triage or list GitHub issues");
+	expect(skill("run")!.body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
+	expect(skill("run")!.body).toMatch(/asynchronously|in parallel/i);
+	expect(skill("yolo")!.body).toContain("import");
+	expect(skill("finish")!.body).toContain("new issue triage");
 });
 
 test("contributor takeover moves work to a writer PR only from the live cleared head", () => {

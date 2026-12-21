@@ -147,6 +147,18 @@ Any PR by an author lacking base write access (not `author <login> write` in `qu
 - Without takeover, review read-only, post feedback in one comment naming the head SHA (no `/quest-iterate`), and offer takeover in the pick prompt.
 - On takeover, check out only the verified SHA. Open a writer-owned replacement PR preserving commits and attribution. Carry flagged decisions and their seats into its `## Review`. Never push to the contributor's branch or force-push. By default leave the original open with a comment linking the replacement. Close only on maintainer confirmation. Release the original hold and continue only on the replacement through normal writer review.
 
+## Issues
+
+With base write access, triage open issues without `quest` (skip handled, declined, in-flight, or PR-covered issues).
+
+- **Triage & dispatch**: when new issues exist and no triage runs, delegate async read-only `/quest-import` at fetched base on `quest models M`. Settle, then brief parallel `/quest-import` worktree writers with issues, Goals, picks, decisions, and evidence:
+  - One worker per `Fix` on `quest models XS`.
+  - `Plan` only on `quest models <size> --role advice` (never Astra). Batch related small keepers; split `[L]`/`[XL]` or distinct epics.
+- **Settle**: for internal reports, auto-decide only obvious cases (verified duplicates, already-fixed, refuted/speculative closes, or single-outcome low-risk keepers under a settled contract); ask whenever value, scope, layer, or approach is open/doubtful and on any other Close (batch per Questions, combining only exact duplicates). Ask each external/unconfirmed report first in its own single-issue call, even duplicates (link canonical), starting with `External issue` or `Author unconfirmed`.
+  - Use blank-line spacing: optional flag, URL + 1-2 plain sentences, optional one-line catch (no citations); put `Plan`/fold Goal, `Fix`, or `Close` reason in selectable options (no milestones), marking recommendation.
+  - Reconfirm Goals only on overridden Closes/reshaped keepers. Ask to close dropped issues; leave declined closes unlabeled.
+- **Follow-through**: a `quest-import/*` PR is settled once every keeper was picked with no open `## Waiting`, `Agent:`, or `AFK (unsure)`. Post one comment/issue: close with reason, or link `Fix` PR on open. For `Plan` keepers, label `quest` on open if picked else on merge (on delete, strip orphaned labels and ask to close unpicked issues); comment on queue/merge linking quest/PR (existing `## Closes` owners: label/comment now) with `/quest-start <branch>` or wait.
+
 ## Questions
 
 - Give each issue, PR, wait, or independent decision its own self-contained question (never confirm-all over a wall/table), and batch pending independent questions together into one multi-question dialog call (up to tool cap).
