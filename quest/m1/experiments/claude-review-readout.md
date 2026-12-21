@@ -9,6 +9,8 @@ Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/mod
 ## Plan
 
 - Pull per-arm intent-to-treat and actual-model outcomes from ClickHouse (`ui_reviewer_pulls`, `v_sessions`, `v_landed`, `v_escaped_bugs`) for `claude-ask` (pooled and stratified by `XS`–`XL`), including closed-unmerged PRs for cost and catch metrics and restricting 7-day `## Caused by` escapes to mature merged PRs.
+- Count only rounds `claude-opus-5-6` ran, from 2026-12-21. Earlier ones compare the arms on Opus 5.5.
+- Expect a trade-off rather than a free saving. On Opus 5.5 at size `M` (12-17 to 12-21), the direct ask cost $1.71 per PR against $3.45, but its findings led to 0.82 fixes per PR against 1.78.
 - Compare the two arms on cost and quality
   - API list-price and `$200/mo` subscription-effective cost per PR and per fixed finding (and Claude cache-read/write token burn).
   - Findings/PR, fixed %, refuted %, unique catches per shared PR (findings Codex missed), wrong-approach PRs, and mature 7-day escapes with Wilson 95% confidence bounds.
@@ -20,7 +22,7 @@ Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/mod
 
 ## Waiting
 
-- Live pilot sample: wait at least 14 days after the CLI pilot release rolls out across agent hosts so `claude-ask` accumulates mature merged PRs with 7-day escape windows in ClickHouse (`#models/health`).
+- Live pilot sample: wait until 2027-01-04, 14 days after `claude-opus-5-6` replaced Opus 5.5 in reviews, so `claude-ask` accumulates mature merged PRs with 7-day escape windows in ClickHouse (`#models/health`).
 
 ## Related
 
