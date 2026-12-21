@@ -85,22 +85,25 @@ End every quest skill with a sectioned plain-English summary so a returning user
 - Claim before working with `quest start <quest>` (see `quest start --help` for flags, forks, `--release`, and existing-branch handling). Only claims use the `quest/<path-without-.md>` branch namespace; skill PRs use prefixes like `quest-plan/<slug>`. Never delete/rename conflicting or open-PR branches yourself. Offer to take over stale claims.
 - Complete the quest's Goal in one PR; defer work only for outside waits, maintainer decisions, or out-of-scope follow-ups. Leave the quest accurate on merge: delete it when finished or rewrite it to what remains (`quest check --base <ref>`).
 - Preserve `## Closes` when moving its owner. Use PR closing keywords only when the PR deletes the quest that owns the issue.
-- Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft), except non-`quest-plan/*`, non-`quest-import/*` PRs in automated loops where `quest advise` settles non-`drop` choices (`- Advisor: ...` in `## Decisions`); list minor local choices in `## Decisions`.
+- Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft), except non-`quest-plan/*`, non-`quest-import/*` PRs in automated loops where the advisor settles choices and findings other than `drop` and `Security pass:` (`- Advisor: ...` in `## Decisions`); list minor local choices in `## Decisions`.
 - Mark complete PRs ready via `/quest-review`, with a change summary and filed issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
 - On your own fork PR without upstream write access, proceed without a hold token when `quest iterate` omits one. Complete every local step and record the exact locally reviewed SHA in `## Validation`. Keep writer handoffs out of the PR body (including `## Waiting`). Let status surface missing review or attestation. Use a PR comment naming the full head SHA for signal requests or `--accept` proposals (code findings and reasons).
+
+## Workspace checkpoint
+
+When `/quest-start` or `/quest-iterate` stops for a decision or blocker with unpushed or unfinished work (including non-converging checks), before asking or handing back, commit WIP and make the PR draft first (`gh pr ready --undo <pr>`). For pending commits try a normal `git push` first. Only if pre-push checks, tests or lints fail, retry with inline `QUEST_DRAFT_CHECKPOINT=1 git push` (never for secret, credential or policy failures, never on ready PRs, `/quest-review` or `/quest-merge`). If rejected again, stop without pushing (no `--no-verify`). Record open decisions, remaining work, check status, any skipped hook or blocked push in PR `## Waiting`, then release any hold. At `next decide` or `Ask first` with no unpushed or unfinished work, leave ready PRs ready and release any hold.
 
 ## PR hygiene
 
 - Merge the base only on conflict or when `quest merge`/the merge queue refuses the head.
-- For nontrivial or contract-touching changes, trace dependents past symbol grep: wire formats, JSON/DB schemas, FFI/UniFFI bindings, teardown and async order, feature flags, and pinned dependency behavior.
 - Before marking ready, exercise the change on its real surface, run `/quest-review`, and record in the PR body:
-  - `## Validation`: checks and real-surface verification run (note any merge-queue slowdown and why it is worth it), plus, for those changes, the key assumption that makes the change safe and how far it was proven (cited line, walked path, executed check or script, or live-surface repro).
+  - `## Validation`: checks and real-surface verification run (note any merge-queue slowdown and why it is worth it), plus, for nontrivial or contract-touching changes, the key assumption that makes the change safe and how far it was proven (cited line, walked path, executed check or script, or live-surface repro).
   - `## Models`: `Size: <size>` (matching the quest or skill PR); Kixel Quest records who wrote it from session routing, so add no `Implementer:` lines.
   - Public API and wire impact; mark breaking API/wire titles with `!` and state migration (behavior-only changes take no `!`).
 - A review finding earns a fix when someone will hit it or it points to a better direction, however large the PR or long its review; decline the rest in one line each. Findings that keep coming across rounds argue for an approach that avoids them, not for accepting them.
 - AI-attributed online reviews are suggestions, not maintainer decisions: fix real findings already posted, reply and resolve threads you fix or refute, never wait for online reviews, and request a review only from a required reviewer that never ran on the head. Optional reviewers hold landing only via unresolved threads when the base requires conversation resolution.
 - PR and branch workflows must stay read-only (`GITHUB_TOKEN` read-only; write secrets only in protected-branch environments). Flag any violation.
-- Never commit build artifacts or compiled binaries (`.a`, `.so`, `.dylib`, `.dll`, wheels); keep other binary fixtures under 500 KiB unless allowlisted with a reason.
+- Keep binary fixtures under 500 KiB unless allowlisted with a reason.
 - Fixes and redos list the culprit under `## Caused by` as `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; severity low|medium|high; replaces <PR URL>; incident <id>)`, verified by blame/diff (omit `replaces` unless redoing a closed unmerged fix; same-PR review findings are not culprits), or explain in one line why no single PR caused it. Severity is who the regression reached: `high` users, production, a release, data, or every agent session through shipped rules, skills, or records; `medium` other agents or developers otherwise, such as a broken main, CI, or host; `low` only later work in its own repository.
 
 ## Deletion
@@ -109,11 +112,11 @@ Abandon unneeded quests via `quest rm` (fix reported mentions, explain why in PR
 
 ## Coordination
 
-- Run subagents in isolated worktrees as harness-managed tasks. Across compaction, trust fresh forge/tree state over memory.
+- Run subagents in isolated worktrees as harness-managed tasks.
 - Every `delegate_task` must set explicit `target.providerInstanceId`, `target.model`, and `target.options`; never omit them when setting `environmentId` or `projectId`.
 - Run `quest gate admit --try` on the target host before each dispatch; on busy (exit 3), start at most one background `quest gate admit` waiter per busy host and continue other work (never block/loop). Each admit covers one dispatch; at 5 minutes old, recheck with `--try` before dispatch.
 - Start/iterate workers follow the Workspace checkpoint rule before handback. Relay final results only (PR URL, draft state, decisions + recommendations). Restart fixes/follow-ups fresh unless edits or processes are costly to move.
-- Post a PR comment opening with `Maintainer decision` before dispatching maintainer answers (`Advisor decision` for advisor choices). Share blockers two agents hit once.
+- Post a PR comment opening with `Maintainer decision` before dispatching maintainer answers (`Advisor decision` for advisor choices).
 - Resume (or restart with PR, worktree, hold) agents stopped by interim updates, transient errors, or unrequested cancellation; after 2 consecutive capacity/429/disconnect failures on one quest/PR, fall through to the next runnable `quest models` entry for that quest/PR (`--passed <entry>=limited`, no arm/cohort off `models[0]`), waiting only if all are blocked.
 - `"status"` lists active agents (target, state, elapsed) without stopping them.
 - Before cleanup, keep current, dirty, unpushed/refused checkouts, detached worktrees with unreferenced commits, and parents with nested checkouts (scan nested `.git` even under ignored paths; keep if scan fails). Remove finished subagents' created worktrees (`git worktree remove`) and archive unused child threads; sweep remaining created worktrees/merged branches at the end and list any left.
@@ -141,13 +144,11 @@ Any PR by an author lacking base write access (not `author <login> write` in `qu
 ## Questions
 
 - Give each issue, PR, wait, or independent decision its own self-contained question (never confirm-all over a wall/table), and batch pending independent questions together into one multi-question dialog call (up to tool cap).
-- Lead prompts with self-contained context (work, problem, option effects, new terms/files/checks), a recommendation, and one-line reasons for other options.
 - Ask about decisions, not routine choices: never prompt over a milestone alone.
 - Outside `/quest-run`/`/quest-yolo` loops, ask synchronously with a blocking tool (else list numbered choices and end turn). Silence, timeouts, and defaults never approve; `"whatever you recommend"` picks recommendations.
 - Decision/plan dialogs offer `"Explain it first"` (walk through trade-offs, re-ask without it). To settle a PR decision, also offer `/quest-advice` (run inline on PR head, re-ask with advisor's take). Keep decision choices selectable; name helpers past cap as typed answers.
 - `Maintainer (action):`/`Maintainer (PC):` dialogs (even after agent prep) offer valid options in order: agent takes it (if plausible), `"Done"` (verify check), `"Do it now"` (first if no agent can), `"Skip"`, `"Explain"`, `"Drop"`. Past cap, cut `"Explain"`, `"Drop"`, then from the end, naming cut ones as typed answers.
 - **Pick prompt** (ready/reviewed PRs): give full PR URL, review level, rounds, each reviewer's score, brief summary, verification/review gaps, API/schema impact, and exact rule edits. Omit minor `Agent:` entries; ask unresolved consequential choices first, including reviewer-flagged ones (only unsettled choices hold auto-merge; settled `decisions pending` does not) — in `/quest-run`/`/quest-yolo` on non-plan/non-import PRs, settle via `quest advise` first. Offer the recommended action (`/quest-merge`, `/quest-advice`, skip, or delete); when recommending `/quest-merge` offer skip, else also `/quest-merge` and `/quest-advice`. Offer `"Explain it first"` (typed past cap). Free-text fixes run `/quest-iterate` (never bare). `/quest-advice` runs inline on head, then re-ask noting differences.
-- Honor explicit unattended instructions within scope without asking then silently choosing.
 
 ## Prompting
 

@@ -1,7 +1,6 @@
 Quest is the public CLI for the quest-tree contract, PR workflow, and skills; telemetry goes to kixel.quest, and quest/PR state stays on the forge. Quest ships one fixed model ladder per quest size with no repo or user config.
 
 - Keep always-loaded rules in `assets/CONTEXT.md` and packs in `assets/context/` concise and generic (matching primary language packs auto-load together within Claude Code's 10,000-char hook limit; topic packs load on demand); put shared workflow sections in `assets/AGENTS.md` and per-workflow skills in `assets/skills/`.
-- Installing or running a skill never authorizes remote writes or merges beyond the user's request.
 - Plan work on the maintainer's own hosts (services, runners, deploys) in `kixel-ai/dotfiles` (private), not here; refer to individual hosts here only by role.
 - Ask before editing `CONTRIBUTING.md`, `assets/CONTEXT.md`, `assets/AGENTS.md`, or `assets/skills/` unless the user or quest explicitly asks for it; before changing context, rules, or skills, audit transcripts across hosts to verify that the data backs up the claim.
 - Default to deterministic two-bucket 75/25 A/B splits for substantive model-routing and workflow experiments whenever feasible (independent hashes, 75/25 when confident or 25/75 when piloting; skip for routine wording/prose edits); small samples will not give perfect isolation, but still yield directional signal.

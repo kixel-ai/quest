@@ -197,7 +197,8 @@ test("the rules every task loads fit in one hook's context", () => {
 test("only blocked draft writers may retry a failed check hook", () => {
 	const docs = readFileSync(join(import.meta.dirname, "../docs/context.md"), "utf8");
 	expect(docs.startsWith(CONTEXT.trim())).toBe(true);
-	const workspace = CONTEXT.split("## Workspace")[1]?.split("\n## ")[0] ?? "";
+	const workspace = guideSections(["Workspace checkpoint"]);
+	expect(CONTEXT).not.toContain("QUEST_DRAFT_CHECKPOINT");
 	expect(workspace).toMatch(/with unpushed or unfinished work.*commit WIP.*draft first/);
 	expect(workspace).toMatch(
 		/normal `git push` first.*Only .*pre-push checks, tests or lints.*QUEST_DRAFT_CHECKPOINT=1 git push/,
@@ -236,7 +237,9 @@ test("coordinators wait on queued PRs with quest wait --land before exiting", ()
 });
 
 test("non-plan/non-import PR decisions auto-apply quest advise verdicts and ask only on drop", () => {
-	expect(CONTEXT).toContain("Exception: in `/quest-run`");
+	expect(guideSections(["Execution"])).toMatch(
+		/the advisor settles choices and findings other than `drop` and `Security pass:`/,
+	);
 	expect(guideSections(["Coordination"])).toContain("Advisor decision");
 	expect(skill("run")!.body).toMatch(/quest advise[^\n]*auto-apply `revise`, `keep`, or `accept`/);
 	expect(skill("run")!.body).toMatch(/Ask the user only on[^\n]*advisor `drop` verdicts/);
