@@ -406,6 +406,8 @@ COMMENT 'One row per agent session, collapsing only legacy cumulative resume sna
 -- Refresh when a vendor changes $200 plan quotas or preliminary readings (GPT-6.3 Astra, Gemini 4 Neon) mature.
 CREATE OR REPLACE VIEW v_subscription_multipliers AS
 SELECT map(
+	'claude-opus-5-6', 66.07,
+	'claude-sonnet-5-6', 66.07,
 	'claude-opus-5-5', 66.07,
 	'claude-sonnet-5-5', 66.07,
 	'claude-haiku-5-5', 47.19,
@@ -1027,7 +1029,7 @@ WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	map('gpt-6.3-astra', 7.6, 'gpt-6.2-astra', 7.6, 'gpt-6.2-sol', 1.9, 'gpt-6.1-sol', 1.9, 'gpt-6.1-terra', 0.95,
 		'gpt-6-astra', 9., 'gpt-6-sol', 1.8, 'gpt-6-luna', 0.09, 'gpt-5.6-sol', 4.5, 'gpt-5.6-terra', 1.8,
 		'gpt-5.6-luna', 0.18, 'gpt-5.5', 4.5, 'gpt-5.4', 2.25, 'gpt-5.3-codex', 1.575, 'gpt-5.2', 1.575) AS codex,
-	map('claude-opus-5-5', 3.8, 'claude-sonnet-5-5', 1.9, 'claude-haiku-5-5', 0.09, 'claude-fable-5-2', 7.8,
+	map('claude-opus-5-6', 3.8, 'claude-sonnet-5-6', 1.9, 'claude-opus-5-5', 3.8, 'claude-sonnet-5-5', 1.9, 'claude-haiku-5-5', 0.09, 'claude-fable-5-2', 7.8,
 		'claude-opus-4-8', 4.5, 'claude-opus-4-7', 4.5, 'claude-opus-4-6', 4.5,
 		'claude-opus-4-5', 4.5, 'claude-opus-4-5-20251101', 4.5, 'claude-sonnet-4-6', 2.7,
 		'claude-haiku-4-5', 0.9, 'claude-haiku-4-5-20251001', 0.9) AS claude

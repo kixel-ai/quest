@@ -84,19 +84,19 @@ async function asked(
 	return { advised, queued };
 }
 
-test("the advice ladder asks Neon then Fable, raising effort at M", () => {
+test("the advice ladder asks Neon then Opus 5.6, raising effort at M", () => {
 	const ask = (level: (typeof SIZES)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
 	for (const level of ["XS", "S"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-fable-5-2 medium"]);
+		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-opus-5-6 medium"]);
 	for (const level of ["M", "L", "XL"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-fable-5-2 high"]);
+		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-opus-5-6 high"]);
 	// No advisor ever runs at low.
 	for (const level of SIZES) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
 test("--harness asks only that harness's entry at the level, over which --model and --effort never fall through", () => {
 	expect(advisors({ harness: "claude", effort: "high" }, "S")).toEqual([
-		{ harness: "claude", model: "claude-fable-5-2", effort: "high" },
+		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
 	]);
 	expect(advisors({ harness: "agy" }, "XL")).toEqual([{ harness: "agy", model: "gemini-4-neon", effort: "high" }]);
 	expect(() => advisors({ model: "claude-fable-5-2" }, "M")).toThrow(ReviewInputError);
@@ -516,20 +516,20 @@ fakes("a call on a fork's own PR queues its sessions for that fork", async () =>
 	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
 });
 
-fakes("when Neon is missing, Fable advises read-only or reports an outage", async () => {
+fakes("when Neon is missing, Opus 5.6 advises read-only or reports an outage", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	without(s, "agy");
-	// With agy missing, Fable answers.
-	const fable = await asked(s);
-	expect(fable.advised.entry).toEqual(LADDER.M.models[1]);
-	expect(fable.advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy"]);
+	// With agy missing, Opus 5.6 answers.
+	const opus = await asked(s);
+	expect(opus.advised.entry).toEqual(LADDER.M.models[1]);
+	expect(opus.advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy"]);
 	const claude = s.calls().find((call) => call.argv.includes("--model"))!;
 	expect(claude.argv).toEqual(
-		expect.arrayContaining(["--model", "claude-fable-5-2", "--effort", "high", "--permission-mode", "dontAsk"]),
+		expect.arrayContaining(["--model", "claude-opus-5-6", "--effort", "high", "--permission-mode", "dontAsk"]),
 	);
 	// The answer's session is queued; Claude's transcript is token-max's to read.
-	expect(fable.queued.map((each) => [each.harness, each.role, each.untracked])).toContainEqual([
+	expect(opus.queued.map((each) => [each.harness, each.role, each.untracked])).toContainEqual([
 		"claude",
 		"advising",
 		undefined,

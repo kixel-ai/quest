@@ -46,22 +46,25 @@ test("a PR's writers are every model it spent on, most first, skipping a null mo
 });
 
 test("an iterate keeps a running cohort's arm and returns to the size ladder for ended or absent arms", () => {
-	expect(iterateEntry({ arm: "B", cohort: "l-astra-medium-75" })).toEqual({
+	expect(iterateEntry({ arm: "B", cohort: "l-opus-astra" })).toEqual({
 		harness: "codex",
 		model: "gpt-6.3-astra",
-		effort: "medium",
+		effort: "high",
 		arm: "B",
-		cohort: "l-astra-medium-75",
+		cohort: "l-opus-astra",
 	});
 	for (const cohort of [
 		"m-backup-writer",
 		"xs-astra-low",
+		"xs-astra-effort",
 		"s-neon-writer",
 		"s-neon-opus",
 		"s-neon-astra",
 		"m-neon-writer",
 		"l-astra-medium",
+		"l-astra-medium-75",
 		"xl-astra-high",
+		"xl-astra-high-75",
 	])
 		for (const arm of ["A", "B"] as const) {
 			expect(() => iterateEntry({ arm, cohort })).toThrow(`cohort ${cohort} has ended`);

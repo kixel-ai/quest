@@ -197,12 +197,12 @@ test("a wait that alone stalls a quest is named on unblocked's stderr and counte
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
-	const opusMedium = '{"harness":"claude","model":"claude-opus-5-5","effort":"medium"}';
+	const opusMedium = '{"harness":"claude","model":"claude-opus-5-6","effort":"medium"}';
 	const astraMedium = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}';
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${astraMedium},${opusMedium},${neonMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${astraMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -254,7 +254,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 test("unblocked routes ## Role: advice quests to ADVICE, and others to code", () => {
 	const tree = Tree.baseline()
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
-		.write("quest/m0/epic/plain.md", "# [M] Plain\n\n## Goal\n\nWork.\n");
+		.write("quest/m0/epic/plain.md", "# [S] Plain\n\n## Goal\n\nWork.\n");
 	const byPath = new Map(
 		(
 			JSON.parse(tree.run("unblocked", "--json").stdout) as {
@@ -276,19 +276,18 @@ test("unblocked routes ## Role: advice quests to ADVICE, and others to code", ()
 		role: "code",
 		arm: null,
 		cohort: null,
-		models: WRITERS.M,
+		models: WRITERS.S,
 	});
 });
 
-test("no role routes work to Sol or Sonnet, Fable is advice-only, and advice never routes to Astra", () => {
+test("no role routes work to Sol, Sonnet, or Fable, and advice never routes to Astra", () => {
 	const nonAdvice = [
 		...Object.values(WRITERS).flat(),
 		...Object.values(WRITER_MODELS).flatMap((arms) => Object.values(arms)),
 		...Object.values(REVIEWS).flatMap(({ models }) => models),
 	];
 	const advice = Object.values(ADVICE).flatMap(({ models }) => models);
-	expect([...nonAdvice, ...advice].filter(({ model }) => /\b(sol|sonnet)\b/i.test(model))).toEqual([]);
-	expect(nonAdvice.filter(({ model }) => /\bfable\b/i.test(model))).toEqual([]);
+	expect([...nonAdvice, ...advice].filter(({ model }) => /\b(sol|sonnet|fable)\b/i.test(model))).toEqual([]);
 	expect(advice.filter(({ model }) => /astra/i.test(model))).toEqual([]);
 });
 
@@ -296,70 +295,73 @@ test("models ranks each role's list, serves running writer cohorts, and rejects 
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-opus-5-5\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "claude\tclaude-opus-5-6\tlow\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
 		stderr: "",
 	});
 	expect(tree.run("models", "S").stdout).toBe(
-		"codex\tgpt-6.3-astra\tmedium\nclaude\tclaude-opus-5-5\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		"claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
 	);
 	expect(JSON.parse(tree.run("models", "M", "--json").stdout)).toEqual([
+		{ harness: "claude", model: "claude-opus-5-6", effort: "medium" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
-		{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse(tree.run("models", "L", "--json").stdout)).toEqual([
+		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
-		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse(tree.run("models", "XL", "--json").stdout)).toEqual([
+		{ harness: "claude", model: "claude-opus-5-6", effort: "xhigh" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
-		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "advice")).toEqual({
 		code: 0,
-		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\n",
+		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-opus-5-6\thigh\n",
 		stderr: "",
 	});
 	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
 	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
-	expect(tree.run("models", "L", "--role", "advice", "--arm", "A", "--cohort", "l-astra-medium-75").code).toBe(2);
+	expect(tree.run("models", "L", "--role", "advice", "--arm", "A", "--cohort", "l-opus-astra").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-backup-writer") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	for (const ended of [
 		"xs-astra-low",
+		"xs-astra-effort",
 		"s-neon-writer",
 		"s-neon-opus",
 		"s-neon-astra",
 		"m-neon-writer",
 		"l-astra-medium",
+		"l-astra-medium-75",
 		"xl-astra-high",
+		"xl-astra-high-75",
 	])
 		expect(arm("XS", "B", ended)).toMatchObject({
 			code: 2,
 			stderr: expect.stringContaining(`cohort ${ended} has ended`),
 		});
-	expect(arm("XS", "B", "xs-astra-effort")).toEqual({
-		code: 0,
-		stdout: "codex\tgpt-6.3-astra\tlow\n",
-		stderr: "",
-	});
-	expect(arm("S", "A", "l-astra-medium-75")).toEqual({
-		code: 0,
-		stdout: "codex\tgpt-6.3-astra\thigh\n",
-		stderr: "",
-	});
-	expect(arm("L", "B", "l-astra-medium-75")).toEqual({
+	expect(arm("M", "B", "m-opus-astra")).toEqual({
 		code: 0,
 		stdout: "codex\tgpt-6.3-astra\tmedium\n",
 		stderr: "",
 	});
-	expect(arm("XL", "B", "xl-astra-high-75")).toEqual({
+	expect(arm("S", "A", "l-opus-astra")).toEqual({
+		code: 0,
+		stdout: "claude\tclaude-opus-5-6\thigh\n",
+		stderr: "",
+	});
+	expect(arm("L", "B", "l-opus-astra")).toEqual({
 		code: 0,
 		stdout: "codex\tgpt-6.3-astra\thigh\n",
+		stderr: "",
+	});
+	expect(arm("XL", "B", "xl-opus-astra")).toEqual({
+		code: 0,
+		stdout: "codex\tgpt-6.3-astra\txhigh\n",
 		stderr: "",
 	});
 	expect(arm("M", "A")).toMatchObject({

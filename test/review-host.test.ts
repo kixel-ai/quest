@@ -47,7 +47,7 @@ function mirror(...names: string[]): { s: Setup; bare: string; home: string; fet
 	return { s, bare, home, fetched };
 }
 
-const REVIEWER = ["--harness", "claude", "--model", "claude-opus-5-5", "--effort", "medium"];
+const REVIEWER = ["--harness", "claude", "--model", "claude-opus-5-6", "--effort", "medium"];
 
 fakes("a named reviewer reviews a bare repository's commit range offline, leaving nothing behind", async () => {
 	const { s, bare, home, fetched } = mirror("claude");
@@ -60,7 +60,7 @@ fakes("a named reviewer reviews a bare repository's commit range offline, leavin
 	expect(run.code).toBe(0);
 	const reviewed = JSON.parse(run.stdout);
 	expect(reviewed).toMatchObject({
-		reviewer: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+		reviewer: { harness: "claude", model: "claude-opus-5-6", effort: "medium" },
 		base,
 		mergeBase: base,
 		head,
@@ -160,7 +160,7 @@ fakes("a range reviewer at its usage limit prints its reset as a field", async (
 		unavailable: {
 			harness: "claude",
 			state: "limited",
-			model: "claude-opus-5-5",
+			model: "claude-opus-5-6",
 			resets: "2030-03-17T17:46:40Z",
 			error: "claude hit its usage limit; resets 2030-03-17T17:46:40Z",
 		},

@@ -141,7 +141,7 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n/);
-	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
+	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-6 high second\n");
 	// Accepting reports the size its rounds were reviewed at, reading no diff.
 	const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);

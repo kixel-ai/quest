@@ -36,9 +36,9 @@ const writer = <const Id extends string>(
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS = [
-	writer("xs-astra-effort", "XS", "Astra medium", "Astra low", "2026-12-17"),
-	writer("l-astra-medium-75", "L", "Astra high", "Astra medium", "2026-12-20", 192),
-	writer("xl-astra-high-75", "XL", "Astra xhigh", "Astra high", "2026-12-20", 192),
+	writer("m-opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),
+	writer("l-opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"),
+	writer("xl-opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"),
 ];
 
 /** Review level relative to the PR's nominal size (75% nominal / 25% one rung down; `up` retired after audit). */

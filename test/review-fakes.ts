@@ -152,11 +152,12 @@ const instructions = argv.includes("--append-system-prompt-file") ? fs.readFileS
 // The checkout's src/lib.ts, so a test sees which head the turn read.
 const lib = fs.existsSync("src/lib.ts") ? fs.readFileSync("src/lib.ts", "utf8") : undefined;
 logged({ argv, stdin, env, cwd: process.cwd(), readable, instructions, lib });
-// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, or model:effort pairs it lists.
+// FAKE_FAILS limits the FAKE_* failures to the harnesses, models, model:effort, or model:tiebreak pairs it lists.
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : undefined;
 const effort = argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : undefined;
+const tiebreak = stdin.includes("<disputed-findings>\\n") || stdin.includes("<agreed-findings>\\n");
 const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("claude") || only.includes(model) || (effort && only.includes(model + ":" + effort)) ? process.env[name] : undefined);
+const fake = (name) => (!only || only.includes("claude") || only.includes(model) || (effort && only.includes(model + ":" + effort)) || (tiebreak && only.includes(model + ":tiebreak")) ? process.env[name] : undefined);
 const credential = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((k) => process.env[k]);
 const provider = Object.entries(process.env).some(([k, v]) => k.startsWith("CLAUDE_CODE_USE_") && v === "1");
 const loggedIn = !fake("FAKE_LOGGED_OUT") || credential || provider;

@@ -230,7 +230,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 			"1. high src/lib.ts:2 Off by one",
 			"  average([3]) is 0.",
 			"",
-			"reviewer claude claude-opus-5-5 high second",
+			"reviewer claude claude-opus-5-6 high second",
 			`session ${opusSession}`,
 			"round 1",
 			"usage review input 101 cached 0 output 51",
@@ -243,7 +243,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 			"",
 			// Both seats hold the finding, so neither disputes it.
 			"crosscheck codex gpt-6.3-astra medium agreed 1 refuted 0",
-			"crosscheck claude claude-opus-5-5 high agreed 1 refuted 0",
+			"crosscheck claude claude-opus-5-6 high agreed 1 refuted 0",
 			// The fixture's origin is a local path, which can have no PR.
 			"record skipped: origin is not on GitHub",
 			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",

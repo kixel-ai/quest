@@ -61,10 +61,18 @@ const key = (name: string) =>
 		.replace(/[\s.]+/g, "-")
 		.replace(/^claude-/, "");
 // Models the tables no longer list, which older records still name.
-const RETIRED = ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "claude-haiku-5-5", "claude-sonnet-5-5"];
-const KNOWN = new Map(
-	[
-		...[
+const RETIRED = [
+	"gpt-6.1-sol",
+	"gpt-6.2-sol",
+	"gpt-6.2-astra",
+	"claude-haiku-5-5",
+	"claude-sonnet-5-5",
+	"claude-opus-5-5",
+	"claude-fable-5-2",
+];
+const LISTED = [
+	...new Set(
+		[
 			...Object.values(WRITERS),
 			...Object.values(REVIEWS).map((level) => level.models),
 			...Object.values(ADVICE).map((level) => level.models),
@@ -72,9 +80,9 @@ const KNOWN = new Map(
 		]
 			.flat()
 			.map(({ model }) => model),
-		...RETIRED,
-	].map((model) => [key(model), model]),
-);
+	),
+];
+const KNOWN = new Map([...LISTED, ...RETIRED].map((model) => [key(model), model]));
 
 /** A listed, retired, or named model's ID for any spelling of it, as `openai/gpt-6.3-astra` or `GPT-6.1 Sol`, else the name. */
 export const canonicalModel = (name: string): string => KNOWN.get(key(name)) ?? name;
@@ -101,7 +109,7 @@ function modelId(name: string, harness: string, loose = false): string | null {
  */
 function advisorId(name: string): string {
 	const family = /^(?:claude[\s-]+)?([a-z]+)$/i.exec(name)?.[1]?.toLowerCase();
-	const listed = family && [...new Set(KNOWN.values())].filter((id) => id.startsWith(`claude-${family}-`));
+	const listed = family && LISTED.filter((id) => id.startsWith(`claude-${family}-`));
 	if (listed && listed.length === 1) return listed[0]!;
 	return modelId(name, "Claude Code") ?? name;
 }

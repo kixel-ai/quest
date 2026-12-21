@@ -179,7 +179,7 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-6","effort":"medium"},{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"},{"harness":"agy","model":"gemini-4-neon","effort":"medium"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
@@ -2799,16 +2799,16 @@ nix = false
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Codex Astra
-leads every code size, followed by Claude Opus and then Antigravity's Neon.
+the same for every repository unless its `AGENTS.md` names others. Claude Opus
+5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon.
 
 | Size | Writers, in order |
 |---|---|
-| XS | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Codex `gpt-6.3-astra` medium, then Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high |
-| L | Codex `gpt-6.3-astra` high, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
-| XL | Codex `gpt-6.3-astra` xhigh, then Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
+| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Claude Code `claude-opus-5-6` xhigh, then Codex `gpt-6.3-astra` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
 default, or `advice` for quests with `## Role` naming
@@ -2819,13 +2819,12 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-`XS`, `L`, and `XL` code quests vary Astra's effort by path hash. Arm A uses
-the effort above. Arm B uses low for 25% of `XS` quests (`xs-astra-effort`),
-medium for 75% of `L` quests (`l-astra-medium-75`), and high for 75% of `XL`
-quests (`xl-astra-high-75`).
-PRs in ended cohorts, including `s-neon-astra`
-and `m-neon-writer`, retain their recorded arms for attribution. Iterates on
-those PRs use the current size's ladder.
+`M`, `L`, and `XL` code quests run a 75/25 A/B split by path hash between
+Opus 5.6 (arm A) and Astra (arm B): `m-opus-astra` (Astra medium),
+`l-opus-astra` (Astra high), and `xl-opus-astra` (Astra xhigh).
+PRs in ended cohorts, including `xs-astra-effort`, `l-astra-medium-75`,
+`xl-astra-high-75`, `s-neon-astra`, and `m-neon-writer`, retain their recorded
+arms for attribution. Iterates on those PRs use the current size's ladder.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2836,13 +2835,13 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 
 ```console
 $ quest models XS
+claude	claude-opus-5-6	low
 codex	gpt-6.3-astra	medium
-claude	claude-opus-5-5	medium
 agy	gemini-4-neon	medium
 
 $ quest models M --role advice
 agy	gemini-4-neon	high
-claude	claude-fable-5-2	high
+claude	claude-opus-5-6	high
 ```
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
@@ -2870,7 +2869,7 @@ the most spend so far, as token-max prices it:
 
 ```console
 $ quest implementer
-Implementer: Claude Code, claude-opus-5-5, medium
+Implementer: Claude Code, claude-opus-5-6, medium
 ```
 
 In Claude Code, quest's PreToolUse hook names the session or sub-agent running
@@ -2932,11 +2931,11 @@ its usage limit) or explicitly declines with `reviewed=false`:
 
 | Level | Codex | Claude Code | Backup (Antigravity) |
 |---|---|---|---|
-| `XS` | `gpt-6.3-astra` low | `claude-opus-5-5` medium | `gemini-4-neon` medium |
-| `S` | `gpt-6.3-astra` low | `claude-opus-5-5` medium | `gemini-4-neon` medium |
-| `M` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` medium |
-| `L` | `gpt-6.3-astra` medium | `claude-opus-5-5` high | `gemini-4-neon` medium |
-| `XL` | `gpt-6.3-astra` high | `claude-opus-5-5` high | `gemini-4-neon` medium |
+| `XS` | `gpt-6.3-astra` low | `claude-opus-5-6` medium | `gemini-4-neon` medium |
+| `S` | `gpt-6.3-astra` low | `claude-opus-5-6` medium | `gemini-4-neon` medium |
+| `M` | `gpt-6.3-astra` medium | `claude-opus-5-6` high | `gemini-4-neon` medium |
+| `L` | `gpt-6.3-astra` medium | `claude-opus-5-6` high | `gemini-4-neon` medium |
+| `XL` | `gpt-6.3-astra` high | `claude-opus-5-6` high | `gemini-4-neon` medium |
 
 In the `review-astra-effort` control group, an independent quarter of PRs
 use Astra at medium for effective level `S`, high for `L`, and xhigh for `XL`.
@@ -3349,7 +3348,7 @@ no remote:
 
 ```sh
 quest --root mirror.git review --head <commit> --base <commit> \
-  --harness claude --model claude-opus-5-5 --effort medium --json
+  --harness claude --model claude-opus-5-6 --effort medium --json
 ```
 
 The named reviewer alone reviews the change from the two commits' merge base to
@@ -3473,8 +3472,8 @@ or whose login check did not answer within 60s, each named in a `skipped` line
 
 | Levels | First | Then |
 |---|---|---|
-| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium |
-| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high |
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-opus-5-6` medium |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-opus-5-6` high |
 
 Neither runs at `low`.
 
@@ -3996,7 +3995,7 @@ coordinator puts a filled-in command like this first in the brief. The child
 runs it as a standalone command before working:
 
 ```sh
-quest records route --size M --harness claude --model claude-opus-5-5 --effort high --passed codex/gpt-6.3-astra/medium=logged-out
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=logged-out
 ```
 
 The command records routing for the child session identified by the harness.

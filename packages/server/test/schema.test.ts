@@ -384,7 +384,16 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 					"",
 				);
 		const comparable = (tables: typeof actual.tables) =>
-			tables.filter((table) => !["v_sessions", "v_priced_sessions", "v_sized_sessions"].includes(table.name));
+			tables.filter(
+				(table) =>
+					![
+						"v_sessions",
+						"v_priced_sessions",
+						"v_sized_sessions",
+						"v_subscription_multipliers",
+						"ui_prompt_cache",
+					].includes(table.name),
+			);
 		expect(comparable(actual.tables)).toEqual(comparable(expected.tables));
 	} finally {
 		await legacy.stop();

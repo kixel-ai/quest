@@ -198,7 +198,7 @@ agyFakes("a failed agy read_file on a diff file declines the seat and keeps the 
 	const s = setup(null);
 	const base = git(s.repo, "rev-parse", "main");
 	const head = git(s.repo, "rev-parse", "HEAD");
-	stubEnv("FAKE_FAILS", "claude-opus-5-5");
+	stubEnv("FAKE_FAILS", "claude-opus-5-6");
 	stubEnv("FAKE_LIMITED", "unknown");
 	stubEnv("FAKE_AGY_READS", JSON.stringify([{ path: "diff-1.diff", state: "ERROR", uri: true }]));
 

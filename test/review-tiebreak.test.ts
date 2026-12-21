@@ -203,7 +203,7 @@ agyFakes(
 			// The fixture's absolute diff path can contain the host harness name.
 			const prompt = call.stdin.replaceAll(s.repo, "<fixture>");
 			// Neither seat learns which model raised what it judges.
-			for (const name of ["gpt-6.3-astra", "claude-opus-5-5", "codex", "Codex", "Opus", "Astra"])
+			for (const name of ["gpt-6.3-astra", "claude-opus-5-6", "codex", "Codex", "Opus", "Astra"])
 				expect(prompt).not.toContain(name);
 			expect(call.stdin).toContain("[A1] medium src/lib.ts:2 Rounds down");
 		}
@@ -662,16 +662,16 @@ agyFakes("a cross-check turn that crashes is a failed check, not a failed run", 
 });
 
 agyFakes("with no advice model able to run, a disputed finding stops the run as an outage", async () => {
-	// agy offline, and Fable rejected.
+	// agy offline, and Opus 5.6 rejected on the tiebreak turn.
 	const { s, second } = await twoRounds(MEDIUM, {
 		FAKE_CROSS: JSON.stringify({ A1: "refute" }),
-		FAKE_FAILS: "agy,claude-fable-5-2",
+		FAKE_FAILS: "agy,claude-opus-5-6:tiebreak",
 		FAKE_OFFLINE: "1",
 		FAKE_REJECTED: "status",
 	});
 	expect(second.code).toBe(3);
 	expect(second.stderr).toContain("no tiebreaker could rule on 1 finding(s)");
-	expect(tiebreaks(s.calls()).some((call) => call.argv.includes("claude-fable-5-2"))).toBe(true);
+	expect(tiebreaks(s.calls()).some((call) => call.argv.includes("claude-opus-5-6"))).toBe(true);
 });
 
 // Cross-checks can finish in either order. Match their sessions before inspecting the tiebreak attempts.
@@ -1270,7 +1270,7 @@ agyFakes("a tiebreaker that fails over queues every cross-check and tiebreaker s
 	// Neon's turn is cut off after spending tokens, and Fable rules in its place.
 	const { run } = await disputedRun(queued, { FAKE_FAILS: "gemini-4-neon", FAKE_CUT: "1" });
 	const out = await run;
-	expect(out.tiebreak?.advisor).toMatchObject({ harness: "claude", model: "claude-fable-5-2" });
+	expect(out.tiebreak?.advisor).toMatchObject({ harness: "claude", model: "claude-opus-5-6" });
 	const attempts = tiebreakAttempts(queued, out);
 	expect(attempts).toEqual([
 		expect.objectContaining({ harness: "agy", role: "advising" }),
@@ -1286,7 +1286,7 @@ agyFakes("a 0-token agy 429 tiebreaker failover does not queue an incomplete agy
 	const queued: Started[] = [];
 	const { run } = await disputedRun(queued, { FAKE_FAILS: "agy", FAKE_LIMITED: "1" });
 	const out = await run;
-	expect(out.tiebreak?.advisor).toMatchObject({ harness: "claude", model: "claude-fable-5-2" });
+	expect(out.tiebreak?.advisor).toMatchObject({ harness: "claude", model: "claude-opus-5-6" });
 	expect(tiebreakAttempts(queued, out)).toEqual([
 		expect.objectContaining({ harness: "claude", role: "advising", session: out.tiebreak!.advisor!.session }),
 	]);
@@ -1294,9 +1294,9 @@ agyFakes("a 0-token agy 429 tiebreaker failover does not queue an incomplete agy
 
 agyFakes("a tiebreaker outage queues the spent cross-check and tiebreaker sessions", async () => {
 	const queued: Started[] = [];
-	// Neon's turn is cut off after spending tokens, and Fable is logged out.
+	// Neon's turn is cut off after spending tokens, and Opus 5.6 is logged out on the tiebreak turn.
 	const { s, run } = await disputedRun(queued, {
-		FAKE_FAILS: "gemini-4-neon,claude-fable-5-2",
+		FAKE_FAILS: "gemini-4-neon,claude-opus-5-6:tiebreak",
 		FAKE_CUT: "1",
 		FAKE_LOGGED_OUT: "1",
 	});

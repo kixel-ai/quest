@@ -8,11 +8,11 @@ Each milestone, audit `quest`'s built-in model tables (`packages/cli/src/models.
 
 Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December frozen trials and baselines stay in git history and the [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)).
 
-Current ladders in `packages/cli/src/models.ts` (2026-12-20):
+Current ladders in `packages/cli/src/models.ts` (2026-12-21):
 
-- **Writers** start with Astra 6.3 (XS–M medium, L high, XL xhigh). Opus 5.5 and Neon cover outages and quota limits. Effort pilots lower 25% of XS quests to low (`xs-astra-effort`), 75% of L to medium (`l-astra-medium-75`), and 75% of XL to high (`xl-astra-high-75`).
-- **Reviews** draw one rung down on 25% of PRs. Astra runs low for XS/S, medium for M/L and high for XL, with 25% of S/L/XL retaining the next higher effort. Opus runs medium for XS/S and high for M–XL. Neon backs up either seat at medium.
-- **Advice** runs Neon then Fable at medium for XS/S and high for M–XL. Ruling-only disputes use medium effort on 75% of M–XL PRs.
+- **Writers** start with Opus 5.6 (`XS` low, `S`/`M` medium, `L` high, `XL` xhigh). Astra 6.3 and Neon cover outages and quota limits. M/L/XL run 75/25 Opus 5.6 vs Astra control cohorts (`m-opus-astra`, `l-opus-astra`, `xl-opus-astra`); XS and S run 100% Opus 5.6.
+- **Reviews** draw one rung down on 25% of PRs. Astra runs low for XS/S, medium for M/L and high for XL, with 25% of S/L/XL retaining the next higher effort. Opus 5.6 runs medium for XS/S and high for M–XL. Neon backs up either seat at medium.
+- **Advice** runs Neon then Opus 5.6 at medium for XS/S and high for M–XL. Ruling-only disputes use medium effort on 75% of M–XL PRs.
 
 What to check each milestone:
 
@@ -23,7 +23,7 @@ What to check each milestone:
    - Any proposal to relax or remove a gate needs a preregistered minimum sample size and confidence bounds per decision category, plus maintainer sign-off before changing the gate. Use `quest query` over `decisions` and `v_landed`, left-joining `v_escaped_bugs`, to compute the lower bound on maintainer agreement and the upper bound on 7-day escapes, counting each PR once after seven days and including only decisions made by landing in that escape calculation ([Maintainer decision](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)).
    - Recommend any order, harness, or effort change as a maintainer decision in the PR; never change policy unasked.
 2. **Vendor model pins & cloud provider IDs (`packages/cli/src/models.ts`):**
-   - Compare pinned IDs (`claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
+   - Compare pinned IDs (`claude-opus-5-6`, `gpt-6.3-astra`, `gemini-4-neon`) against each vendor's newest models of the same tier; bump stale IDs directly (no decision needed) and verify both CLIs accept the IDs and efforts (still refusing `max`).
    - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up issue if any provider lacks the new ID).
    - Refresh external benchmark rows (only suites with stated effort and cost/task) if comparing a new model generation against the PR frontier.
 3. **Sandbox check:**

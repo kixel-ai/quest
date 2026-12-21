@@ -49,7 +49,7 @@ fakes("an unread seat cannot complete a review or save a round", async () => {
 			stubEnv("FAKE_REPLY", JSON.stringify({ ...verdict, rationale: "Unread.", findings: [] }));
 			const failed = await run();
 			expect(failed.code, failed.stderr).toBe(1);
-			expect(failed.stderr).toContain("claude claude-opus-5-5 findings turn");
+			expect(failed.stderr).toContain("claude claude-opus-5-6 findings turn");
 			expect(failed.stderr).toContain(reason);
 			expect(failed.stdout).not.toContain("next done");
 		}
@@ -74,7 +74,7 @@ agyFakes("an explicit decline seats Neon and reports the skip in text and JSON",
 	const result = await run("--json");
 	expect(result.code, result.stderr).toBe(0);
 	const { rounds, skipped } = JSON.parse(result.stdout);
-	expect(rounds.map((round: Round) => round.model)).toEqual(["gemini-4-neon", "claude-opus-5-5"]);
+	expect(rounds.map((round: Round) => round.model)).toEqual(["gemini-4-neon", "claude-opus-5-6"]);
 	expect(rounds.map((round: Round) => round.seat)).toEqual([undefined, "second"]);
 	expect(skipped).toEqual([
 		expect.objectContaining({
@@ -328,7 +328,7 @@ fakes(
 			"## Models",
 			"",
 			"- Size: S",
-			"- Implementer: Claude Code, claude-opus-5-5, high effort",
+			"- Implementer: Claude Code, claude-opus-5-6, high effort",
 		].join("\r\n");
 		const pull = { number: 7, body };
 		const writes = onGitHub(s.repo, [pull]);
@@ -378,7 +378,7 @@ fakes(
 			const claudeSession: string = writes.posts[0]!.runs[0]!.rounds[1]!.session;
 			const opus = {
 				harness: "claude",
-				model: "claude-opus-5-5",
+				model: "claude-opus-5-6",
 				effort: "medium",
 				seat: "second",
 				session: claudeSession,
@@ -598,14 +598,14 @@ fakes("a level L seat that cannot run, without the backup, is an outage that sto
 		);
 		expect(astra.code).toBe(3);
 		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
-		stubEnv("FAKE_FAILS", "claude-opus-5-5");
+		stubEnv("FAKE_FAILS", "claude-opus-5-6");
 		const pid = join(s.bin, "..", "sol.pid");
 		const ready = join(s.bin, "..", "sol-ready");
 		execFileSync("mkfifo", [ready]);
 		stubEnv("FAKE_HANG", pid);
 		stubEnv("FAKE_HANG_CODEX", ready);
 		const opus = await quest("--root", s.repo, "review", "--size", "L", "--new");
-		expect(opus.stderr).toContain("error: too few level L reviewers could run: claude-opus-5-5 high (");
+		expect(opus.stderr).toContain("error: too few level L reviewers could run: claude-opus-5-6 high (");
 		expect(opus.code).toBe(3);
 		expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow(/ESRCH/);
 
@@ -833,7 +833,7 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 	expect(first.code, first.stderr).toBe(0);
 	expect(reviewersOf(first.stdout)).toEqual([
 		"reviewer codex gpt-6.3-astra medium",
-		"reviewer claude claude-opus-5-5 high second",
+		"reviewer claude claude-opus-5-6 high second",
 	]);
 	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
@@ -865,7 +865,7 @@ fakes(
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
 				"reviewer codex gpt-6.3-astra high",
-				"reviewer claude claude-opus-5-5 high second",
+				"reviewer claude claude-opus-5-6 high second",
 			]);
 			// Each seat's finding numbers after the seats before it.
 			for (const n of [1, 2]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
@@ -891,7 +891,7 @@ fakes(
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
 				"reviewer codex gpt-6.3-astra high",
-				"reviewer claude claude-opus-5-5 high second",
+				"reviewer claude claude-opus-5-6 high second",
 			]);
 			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one\n");
 		} finally {
@@ -936,7 +936,7 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 		stubEnv("FAKE_REPLY", undefined);
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.stdout).toContain("\nlevel XS\nexplored -1\n");
-		const seats = ["reviewer codex gpt-6.3-astra low", "reviewer claude claude-opus-5-5 medium second"];
+		const seats = ["reviewer codex gpt-6.3-astra low", "reviewer claude claude-opus-5-6 medium second"];
 		expect(reviewersOf(first.stdout)).toEqual(seats);
 		// The next round, on a later head, draws the same.
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
@@ -1007,7 +1007,7 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 		expect(same.code, same.stderr).toBe(0);
 		expect(reviewersOf(same.stdout)).toEqual([
 			"reviewer codex gpt-6.3-astra low",
-			"reviewer claude claude-opus-5-5 medium second",
+			"reviewer claude claude-opus-5-6 medium second",
 		]);
 	} finally {
 		unstubAllGlobals();

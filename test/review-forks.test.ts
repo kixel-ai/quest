@@ -315,7 +315,7 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
 	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
 		["gpt-6.3-astra", "pick", false],
-		["claude-opus-5-5", "second", true],
+		["claude-opus-5-6", "second", true],
 	]);
 	expect(grown[0]).toMatchObject({ size: "XL", sizeFrom: "--size" });
 	const thirdCalls = s.calls().length;
@@ -904,7 +904,7 @@ fakes("the PR's Models record sizes the review", async () => {
 		pull.body = body("- Size: L", fable);
 		const wrote = await quest("--root", s.repo, "review", "--new");
 		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer codex gpt-6.3-astra medium\n/);
-		expect(wrote.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
+		expect(wrote.stdout).toContain("\nreviewer claude claude-opus-5-6 high second\n");
 
 		// A malformed field fails the round, unless the flag that replaces it is given.
 		pull.body = body("- Size: XXL", "- Implementer: Codex");
@@ -928,7 +928,7 @@ fakes("the PR's Models record sizes the review", async () => {
 			],
 		);
 		expect(both.stdout).toMatch(
-			/^size S --size\n[\s\S]*\nlevel L held\n[\s\S]*\nreviewer claude claude-opus-5-5 high\n/,
+			/^size S --size\n[\s\S]*\nlevel L held\n[\s\S]*\nreviewer claude claude-opus-5-6 high\n/,
 		);
 		pull.body = body("- Size: S", "- Size: M");
 		expect((await quest("--root", s.repo, "review", "--new")).stderr).toContain("names 2 sizes");
@@ -1079,7 +1079,7 @@ test("an Implementer line reads as agents write it", () => {
 	// A bare family reads as its listed model, as `--advisor opus` runs it; a name no table knows stays as written,
 	// so the line still reads, and `quest review` can still find the writer.
 	for (const name of ["opus", "Opus", "Claude Opus", "claude-opus"])
-		expect(read(`Claude Code, claude-sonnet-5-5, high effort (advisor ${name})`)?.advisor).toBe("claude-opus-5-5");
+		expect(read(`Claude Code, claude-sonnet-5-5, high effort (advisor ${name})`)?.advisor).toBe("claude-opus-5-6");
 	expect(read("Claude Code, Opus 5.5, high effort (advisor Some Model)")?.advisor).toBe("Some Model");
 	expect(read("unknown, Opus 5.5, high effort")).toEqual(opus("high", "unknown"));
 	expect(read("Claude Code, Fable 5.2, medium effort")?.model).toBe("claude-fable-5-2");

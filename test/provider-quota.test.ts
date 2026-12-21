@@ -334,7 +334,7 @@ fakes("quest review skips exhausted local agy backup reviewer and tiebreaker wit
 	expect(s.calls()).toEqual([]);
 
 	// When Claude is limited, backup Neon short-circuits immediately into ReviewOutageError without running agy.
-	stubEnv("FAKE_FAILS", "claude-opus-5-5");
+	stubEnv("FAKE_FAILS", "claude-opus-5-6");
 	stubEnv("FAKE_LIMITED", "unknown");
 	const outage = await review({ root: s.repo }, { env: process.env, queue: () => {} }).catch(
 		(error: unknown) => error,
@@ -364,7 +364,7 @@ fakes("quest review skips exhausted local agy backup reviewer and tiebreaker wit
 
 agyFakes("a live agy backup review 429 persists observed quota so the next run skips agy instantly", async () => {
 	const s = setup(null);
-	stubEnv("FAKE_FAILS", "claude-opus-5-5,gemini-4-neon");
+	stubEnv("FAKE_FAILS", "claude-opus-5-6,gemini-4-neon");
 	stubEnv("FAKE_LIMITED", "1");
 
 	// First run hits live agy 429 (with explicit quotaResetTimeStamp: 2030-03-17T17:46:40Z) and caches it.
