@@ -85,13 +85,19 @@ End every quest skill with a sectioned plain-English summary so a returning user
 - Claim before working with `quest start <quest>` (see `quest start --help` for flags, forks, `--release`, and existing-branch handling). Only claims use the `quest/<path-without-.md>` branch namespace; skill PRs use prefixes like `quest-plan/<slug>`. Never delete/rename conflicting or open-PR branches yourself. Offer to take over stale claims.
 - Complete the quest's Goal in one PR; defer work only for outside waits, maintainer decisions, or out-of-scope follow-ups. Leave the quest accurate on merge: delete it when finished or rewrite it to what remains (`quest check --base <ref>`).
 - Preserve `## Closes` when moving its owner. Use PR closing keywords only when the PR deletes the quest that owns the issue.
-- Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft), except non-`quest-plan/*`, non-`quest-import/*` PRs in automated loops where the advisor settles choices and findings other than `drop` and `Security pass:` (`- Advisor: ...` in `## Decisions`); list minor local choices in `## Decisions`.
+- Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft), unless Advisor & review locks settles it; list minor local choices in `## Decisions`.
 - Mark complete PRs ready via `/quest-review`, with a change summary and filed issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
 - On your own fork PR without upstream write access, proceed without a hold token when `quest iterate` omits one. Complete every local step and record the exact locally reviewed SHA in `## Validation`. Keep writer handoffs out of the PR body (including `## Waiting`). Let status surface missing review or attestation. Use a PR comment naming the full head SHA for signal requests or `--accept` proposals (code findings and reasons).
 
 ## Workspace checkpoint
 
 When `/quest-start` or `/quest-iterate` stops for a decision or blocker with unpushed or unfinished work (including non-converging checks), before asking or handing back, commit WIP and make the PR draft first (`gh pr ready --undo <pr>`). For pending commits try a normal `git push` first. Only if pre-push checks, tests or lints fail, retry with inline `QUEST_DRAFT_CHECKPOINT=1 git push` (never for secret, credential or policy failures, never on ready PRs, `/quest-review` or `/quest-merge`). If rejected again, stop without pushing (no `--no-verify`). Record open decisions, remaining work, check status, any skipped hook or blocked push in PR `## Waiting`, then release any hold. At `next decide` or `Ask first` with no unpushed or unfinished work, leave ready PRs ready and release any hold.
+
+## Advisor & review locks
+
+On non-`quest-plan/*`, non-`quest-import/*` PRs in `/quest-run`, `/quest-yolo`, `/quest-iterate`, and `/quest-review`, settle PR decisions with `quest advise` on the head instead of asking (plan/import decisions go to the user via grill). Record `- Advisor: <verdict> — <rationale>` in `## Decisions` and drop settled `## Waiting` items. On `revise` (or `quest review`'s `next revise`), apply its steps, approach changes included, posting `Design change:` and running `quest review --new` when changing approach; on `keep` or `accept`, continue (only `quest review`'s own advisor attests `findings accepted`, never `--accept`). Ask the user only on `drop`, disputed `Security pass:`, irreversible or high-blast-radius changes (releases, destructive production data or schema, trust-boundary widenings), and overriding a settled quest Plan or Goal or pivoting a major API or wire format.
+
+`next decide` (`checkpoint` in `quest status`) locks the branch: stop and hand back (or `## Waiting`). Only the user's pick (`QUEST_USER_ASKED=1`; a merge pick is no answer) unlocks a round, `--new`, or `--accept`; a `/quest-afk` coordinator may use `QUEST_AFK_UNLOCK=1` for one round or `--new` on a non-`drop` lock.
 
 ## PR hygiene
 

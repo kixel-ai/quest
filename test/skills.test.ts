@@ -236,16 +236,23 @@ test("coordinators wait on queued PRs with quest wait --land before exiting", ()
 	expect(skill("finish")!.body).not.toContain("never the merge queue");
 });
 
-test("non-plan/non-import PR decisions auto-apply quest advise verdicts and ask only on drop", () => {
-	expect(guideSections(["Execution"])).toMatch(
-		/the advisor settles choices and findings other than `drop` and `Security pass:`/,
+test("one guide section settles PR decisions via the advisor and escalates drop, security, and Ask first", () => {
+	const locks = guideSections(["Advisor & review locks"]);
+	expect(locks).toContain("settle PR decisions with `quest advise`");
+	expect(locks).toContain(
+		"Ask the user only on `drop`, disputed `Security pass:`, irreversible or high-blast-radius changes",
 	);
+	expect(locks).toContain("never `--accept`");
+	expect(locks).toMatch(/QUEST_USER_ASKED=1.*a merge pick is no answer/);
+	expect(guideSections(["Execution"])).toContain("unless Advisor & review locks settles it");
 	expect(guideSections(["Coordination"])).toContain("Advisor decision");
-	expect(skill("run")!.body).toMatch(/quest advise[^\n]*auto-apply `revise`, `keep`, or `accept`/);
-	expect(skill("run")!.body).toMatch(/Ask the user only on[^\n]*advisor `drop` verdicts/);
-	expect(skill("review")!.body).toContain("At `next revise`");
-	expect(skill("iterate")!.body).toContain("At `next revise`");
-	expect(skill("advice")!.body).toContain("`drop`: stop and ask the user");
+	for (const name of ["advice", "afk", "iterate", "review", "run"]) {
+		expect(skill(name)!.body).toContain("Advisor & review locks");
+		expect(skill(name)!.instructions).toContain("## Advisor & review locks");
+	}
+	for (const name of ["start", "merge", "import"]) {
+		expect(skill(name)!.instructions).not.toContain("## Advisor & review locks");
+	}
 });
 
 test("coordinators fall through per quest/PR after two consecutive capacity, 429, or disconnect failures", () => {
