@@ -1,6 +1,6 @@
 ---
 description: Use when the user asks to brainstorm improvements, architecture, deletions, or spikes. Not for scoping a chosen idea (/quest-plan) or implementing a quest (/quest-start).
-guide: Model, Coordination, Summaries, Questions
+guide: Model, Summaries, Questions
 ---
 
 Review the current and planned state to surface what to delete or replace, what is missing, and which bold bets are worth spiking. Stay read-only (no repo edits, PRs, or remote writes) until the user picks what to discuss, spike, or send to `/quest-plan`. Once the user picks a spike (or asks for one right away), build quick throwaway variants (2-3 when useful) in a throwaway worktree with no PR or remote write, report observed results to inform their pick, and hand any keeper to `/quest-plan`.

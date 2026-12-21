@@ -27,7 +27,7 @@ Nix, install Git, that Bun, and the developer tools the dev shell in
 
 On Unix, the cancellation tests also require GNU `time` on `PATH`. Use the Nix
 shell for checks that need ClickHouse, nixfmt, or Nix itself and for the
-commit-pinned token-max used by `quest usage`.
+commit-pinned token-max used by `quest records flush`.
 
 `nix build` builds the package; `nix run -- --help` runs it. `nix flake check`
 builds the Nix package and validates the repository's quest tree.
