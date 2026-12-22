@@ -103,6 +103,7 @@ import { requireProgram } from "../packages/cli/src/program";
 import { SHIM_FIRST } from "../packages/core/src";
 import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
+import { waitForScopeRemoval } from "./scope-removal";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const GiB = 2 ** 30;
@@ -1939,11 +1940,13 @@ async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) =
 	const dir = tempDir();
 	const script = join(dir, "inside.ts");
 	const result = join(dir, "result.json");
+	const removal = fileURLToPath(new URL("./scope-removal.ts", import.meta.url));
 	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
 	writeFileSync(
 		script,
 		`import { spawnSync } from "node:child_process";
 		import { existsSync, readFileSync, writeFileSync } from "node:fs";
+		import { waitForScopeRemoval } from ${JSON.stringify(removal)};
 		import { direct, group, inside, job, owner } from ${JSON.stringify(gate)};
 		const dir = ${JSON.stringify(dir)};
 		const { run: own, unit } = owner(process.env);
@@ -1958,7 +1961,10 @@ async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) =
 			const ps = spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" });
 			const stopped = ps.status !== 0 || ps.stdout.trim().startsWith("Z");
 			const binds = readFileSync(dir + "/binds", "utf8").trim();
-			report = { kind, status, path, binds, stopped, removed: !existsSync("/sys/fs/cgroup" + path) };
+			if (!unit || !path.endsWith("/" + unit)) throw Error("Command did not run in the expected scope: " + path);
+			const cgroup = "/sys/fs/cgroup" + path;
+			if (stopped) await waitForScopeRemoval(cgroup);
+			report = { kind, status, path, binds, stopped, removed: !existsSync(cgroup) };
 		}
 		writeFileSync(${JSON.stringify(result)}, JSON.stringify(report));`,
 	);
@@ -1968,9 +1974,33 @@ async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) =
 	return JSON.parse(readFileSync(result, "utf8"));
 }
 
+test.if(process.platform === "linux")("waits for the exact scope path to disappear", async () => {
+	const dir = tempDir();
+	const scopePath = join(dir, "target.scope");
+	await waitForScopeRemoval(scopePath);
+	mkdirSync(scopePath);
+	const removed = waitForScopeRemoval(scopePath);
+	let settled = false;
+	void removed.then(() => (settled = true));
+	try {
+		await Promise.resolve();
+		expect(settled).toBe(false);
+	} finally {
+		rmSync(scopePath, { recursive: true });
+	}
+	await removed;
+	expect(existsSync(scopePath)).toBe(false);
+});
+
 describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 	test("runs its command in a background scope beside the enclosing one", async () => {
-		const report = await insideScope((command, env) => scoped(command, env, cancellation().cancel), true);
+		const { cancel, kill } = cancellation();
+		const result = insideScope((command, env) => scoped(command, env, cancel), true);
+		onTestEnd(async () => {
+			kill.abort();
+			await result.catch(() => {});
+		});
+		const report = await result;
 		expect(report).toMatchObject({ kind: "scope", status: 7, stopped: true, removed: true });
 		// Bound to the enclosing scope, a gate's scope here, so that scope's owner stops it too.
 		expect(report.binds).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
