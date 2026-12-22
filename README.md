@@ -795,6 +795,7 @@ quest pr resolve 12 <thread-id>
 changes, so a search for a path names the PRs changing it. `--json` prints each
 PR's triage state beside its files, so one call triages every open PR:
 `number`, `url`, `draft`, `base`, `headRef`, `headSha`, `author`, `updatedAt`,
+`idleSince` and `idleReason` (below),
 `mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
 (its body has `## Waiting`), `afkUnsure` (how many unsettled `AFK (unsure):`
 items its body's `## Decisions` holds, which `quest merge --land` refuses), `hold` (`quest:active` or null), `holdTakenAt`
@@ -805,6 +806,16 @@ counts), and `files`. It reads the upstream that holds origin's claims (a fork's
 parent), with no 100-file cap, where `gh pr list --json files` stops at 100. It
 compares Git trees at GitHub's 3,000-file REST limit, listing both paths of
 a rename. It fails if it cannot establish the complete list.
+
+`idleSince` is when work last happened: the PR's opening, latest push (by commit
+date), hold change, `quest review` status, or comment by a person with a role in
+the repository. `idleReason` is the first that applies: `held`, `queued` (or
+auto-merge on, unless it conflicts or a required check failed), `maintainer` or `outside` (`## Waiting`), `locked` (a review
+checkpoint), `outage` (`## Waiting` records only a reviewer outage), `checks`
+(a required check is running), or `actionable`. `quest status` prints both, and
+the age, as `idle <reason> <time> <age>`, and reads more locks: `quest pr list`
+sees only one posted on the head itself, not an online reviewer's `checkpoint`
+or one on an earlier commit with the same diff.
 
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
 the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.

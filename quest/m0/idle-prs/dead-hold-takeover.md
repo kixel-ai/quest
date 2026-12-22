@@ -19,7 +19,3 @@ Decided 2026-12-21 (maintainer, `/quest-plan`): ✅ take over automatically only
 - Split `idleReason: held` into `held` and `abandoned`.
 - `assets/skills/run.md` and the guide's Coordination section: use `--takeover-ended` on `abandoned` PRs and keep asking about other stale holds.
 - Verification: tests for a live, exited, rebooted, and PID-reused owner, a coordinator that exits after handing its token to a live worker, a starter hold, a shared process, another person's hold, and a re-held PR, plus one live takeover of a session killed on another host.
-
-## Required
-
-- [Report how long and why a PR is idle](/quest/m0/idle-prs/show-idle-reason.md) - adds the field this splits

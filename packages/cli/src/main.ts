@@ -1361,6 +1361,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README); and, only when nonzero, an " +
 				"afk-unsure line counting the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses until /quest-back settles them. " +
+				"An open PR ends with idle <reason> <time> <age>, as quest pr list gives them. " +
 				"After the PR records in plain output, runaway-sessions N reports recent cost-p98 crossings and runaway-sessions rotate asks the invoking flagged session to rotate. These lines are omitted by --json. A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
@@ -1629,8 +1630,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"It fails if the list may be incomplete. Plain output prints a file <url> <path> line per " +
 				"changed path, by PR number, so a grep for a path names the PRs changing it. --json prints a deterministic " +
 				"array by number, listing a PR without files too, of {number, url, draft, base, headRef, headSha, author, " +
-				"updatedAt, mergeable, handedBack, afkUnsure, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +
-				"mergeable is mergeable, conflicting, or unknown; handedBack means the body has ## Waiting; afkUnsure counts " +
+				"updatedAt, idleSince, idleReason, mergeable, handedBack, afkUnsure, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +
+				"idleSince is when work last happened and idleReason what the PR waits on (held, queued, maintainer, outside, " +
+				"locked, outage, checks, or actionable; see the README); mergeable is mergeable, conflicting, or unknown; handedBack means the body has ## Waiting; afkUnsure counts " +
 				"the body's unsettled AFK (unsure): items in ## Decisions, which quest merge --land refuses; hold is " +
 				"quest:active or null, and holdTakenAt when that label was last added, null if unread; reviewStatus is the " +
 				"head's raw quest review commit status, {state, description} or null, advisory only, since quest status " +

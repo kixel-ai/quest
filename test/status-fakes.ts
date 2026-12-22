@@ -42,7 +42,9 @@ export function pull(
 					body: "Summary.",
 					author: { __typename: "User", login: "maintainer" },
 					authorAssociation: "OWNER",
+					createdAt: "2026-10-07T11:00:00Z",
 					updatedAt: "2026-10-07T12:00:00Z",
+					work: { nodes: [] },
 					baseRefName: "main",
 					baseRefOid: "b".repeat(40),
 					baseRepository: { id: "R_base" },
@@ -65,6 +67,7 @@ export function pull(
 							{
 								commit: {
 									oid: head,
+									committedDate: "2026-10-07T11:30:00Z",
 									statusCheckRollup:
 										checks === null
 											? null

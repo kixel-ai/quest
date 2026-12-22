@@ -5,13 +5,18 @@ import {
 	type PullTriage,
 	type Repository,
 	afkUnsure,
+	handBackWaits,
 	handedBack,
+	idleReason,
 	isHoldLabel,
 } from "@kixel-ai/quest-core";
+import { appOf, contextOutcome, latestContexts } from "./checks";
 import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { history, recursiveTree } from "./history";
+import { IDLE_FIELDS, idleSince } from "./idle";
+import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
-import { REVIEW_CONTEXT } from "./review-trust";
+import { REVIEW_CONTEXT, attestsLock } from "./review-trust";
 
 /** The most files GitHub's REST API lists for a PR. */
 const REST_LIMIT = 3000;
@@ -25,9 +30,26 @@ timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
 autoMergeRequest { enabledAt }
 mergeQueueEntry { id }
 commits(last: 1) {
-	nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } }
+	nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } }
+		statusCheckRollup { contexts(first: 100) { nodes {
+			__typename
+			... on CheckRun {
+				databaseId name status conclusion completedAt
+				checkSuite { status app { databaseId } workflowRun { file { path repositoryName } } }
+			}
+			... on StatusContext { context state createdAt }
+		} } }
+	} }
 }
-files(first: 100) { pageInfo { hasNextPage } nodes { path } }`;
+files(first: 100) { pageInfo { hasNextPage } nodes { path } }
+${IDLE_FIELDS}
+baseRef {
+	refUpdateRule { requiredStatusCheckContexts }
+	rules(first: 100) { nodes { parameters {
+		... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
+		... on WorkflowsParameters { workflows { path } }
+	} } }
+}`;
 
 const SNAPSHOT = `query PullSnapshot($owner: String!, $repo: String!, $number: Int!) {
 	repository(owner: $owner, name: $repo) {
@@ -45,6 +67,44 @@ const OPEN = `query OpenFiles($owner: String!, $repo: String!, $after: String) {
 		}
 	}
 }`;
+
+/**
+ * The head's outcomes in checks the base requires, without those nothing has reported yet. `isRequired` needs each PR's number, which a sweep does not
+ * know yet, so the base's own rules say which checks are required.
+ */
+function requiredOutcomes(node: ObjectValue, commit: ObjectValue): ReturnType<typeof contextOutcome>[] {
+	if (node.baseRef == null || commit.statusCheckRollup == null) return [];
+	const base = object(node.baseRef);
+	const classic = base.refUpdateRule == null ? [] : object(base.refUpdateRule).requiredStatusCheckContexts;
+	const required = (Array.isArray(classic) ? classic : []).map((name) => ({
+		name: String(name),
+		app: null as unknown,
+	}));
+	const workflows: unknown[] = [];
+	for (const rule of array(object(base.rules).nodes)) {
+		const { requiredStatusChecks = [], workflows: files = [] } = object(rule.parameters ?? {});
+		required.push(
+			...array(requiredStatusChecks).map((check) => ({
+				name: string(check.context),
+				app: check.integrationId ?? null,
+			})),
+		);
+		workflows.push(...array(files).map((file) => file.path));
+	}
+	const counted = latestContexts(array(object(object(commit.statusCheckRollup).contexts).nodes)).filter((context) => {
+		if (context.state === "EXPECTED") return false;
+		const run = context.__typename === "CheckRun";
+		const name = run ? context.name : context.context;
+		const suite = run && context.checkSuite != null ? object(context.checkSuite) : {};
+		const file = suite.workflowRun == null ? null : object(suite.workflowRun).file;
+		return (
+			(file != null && workflows.includes(object(file).path)) ||
+			(name !== LAND_CHECK &&
+				required.some((check) => check.name === name && (check.app === null || check.app === appOf(context))))
+		);
+	});
+	return counted.map(contextOutcome);
+}
 
 /** The triage state of one `OPEN` node. */
 function triage(node: ObjectValue): PullTriage {
@@ -65,20 +125,36 @@ function triage(node: ObjectValue): PullTriage {
 			: null;
 	const status = context == null ? null : object(context);
 	const body = typeof node.body === "string" ? node.body : "";
+	const draft = node.isDraft === true;
+	const back = handedBack(body);
+	const autoMerge = node.autoMergeRequest != null;
+	const inMergeQueue = node.mergeQueueEntry != null;
+	const mergeable = string(node.mergeable).toLowerCase();
+	const outcomes = commit === undefined ? [] : requiredOutcomes(node, commit);
 	return {
-		draft: node.isDraft === true,
+		draft,
 		base: string(node.baseRefName),
 		headRef: string(node.headRefName),
 		headSha,
 		author: login(node.author),
 		updatedAt: string(node.updatedAt),
-		mergeable: string(node.mergeable).toLowerCase(),
-		handedBack: handedBack(body),
+		idleSince: idleSince(node),
+		idleReason: idleReason({
+			held: hold !== null || (draft && !back),
+			queued: inMergeQueue,
+			autoMerge,
+			stuck: mergeable === "conflicting" || outcomes.includes("failing"),
+			waits: handBackWaits(body),
+			locked: status !== null && attestsLock(status),
+			checking: outcomes.includes("pending"),
+		}),
+		mergeable,
+		handedBack: back,
 		afkUnsure: afkUnsure(body),
 		hold,
 		holdTakenAt: hold !== null && added !== undefined ? string(added.createdAt) : null,
-		autoMerge: node.autoMergeRequest != null,
-		inMergeQueue: node.mergeQueueEntry != null,
+		autoMerge,
+		inMergeQueue,
 		reviewStatus:
 			status === null
 				? null

@@ -610,6 +610,7 @@ agyFakes("a drop hand-back blocks passing and a same-head rerun keeps it until a
 	const initial = JSON.parse(third.stdout);
 	expect(initial.tiebreak.rulings).toMatchObject([{ closed: true }, { closed: true }]);
 	expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { locked: true, remaining: 0 } });
+	expect(github.statuses.at(-1)).toMatchObject({ state: "failure", description: "Review: findings open, locked" });
 	expect(passed({ ...initial, accepted: undefined })).toBe(false);
 	// The user unlocks the checkpoint and reruns the unchanged head, which replays both clean rounds.
 	stubEnv("QUEST_USER_ASKED", "1");

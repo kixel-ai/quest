@@ -46,10 +46,18 @@ export interface Security {
 /** Whether a finding's title marks it a security pass failure, which only a fix and a new review close. */
 export const securityFinding = (title: string): boolean => /^security pass:/i.test(title.trim());
 
-/** Describe the outcome, contributor security pass and any pending decisions on a passing head. */
-export function attestation(outcome: Outcome, bound?: Security, decisions = false): string {
+/**
+ * Describe the outcome and contributor security pass, with any pending `decisions` on a passing head, or whether the
+ * review checkpoint left the branch `locked` with its findings open.
+ */
+export function attestation(
+	outcome: Outcome,
+	bound?: Security,
+	{ decisions = false, locked = false }: { decisions?: boolean; locked?: boolean } = {},
+): string {
 	const pass = bound ? `, body ${bound.body}, security ${bound.pass}` : "";
-	return `Review${pass}: ${outcome}${outcome !== "findings open" && decisions ? ", decisions" : ""}`;
+	const suffix = outcome === "findings open" ? (locked ? ", locked" : "") : decisions ? ", decisions" : "";
+	return `Review${pass}: ${outcome}${suffix}`;
 }
 
 /**
@@ -75,7 +83,12 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 const ATTESTED =
 	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
 	// for nothing now, so a review it attested still counts once a host upgrades.
-	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open)$/;
+	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?|findings open(, locked)?)$/;
+
+/** Whether a `quest review` status, as GitHub returns it, says the review checkpoint locked the branch. */
+export function attestsLock(status: ObjectValue): boolean {
+	return status.state === "FAILURE" && ATTESTED.exec(String(status.description))?.[6] !== undefined;
+}
 
 // A force push can remove an entire sequence of reviewed commits. Walk each old head against the current base,
 // keeping these candidates out of the land gate: a removed review can hold a pick but never cover the new head.
@@ -692,6 +705,8 @@ async function boundStatus(
 		if (unbound !== null) return unbound;
 	}
 	const attested = ATTESTED.exec(typeof description === "string" ? description : "");
+	// A writer's failure holds whatever its text, so wording this quest predates never revives an earlier pass.
+	if (attested === null && status.state === "FAILURE") return { outcome: "findings open", interim: false };
 	if (attested === null)
 		return `the ${REVIEW_CONTEXT} status on ${sha} attests no review quest reads: ${String(description)}`;
 	return {

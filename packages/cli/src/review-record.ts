@@ -940,7 +940,7 @@ export async function recordRounds(
 					head: reviewed.head,
 					from: mergeBase,
 					state: outcome === "findings open" ? "failure" : "success",
-					description: attestation(outcome, security, decisions),
+					description: attestation(outcome, security, { decisions, locked: reviewed.checkpoint }),
 				});
 	const at = { repository: pull.repository, number: pull.number };
 	// Pin sessions to the PR repository so upload never walks from a private fork to its public parent.

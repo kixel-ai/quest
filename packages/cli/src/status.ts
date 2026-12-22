@@ -75,6 +75,7 @@ function statusRecords(status: Status): string[] {
 					`starter-hold ${status.starterHold.lastActive} ${status.starterHold.url} last active ${status.starterHold.age}`,
 				]
 			: []),
+		...(status.idleReason === null ? [] : [`idle ${status.idleReason} ${status.idleSince} ${status.idleAge}`]),
 	];
 }
 

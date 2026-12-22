@@ -100,7 +100,10 @@ describe("quest pr list in a fork on GitHub", () => {
 									baseRefName: "main",
 									headRefName: "quest/m0/a",
 									headRefOid: "h".repeat(40),
+									createdAt: "2026-11-01T00:00:00Z",
 									updatedAt: "2026-12-01T00:00:00Z",
+									work: { nodes: [] },
+									baseRef: null,
 									mergeable: "MERGEABLE",
 									body: "",
 									author: { login: "agent" },
@@ -108,7 +111,18 @@ describe("quest pr list in a fork on GitHub", () => {
 									timelineItems: { nodes: [] },
 									autoMergeRequest: null,
 									mergeQueueEntry: null,
-									commits: { nodes: [] },
+									commits: {
+										nodes: [
+											{
+												commit: {
+													oid: "h".repeat(40),
+													committedDate: "2026-11-01T00:00:00Z",
+													status: null,
+													statusCheckRollup: null,
+												},
+											},
+										],
+									},
 									files: {
 										pageInfo: { hasNextPage: false },
 										nodes: [{ path: "quest/m0/a.md", changeType: "ADDED" }],
@@ -150,6 +164,8 @@ describe("quest pr list in a fork on GitHub", () => {
 				headSha: "h".repeat(40),
 				author: "agent",
 				updatedAt: "2026-12-01T00:00:00Z",
+				idleSince: "2026-11-01T00:00:00Z",
+				idleReason: "actionable",
 				mergeable: "mergeable",
 				handedBack: false,
 				afkUnsure: 0,
@@ -168,6 +184,11 @@ describe("GitHub's files", () => {
 	const HEAD = "a".repeat(40);
 	const BASE = "b".repeat(40);
 	const MERGE = "c".repeat(40);
+	const OPENED = "2026-11-01T00:00:00Z";
+	/** The PR's last commit, committed as the PR opened. */
+	const head = (fields: object, oid = HEAD) => ({
+		nodes: [{ commit: { oid, committedDate: OPENED, status: null, statusCheckRollup: null, ...fields } }],
+	});
 	const node = (number: number, files: [string, string][], more = false, extra: object = {}) => ({
 		number,
 		url: `https://github.com/acme/proj/pull/${number}`,
@@ -176,7 +197,10 @@ describe("GitHub's files", () => {
 		headRefName: `quest/m0/${number}`,
 		baseRefOid: BASE,
 		headRefOid: HEAD,
+		createdAt: OPENED,
 		updatedAt: "2026-12-01T00:00:00Z",
+		work: { nodes: [] },
+		baseRef: null,
 		mergeable: "MERGEABLE",
 		body: "",
 		author: { login: "agent" },
@@ -184,7 +208,7 @@ describe("GitHub's files", () => {
 		timelineItems: { nodes: [] },
 		autoMergeRequest: null,
 		mergeQueueEntry: null,
-		commits: { nodes: [{ commit: { oid: HEAD, status: null } }] },
+		commits: head({}),
 		files: {
 			pageInfo: { hasNextPage: more },
 			nodes: files.map(([path, changeType]) => ({ path, changeType })),
@@ -201,6 +225,8 @@ describe("GitHub's files", () => {
 		headSha: HEAD,
 		author: "agent",
 		updatedAt: "2026-12-01T00:00:00Z",
+		idleSince: OPENED,
+		idleReason: "actionable",
 		mergeable: "mergeable",
 		handedBack: false,
 		afkUnsure: 0,
@@ -260,9 +286,8 @@ describe("GitHub's files", () => {
 
 	test("reads each PR's triage state from the same sweep", async () => {
 		const labeled = (name: string, createdAt: string) => ({ createdAt, label: { name } });
-		const status = (oid: string, state: string, description: string | null) => ({
-			nodes: [{ commit: { oid, status: { context: { state, description } } } }],
-		});
+		const status = (oid: string, state: string, description: string | null) =>
+			head({ status: { context: { state, description, createdAt: OPENED } } }, oid);
 		const pulls = await openPullFiles(
 			one(
 				// Ready, reviewed, and queued natively.
@@ -311,13 +336,23 @@ describe("GitHub's files", () => {
 				{
 					...base(1),
 					inMergeQueue: true,
+					idleReason: "queued",
 					reviewStatus: { state: "success", description: "quest review passed" },
 				},
 			],
-			[2, { ...base(2), draft: true, author: null, handedBack: true }],
-			[3, { ...base(3), draft: true, mergeable: "conflicting" }],
-			[4, { ...base(4), hold: "quest:active", holdTakenAt: "2026-11-02T00:00:00Z", autoMerge: true }],
-			[5, { ...base(5), hold: "quest:active", holdTakenAt: null }],
+			[2, { ...base(2), draft: true, author: null, handedBack: true, idleReason: "maintainer" }],
+			[3, { ...base(3), draft: true, mergeable: "conflicting", idleReason: "held" }],
+			[
+				4,
+				{
+					...base(4),
+					hold: "quest:active",
+					holdTakenAt: "2026-11-02T00:00:00Z",
+					autoMerge: true,
+					idleReason: "held",
+				},
+			],
+			[5, { ...base(5), hold: "quest:active", holdTakenAt: null, idleReason: "held" }],
 			[6, base(6)],
 			[7, { ...base(7), reviewStatus: { state: "failure", description: null } }],
 			[8, base(8)],
@@ -325,6 +360,107 @@ describe("GitHub's files", () => {
 		]);
 		// No PR body travels in the answer.
 		expect(JSON.stringify(pulls)).not.toContain("Maintainer: pick one");
+	});
+
+	test("dates the last work by a person, a push, a hold, or a review, never by a bot or an edit", async () => {
+		const AT = "2026-11-20T00:00:00Z";
+		const post = (type: string, association: string, kind = "User") => ({
+			__typename: type,
+			[type === "IssueComment" ? "createdAt" : "submittedAt"]: AT,
+			authorAssociation: association,
+			author: { __typename: kind },
+		});
+		const label = (type: string, name: string) => ({ __typename: type, createdAt: AT, label: { name } });
+		const work = (event: object) => ({ work: { nodes: [event] } });
+		const cases: [object, string][] = [
+			[work(post("IssueComment", "MEMBER")), AT],
+			[work(post("PullRequestReview", "COLLABORATOR")), AT],
+			[work({ ...post("PullRequestReview", "OWNER"), submittedAt: null }), OPENED],
+			[work(post("IssueComment", "NONE")), OPENED],
+			[work(post("IssueComment", "MEMBER", "Bot")), OPENED],
+			[work({ ...post("IssueComment", "MEMBER"), author: null }), OPENED],
+			[work(label("LabeledEvent", "quest:active")), AT],
+			[work(label("UnlabeledEvent", "quest:active")), AT],
+			[work(label("LabeledEvent", "bug")), OPENED],
+			[work({ __typename: "HeadRefForcePushedEvent", createdAt: AT }), AT],
+			[{ commits: head({ committedDate: AT }) }, AT],
+			// Its author sets a commit's date, so one in the future counts only up to the PR's last update.
+			[{ commits: head({ committedDate: "2099-01-01T00:00:00Z" }) }, "2026-12-01T00:00:00Z"],
+			[{ commits: head({ status: { context: { state: "FAILURE", description: null, createdAt: AT } } }) }, AT],
+		];
+		const pulls = await openPullFiles(one(...cases.map(([extra], i) => node(i + 1, [], false, extra))), repo);
+		expect(pulls.map((pull) => pull.idleSince)).toEqual(cases.map(([, at]) => at));
+	});
+
+	test("reads a lock from the head's failing review and running checks from what the base requires", async () => {
+		const review = (state: string, description: string) => ({
+			commits: head({ status: { context: { state, description, createdAt: OPENED } } }),
+		});
+		const run = (name: string, app: number, status = "IN_PROGRESS", id = 1) => ({
+			__typename: "CheckRun",
+			databaseId: id,
+			name,
+			status,
+			conclusion: status === "COMPLETED" ? "SUCCESS" : null,
+			completedAt: null,
+			checkSuite: {
+				status,
+				app: { databaseId: app },
+				workflowRun: { file: { path: `.github/workflows/${name}.yml`, repositoryName: "acme/proj" } },
+			},
+		});
+		const baseRef = {
+			refUpdateRule: { requiredStatusCheckContexts: ["classic"] },
+			rules: {
+				nodes: [
+					{ parameters: null },
+					{
+						parameters: {
+							requiredStatusChecks: [
+								{ context: "build", integrationId: 5 },
+								{ context: "quest land", integrationId: null },
+							],
+						},
+					},
+					{ parameters: { workflows: [{ path: ".github/workflows/policy.yml" }] } },
+				],
+			},
+		};
+		const checks = (...nodes: object[]) => ({
+			baseRef,
+			commits: head({ statusCheckRollup: { contexts: { nodes } } }),
+		});
+		const pending = (context: string) => ({
+			__typename: "StatusContext",
+			context,
+			state: "PENDING",
+			createdAt: AT,
+		});
+		const AT = "2026-11-02T00:00:00Z";
+		const cases: [object, string][] = [
+			[review("FAILURE", "Review: findings open, locked"), "locked"],
+			[review("FAILURE", "Review: findings open"), "actionable"],
+			[review("SUCCESS", "Review: findings open, locked"), "actionable"],
+			[checks(run("build", 5)), "checks"],
+			[checks(run("policy", 9)), "checks"],
+			[checks(pending("classic")), "checks"],
+			// Another app's check of the same name, an optional check, the gate's own, and a run a newer one replaced.
+			[checks(run("build", 6)), "actionable"],
+			[checks(run("docs", 5)), "actionable"],
+			[checks(pending("quest land")), "actionable"],
+			[checks({ ...pending("classic"), state: "EXPECTED" }), "actionable"],
+			// Auto-merge stays on through a conflict and a failed required check, which leave it stuck.
+			[{ autoMergeRequest: { enabledAt: OPENED } }, "queued"],
+			[{ autoMergeRequest: { enabledAt: OPENED }, mergeable: "CONFLICTING" }, "actionable"],
+			[
+				{ ...checks({ ...pending("classic"), state: "FAILURE" }), autoMergeRequest: { enabledAt: OPENED } },
+				"actionable",
+			],
+			[checks(run("build", 5), run("build", 5, "COMPLETED", 2)), "actionable"],
+			[{ ...checks(run("build", 5)), baseRef: null }, "actionable"],
+		];
+		const pulls = await openPullFiles(one(...cases.map(([extra], i) => node(i + 1, [], false, extra))), repo);
+		expect(pulls.map((pull) => pull.idleReason as string)).toEqual(cases.map(([, reason]) => reason));
 	});
 
 	const repo = { owner: "acme", repo: "proj" };

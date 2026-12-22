@@ -53,6 +53,7 @@ export {
 	storedSize,
 } from "./doc";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
+export { IDLE_REASONS, type IdleFacts, type IdleReason, idleReason, reviewerOutage } from "./idle";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
 	INSTRUCTIONS,

@@ -2,6 +2,8 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. Writes go to the forge itself.
 
+import type { IdleReason } from "./idle";
+
 /** A repository on its forge, by owner and name. */
 export interface Repository {
 	owner: string;
@@ -165,6 +167,11 @@ export interface Status {
 	afkUnsure?: number;
 	holds: HoldFact[];
 	starterHold: StarterHold | null;
+	/** When work last happened on an open PR, as {@link PullTriage.idleSince} gives it, and how long ago; null once closed. */
+	idleSince: string | null;
+	idleAge: string | null;
+	/** What an open PR waits on; null once closed. */
+	idleReason: IdleReason | null;
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
 	duplicates: [];
 }
@@ -252,6 +259,13 @@ export interface PullTriage {
 	author: string | null;
 	/** ISO time of the last push, comment, edit, or label. */
 	updatedAt: string;
+	/**
+	 * ISO time of the last work on it: its opening, latest push, hold change, `quest review` status, or comment by a
+	 * person with a role in the repository. Unlike `updatedAt`, a bot's comment never moves it.
+	 */
+	idleSince: string;
+	/** What it waits on, the first that applies; `actionable` when a session can advance it now. */
+	idleReason: IdleReason;
 	/** `mergeable`, `conflicting`, or `unknown` while GitHub computes it, as `quest status` reports it. */
 	mergeable: string;
 	/** Its body has a `## Waiting` section, so it waits on the maintainer. */

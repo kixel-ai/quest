@@ -113,6 +113,7 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		`thread T2 current reviewer ${URL_}#discussion_rT2 src/a.ts:3`,
 		`thread T3 outdated author ${URL_}#discussion_rT3 src/a.ts:2`,
 		"hold -",
+		"idle checks 2026-10-07T11:30:00Z just now",
 	]);
 });
 
@@ -165,7 +166,7 @@ test("prints an afk-unsure line only while the body's ## Decisions holds unsettl
 		setup([decisions("- AFK (unsure): kept the cache", "- AFK: renamed it", "- AFK (unsure): split it")]).deps,
 	);
 	expect(unsure.afkUnsure).toBe(2);
-	expect(statusLines(unsure).slice(-2)).toEqual(["afk-unsure 2", "hold -"]);
+	expect(statusLines(unsure).slice(-3, -1)).toEqual(["afk-unsure 2", "hold -"]);
 	const settled = await pullRequestStatus(pr, setup([decisions("- Maintainer: kept the cache")]).deps);
 	expect(settled.afkUnsure).toBe(0);
 	expect(statusLines(settled).filter((line) => line.startsWith("afk-unsure"))).toEqual([]);
@@ -1072,6 +1073,22 @@ describe("the review record", () => {
 		]);
 	});
 
+	test("a writer's failure in wording this quest predates still outweighs an earlier pass of the same diff", async () => {
+		const unknown = reviewStatus("FAILURE", "Review: findings open, someday", A);
+		const same = { diffs: { [A]: "same", [B]: "same" } };
+		expect((await read({ statuses: { [B]: passed(B), [A]: unknown }, ...same })).record).toBe("review-record -");
+	});
+
+	test("reads the lock a failing review attests, which a pass never carries", async () => {
+		const locked = attestation("findings open", undefined, { locked: true });
+		expect(locked).toBe("Review: findings open, locked");
+		expect(attestation("findings accepted", undefined, { locked: true })).toBe("Review: findings accepted");
+		const status = async (description: string) =>
+			(await read({ statuses: { [A]: reviewStatus("FAILURE", description, A) } })).status.idleReason;
+		expect(await status(locked)).toBe("locked");
+		expect(await status("Review: findings open")).toBe("actionable");
+	});
+
 	test("counts no status from a non-writer or bound to another base, and says why", async () => {
 		const cases: [Record<string, ReturnType<typeof reviewStatus>>, string][] = [
 			[
@@ -1107,10 +1124,6 @@ describe("the review record", () => {
 			[
 				{ [A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: findings accepted by advisor`, A) },
 				`the quest review status on ${A} attests no review quest reads: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
-			],
-			[
-				{ [A]: reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings open, unrecorded`, A) },
-				`the quest review status on ${A} attests no review quest reads: Risk low, risk file ${RISK_ID}: findings open, unrecorded`,
 			],
 		];
 		for (const [statuses, why] of cases)
@@ -1575,7 +1588,7 @@ describe("security pass", () => {
 		const longest = attestation(
 			"passed with no local reviewer",
 			{ body: await bodyDigest("x"), pass: "failed" },
-			true,
+			{ decisions: true },
 		);
 		expect(longest.length).toBeLessThanOrEqual(140);
 		expect(longest).toEndWith(": passed with no local reviewer, decisions");

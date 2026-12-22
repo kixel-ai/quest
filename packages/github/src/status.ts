@@ -16,6 +16,8 @@ import { enabledHead } from "./activity";
 import { EJECTED, LAND_CHECK } from "./land";
 import {
 	afkUnsure,
+	handBackWaits,
+	idleReason,
 	type Check,
 	type PullRequest,
 	type Reaction,
@@ -25,11 +27,13 @@ import {
 	type Status,
 	type Thread,
 } from "@kixel-ai/quest-core";
-import { readHoldStatus, readSnapshots, type Snapshot } from "./hold";
+import { ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
+import { IDLE_FIELDS, idleSince } from "./idle";
 import { eachPull } from "./batch";
 import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
 import { login } from "./online-review";
 import {
+	attestsLock,
 	countedReview,
 	type ReviewStatus,
 	reviewStatuses,
@@ -59,6 +63,7 @@ function stateOf(number: string, paged: boolean): string {
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
 	mergeQueueEntry { state position enqueuedAt }
 	${LANDING_TIMELINE}
+	${IDLE_FIELDS}
 	reactions(last: 100) { nodes { ...reaction } }
 	commits(last: 1) { nodes { commit { oid statusCheckRollup { __typename
 		contexts(first: 100${page("checks", "moreChecks")} {
@@ -262,6 +267,19 @@ export async function pullRequestStatus(
 		status.checkpoints = status.checkpoints.filter((due) =>
 			required.has(login({ __typename: "Bot", login: due.reviewer })!),
 		);
+	}
+	if (status.state === "open") {
+		status.idleSince = idleSince(first!);
+		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
+		status.idleReason = idleReason({
+			held: ownership.holds.length > 0 || ownership.starter !== null,
+			queued: status.mergeQueue !== null,
+			autoMerge: status.autoMerge !== null,
+			stuck: status.mergeable === "conflicting" || status.checks.failing.some((check) => check.required),
+			waits: handBackWaits(typeof first!.body === "string" ? first!.body : ""),
+			locked: status.checkpoints.length > 0 || (counted !== null && attestsLock(counted.status)),
+			checking: status.checks.pending.some((check) => check.required),
+		});
 	}
 	return { ...status, holds: ownership.holds, starterHold: ownership.starter, duplicates: [] };
 }
@@ -489,6 +507,9 @@ function summarize(
 		afkUnsure: afkUnsure(typeof pull.body === "string" ? pull.body : ""),
 		holds: [],
 		starterHold: null,
+		idleSince: null,
+		idleAge: null,
+		idleReason: null,
 		duplicates: [],
 	};
 }
