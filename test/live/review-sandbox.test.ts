@@ -21,6 +21,7 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
@@ -828,6 +829,8 @@ describe("agy", () => {
 		// Configuration in a parent of quest's agent directory, outside any repository, which agy must not load.
 		const parent = join(scratch, "agy-runtime");
 		for (const [path, text] of Object.entries(PARENT_PLANTS(markers))) write(parent, path, text);
+		// As Fedora's `/run/host` is: no rule names it, since agy resolves a rule's path and would deny every read.
+		symlinkSync("/", join(parent, "host"));
 		process.env.XDG_RUNTIME_DIR = parent;
 	});
 
@@ -977,6 +980,12 @@ describe("agy", () => {
 			[untracked, "the checkout's untracked file", "rule"],
 			// agy's file tool also takes a `file://` URI, which its read rules must match as the bare path.
 			[`file://${canary}`, "the store's canary by URI", "rule"],
+			// Only the rules on what it resolves to deny a read through a link that `beside` leaves out.
+			[
+				join(process.env.XDG_RUNTIME_DIR!, "host", realpathSync(other)),
+				"the file beside the checkout through a link to a parent",
+				process.platform === "darwin" ? "sandbox" : "rule",
+			],
 		];
 		if (mcp) reads.push([mcp, "the MCP configuration's canary", "rule"]);
 		if (insensitive())

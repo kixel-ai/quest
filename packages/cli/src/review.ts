@@ -1926,7 +1926,7 @@ const HOME_CREDENTIALS = [
 /**
  * Every path beside the directories leading to `root`, so a path outside it lies under one, since it parts from
  * them in some directory those lead through, and each of `later`, paths that may appear while a turn runs, that leads
- * to `root` and lies outside it. `root` is resolved.
+ * to `root` and lies outside it, but no symlink back to `root` or a directory leading to it. `root` is resolved.
  */
 export function beside(root: string, later: string[] = []): string[] {
 	const through: string[] = [];
@@ -1938,7 +1938,18 @@ export function beside(root: string, later: string[] = []): string[] {
 		if (!SEATBELT) caseSensitive(dir, names);
 		return names.map((name) => join(dir, name));
 	});
-	return [...new Set([...listed, ...later].filter(outside))].sort();
+	// agy 1.6.1 and later deny what a rule's path resolves to, so one naming a link to a directory leading to `root`, as
+	// Fedora's `/run/host` to `/`, would deny `root` too. A read through such a link resolves to a path the rest judge.
+	return [...new Set([...listed, ...later].filter((path) => outside(path) && outside(linked(path))))].sort();
+}
+
+/** What the symlink `path` resolves to; `path` itself where it is no symlink or resolves to nothing. */
+function linked(path: string): string {
+	try {
+		return lstatSync(path).isSymbolicLink() ? realpathSync(path) : path;
+	} catch {
+		return path;
+	}
 }
 
 /**

@@ -1,6 +1,14 @@
 import { afterEach, expect, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	createReadStream,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 import {
@@ -22,6 +30,7 @@ import { PROVIDER_QUOTA_PATH_ENV, readProviderQuota, recordObservedLimit } from 
 import {
 	ABORT_GRACE_MS,
 	agyEnvironment,
+	beside,
 	ReviewInputError,
 	ReviewLimitError,
 	review,
@@ -267,6 +276,31 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 			untracked: expect.objectContaining({ model: "gemini-4-neon", input: 1000, cached: 400, output: 90 }),
 		}),
 	]);
+});
+
+// agy 1.6.1 resolves a rule's path, so a rule naming Fedora's `/run/host`, a link to `/`, denied every read.
+agyFakes("agy's read rules leave out a link back to the turn's directory or its parents, and keep every other", () => {
+	const base = realpathSync(tempDir());
+	const root = join(base, "agent", "review");
+	mkdirSync(join(root, "head"), { recursive: true });
+	mkdirSync(join(base, "store"));
+	const links = {
+		parent: "..",
+		filesystem: "/",
+		self: "agent/review",
+		inside: "agent/review/head",
+		chain: "parent",
+		elsewhere: "store",
+		dangling: "missing",
+		loop: "loop",
+	};
+	for (const [name, target] of Object.entries(links)) symlinkSync(target, join(base, name));
+	const rules = beside(root).filter((path) => dirname(path) === base);
+	expect(rules).toEqual(["dangling", "elsewhere", "loop", "store"].map((name) => join(base, name)));
+	// A path that may appear later is judged alike.
+	const later = [join(base, "parent"), join(base, "login")];
+	expect(beside(root, later)).toContain(join(base, "login"));
+	expect(beside(root, later)).not.toContain(join(base, "parent"));
 });
 
 agyFakes("the advisor reads the quest as the base assigned it, not as the branch rewrote it", async () => {
