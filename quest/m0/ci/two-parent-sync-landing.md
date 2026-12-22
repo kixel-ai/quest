@@ -40,10 +40,10 @@ Implementation notes:
     - `standsAt()`: recheck `!isFork(pull, own.name)` and live `headRefName` matching `member.entry.branch` for `member.method === "merge"` before fast-forwarding `base`.
 - **Read-only recovery guard (`packages/land/src/land-recovery.ts`):**
   - In `repair()`, immediately after the unchanged `retry` block (transient runner fault or not-started timeout), if `entry.repository !== null && entry.repository.toLowerCase() === repository.toLowerCase() && entry.branch === "quest-sync/main-to-stable"`, throw `new Handback(...)` explaining that only the promotion refresh job may write to `quest-sync/main-to-stable` and conflicts/repairs must be resolved on the merge branch first. Leave `quest-sync/stable-to-main` eligible for normal deterministic recovery.
-- **First-parent pick discovery in `kixel-ai/quest` (`.github/workflows/queue-build.yml`, `.github/workflows/queue.yml`, `README.md`):**
+- **First-parent pick discovery in `kixel-ai/quest` (`.github/workflows/queue-build.yml`, `.github/workflows/queue.yml`, `docs/merge-queue.md`):**
   - Update `.github/workflows/queue-build.yml` Step 1 (`Find the base and the picks`, before checking out untrusted code) to fetch `base` via `gh api "repos/$REPO/compare/main...$SHA?per_page=1" --jq .merge_base_commit.sha`, then walk first-parent commits via `gh api "repos/$REPO/commits/$cur"` from `$SHA` back to `$base` with a bounded step cap (e.g. 32).
   - Fail closed on 0 picks, 0-parent or >2-parent commits, any commit missing a ` (#<number>)` subject suffix, any walk that does not reach `$base`, or any 2-parent commit unless it is a singleton (`cur == SHA && parent1 == base`) whose PR (read via `gh api repos/$REPO/pulls/$number`) is same-repo (`head.repo.full_name` matching `$REPO` case-insensitively), targets `main`, has `head.ref == quest-sync/stable-to-main`, and has `head.sha == parent2`.
-  - Update `README.md` (`### The watcher's own queue`) and `.github/workflows/queue.yml` header comments to document built-in two-parent landing for same-repo sync branches, omitted `coAuthors` on merge commits, the `quest-sync/main-to-stable` read-only recovery guard, and first-parent pick discovery.
+  - Update `docs/merge-queue.md` (`## The watcher's own queue`) and `.github/workflows/queue.yml` header comments to document built-in two-parent landing for same-repo sync branches, omitted `coAuthors` on merge commits, the `quest-sync/main-to-stable` read-only recovery guard, and first-parent pick discovery.
 
 Tests:
 

@@ -393,7 +393,7 @@ export function cpuPressure(options: PressureOptions = {}): Pressure | null {
 }
 
 /** Below the 16.5% sustained stalls seen with external work. Require both windows to ignore bursts and recover quickly. */
-export const CPU_PRESSURE = 15;
+const CPU_PRESSURE = 15;
 
 /** Whether CPU stalls are both sustained and current. */
 export function cpuStarved(reading: Pressure | null): boolean {
@@ -930,7 +930,7 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
 }
 
 /** How many CPU budgets of queued charges the gate may hold before agent admission pauses (see `gateSnapshot`). */
-export const BACKLOG = 2;
+const BACKLOG = 2;
 
 /** Live CPU charges and the backlog that pauses agent admission, from one ledger read. */
 export function gateSnapshot(limits: Limits, host: Host) {

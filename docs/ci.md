@@ -1,0 +1,258 @@
+# Run CI tests from quest.toml
+
+A repository declares its CI tests, the setup steps they need, and its caching
+in a root `quest.toml`, and `quest test` runs the tests a change affects, in
+place of a dispatch script of its own. Interactive development recipes stay in
+the `justfile`.
+
+```toml
+[repo]
+merge = "main"                    # the branch PRs merge into; main unless set
+stable = "stable"                 # the branch main promotes into and releases publish from; stable unless set
+cache = ["devShells.default", "devShells.rust"]  # outputs `quest cache push` publishes
+task_cache = "public"             # optional: "public" or "private" to opt into Kixel Quest's remote task cache
+invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
+shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here selects every Nix task
+shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
+ci = true                         # set false to strip CI from every task that sets no ci of its own
+
+[tests.lint]
+dev_shell = "rust"
+tier = "pr"                       # pr, gate, nightly, release-gate, or weekly
+phase = "fast"                    # a pr or gate run finishes fast tests first; main unless set
+tags = ["check"]                  # optional labels for quest test --tag
+run = "cargo clippy --locked"     # a Bash script, run from the repository root
+paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
+
+[tests.test]
+tier = "gate"
+run = 'cargo nextest run --profile ci $QUEST_CARGO_PACKAGES'
+after = ["codegen"]               # starts once codegen passes, and pulls it in
+paths = ["rs/", "Cargo.*"]
+exclude = ["rs/**/*.md"]          # never selects the task
+inputs = ["test/vectors/"]        # read outside paths, so selects it too
+caches = ["mbx"]                  # shared build caches a runner provisions
+os = ["linux", "macos"]           # default: linux and macos, or all three with nix = false
+capabilities = ["kvm"]            # what a dispatcher routes the task's host on
+environment = { RUST_BACKTRACE = "1" }
+pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
+ci = false                        # never gets CI, so hosts and CI runners share its passes
+cpu_features = true               # key passes on this host's CPU instruction-set features too
+dev_shell = "rust"                # use devShells.<system>.rust (default: "default")
+workspace = "cargo"               # cache the selected Cargo batch; or "js"
+exclude_units = ["*-fuzz"]        # crates or packages it never runs
+cache = true                      # reuse a pass for the same inputs; see caching.md for the default
+junit = "target/nextest/ci/junit.xml"
+
+[tests.test.unit_inputs]
+parser = ["fixtures/parser/*.json"]  # read by parser and crates that depend on it
+
+[tests.windows]
+tier = "nightly"
+run = "cargo build --target x86_64-pc-windows-msvc"
+nix = false                       # runs on the host's own tools
+os = ["windows"]
+
+[tests.soak]
+tier = "nightly"
+run = "just soak"
+release_gate = false              # signal only: runs nightly, never holds a release
+
+# Runs uncached when a selected test needs it to execute, or --only requests it.
+[setup.codegen]
+dev_shell = "rust"
+run = "cargo run -p codegen"      # writes files the tests after it read
+inputs = ["schema/"]              # a change here reaches only those tests
+```
+
+```sh
+quest test                                 # this host's pr tests the branch affects
+quest test --tier gate --fail-fast         # the merge gate
+quest test --tier gate --no-phases         # start main-phase tests without waiting for fast ones
+quest test --tier nightly --all            # every nightly test for this host
+quest test --only test                     # one test, whatever its tier
+quest test --only test --all               # every unit of a workspace test
+quest test --only test --unit parser --unit cli  # exactly these two crates
+quest test --only test --units-empty       # an empty selection from a change router
+quest test --tier gate --tag check         # the affected gate tests tagged check
+quest test --no-cache                      # run every test, taking no cached pass
+quest test --no-remote-cache               # use only this user's disk cache
+quest test --no-local-cache                # use only remote cache reads
+quest test --tier gate --query --os linux --os macos   # a runner's matrix
+quest test --explain-key test --all        # a hash of each part of its cache key
+```
+
+By default `quest test` diffs the working tree, untracked files included, against the
+merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
+`origin/` and `[repo] merge`. A changed path selects a test when it matches one of
+its `paths`, `inputs`, or `unit_inputs`, each a path from the root where `*` and `?` stay within
+one segment, a whole `**` segment spans any number, and a matched directory
+covers everything under it, and none of its `exclude` patterns. A changed path can also select tests that
+depend on an affected test or setup step through `after`, as long as it
+survives the exclusions of each one along the chain in the selected tier and
+platform. With `paths = []`, inputs and affected producers can still select
+a test. `--only` selects the named tests or setup steps and their
+prerequisites, though the change still picks a workspace task's units. A test
+can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
+`--tag` filters the selection (including `--only`) to tests matching any
+requested tag, then adds their prerequisites even if untagged. Repeat
+`--tag` to match more labels. Each tag must appear on at least one test in
+`quest.toml` or the command fails. A change to `quest.toml` itself, or to a path `invalidate_all`
+matches, selects every test of the tier. A change to `flake.nix`, `flake.lock`, or
+a path `[repo] shell` matches selects every Nix test and tests that depend
+on Nix tasks. Only tasks whose own paths or inputs match the change read its
+bytes. The rest name the dev shell by its derivation, so a change that leaves
+the shell alone takes their cached passes. So `[repo] shell` suits files the
+flake evaluates, whose effect reaches the derivation; a file the shell's hook
+reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
+`gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
+repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
+there. `weekly` stands alone: `--tier weekly` runs only weekly tests, and no
+other tier's run includes them, so a weekly suite never holds a release. A
+weekly test runs `after` only other weekly tests and setup steps.
+
+When a change router already knows the crates or packages to test, repeat
+`--unit <name>` to select that exact set without a diff. Each name must belong
+to every selected workspace task and pass its `exclude_units` filter.
+Duplicates count once. Use `--only` to target specific tasks if the tier
+also includes non-workspace tests. Prerequisites still run in full when needed,
+so don't also name them with `--only`. For an empty set, pass `--units-empty`
+with the same workspace targets. Quest validates the targets, then exits
+successfully with `no unit to run`, skipping prerequisites too.
+Neither form combines with `--all`, `--base` or `--query`.
+
+On a workspace task, `unit_inputs` maps exact member names to extra
+repository-relative patterns. A matching file selects that unit and its
+dependents and enters their cache digests, subject to `exclude`. Keep shared
+inputs in `inputs`. Quest checks the names when it loads the workspace.
+For example, a docs build may read libraries through a tool's dev-dependencies,
+which the default JS dependency traversal skips. Declare the sources it reads
+to include both those files and their owning packages' runtime resolutions
+from `bun.lock` in the docs package's digest.
+
+```toml
+[tests.build.unit_inputs]
+"@site/docs" = ["packages/lib-*/src/"]
+```
+
+Include every source tree the build reads, even a library's own workspace
+dependencies. If the tool also uses dev-dependencies whose versions affect
+the build, add `"bun.lock"` to this list. Any lockfile change will then
+invalidate the docs package and its dependents.
+
+A `nightly` test that sets `release_gate = false` gives signal only: a
+nightly run runs it, but a `release-gate` run skips it, so its failure never
+holds a release. Only a nightly test takes the key, and no test that gates a
+release may run `after` such a test, directly or through others, since a
+release-gate run would pull it back in.
+
+A `[setup.<name>]` step, such as code generation or a dependency install, is a
+prerequisite rather than a verification: it takes no `tier`, `paths`, or
+`cache`. It runs when a selected test that depends on it needs to execute,
+or when `--only` requests it or a setup step that depends on it. These
+dependencies can be direct or through other tasks. Its `inputs`, less its
+`exclude` patterns, select and key only the tests after it. A setup step runs
+after only other setup steps. Tests and setup steps share one name space, so
+each `after` entry names one. On this page, a task is either.
+
+Tests and setup steps can set `dev_shell = "rust"` to run in
+`devShells.<system>.rust`. Use a single attribute name starting with a letter
+or `_`, followed by letters, digits, `_` or `-`. Omit it for the default
+`nix develop` shell. A missing named shell fails the run. Tasks with
+`nix = false` cannot set `dev_shell`.
+
+Each task's digest includes its own shell derivation and the digests of its
+`after` prerequisites. A Rust upgrade can therefore leave a JS pass intact
+unless that task also depends on a step using the Rust shell. `[repo] shell`
+still selects every Nix task when the flake's inputs change.
+
+Each task runs through [`quest gate`](gate.md), so independent
+tasks start together and wait only for the host's room. A task that sets
+`nix = false` runs on the host's own tools; every other task needs the
+repository's `flake.nix`, a regular file, and runs in the task's selected
+shell. An uncached task runs directly when `quest test` is already inside
+that shell. Otherwise it uses the environment [the cache](caching.md#cached-passes)
+captured for that shell over the caller's whole environment. When there is
+no reusable capture, including with `--no-cache`, each such task starts
+its own `nix develop --command`. The shell names the checkout by setting
+`QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](nix.md) does, and
+`quest test` checks that it holds every variable `nix derivation show` gives for
+the task's `dev_shell` (all but its name and outputs), reusing
+[the cache's](caching.md#cached-passes) evaluation of it or making one. Without `nix` on
+`PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
+`QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
+the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](caching.md#cached-passes) keys runs in the dev shell's captured
+environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base,
+only when diffing), and its `environment`, exported inside the dev shell, and every line
+it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
+[Quest's setup-mbx action](github-actions.md#shared-github-actions) sets it, a task in the dev
+shell runs with that directory back in front of the shell's tools, so mbx's
+Cargo shim, not the shell's Cargo, builds.
+
+A failed task skips the tasks that run after it, while independent ones finish;
+`--fail-fast` stops them too.
+
+A `pr` or `gate` run runs in two phases: the tests that set `phase = "fast"`,
+such as format, lint, and type checks, and the setup steps they run after,
+finish before any other task starts, and once one of them fails, the run starts
+no other task. So a typo fails a run in seconds instead of beside minutes of
+builds it would throw away. A fast test runs `after` only setup steps and other
+fast tests. The phases only order tasks: neither adds to any digest, so a cached
+fast pass starts the rest at once. `--no-phases` starts every task together, as
+`nightly`, `release-gate`, and `weekly` runs always do, so a format failure never
+costs a nightly or release its other signal. A task that passes must write each `junit` and
+`metrics` file it declares; a file left from an earlier run is deleted before
+the task starts, and two tasks may declare the same file, compared without
+case, only when one runs after the other. `quest.toml` must be a regular file,
+not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml` and
+`<dir>/<task>/metrics.json` for [`quest ci post`](github-actions.md#post-ci-results); `<dir>`
+must not exist yet.
+
+Each report must pass Kixel Quest's reader, which refuses a malformed one along
+with the whole run it came in: UTF-8 JUnit XML whose root is `testsuites` or
+`testsuite`, with no DTD and a named `testcase` only inside a `testsuite`, and
+a `metrics.json` of `units`, each measure's unit, and a non-empty list of
+`samples` in the [Bencher Metric Format](https://bencher.dev/docs/reference/bencher-metric-format/),
+each with an optional full `commit` ID. A malformed report is named, left out
+of `--report`, and fails the run once its tasks finish, while its task still
+passes, so the tasks after it run; that pass is not cached.
+
+A terminal JUnit failure or error fails the task even if it exits 0. The run
+names the failed testcases and keeps the valid report under `--report`.
+Failures from retries that eventually passed do not fail the task.
+
+`quest test` executes only the host operating system's tasks. `--query`
+accepts any supported operating system and prints the picked tasks without
+running them, so a CI runner can plan its legs before installing a
+toolchain. Its JSON is one entry per task and operating system (`tier` is
+null for a setup step), under
+`include` for a GitHub Actions matrix:
+
+```json
+{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+```
+
+`quest check` validates `quest.toml` beside the quest tree: every key and
+value, that each `after` names a test a run of the task's tier includes (the
+same or an earlier tier, or for a weekly test another weekly one) or a setup
+step that runs on every OS the task does, without a cycle, that no
+release-gating test runs after a `release_gate = false` one, and the root `flake.nix` below.
+`quest/core` exports the parser, `parseQuestManifest`, with no
+Node or Nix dependency, so a service such as Kixel Quest can validate a
+manifest straight from a git tree. `quest check --no-stubs` skips this check.
+
+A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
+`quest check` also requires a regular root `flake.nix`, even when every task
+sets `nix = false`, whose `nixConfig` substitutes from Kixel Quest's binary
+cache and trusts the key that signs it. Nix reads `nixConfig` only from the
+top of `flake.nix`, and asks before using it unless the user trusts flake
+configuration (`accept-flake-config = true`). A `substituters` or
+`trusted-public-keys` setting replaces what its `extra-` form adds, so when
+`nixConfig` sets one, the cache or key must be listed there:
+
+```nix
+nixConfig = {
+  extra-substituters = [ "https://nix.kixel.quest" ];
+  extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];
+};
+```

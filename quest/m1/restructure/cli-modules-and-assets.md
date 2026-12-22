@@ -23,5 +23,4 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ reorganize `packages/cli/src
 
 ## Required
 
-- [Trim the README and CLI help](/quest/m1/trim-docs-and-help.md) - rewrites the `main.ts` descriptions this splits up
 - [Replace Prettier with root Biome formatter and linter](/quest/m1/restructure/biome.md) - avoids double-formatting massive file moves

@@ -1,0 +1,448 @@
+# Pull requests
+
+The commands that wait on, read, own, and land pull requests on GitHub.
+
+## Wait for pull request activity
+
+`quest wait` blocks until a GitHub PR has a review, comment, review-thread
+reply, reaction to the PR or one of its reviews, push, merge, close, removal
+from the merge queue, disabled auto-merge or auto-merge left on a moved head, or
+required CI result:
+
+```sh
+quest wait 101
+quest wait https://github.com/kixel-ai/quest/pull/101 --since 2026-10-07T12:00:00Z --timeout 1800
+quest wait 101 --since abcdef0123456789abcdef0123456789abcdef01
+quest wait --land 101 102
+```
+
+Pass `--land` to watch one or more queued or auto-merging PRs in batched GraphQL
+queries (every 2 minutes) until any PR merges, closes, leaves both the merge
+queue and auto-merge (`unqueued`), keeps auto-merge on a moved head
+(`auto-merge:moved`, naming the head it was enabled on), or — for an unpinned
+auto-merge PR not yet in the merge queue — hits a merge conflict
+(`merge_conflict`) or failing required check (`checks:failed`); `--land` prints
+one line per settled or stopped PR without a resume cursor (nothing on timeout)
+and cannot be combined with `--since`.
+
+A number uses the repository's `origin`, so it needs a checkout or `--root`
+naming one; a URL works from any directory.
+Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
+Quest revalidates cached REST answers by ETag. It keeps them per token
+under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
+unchanged read costs none of the token's GitHub quota. A repository's own
+metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
+its upstream, serves from that cache without asking GitHub for 15 minutes after
+such a read last fetched or confirmed it. Security advisory reads, and every read
+of a private fork of a public repository, by name or by ID, stay off disk.
+Other repository reads are cached only when metadata already read or fresh on
+disk confirms they are safe to keep. A miss adds no metadata request. During a wait,
+quest can revalidate unclassified repository reads in memory. Reads acting on permissions or merge settings,
+such as recording a review, landing, or deciding whose review or decision
+counts, always revalidate, so a revoked writer stops counting at once.
+Without `--since`, the point is the current head's push time, so an existing
+review on that head is included. GitHub lists a push seconds to minutes after
+it lands, so for the current head the wait rereads the listing every 15 seconds
+until the push appears, warning once. Any other SHA must be a tip the listing
+shows a push, or a merge into the branch such as **Update branch**, moving it to;
+otherwise pass an ISO timestamp instead. Forks use the head
+repository's activity. Deleted head repositories require a timestamp.
+The initial PR commit listing must match the resolved head; a racing push or
+GitHub's 250-commit listing limit fails clearly instead of guessing membership.
+
+Output is plain, one line per event: timestamp (or SHA for a newly observed
+commit), type, actor, and URL. The last line adds a resume cursor. Pass its
+**last field** as `--since` on the next call. Cursors preserve commit membership
+and events sharing a timestamp; treat them as opaque, and use them only for the
+same PR. Explicit timestamps include events at that instant. Historical plain
+pushes come from repository activity, and a historical merge into the branch
+prints as its new commit; pushes observed while waiting come from new
+commit SHAs, regardless of git author dates. Force pushes come from the PR
+timeline, excluding the one that created the starting head. A merge through
+the queue prints `removed_from_merge_queue` about a second before `merged`, so a
+poll can catch the removal alone; check `quest status` before treating it as a
+failed merge. A label change prints as `labeled:<name>` or `unlabeled:<name>`
+(spaces as `_`), so a queue that dequeues by removing its label wakes the
+waiter; the authenticated account's own label changes are ignored. Actors are
+printed without deciding
+whose review counts. Edited issue comments print as `edited`, at their update
+time; edits to the authenticated account's own comments are ignored. Comment
+edits have their own cursor position and are read across every page, so editing
+an older bot status comment wakes a resumed wait. Review edits remain outside
+this command's scope.
+
+CI results are read for the current head. The first required check to fail
+prints `checks:failed` right away. `checks:passed` prints once nothing on the
+head is still going (no pending check, no finished job whose GitHub Actions run
+is still going, and, once a cancelled check makes it read the head's runs, no
+unfinished run, since each may still create jobs), every check and workflow the base branch names is
+present (except `quest land`'s, which no head carries), each required check
+from the app its requirement names, if any, and every required
+check passed; it names the last required check that passed and is dated when
+the head went idle. Each prints once per head, with the check's name
+(spaces as `_`) in the actor field and its details URL. Results count as
+`quest status` counts them, so neutral and skipped results pass, a rerun
+supersedes an earlier run of the same check from the same workflow, and a cancelled check a newer run
+of its workflow replaced is dropped. Each job of a
+workflow a ruleset requires is required.
+Requiredness comes from the base branch's protection and rulesets, readable
+with read access. A failed optional check prints separately as `check:failed`,
+with its own name and details URL; it never names the aggregate required pass.
+If the base branch requires no checks, every check is required. A result counts when it
+was reached at or after the starting point, so a wait started after CI finished
+still reports it; a push starts over for the new head, and the cursor records
+what was reported, so resuming never replays it.
+
+GitHub keeps auto-merge across a push by anyone with write access, so it can
+land a head nobody approved. While auto-merge stays enabled on a head other
+than the current one, `auto-merge:moved` prints once per head, with the account
+that enabled it as the actor and `<pr-url>/commits/<sha>` naming the head it was
+enabled on, read as `quest status` reads it.
+
+Review-thread replies and reactions never reach the PR timeline, so they are
+read separately. A reply prints as `replied`; a thread's first comment is part
+of a review and prints as `reviewed`. Reactions on the PR body or a review
+print as `reacted:<content>`, so a clean review that only leaves a 👍 prints
+`reacted:thumbs_up`. Each poll reads the newest 100 reactions on each, so a
+burst of more than that still wakes the waiter but prints only the newest;
+reactions on other comments are not read. Replies and
+reactions by the authenticated account are ignored, so an agent's own replies
+do not wake it; activity from a person sharing that account is ignored too.
+The cursor keeps a separate position for each source, so a reply that becomes
+visible after a newer reaction is still reported.
+
+Each poll makes one conditional timeline request and one conditional
+review-comment request every five minutes once it has read the existing pages,
+following a new page when the current one fills, plus one GraphQL query each
+for reactions and checks. It reads the base branch's required checks once per
+call. It honors GitHub's rate-limit headers, retries a 5xx or a dropped
+connection a few times, and fails loudly on invalid responses.
+There is no deadline unless `--timeout <seconds>` is supplied. Activity exits 0,
+timeout exits 3, invalid arguments exit 2, and other failures exit 1; interrupt
+with Ctrl-C to stop waiting. On timeout, an activity wait prints a resume point
+as its only line: a cursor, or the given `--since` (else the head SHA) if setup
+had not finished (`--land` prints nothing on timeout). Retry with it, not the
+original command, so activity that landed during the first wait is still
+reported. The wait polls once more 30 seconds before the timeout.
+
+In an agent session, where `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is
+set, the wait is logged under `$XDG_STATE_HOME/quest/waits` for the session's
+[record](telemetry.md#session-records). A log it cannot write exits 1 after
+printing the activity.
+
+## Read a pull request's state
+
+`quest status` prints a GitHub PR's current state in one call, such as after
+`quest wait` wakes. It accepts the same PR argument and authentication as
+`quest wait`, and reports facts without deciding whether the PR is ready, except
+that it counts only a review a writer's `quest review` run attested as a commit status:
+
+```console
+$ quest status 128
+url https://github.com/kixel-ai/quest/pull/128
+author kixelated write
+state open
+draft false
+head 0ade9d977d54c6f48152410532c58e9ea78db3d0
+mergeable conflicting
+merge-state dirty
+review-decision -
+review-record diff-identical 5f1c2e9a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e local-review
+decisions clear
+auto-merge -
+merge-queue -
+landing-stopped -
+checks success passed=14 failing=0 pending=0
+review stale commented kixelated 2026-10-16T06:14:04Z https://github.com/kixel-ai/quest/pull/128#pullrequestreview-5543745302
+review current commented chatgpt-codex-connector 2026-10-16T17:57:16Z https://github.com/kixel-ai/quest/pull/128#pullrequestreview-5551703054
+thread PRRT_kwDOUhuoys6tUUV2 current chatgpt-codex-connector https://github.com/kixel-ai/quest/pull/128#discussion_r4297708263 packages/cli/src/gate.ts:115
+hold quest:active LE_example 2026-10-16T17:57:16.000Z https://api.github.com/repos/kixel-ai/quest/issues/events/123456 1 hour ago
+```
+
+Given several PRs, `quest status 128 131 140` prints each in order, each
+starting at its `url` line (`--json` prints one object per line), and reads
+their holds, review statuses, signals, and base requirements in shared queries
+per repository, so it costs far less quota than a call per PR. Any failed read
+fails the whole call.
+
+Each line starts with its record type; any free text, a check name or a path,
+comes last, and a missing value prints as `-`:
+
+| Line | Fields |
+| --- | --- |
+| `url`, `state`, `draft`, `head` | The PR URL; `open`, `closed`, or `merged`; `true` or `false`; the head SHA. |
+| `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when unavailable. A permission GitHub fails to answer fails the command. |
+| `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
+| `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. The review that counts is the newest passing [`quest review`](review.md) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it. |
+| `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds automatic merge selection under `/quest-run` only while flagged choices remain unsettled; a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
+| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). `quest merge --land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
+| `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
+| `merge-queue` | Queue state, position, and when it was enqueued. |
+| `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest-land`](merge-queue.md#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
+| `checks` | `failure` if any check fails, else `pending` if any is running or queued, else `expected` if a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` (plus `expected=` when nonzero) counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
+| `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name; or `expected`, `required` or `optional`, details URL (or `-`), and name for a check or required workflow nothing reports yet (including checks awaiting startup and queue-only checks), followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
+| `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
+| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](review.md) and hands the PR back for the user's decision, who may ask [`/quest-advice`](review.md#ask-for-advice). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
+| `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
+| `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
+| `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](merge-queue.md#signals-that-hold-a-head) holding the head. |
+| `runaway-sessions` | Plain output only, after the PR records. `runaway-sessions N` reports recent cost-p98 crossings, and `runaway-sessions rotate` asks the invoking flagged session to rotate. |
+| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
+| `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
+| `idle` | Only on an open PR: what it waits on, when work last happened, and how long ago, as [`quest pr list`](#work-on-pull-requests-with-quest-pr) gives them. |
+| `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |
+
+The node ID is what GraphQL's `addPullRequestReviewThreadReply` and
+`resolveReviewThread` take. Neutral and skipped checks pass. Only each check's
+latest run counts, as for GitHub's mergeability: a rerun, or the same workflow
+run again on the head, supersedes an earlier run of that name from the same
+app and workflow file, and a newer commit status supersedes an older one of its context. A check
+that reported `cancelled` also stops counting once a newer GitHub Actions run of
+its workflow exists on the head, from any event, as when `cancel-in-progress`
+cancels a run whose jobs, such as a matrix job under its unexpanded name, the
+newer run never reports; a rerun counts as newer than every run that started
+before it. Any other result keeps counting, as does a cancelled run nothing
+replaced. Only then does it read the head's workflow runs, which needs Actions
+read access. GitHub's own rollup state counts the superseded runs too. A required
+check is one branch protection or a ruleset requires for this PR, or a job of a
+workflow a ruleset requires. Like `quest wait`, it reads an open PR's
+requirements from the base, matches a required check by name and, when the
+requirement names one, its app, as GitHub and `quest land` do, and leaves out
+`quest land`'s check, which no head carries. `--json` prints the
+same facts as one object with the fields `url`, `state`, `draft`, `head`,
+`mergeable`, `mergeState`, `reviewDecision`, `autoMerge`, `mergeQueue`,
+`landingStopped`, `checks` (`state`, `passed`, `failing`, `pending`, `expected`), `reviews`, `checkpoints` (`reviewer`, `round`, `url`), `reactions`,
+`threads`, `signals` (`kind`, `url`, `author`, `text`), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), `idleSince`, `idleAge`, `idleReason` (null once closed), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
+as in `quest wait`. Any PR state exits 0, invalid arguments exit 2, and other
+failures exit 1.
+
+GitHub keeps auto-merge enabled across a writer's push without saying which head
+it was enabled on, so the `auto-merge` line reads it from the auto-merge commit
+body's `Quest-Land-Head` pin when [`quest-land`](merge-queue.md#the-watchers-own-queue)
+queued the PR. Otherwise it is the last push or merge to the head branch before
+auto-merge was enabled, from the head repository's activity; it prints `-`
+until GitHub lists the current head's push, which takes seconds to minutes, and
+when a push shares the second auto-merge was enabled. A head there that differs
+from `head` means a push followed auto-merge: disable it, or land the new head.
+
+### GitHub reads and review posts
+
+Quest reads pull requests, claims, and activity directly from GitHub using
+`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`. Reads share that account's quota.
+
+`quest review` posts to `/ingest/reviews` with the host's ingest token and the repository's GitHub ID,
+`{"repositoryId", "runs", "outcomes"}`, as `parseReviews` reads it. A run's
+`order`, when present, must be the id of a `quest review` status its sender set
+on its head. The newest ordered session a
+person posts in a seat supersedes the open findings of their older ones there,
+whichever arrives first, while a run with no order supersedes nothing beyond
+its explicit outcomes. An explicit outcome always outranks a supersession.
+An acceptance after a base merge can include a `carried` run naming the
+original head and reason alongside the rounds on the reviewed commit.
+
+### Work on pull requests with `quest pr`
+
+`quest pr` reads, opens, edits, and comments on PRs and resolves review
+threads, with `gh pr`'s flags. It takes a GitHub PR URL or a PR number in
+`origin`, which must be on GitHub, and writes to GitHub as `gh` does.
+`quest pr view` prints a PR's body, comments, reviews, and every review thread
+with its comments, read from the forge itself rather than an index:
+
+```sh
+quest pr view 12
+quest pr list
+quest pr create --title "Plan the forge" --body-file .tmp/body.md --draft
+quest pr edit 12 --body-file .tmp/body.md
+quest pr comment 12 --thread <thread-id> --body "Fixed in the head."
+quest pr resolve 12 <thread-id>
+```
+
+`quest pr view` prints `url`, `state`, `draft`, `author`, and `title` lines, then
+each post after a `--` line, as a header line and its text: the body under
+`body`, each `comment <author> <time> <url>` and
+`review <state> <reviewer> <time> <url>` by time, and each
+`thread <id> current|outdated resolved|unresolved <path>:<line>` followed by its
+comments.
+
+`quest pr create` opens the PR from a branch already pushed, onto the default
+branch unless `--base` names another. The remote's upstream holds it, as
+`quest start` finds it, so a fork's PR opens on the repository it came from,
+unless the fork is private and that repository public. `--thread` takes the ID
+`quest status` prints.
+
+`quest pr list` prints a `file <url> <path>` line for each path each open PR
+changes, so a search for a path names the PRs changing it. `--json` prints each
+PR's triage state beside its files, so one call triages every open PR:
+`number`, `url`, `draft`, `base`, `headRef`, `headSha`, `author`, `updatedAt`,
+`idleSince` and `idleReason` (below),
+`mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
+(its body has `## Waiting`), `afkUnsure` (how many unsettled `AFK (unsure):`
+items its body's `## Decisions` holds, which `quest merge --land` refuses), `hold` (`quest:active` or null), `holdTakenAt`
+(when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
+`reviewStatus` (the head's raw `quest review` commit status, `{state,
+description}` or null, advisory only: `quest status` decides whether a review
+counts), and `files`. It reads the upstream that holds origin's claims (a fork's
+parent), with no 100-file cap, where `gh pr list --json files` stops at 100. It
+compares Git trees at GitHub's 3,000-file REST limit, listing both paths of
+a rename. It fails if it cannot establish the complete list.
+
+`idleSince` is when work last happened: the PR's opening, latest push (by commit
+date), hold change, `quest review` status, or comment by a person with a role in
+the repository. `idleReason` is the first that applies: `held`, `queued` (or
+auto-merge on, unless it conflicts or a required check failed), `maintainer` or `outside` (`## Waiting`), `locked` (a review
+checkpoint), `outage` (`## Waiting` records only a reviewer outage), `checks`
+(a required check is running), or `actionable`. `quest status` prints both, and
+the age, as `idle <reason> <time> <age>`, and reads more locks: `quest pr list`
+sees only one posted on the head itself, not an online reviewer's `checkpoint`
+or one on an earlier commit with the same diff.
+
+`quest/core` exports the `ForgeWrites` interface and each write's types, and
+the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
+
+## List unpublished security advisories with `quest advisories`
+
+`quest advisories [--remote <name>] [--json]` lists the triage and draft
+security advisories of the GitHub repository a remote (default `origin`) names,
+with each temporary private fork's open PRs, read straight from GitHub on your
+token. It only reads, and caches, logs, counts, and sends nothing: no response
+cache, no request log, no Kixel Quest. It leaves out summaries and descriptions,
+which minimizes accidental exposure when a listing is pasted, and never feeds
+private-fork PRs into `/quest-run` or `quest review`.
+
+```sh
+quest advisories
+quest advisories --json
+```
+
+GitHub shows unpublished advisories only to administrators, security managers,
+and advisory collaborators, and answers anyone else with an empty list, so an
+empty result reads `0 draft/triage advisories visible to this token`. A 403 or
+404 on the listing fails with exit 1, naming the `repository_advisories:read`
+permission and carrying GitHub's message, instead of reporting none; a fork whose PRs GitHub refuses reads
+`pulls unavailable` rather than 0 PRs.
+
+`--json` prints an array of `{ghsaId, state, severity, createdAt, updatedAt, url,
+privateFork}`. `privateFork` is null or `{repository, url, pulls}`, whose `pulls`
+is `{status: "listed", pulls: [{number, url, draft, updatedAt}]}`, or
+`{status: "unavailable", http}` when GitHub refuses the fork.
+
+## Own a pull request
+
+Before pushing to an existing PR, a session runs `quest iterate` to check
+the PR and usually take a hold:
+
+```sh
+quest iterate 128            # add quest:active, printing a hold token
+quest iterate --takeover 128 # take a starter-held draft without editing its body
+quest ready 128 <token>      # drop "Waiting" and mark it ready
+quest release 128 <token>    # hand it back
+quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
+```
+
+Pass `--auto` to `quest merge` for a coordinator auto-merge pick. A user pick
+defaults to manual. This records how the PR was picked, independently of how
+GitHub lands it. With ingest configured, successful picks queue for
+`quest records flush` at `/ingest/merges`. Upload failures never block landing.
+
+`quest ready 128` without a token only marks a draft ready, refusing while any
+session holds it, for a draft its starter reviewed without taking a hold.
+
+Before writing, `quest ready` runs the same quest and issue closure checks as
+`quest merge --land` on the fetched PR head and base. A `quest/*` branch must
+delete or edit its quest if it existed at the merge base. Local edits do not
+count. It also refuses a PR whose `## Caused by` section names a culprit
+without an allowed finder. Landing repeats the checks.
+
+A taken PR carries the `quest:active` label while an agent works on it.
+Sessions often share a GitHub account, so taking it prints a hold token: the
+ID of the timeline event that added the label. Every command refuses while a
+`quest:active` label it holds no token for is on the PR; a draft its starter still holds, one without a
+`## Waiting` section (unless `quest iterate --takeover` is passed); and a merged or closed PR, since a push after
+the merge brings the branch back. `quest release` alone works on a merged or
+closed PR, and counts a label already off the PR as released, with a warning. The refusal names the holder's label and
+age, never its token, so a refused session is not handed the means to carry
+on. That is a prompt to stop, not a lock: `quest status` still shows the token,
+for whoever the user asks to release a stale hold. When two
+sessions add the label at once, the first added keeps the PR; GitHub records no
+event for adding a label already on the PR, so two takes in the same moment
+are not told apart.
+
+On GitHub, an author who cannot label their own fork PR can run `quest iterate`
+without a token. It still checks whether the PR is open and unheld, then
+reports the skip on stderr and prints no token. The author can edit the body
+once decisions are settled and run `quest ready` without a token. There is
+no hold to release, so fork sessions must coordinate before editing a shared
+PR. A contributor's review can still be recorded, with the upstream
+review status left to a maintainer.
+
+`quest merge` takes no label: the head-pinned auto-merge or merge-queue entry
+it creates is the queue signal, so a queued PR shows no hold. It refuses while
+any session holds the PR, so release your own hold first. `--land` needs the full 40-character
+head SHA and refuses once the head moves, or while any check on it that
+counts in `quest status` failed, required or not, naming each; pending checks do not block.
+Disarm an existing auto-merge request and pick again if its head differs or
+cannot be verified, or if the Quest-managed queue needs a missing head pin.
+It also refuses a head that fails `quest check --no-stubs --base <base> --branch
+<head branch>`, which it runs on git objects it fetches, so nothing from the
+head runs, and ignores findings the base or the head's merge base with it
+already has in a list entry or line the head left unchanged, so being behind
+the base adds none, while an entry the head edits owns its findings. It also
+refuses a head whose `quest.toml` fails the check `--no-stubs` skips, read the
+same way; run a `quest` the PR
+cannot modify, since the head's own build could skip the check. A head without
+quests skips it when the base or its merge base has none, and one whose quest
+documents cannot be read is refused. While the base requires an approval the PR lacks, such as an
+online reviewer's that a ruleset requires (GitHub's review decision is
+`review_required` or `changes_requested`), it only arms auto-merge, which waits
+for the approval, and refuses where nothing would wait, since an admin's token
+would merge or enqueue past the requirement.
+It also refuses while a [signal](merge-queue.md#signals-that-hold-a-head) holds the head,
+naming each. Before a PR from a quest's branch lands on another base, such as
+one `quest start --base` opened, it opens that quest's retirement PR from
+`retire/<quest branch>` into the default branch, built on its tip and only
+deleting the quest in whichever quest tree on that tip holds it, or reuses the
+open one, and lands only once that PR is listed open, since it holds the claim
+after GitHub deletes the quest's branch. If deleting the quest would break
+`quest check`, fix the reported links on the default branch before landing
+the backport. Keep the retirement PR open until it merges. Closing it early
+can release the claim. It refuses a retirement PR until the
+PR its body names merges into another base. Kixel Quest's merge tap refuses
+both kinds of PR, and its queue never picks one on its own, leaving them to
+`quest merge`. A head is protected when its change from its merge base with the
+base touches a [protected path](review.md#protected-paths) or reaches GitHub's 300-file
+compare limit. A protected head lands only once the newest `quest review`
+status, by when it was set, that a user with write access set on that head or on
+another of the PR's commits with an identical diff from the base, its target the
+diff from the head's merge base, passes. So any push after the last review that
+changes the diff, a person's or a helper's, waits for a new round.
+It enables auto-merge bound to that SHA, or merges at once when nothing is
+left to wait for. `--squash` or `--rebase` picks the method, and it refuses one
+the repository disallows; otherwise it uses the only method the repository
+allows, or else a merge commit, and refuses when merge commits are off and more
+than one method remains. On a base that requires the `quest land` check, it
+queues the PR for [`quest-land`](merge-queue.md#the-watchers-own-queue) instead, with
+auto-merge in the named method, or else squash, or else any method the
+repository and the base's rulesets both allow. That request only signals the
+queue; `quest-land` applies its own method.
+On a base with GitHub's merge queue, which applies its own method, it enqueues
+that head, or arms auto-merge bound to it while required checks may still be
+pending. The queue builds each PR on the current base, so a head behind it is
+enqueued as is. When GitHub refuses to enqueue the head, such as after the
+base moved into a conflict, the command fails: fix the PR, for example with
+`/quest-iterate`, and land it again.
+On a base with neither the `quest land` check nor a merge queue, it refuses
+while repository auto-merge is disabled. Follow the repository’s own landing
+instructions in CONTRIBUTING.md or AGENTS.md, such as its label queue; never
+retry with `--direct` unless the user asks. `--direct` merges such a head at
+once, pinned to its SHA, without waiting for pending checks, so wait for them
+to pass before landing.
+On such a base, it also compares the live base against that head and refuses a
+head that is behind or diverged: merge the base, rerun the repository's checks,
+and land the new head. This is a preflight check; GitHub can still move the base
+between that comparison and its head-pinned merge mutation. A PR that leaves
+the queue unmerged shows why under `landing-stopped` in `quest status`.
+GitHub keeps auto-merge across a writer's push, so disable it before pushing
+to the PR; `quest status` and `quest wait` report a head that moved since.
+The commands accept the same PR argument and authentication as
+`quest wait`, and exit 0 when done, 3 when refused, 2 for invalid arguments,
+and 1 for other failures.

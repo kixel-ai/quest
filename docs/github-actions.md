@@ -1,0 +1,272 @@
+# CI on GitHub Actions
+
+Reporting jobs to the visibility server, and the actions and workflows Quest shares.
+
+## Post CI results
+
+`quest ci post` posts a GitHub Actions job to the visibility server's
+`/ingest/ci`, at the origin `QUEST_INGEST_URL` names: its run attempt and
+`GITHUB_WORKFLOW`, its `--job` name, its `--status` (`success`, `failure`,
+`cancelled`, or `skipped`), its `--started-at` time, and its `--ended-at` time
+(now unless given, for a later job posting another's end). Each
+job of a run attempt posts under its own `--job`, such as its platform, as a
+post replaces an earlier one of the same job. With `--report <dir>`, the directory `quest test --report` wrote,
+it also posts each test of every `junit.xml`, its status `failed`, `flaky`
+(failed, then passed on retry), `passed`, or `skipped`, a test reported twice
+keeping its worst, with its failure message cut to 16 KiB, and each benchmark
+point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
+keeping its later point in file and path order. A run too large for one post goes in several.
+
+It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN`, or in
+`ingest.json` when the job sets neither ingest variable, as on a self-hosted queue runner, else with the job's OIDC token for the
+audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
+checks everything before sending anything and exits 1 when a report cannot be
+read or the server refuses a post, so a workflow that must not fail for it
+runs it with `continue-on-error`. Every step of a job with `id-token: write`
+can mint a token, so a job running untrusted code, such as tests and their
+dependencies, posts from a separate job, as `platform.yml` does. A job running
+only trusted code posts itself:
+
+```yaml
+- id: start
+  run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+- id: run
+  run: quest test --tier nightly --all --report "$RUNNER_TEMP/quest-report"
+- if: ${{ always() && steps.run.outcome != 'skipped' }}
+  continue-on-error: true
+  env:
+    QUEST_INGEST_URL: https://kixel.quest
+    STATUS: ${{ job.status }}
+    STARTED: ${{ steps.start.outputs.at }}
+  run: |
+    args=(--job nightly --status "$STATUS" --started-at "$STARTED")
+    # quest test writes no reports when it stops before running anything.
+    if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
+    quest ci post "${args[@]}"
+```
+
+## Measure CI stages
+
+Run each stage once with a unique name and a fresh `QUEST_CI_METRICS_DIR` per job
+attempt. `quest ci run --stage <name> -- <command...>` returns the command's exit
+status and appends to `stages.jsonl` even on failure. `quest ci post --stages <path>`
+accepts that file, a JSON array, or TSV with a header. It can also take `--report`.
+
+```json
+[{"name":"compile","status":"success","wallMs":210,"cpuMs":316.5,"peakMemoryBytes":45000000}]
+```
+
+Each row needs `name`, `status` and whole `wallMs`. The job sums measured counters
+and keeps the maximum peak across sequential stages. Stage detail includes CPU,
+peak memory and Nix builds. Job totals also include `ioReadBytes`, `ioWriteBytes`,
+`psiCpuMs`, `psiMemoryMs`, `psiIoMs`, `nixSubstitutedPaths` and `nixDownloadedBytes`
+when measured. Linux uses a fresh systemd scope where available. Otherwise it
+uses runner cgroup deltas (other activity in the same cgroup can contribute)
+and the child's peak RSS. Direct `nix` commands use internal JSON logs to count
+`nixBuiltPaths` and substitutions. Out-of-scope Nix daemon CPU is excluded.
+Job duration includes setup, while resource totals cover wrapped commands.
+
+For a public repository, use an ephemeral GitHub-hosted `post` job. In private
+repositories replace `ubuntu-latest` with an isolated, single-use self-hosted
+runner. Install a trusted pinned Quest in each job. Keep candidate code and
+host tokens out of `post` and OIDC off the build and any persistent pool.
+This example uses a job named `build`. For reusable workflows use the qualified
+job name as in [Queue](../.github/workflows/queue.yml). The required check must
+depend only on the build.
+
+```yaml
+jobs:
+  build:
+    runs-on: self-hosted
+    permissions:
+      contents: read
+    steps:
+      # Check out the candidate and install the pinned CLI first.
+      - run: quest ci run --stage package -- nix flake check
+        env:
+          QUEST_CI_METRICS_DIR: ${{ runner.temp }}/metrics
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: stages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/metrics/stages.jsonl
+  post:
+    needs: build
+    if: always()
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      # Install only the trusted CLI here.
+      - id: stages
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/metrics
+      - continue-on-error: true
+        env:
+          QUEST_INGEST_URL: https://kixel.quest
+          DOWNLOAD: ${{ steps.stages.outcome }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "build")')
+          # A post-only rerun has no build in this attempt.
+          [[ -n "$job" ]] || exit 0
+          args=()
+          if [[ "$DOWNLOAD" == success ]]; then args+=(--stages "$RUNNER_TEMP/metrics/stages.jsonl"); fi
+          quest ci post --job build --status "$(jq -er .conclusion <<<"$job")" \
+            --started-at "$(jq -er .started_at <<<"$job")" --ended-at "$(jq -er .completed_at <<<"$job")" \
+            "${args[@]}"
+```
+
+## Shared GitHub Actions
+
+Pin shared actions and reusable workflows to a release tag's commit.
+
+- `.github/actions/setup-nix` installs Nix trusting the flake's `nixConfig`,
+  so `nix.kixel.quest` serves the dev shell. On Windows, where Nix does not
+  run, it does nothing.
+- `.github/actions/setup-mbx` puts [mbx](https://github.com/jdx/mr-boxington)'s
+  Cargo shim on `PATH` against a remote cache, whose key every later step sees
+  as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN`
+  for temporary R2 credentials. The action outputs the
+  `mbx-version` it uses: the input's, or when that is empty, the `mbx` already
+  on `PATH`, else the latest release. With `auth: oidc`, a job of a public
+  repository whose owner Kixel Quest's cache admits, granting
+  `id-token: write`, trades its OIDC token at
+  `https://kixel.quest/mbx/credentials` for a key to the shared public bucket
+  that expires six hours after it is minted, writing only
+  from a protected `main`'s push or schedule; any other owner is refused with
+  403. Omit `mbx-write` for that policy or pass `false` to request a read-only
+  key even on `main`. OIDC rejects `mbx-write: true`. With `auth: static`, it
+  takes `mbx-remote`, `mbx-endpoint`, `mbx-region`, `mbx-access-key-id`, and
+  `mbx-secret-access-key`. Static jobs read unless you pass `mbx-write: true`.
+  Writers need full Git history at `path` (default `.`) so mbx can seed new
+  manifests from earlier `Cargo.lock` revisions. Readers can use shallow
+  checkouts. Only the setup probe uses `probe-retries` (0–6, default 6) for
+  transient HTTP failures with jitter. The action refuses self-hosted runners,
+  which keep their own cache.
+- `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks and Linux nightly batches on
+  GitHub's runners, one job per operating system, with `quest` built from the
+  workflow's own commit. Each job uploads its `--report` directory as is, even
+  when a task failed, as `kixel-metrics-<os>-<arch>`. A small `post` job per
+  operating system then posts that job's result and reports with
+  [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
+  unless set) as the job `<os>-<arch>`. Its caller grants `actions: read` for
+  checkpoint lookups and `id-token: write` for reporting and protected caches.
+  Windows and uncached macOS tests have only contents and Actions read
+  permissions. Protected Linux batches and weekly jobs plus opted-in macOS
+  jobs can mint OIDC tokens. This includes manual batch dispatches on main.
+  `quest test` strips OIDC from task environments, but code with access to
+  its parent process can still mint a token. Pass `no-cache: false` to use
+  the task cache. When the tested SHA differs from the authenticated
+  workflow SHA, post only run status and omit the metrics artifact. A
+  `post` job never fails the run, and re-running one alone posts nothing, since
+  its token covers only its own attempt. Without `base` it runs every task
+  (`--all`).
+- `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
+  on a GitHub-hosted runner with `id-token: write`, for npm's trusted
+  publishing, which accepts no other runner. npm checks the calling workflow's
+  file name.
+
+```yaml
+jobs:
+  platform:
+    uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+      actions: read
+      id-token: write # only for the post jobs' OIDC token
+    with:
+      tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+      # no-cache: false # opt in on macOS when quest.toml sets [repo] task_cache
+```
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token setup-mbx trades for a cache key
+    steps:
+      - uses: actions/checkout@<sha>
+        with:
+          fetch-depth: 0 # OIDC can grant writes on protected main.
+      - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@<sha>
+        with:
+          auth: oidc
+      # A quest.lib.mkFlake dev shell puts mbx's Cargo shim back ahead of its own Cargo.
+      - run: nix develop --command cargo test
+```
+
+## Nightly batches
+
+Copy [Windows](../.github/workflows/windows.yml) for the six-hour schedule, concurrency
+group, manual inputs and matrix. Call [batch.yml](../.github/workflows/batch.yml)
+with the JSON array of required suite ids. Give each architecture its own id.
+Run [platform.yml](../.github/workflows/platform.yml) once per pending suite,
+passing its id, a single OS and the same optional `head`. A named dispatch
+tests a full SHA on main's first-parent history up to the workflow SHA.
+An ordinary dispatch runs without checkpointing. For a bisect, dispatch
+with `only` and one architecture to run just that task and its prerequisites.
+
+On protected main, use `os: '["linux"]'` or `os: '["macos"]'` with
+`no-cache: false`. Public batches use the flake's Nix caches, read-only
+mbx and the task cache configured in `quest.toml`. Scheduled runs may
+publish passes. Windows tests hold no OIDC token. Use a separate weekly
+schedule with `tier: weekly` and no batch inputs for signal-only work.
+
+A suite rechecks history at startup. The post job's name records
+`quest-v1 schedule <suite> <base>..<head> green <finished-ms>` (or `callback` and/or
+`red`, with `root` for the first interval). The last field is the test completion time in Unix milliseconds. This keeps the tested commit
+separate from the workflow SHA used for OIDC. The verdict covers release
+tasks only. A failing signal-only task still fails its job. External suites
+can use the same marker in a downstream job name once the test really ran.
+Use the suite mode of [batch.ts](../scripts/nightly/batch.ts) on the selected
+checkout for the fresh range and marker prefix. Never mark an ordinary
+dispatch, a setup failure, a skipped test or a signal-only suite.
+
+For promotion, set `promote: true` on the batch and call
+[promote.yml](../.github/workflows/promote.yml) after all suite jobs, including
+when they fail or skip. In this example the suite matrix job is `tests`.
+
+```yaml
+  promote:
+    needs: [batch, tests]
+    if: "!cancelled() && github.event_name == 'schedule' && needs.batch.result == 'success'"
+    uses: kixel-ai/quest/.github/workflows/promote.yml@<sha>
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write # only the cancellation job
+    with:
+      suites: ${{ needs.batch.outputs.suites }}
+      pending: ${{ needs.batch.outputs.pending }}
+```
+
+Restrict the `promotion` environment to protected main and give it
+`PROMOTION_TOKEN` with repository contents and pull request write access.
+Only the publisher receives it. It rechecks the suite evidence and the
+stable and bot tips before updating `quest-sync/main-to-stable`. Merge
+manually. A failed refresh retries on the next schedule.
+
+- Stock promotion uses the verified SHA without bumps. Repositories that
+  version packages must pass `preview: ./path`. The executable receives
+  main SHA, stable SHA and latest published release label (or `none`).
+  Print a nonempty JSON array of `{name, version, breaking}` from the
+  release tool's dry run. Each breaking flag is a boolean.
+- For a cut, pass `cut: ./path`. The executable's `lookup MAIN STABLE`
+  prints a JSON object mapping gitlink paths to full resolved SHAs.
+  Its `build MAIN STABLE INPUTS_JSON` prints `{inputs, candidate, body?}`
+  or `{inputs, noChange: true}`. The candidate is a local commit with
+  stable and main as parents in that order. Keep diagnostics on stderr,
+  exit nonzero on error and never push. Cuts start as drafts. Mark the PR
+  ready after review to retain that tip on main or pin drift. A stable-only
+  backport requires a fresh draft.

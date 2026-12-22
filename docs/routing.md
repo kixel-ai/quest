@@ -1,0 +1,123 @@
+# Route work by size
+
+`quest` ranks the harnesses, models, and efforts that write work of each size,
+the same for every repository unless its `AGENTS.md` names others. Claude Opus
+5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon.
+
+| Size | Writers, in order |
+|---|---|
+| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| XL | Claude Code `claude-opus-5-6` xhigh, then Codex `gpt-6.3-astra` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
+
+`quest unblocked --json` lists each ready quest's model `role` (`code` by
+default, or `advice` for quests with `## Role` naming
+`advice`) and ranked `models` from that role's list (`WRITERS` for `code`,
+`ADVICE` for `advice`). `/quest-run` starts a quest on the first entry that can
+run, and falls to the next when its CLI is missing or logged out or it reaches
+its usage limit: it releases a claim with no work and starts again, or records
+the handoff under the draft's `## Waiting` and continues it as an iterate in
+the same worktree.
+
+`M`, `L`, and `XL` code quests run a 75/25 A/B split by path hash between
+Opus 5.6 (arm A) and Astra (arm B): `m-opus-astra` (Astra medium),
+`l-opus-astra` (Astra high), and `xl-opus-astra` (Astra xhigh).
+PRs in ended cohorts, including `xs-astra-effort`, `l-astra-medium-75`,
+`xl-astra-high-75`, `s-neon-astra`, and `m-neon-writer`, retain their recorded
+arms for attribution. Iterates on those PRs use the current size's ladder.
+
+A `/quest-iterate` runs on its role and size's first entry that can run,
+whichever model wrote the PR, skipping a writer at its usage limit rather than
+waiting. The coordinator dispatching it sizes the work left on the PR, not the
+quest's original size, so a merge-and-record iterate on an L quest runs at XS,
+and `quest models` prints the entries (`--role code`, `review`, or `advice`;
+`code` by default; `review` prints all seats that run together):
+
+```console
+$ quest models XS
+claude	claude-opus-5-6	low
+codex	gpt-6.3-astra	medium
+agy	gemini-4-neon	medium
+
+$ quest models M --role advice
+agy	gemini-4-neon	high
+claude	claude-opus-5-6	high
+```
+
+An iterate on a PR whose first armed writing session ran a writer A/B cohort
+that still runs tries that arm's entry first, even after the PR is resized,
+and `quest writer` prints it, followed by the arm and cohort, which the
+coordinator passes to the iterate's `quest records route`. It reads the PR's
+sessions as Kixel Quest records them, through the visibility server's
+`/api/query` (see `quest query`), by the repository's GitHub ID, which it looks
+up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
+sessions recorded under a former name count.
+
+It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
+as after a resize. A PR Kixel Quest records no writer for, or whose
+writers ran no running arm, is an error, and the coordinator then runs
+`quest models <size>`.
+Plain output prints harness, model, effort, arm, and cohort, tab-separated,
+and `--json` prints one `{harness, model, effort, arm, cohort}` object.
+`quest models <size> --arm <arm> --cohort <cohort>` prints just an arm's entry
+in `quest models`' format, refusing an ended cohort. `quest review` still reviews the whole
+branch at the PR's size.
+
+`quest implementer` prints the running session's writer as an `Implementer:`
+line, reading its transcript on this host and naming the model and effort with
+the most spend so far, as token-max prices it:
+
+```console
+$ quest implementer
+Implementer: Claude Code, claude-opus-5-6, medium
+```
+
+In Claude Code, quest's PreToolUse hook names the session or sub-agent running
+a standalone `quest implementer` call, since a sub-agent's commands carry its
+parent's `CLAUDE_CODE_SESSION_ID`; elsewhere `CODEX_THREAD_ID` names the Codex
+thread, and in Antigravity it prints the
+entry `quest records route` saved for `ANTIGRAVITY_CONVERSATION_ID`. It takes the effort from the
+transcript rather than `CLAUDE_EFFORT`, which keeps its startup value after
+`/effort`. It fails outside an agent session, in a Claude Code session the
+hook did not name (which a Codex thread a Claude Code session started, or a
+Claude Code worker a Codex thread started, cannot be told from, as each
+inherits the other's variable), without token-max, and when the session's spend records no
+model or effort; the
+agent then writes the line itself, with `unknown` for what the session does not
+report.
+
+## Headless agents
+
+Coordinators dispatch entries from `quest`'s ranked lists through async
+worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
+can set the entry's provider, model, and effort, otherwise only through native
+workers that match the entry and isolate each worktree.
+
+For each new delegated or native start, iterate, or review session, the
+coordinator puts a filled-in command like this first in the brief. The child
+runs it as a standalone command before working:
+
+```sh
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=logged-out
+```
+
+The command records routing for the child session identified by the harness.
+Claude Code and Codex need `quest setup` and a Quest with `records route` on the
+harness's hook `PATH`.
+
+Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
+the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
+with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
+A Codex call the hook did not rewrite fails, naming why: Quest's hooks missing
+or drifted from `hooks.json`, untrusted or modified since trusted (re-trust
+them with `/hooks`), or trust Codex could not report. `quest setup --status`
+reports the same, and `quest setup --status --probe` runs one short Codex turn
+to check that `SessionStart` and `PreToolUse` actually ran.
+In Claude Code, Quest's hook supplies the child ID to the command. Brief a
+routing-capable invocation such as `bun run --silent quest` in the trusted
+Quest checkout or the path to a current installed Quest. In Antigravity
+(`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
+hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
+`--arm` and `--cohort`.

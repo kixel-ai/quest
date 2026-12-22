@@ -51,7 +51,7 @@ The package stays `private`; GitHub releases will ship the `quest` binary.
 ## When the queue drops a PR
 
 The live service still uses the legacy fixer. Once the host switches to
-[`quest-land`](README.md#watch-the-merge-queue-with-quest-land), the watcher
+[`quest-land`](docs/merge-queue.md), the watcher
 will try only deterministic repairs and retries.
 
 - For conflicts or dangling quest links, it tries to merge the base with

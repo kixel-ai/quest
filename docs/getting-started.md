@@ -27,6 +27,21 @@ Code, `quest setup` then loads the rules that line points at into every
 session from your own settings, so agents never spend a turn on them.
 
 For native Windows installation and removal, see [the Windows guide](windows.md).
+Current macOS releases require Apple Silicon; earlier
+[releases](https://github.com/kixel-ai/quest/releases) keep their Intel archives.
+
+To build from source with [Bun](https://bun.sh), run
+
+```sh
+git clone https://github.com/kixel-ai/quest.git
+cd quest
+bun install --frozen-lockfile
+bun run build
+bun --no-env-file dist/quest.js --version
+```
+
+then run `bun --no-env-file /path/to/quest/dist/quest.js` from the repository you
+want to work on.
 
 ## Start your quest log
 
@@ -81,8 +96,12 @@ can become ready.
 
 ## Update or remove it
 
-For a standalone or ZIP install, run `quest upgrade`. For Nix or mise, use
-your package manager. Run `quest init` to add stubs for new
+For a standalone or ZIP install, run `quest upgrade`, with `--check` to preview
+it or `--version <tag>` to pick a release. Quest labels older releases as
+downgrades and verifies the archive against the release's `SHA256SUMS` before
+extracting it with `tar`. On Windows, even a check removes unlocked images left
+by earlier upgrades. For Nix or mise, use your package manager, and rebuild a
+source checkout. Run `quest init` to add stubs for new
 skills, refresh the unmodified stubs whose description or setup link changed,
 and remove the unmodified stubs of retired ones; a stub you edited stays as it
 is. To remove Quest, ask your agent to follow SETUP.md. It runs `quest uninstall`

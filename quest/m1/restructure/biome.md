@@ -15,7 +15,3 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ replace Prettier with root B
 - Update `quest.toml` `[tests.format]` and `justfile` `fix` to run `biome check` / `biome check --write` alongside `shfmt` and `nixfmt`.
 - Run `biome check --write .` and fix all real recommended lint findings across the surviving TypeScript codebase (suppressing only narrowly with comments where a rule genuinely conflicts with intentional code).
 - Verification: `just check`, `just test`, and `nix fmt -- --ci` pass.
-
-## Related
-
-- [Trim the README and CLI help](/quest/m1/trim-docs-and-help.md) - also edits `packages/cli/src/main.ts`; whichever lands second reruns the formatter

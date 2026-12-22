@@ -1,0 +1,180 @@
+# Work with your agents
+
+Open a repository that uses Quest in Claude Code or Codex. The binary carries the skills;
+a repository installs only a stub per skill, so the installed version decides
+what your agents follow. Claude Code's stub inlines `quest skill <name>` when
+the skill is invoked; Codex's asks the agent to run it. Either way the skill
+arrives with the guide sections and other skills it builds on, in one call:
+
+| Skill | What it does |
+| --- | --- |
+| `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
+| `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
+| `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. Add `afk` / `afk soon` to run under `quest-afk`. |
+| `quest-start` | Claim a ready quest, complete it, and open a PR. |
+| `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
+| `quest-review` | Review a PR's branch locally with a model no weaker than its writers, then mark it ready for review. |
+| `quest-advice` | [Ask a stronger model for advice](review.md#ask-for-advice) on a PR decision or a stuck branch. |
+| `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
+| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, `/quest-review`, and `/quest-advice` workers spread across this machine and reachable T3 linked environments, scheduling by `## Hosts` OS, architecture and Nix constraints, available models, placement rules, `quest gate admit --probe` capacity and fresh provider quota headroom (preferring `agy` headroom for `agy`-led work), and remote `quest gate admit --try` (falling back to 1 task/host when unavailable) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
+| `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, resolves a review `next decide` lock (once until your next unlock) by applying the ruling (`QUEST_AFK_UNLOCK=1`), and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |
+
+Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
+within your agent session. A started quest stops at a pull request; merging is
+a separate invocation, so you review every change.
+
+To use Quest in your own repository, paste this into your agent:
+
+```text
+Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here.
+```
+
+The [getting started guide](getting-started.md) covers what happens next.
+
+`quest context` prints the rules agents follow in every task, `quest context <pack...>`
+prints on-demand topic packs (`--list` lists them), and `quest guide`
+prints the quest format and workflow agents read before working on a quest outside a skill;
+`quest guide prompting` prints one section.
+
+## Configure your agent
+
+`quest setup` configures your own Claude Code, Codex, and Antigravity (`agy`)
+settings for quest work, in every repository:
+
+```sh
+quest setup
+```
+
+Host metrics and decision uploads default off. On a terminal, setup asks
+about unset host metrics. Use `--reconfigure` to answer again.
+Flags work with or without a terminal.
+
+- `--decisions` and `--no-decisions` set host-wide consent for decision records
+  sent to the visibility server. Transcripts stay local.
+- `--host-metrics` and `--no-host-metrics` set host-wide consent in
+  `$XDG_CONFIG_HOME/quest/config.json` for uploading this host's gated command
+  runs, agent admission waits, and cache savings. Disabling removes pending host
+  metrics and their local logs at once.
+
+Explicit flags take effect before any prompt or hook change.
+
+It sets Claude Code's `env.BASH_MAX_TIMEOUT_MS` and
+`env.BASH_DEFAULT_TIMEOUT_MS` to 3300000, so a foreground command such as
+`quest wait` or a gated build runs for up to 55 minutes, just under the 1h
+prompt-cache TTL, without the agent passing a timeout or backgrounding it.
+
+It also loads the rules once. The repository's `Quests: ` line has agents run
+`quest context` before any work, which costs a turn and is summarized away
+when the session compacts. Instead, `quest setup` installs a `SessionStart`
+hook (startup, resume, clear, and compact), and for Claude Code a
+`SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
+the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
+`Quests: ` line, and nothing elsewhere. They also add the primary language
+packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
+for `package.json` or `tsconfig.json`, `python` for `pyproject.toml`, and `nix`
+for `flake.nix`), once per session; agents print other packs with
+`quest context <pack>` when their work needs them. Claude Code caps each hook's
+context at 10,000 characters, so its packs come from a second `SessionStart`
+and `SubagentStart` hook running `quest hook --packs`. Codex holds the rules and
+packs in full, rather than spilling them to a file, through the hook's
+`additionalContextLimit`. Quest loads no rule files: Claude Code reads its
+native `.claude/rules/`, and Codex its own instruction files (`AGENTS.md` and
+overrides) from the project root down to the directory it starts in. A new session's `SessionStart` (startup or clear) and a Claude Code
+`SubagentStart` also keep the GitHub repositories the checkout's origin
+fetches from and pushes to, and its branch, under
+`$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
+[record](telemetry.md#session-records) still names its repository and PR once the checkout
+is deleted. Codex transcripts name only the branch a session started on, and
+token-max names no branch for an Antigravity conversation, so Codex's `Stop` and
+`SubagentStop` hooks and Antigravity's `Stop` hook also note there each branch a
+turn ends on in the hook's checkout, and
+`quest start` notes the branch it claims for a lone Codex or Antigravity session
+(only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
+`CLAUDE_CODE_SESSION_ID`). The record sender matches those branches to PRs too.
+Rerun `quest setup` after upgrading to remove obsolete Claude Code worktree hooks.
+
+The rules a program can check are enforced instead of read. A `PreToolUse`
+hook denies the following calls and explains why:
+
+- a T3 `delegate_task` call missing `target.providerInstanceId` or `target.model`
+  when `target.environmentId` or `ANTIGRAVITY_CONVERSATION_ID` is set. This
+  check applies wherever the checkout has `quest/README.md`, independently of
+  the `Quests: ` line.
+- a `git push` whose refspecs lack a `:`;
+- a force-push, `git rebase`, or `git pull --rebase`, unless the command
+  starts with `QUEST_USER_ASKED=1` because the user asked for it;
+- killing processes by name with `pkill` or `killall`, which can hit sibling agents;
+- loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
+- `gh run view --job` (or `-j`) with `--log` or `--log-failed`, which can drain
+  the shared GitHub REST quota. Download the run archive once with
+  `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` or use
+  `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only
+  when the user explicitly asks for one job's log.
+- a `gh pr` or `gh issue` command whose `--body-file` (or `-F`) names a file
+  while a here-document, here-string, or `<` redirects its stdin, which `gh`
+  ignores. Pass `--body-file -` to post stdin.
+- a question dialog, Claude Code's `AskUserQuestion`, Codex's
+  `request_user_input`, or Antigravity's `ask_question`, with a question of two
+  or more options none of which ends with `(Recommended)` (for `ask_question`,
+  whose own tool description puts the mark first, starts or ends with it).
+
+Antigravity gets this `PreToolUse` check, running `quest hook --agy` on
+its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation
+is checked inside `call_mcp_tool`. Antigravity's
+hook output can only allow, deny, or ask. It blocks in every writable
+mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
+hook fails, so `quest hook --agy` denies the call instead, naming why; only a
+`quest` missing from its `PATH` lets calls through unchecked. Its `SessionStart`
+and `Stop` hooks keep where each conversation started and the branch it
+reached, and queue its record, which `token-max` prices from the
+conversation's transcript.
+
+For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
+while a gated command or `quest wait`
+it started still runs in the background. The hook names each command so the
+agent can wait for it through the harness or stop it if it no longer needs
+the result. Claude Code stops a subagent's background commands when it ends,
+and a print-mode or Agent SDK session's when its turn ends. A session someone
+attends (`CLAUDE_CODE_ENTRYPOINT` of `cli`, `claude-desktop`, `claude-vscode`,
+or `t3-code`) keeps them and wakes when each ends, so its `Stop` hook refuses
+none of them: an orchestrator can wait on agents, PRs, and gated commands that
+may outlast Claude Code's 55-minute foreground cap in the background while the
+user keeps talking to it.
+A command is the agent's when its transcript holds the ID Claude Code
+gave it on backgrounding it, so a sibling's command does not hold an agent. A
+subagent Claude Code keeps no transcript for is held by every running gate,
+since losing one loses a whole build, but never by another agent's wait. Claude Code lists a command
+only while it runs, so the refusal ends with the command. When a turn,
+subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
+queue the session's [record](telemetry.md#session-records) and start a flush.
+For a standalone `quest records route`, `quest implementer`, or `quest review`
+call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
+hidden `--claude-session` argument.
+Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
+them under the session ID from the hook event, and replaces the command with
+a confirmation.
+
+`quest context` still prints these rules, under a last `Checked` section that
+the hook leaves out, for agents without it.
+
+`quest` must be on the `PATH` the agent starts with. Codex asks you to trust the hooks once, and after each upgrade that
+changes them, through `/hooks`; until then it silently skips them. `quest
+setup --status` asks Codex which of Quest's hooks it trusts, and `--probe`
+also checks they run in a fresh turn. It exits 1 unless every agent's hooks are
+current, trusted, and, with `--probe`, ran. `quest review` runs Codex without your
+config, so its reviewers run none of them.
+
+It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
+`$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,
+and the `quest` hook in `~/.gemini/config/hooks.json` and in each T3 Code
+Antigravity profile's `config/hooks.json` (under
+`$T3CODE_HOME/userdata/providers/antigravity/`, or `~/.t3/userdata/...`) when
+that directory exists. `~` is `$HOME`, or `%USERPROFILE%` on Windows, and setup
+fails when it is unset.
+It keeps your other settings, refuses a malformed file unchanged, writes each
+once, and prints each change. Rerun it after upgrading. `quest setup --remove`
+takes the hooks out, and each timeout while it still holds Quest's value. It
+keeps the telemetry preferences.
