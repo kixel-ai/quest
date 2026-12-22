@@ -4,7 +4,7 @@
 
 import { beforeAll, expect, test } from "bun:test";
 
-import { EARLY_ADVISE, REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
+import { DISPUTE_MEDIUM, REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";
@@ -675,7 +675,7 @@ test("reviewer experiment readout includes advising sessions on the PR", async (
 			pulls: [10],
 			cost: 2,
 			models: [spend(SOL.model, SOL.effort, 2)],
-			experiments: { [EARLY_ADVISE.id]: "B" },
+			experiments: { [DISPUTE_MEDIUM.id]: "B" },
 		}),
 		session({
 			repository: repo,
@@ -705,13 +705,13 @@ test("reviewer experiment readout includes advising sessions on the PR", async (
 			findings: 1,
 		}),
 	]);
-	const query = experimentQueries([EARLY_ADVISE]);
+	const query = experimentQueries([DISPUTE_MEDIUM]);
 	const readArm = async () => {
 		const arms = await rows<Record<string, unknown>>(reader, query.experiments(`repository = '${repo}'`), {
 			output_format_json_quote_64bit_integers: "0",
 			use_query_cache: "0",
 		});
-		return arms.find((r) => r.cell === "arm:early-advise:B")!;
+		return arms.find((r) => r.cell === "arm:dispute-medium:B")!;
 	};
 	const armB = await readArm();
 	expect(armB).toMatchObject({

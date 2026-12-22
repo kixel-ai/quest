@@ -63,6 +63,7 @@ import {
 	openFindings,
 	parseBase,
 } from "./review";
+import { revises } from "./tiebreak";
 
 /** The name a PR body's review record gives each reviewer's CLI. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
@@ -225,7 +226,7 @@ function parseCounts(text: string): Counts | null {
 
 /**
  * Whether a run passed its head: no finding open, including a reviewer's the run left out, past those the tiebreaker
- * closed, and no tiebreaker hand-back or `revise` verdict; or the findings were accepted.
+ * closed, and no tiebreaker hand-back or revising verdict; or the findings were accepted.
  */
 export const passed = ({
 	rounds,
@@ -238,7 +239,7 @@ export const passed = ({
 	rounds.length > 0 &&
 	(accepted !== undefined ||
 		(tiebreak?.decide !== true &&
-			!(tiebreak?.verdict === "revise" && tiebreak.body === undefined) &&
+			!(revises(tiebreak?.verdict) && tiebreak?.body === undefined) &&
 			rounds.every((round) => openFindings(round).length === 0) &&
 			tallies.every((tally) => openCount(tally) === 0)));
 

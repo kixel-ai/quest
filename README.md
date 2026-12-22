@@ -3147,11 +3147,17 @@ available model on the level's advice ladder (Neon, then Opus 5.6). It rules
 `XL`, 75% of PRs use medium effort for these rulings and 25% use high effort.
 
 On paired implementation writer PRs, the same ladder runs the full advisor at
-eligible stalls. In the 75% `early-advise` group it also runs outside unlocked
-windows when a reviewer has fresh open findings and the lowest score is **4 or
-below in Round 1** (effective M/L/XL) or **7 or below in Round 2** (any size).
-A stall takes precedence, so a low-scoring stall gets one call. Only a stall
-can grant two more rounds or defer findings.
+eligible stalls and, once per PR, at the **third run that ends with open
+findings**, even if scores are improving or a two-round window is unlocked. That
+count spans heads, hosts and `--new`. It skips clean and repeated runs and runs
+whose findings were all refuted. A stall on the same run takes precedence, and
+only a stall can grant two more rounds or defer findings.
+
+At the third failure the advisor also reads every earlier run's findings and
+outcomes, and its verdict is one of `split` (land the settled part and rewrite the
+quest to what remains), `redesign`, or `continue`, which names a behavior test
+that would have caught the recurring problem. `split` and `redesign` print
+`next revise`. `continue` prints `next respond` with the test to add.
 
 The advisor reads the diff, commits, quest and all open findings, rules on
 disputes and returns a verdict with approaches, recommendation, rationale and

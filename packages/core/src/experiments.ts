@@ -99,20 +99,6 @@ export const DISPUTE_MEDIUM = reviewer(
 	192,
 );
 
-/** Score-triggered automatic advisor before Round 3 (75% treatment / 25% control). */
-export const EARLY_ADVISE = {
-	id: "early-advise",
-	surface: "reviewer",
-	sizes: SIZES,
-	control: "A",
-	hashPrefix: "early-advise",
-	start: "2026-12-19",
-	arms: [
-		{ arm: "B", share: 192, label: "Stalls + R1<=4 (M+) / R2<=7" },
-		{ arm: "A", share: 64, label: "Stalls only" },
-	],
-} as const satisfies Experiment;
-
 /** All active draws. */
 export const EXPERIMENTS = [
 	...WRITER_EXPERIMENTS,
@@ -120,7 +106,6 @@ export const EXPERIMENTS = [
 	CLAUDE_ASK,
 	REVIEW_ASTRA_EFFORT,
 	DISPUTE_MEDIUM,
-	EARLY_ADVISE,
 ] as const;
 
 /** Draw from the bare quest path or a domain-separated PR key. */

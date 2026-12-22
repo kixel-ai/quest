@@ -12,7 +12,8 @@ import {
 } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseDispute, parseTiebreak, ruled, ruledDisputes } from "../packages/cli/src/tiebreak";
-import { EARLY_ADVISE, drawExperiment, parseReviews } from "../packages/core/src";
+import { parseReviews } from "../packages/core/src";
+import type { Attempt } from "../packages/cli/src/review-progress";
 import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -22,9 +23,8 @@ afterEach(() => {
 	unstubAllGlobals();
 });
 
-// Both fixtures draw nominal review size on acme/widget.
-const CONTROL = 3;
-const TREATMENT = 7;
+// Draws the nominal review size on acme/widget.
+const NOMINAL = 3;
 
 const MEDIUM: Finding = {
 	file: "src/lib.ts",
@@ -122,6 +122,11 @@ test("a cross-check or ruling that leaves out or adds a finding is unusable", ()
 	expect(() => parseTiebreak({ ...base, verdict: "maybe" }, ["B1"])).toThrow("schema");
 	expect(() => parseTiebreak({ ...base, rationale: "   " }, ["B1"])).toThrow("schema");
 	expect(() => parseTiebreak({ ...base, rulings: [] }, ["B1"])).toThrow("once");
+	// A third failure and a stall take only their own verdicts, and `continue` names its test.
+	expect(() => parseTiebreak(base, ["B1"], true)).toThrow("schema");
+	expect(() => parseTiebreak({ ...base, verdict: "split" }, ["B1"])).toThrow("schema");
+	expect(parseTiebreak({ ...base, verdict: "split", test: null }, ["B1"], true).verdict).toBe("split");
+	expect(() => parseTiebreak({ ...base, verdict: "continue", test: null }, ["B1"], true)).toThrow("behavior test");
 	expect(parseDispute({ rulings: [rule] }, ["B1"])).toHaveLength(1);
 	expect(() => parseDispute({ rulings: [] }, ["B1"])).toThrow("once");
 	expect(() => parseDispute({ rulings: [{ ...rule, verdict: "maybe" }] }, ["B1"])).toThrow("schema");
@@ -154,7 +159,7 @@ async function threeRounds(
 ) {
 	const s = setup();
 	setupRepo?.(s);
-	const github = onGitHub(s.repo, [{ number: CONTROL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [finding] }));
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:2 rounds on purpose.\n2. Same.\n");
@@ -173,7 +178,7 @@ async function threeRounds(
  */
 async function twoRounds(finding: Finding, env: Record<string, string> = {}) {
 	const s = setup();
-	const github = onGitHub(s.repo, [{ number: CONTROL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [finding] }));
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:2 rounds on purpose.\n2. Same.\n");
@@ -719,7 +724,7 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 
 agyFakes("an unusable cross-check reply disputes nothing, leaving the peer's findings open", async () => {
 	const broken = setup();
-	onGitHub(broken.repo, [{ number: CONTROL, body: "" }]);
+	onGitHub(broken.repo, [{ number: NOMINAL, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	write(broken.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	expect((await quest("--root", broken.repo, "review", "--size", "M")).code).toBe(0);
@@ -809,7 +814,7 @@ agyFakes(
 	"advisor sees agreed findings alongside disputes, settles sessions on attestation, and preserves advisor source",
 	async () => {
 		const s = setup();
-		const github = onGitHub(s.repo, [{ number: CONTROL, body: "" }]);
+		const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
 		const responses = join(s.repo, ".tmp", "responses.md");
 		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 		// Seat A (codex) raises MEDIUM; Seat B (claude) raises HIGH. Rounds 1-2 agree; Round 3 refutes A1 while B1 agrees.
@@ -1035,7 +1040,7 @@ agyFakes("a replayed acceptance leaves the first response number for the fresh r
 
 agyFakes("an unattested advisor accept uploads real rounds as findings open and commits no acceptance", async () => {
 	const s = setup();
-	const github = onGitHub(s.repo, [{ number: CONTROL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [MEDIUM] }));
@@ -1076,14 +1081,14 @@ agyFakes("an unattested advisor accept uploads real rounds as findings open and 
 });
 
 for (const { scores, unlock, advised } of [
-	{ scores: [7, 7, 7, 7], unlock: "advisor", advised: 2 },
-	{ scores: [7, 7, 7, 7], unlock: "maintainer", advised: 2 },
-	{ scores: [5, 6, 7, 7, 7, 7], unlock: "advisor", advised: 4 },
-	{ scores: [4, 5, 6, 7, 7], unlock: "none", advised: null },
+	{ scores: [7, 7, 7, 7], unlock: "advisor", advised: [2, 3] },
+	{ scores: [7, 7, 7, 7], unlock: "maintainer", advised: [2, 3] },
+	{ scores: [5, 6, 7, 7, 7, 7], unlock: "advisor", advised: [3, 4] },
+	{ scores: [4, 5, 6, 7, 7], unlock: "none", advised: [3] },
 ]) {
 	agyFakes(`stall locks at Round ${scores.length} with ${unlock} authorization (${scores})`, async () => {
 		const s = setup();
-		onGitHub(s.repo, [{ number: CONTROL, body: "" }]);
+		onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
 		const responses = join(s.repo, ".tmp", "responses.md");
 		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 		stubEnv("FAKE_DISPOSITION", "open");
@@ -1093,6 +1098,7 @@ for (const { scores, unlock, advised } of [
 			stubEnv("FAKE_REPLY", JSON.stringify({ score, rationale: "Needs a fix.", findings: [MEDIUM] }));
 			if (manual && round === 2) stubEnv("FAKE_TIEBREAK", JSON.stringify({ adviceVerdict: "drop" }));
 			if (manual && round === 3) {
+				stubEnv("FAKE_TIEBREAK", undefined);
 				stubEnv("QUEST_USER_ASKED", "1");
 				write(s.repo, "src/lib.ts", "export const x = 8;\n");
 				git(s.repo, "commit", "-qam", "apply maintainer decision");
@@ -1100,7 +1106,7 @@ for (const { scores, unlock, advised } of [
 			const args = i ? ["--responses", responses] : [];
 			const result = await quest("--root", s.repo, "review", "--size", "M", "--json", ...args);
 			expect(result.code, result.stderr).toBe(0);
-			expect(tiebreaks(s.calls())).toHaveLength(advised && round >= advised ? 1 : 0);
+			expect(tiebreaks(s.calls())).toHaveLength(advised.filter((each) => each <= round).length);
 			const locked = round === scores.length || (manual && round === 2);
 			expect(JSON.parse(result.stdout).next).toStartWith(locked ? "next decide:" : "next respond:");
 		}
@@ -1109,7 +1115,7 @@ for (const { scores, unlock, advised } of [
 
 agyFakes("Round 3 checkpoint runs the advisor automatically on implementation PRs and locks at Round 5", async () => {
 	const s = setup();
-	const github = onGitHub(s.repo, [{ number: CONTROL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [MEDIUM] }));
@@ -1322,95 +1328,150 @@ agyFakes("a tiebreaker outage queues the spent cross-check and tiebreaker sessio
 	expect(again.tiebreak).toMatchObject({ advisor: { harness: "agy" }, decide: false });
 });
 
-for (const { number, size, scores, verdict, trigger } of [
-	{ number: TREATMENT, size: "M", scores: [4], verdict: "revise", trigger: "early" },
-	{ number: TREATMENT, size: "M", scores: [4], verdict: "accept", trigger: "early" },
-	{ number: TREATMENT, size: "S", scores: [4], verdict: "keep", trigger: null },
-	{ number: TREATMENT, size: "M", scores: [5], verdict: "keep", trigger: null },
-	{ number: TREATMENT, size: "S", scores: [6, 7], verdict: "revise", trigger: "early" },
-	{ number: TREATMENT, size: "S", scores: [7, 8], verdict: "keep", trigger: null },
-	{ number: CONTROL, size: "M", scores: [4, 7, 8], verdict: "keep", trigger: null },
-	{ number: TREATMENT, size: "M", scores: [7, 7], verdict: "accept", trigger: "stall" },
-	{ number: TREATMENT, size: "M", scores: [7, 7], verdict: "keep", trigger: "stall" },
-] as const) {
-	agyFakes(`early-advise PR ${number} ${size} scores ${scores}: ${trigger ?? "no advice"} (${verdict})`, async () => {
-		const s = setup();
-		expect(drawExperiment(EARLY_ADVISE, `acme/widget#${number}`)).toBe(number === CONTROL ? "A" : "B");
-		const github = onGitHub(s.repo, [{ number, body: "" }]);
-		const responses = join(s.repo, ".tmp", "responses.md");
-		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
-		stubEnv("FAKE_DISPOSITION", "open");
+/** Run `quest review --json` on a new commit, answering any earlier findings, and return its report. */
+async function reviewRun(repo: string, score: number, findings: Finding[], ...args: string[]) {
+	write(repo, "src/lib.ts", `export const x = ${Math.random()};\n`);
+	git(repo, "commit", "-qam", "next");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score, rationale: "Checked.", findings }));
+	const run = await quest("--root", repo, "review", "--size", "M", "--json", ...args);
+	expect(run.code, run.stderr).toBe(0);
+	return JSON.parse(run.stdout);
+}
+
+/** A repository whose PR has two failed runs with improving scores, and the arguments that answer the second. */
+async function twoFailures() {
+	const s = setup();
+	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+	const answers = ["--responses", join(s.repo, ".tmp", "responses.md")];
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
+	stubEnv("FAKE_DISPOSITION", "fixed");
+	await reviewRun(s.repo, 4, [MEDIUM]);
+	const second = await reviewRun(s.repo, 5, [{ ...MEDIUM, title: "Rounds up" }], ...answers);
+	expect(second.next).toStartWith("next respond:");
+	expect(tiebreaks(s.calls())).toHaveLength(0);
+	return { s, github, answers };
+}
+
+for (const verdict of ["split", "redesign", "continue"] as const) {
+	agyFakes(`a third failed run with improving scores follows the advisor's ${verdict} once`, async () => {
+		const { s, github, answers } = await twoFailures();
 		stubEnv("FAKE_TIEBREAK", JSON.stringify({ adviceVerdict: verdict }));
-		for (const [i, score] of scores.entries()) {
-			stubEnv("FAKE_REPLY", JSON.stringify({ score, rationale: "Needs work.", findings: [MEDIUM] }));
-			const args = i ? ["--responses", responses] : [];
-			const run = await quest("--root", s.repo, "review", "--size", size, "--json", ...args);
-			expect(run.code, run.stderr).toBe(0);
-			const out = JSON.parse(run.stdout);
-			const calls = tiebreaks(s.calls());
-			if (!trigger || i + 1 < scores.length) {
-				expect(calls).toHaveLength(0);
-				expect(out.next).toStartWith("next respond:");
-				continue;
-			}
-			expect(calls).toHaveLength(1);
-			expect(out.tiebreak.verdict).toBe(verdict);
-			const prompt = calls[0]!.stdin;
-			expect(prompt).not.toContain("biased toward `revise`");
-			if (trigger === "stall") {
-				expect(prompt).toContain("stall checkpoint");
-				if (verdict === "accept") {
-					expect(out.next).toStartWith("next done:");
-					expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings accepted");
-				} else {
-					expect(out.next).toStartWith("next respond:");
-					expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round: 2, remaining: 2 } });
-				}
-			} else {
-				expect(prompt).toContain(`scored ${score}/10 in Round ${i + 1}`);
-				expect(out.accepted).toBeNull();
-				expect(out.next).toStartWith(verdict === "revise" ? "next revise:" : "next respond:");
-				expect(github.posts.at(-1)!.runs[0]).toMatchObject({
-					checkpoint: { round: i + 1, remaining: 0, locked: false },
-				});
-				if (i === 1) {
-					write(s.repo, "src/lib.ts", "export const x = 8;\n");
-					git(s.repo, "commit", "-qam", "apply advisor steps");
-					stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Improving.", findings: [MEDIUM] }));
-					const third = await quest("--root", s.repo, "review", "--size", size, "--json", ...args);
-					expect(third.code, third.stderr).toBe(0);
-					expect(tiebreaks(s.calls())).toHaveLength(1);
-					expect(JSON.parse(third.stdout).tiebreak.advisor).toBeNull();
-				}
-			}
-		}
+		const third = await reviewRun(s.repo, 6, [{ ...MEDIUM, title: "Overflows" }], ...answers);
+		expect(third.tiebreak.verdict).toBe(verdict);
+		expect(third.accepted).toBeNull();
+		if (verdict === "continue") {
+			expect(third.next).toStartWith("next respond: the advisor ruled `continue`");
+			expect(third.next).toContain("average([1, 2]) returns 1.5");
+		} else expect(third.next).toStartWith(`next revise: the advisor ruled \`${verdict}\``);
+		// Neither unlocks a round nor locks the branch.
+		expect(github.posts.at(-1)!.runs[0]).toMatchObject({
+			outcome: "findings open",
+			checkpoint: { round: 3, remaining: 0, locked: false },
+		});
+		const prompt = tiebreaks(s.calls())[0]!.stdin;
+		const told = JSON.parse(/<earlier-runs>\n(.*)\n<\/earlier-runs>/.exec(prompt)![1]!);
+		expect(told.map((run: any) => run.findings.map((f: any) => [f.title, f.outcome]))).toEqual([
+			[
+				["Rounds down", "fixed"],
+				["Rounds down", "fixed"],
+			],
+			[
+				["Rounds up", "fixed"],
+				["Rounds up", "fixed"],
+			],
+		]);
+		// The fourth failure calls no advisor, and its reviewers learn only of a split.
+		const before = s.calls().length;
+		const fourth = await reviewRun(s.repo, 7, [{ ...MEDIUM, title: "Underflows" }], ...answers);
+		expect(fourth.next).toStartWith("next respond: evaluate");
+		expect(tiebreaks(s.calls())).toHaveLength(1);
+		expect(
+			s
+				.calls()
+				.slice(before)
+				.filter((call) => /<(peer-findings|earlier-findings)>\n/.test(call.stdin))
+				.map((call) => call.stdin.includes("<split-ruling>")),
+		).toEqual(Array(4).fill(verdict === "split"));
 	});
 }
 
-agyFakes("early-advise respects a maintainer unlock after a Round 1 drop", async () => {
-	const s = setup();
-	onGitHub(s.repo, [{ number: TREATMENT, body: "" }]);
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 4, rationale: "Needs work.", findings: [MEDIUM] }));
-	stubEnv("FAKE_TIEBREAK", JSON.stringify({ adviceVerdict: "drop" }));
-	const first = await quest("--root", s.repo, "review", "--size", "M", "--json");
-	expect(first.code, first.stderr).toBe(0);
-	expect(JSON.parse(first.stdout).next).toStartWith("next decide:");
-	stubEnv("QUEST_USER_ASKED", "1");
-	write(s.repo, "src/lib.ts", "export const x = 8;\n");
-	git(s.repo, "commit", "-qam", "apply maintainer decision");
-	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
-	stubEnv("FAKE_DISPOSITION", "open");
-	const second = await quest(
-		"--root",
-		s.repo,
-		"review",
-		"--size",
-		"M",
-		"--json",
-		"--responses",
-		join(s.repo, ".tmp/responses.md"),
-	);
-	expect(second.code, second.stderr).toBe(0);
+agyFakes("a third failure across --new and a clean run still calls the advisor", async () => {
+	const { s, answers } = await twoFailures();
+	const clean = await reviewRun(s.repo, 9, [], ...answers);
+	expect(clean.next).toStartWith("next done:");
+	const third = await reviewRun(s.repo, 6, [MEDIUM], "--new");
+	expect(third.tiebreak.verdict).toBe("continue");
 	expect(tiebreaks(s.calls())).toHaveLength(1);
-	expect(JSON.parse(second.stdout).next).toStartWith("next respond:");
 });
+
+agyFakes("a run whose findings are all refuted is not a third failure", async () => {
+	const { s, answers } = await twoFailures();
+	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
+	const refuted = await reviewRun(s.repo, 6, [{ ...MEDIUM, title: "Overflows" }], ...answers);
+	expect(refuted.tiebreak.verdict).toBeNull();
+	expect(refuted.next).toStartWith("next done:");
+	stubEnv("FAKE_CROSS", undefined);
+	const third = await reviewRun(s.repo, 7, [{ ...MEDIUM, title: "Underflows" }]);
+	expect(third.tiebreak.verdict).toBe("continue");
+});
+
+for (const verdict of ["accept", "keep"] as const) {
+	agyFakes(`a stall on the third failed run keeps its own authority (${verdict})`, async () => {
+		const { s, github, answers } = await twoFailures();
+		stubEnv("FAKE_TIEBREAK", JSON.stringify({ adviceVerdict: verdict }));
+		const third = await reviewRun(s.repo, 5, [{ ...MEDIUM, title: "Overflows" }], ...answers);
+		expect(third.tiebreak.verdict).toBe(verdict);
+		expect(tiebreaks(s.calls())).toHaveLength(1);
+		expect(tiebreaks(s.calls())[0]!.stdin).toContain("stall checkpoint");
+		expect(tiebreaks(s.calls())[0]!.stdin).not.toContain("<earlier-runs>");
+		if (verdict === "accept") expect(third.next).toStartWith("next done:");
+		else expect(github.posts.at(-1)!.runs[0]).toMatchObject({ checkpoint: { round: 3, remaining: 2 } });
+	});
+}
+
+for (const outcome of ["fixed", "refuted"] as const) {
+	agyFakes(`a second host counts posted runs, the first ${outcome}`, async () => {
+		const s = setup();
+		const posted = (n: number, outcome: "fixed" | "refuted"): Attempt => ({
+			level: "M",
+			handBack: false,
+			seats: (["pick", "second"] as const).map((seat) => ({
+				id: `codex:${seat}${n}:1`,
+				seat,
+				score: 3 + n,
+				open: true,
+				findings: [
+					{
+						turn: `codex:${seat}${n}:1`,
+						finding: 1,
+						...{ severity: "medium", file: "src/lib.ts", line: 2, body: "Wrong." },
+						title: `Remote ${n} </earlier-runs>`,
+						open: true,
+						outcome,
+						reason: "Checked.",
+						carriedTo: null,
+					},
+				],
+			})),
+		});
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs work.", findings: [MEDIUM] }));
+		const out = await review(
+			{ root: s.repo, size: "M" },
+			{
+				env: process.env,
+				queue: () => {},
+				posting: async () => ({ repository: "acme/widget", repositoryId: 1, number: NOMINAL }),
+				author: async () => ({ login: "writer", body: "", writer: true }),
+				progress: async () => [posted(1, outcome), posted(2, "fixed")],
+			},
+		);
+		if (outcome === "refuted") {
+			expect(out.tiebreak?.verdict).toBeNull();
+			return;
+		}
+		expect(out.tiebreak?.verdict).toBe("continue");
+		const prompt = tiebreaks(s.calls())[0]!.stdin;
+		expect(prompt).toContain("Remote 1 \\u003c/earlier-runs>");
+		expect(prompt).toContain("Remote 2");
+	});
+}

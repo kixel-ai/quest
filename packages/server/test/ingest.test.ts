@@ -1593,14 +1593,33 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	};
 	await postTwice(INGEST.reviews.path, original);
 	const pull = { repository: "renamed/quest", repositoryId: QUEST_ID, number };
-	expect(
-		await postedProgress(pull, {
-			env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN },
-			fetch,
-		}),
-	).toEqual([
-		{ level: null, handBack: false, seats: [{ id: "codex:verified:1", seat: "pick", score: 6, open: true }] },
+	const attempts = () =>
+		postedProgress(pull, { env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN }, fetch });
+	const finding = {
+		turn: "codex:verified:1",
+		finding: 1,
+		severity: "high",
+		file: "a",
+		line: 1,
+		title: "bug",
+		body: "",
+		open: true,
+		outcome: null,
+		reason: null,
+		carriedTo: null,
+	};
+	const seat = { id: "codex:verified:1", seat: "pick" as const, score: 6, open: true };
+	expect(await attempts()).toEqual([{ level: null, handBack: false, seats: [{ ...seat, findings: [finding] }] }]);
+	const outcome = { repository, number, harness: "codex", session: "verified", round: 1, finding: 1 };
+	const carriedTo = { harness: "codex", session: "verified", round: 2, finding: 3 };
+	const post = (fields: object) =>
+		postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [], outcomes: [{ ...outcome, ...fields }] });
+	await post({ outcome: "superseded", reason: "Still holds.", carriedTo });
+	expect((await attempts())[0]!.seats[0]!.findings).toEqual([
+		{ ...finding, outcome: "superseded", reason: "Still holds.", carriedTo: "codex:verified:2#3" },
 	]);
+	await post({ outcome: "refuted", reason: "Guarded." });
+	expect((await attempts())[0]!.seats[0]!.findings).toEqual([{ ...finding, outcome: "refuted", reason: "Guarded." }]);
 	await postTwice(INGEST.reviews.path, upload("SC_writer", 6));
 	const expected = [
 		{ head: sha(72), review_status: null, scores: [6], highs: [[1]], ord: 55 },

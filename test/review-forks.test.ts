@@ -1752,6 +1752,9 @@ fakes("posted seat scores lock a fresh checkout and preserve its highest level t
 							findings: 1,
 							outcome: "findings open",
 							rulings: [],
+							open: [1],
+							told: [],
+							settled: [],
 							high: [],
 						}),
 					)

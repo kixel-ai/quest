@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
 import { verdict } from "../packages/cli/src/review";
-import { type Attempt, advance, type Checkpoint, recover, snapshot, unlock } from "../packages/cli/src/review-progress";
+import {
+	type Attempt,
+	advance,
+	type Checkpoint,
+	type PastFinding,
+	type PastRun,
+	recover,
+	settle,
+	snapshot,
+	thirdFailure,
+	unlock,
+} from "../packages/cli/src/review-progress";
 import { FINDING } from "./review-fakes";
 
 test("only notes may accompany a score of nine or higher", () => {
@@ -31,6 +42,7 @@ const start: Checkpoint = {
 	unlockedUntilRound: null,
 	scores: {},
 	seen: [],
+	runs: [],
 };
 const turn = (id: string, score: number, open = true): Attempt => ({
 	level: "L",
@@ -64,7 +76,7 @@ test("delayed history cannot authorize an unposted lock, and a replayed unlock g
 		c = turn("c", 7),
 		d = turn("d", 7);
 	const locked = recover(start, [a, b]).gate;
-	expect(recover(locked, [turn("old", 6), a]).gate).toEqual(locked);
+	expect(recover(locked, [turn("old", 6), a]).gate).toEqual({ ...locked, runs: expect.anything() });
 	expect(recover(locked, [a, b, c]).gate.lockedTurns).toEqual(["b", "c"]);
 	const resumed = {
 		...c,
@@ -235,4 +247,92 @@ test("a stalled retry locks the same panel locally and remotely without relockin
 			{ ...retry, snapshot: snapshot(local) },
 		]).gate.lockedTurns,
 	).toBeEmpty();
+});
+
+const finding = (turn: string, more: Partial<PastFinding> = {}): PastFinding => ({
+	turn,
+	finding: 1,
+	severity: "medium",
+	file: "a.ts",
+	line: 1,
+	title: turn,
+	body: "",
+	open: true,
+	outcome: null,
+	reason: null,
+	carriedTo: null,
+	...more,
+});
+const failed = (turn: string, more: Partial<PastFinding> = {}): PastRun => ({
+	turns: [turn, `${turn}-second`],
+	findings: [finding(turn, more)],
+});
+const passedRun = (turn: string): PastRun => ({ turns: [turn, `${turn}-second`], findings: [] });
+
+test("only the first two-seat run with three failures is the third", () => {
+	expect(thirdFailure([])).toBe(false);
+	expect(thirdFailure([failed("a"), failed("b")])).toBe(false);
+	expect(thirdFailure([failed("a"), passedRun("b"), failed("c")])).toBe(false);
+	expect(thirdFailure([failed("a"), passedRun("b"), failed("c"), failed("d")])).toBe(true);
+	expect(thirdFailure([failed("a"), failed("b"), failed("c"), passedRun("d")])).toBe(false);
+	expect(thirdFailure([failed("a"), failed("b"), failed("c"), failed("d")])).toBe(false);
+	// A lone reviewer's run counts but runs no advisor, so the next pair's does.
+	const lone = { ...failed("c"), turns: ["c"] };
+	expect(thirdFailure([failed("a"), failed("b"), lone])).toBe(false);
+	expect(thirdFailure([failed("a"), failed("b"), lone, passedRun("d"), failed("e")])).toBe(true);
+	// A finding dismissed in its own run never failed it; a fixed or deferred one did.
+	expect(thirdFailure([failed("a", { open: false }), failed("b"), failed("c")])).toBe(false);
+	for (const outcome of ["fixed", "deferred", "superseded"] as const)
+		expect(thirdFailure([failed("a", { outcome }), failed("b"), failed("c")])).toBe(true);
+});
+
+test("a refutation accepted later follows carried findings and never fires the advisor twice", () => {
+	const refuted = { outcome: "refuted" as const };
+	expect(thirdFailure([failed("a", refuted), failed("b"), failed("c")])).toBe(false);
+	const carried = [
+		failed("a", { outcome: "superseded", carriedTo: "b#1" }),
+		failed("b", { outcome: "refuted" }),
+		failed("c"),
+		failed("d"),
+	];
+	expect(thirdFailure(carried.slice(0, 3))).toBe(false);
+	expect(thirdFailure(carried)).toBe(false);
+	expect(thirdFailure([...carried, failed("e")])).toBe(true);
+	// The third run fired before its own finding was refuted, so the fourth stays quiet.
+	expect(thirdFailure([failed("a"), failed("b"), failed("c", refuted), failed("d")])).toBe(false);
+	// So did one whose carried finding the tiebreaker dismissed while another stayed open.
+	const dismissed = [
+		failed("a"),
+		failed("b", { outcome: "superseded", carriedTo: "c#2" }),
+		{ ...failed("c"), findings: [finding("c"), finding("c", { finding: 2, open: false, ...refuted })] },
+	];
+	expect(thirdFailure(dismissed)).toBe(true);
+	expect(thirdFailure([...dismissed, failed("d")])).toBe(false);
+	// A cycle in posted outcomes ends.
+	expect(thirdFailure([failed("a", { outcome: "superseded", carriedTo: "a#1" })])).toBe(false);
+});
+
+test("runs merge across hosts once, keeping the outcome any copy knows", () => {
+	const post = (id: string, more: Partial<PastFinding> = {}): Attempt => ({
+		level: "M",
+		handBack: false,
+		seats: [
+			{ id, seat: "pick", score: 5, open: true, findings: [finding(id, more)] },
+			{ id: `${id}-second`, seat: "second", score: 5, open: false, findings: [] },
+		],
+	});
+	const local = { ...start, runs: [failed("a", { outcome: "superseded", carriedTo: null })] };
+	const { runs } = recover(local, [post("a", { outcome: "refuted" }), post("b"), post("b")]).gate;
+	expect(runs.map((run) => [run.turns, run.findings.map((f) => f.outcome)])).toEqual([
+		[["a", "a-second"], ["refuted"]],
+		[["b", "b-second"], [null]],
+	]);
+	// An unread outcome cannot undo a known one.
+	expect(recover({ ...start, runs }, [post("a")]).gate.runs).toEqual(runs);
+	expect(
+		settle(runs, [{ turn: "b", finding: 1, outcome: "fixed", reason: "x", carriedTo: null }])[1]!.findings[0],
+	).toMatchObject({
+		outcome: "fixed",
+		reason: "x",
+	});
 });

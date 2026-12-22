@@ -78,10 +78,10 @@ and stop `/quest-afk` from taking unilateral decisions or merges (amended 2026-1
 consequential choices in `## Waiting` and surface all minor local choices
 inline at merge pick with no numeric caps (landed; amended 2026-12-06 to keep minor choices in PR `## Decisions` and show a summary and review results at the pick);
 make writers adversarial in review and replace the fixed round-3 cap with
-cross-session score-progress (judged strictly by review score, never findings
-count: `>= 9/10` requires zero open `high`/`medium` findings in the verdict
-parser, and one lowest-effort review round on the nit fixes completes review,
-leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` stalls; amended 2026-12-10 in [cross-host review stalls](https://github.com/kixel-ai/quest/pull/2057) to drop the nit-fix round and keep 0-open-finding rounds passing regardless of score, splitting dispute/body/notes posting into post-review-disputes.md), dropping the second-seat ablation (deleted 2026-12-10);
+cross-session score-progress (a round with no open findings passes at any score,
+while a seat with open findings and `score <= prev` stalls, as settled 2026-12-10 in
+[cross-host review stalls](https://github.com/kixel-ai/quest/pull/2057); amended
+2026-12-21 so a PR's third run with open findings also calls the advisor), dropping the second-seat ablation (deleted 2026-12-10);
 make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))

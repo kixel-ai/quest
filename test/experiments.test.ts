@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import {
 	CLAUDE_ASK,
 	DISPUTE_MEDIUM,
-	EARLY_ADVISE,
 	REVIEW_ASTRA_EFFORT,
 	drawExperiment,
 	EXPERIMENTS,
@@ -48,7 +47,6 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 		new Set<number>(),
 		new Set<number>(),
 		new Set<number>(),
-		new Set<number>(),
 	] as const;
 	for (let i = 0; seen.some((s) => s.size < 256); i++) {
 		const path = `quest/m1/π-${i}.md`,
@@ -67,7 +65,6 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 			[CLAUDE_ASK, "claude-ask", 64, seen[2]],
 			[REVIEW_ASTRA_EFFORT, "review-astra-effort", 192, seen[3]],
 			[DISPUTE_MEDIUM, "dispute-medium", 192, seen[4]],
-			[EARLY_ADVISE, "early-advise", 192, seen[5]],
 		] as const) {
 			const digest = byte(`${prefix}:${key}`);
 			expect(drawExperiment(pilot, key)).toBe(digest < threshold ? "B" : "A");

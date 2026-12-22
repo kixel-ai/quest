@@ -38,7 +38,6 @@ import { TomlError, parse as parseToml } from "smol-toml";
 import {
 	CLAUDE_ASK,
 	DISPUTE_MEDIUM,
-	EARLY_ADVISE,
 	REVIEW_ASTRA_EFFORT,
 	REVIEW_SHIFT,
 	drawExperiment,
@@ -113,6 +112,7 @@ import {
 	type AdviceTrigger,
 	type CrossRuling,
 	DISPUTE_SCHEMA,
+	THIRD_SCHEMA,
 	TIEBREAK_SCHEMA,
 	type Tiebreak,
 	crossPrompt,
@@ -124,12 +124,24 @@ import {
 	parseCross,
 	parseDispute,
 	parseTiebreak,
+	revises,
 	ruled,
 	ruledDisputes,
 	tiebreakPrompt,
 } from "./tiebreak";
 import { type WriterComment, securityFinding } from "@kixel-ai/quest-github/review-trust";
-import { advance, recover, snapshot, unlock, type Attempt, type Checkpoint } from "./review-progress";
+import {
+	advance,
+	type Attempt,
+	type Checkpoint,
+	findingKey,
+	type PastFinding,
+	recover,
+	settle,
+	snapshot,
+	thirdFailure,
+	unlock,
+} from "./review-progress";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -1058,6 +1070,7 @@ const CHECKPOINT: Checkpoint = {
 	unlockedUntilRound: null,
 	scores: {},
 	seen: [],
+	runs: [],
 };
 
 /** One reviewer's session on a branch. */
@@ -3672,6 +3685,15 @@ function questParts(quest: { path: string; text: string } | null | undefined): s
 	];
 }
 
+/** The advisor's ruling to split the PR, which the diff alone would show as quest drift. */
+function splitParts(split: Pick<Tiebreak, "rationale" | "steps"> | undefined): string[] {
+	if (split === undefined) return [];
+	return [
+		"The advisor inside `quest review` ruled that this PR splits: it lands the settled part and rewrites its quest to what " +
+			`remains, as the shared review rules allow.\n\n<split-ruling>\n${[split.rationale ?? "", ...split.steps].map(flat).join("\n")}\n</split-ruling>`,
+	];
+}
+
 /**
  * The PR's comments by accounts with write access, which quest verified since the reviewer cannot, so a reviewer can
  * tell a choice a writer settled from one made unasked.
@@ -3822,6 +3844,8 @@ interface FullRound extends Change {
 	contributor?: Contributor | null;
 	/** The quest the branch implements, from the base, or null when none names it. */
 	quest?: { path: string; text: string } | null;
+	/** The advisor's ruling to split the PR. */
+	split?: Pick<Tiebreak, "rationale" | "steps">;
 	/** The decisions earlier rounds on the branch flagged. */
 	decided?: Decision[];
 	/** The PR's comments by accounts with write access, verified before the round. */
@@ -3836,6 +3860,7 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 		reading(diff),
 		...rulesParts(rules),
 		...questParts(change.quest),
+		...splitParts(change.split),
 		...(earlier.length > 0
 			? [earlierList(earlier, first), settling(format === "schema" ? "in `earlier`" : "in your review")]
 			: []),
@@ -3903,6 +3928,7 @@ export function laterPrompt(round: LaterRound): string {
 		reading(round.diff),
 		...rulesParts(round.rules),
 		...questParts(round.quest),
+		...splitParts(round.split),
 		`Check only what changed since ${previous} and the findings below; the rest of the change was reviewed ` +
 			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
 			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
@@ -4825,10 +4851,10 @@ async function reviewHead(
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	let flagged = prior?.decisions ?? [];
 	const decisionStatuses = prior?.decisionStatuses ?? [];
-	// Another cross-check of the same diff does not settle a hand-back or a writer PR's `revise` verdict by itself.
+	// Another cross-check of the same diff does not settle a hand-back or a writer PR's revising verdict by itself.
 	// On contributor PRs (`each.body !== undefined`), `revise` stays advisory since the writer cannot push there.
 	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
-		(each.decide || (each.verdict === "revise" && each.body === undefined)) &&
+		(each.decide || (revises(each.verdict) && each.body === undefined)) &&
 		each.head === at &&
 		each.mergeBase === from &&
 		each.accepted === undefined &&
@@ -4846,6 +4872,7 @@ async function reviewHead(
 		past: prior?.history ?? [],
 		decided: prior?.decisions ?? [],
 		quest: questOf(root, baseSha, branch),
+		split: tiebreaks.filter((each) => each.verdict === "split" && !each.decide).at(-1),
 		// Read once, outside every reviewer's sandbox.
 		writers: author?.comments ?? [],
 		contributor,
@@ -5099,7 +5126,6 @@ async function reviewHead(
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
-	const earlyAdviseArm = auto && draw ? drawExperiment(EARLY_ADVISE, draw.key) : undefined;
 	const disputeArm =
 		auto && draw && DISPUTE_MEDIUM.sizes.includes(level) ? drawExperiment(DISPUTE_MEDIUM, draw.key) : undefined;
 	const astraModel = ladder.models.find((each) => each.harness === "codex")?.model;
@@ -5113,7 +5139,6 @@ async function reviewHead(
 		...(draw && {
 			experiments: {
 				[REVIEW_SHIFT.id]: draw.arm,
-				...(earlyAdviseArm && { [EARLY_ADVISE.id]: earlyAdviseArm }),
 				...(disputeArm && { [DISPUTE_MEDIUM.id]: disputeArm }),
 				...(entry.harness === "codex" &&
 					astraArm &&
@@ -5234,15 +5259,43 @@ async function reviewHead(
 	const round = checkpoint.round + (reviewed ? 1 : 0);
 	const manualBranch = branch.startsWith("quest-plan/") || branch.startsWith("quest-import/");
 	const paired = auto && done.length === 2 && reviewed;
-	// A stall takes precedence over a low score. Only a stall can authorize deferral or unlock more rounds.
+	const answered: Checkpoint = {
+		...checkpoint,
+		runs: settle(
+			checkpoint.runs,
+			done.flatMap(({ round }, i) => answeredBy(seats[i]!, round)),
+		),
+	};
+	const attempt = (rounds: Round[]): Omit<Attempt, "handBack"> => ({
+		level,
+		seats: rounds.map((r) => ({
+			id: turnOf(r),
+			seat: r.seat ?? "pick",
+			score: r.score,
+			open: openFindings(r).length > 0,
+			findings: pastFindings(r),
+		})),
+	});
+	// A stall takes precedence, whether the advisor answers it or it locks the branch. Only a stall can authorize deferral
+	// or unlock more rounds.
 	let trigger: AdviceTrigger | null = null;
-	if (paired && !options.own && !manualBranch && writerPR && round < 5 && checkpoint.unlockedUntilRound === null) {
-		const freshOpen = ran.filter((r) => !r.unchanged && openFindings(r).length > 0);
-		if (freshOpen.some((r) => r.score <= (checkpoint.scores[r.seat ?? "pick"] ?? -1))) trigger = "stall";
-		else if (freshOpen.length && earlyAdviseArm === "B") {
-			const minScore = Math.min(...ran.map((r) => r.score));
-			if ((round === 1 && minScore <= 4 && higher(level, "M") === level) || (round === 2 && minScore <= 7))
-				trigger = { round, minScore };
+	const freshOpen = ran.filter((r) => !r.unchanged && openFindings(r).length > 0);
+	if (paired && !options.own && !manualBranch && writerPR && freshOpen.length > 0) {
+		const stalled = freshOpen.some((r) => r.score <= (checkpoint.scores[r.seat ?? "pick"] ?? -1));
+		if (stalled && round >= (checkpoint.unlockedUntilRound ?? 0)) {
+			if (round < 5 && checkpoint.unlockedUntilRound === null) trigger = "stall";
+		} else if (thirdFailure(advance(answered, { ...attempt(ran), handBack: false }).runs)) {
+			// An acceptance reaches the posted outcomes, which this host may not read, but always its own history.
+			const accepted = past.filter((each) => each.disposition === "accepted");
+			trigger = {
+				earlier: answered.runs.map((run) => ({
+					...run,
+					findings: run.findings.map((finding) => {
+						const by = finding.outcome === null ? accepted.find(same(finding)) : undefined;
+						return by ? { ...finding, outcome: "deferred", reason: by.reason } : finding;
+					}),
+				})),
+			};
 		}
 	}
 	const tiebreak = paired
@@ -5371,16 +5424,7 @@ async function reviewHead(
 		? holding?.decide
 			? { ...earlier, afkTurns: checkpoint.afkTurns }
 			: checkpoint
-		: advance(checkpoint, {
-				level,
-				seats: rounds.map((r) => ({
-					id: `${r.reviewer}:${r.session}:${r.round}`,
-					seat: r.seat ?? "pick",
-					score: r.score,
-					open: openFindings(r).length > 0,
-				})),
-				handBack: holding?.decide === true,
-			});
+		: advance(answered, { ...attempt(rounds), handBack: holding?.decide === true });
 	const runSeat = reviewed ? firstRun.seat : checkpoint.runSeat;
 	const gateFor = (committed?: string): Checkpoint => {
 		const gate = { ...advanced, runSeat };
@@ -5513,6 +5557,40 @@ function settledOutcomes(seat: Seat, round: Round): { settled: FindingOutcome[];
 	return { settled, superseded };
 }
 
+const turnOf = (round: Round) => `${round.reviewer}:${round.session}:${round.round}`;
+
+/** `round`'s findings as the PR's run history keeps them. */
+const pastFindings = (round: Round): PastFinding[] =>
+	round.findings.map(({ severity, file, line, title, body }, i) => {
+		const ruling = round.closed?.find((each) => each.finding === i + 1);
+		return {
+			turn: turnOf(round),
+			finding: i + 1,
+			...{ severity, file, line, title, body },
+			open: ruling === undefined,
+			outcome: ruling ? "refuted" : null,
+			reason: ruling?.reason ?? null,
+			carriedTo: null,
+		};
+	});
+
+/** What `round` made of each finding its seat's last round left open, posted or not. */
+function answeredBy({ session, first }: Seat, round: Round) {
+	if (round.unchanged || session === undefined) return [];
+	const { last } = session;
+	const open = openIndexed(last);
+	return (round.earlier?.findings ?? []).map(({ number, disposition, reason }) => {
+		const next = round.findings.findIndex((each) => each.carries === number) + 1;
+		return {
+			turn: turnOf(last),
+			finding: (open[number - first]?.index ?? number - first) + 1,
+			outcome: disposition === "open" ? ("superseded" as const) : disposition,
+			reason,
+			carriedTo: disposition === "open" ? findingKey({ turn: turnOf(round), finding: next }) : null,
+		};
+	});
+}
+
 /**
  * The posted copy open finding `index` (from 0) of `session`'s last round stands for: its own once posted, else the
  * one it holds. The tiebreaker's closed findings are out of the open list, so `index` counts past them.
@@ -5531,7 +5609,7 @@ function storedOn(session: Session, at: PostedOn): Session {
 }
 
 /** Whether `past` is finding `a` settled before: the same title at the same file. */
-const same = (a: Finding) => (past: Past) => past.file === a.file && past.title === a.title;
+const same = (a: Pick<Finding, "file" | "title">) => (past: Past) => past.file === a.file && past.title === a.title;
 
 /** `past` with each finding `rounds` settled as refuted, once. */
 function remembered(past: Past[], rounds: Round[]): Past[] {
@@ -5609,7 +5687,18 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 async function crossCheck(
 	shared: Pick<
 		Shared,
-		"root" | "branch" | "base" | "change" | "files" | "rules" | "contributor" | "given" | "dir" | "env" | "queued"
+		| "root"
+		| "branch"
+		| "base"
+		| "change"
+		| "files"
+		| "rules"
+		| "split"
+		| "contributor"
+		| "given"
+		| "dir"
+		| "env"
+		| "queued"
 	> & {
 		level: Size;
 		manual: boolean;
@@ -5629,6 +5718,7 @@ async function crossCheck(
 	const context = [
 		scope(change),
 		...rulesParts(shared.rules),
+		...splitParts(shared.split),
 		...(shared.contributor === null ? [] : [contributorBody(shared.contributor)]),
 	];
 	const instructions = instructionsPrompt(shared.base.sha, shared.files);
@@ -5822,13 +5912,14 @@ async function crossCheck(
 			decide,
 		};
 	}
-	const occasion = shared.trigger === "stall" ? "the stall checkpoint" : `Round ${shared.trigger.round}`;
+	const third = shared.trigger !== "stall";
+	const occasion = third ? "the third run with open findings" : "the stall checkpoint";
 	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
 	try {
 		// Contributor commit bodies are untrusted, so pass subjects only on contributor PRs.
 		const commitFormat = shared.contributor !== null ? "%h %s" : "- %h %B";
 		answer = await question(ADVICE[shared.level].models, {
-			schema: TIEBREAK_SCHEMA,
+			schema: third ? THIRD_SCHEMA : TIEBREAK_SCHEMA,
 			prompt: tiebreakPrompt({
 				context,
 				commits: git(root, [
@@ -5847,7 +5938,7 @@ async function crossCheck(
 			task: disputes.length > 0 ? "rule on the disputed findings" : `advise on ${occasion}`,
 			// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
 			failover: true,
-			parse: (value) => parseTiebreak(value, ids),
+			parse: (value) => parseTiebreak(value, ids, third),
 			spent,
 			skipped,
 			...(shared.signal !== undefined && { signal: shared.signal }),
@@ -5865,16 +5956,23 @@ async function crossCheck(
 		queue(spent, start);
 	}
 	const { rulings, decide } = ruled(disputes, answer.value, shared.manual, shared.contributor !== null);
+	// Rulings that dismiss every finding leave no third failure, so its advice answers nothing.
+	const moot = third && agreed.length === 0 && rulings.every((each) => each.closed);
 	return {
 		...reviewed,
 		advisor: { ...answer.entry, session: answer.session },
 		skipped,
 		rulings,
-		verdict: answer.value.verdict,
-		approaches: answer.value.approaches,
-		recommendation: answer.value.recommendation,
-		rationale: answer.value.rationale,
-		steps: answer.value.steps,
+		...(moot
+			? { verdict: null, approaches: [], recommendation: null, rationale: null, steps: [] }
+			: {
+					verdict: answer.value.verdict,
+					approaches: answer.value.approaches,
+					recommendation: answer.value.recommendation,
+					rationale: answer.value.rationale,
+					steps: answer.value.steps,
+					...(answer.value.test && { test: answer.value.test }),
+				}),
 		decide,
 	};
 }
@@ -6169,6 +6267,7 @@ interface Shared {
 	/** What the branch's earlier rounds settled without a fix, which no reviewer reports again as new. */
 	past: Past[];
 	/** The decisions the branch's earlier rounds flagged, which no reviewer lists again. */
+	split: Tiebreak | undefined;
 	decided: Decision[];
 	/** The quest the branch implements, from the base, so reviewers can tell what its Plan settles. */
 	quest: { path: string; text: string } | null;
@@ -6513,6 +6612,7 @@ async function reviewWith(
 			past: shared.past,
 			contributor: shared.contributor,
 			quest: shared.quest,
+			split: shared.split,
 			decided: shared.decided,
 			writers: shared.writers,
 		};
@@ -6700,8 +6800,13 @@ export function nextStep(
 			? done
 			: `${done}; settle the ${decisions} flagged decision(s) via \`quest advise\` (or ask the user on \`quest-plan/*\` / \`quest-import/*\`)`;
 	}
-	if (tiebreak?.verdict === "revise" && tiebreak.body === undefined && !checkpoint) {
-		return `next revise: the advisor recommends revising this PR (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")} — apply its recommendation and steps directly (record \`Advisor:\` in PR \`## Decisions\`), commit, rerun affected checks, push, and run the next review round (\`--new\` if changing approach, or \`--responses\` for open findings)`;
+	if (tiebreak && revises(tiebreak.verdict) && tiebreak.body === undefined && !checkpoint) {
+		const ruling = {
+			revise: "recommends revising this PR",
+			split: "ruled `split`: land the settled part here, rewrite the quest to what remains (or file an issue for it on a branch without a quest), and post the ruling in the PR's `Design change:` comment",
+			redesign: "ruled `redesign`",
+		}[tiebreak.verdict as "revise" | "split" | "redesign"];
+		return `next revise: the advisor ${ruling} (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")} — apply its recommendation and steps directly (record \`Advisor:\` in PR \`## Decisions\`), commit, rerun affected checks, push, and run the next review round (\`--new\` if changing approach, or \`--responses\` for open findings)`;
 	}
 	if (rounds.every((round) => openFindings(round).length === 0)) {
 		const done = rounds.some((round) => round.notes.length > 0)
@@ -6713,7 +6818,11 @@ export function nextStep(
 	}
 	if (checkpoint)
 		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
-	return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
+	const test =
+		tiebreak?.verdict === "continue"
+			? `the advisor ruled \`continue\` (${tiebreak.recommendation}), so add this behavior test and apply its steps (record \`Advisor:\` in PR \`## Decisions\`): ${flat(tiebreak.test ?? "")}; then `
+			: "";
+	return `next respond: ${test}evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number`;
 }
 
 /** Model text on one line, for a report line's free text. */
@@ -6842,6 +6951,7 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 		...(tiebreak.steps.length > 0
 			? ["", ...tiebreak.steps.map((step, index) => `step ${index + 1}. ${flat(step)}`)]
 			: []),
+		...(tiebreak.test ? ["", `test ${flat(tiebreak.test)}`] : []),
 	];
 }
 

@@ -1203,6 +1203,9 @@ fakes("acceptance cannot attach a remote lock to older local rounds", async () =
 							findings: 1,
 							high: [],
 							rulings: [],
+							open: [1],
+							told: [],
+							settled: [],
 							checkpoint: JSON.stringify({
 								round: 2,
 								locked: true,
@@ -1335,7 +1338,7 @@ fakes("a later Claude round keeps the effort draw and skips the whole-change dra
 	await run();
 	const dispute = drawExperiment(DISPUTE_MEDIUM, "acme/widget#1");
 	expect(queued.filter((q) => q.harness === "claude").map((q) => q.routing?.experiments)).toEqual([
-		{ "review-shift-down": "nominal", "early-advise": "B", "dispute-medium": dispute, "claude-ask": "A" },
-		{ "review-shift-down": "nominal", "early-advise": "B", "dispute-medium": dispute },
+		{ "review-shift-down": "nominal", "dispute-medium": dispute, "claude-ask": "A" },
+		{ "review-shift-down": "nominal", "dispute-medium": dispute },
 	]);
 });
