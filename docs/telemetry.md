@@ -55,7 +55,8 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
   `/quest-finish`, `/quest-yolo`, `/quest-back`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only, or a PR-less session
-  outside a `quest/` branch that delegates work via `delegate_task`, is
+  outside a `quest/` branch that delegates work via `delegate_task` without having
+  run `/quest-brainstorm`, which delegates its second source, is
   coordinating (Antigravity `transcript.jsonl` `tool_calls` are also scanned for
   `quest skill <name>` commands and `delegate_task`); one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`

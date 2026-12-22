@@ -827,11 +827,28 @@ describe("buildRecords", () => {
 			files: [writeSkills("st", ["quest-brainstorm", "quest-start"])],
 		});
 		const opened = session("op", { start: at("08:00:00"), files: [writeSkills("op", ["quest-brainstorm"])] });
+		const delegate = (name: string) => {
+			appendFileSync(
+				join(dir, `${name}.jsonl`),
+				line({
+					type: "assistant",
+					timestamp: "2026-11-06T10:30:00Z",
+					message: {
+						content: [{ type: "tool_use", id: "d1", name: "mcp__t3-code__delegate_task", input: {} }],
+					},
+				}),
+			);
+		};
+		// Every brainstorm delegates its second source, which makes it no coordinator.
+		const paired = session("pa", { start: at("10:00:00"), files: [writeSkills("pa", ["quest-brainstorm"])] });
+		const ran = session("rn", { start: at("10:00:00"), files: [writeSkills("rn", ["quest-brainstorm", "quest-run"])] });
+		for (const name of ["pa", "rn"]) delegate(name);
 		const existing = pull(3, "quest/m0/c", "09:00:00");
 		const created = pull(4, "feat/spike", "09:00:00");
 		const records = buildRecords({
 			repository: "acme/proj",
-			sessions: [readonly, iterated, started, opened],
+			emit: new Set([readonly, iterated, started, opened, paired, ran]),
+			sessions: [readonly, iterated, started, opened, paired, ran],
 			own: new Map([
 				[readonly, existing],
 				[iterated, existing],
@@ -846,6 +863,8 @@ describe("buildRecords", () => {
 		expect(records.get(iterated)!.role).toBe("iterating");
 		expect(records.get(started)!.role).toBe("implementing");
 		expect(records.get(opened)!.role).toBe("implementing");
+		expect(records.get(paired)!.role).toBe("planning");
+		expect(records.get(ran)!.role).toBe("coordinating");
 	});
 
 	test("a sub-agent known to be in another repository keeps out of its parent's PR", () => {
