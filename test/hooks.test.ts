@@ -813,6 +813,49 @@ test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", (
 	}
 });
 
+test("PreToolUse denies a gh body file that ignores redirected stdin, across hosts", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = sampled();
+	const heredoc = "<<'EOF'\nbody\nEOF";
+	const blocked = [
+		`gh pr edit 21 --body-file /tmp/prbody ${heredoc}`,
+		`gh pr create --title "-F x" --body-file="$TMPDIR/body.md" ${heredoc}`,
+		`gh issue comment 3 -F body.md ${heredoc}`,
+		`gh -R owner/repo issue create -Fbody.md ${heredoc}`,
+		`gh pr create -dF body.md ${heredoc}`,
+		"gh pr review 3 -c -F body.md <<< text",
+		"gh pr comment 3 -F old.md < new.md",
+		`gh pr edit 3 -F - --body-file body.md ${heredoc}`,
+		`cd repo && url=$(gh pr create -F 'my body.md' ${heredoc}\n)`,
+		`sh -c "gh pr edit 3 -F body.md < new.md"`,
+	];
+	const allowed = [
+		`gh pr edit 21 --body-file - ${heredoc}`,
+		`gh pr edit 21 --body-file=- ${heredoc}`,
+		`gh pr edit 21 -F- ${heredoc}`,
+		`gh pr edit 21 -F /dev/stdin ${heredoc}`,
+		"gh pr edit 21 --body-file /tmp/pr-21.md",
+		"xargs -n1 gh issue comment -F body.md < issues.txt",
+		"gh pr edit 21 --body-file /tmp/pr-21.md < /dev/null",
+		"gh pr edit 21 --body-file /tmp/pr-21.md > out 2>&1",
+		`cat > /tmp/pr-21.md ${heredoc}\ngh pr edit 21 --body-file /tmp/pr-21.md`,
+		`gh pr create --body-file body.md --title "$(cat ${heredoc}\n)"`,
+		`gh pr create --title "-F x" --body-file - ${heredoc}`,
+		`gh api repos/owner/repo/pulls -F draft=true --input - ${heredoc}`,
+		`gh workflow run pr -F key=value --json ${heredoc}`,
+	];
+	for (const command of [...blocked, ...allowed]) {
+		const expected = blocked.includes(command) ? RULES.ghBodyFile : "";
+		const call = { hook_event_name: "PreToolUse", cwd, tool_name: "Bash", tool_input: { command } };
+		for (const codex of [false, true]) {
+			const result = hook(call, { ...deps, codex });
+			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
+		}
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }));
+		expect(agy && agyDenial(agy), command).toBe(expected);
+	}
+});
+
 test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming the same rules", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const deps = sampled();

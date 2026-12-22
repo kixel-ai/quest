@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 
 import {
 	REFERENCE_MARKER,
+	type SimpleCommand,
 	gateBoundary,
 	lines,
 	programName,
@@ -31,6 +32,8 @@ export const RULES = {
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	ghJobLogs:
 		"Fetching logs per job with `gh run view --job` (`-j`) and `--log` or `--log-failed` drains the shared GitHub REST quota. Download once with `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` and search locally, or use `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only if the user explicitly requested one job's log.",
+	ghBodyFile:
+		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
 	recommend:
 		"In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.",
 } as const;
@@ -226,7 +229,8 @@ export function standaloneCommand(line: string): { argv: string[]; end: number }
 function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = new Set()) {
 	for (const simple of simpleCommands(line)) {
 		const env = new Set(inherited);
-		const { argv } = unwrap(simple.argv, { env });
+		const wrappers = new Set<string>();
+		const { argv } = unwrap(simple.argv, { env, wrappers });
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			shell(script, found, env);
@@ -241,7 +245,10 @@ function shell(line: string, found: Set<Rule>, inherited: ReadonlySet<string> = 
 		} else if (["stress", "stress-ng"].includes(program)) {
 			if (!help("--version", "-V")) found.add("load");
 		} else if (program === "gh") {
-			if (!help() && !env.has(USER_ASKED) && ghJobLogs(args)) found.add("ghJobLogs");
+			if (help()) continue;
+			if (!env.has(USER_ASKED) && ghJobLogs(args)) found.add("ghJobLogs");
+			// `xargs` reads the redirected stdin itself, for arguments.
+			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin)) found.add("ghBodyFile");
 		} else if (program === "git") git(args, env.has(USER_ASKED), found);
 	}
 }
@@ -260,6 +267,27 @@ function ghJobLogs(args: string[]): boolean {
 		if (/^(--(repo|job|attempt|jq|json|template)|-[vw]*[Rjaqt])$/.test(arg)) i++;
 	}
 	return commands[0] === "run" && commands[1] === "view" && job && log;
+}
+
+/** Whether a `gh pr` or `gh issue` command reads its body from a file while a redirection gives it text on stdin. */
+function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean {
+	// Redirecting from `/dev/null` closes stdin on purpose and loses nothing.
+	if (stdin === undefined || (stdin !== "text" && stdin.file === "/dev/null")) return false;
+	let group: string | undefined;
+	let file: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") break;
+		// `-F` may follow the switches `-d`, `-e`, `-f`, and `-w` in one word, and its value may be attached.
+		const attached = /^(?:--body-file=|-[defw]*F=?)(.+)$/s.exec(arg)?.[1];
+		if (attached !== undefined) file = attached;
+		else if (/^(--body-file|-[defw]*F)$/.test(arg)) file = args[++i];
+		else if (/^(--(body|title|repo)|-[btR])$/.test(arg)) i++;
+		else if (!arg.startsWith("-")) group ??= arg;
+	}
+	// Elsewhere `-F` is another option, such as `gh api`'s field.
+	if (group !== "pr" && group !== "issue") return false;
+	return file !== undefined && !["-", "/dev/stdin", "/dev/fd/0"].includes(file);
 }
 
 /** Options of `git` itself that take the next word. */

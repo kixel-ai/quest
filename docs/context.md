@@ -50,4 +50,5 @@ Hooks inject this context and the repository's primary language packs; `quest co
 - Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.
 - Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.
 - Fetching logs per job with `gh run view --job` (`-j`) and `--log` or `--log-failed` drains the shared GitHub REST quota. Download once with `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` and search locally, or use `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only if the user explicitly requested one job's log.
+- `gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.
 - In a question dialog, end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options.

@@ -4184,6 +4184,9 @@ hook denies the following calls and explains why:
   `gh api repos/<owner>/<repo>/actions/runs/<id>/logs > run.zip` or use
   `gh run view <run-id> --log-failed`. Prefix with `QUEST_USER_ASKED=1` only
   when the user explicitly asks for one job's log.
+- a `gh pr` or `gh issue` command whose `--body-file` (or `-F`) names a file
+  while a here-document, here-string, or `<` redirects its stdin, which `gh`
+  ignores. Pass `--body-file -` to post stdin.
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
   or more options none of which ends with `(Recommended)` (for `ask_question`,
