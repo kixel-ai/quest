@@ -706,7 +706,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"copies each one the CI cache holds onto itself when its NAR or narinfo is over 7 days old, keeping it at " +
 				"least another 23 days; a path the cache no longer holds fails the push. " +
 				"A request Kixel Quest answers 500 or 503, or an upload R2 answers 429, 500 or 503, is sent again at most twice, " +
-				"after 1 and 5 seconds; any other failure fails the push at once.",
+				"after 1 and 5 seconds; any other failure fails the push at once.\n\n" +
+				"Once the push succeeds, it prints each output store path it built or was given to stdout, one per line, " +
+				"including those the cache already held; progress goes to stderr.",
 		)
 		.action((paths: string[]) => {
 			pending = cachePush(
@@ -721,7 +723,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				},
 				paths,
 			).then(
-				() => 0,
+				(roots) => {
+					for (const path of roots) print(path);
+					return 0;
+				},
 				(error: unknown) => {
 					warn(error instanceof Error ? error.message : String(error));
 					return 1;

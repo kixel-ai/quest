@@ -313,7 +313,8 @@ test("a main push uploads only the missing paths, references first, and refreshe
 	const { dir, fake, io, nixLog, stderr } = setup();
 	fake.held["public-ci"].add(hashOf(PATHS.c));
 	fake.held["public-release"].add(hashOf(PATHS.b));
-	await push(dir, io);
+	// The outputs, not their closure, including B, which the cache already held.
+	expect(await push(dir, io)).toEqual([PATHS.shell, PATHS.b]);
 	expect(nixLog.filter((line) => !line.startsWith("dump"))).toEqual([
 		"develop devShells.x86_64-linux.default",
 		"build packages.x86_64-linux.default",
@@ -352,7 +353,7 @@ test("a main push uploads only the missing paths, references first, and refreshe
 
 	// Pushed again, the closure uploads nothing and refreshes every path.
 	fake.requests = [];
-	await push(dir, io);
+	expect(await push(dir, io)).toEqual([PATHS.shell, PATHS.b]);
 	expect(fake.requests).toEqual(["GET token", "POST /push/missing public-ci 4", "POST /push/refresh 4"]);
 });
 
@@ -382,7 +383,7 @@ test("a private push writes only nix-private and names no reused path", async ()
 test("given store paths, a push builds nothing and publishes their closures, quest.toml's cache aside", async () => {
 	const { fake, io, nixLog } = setup({ claims: { repository_visibility: "private" } });
 	// Run outside any Git checkout: store paths need no quest.toml.
-	await push(tempDir(), io, [PATHS.a]);
+	expect(await push(tempDir(), io, [PATHS.a, PATHS.a])).toEqual([PATHS.a]);
 	// A's closure is A, B, and C; the shell, which only the manifest names, stays out.
 	expect(nixLog.filter((line) => !line.startsWith("dump"))).toEqual([]);
 	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([

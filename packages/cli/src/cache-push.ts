@@ -479,9 +479,10 @@ async function buildOutputs(io: PushIO, top: string, outputs: string[], work: st
 
 /**
  * Publishes the closures of `paths`, store paths the job built and keeps rooted, or without any, builds and publishes
- * the `[repo] cache` outputs of the repository holding `root`.
+ * the `[repo] cache` outputs of the repository holding `root`. Returns each distinct store path it published the
+ * closure of, in the order given or listed, whether or not the cache already held it.
  */
-export async function push(root: string, io: PushIO, paths: string[] = []): Promise<void> {
+export async function push(root: string, io: PushIO, paths: string[] = []): Promise<string[]> {
 	const bad = paths.filter((path) => !/^\/nix\/store\/[0-9a-z]{32}-[^/]+$/.test(path));
 	if (bad.length > 0)
 		throw new Error(`quest cache push takes only store paths, such as /nix/store/<hash>-<name>: ${bad.join(" ")}`);
@@ -519,6 +520,7 @@ export async function push(root: string, io: PushIO, paths: string[] = []): Prom
 			io.stderr(`quest: kept ${refreshed} reused paths, ${release} held by a release\n`);
 		}
 		io.stderr(`quest: pushed ${pending.length} paths to ${cache}\n`);
+		return [...new Set(roots)];
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
