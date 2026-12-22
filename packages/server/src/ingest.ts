@@ -1,11 +1,12 @@
 // `/ingest/*`: hosts, CI, and the `quest land` daemon push their records here, each endpoint parsing its body
 // with the core parser its sender checks against, and inserting the rows it maps to (src/rows.ts). Every table is a
 // ReplacingMergeTree on its natural key, so a retried post replaces its earlier copy, except a heartbeat, which the
-// server times on receipt, so a retried one is a second beat naming the same ended sessions.
+// server times on receipt, so a retried one is a second beat naming the same ended sessions, and a hold, whose copies
+// merge to their latest times in any order.
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. The App must admit the repositories named by records,
-// reviews and merges. The preflight list is advisory: every post checks admission anew before the first insert.
+// reviews, merges and holds. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
 	INGEST,
@@ -13,6 +14,7 @@ import {
 	REVIEW_DECISIONS,
 	TASK_CACHE_EVENTS_PATH,
 	type FindingOutcome,
+	type HoldUpload,
 	type IngestKind,
 	type MergeUpload,
 	type OutcomesRefused,
@@ -60,8 +62,11 @@ type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims
 /** A post's rows and the repository references to check before storing any of them. */
 interface Post {
 	rows: rows.Rows | ((writers: ReadonlySet<number>) => rows.Rows);
-	admit: RecordUpload | MergeUpload | ReviewUpload | null;
+	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | null;
 }
+
+/** How far a sender's clock may run ahead. The latest time wins replacement, so a further one would pin its row. */
+const CLOCK_SKEW = 5 * 60_000;
 
 /** Rows any repository may store. */
 const open = (written: rows.Rows): Post => ({ rows: written, admit: null });
@@ -104,12 +109,17 @@ const ENDPOINTS: {
 	decisions: (body) => open(rows.decisions(PARSERS.decisions(body))),
 	quota: (body, sender, now) => open(rows.quota(PARSERS.quota(body, now), sender)),
 	heartbeats: (body, sender, now) => open(rows.heartbeat(PARSERS.heartbeats(body), sender, now)),
+	holds: (body, sender, now) => {
+		const upload = PARSERS.holds(body);
+		if (upload.holds.some(({ at, goneAt }) => Date.parse(goneAt ?? at) > now + CLOCK_SKEW))
+			throw new Error("a hold is more than five minutes ahead of the server");
+		return { rows: rows.holds(upload, sender), admit: upload };
+	},
 	queue: (body, sender, now, queueSenders) => {
 		const upload = PARSERS.queue(body);
 		const trusted = queueSenders?.has(`${sender.person}@${sender.host}`) ?? false;
 		if (upload.snapshot && !trusted) return "only a configured queue sender can post a snapshot";
-		// The poll time wins replacement. Allow the host metrics clock skew, but never pin a queue far into the future.
-		if (upload.snapshot && Date.parse(upload.snapshot.at) > now + 5 * 60_000)
+		if (upload.snapshot && Date.parse(upload.snapshot.at) > now + CLOCK_SKEW)
 			throw new Error("the queue snapshot is more than five minutes ahead of the server");
 		return open(rows.queue(upload, sender, trusted));
 	},
@@ -194,27 +204,58 @@ async function repositories(db: Connection) {
 
 /** A refusal of the post or some outcomes, or the admitted target for a review permission check. */
 type Admission =
-	{ repository: string } | { outcomes: FindingOutcome[] } | { repository_id: number; installation: number } | null;
+	| { repository: string }
+	| { elsewhere: string }
+	| { outcomes: FindingOutcome[] }
+	| { repository_id: number; installation: number }
+	| null;
 
 /** An outcome's round, whose repository's coverage decides it. */
 type RoundRef = Pick<FindingOutcome, "repository" | "number" | "harness" | "session" | "round">;
 const roundKey = (r: RoundRef) => JSON.stringify([r.repository, r.number, r.harness, r.session, r.round]);
 
+/** A session `upload` reports gone that only other hosts have posted holding that key, which `sender` cannot see end. */
+async function goneElsewhere(db: Connection, upload: HoldUpload, sender: Sender): Promise<string | null> {
+	const gone = upload.holds.filter(({ goneAt }) => goneAt !== null);
+	if (gone.length === 0) return null;
+	const form = new FormData();
+	const refs = gone.map(({ number, key, harness, session }) => JSON.stringify({ number, key, harness, session }));
+	form.set("refs", new Blob([refs.join("\n")]), "refs.json");
+	const [found] = await query<{ session: string }>(db, form, {
+		refs_format: "JSONEachRow",
+		refs_structure: "number UInt32, key String, harness String, session String",
+		param_id: String(upload.repositoryId),
+		param_person: sender.person,
+		param_host: sender.host,
+		query: `SELECT session FROM holds
+			WHERE repository_id = {id:UInt64} AND (number, key, harness, session) IN (SELECT * FROM refs)
+			GROUP BY number, key, harness, session
+			HAVING countIf(person = {person:String} AND host = {host:String}) = 0 LIMIT 1`,
+	});
+	return found?.session ?? null;
+}
+
 /** The parsers enforce one primary name per upload. Outcomes can also name other repositories. */
-async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>): Promise<Admission> {
+async function checkAdmission(db: Connection, upload: NonNullable<Post["admit"]>, poster: Poster): Promise<Admission> {
 	const eligible = await repositories(db);
 	const primary =
 		"picks" in upload
 			? upload.picks[0]
 			: "runs" in upload
 				? upload.runs[0]
-				: (upload.records[0] ?? upload.breakages[0]);
+				: "records" in upload
+					? (upload.records[0] ?? upload.breakages[0])
+					: undefined;
 	const target = primary && eligible.get(primary.repository);
 	if (primary) {
 		if (target?.repository_id !== upload.repositoryId)
 			return { repository: `${primary.repository} (id ${upload.repositoryId})` };
 	} else if (![...eligible.values()].some((row) => row.repository_id === upload.repositoryId))
 		return { repository: String(upload.repositoryId) };
+	if ("holds" in upload && poster.kind === "token") {
+		const elsewhere = await goneElsewhere(db, upload, poster.sender);
+		return elsewhere === null ? null : { elsewhere };
+	}
 	if (!("outcomes" in upload)) return null;
 	const listed = upload.outcomes.filter((outcome) => eligible.has(outcome.repository));
 	const revoked = new Set<string>();
@@ -349,7 +390,7 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	const writers = new Set<number>();
 	try {
 		if (parsed.admit !== null) {
-			const admission = await checkAdmission(config.db, parsed.admit);
+			const admission = await checkAdmission(config.db, parsed.admit, poster);
 			if (admission && "outcomes" in admission) {
 				const named = [...new Set(admission.outcomes.map((o) => o.repository))].join(", ");
 				return json(422, {
@@ -360,6 +401,8 @@ export async function handleIngest(request: Request, path: string, config: Inges
 			// Records and reviews answer 422, which their senders, unlike a 403, do not take for a revoked token.
 			if (admission && "repository" in admission)
 				return refuse(422, `repository ${admission.repository} is not one the Kixel Quest App admits here`);
+			if (admission && "elsewhere" in admission)
+				return refuse(422, `only the host of session ${admission.elsewhere} can report it gone`);
 			if (admission) {
 				try {
 					if (!config.canPush || poster.kind !== "token" || poster.sender.githubId === null)

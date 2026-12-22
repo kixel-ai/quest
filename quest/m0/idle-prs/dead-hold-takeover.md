@@ -22,5 +22,4 @@ Decided 2026-12-21 (maintainer, `/quest-plan`): ✅ take over automatically only
 
 ## Required
 
-- [Accept PR hold owners on the ingest server](/quest/m0/idle-prs/hold-owner-ingest.md) - the server must accept the entry before a CLI sends it
 - [Report how long and why a PR is idle](/quest/m0/idle-prs/show-idle-reason.md) - adds the field this splits

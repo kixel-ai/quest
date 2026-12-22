@@ -301,15 +301,17 @@ test("an interrupted legacy ledger completes its rewrite", async () => {
 				checksum: index === 67 ? LEGACY_CUTOVER_CHECKSUM : "0".repeat(64),
 			})),
 		]);
-		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({ applied: [2, 3] });
+		expect(await migrate(legacyServer.admin, PASSWORD)).toEqual({
+			applied: migrations()
+				.slice(1)
+				.map((m) => m.version),
+		});
 		expect(
 			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
 		).toEqual(before);
-		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual([
-			{ version: 1 },
-			{ version: 2 },
-			{ version: 3 },
-		]);
+		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual(
+			migrations().map(({ version }) => ({ version })),
+		);
 	} finally {
 		await legacyServer.stop();
 	}
@@ -341,7 +343,7 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 });
 
 async function schemaSnapshot(connection: Connection, legacy = false) {
-	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores'" : ""})`;
+	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners'" : ""})`;
 	return {
 		columns: await rows(
 			connection,

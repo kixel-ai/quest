@@ -3658,6 +3658,11 @@ GitHub ID and events. The server accepts snapshots only from a sender in
 The watcher refreshes unchanged and empty queues on its minute cadence so a
 stalled queue can be distinguished from a missing watcher.
 
+The server also takes the session behind each PR hold at `POST /ingest/holds`,
+which no `quest` command posts yet. `v_hold_owners` reads each hold's newest
+owner. Its `gone_at` is when that session's own host found its process gone;
+null means unknown, not alive.
+
 Hosts that read subscription quotas outside `quest` post them to
 `POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`
 of up to 1,500 readings from the last 90 days. Each has `at` (ISO 8601 UTC

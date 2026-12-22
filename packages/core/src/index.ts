@@ -377,7 +377,10 @@ export {
 	INGEST_REPOSITORIES,
 	REVIEW_DECISIONS,
 	type IngestKind,
+	type HoldOwner,
+	type HoldUpload,
 	type MergeUpload,
+	parseHolds,
 	parseMerges,
 } from "@kixel-ai/quest-protocol/ingest";
 export {

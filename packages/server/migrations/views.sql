@@ -2810,3 +2810,15 @@ WHERE r.seat != 'shadow' AND r.score IS NOT NULL
 GROUP BY week, seat, model, effort, score
 ORDER BY week, seat, model, effort, score
 COMMENT 'Weekly gating reviewer score distributions with distinct PRs aged seven days and those with escapes in their first week, per score bucket';
+
+-- A tie prefers the row not reported gone, so a wrong host's report that beat the take here never marks its owner.
+CREATE OR REPLACE VIEW v_hold_owners AS
+SELECT repository_id, number, key, owner.1 AS harness, owner.2 AS session, owner.3 AS person, owner.4 AS host,
+	owner.5 AS at, owner.6 AS gone_at
+FROM (
+	SELECT repository_id, number, key,
+		argMax((harness, session, person, host, at, gone), (at, isNull(gone), harness, session, person, host)) AS owner
+	FROM (SELECT * EXCEPT gone_at, if(gone_at >= at, gone_at, NULL) AS gone FROM holds FINAL)
+	GROUP BY repository_id, number, key
+)
+COMMENT 'Each PR hold''s newest owner; a NULL gone_at means unknown, never alive';

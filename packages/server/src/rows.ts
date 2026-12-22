@@ -9,6 +9,7 @@ import type {
 	DecisionUpload,
 	Heartbeat,
 	FindingOutcome,
+	HoldUpload,
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
@@ -649,4 +650,18 @@ export function ci(upload: CiUpload, host: string): Rows {
 			nix_built_paths: s.nixBuiltPaths ?? null,
 		}));
 	return result;
+}
+
+/** A hold post's owners, on the sender's own host. */
+export function holds(upload: HoldUpload, { person, host }: Sender): Rows {
+	return {
+		holds: upload.holds.map(({ at, goneAt, ...hold }) => ({
+			...hold,
+			repository_id: upload.repositoryId,
+			person,
+			host,
+			at: instant(at, "a hold's time"),
+			gone_at: goneAt === null ? null : instant(goneAt, "a hold's gone time"),
+		})),
+	};
 }

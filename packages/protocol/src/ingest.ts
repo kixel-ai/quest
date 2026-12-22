@@ -19,6 +19,8 @@ export const INGEST = {
 	quota: { path: "/ingest/quota", limit: 4 * KiB },
 	/** A {@link Heartbeat}: the sessions a host saw end in the last hour. */
 	heartbeats: { path: "/ingest/heartbeats", limit: MiB },
+	/** A {@link HoldUpload}: the sessions that took, continued, or left PR holds. */
+	holds: { path: "/ingest/holds", limit: MiB },
 	/** A {@link CiUpload}: one job's measurements, tests and benchmark points. */
 	ci: { path: "/ingest/ci", limit: 16 * MiB },
 	/** A {@link QueueUpload}: the daemon's candidate state changes and live queue. */
@@ -71,4 +73,48 @@ export function parseMerges(value: unknown): MergeUpload {
 	});
 	if (new Set(picks.map((p) => p.repository)).size !== 1) fail("picks name more than one repository");
 	return { repositoryId: pull(value.repositoryId, "repositoryId"), picks };
+}
+
+/** A session's claim on one PR hold. Repeating or reordering posts changes nothing: the latest times win. */
+export interface HoldOwner {
+	/** The PR held. */
+	number: number;
+	/** The `quest:active` label's timeline event ID, or the claim commit's SHA for a starter hold. */
+	key: string;
+	harness: string;
+	session: string;
+	/** When the session last took or continued the hold. */
+	at: string;
+	/** When its host found the session's process gone, or null while unknown, which never means alive. */
+	goneAt: string | null;
+}
+
+/** One repository's hold owners, on the host that posts them. */
+export interface HoldUpload {
+	repositoryId: number;
+	holds: HoldOwner[];
+}
+
+/** Validate one repository's hold owners before admitting any of them. */
+export function parseHolds(value: unknown): HoldUpload {
+	const { isObject, fail, exact, pull, instant, text, whole } = parser("hold post");
+	if (!isObject(value)) return fail("the post");
+	exact(value, ["repositoryId", "holds"], "the post");
+	if (!Array.isArray(value.holds) || !value.holds.length) return fail("the holds");
+	const holds = value.holds.map((h): HoldOwner => {
+		if (!isObject(h)) return fail("a hold");
+		exact(h, ["number", "key", "harness", "session", "at", "goneAt"], "a hold");
+		const at = instant(h.at, "at");
+		const goneAt = h.goneAt === null ? null : instant(h.goneAt, "goneAt");
+		if (goneAt !== null && Date.parse(goneAt) < Date.parse(at)) fail("goneAt is before at");
+		return {
+			number: whole(h.number, "number", 0xffffffff, 1),
+			key: text(h.key, "key"),
+			harness: text(h.harness, "harness"),
+			session: text(h.session, "session"),
+			at,
+			goneAt,
+		};
+	});
+	return { repositoryId: pull(value.repositoryId, "repositoryId"), holds };
 }
