@@ -24,7 +24,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 
 // A bare `bun test` discovers this file; refuse it, since it would spend real CLI usage.
 if (process.env.QUEST_LIVE !== "1")
@@ -36,6 +36,7 @@ import { advise } from "../../packages/cli/src/advise";
 import { listHooks } from "../../packages/cli/src/codex-hooks";
 import { strippedEnvironment } from "../../packages/cli/src/harness";
 import { ADVICE, DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
+import { pathExecutable } from "../../packages/cli/src/program";
 import {
 	agyTurn,
 	claudeFlags,
@@ -284,9 +285,20 @@ function borrow(source: string, copy: string): () => void {
 	};
 }
 
-/** The user's environment pointed at `home`, which `quest review` strips as it does the user's own. */
+/**
+ * The user's environment pointed at `home`, which `quest review` strips as it does the user's own. A host's `claude`
+ * launcher may withhold its gateway's key under the fresh HOME these run on; where it installs `claude-gateway`, the
+ * command that opts in to the key, Claude's PATH leads with a `claude` that runs it.
+ */
 function environment(home: Home): NodeJS.ProcessEnv {
-	return { ...process.env, ...home.env };
+	const env = { ...process.env, ...home.env };
+	const gateway = home.harness === "claude" ? pathExecutable("claude-gateway", env, process.platform) : undefined;
+	if (!gateway) return env;
+	const bin = join(scratch, "claude-bin");
+	const quoted = `'${gateway.replaceAll("'", `'\\''`)}'`;
+	write(bin, "claude", `#!/bin/sh\nexec ${quoted} "$@"\n`);
+	chmodSync(join(bin, "claude"), 0o755);
+	return { ...env, PATH: [bin, env.PATH].filter(Boolean).join(delimiter) };
 }
 
 /** A failed status probe can mean the launcher itself needs configuration under HOME. */
