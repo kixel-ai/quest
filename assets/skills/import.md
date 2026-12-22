@@ -1,19 +1,22 @@
 ---
-description: Use to triage open GitHub issues and advance the resulting PRs without starting other quests (maintainers only), or as a delegated triage/writer worker.
-guide: Coordination, Merge picks, Issues, Questions
+description: Use to triage open GitHub issues and advance the resulting PRs in a standalone loop (maintainers only).
+guide: Coordination, Merge picks, Questions
 skills: plan, merge
 ---
 
 **Delegated read-only triage** returns only Triage for assigned issues/PRs (no edits or GitHub writes).
 **Delegated writer** runs only Write. Report PR on opening, then blockers. Never merge.
 
-## Standalone loop
+## Loop
 
-Note: `/quest-run` and `/quest-yolo` already run issue triage asynchronously for maintainers; use standalone `/quest-import` when you only want to triage issues and advance their resulting PRs.
+Require base write access. At start and on agent reports refresh base, open PRs (`quest pr list --json`) and open issues without `quest`. Skip handled, declined, in-flight or PR-covered issues (including planning mentions and inline fixes).
 
-- Require base write access. Prefer Claude coordinators; rotate long sessions; start `/quest-yolo` in a fresh thread.
-- At start and on agent reports, follow Issues (refresh base, `quest pr list --json`, and untagged open issues; delegate read-only `/quest-import`, settle, dispatch parallel `Fix`/`Plan` writers, and post follow-through).
-- Advance only this run's PRs via `quest status <pr>...`. Respect holds and queues. Ask open decisions and review stops, and dispatch `/quest-iterate` for fixes or settled answers. Apply Merge picks inline.
+- Prefer Claude coordinators. Rotate long sessions. Always start `/quest-yolo` in a fresh thread.
+- For a new batch with no workers active, delegate read-only `/quest-import` at fetched base on `quest models M`. Set every `delegate_task` target per Coordination.
+- Settle the report. Brief parallel `/quest-import` worktree writers with issues, Goals, explicit picks, decisions and triage evidence.
+  - One worker per `Fix` on `quest models XS`.
+  - `Plan` only on `quest models <size> --role advice` (never Astra). Batch related small keepers. Separate writer and PR per `[L]`/`[XL]` quest or distinct epic.
+- Advance only this run's PRs via `quest status <pr>...`. Respect holds and queues. Ask open decisions and review stops, dispatch `/quest-iterate` for fixes or settled answers. Apply Merge picks inline to `Fix` and `quest-import/*` PRs (a `quest-import/*` PR is settled once every keeper was picked per Settle with no open `## Waiting`, `Agent:`, or `AFK (unsure)` decisions left). If deleted, remove orphaned labels and ask to close its unpicked issues.
 - When idle, use one `quest wait --land <pr...>` for all queued PRs and `quest wait` for checks. Recheck issues. Stop when idle with none landing and all issues and own PRs settled, skipped or externally blocked. List remaining issue URLs.
 
 ## Triage
@@ -26,9 +29,26 @@ Report per issue: URL, author status, short plain-English problem, size, recomme
 - `Fix`: tiny immediate low-risk change under a settled contract (not features or multi-part work).
 - `Close`: reason. Favor this for duplicates, stale reports, unready design or unclear value.
 
+## Settle
+
+For internal reports, decide unasked only genuinely obvious cases: closing verified duplicates, already-fixed, refuted or speculative issues, or taking a single-outcome low-risk keeper under a settled contract. Ask whenever value, scope, layer or approach is open, consequential or doubtful, and on any other Close. Batch internal questions per Questions, combining only exact duplicates. Ask every external or unconfirmed report first in its own single-issue call, even duplicates (link canonical issue), starting with `External issue` or `Author unconfirmed`.
+
+Use blank-line spacing: after any `External issue`/`Author unconfirmed` flag, state the URL and problem in 1-2 plain sentences, plus one line only for a pick-changing catch/conflict (no verification notes or file/line citations). Put each approach and Goal (`Plan`/fold), tiny change (`Fix`), or reason (`Close`) in the selectable options (not body; no milestones), marking the recommendation.
+
+Confirm Goals only for overridden Close or reshaped keepers before dependent design questions. Ask to close issues dropped during planning. Leave declined closures open unlabeled for this run.
+
+With `afk` / `afk soon` (or under `/quest-afk`), follow `/quest-afk`: decide internal `Plan`/`Fix` picks you would otherwise ask, recording them in the PR's `## Decisions`. For external or unconfirmed-author issues, prepare any recommended `Plan`/`Fix` PR marked `AFK (unsure):`. Leave issues you would ask to close open, and queue those closes and every external comment for `/quest-back`.
+
 ## Write
 
 Run checks and `/quest-review` per PR. Leave open choices in draft `## Waiting`. Use settled Goals without re-interviewing. Return drops to coordinator. Skip `/quest-plan`’s Land step.
 
 - `Fix` inline on a non-`quest-import/` branch with `Closes #N` and a `Kept:` PR comment if explicitly picked. Skip the label.
 - `Plan` via `/quest-plan`, one Markdown-only `quest-import/<slug>` PR per batch. Reuse evidence without re-fetching issues or repeating triage. Mention issues without closing keywords. Skip issues already owned in base `## Closes`.
+
+## Coordinator follow-through
+
+Post one outcome comment per issue:
+
+- Close with reason, or link the inline fix PR when opened.
+- For planned keepers add `quest` when the PR opens if explicitly picked, otherwise on merge. Comment once queued or merged, linking quest and PR. For existing base `## Closes` owners label and comment immediately. Invite `/quest-start <branch>` when ready or explain the wait.
