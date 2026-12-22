@@ -117,6 +117,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
+import { resendLines, resendMissing } from "./resend";
 import { queueMerge, queueReview } from "./review-queue";
 import { AdviseBusyError, advise, adviceLines } from "./advise";
 import { agyHook, hook as handleHook, hookState, setup, targets } from "./hooks";
@@ -129,7 +130,7 @@ import { lockFile } from "./lock";
 import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
-import { heal, init, stubFindings, uninstall } from "./setup";
+import { heal, init, referenceFindings, stubFindings, uninstall } from "./setup";
 import { type TakenHold, callingSession, forgetHold, holdEnds, recordHold, resumeHolds } from "./hold-owners";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { setupTelemetry } from "./telemetry-config";
@@ -608,6 +609,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const repository = [
 				...(options.stubs && own ? stubFindings(root()) : []),
 				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
+				...(options.stubs && manifest ? referenceFindings(root()) : []),
 			];
 			if (findings.length === 0 && repository.length === 0) {
 				const count = collect(root()).length;
@@ -1646,36 +1648,67 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--since <date>",
-			"With --reprice-incomplete, the first local date to price again, as YYYY-MM-DD (default: all)",
+			"The first local date to price again (default: all), or, with --resend-missing, to look from, as YYYY-MM-DD",
 			(value) => {
 				if (parseInstant(`${value}T00:00:00Z`) === null)
 					throw new InvalidArgumentError("a date must be YYYY-MM-DD");
 				return new Date(`${value}T00:00:00`).getTime();
 			},
 		)
-		.action((options: { repriceIncomplete?: boolean; since?: number }) => {
-			if (options.since !== undefined && !options.repriceIncomplete)
-				throw new UsageError("--since only applies with --reprice-incomplete");
-			background();
-			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
-			const deps: FlushDependencies = {
-				env: process.env,
-				github,
-				sessions: runTokenMax,
-				tokenMaxVersion,
-				waits: (since) => readWaits(since),
-				fetch: globalThis.fetch,
-				now: Date.now,
-				interval: BACKOFF_START,
-				host: hostname(),
-				lock: lockFile,
-				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-			};
-			const reprice = options.repriceIncomplete
-				? { since: options.since ?? null, followUp: flushRecords }
-				: undefined;
-			settle(flush(deps, log, reprice), (ok) => (ok ? 0 : 1));
-		});
+		.option(
+			"--resend-missing <owner/repo>",
+			"First queue this host's sessions of the repository since --since that the ingest server never stored; repeatable",
+			(value: string, all: string[] = []) => {
+				if (!/^[\w.-]+\/[\w.-]+$/.test(value))
+					throw new InvalidArgumentError("a repository must be owner/repo");
+				return [...all, value.toLowerCase()];
+			},
+		)
+		.option("--dry-run", "With --resend-missing, print what it would send, and queue and send nothing")
+		.action(
+			(options: { repriceIncomplete?: boolean; since?: number; resendMissing?: string[]; dryRun?: boolean }) => {
+				if (options.repriceIncomplete && options.resendMissing)
+					throw new UsageError(
+						"--reprice-incomplete and --resend-missing are separate backfills; run one at a time",
+					);
+				if (options.since !== undefined && !options.repriceIncomplete && !options.resendMissing)
+					throw new UsageError("--since only applies with --reprice-incomplete or --resend-missing");
+				if (options.resendMissing && options.since === undefined)
+					throw new UsageError("--resend-missing needs --since");
+				if (options.dryRun && !options.resendMissing)
+					throw new UsageError("--dry-run only applies with --resend-missing");
+				background();
+				const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
+				const deps: FlushDependencies = {
+					env: process.env,
+					github,
+					sessions: runTokenMax,
+					tokenMaxVersion,
+					waits: (since) => readWaits(since),
+					fetch: globalThis.fetch,
+					now: Date.now,
+					interval: BACKOFF_START,
+					host: hostname(),
+					lock: lockFile,
+					sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+				};
+				const resend = options.resendMissing && {
+					repositories: options.resendMissing,
+					since: options.since!,
+				};
+				if (resend && options.dryRun) {
+					settle(resendMissing(deps, resend, { dryRun: true }), (report) => {
+						for (const line of resendLines(report, true)) log(line);
+						return 0;
+					});
+					return;
+				}
+				const backfill = options.repriceIncomplete
+					? { reprice: { since: options.since ?? null }, followUp: flushRecords }
+					: resend && { resend, followUp: flushRecords };
+				settle(flush(deps, log, backfill), (ok) => (ok ? 0 : 1));
+			},
+		);
 	recordsCommand
 		.command("install")
 		.summary("Deprecated: remove the resident record sender an older quest installed; use quest records flush")
@@ -2468,7 +2501,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Handle a Claude Code, Codex, or Antigravity hook event `quest setup` installed, read on stdin")
 		.description(
 			"Handle a hook event quest setup installed, whose JSON arrives on stdin, in a repository whose root " +
-				"AGENTS.md or CLAUDE.md has a line starting with `Quests: `. Agents run it; you do not need to.\n\n" +
+				"AGENTS.md or CLAUDE.md has a line starting with `Quests: ` or naming `quest context`. Agents run it; you do not need to.\n\n" +
 				"SessionStart and SubagentStart add quest context. PreToolUse denies calls that break a checked " +
 				`rule, naming it; a force-push, rebase, or single job log the user asked for passes with the ${USER_ASKED} prefix. ` +
 				"Stop and SubagentStop hold a Claude Code turn while its gated commands or quest wait run in the " +

@@ -630,3 +630,93 @@ test("spendAnomaly detects 24h spend spikes against the 7d baseline and surfaces
 		await exec(db, "TRUNCATE TABLE sessions");
 	}
 });
+
+test("review rounds whose sessions never arrived degrade once most of a repository's are missing", async () => {
+	const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+	const round = (repository: string, session: string, hours: number) => ({
+		repository,
+		repository_id: 1,
+		named_at: ago(hours * HOUR),
+		number: 1,
+		head: "a".repeat(40),
+		run: session,
+		harness: "codex",
+		session,
+		round: 1,
+		model: "m",
+		effort: "high",
+		seat: "pick",
+		findings: 0,
+		notes: 0,
+		ingested_at: ago(hours * HOUR),
+	});
+	const sent = (...sessions: string[]) =>
+		exec(
+			db,
+			`INSERT INTO sessions (harness,session,repository,role,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw)
+			SELECT 'codex', arrayJoin(['${sessions.join("','")}']), 'org/sent', 'reviewing', [], 0, 0, 0, 0, 0, true, now64(3), now64(3), [], 'host', '{}'`,
+		);
+	const read = async (path = "/api/health") => {
+		const response = await get(app(), path);
+		return { status: response.status, check: ((await response.json()) as Health).checks.reviewSessions };
+	};
+	try {
+		await insert(db, "review_rounds", [
+			round("org/sent", "s1", 3),
+			round("org/sent", "s2", 3),
+			round("org/lost", "l1", 3),
+			round("org/lost", "l2", 4),
+			round("org/lost", "l3", 5),
+			// One host's gap may only be that host asleep.
+			round("org/asleep", "a1", 3),
+			round("org/asleep", "a2", 3),
+			// Its flush may still be running, and an old gap no longer pages.
+			round("org/fresh", "f1", 1),
+			round("org/old", "o1", 30),
+		]);
+		const hosts: Record<string, string> = { s2: "a", l2: "a", l3: "b", a1: "c", a2: "c" };
+		await insert(
+			db,
+			"review_runs",
+			Object.entries(hosts).map(([run, host]) => ({
+				repository: run.startsWith("s") ? "org/sent" : run.startsWith("l") ? "org/lost" : "org/asleep",
+				repository_id: 1,
+				named_at: ago(3 * HOUR),
+				number: 1,
+				head: "a".repeat(40),
+				run,
+				base_ref: "main",
+				base_sha: "b".repeat(40),
+				tier: "M",
+				classified: "M",
+				risk_reason: "",
+				outcome: "passed",
+				disputes: "[]",
+				host,
+				ingested_at: ago(3 * HOUR),
+			})),
+		);
+		await sent("s1", "l1");
+		expect(await read()).toEqual({
+			status: 503,
+			check: {
+				ok: false,
+				graceMinutes: 120,
+				missing: [
+					{ repository: "org/asleep", sessions: 2, missing: 2, hosts: ["c"], ok: true },
+					{ repository: "org/lost", sessions: 3, missing: 2, hosts: ["a", "b"], ok: false },
+					{ repository: "org/sent", sessions: 2, missing: 1, hosts: ["a"], ok: true },
+				],
+			},
+		});
+		// The same threshold a request sets for heartbeats decides how late a session may be.
+		const { check } = await read("/api/health?stale=30");
+		expect("missing" in check && check.missing.map((each) => each.repository)).toContain("org/fresh");
+		await sent("l2");
+		expect(await read()).toMatchObject({ status: 200, check: { ok: true } });
+	} finally {
+		await exec(db, "TRUNCATE TABLE review_rounds");
+		await exec(db, "TRUNCATE TABLE review_runs");
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});

@@ -147,6 +147,7 @@ export {
 	PREFIX,
 	REFERENCE_LINE,
 	REFERENCE_MARKER,
+	isReference,
 	SKILL_DIRS,
 	type SkillDir,
 	type Stub,

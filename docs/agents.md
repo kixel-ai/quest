@@ -72,7 +72,7 @@ when the session compacts. Instead, `quest setup` installs a `SessionStart`
 hook (startup, resume, clear, and compact), and for Claude Code a
 `SubagentStart` hook, each running `quest hook` (`quest hook --codex` for Codex), which adds `quest context` to
 the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
-`Quests: ` line, and nothing elsewhere. They also add the primary language
+`Quests: ` line, or one naming `` `quest context` ``, and nothing elsewhere. They also add the primary language
 packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
 for `package.json` or `tsconfig.json`, `python` for `pyproject.toml`, and `nix`
 for `flake.nix`), once per session; agents print other packs with

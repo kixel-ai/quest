@@ -6,9 +6,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import {
-	REFERENCE_MARKER,
 	type SimpleCommand,
 	gateBoundary,
+	isReference,
 	lines,
 	programName,
 	shellScript,
@@ -49,28 +49,28 @@ export const CHECKED_CONTEXT = `## Checked\n\n${Object.values(RULES)
 
 /**
  * Whether the checkout holding `cwd` points its agents at `quest context`:
- * its root `AGENTS.md` or `CLAUDE.md` has a line starting with Quest's
- * reference marker. Found without running git, since every session waits on it.
+ * its root `AGENTS.md` or `CLAUDE.md` has Quest's reference line
+ * (`isReference`). Found without running git, since every session waits on it.
  */
 export function usesQuest(cwd: string): boolean {
 	return questRoot(cwd) !== null;
 }
 
+/** Whether the root agent instructions in `dir` hold Quest's reference line. */
+export function referencesQuest(dir: string): boolean {
+	return ["AGENTS.md", "CLAUDE.md"].some((name) => {
+		try {
+			return lines(readFileSync(join(dir, name), "utf8")).some(isReference);
+		} catch {
+			return false;
+		}
+	});
+}
+
 /** The root of the checkout holding `cwd` when it uses Quest, as `usesQuest` decides, or null. */
 export function questRoot(cwd: string): string | null {
 	for (let dir = cwd; ; dir = dirname(dir)) {
-		if (existsSync(join(dir, ".git"))) {
-			const uses = ["AGENTS.md", "CLAUDE.md"].some((name) => {
-				try {
-					return lines(readFileSync(join(dir, name), "utf8")).some((line) =>
-						line.startsWith(REFERENCE_MARKER),
-					);
-				} catch {
-					return false;
-				}
-			});
-			return uses ? dir : null;
-		}
+		if (existsSync(join(dir, ".git"))) return referencesQuest(dir) ? dir : null;
 		if (dirname(dir) === dir) return null;
 	}
 }

@@ -42,6 +42,7 @@ import {
 	writeFailure,
 } from "../packages/cli/src/send";
 import { repriceIncomplete } from "../packages/cli/src/reprice";
+import { resendLines, resendMissing } from "../packages/cli/src/resend";
 import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { ingestPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/sessions";
@@ -85,6 +86,19 @@ test("a host without an ingest token quietly skips queueing", () => {
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 	// Outside a checkout that uses Quest, nothing is said.
 	expect(queue(stopped(tempDir()), env)).toEqual({ notices: [], queued: false });
+});
+
+// The lines moq-dev/moq (2026-12-14 to 12-18) and moq-dev/moq.pro (12-12, 12-18 to 12-20) shipped, under which
+// neither repository's sessions were queued on any host.
+test.each([
+	"Before any work, run `quest context` and follow it, unless this session already holds its rules.",
+	"Run and follow `quest context` first unless already loaded.",
+])("a reworded reference line still queues the checkout's sessions: %s", (line) => {
+	const env = home();
+	const root = checkout();
+	writeFileSync(join(root, "AGENTS.md"), `# Agents\n\n${line}\n`);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: true });
+	expect(pending(env)).toHaveLength(1);
 });
 
 /** A token-max session in acme/proj on `branch`. */
@@ -1620,7 +1634,9 @@ test("a manual pass hands its resend to a detached scheduler without waiting an 
 	const { deps, run, waits, locks } = flushing(next);
 	const followUps: number[] = [];
 	// No ingest server, so repricing fails but the ordinary pass still discovers the PR.
-	expect(await flush(deps, () => {}, { since: null, followUp: () => followUps.push(locks.size) })).toBe(false);
+	expect(await flush(deps, () => {}, { reprice: { since: null }, followUp: () => followUps.push(locks.size) })).toBe(
+		false,
+	);
 	expect(followUps).toEqual([0]);
 	expect(waits).toEqual([]);
 	expect(pending(env)).toHaveLength(1);
@@ -3403,7 +3419,7 @@ test("a manual pass bypasses a sleeping scheduler, uses the caller's query token
 	const lines: string[] = [];
 	const manual = () =>
 		flush(deps, (line) => lines.push(line), {
-			since: null,
+			reprice: { since: null },
 			followUp: () => {
 				throw new Error("unexpected follow-up");
 			},
@@ -3447,7 +3463,7 @@ test("a manual pass waits for a killed holder and preserves the request through 
 		if (!locks.delete(path)) throw new Error("unexpected wait");
 		events.push("holder died");
 	};
-	await flush(deps, () => {}, { since: null, followUp: () => {} });
+	await flush(deps, () => {}, { reprice: { since: null }, followUp: () => {} });
 	expect(events).toEqual(["holder died", "query: true true"]);
 	expect(locks.size).toBe(0);
 });
@@ -3461,7 +3477,7 @@ test("a scheduler rechecks the request after losing the pass lock to a manual fl
 		lock: async (path) => {
 			if (!raced && path === join(flushRequest(deps.env), "..", "lock")) {
 				raced = true;
-				await flush(deps, () => {}, { since: null, followUp: () => {} });
+				await flush(deps, () => {}, { reprice: { since: null }, followUp: () => {} });
 			}
 			return deps.lock(path);
 		},
@@ -3483,4 +3499,87 @@ test("--reprice-incomplete fails before reading anything without an ingest serve
 	await expect(repriceIncomplete(deps, null)).rejects.toThrow(
 		"the query server https://other.example is not the ingest server",
 	);
+});
+
+test("--resend-missing sends what the store never received, each once and in the role it played", async () => {
+	const env = ingestHome();
+	const root = checkout();
+	const file = (...lines: object[]) => {
+		const path = transcript();
+		for (const line of lines) appendFileSync(path, `${JSON.stringify(line)}\n`);
+		return path;
+	};
+	const headless = (harness: string, prompt: string) =>
+		harness === "claude"
+			? file({ type: "user", entrypoint: "sdk-cli", message: { content: prompt } })
+			: file({ type: "session_meta", payload: { originator: "codex_exec" } }, { payload: { text: prompt } });
+	const PROMPT = "Read the change from these files, written with `git diff`";
+	const quote = file({ type: "user", entrypoint: "t3-code", message: { content: PROMPT } });
+	const at = { cwd: root, repositories: ["acme/proj"] };
+	const codex = { ...at, harness: "codex" };
+	const listed = [
+		session("stored", "quest/m0/a", { ...at, files: [quote] }),
+		session("late", "quest/m0/a", { ...at, parent: "stored", files: [quote] }),
+		// A writer that quotes a review prompt is still a writer.
+		session("writer", "quest/m0/a", { ...at, files: [quote] }),
+		session("agent", "quest/m0/a", { ...at, parent: "writer", files: [quote] }),
+		session("reviewer", "quest/m0/a", { ...codex, files: [headless("codex", PROMPT)] }),
+		session("crosscheck", "quest/m0/a", { ...at, files: [headless("claude", PROMPT)] }),
+		session("script", "quest/m0/a", { ...codex, files: [headless("codex", "Reply ok.")] }),
+		session("gone", "quest/m0/a", { ...at, files: [join(tempDir(), "gone.jsonl")] }),
+		// Its deleted checkout left nothing naming a repository, so the count must not read as complete.
+		session("lost", "main", { ...at, cwd: "/deleted", repositories: null, files: [quote] }),
+		session("elsewhere", "main", { ...at, cwd: "/other", repositories: ["acme/other"], files: [quote] }),
+	];
+	const stored = [{ id: 1001, record: storedRecord("stored", { harness: "claude" }) }];
+	const pass = store(env, listed, stored);
+	const worker = pass.deps.fetch;
+	const line = (row: object) => `${JSON.stringify(row)}\n`;
+	pass.deps.fetch = (async (input, init) => {
+		const sql = String(init?.body);
+		if (!String(input).endsWith("/api/query?format=json") || !sql.includes("review_rounds")) {
+			const response = await worker(input, init);
+			// The store keeps what each upload sent.
+			if (String(input) === `${URL_}/ingest/records`)
+				for (const record of pass.bodies.at(-1)!.records) stored.push({ id: 1001, record });
+			return response;
+		}
+		return new Response(line({ harness: "codex", session: "reviewer", repository: "acme/proj", number: "7" }));
+	}) as typeof fetch;
+	const missing = { repositories: ["acme/proj"], since: Date.parse("2026-11-06T00:00:00Z") };
+
+	const planned = await resendMissing(pass.deps, missing, { dryRun: true });
+	expect(resendLines(planned, true)).toEqual([
+		"would send 3 missing sessions of acme/proj (1 reviewing, 1 advising, 1 other) with 1 sub-agents, $8.00 at list price",
+		"left 1 missing sessions that name no writer, review round, or branch",
+		"left 1 missing sessions whose transcript is gone",
+		"left 1 missing sessions of any repository, since nothing left on this host names theirs",
+		"left 1 missing sessions of the repositories spawned by a session not sent",
+	]);
+	expect(existsSync(flushRequest(env))).toBe(false);
+	expect(pass.bodies).toEqual([]);
+
+	const { deps } = flushing(pass);
+	const manual = () => flush(deps, () => {}, { resend: missing, followUp: () => {} });
+	await manual();
+	const records = pass.bodies.flatMap((body) => body.records);
+	expect(records.map((r) => [r.session, r.role, r.pulls]).sort()).toEqual([
+		["agent", "implementing", [7]],
+		["crosscheck", "advising", [7]],
+		["reviewer", "reviewing", [7]],
+		["writer", "implementing", [7]],
+	]);
+	expect(pending(env)).toEqual([]);
+
+	// A second run finds them stored.
+	await manual();
+	expect(pass.bodies).toHaveLength(1);
+});
+
+test("--resend-missing refuses a repository the server does not serve before reading any transcript", async () => {
+	const pass = store(ingestHome(), [], []);
+	await expect(resendMissing(pass.deps, { repositories: ["acme/typo"], since: 0 })).rejects.toThrow(
+		"does not serve acme/typo",
+	);
+	expect(pass.windows).toEqual([]);
 });

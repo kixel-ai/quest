@@ -221,6 +221,12 @@ export interface Health {
 					unresolvedGuids: string[];
 			  };
 		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
+		/**
+		 * Reviewer sessions the last day's review rounds name but no host sent, though one flush posts both. Degrades
+		 * once a repository is missing more than half, from several hosts: a reporting gap can take a whole repository
+		 * while the others keep the sessions stream fresh, but one host's may only be asleep or backing off.
+		 */
+		reviewSessions: ReviewSessions | { ok: false; error: string };
 		queue: QueueCheck | { ok: false; error: string };
 		/** Informational: rolling 24h API spend vs prior 7d daily baseline plus highest-spend active PRs. */
 		spendAnomaly: SpendAnomaly;
@@ -233,6 +239,15 @@ export interface Health {
 		/** Informational: top-level target-role sessions crossing the measured seven-day cost p98. */
 		runawaySessions: RunawaySessions;
 	};
+}
+
+/** Review rounds whose reviewer's session was never stored. */
+export interface ReviewSessions {
+	ok: boolean;
+	/** How long after its round a session may still arrive, in minutes: the heartbeats' staleness threshold. */
+	graceMinutes: number;
+	/** The repositories missing any, worst first. */
+	missing: { repository: string; sessions: number; missing: number; hosts: string[]; ok: boolean }[];
 }
 
 export type SpendAnomaly =
@@ -371,6 +386,38 @@ async function heartbeats(
 		expected,
 		informational,
 	};
+}
+
+async function reviewSessions(
+	readonly: Connection,
+	graceMinutes: number,
+	at: number,
+	signal: AbortSignal,
+): Promise<ReviewSessions> {
+	const rows = await select<{ repository: string; sessions: string; missing: string; hosts: string[] }>(
+		readonly,
+		`SELECT repository, count() AS sessions, countIf(lost) AS missing,
+			arraySort(groupUniqArrayIf(host, lost AND host != '')) AS hosts
+		FROM (
+			SELECT harness, session, any(r.repository) AS repository, any(runs.host) AS host,
+				(harness, session) NOT IN (SELECT harness, session FROM sessions) AS lost
+			FROM review_rounds AS r FINAL
+			LEFT JOIN (SELECT repository, run, any(host) AS host FROM review_runs FINAL GROUP BY repository, run) AS runs
+				ON r.repository = runs.repository AND r.run = runs.run
+			WHERE r.ingested_at > fromUnixTimestamp64Milli({until:Int64}) - INTERVAL 1 DAY
+				AND r.ingested_at <= fromUnixTimestamp64Milli({until:Int64})
+			GROUP BY harness, session
+		)
+		GROUP BY repository HAVING missing > 0 ORDER BY missing DESC, repository`,
+		{ param_until: String(at - graceMinutes * 60_000) },
+		signal,
+	);
+	const missing = rows.map((row) => {
+		const [sessions, lost] = [Number(row.sessions), Number(row.missing)];
+		const ok = lost * 2 <= sessions || row.hosts.length < 2;
+		return { repository: row.repository, sessions, missing: lost, hosts: row.hosts, ok };
+	});
+	return { ok: missing.every((each) => each.ok), graceMinutes, missing };
 }
 
 async function queue(
@@ -859,42 +906,45 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, backlog, spend, escapes, reports, throughput, runaway] = await Promise.all([
-		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
-		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
-			...failed(error),
-			ok: config.expectedHosts.length === 0,
-		})),
-		cacheHitRate(query.readonly, signal).catch(failed),
-		policy.disabled.includes("queue_snapshots")
-			? { ok: true as const, status: "disabled" as const }
-			: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
-		spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		streams(query.readonly, policy, signal).then(
-			(list) => ({ ok: true as const, streams: list }),
-			(error: unknown) => ({ ok: true as const, error: message(error) }),
-		),
-		modelThroughput(query.readonly, signal).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-		runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
-			ok: true as const,
-			error: message(error),
-		})),
-	]);
+	const [clickhouse, beats, caches, reviewed, backlog, spend, escapes, reports, throughput, runaway] =
+		await Promise.all([
+			select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
+			heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
+				...failed(error),
+				ok: config.expectedHosts.length === 0,
+			})),
+			cacheHitRate(query.readonly, signal).catch(failed),
+			reviewSessions(query.readonly, threshold, at, signal).catch(failed),
+			policy.disabled.includes("queue_snapshots")
+				? { ok: true as const, status: "disabled" as const }
+				: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
+			spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			streams(query.readonly, policy, signal).then(
+				(list) => ({ ok: true as const, streams: list }),
+				(error: unknown) => ({ ok: true as const, error: message(error) }),
+			),
+			modelThroughput(query.readonly, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+			runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
+		]);
 	const checks: Health["checks"] = {
 		clickhouse,
 		heartbeats: beats,
 		webhookRedelivery: webhookRedelivery(config.redelivery()),
 		cacheHitRate: caches,
+		reviewSessions: reviewed,
 		queue: backlog,
 		spendAnomaly: spend,
 		escapeRate: escapes,

@@ -37,6 +37,15 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   `/api/query` (with the query token `quest query` reads) for the incomplete
   records it stores, and resends each whose transcript is on this host as
   stored, with only these fields and `catalogRevision` priced afresh.
+- `quest records flush --resend-missing <owner/repo> --since YYYY-MM-DD`
+  backfills sessions the store never received, as when a repository's hooks
+  recognized no checkout. It asks `/api/query` which of this host's sessions are
+  stored, queues the rest that belong to the repository, and flushes them. One a
+  stored review round names is sent as that PR's reviewer, and any other
+  `quest review` or `quest advise` turn as advising. It leaves and counts those
+  whose repository, runner, or transcript it cannot tell, and routing and
+  `rulesVersion` stay unknown. The store keeps one row per session, so running
+  it twice adds nothing. `--dry-run` prints the counts and queues nothing.
 - `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
   `## Review` record names it so, or
   Codex marks it a review, advising for `quest advise` or the review tiebreaker (`breaking` appears only on historical `quest break` records), else the one the first role-bearing quest skill it ran gives: planning
@@ -414,6 +423,8 @@ Server administrators run `kixel-quest-sync-tree <owner/repo>` on the visibility
 Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Without them the
 dashboard is disabled. Cloudflare Access protects the page, assets and named read-only reports.
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
+
+`GET /api/health` answers 503 while any of its checks degrades. `reviewSessions` lists the repositories whose review rounds of the last day name sessions the store lacks once the heartbeat staleness threshold has passed, and degrades when more than half of a repository's are missing, from more than one host.
 
 Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, and cache hit detectors alongside model throughput, CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
 Backlog (`#projects`) lists repositories by actionable untriaged issue and PR counts (with `#projects/owner/repo` trend drill-downs and lagging upstream releases). Drafts count first; Merging includes GitHub auto-merge, GitHub's native queue, and candidates in a fresh Quest poll; Ready covers the remaining open PRs. After the initial GraphQL seed, signed enqueue and dequeue deliveries update native membership without API calls.

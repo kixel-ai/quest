@@ -22,7 +22,9 @@ the standalone installer or a verified Windows ZIP. The agent then runs
 `CLAUDE.md`. Init writes a stub per skill under both `.claude/skills/` and
 `.agents/skills/` without requiring symbolic links, and one line
 starting with `Quests: ` in your root instructions; reword the rest of that
-line freely, since init and uninstall recognize it by the prefix. In Claude
+line freely. Quest recognizes it by the prefix or by `` `quest context` ``.
+Without either, its hooks and session records skip the repository, which
+`quest check` reports. In Claude
 Code, `quest setup` then loads the rules that line points at into every
 session from your own settings, so agents never spend a turn on them.
 

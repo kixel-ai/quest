@@ -77,7 +77,7 @@ that blocking check plus `SessionStart` and `Stop` hooks that keep where each
 conversation started and the branches it reached and queue its session record
 for Kixel Quest, but no added rules. Offer it, explaining that
 it applies in every repository the user opens (the hooks act only in those with
-the `Quests: ` line), and run it with consent. Codex then asks the user to
+the `Quests: ` line, or one naming `` `quest context` ``), and run it with consent. Codex then asks the user to
 trust the hooks once through `/hooks`. It keeps the files' other settings and
 prints what it changed.
 
@@ -115,8 +115,9 @@ Read the root instructions with the new line in place:
 
 - Make sure the agents the user runs load the file holding the `Quests: ` line,
   as `quest guide prompting` describes.
-- Reword the line to match the file's style if needed, keeping the `Quests: `
-  prefix so `quest uninstall` can find it.
+- Reword the line to match the file's style if needed. Quest recognizes it by the
+  `Quests: ` prefix or by `` `quest context` ``, and `quest uninstall` deletes the
+  whole line, so put unrelated rules on their own.
 - Point out existing rules that overlap with Quest, such as a planning doc, a
   TODO list, or rules about tracking work in issues. Propose how to reconcile
   them and let the user decide; do not rewrite them unasked.
@@ -159,8 +160,9 @@ upgrading: run `quest records install` with the new release, which now only remo
 `quest-records.service`, the launchd agent `dev.moq.quest.records`, or the
 Windows scheduled task `Quest Records <SID>` by hand.
 
-1. Run `quest uninstall`. It removes only unmodified stubs of any version, the
-   `Quests: ` line, and the merge driver, and never deletes the quest tree.
+1. Run `quest uninstall`. It removes only unmodified stubs of any version,
+   lines starting with `Quests: ` or naming `` `quest context` ``, and the merge
+   driver, and never deletes the quest tree.
 2. Keep the host install if any other repository uses it. Otherwise ask
    before changing the host. With consent, run `quest setup --remove` first
    so agent hooks can still find Quest during removal. Remove the profile

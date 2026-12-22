@@ -11,6 +11,7 @@ import { hostLogsPass } from "./host-logs";
 import { questExecutable } from "./program";
 import { type QuotaDependencies, quotaPass } from "./quota";
 import { repriceIncomplete } from "./reprice";
+import { type Missing, resendLines, resendMissing } from "./resend";
 import { flushReviews } from "./review-queue";
 import {
 	flushRequest,
@@ -30,8 +31,12 @@ export const RECORDS_INTERVAL = 15 * 60_000;
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
-interface Backfill {
-	since: number | null;
+/** What a manual pass does first. */
+export interface Backfill {
+	/** Price stored incomplete records again, from `since`, epoch ms, or all of them. */
+	reprice?: { since: number | null };
+	/** Queue the sessions the store never received. */
+	resend?: Missing;
 	/** Start a detached scheduler for any resends requested by the pass. */
 	followUp(): void;
 }
@@ -153,9 +158,11 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, backfi
 			log(error instanceof Error ? error.message : String(error));
 		}
 	};
-	if (backfill) {
+	const { reprice, resend } = backfill ?? {};
+	if (resend) await step(async () => resendLines(await resendMissing(deps, resend), false));
+	if (reprice) {
 		await step(async () => {
-			const done = await repriceIncomplete(deps, backfill.since);
+			const done = await repriceIncomplete(deps, reprice.since);
 			if (done.unread.length) ok = false;
 			return [
 				`${done.stored} incomplete session records are stored, ${done.local} with transcripts here: ` +

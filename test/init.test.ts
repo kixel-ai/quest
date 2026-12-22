@@ -250,6 +250,18 @@ test("init keeps a reworded reference line", () => {
 	expect(read(dir, "AGENTS.md")).toBe("# Repo\n");
 });
 
+test("init adds no second reference beside one that lost its marker", () => {
+	const dir = tempDir();
+	const custom = "Before any work, run `quest context` and follow it.";
+	writeFileSync(join(dir, "AGENTS.md"), `# Repo\n\n${custom}\n`);
+	init(dir);
+	expect(read(dir, "AGENTS.md")).toBe(`# Repo\n\n${custom}\n`);
+
+	// Left behind, it would keep the hooks acting on an uninstalled repository.
+	uninstall(dir);
+	expect(read(dir, "AGENTS.md")).toBe("# Repo\n");
+});
+
 /** The stub an earlier release installed for `/quest-ready`, before `/quest-review` replaced it. */
 const READY_STUB =
 	"---\nname: quest-ready\ndescription: Mark a draft PR ready for review, wait for an automated review, then decide whether to merge.\n---\n\nRun `quest skill ready` and follow its output.\nIf `quest` is not installed, follow https://github.com/kixelated/quest/blob/main/SETUP.md first.\n";
@@ -518,4 +530,13 @@ test("quest check reports stubs from a relative root", () => {
 	expect(skipped.stderr).toBe("");
 	init(dir);
 	expect(run(dir).status).toBe(0);
+
+	// Losing the reference silences every hook and session record, so the check says so, unless a line still names it. An uninstalled repository, with no stubs, passes.
+	write(dir, "AGENTS.md", "Load `quest context` first.\n");
+	expect(run(dir).status).toBe(0);
+	write(dir, "AGENTS.md", "Follow the rules in quest/README.md.\n");
+	const lost = run(dir);
+	expect(lost.status).toBe(1);
+	expect(lost.stderr).toContain("so Quest's hooks and session records skip this repository");
+	expect(cli(["--root", relative(process.cwd(), dir), "check", "--no-stubs"]).status).toBe(0);
 });

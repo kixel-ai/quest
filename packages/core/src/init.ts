@@ -18,6 +18,13 @@ export const PREFIX = "quest-";
 export const REFERENCE_MARKER = "Quests: ";
 
 /**
+ * Whether `line` of the root agent instructions is Quest's reference: marked, or reworded past the marker but still
+ * naming the command, since agents tidying the file drop the prefix and every hook and session record would stop.
+ */
+export const isReference = (line: string): boolean =>
+	line.startsWith(REFERENCE_MARKER) || line.includes("`quest context`");
+
+/**
  * Appended to the root agent instructions when Quest is installed. A session
  * whose `quest setup` hook already printed the rules skips the command.
  */
@@ -133,12 +140,12 @@ export function planInit(repo: Checkout, stubs: readonly Stub[], options: { goal
 
 	const changes: InitChange[] = [...written, ...retired.map((dir) => ({ path: `${dir}/SKILL.md`, content: null }))];
 	if (repo.lstat(readme) === null) changes.push({ path: readme, content: questReadme(options.goal) });
-	for (const [path, marker, line] of [
-		[instructions, REFERENCE_MARKER, REFERENCE_LINE],
-		[".gitattributes", ATTRIBUTES_LINE, ATTRIBUTES_LINE],
+	for (const [path, present, line] of [
+		[instructions, isReference, REFERENCE_LINE],
+		[".gitattributes", (existing: string) => existing.startsWith(ATTRIBUTES_LINE), ATTRIBUTES_LINE],
 	] as const) {
 		const existing = repo.stat(path) === "file" ? repo.read(path) : "";
-		const content = appendLine(existing, marker, line);
+		const content = appendLine(existing, present, line);
 		if (content !== null) changes.push({ path, content });
 	}
 	return changes;
@@ -243,10 +250,10 @@ export function lines(content: string): string[] {
 
 /**
  * `content` with `line` appended, separated from existing content by a blank
- * line, or null when a line already starts with `marker`.
+ * line, or null when a line is already `present`.
  */
-function appendLine(content: string, marker: string, line: string): string | null {
-	if (lines(content).some((l) => l.startsWith(marker))) return null;
+function appendLine(content: string, present: (line: string) => boolean, line: string): string | null {
+	if (lines(content).some(present)) return null;
 	const eol = newline(content);
 	if (content !== "") {
 		if (!content.endsWith("\n")) content += eol;

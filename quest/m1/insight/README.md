@@ -1,4 +1,4 @@
-# [M] Factory insight
+# [S] Factory insight
 
 ## Goal
 
@@ -17,8 +17,23 @@ Settled architecture (amended 2026-12-01, 2026-12-07 [#1665](https://github.com/
 - **Finders and severities are required:** `quest land` enforces `## Caused by` finder and severity so escapes attribute cleanly.
 - **Milestone:** moved from `m0` to `m1` on 2026-12-10 (`m0` holds urgent breakage, `visibility/` cutover, and CI/queue/cache/gate velocity).
 
-Coverage in `packages/server/test/` is done: `insight.test.ts` follows PRs from posted payloads to `v_model_cells`, `v_pr_cost`, `v_escaped_bugs` and the Models, Spend and Quality reads. Checked against live data on 2026-12-22, the Goal still misses one thing, which this epic owns: sessions never arrive for whole repositories.
+Coverage in `packages/server/test/` is done: `insight.test.ts` follows PRs from posted payloads to `v_model_cells`, `v_pr_cost`, `v_escaped_bugs` and the Models, Spend and Quality reads. Checked against live data on 2026-12-22, the Goal still missed one thing: sessions never arrived for whole repositories.
 
-Every review round should have a session record. About 1,700 review sessions on `moq-dev/moq` (2026-12-15 to 12-18) and 238 on `moq-dev/moq.pro` (12-18 to 12-20) have none, from every sending host at once, while their review rounds arrived and other repositories' sessions kept landing. Writer sessions are missing too: 102 of the 215 `quest/*` PRs opened on 12-17 and since landed have any session. No stored decision lacks its session, so the records were probably never accepted rather than lost in the store. Find where `packages/cli/src/send.ts` drops or strands them, resend what the hosts still hold (all 60 transcripts sampled on one host remain), and have `/api/health` report review rounds that have no session after a flush should have sent one, since the `sessions` stream reads fresh throughout.
+Hooks and `quest review` queue a session only where the root instructions carry Quest's reference line. Rewording it past its `Quests: ` prefix silenced every host at once: moq-dev/moq from 2026-12-14 to 12-18, and moq-dev/moq.pro on 12-12 and from 12-18 to 12-20. Sessions now queue under the reworded lines, `quest check` fails without a reference, and `/api/health` degrades when most of a repository's review rounds lack a session.
+
+What remains is to send the sessions the hosts still hold, on each host that ran either repository, with a `quest` that has the flag:
+
+```sh
+quest records flush --resend-missing moq-dev/moq --resend-missing moq-dev/moq.pro --since 2026-12-11
+```
+
+`--dry-run` prints the counts first. The store keeps one row per session, so a repeat adds nothing. Then count review rounds with no session over those dates, and delete this quest.
 
 Deploy each new ingestion capability before a released client begins sending it.
+
+## Waiting
+
+- Maintainer: Run the resend above on every host that ran moq-dev/moq or moq-dev/moq.pro in that window? It writes production session records and raises their recorded spend by what those sessions really cost.
+  - Run it once kixel-ai/quest#2333 lands and hosts have its token-max (Recommended) - that token-max charges a forked session only for its own requests
+  - Run it now - fills the gap sooner, and the view already collapses resumed copies that share a start
+  - Leave the gap - those days keep understating reviewer and writer spend

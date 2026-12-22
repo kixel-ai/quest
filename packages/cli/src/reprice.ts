@@ -61,15 +61,26 @@ const field = (row: Record<string, unknown>, key: string): string => {
 	return value;
 };
 
+/** Read what `sql` selects for `sessions`, given the condition naming them, each row by its fields. */
+export async function readFor(
+	deps: SendDependencies,
+	sessions: readonly { harness: string; id: string }[],
+	sql: (keys: string) => string,
+): Promise<((key: string) => string)[]> {
+	const keys = sessions.map((s) => `(${literal(s.harness)}, ${literal(s.id)})`).join(", ");
+	const text = await query(sql(`(harness, session) IN (${keys})`), "json", { env: deps.env, fetch: deps.fetch });
+	return rows(text).map((row) => (key) => field(row, key));
+}
+
 /**
- * The ingest server the backfill resends to, with its telemetry URL, failing when this host names none, its token was
- * refused, or it queries another server than it sends to.
+ * The ingest server the backfill `flag` names resends to, with its telemetry URL, failing when this host names none,
+ * its token was refused, or it queries another server than it sends to.
  */
-function repriceTarget(env: NodeJS.ProcessEnv) {
+export function storeTarget(env: NodeJS.ProcessEnv, flag: string) {
 	const target = ingestTarget(env);
 	if (target === null)
 		throw new Error(
-			"--reprice-incomplete resends to an ingest server, and none is configured; set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json",
+			`${flag} resends to an ingest server, and none is configured; set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json`,
 		);
 	const url = target.url + "/ingest";
 	if (existsSync(refusal(env, url, target.token)))
@@ -82,10 +93,10 @@ function repriceTarget(env: NodeJS.ProcessEnv) {
 
 /**
  * Price again each incomplete session record the configured ingest server stores since `since` (epoch ms, or all of
- * them) whose transcript token-max lists on this host. Fails before sending anything when {@link repriceTarget} does.
+ * them) whose transcript token-max lists on this host. Fails before sending anything when {@link storeTarget} does.
  */
 export async function repriceIncomplete(deps: SendDependencies, since: number | null): Promise<Repriced> {
-	const { target, url } = repriceTarget(deps.env);
+	const { target, url } = storeTarget(deps.env, "--reprice-incomplete");
 	const ask = (sql: string) => query(sql, "json", { env: deps.env, fetch: deps.fetch });
 
 	const stored: Stored[] = rows(

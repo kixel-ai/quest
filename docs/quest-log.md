@@ -338,7 +338,9 @@ For split work, use the sized epic README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` reports missing or invalid skill stubs. Valid stubs
+`quest check` reports missing or invalid skill stubs, and root instructions
+that lost Quest's reference line while its stubs remain, since hooks and
+session records skip such a repository silently. Valid stubs
 from other versions pass. Run `quest init` to refresh their descriptions.
 A job that checks a PR with a binary
 built from the base passes `--no-stubs`, since that binary's skills would

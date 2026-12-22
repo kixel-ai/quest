@@ -137,7 +137,7 @@ const STAMPS: Record<string, RegExp> = {
 };
 
 /** The first instant a `harness` transcript records, epoch ms, or null when it records none. */
-function transcriptStart(harness: string, path: string): number | null {
+export function transcriptStart(harness: string, path: string): number | null {
 	const stamp = STAMPS[harness];
 	if (stamp === undefined) throw new Error(`quest cannot read a ${harness} transcript`);
 	let found: number | null = null;
@@ -251,7 +251,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
  * Write `pending` to the queue. Each hook writes a new file of its own, so a flush removes only the stops it read.
  * Written whole, then renamed, so a flush never reads half a file.
  */
-function enqueue(env: NodeJS.ProcessEnv, pending: Pending): void {
+export function enqueue(env: NodeJS.ProcessEnv, pending: Pending): void {
 	writeObject(join(stateDirectory(env), "pending", `${pending.queued}.json`), pending);
 	requestFlush(env);
 }
@@ -500,6 +500,15 @@ const groupId = (p: Pending) =>
 		...(p.reviewed?.base ? [p.reviewed.base] : []),
 		...(p.pushed ? [{ pushed: p.pushed }] : []),
 	]);
+
+/** The sessions this host has stops queued for, as `harness\0session`. */
+export function queuedSessions(env: NodeJS.ProcessEnv): Set<string> {
+	const dir = stateDirectory(env);
+	// A host that never flushed has no queue yet.
+	if (!existsSync(join(dir, "pending"))) return new Set();
+	const stops = [...queuedByUrl(dir).values()].flat();
+	return new Set(stops.map(({ pending }) => `${pending.harness}\0${pending.session}`));
+}
 
 type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
 

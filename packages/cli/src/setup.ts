@@ -22,7 +22,7 @@ import {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	type Kind,
-	REFERENCE_MARKER,
+	isReference,
 	SKILL_DIRS,
 	installedStubs,
 	lines,
@@ -32,6 +32,7 @@ import {
 } from "@kixel-ai/quest-core";
 import { git } from "./git";
 import { DRIVER } from "./resolve";
+import { referencesQuest } from "./rules";
 import { SKILLS } from "./skills";
 
 export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core";
@@ -149,9 +150,9 @@ export function uninstall(root: string): string[] {
 	}
 
 	for (const path of ["AGENTS.md", "CLAUDE.md"]) {
-		if (removeLine(root, path, REFERENCE_MARKER)) changes.push(path);
+		if (removeLine(root, path, isReference)) changes.push(path);
 	}
-	if (removeLine(root, ".gitattributes", ATTRIBUTES_LINE)) changes.push(".gitattributes");
+	if (removeLine(root, ".gitattributes", (line) => line.startsWith(ATTRIBUTES_LINE))) changes.push(".gitattributes");
 	unregister(root);
 	return changes;
 }
@@ -201,17 +202,17 @@ function removeStub(root: string, dir: string): string {
 }
 
 /**
- * Remove every line starting with `marker` and the blank lines it leaves at the
+ * Remove every line `drops` picks and the blank lines it leaves at the
  * end, deleting the file if nothing else remains.
  */
-function removeLine(root: string, path: string, marker: string): boolean {
+function removeLine(root: string, path: string, drops: (line: string) => boolean): boolean {
 	if (!isFile(join(root, path))) return false;
 	const original = read(root, path);
 	const eol = newline(original);
 	const content = lines(original);
-	if (!content.some((existing) => existing.startsWith(marker))) return false;
+	if (!content.some(drops)) return false;
 	const kept = content
-		.filter((existing) => !existing.startsWith(marker))
+		.filter((line) => !drops(line))
 		.join(eol)
 		.trimEnd();
 	if (kept === "") {
@@ -220,6 +221,18 @@ function removeLine(root: string, path: string, marker: string): boolean {
 		writeFileSync(join(root, path), `${kept}${eol}`);
 	}
 	return true;
+}
+
+/**
+ * A repository that installs Quest's skills but whose root instructions lost its reference line, without which every
+ * hook does nothing and no session there is recorded, neither saying so. An uninstalled one keeps only its quest tree.
+ */
+export function referenceFindings(root: string): string[] {
+	const repo = checkout(root);
+	if (referencesQuest(resolve(root)) || !SKILL_DIRS.some((dir) => installedStubs(repo, dir).length > 0)) return [];
+	return [
+		"AGENTS.md: no line starts with `Quests: ` or names `quest context`, so Quest's hooks and session records skip this repository; run `quest init`",
+	];
 }
 
 /** Missing or invalid skill stubs. Only an explicit init refreshes valid stubs. */
