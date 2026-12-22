@@ -20,6 +20,7 @@ import { landedComment } from "@kixel-ai/quest-github/claims";
 import { holds, isQuest, type Repository } from "@kixel-ai/quest-core";
 import { contains, git, tryGit } from "../../cli/src/land";
 import {
+	BACK_SYNC,
 	baseRemote,
 	BOT,
 	type CandidateCheck,
@@ -32,6 +33,7 @@ import {
 	type LandMethod,
 	MergeWorktree,
 	type Plan,
+	PROMOTION,
 	type Waiting,
 	readPull,
 	requiredChecks,
@@ -40,7 +42,7 @@ import {
 	unclearedPick,
 } from "./land";
 
-import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
+import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
 import { carriedBy } from "./land-publish";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { push, remoteHead } from "./land-head";
@@ -68,14 +70,15 @@ import {
 	requeuedHeads,
 } from "./land-recovery";
 import { runnerFailure } from "./land-watch-flaky";
+import { repoBranches } from "./land-watch-red";
 
 /** Whether a pick is a release-plz release PR, which lands alone so GitHub ties its release commit to it alone. */
 const isRelease = ({ branch }: Entry) => branch.startsWith("release-plz-") || branch.startsWith("release-plz/");
 
-/** Cut picks at the first release PR: a leading one alone, otherwise the picks ahead of it. */
-const singletons = (picks: Entry[]): Entry[] => {
-	const release = picks.findIndex(isRelease);
-	return release === -1 ? picks : picks.slice(0, Math.max(release, 1));
+/** Cut picks at the first that lands alone: a leading one by itself, otherwise the picks ahead of it. */
+const singletons = (picks: Entry[], alone: (entry: Entry) => boolean): Entry[] => {
+	const first = picks.findIndex(alone);
+	return first === -1 ? picks : picks.slice(0, Math.max(first, 1));
 };
 
 /** Where a base's builds are pushed, outside the reserved `quest/` namespace, for the queue workflow to build. */
@@ -125,6 +128,8 @@ interface Member {
 	entry: Entry;
 	/** The pick it belongs to, which a retry preserves. */
 	pick: QueuePick;
+	/** Whether its commit squashes the pick or merges it, keeping the pick's head as a second parent. */
+	method: LandMethod;
 	author: Author;
 	/** The message of its commit, for a re-push with a fresh timestamp. */
 	message: string;
@@ -233,7 +238,9 @@ function readState(state: string): QueueState {
 	const active = data.active;
 	if (
 		active &&
-		(!active.members.every((member) => Array.isArray(member.closes)) ||
+		(!active.members.every(
+			({ closes, method }) => Array.isArray(closes) && (method === "squash" || method === "merge"),
+		) ||
 			(active.landing && !Array.isArray(active.landing.heads)))
 	)
 		throw older(path);
@@ -241,7 +248,7 @@ function readState(state: string): QueueState {
 }
 
 /**
- * A squash message with the markers that keep GitHub Actions from running on a push, such as `[skip ci]`, unbracketed:
+ * A pick's message with the markers that keep GitHub Actions from running on a push, such as `[skip ci]`, unbracketed:
  * CI would not build the candidate, which would then wait on its checks forever.
  */
 const unskipped = (message: string) =>
@@ -352,6 +359,8 @@ class Queue {
 	readonly lines: string[] = [];
 	/** The PRs this pass dropped, landed, or ejected, which its plan may still list as picks. */
 	readonly ended = new Set<number>();
+	/** The sync PRs this pass found in a squash queue, which land as merge commits. */
+	readonly syncs = new Set<number>();
 	/**
 	 * Whether this pass landed a candidate, which moves the base the next one needs, or gave one up at its landing, so
 	 * the next one waits for the next pass's fresh read of the picks.
@@ -375,6 +384,30 @@ class Queue {
 		const path = shownPath(queue.state);
 		this.shown = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<number, Shown>) : {};
 		this.data = readState(queue.state);
+	}
+
+	/** How `entry` lands: as the queue does, except that a sync PR lands as a merge commit. */
+	methodOf(entry: Entry): LandMethod {
+		return this.syncs.has(entry.number) ? "merge" : this.queue.method;
+	}
+
+	/**
+	 * Whether `entry` is a sync PR a squash queue lands as a merge commit, which a squash would sever from its branch's
+	 * history: from this repository's own sync branch, as the live `pull` shows it, into the branch the base's own
+	 * `quest.toml` names. A string says why the base cannot take that merge commit.
+	 */
+	async sync(plan: Plan, entry: Entry, pull: ObjectValue): Promise<boolean | string> {
+		if (this.queue.method === "merge" || entry.repository === null || isFork(pull, this.name)) return false;
+		const branch = string(pull.headRefName);
+		if (branch !== PROMOTION && branch !== BACK_SYNC) return false;
+		const { root, read } = this.queue;
+		const { sha } = plan.base;
+		if (tryGit(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
+			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, sha]);
+		const branches = repoBranches(root, sha);
+		if (branches === null) return `${this.base}'s quest.toml at ${sha} does not name its merge and stable branches`;
+		if (this.base !== (branch === PROMOTION ? branches.stable : branches.merge)) return false;
+		return plan.mergeRefusal ?? true;
 	}
 
 	save(): void {
@@ -578,7 +611,7 @@ class Queue {
 
 	/**
 	 * Make a candidate of `picks` on `plan`'s base: merge each pick's head onto the one before it with the quest merge
-	 * driver and commit it as one squash commit, or under `merge` as one merge commit of the pick on the base. A pick
+	 * driver and commit it as one squash commit, or as one merge commit when its method is `merge`. A pick
 	 * that conflicts with the base itself is dropped for the watcher; one that conflicts only with picks ahead of it
 	 * ends the candidate before it, to build in a later one. Nothing when every pick conflicts.
 	 */
@@ -624,12 +657,13 @@ class Queue {
 						: "") +
 					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "") +
 					(closes.length ? `\n\n${closes.map((reference) => `Closes ${reference}`).join("\n")}` : "");
-				const message = unskipped(
-					`${entry.title} (#${entry.number})${notes}${coAuthors(root, plan.base.sha, entry.approved, author)}`,
-				);
-				const parents = this.queue.method === "merge" ? [tip, entry.approved] : [tip];
+				const method = this.methodOf(entry);
+				// A merge commit's second parent already carries every commit and its authors.
+				const trailers = method === "merge" ? "" : coAuthors(root, plan.base.sha, entry.approved, author);
+				const message = unskipped(`${entry.title} (#${entry.number})${notes}${trailers}`);
+				const parents = method === "merge" ? [tip, entry.approved] : [tip];
 				const commit = this.commit(merged.tree, parents, author, message, date);
-				members.push({ entry, pick, author, message, commit, tree: merged.tree, closes });
+				members.push({ entry, pick, method, author, message, commit, tree: merged.tree, closes });
 				tip = commit;
 			}
 		} finally {
@@ -705,7 +739,7 @@ class Queue {
 		const date = this.date(candidate.started);
 		let tip = candidate.base;
 		const members = candidate.members.map((member) => {
-			const parents = this.queue.method === "merge" ? [tip, member.entry.approved] : [tip];
+			const parents = member.method === "merge" ? [tip, member.entry.approved] : [tip];
 			tip = this.commit(member.tree, parents, member.author, member.message, date);
 			return { ...member, commit: tip };
 		});
@@ -919,9 +953,10 @@ class Queue {
 
 	/**
 	 * Whether `member` may still land with GitHub showing its PR at `head`: open, armed by the same request, with no
-	 * changes requested, unheld, cleared, and linking the issues its commit closes.
+	 * changes requested, unheld, cleared, linking the issues its commit closes, and, landing as a merge commit in a
+	 * squash queue, still from the sync branch it was built from.
 	 */
-	async standsAt({ entry, closes }: Member, head: string): Promise<boolean> {
+	async standsAt({ entry, closes, method }: Member, head: string): Promise<boolean> {
 		const pull = await readPull(this.github, entry.id);
 		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
 		return (
@@ -931,6 +966,7 @@ class Queue {
 			string(pull.headRefOid) === head &&
 			pull.reviewDecision !== "CHANGES_REQUESTED" &&
 			!isHeld(pull) &&
+			(method === this.queue.method || (!isFork(pull, this.name) && pull.headRefName === entry.branch)) &&
 			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
 			(causedByRefusal(pull) ?? (await this.uncleared(entry))) === null &&
 			// The issues it closes are in its commit, so a change since gives the candidate up for one that names them.
@@ -960,8 +996,8 @@ class Queue {
 	 * head it already shows, never when the head moves onto the base after. A long-lived branch never moves. False when
 	 * a writer's push beat the move, so the pick no longer stands.
 	 */
-	async moveHead({ entry, commit }: Member): Promise<boolean> {
-		if (this.queue.method !== "squash") return true;
+	async moveHead({ entry, commit, method }: Member): Promise<boolean> {
+		if (method !== "squash") return true;
 		const pull = object(await (await this.github.request(`/repos/${this.name}/pulls/${entry.number}`)).json());
 		if (pull.state !== "open") return true;
 		const holder = object(pull.head).repo == null ? null : object(object(pull.head).repo);
@@ -1084,7 +1120,7 @@ class Queue {
 	 * default branch its commit's `Closes` lines closed its issues. Returns the head to show the landing on: the
 	 * PR's, unless it was pushed to since, when it is the head the queue tested.
 	 */
-	async settleMember({ entry, commit }: Member, moved: boolean): Promise<string> {
+	async settleMember({ entry, commit, method }: Member, moved: boolean): Promise<string> {
 		const issue = `/repos/${this.name}/issues/${entry.number}`;
 		const url = `https://github.com/${this.name}/commit/${commit}`;
 		const receipt = landedComment(this.base, commit, entry.approved, url);
@@ -1101,8 +1137,8 @@ class Queue {
 		const shown = () => (landed.includes(head()) ? head() : entry.approved);
 		if (pull.state === "open" && landed.includes(head())) {
 			// GitHub records a moved head after the push answers, so a read right after it can still show the old one.
-			if (this.queue.method === "merge" || moved || head() === commit) {
-				if (await this.markedMerged(entry)) return this.queue.method === "merge" ? entry.approved : commit;
+			if (method === "merge" || moved || head() === commit) {
+				if (await this.markedMerged(entry)) return method === "merge" ? entry.approved : commit;
 			}
 			await this.github.request(path, { method: "PATCH", body: { state: "closed" } });
 			// GitHub's close takes no expected head, so a push that beat it is found after, and the PR opened again.
@@ -1187,9 +1223,11 @@ class Queue {
 /**
  * Whether a push of `to` over `from` carries a commit that changes a workflow, which GitHub refuses an App without
  * workflow write, even when the tree ends with the same workflows, as when a later pick reverts an earlier one's.
+ * The full history reaches a merge commit's second parent even when the merge leaves the first one's workflows.
  */
 const touchesWorkflows = (root: string, from: string, to: string): boolean =>
-	git(root, ["log", "--format=", "--name-only", `${from}..${to}`, "--", ".github/workflows"]) !== "";
+	git(root, ["log", "--full-history", "--format=", "--name-only", `${from}..${to}`, "--", ".github/workflows"]) !==
+	"";
 
 /** Whether `pull`'s head is outside `repository`: in a fork, or in one since deleted. */
 const isFork = (pull: ObjectValue, repository: string): boolean =>
@@ -1206,7 +1244,7 @@ function building(base: string, active: Candidate, bisecting: boolean, waits: st
 			: count === 1
 				? `Building on ${base}`
 				: `Building batch of ${count} on ${base}`,
-		summary: `The queue is building ${count === 1 ? "this pull request" : `this pull request in a batch of ${active.members.map(({ entry }) => `#${entry.number}`).join(", ")}`} squashed onto ${base} at ${active.base}${waits}.`,
+		summary: `The queue is building ${count === 1 ? "this pull request" : `this pull request in a batch of ${active.members.map(({ entry }) => `#${entry.number}`).join(", ")}`} ${active.members[0]!.method === "merge" ? "as a merge commit on" : "squashed onto"} ${base} at ${active.base}${waits}.`,
 		...(url ? { url } : {}),
 	};
 }
@@ -1285,14 +1323,20 @@ export async function ownPass(
 			held.add(entry.number);
 			continue;
 		}
-		// A deleted fork's head shows as no repository, which the plan reads as the base's, so the live pull decides.
 		const fork = queue.refuseForks && isFork(pull, own.name);
 		const caused = fork ? null : causedByRefusal(pull);
 		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.
 		const uncleared = fork || caused !== null ? null : await own.uncleared(entry);
-		const detail = fork ? "fork pull requests cannot use the private runner" : (caused ?? uncleared);
-		if (detail === null) continue;
-		await disarm(ejection(entry, fork ? "fork_head" : caused !== null ? "caused_by" : "security_pass", detail));
+		let reason: Reason = fork ? "fork_head" : caused !== null ? "caused_by" : "security_pass";
+		let detail = fork ? "fork pull requests cannot use the private runner" : (caused ?? uncleared);
+		if (detail === null) {
+			const sync = await own.sync(plan, entry, pull);
+			if (sync === true) own.syncs.add(entry.number);
+			if (typeof sync !== "string") continue;
+			reason = "merge_refused";
+			detail = `it syncs release branches, so it lands only as a merge commit, but ${sync}`;
+		}
+		await disarm(ejection(entry, reason, detail));
 		own.ended.add(entry.number);
 		await own.show(entry.number, entry.head, {
 			status: "completed",
@@ -1423,6 +1467,7 @@ export async function ownPass(
 		const suspects = eligible.filter(suspected);
 		const picks = singletons(
 			suspects.length > 0 ? suspects.slice(0, Math.ceil(suspects.length / 2)) : eligible.slice(0, queue.batch),
+			(entry) => isRelease(entry) || own.syncs.has(entry.number),
 		);
 		if (picks.length > 0) {
 			const candidate = await own.assemble(plan, picks);
@@ -1486,7 +1531,7 @@ export async function ownPass(
 					: {
 							status: "queued",
 							title: `Position ${ahead + 1} of ${waiting.length}`,
-							summary: `The queue builds up to ${queue.batch} pull request${queue.batch === 1 ? "" : "s"} at a time squashed onto ${base}, in the order they were picked; ${ahead} ahead of this one.`,
+							summary: `The queue builds ${own.methodOf(entry) === "merge" ? `this pull request alone as a merge commit on ${base}` : `up to ${queue.batch} pull request${queue.batch === 1 ? "" : "s"} at a time squashed onto ${base}`}, in the order they were picked; ${ahead} ahead of this one.`,
 						},
 		);
 	}

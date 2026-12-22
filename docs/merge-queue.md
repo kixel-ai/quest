@@ -201,6 +201,24 @@ instead of N, and no build is ever thrown away for a predecessor's failure.
 A release-plz PR (head branch `release-plz-*` or `release-plz/*`) always
 builds and lands alone, ending any batch before it, so GitHub ties its release
 commit to that PR alone.
+
+A sync PR lands as a merge commit even under `--method squash`, since a squash
+would cut it off from the history it syncs. A PR counts as one only when its
+head is in the repository itself and is:
+
+- `quest-sync/main-to-stable`, into the base's `[repo] stable` (default
+  `stable`): a promotion.
+- `quest-sync/stable-to-main`, into the base's `[repo] merge` (default `main`):
+  a back-sync.
+
+The names come from the `quest.toml` on the base, never the PR's. Any other PR,
+such as a fork's under the same branch name, lands as a squash. A sync PR
+builds and lands alone, like a release PR. Its commit's parents are the base
+and the PR's head, it adds no `Co-authored-by:` trailers, and its branch never moves. When
+the repository or the base's rules refuse merge commits, or that `quest.toml`
+is malformed, the watcher ejects the sync PR (`merge_refused`) and goes on
+landing the others.
+
 The base keeps requiring the `quest land` context nobody reports, with the App
 as the ruleset's bypass actor, so GitHub never merges a pick itself and the
 watcher is the base's only writer outside an admin's emergency bypass.
@@ -248,8 +266,10 @@ allows only `--batch-size 1`, the one pick's candidate is the merge commit of
 its head on the base. It pushes the chain to `quest-queue/<base>/candidate`,
 which the repository's queue workflow builds on push, diffing against the
 chain's merge base with the base; the header of this repository's
-`.github/workflows/queue.yml` shows the trigger. A pick that conflicts with the
-base itself is dropped, and one that conflicts only with picks ahead of it ends
+`.github/workflows/queue.yml` shows the trigger. A workflow that lists the
+picks must follow first parents from the tip to that merge base, since a sync
+PR's second parent brings in commits that are no picks. A pick that conflicts
+with the base itself is dropped, and one that conflicts only with picks ahead of it ends
 the candidate before it and builds in a later one. Every push names new
 commits, with fresh dates, so GitHub fires a new run for it.
 
@@ -300,7 +320,9 @@ alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that
 conflicts with the base, drops it as GitHub's queue removes a PR: the watcher
 records the drop and failing jobs, disarms auto-merge and comments with the
-log tails. Both queues use the same recovery rules.
+log tails. Both queues use the same recovery rules. Only a promotion's refresh
+job writes to `quest-sync/main-to-stable`, so the watcher retries that branch
+unchanged after a runner fault and otherwise hands it back.
 A re-enqueue arms auto-merge again, pinned to the head, which
 puts the PR at the back. A writer's push, a person disarming auto-merge, or a
 hold ends a candidate in progress. The drop is recorded before any of its
@@ -347,7 +369,9 @@ downgrading the binary needs `queue.json` removed first.
 Before upgrading to a daemon that names closing issues in its squash commits,
 grant the App `Issues: read` on the installation: GitHub refuses to mint the
 own queue's token without it, which stops every pass. Upgrade with the queue
-idle, as above, since a `queue.json` from an older daemon is refused.
+idle, as above, since a `queue.json` from an older daemon is refused. The same
+goes for a daemon that lands sync PRs as merge commits, whose `queue.json`
+records how each pick lands.
 
 ## Downstream pins
 
@@ -396,7 +420,8 @@ whose permission GitHub reports as write or higher. A bot is never one.
 
 This repository lands through Kixel Quest's queue (see
 [CONTRIBUTING.md](../CONTRIBUTING.md) and [`--candidate-check`](#the-watchers-own-queue)), which
-squashes its picks in order onto `main` and pushes that candidate to
+squashes its picks in order onto `main` (a `quest-sync/stable-to-main`
+back-sync instead lands alone as a merge commit) and pushes that candidate to
 `quest-queue/main/candidate`. `.github/workflows/queue.yml` runs on each push
 there, checking every pick's quest with the base's `quest check` and running
 `just gate` against the base once for the whole candidate (`Queue build /

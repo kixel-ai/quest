@@ -36,10 +36,6 @@ Implementation notes:
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 
-## Required
-
-- [Two-parent landing for sync candidates](/quest/m0/ci/two-parent-sync-landing.md) - builds and lands same-repo `quest-sync/main-to-stable -> stable` and `quest-sync/stable-to-main -> main` candidates as two-parent merge commits while keeping ordinary PRs squashed
-
 ## Related
 
 - [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - generalizes the validated `rind` workflow into Quest's shared contract

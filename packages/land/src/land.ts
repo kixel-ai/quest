@@ -40,7 +40,7 @@ import { isolated } from "../../cli/src/resolve";
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
 	labels(first: 100) { nodes { name } }
-	headRepository { nameWithOwner }
+	headRefName headRepository { nameWithOwner }
 } } }`;
 
 /** Read the live pull request fields used by the landing watcher. */
@@ -77,6 +77,11 @@ export async function unclearedPick(
 	return clearance.trusted ? null : clearance.uncleared;
 }
 
+/** The branch promoting `[repo] merge` into `[repo] stable`, which only its refresh job writes. */
+export const PROMOTION = "quest-sync/main-to-stable";
+/** The branch syncing `[repo] stable` back into `[repo] merge`. */
+export const BACK_SYNC = "quest-sync/stable-to-main";
+
 /** How the watcher's own queue lands each PR: as a squash commit, or as a merge commit keeping its ancestry. */
 export type LandMethod = "squash" | "merge";
 
@@ -104,7 +109,8 @@ export interface Entry {
 	/** The pinned head, which the chain builds and the merge API must match. */
 	head: string;
 	approved: string;
-	repository: string;
+	/** The repository holding its head branch, or null once a fork was deleted. */
+	repository: string | null;
 	branch: string;
 	maintainerCanModify: boolean;
 }
@@ -125,6 +131,8 @@ export interface Plan {
 	repository: string;
 	/** How the gate lands each PR. */
 	method: LandMethod;
+	/** Why the repository's settings or the base's rules refuse a merge commit, or null when they allow one. */
+	mergeRefusal: string | null;
 	base: { ref: string; sha: string };
 	/** All checks required on the base besides `quest land`, from the same ruleset snapshot that judged admission. */
 	required: RequiredCheck[];
@@ -201,6 +209,16 @@ function unheld(rule: ObjectValue, method: LandMethod): string | null {
 	].filter((setting) => setting !== false);
 	return settings.length > 0 ? `${type} (${settings.join(", ")})` : null;
 }
+
+/** What each of `rules` sets that the gate, landing with `method`, does not uphold, by its ruleset. */
+const unheldRules = (rules: ObjectValue[], method: LandMethod): string[] =>
+	rules.flatMap((rule) => {
+		const what = unheld(rule, method);
+		return what === null ? [] : [`${what} from ruleset ${String(rule.ruleset_id)}`];
+	});
+
+/** Whether the repository's `settings` allow `method`. One hidden from the token counts as allowed, leaving GitHub to refuse. */
+const allows = (settings: ObjectValue, method: LandMethod): boolean => settings[ALLOWS[method]] !== false;
 
 /** The ruleset rule types that refuse a direct push, which the queue's fast-forward of the base must bypass. */
 const BLOCKS_PUSH = ["pull_request", "required_status_checks", "workflows"];
@@ -364,8 +382,7 @@ export async function resolveQueue(
 	const name = `${repository.owner}/${repository.repo}`;
 	const settings = object(await (await github.request(repositoryPath(repository))).json());
 	const ref = target.base ?? string(settings.default_branch);
-	// A setting hidden from the token counts as allowed, leaving GitHub to refuse.
-	if (settings[ALLOWS[target.method]] === false) {
+	if (!allows(settings, target.method)) {
 		throw new Error(
 			`${name} does not allow ${METHOD_NAMES[target.method]}, so GitHub would refuse every merge the gate checks`,
 		);
@@ -376,10 +393,7 @@ export async function resolveQueue(
 			`${name}'s ${ref} does not require the ${LAND_CHECK} check, so GitHub could merge a queued PR around the gate`,
 		);
 	}
-	const refused = needs.rules.flatMap((rule) => {
-		const what = unheld(rule, target.method);
-		return what === null ? [] : [`${what} from ruleset ${String(rule.ruleset_id)}`];
-	});
+	const refused = unheldRules(needs.rules, target.method);
 	if (refused.length > 0) {
 		throw new Error(
 			`${name}'s ${ref} has ruleset rules the gate does not uphold, and its merge bypasses them: ${refused.join("; ")}. It upholds only ${Object.keys(UPHELD).join(", ")}`,
@@ -425,9 +439,15 @@ export async function resolveQueue(
 		after = info.hasNextPage === true ? string(info.endCursor) : null;
 	} while (after !== null);
 
+	const unmergeable = unheldRules(needs.rules, "merge");
 	const plan: Plan = {
 		repository: name,
 		method: target.method,
+		mergeRefusal: !allows(settings, "merge")
+			? `${name} does not allow ${METHOD_NAMES.merge}`
+			: unmergeable.length > 0
+				? `${ref} refuses ${METHOD_NAMES.merge}: ${unmergeable.join("; ")}`
+				: null,
 		base: { ref, sha: sha! },
 		required: baseChecks,
 		queue: [],
@@ -461,7 +481,7 @@ export async function resolveQueue(
 			head,
 			approved: approved ?? head,
 			maintainerCanModify: node.maintainerCanModify === true,
-			repository: node.headRepository === null ? name : string(object(node.headRepository).nameWithOwner),
+			repository: node.headRepository === null ? null : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));

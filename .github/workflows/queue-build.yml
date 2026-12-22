@@ -1,7 +1,7 @@
 name: Queue build
 
 # The build of a Kixel Quest queue candidate on `quest-queue/main/candidate`
-# (picks squashed in order onto `main`), on the host's self-hosted `public`
+# (picks squashed in order onto `main`, or one back-sync's merge commit), on the host's self-hosted `public`
 # runners. Only queue.yml calls it. Because queue.yml calls it at `main` and
 # the `public` runner group's allowlist admits this workflow at
 # refs/heads/main, no other workflow of this repository can reach the runners,
@@ -36,10 +36,12 @@ jobs:
     steps:
       # The base the build diffs against and, for each pick, its commit, the
       # commit before it, and its head branch. A candidate holds one squash
-      # commit per pick, each titled `<title> (#<number>)`, on the base it was
-      # built on, which stays its merge base with `main`: only the queue moves
-      # `main`, by fast-forwarding it to a tested candidate. The runner has no
-      # jq of its own, so gh's parses.
+      # commit per pick, each titled `<title> (#<number>)`, or alone the merge
+      # commit of `quest-sync/stable-to-main`, whose second parent brings in
+      # commits that are no picks, so this follows first parents. Its base stays
+      # its merge base with `main`: only the queue moves `main`, by
+      # fast-forwarding it to a tested candidate. The runner has no jq of its
+      # own, so gh's parses.
       - name: Find the base and the picks
         id: picks
         env:
@@ -52,36 +54,43 @@ jobs:
             exit 1
           fi
           echo "QUEST_CI_METRICS_DIR=$RUNNER_TEMP/quest-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          refuse() { echo "::error::$1" >&2; exit 1; }
+          base=$(gh api "repos/$REPO/compare/main...$SHA?per_page=1" --jq .merge_base_commit.sha)
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]] || refuse "the candidate has no merge base with main"
           picks=()
-          # The merge base, then `<commit> <parent> <number>` per commit, `-`
-          # for any part a pick's squash commit would not have. GitHub lists
-          # at most 250 commits; a candidate never holds that many picks.
-          listed=$(gh api "repos/$REPO/compare/main...$SHA" --jq '
-            if .total_commits > 0 and .total_commits == (.commits | length) then
-              .merge_base_commit.sha,
-              (.commits[] | "\(.sha) \(if (.parents | length) == 1 then .parents[0].sha else "-" end) \(
-                (.commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n) // "-")")
-            else "-" end')
-          mapfile -t lines <<<"$listed"
-          base=${lines[0]}
-          [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the candidate is not a short run of commits on main" >&2; exit 1; }
-          for line in "${lines[@]:1}"; do
-            # Anything but the queue's squash commits would build a tree no pick names.
-            [[ "$line" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}\ [0-9]+$ ]] || { echo "::error::candidate commit ${line%% *} is not one pick's squash commit" >&2; exit 1; }
-            picks+=("$line")
+          commit=$SHA
+          while [[ "$commit" != "$base" ]]; do
+            # No batch is near this long, so a longer walk missed the base.
+            ((${#picks[@]} < 32)) || refuse "the candidate is not a short run of picks on main"
+            # `<parents> <first> <second> <number>`, `-` for any the commit lacks.
+            line=$(gh api "repos/$REPO/commits/$commit" --jq '"\(.parents | length) \(.parents[0].sha // "-") \(.parents[1].sha // "-") \(
+              (.commit.message | split("\n")[0] | capture(" \\(#(?<n>[0-9]+)\\)$").n) // "-")"')
+            # Anything but the queue's own commits would build a tree no pick names.
+            [[ "$line" =~ ^(1\ [0-9a-f]{40}\ -|2\ [0-9a-f]{40}\ [0-9a-f]{40})\ [0-9]+$ ]] ||
+              refuse "candidate commit $commit is not one pick's commit"
+            read -r parents parent merged number <<<"$line"
+            pull=$(gh api "repos/$REPO/pulls/$number" --jq '"\(.head.ref) \(.head.sha) \(.base.ref) \(.head.repo.full_name // "-")"')
+            read -r head_ref head_sha base_ref head_repo <<<"$pull"
+            if [[ "$parents" == 2 ]]; then
+              [[ "$commit" == "$SHA" && "$parent" == "$base" ]] || refuse "merge commit $commit is not alone in its candidate"
+              [[ "${head_repo,,}" == "${REPO,,}" && "$head_ref" == quest-sync/stable-to-main && "$base_ref" == main && "$head_sha" == "$merged" ]] ||
+                refuse "merge commit $commit does not merge the head of a quest-sync/stable-to-main pull request into main"
+            fi
+            # Walked newest first, listed in pick order.
+            picks=("$commit $parent $head_ref" "${picks[@]}")
+            commit=$parent
           done
+          ((${#picks[@]} > 0)) || refuse "the candidate holds no picks"
           echo "base=$base" >>"$GITHUB_OUTPUT"
           # A branch name holds no whitespace, so one pick per line keeps each
           # whole, and a fork's branch name cannot guess the delimiter to end
           # the list early.
           delimiter=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-          echo "picks<<$delimiter" >>"$GITHUB_OUTPUT"
-          for pick in "${picks[@]}"; do
-            read -r commit parent number <<<"$pick"
-            head_ref=$(gh api "repos/$REPO/pulls/$number" --jq .head.ref)
-            echo "$commit $parent $head_ref" >>"$GITHUB_OUTPUT"
-          done
-          echo "$delimiter" >>"$GITHUB_OUTPUT"
+          {
+            echo "picks<<$delimiter"
+            printf '%s\n' "${picks[@]}"
+            echo "$delimiter"
+          } >>"$GITHUB_OUTPUT"
       # Validate quest completion with the base's CLI, which the PR cannot weaken.
       - name: Check out the base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

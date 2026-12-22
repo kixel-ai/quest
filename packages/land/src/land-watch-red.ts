@@ -41,31 +41,38 @@ export function firstMilestone(root: string, commit: string): string | null {
 	return milestones.length > 0 ? posix.dirname(milestones[0]) : null;
 }
 
-const DEFAULT_MERGE = (parseQuestManifest("") as { ok: true; manifest: { repo: { merge: string } } }).manifest.repo
-	.merge;
+/** The branch PRs merge into, and the one it promotes into. */
+interface RepoBranches {
+	merge: string;
+	stable: string;
+}
+
+const DEFAULT_BRANCHES = (parseQuestManifest("") as { ok: true; manifest: { repo: RepoBranches } }).manifest.repo;
 
 /**
- * The branch PRs merge into, as `[repo] merge` in `quest.toml` at `commit` names it (`main` without one), or null
- * when that file is not TOML or `merge` is not a string. Only this key is read, so a manifest written for another
- * quest release still names it.
+ * The branches `[repo] merge` and `[repo] stable` in `quest.toml` at `commit` name (`main` and `stable` without them),
+ * or null when that file is not TOML or either is not a branch name. Only these keys are read, so a manifest written
+ * for another quest release still names them.
  */
-export function mergeBranch(root: string, commit: string): string | null {
+export function repoBranches(root: string, commit: string): RepoBranches | null {
 	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
-	if (shown.status !== 0) return DEFAULT_MERGE;
-	let merge: unknown;
+	let repo: unknown;
 	try {
-		const repo = parseToml(shown.stdout).repo;
-		merge =
-			typeof repo === "object" && repo !== null && !Array.isArray(repo)
-				? (repo as { merge?: unknown }).merge
-				: undefined;
+		repo = shown.status === 0 ? parseToml(shown.stdout).repo : undefined;
 	} catch (error) {
 		if (error instanceof TomlError) return null;
 		throw error;
 	}
-	if (merge === undefined) return DEFAULT_MERGE;
-	return typeof merge === "string" && merge.trim() !== "" ? merge : null;
+	const { merge = DEFAULT_BRANCHES.merge, stable = DEFAULT_BRANCHES.stable } = (repo ?? {}) as Record<
+		string,
+		unknown
+	>;
+	const named = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+	return named(merge) && named(stable) ? { merge, stable } : null;
 }
+
+/** The branch PRs merge into, as {@link repoBranches} reads it. */
+export const mergeBranch = (root: string, commit: string): string | null => repoBranches(root, commit)?.merge ?? null;
 
 /** A quest the watcher files: the bot commit that adds or updates it, and how far its pull request has come. */
 export interface Filing {

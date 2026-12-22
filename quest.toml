@@ -122,14 +122,14 @@ phase = "fast"
 paths = ["scripts/*/*.sh", ".github/actions/*/*.sh", "nix/*.sh"]
 run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh"
 
-# The release scripts and setup-mbx's configure step, run in real shells against mocked commands, apart from the
-# root suite so an edit to either runs only these. As in scripts/test.ts, the CPU budget bounds a test and the wall
-# timeout only catches a hang.
+# The release scripts, setup-mbx's configure step, and the queue build's pick discovery, run in real shells against
+# mocked commands, apart from the root suite so an edit to any runs only these. As in scripts/test.ts, the CPU budget
+# bounds a test and the wall timeout only catches a hang.
 [tests.test-scripts]
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = "bun test --timeout 300000 ./scripts/"
 

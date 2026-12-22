@@ -19,7 +19,7 @@ import { push, remoteHead } from "./land-head";
 import { type Filing, readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
 import { type LandingFiling, readLanding, saveLanding, scanLanding } from "./land-watch-landing";
 import { tryGit, contains, enqueue, type RemoteRead } from "../../cli/src/land";
-import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
+import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, readPull } from "./land";
 import { generatedBy, generation, regenerate, GenerateRefusal } from "./land-generated";
 import { regeneratedFrom } from "./land-regenerate";
 import { IDLE_DELAY, save } from "./land-daemon";
@@ -215,6 +215,10 @@ async function repair(
 		if (record.retried) throw new Handback("the unchanged retry also failed");
 		return { kind: "retry", head, reason: runner?.failure ?? "queue checks timed out" };
 	}
+	if (entry.branch === PROMOTION && entry.repository?.toLowerCase() === repository.toLowerCase())
+		throw new Handback(
+			`only the promotion refresh job may write to ${PROMOTION}, so resolve this on the merge branch first and let the job refresh it`,
+		);
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
 	const log = conflict ? "" : readFileSync(removal.log, "utf8");
 	// A base that opts in removes an epic the merge empties, which `quest check` reports as unsized, link or not.
@@ -445,10 +449,13 @@ export async function advanceRemovals(
 			save(historyPath(state, number), record);
 			if (head !== entry.head) {
 				if (live.headRefOid !== head) await checkRepair(github, repository, entry, current.ref, kind);
-				if (entry.repository !== repository && !entry.maintainerCanModify)
+				const holder = entry.repository;
+				if (holder === null) throw new Handback("its fork was deleted, so its head cannot be updated");
+				if (holder.toLowerCase() !== repository.toLowerCase() && !entry.maintainerCanModify)
 					throw new Handback("fork does not allow maintainer edits");
 				saveCarry(state, number, pick, { before: entry.head, after: head });
-				await publishHead(github, context.root, plan, entry, string(live.headRefOid), head, context.token, {
+				const target = { ...entry, repository: holder };
+				await publishHead(github, context.root, plan, target, string(live.headRefOid), head, context.token, {
 					reason,
 					attribution: kind === "generate" ? "quest land generate" : MERGER,
 				});

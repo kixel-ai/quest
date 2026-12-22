@@ -134,7 +134,7 @@ export interface Removal {
 /** A dropped PR's failure for the watcher. The merge queue applies its own method, so its plan names none. */
 interface QueueFailure {
 	/** The dropped head as the pick's one entry, on the base it was built on. */
-	plan: Omit<Plan, "method" | "required">;
+	plan: Pick<Plan, "repository" | "base" | "queue" | "eject">;
 	reason: Reason;
 }
 
@@ -911,7 +911,7 @@ async function handle(
 		enabledAt: pick.at,
 		head,
 		approved: head,
-		repository: pull.headRepository == null ? repository : string(object(pull.headRepository).nameWithOwner),
+		repository: pull.headRepository == null ? null : string(object(pull.headRepository).nameWithOwner),
 		branch: string(pull.headRefName),
 		maintainerCanModify: pull.maintainerCanModify === true,
 	};

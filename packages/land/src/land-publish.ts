@@ -113,7 +113,7 @@ export async function publishHead(
 	github: GitHub,
 	root: string,
 	plan: Pick<Plan, "repository" | "base">,
-	entry: Pick<Entry, "number" | "head" | "repository" | "branch">,
+	entry: Pick<Entry, "number" | "head" | "branch"> & { repository: string },
 	current: string,
 	head: string,
 	token: (workflows: boolean) => Promise<string>,
