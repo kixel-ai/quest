@@ -1,7 +1,9 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+	ENDED_EXPERIMENTS,
 	EXPERIMENTS,
+	type Experiment,
 	HOST_METRICS_LIMITS,
 	type HostGateRun,
 	type HostMetricsUpload,
@@ -2320,12 +2322,21 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 	expect(spend.find((x) => !x.all_models && x.model === null)?.sub_wasted_usd).toBeNull();
 });
 
-test("the Model Health page includes each active arm before telemetry arrives", async () => {
+test("the Model Health page includes each active and ended arm before telemetry arrives", async () => {
 	const designs = await rows(reader, pages["models/health"].designs);
 	expect(designs).toEqual(
-		EXPERIMENTS.flatMap(({ id, surface, control, arms }) =>
+		[...EXPERIMENTS, ...ENDED_EXPERIMENTS].flatMap(({ id, surface, control, arms, end = "" }: Experiment) =>
 			arms.map(({ arm, label, share }) =>
-				expect.objectContaining({ cohort: id, surface, control, arm, label, share, cell: `arm:${id}:${arm}` }),
+				expect.objectContaining({
+					cohort: id,
+					surface,
+					control,
+					arm,
+					label,
+					share,
+					ended: end,
+					cell: `arm:${id}:${arm}`,
+				}),
 			),
 		),
 	);

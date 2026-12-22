@@ -8,6 +8,7 @@ import { admit, repositoryId } from "./seed";
 /** A writer experiment available only to seeded dashboard queries. */
 export const syntheticWriter = {
 	id: "fixture-writer",
+	question: "fixture-writer",
 	surface: "writer",
 	hashPrefix: "",
 	control: "A",

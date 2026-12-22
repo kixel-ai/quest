@@ -2,17 +2,17 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
 	CLAUDE_ASK,
-	DISPUTE_MEDIUM,
-	REVIEW_ASTRA_EFFORT,
 	drawExperiment,
+	ENDED_EXPERIMENTS,
 	EXPERIMENTS,
+	type Experiment,
 	WRITER_EXPERIMENTS,
 	parse,
 	parseRouting,
 	SIZES,
 } from "@kixel-ai/quest-core";
 import { HARNESSES } from "../packages/cli/src/harness";
-import { WRITER_MODELS, questWriters, reviewShift } from "../packages/cli/src/models";
+import { WRITER_MODELS, questWriters } from "../packages/cli/src/models";
 
 test("routing accepts independent assignments and rejects malformed maps", () => {
 	const routing = {
@@ -41,18 +41,12 @@ test("routing accepts independent assignments and rejects malformed maps", () =>
 
 test("every first byte preserves the original writer and reviewer draws", () => {
 	const byte = (key: string) => createHash("sha256").update(key).digest()[0]!;
-	const seen = [
-		new Set<number>(),
-		new Set<number>(),
-		new Set<number>(),
-		new Set<number>(),
-		new Set<number>(),
-	] as const;
+	const seen = [new Set<number>(), new Set<number>()] as const;
 	for (let i = 0; seen.some((s) => s.size < 256); i++) {
 		const path = `quest/m1/π-${i}.md`,
 			key = `owner/repo#${i + 1}`;
 		const writer = byte(path),
-			review = byte("review:" + key);
+			review = byte(`claude-ask:${key}`);
 		if (!seen[0].has(writer))
 			for (const size of SIZES) {
 				const { arm } = questWriters(parse(path, `# [${size}] Test\n`));
@@ -60,38 +54,39 @@ test("every first byte preserves the original writer and reviewer draws", () => 
 				const threshold = experiment?.arms.find((each) => each.arm === "B")?.share;
 				expect(arm).toBe(threshold === undefined ? null : writer < threshold ? "B" : "A");
 			}
-		expect(reviewShift(key).shift).toBe(review < 64 ? -1 : 0);
-		for (const [pilot, prefix, threshold, bytes] of [
-			[CLAUDE_ASK, "claude-ask", 64, seen[2]],
-			[REVIEW_ASTRA_EFFORT, "review-astra-effort", 192, seen[3]],
-			[DISPUTE_MEDIUM, "dispute-medium", 192, seen[4]],
-		] as const) {
-			const digest = byte(`${prefix}:${key}`);
-			expect(drawExperiment(pilot, key)).toBe(digest < threshold ? "B" : "A");
-			bytes.add(digest);
-		}
+		expect(drawExperiment(CLAUDE_ASK, key)).toBe(review < 64 ? "B" : "A");
 		seen[0].add(writer);
 		seen[1].add(review);
 	}
 });
 
 test("registry partitions each byte exactly once and every writer arm resolves to a model", () => {
-	expect(new Set(EXPERIMENTS.map((e) => e.id)).size).toBe(EXPERIMENTS.length);
-	for (const experiment of EXPERIMENTS) {
+	const ids = [...EXPERIMENTS, ...ENDED_EXPERIMENTS].map((e) => e.id);
+	expect(new Set(ids).size).toBe(ids.length);
+	for (const experiment of [...EXPERIMENTS, ...ENDED_EXPERIMENTS]) {
 		const names = experiment.arms.map((a) => a.arm);
 		expect(new Set(names).size).toBe(names.length);
 		expect(names).toContain(experiment.control);
 		expect(experiment.arms.reduce((n, a) => n + a.share, 0)).toBe(256);
 		for (const { share } of experiment.arms) expect(Number.isInteger(share) && share > 0).toBe(true);
 		if (experiment.surface !== "writer") continue;
-		const models = WRITER_MODELS[experiment.id];
+		const models = WRITER_MODELS[experiment.id as keyof typeof WRITER_MODELS];
 		expect(Object.keys(models).sort()).toEqual(names.sort());
 		for (const { arm } of experiment.arms) {
-			const entry = models[arm];
+			const entry = models[arm as keyof typeof models];
 			expect(HARNESSES).toContain(entry.harness);
 			expect(entry.model).toMatch(/.+/);
 			expect(entry.effort).toMatch(/.+/);
 		}
 	}
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
+});
+
+// The maintainer capped experiments (AGENTS.md): end the running question before asking another.
+test("each surface asks at most one question at a time", () => {
+	for (const surface of ["writer", "reviewer"] as const) {
+		const questions = new Set(EXPERIMENTS.filter((e) => e.surface === surface).map((e) => e.question));
+		expect([...questions].length, `${surface} questions: ${[...questions].join(", ")}`).toBeLessThanOrEqual(1);
+	}
+	expect(EXPERIMENTS.filter((e: Experiment) => e.end !== undefined)).toEqual([]);
 });

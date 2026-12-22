@@ -1,5 +1,5 @@
-import { EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core";
-// The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the running A/B
+import { ENDED_EXPERIMENTS, EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core";
+// The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the A/B
 // arms, merged PR coverage by host, and the PRs behind a cell. Reports filter them by `where`; the Models tab reads
 // them across every repository.
 
@@ -93,10 +93,13 @@ export const reviewers = (where: string) => `SELECT cell, size, harness, model, 
 	FROM ui_reviewer_pulls WHERE ${where} GROUP BY cell, size, harness, model, effort, seat
 	ORDER BY size, harness, model, effort, seat`;
 
+/** The active draws, then the ended ones, whose recorded arms stay readable. */
+const registry: readonly Experiment[] = [...EXPERIMENTS, ...ENDED_EXPERIMENTS];
+
 /** Keep unobserved arms visible on the dashboard without manufacturing observations in reports. */
 export const designs = `SELECT a.1 AS cohort, a.2 AS surface, a.3 AS control, a.4 AS arm, a.5 AS label,
-	a.6 AS share, a.7 AS target_prs, concat('arm:', cohort, ':', arm) AS cell
-	FROM (SELECT arrayJoin([${EXPERIMENTS.flatMap((x) => x.arms.map((a) => `(${list([x.id, x.surface, x.control, a.arm, a.label])}, ${a.share}, ${targets(x)[a.arm]})`)).join(",")}]) AS a)`;
+	a.6 AS share, a.7 AS target_prs, a.8 AS ended, concat('arm:', cohort, ':', arm) AS cell
+	FROM (SELECT arrayJoin([${registry.flatMap((x) => x.arms.map((a) => `(${list([x.id, x.surface, x.control, a.arm, a.label])}, ${a.share}, ${targets(x)[a.arm]}, ${quote(x.end ?? "")})`)).join(",")}]) AS a)`;
 
 // Charge model-priced subscription spend to the original PR and divide each follow-up among distinct culprits,
 // just as v_pr_cost does for API dollars.
@@ -159,19 +162,21 @@ const reviewed = `WITH
 	LEFT JOIN advising AS a ON (p.repository_id,if(p.repository_id=0,p.repository,''),p.number)=(a.id,a.unresolved,a.pull_number)
 	WHERE r.n>0`;
 
-/** Expand each source once for all its active draws, shared by the report and the drill-down. */
-export function experimentQueries(active: readonly Experiment[]) {
+/** Expand each source once for all its draws, shared by the report and the drill-down. */
+export function experimentQueries(tracked: readonly Experiment[]) {
 	const since = (x: Experiment) =>
 		`greatest(toDateTime64(${quote(x.start)},3,'UTC'),now64(3)-INTERVAL ${RATE_DAYS} DAY)`;
 	const draws = (writer: boolean) =>
-		active
+		tracked
 			.filter((x) => (x.surface === "writer") === writer)
 			.map((x) => {
 				const id = quote(x.id);
 				// Recorded draws already incorporate review level upgrades beyond the PR body size.
 				const eligible = `size IN (${list(x.sizes)})`;
 				const recent = `${writer ? "quest IS NOT NULL" : "rounds>0"} AND ${eligible} AND started_at >= ${since(x)}`;
-				return `(${id}, ${quote(x.surface)}, multiIf(${x.surface === "reviewer" ? "rounds>0" : "true"} AND experiments[${id}] IN (${list(x.arms.map((a) => a.arm))}), experiments[${id}], ${recent}, 'unknown', ''), ${since(x)})`;
+				// An ended experiment draws nothing, so only its recorded arms count.
+				const undrawn = x.end === undefined ? `${recent}, 'unknown', ''` : "''";
+				return `(${id}, ${quote(x.surface)}, multiIf(${x.surface === "reviewer" ? "rounds>0" : "true"} AND experiments[${id}] IN (${list(x.arms.map((a) => a.arm))}), experiments[${id}], ${undrawn}), ${since(x)})`;
 			});
 	const writing = draws(true),
 		reviewing = draws(false);
@@ -193,18 +198,19 @@ export function experimentQueries(active: readonly Experiment[]) {
 				: ""
 		}
 	) WHERE in_arm!='' AND ${where}`;
-	/** Each running arm's value from `pick`, keyed by its cell. */
+	const ended = tracked.filter((x) => x.end !== undefined).map((x) => x.id);
+	/** Each arm's value from `pick`, keyed by its cell. */
 	const byArm = (pick: (x: Experiment) => Record<string, number>) =>
 		literal(
-			active.flatMap((x) =>
+			tracked.flatMap((x) =>
 				Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.id}:${arm}`, n]),
 			),
 		);
 
 	/**
-	 * Each running arm's PRs, cost and mature escapes, the writers that ran its PRs, its share and target, and its ETA:
+	 * Each arm's PRs, cost and mature escapes, the writers that ran its PRs, its share and target, and its ETA:
 	 * when its target-th merged PR matures, extrapolating its merges over its recent window (at least a day) until it
-	 * has them.
+	 * has them. An ended one has no ETA.
 	 */
 	const experiments = (where: string) => `SELECT in_cohort AS cohort, in_arm AS arm, surface, cell, count() AS prs,
 	sum(total_cost) / prs AS per_pr_usd, min(total_cost_complete)::Bool AS spend_usd_complete,
@@ -218,14 +224,14 @@ export function experimentQueries(active: readonly Experiment[]) {
 	${MERGED_COST}, ${ESCAPES},
 	arrayMap(w -> concat(w, ' ×', toString(countEqual(ran, w))), arrayDistinct(groupArrayIf(ran_writer,surface='writer') AS ran))
 		AS writers,
-	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(shares)}[cell]`}) AS share,
-	if(in_arm = 'unknown', NULL, ${active.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(targets)}[cell]`}) AS target_prs,
+	if(in_arm = 'unknown', NULL, ${tracked.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(shares)}[cell]`}) AS share,
+	if(in_arm = 'unknown', NULL, ${tracked.length === 0 ? "CAST(NULL, 'Nullable(UInt32)')" : `${byArm(targets)}[cell]`}) AS target_prs,
 	countIf(landed_at >= since_at) / (greatest(dateDiff('second', since_at, now64(3)), 86400) / 86400)
 		AS merged_per_day,
 	${
-		active.length === 0
+		tracked.length === 0
 			? "CAST(NULL, 'Nullable(DateTime64(3, \\'UTC\\'))') AS eta_at"
-			: `multiIf(target_prs IS NULL, NULL, merged_prs >= target_prs,
+			: `multiIf(target_prs IS NULL${ended.length ? ` OR in_cohort IN (${list(ended)})` : ""}, NULL, merged_prs >= target_prs,
 		arraySort(groupArrayIf(landed_at, landed_at IS NOT NULL))[assumeNotNull(target_prs)] + INTERVAL 7 DAY,
 		merged_per_day = 0, NULL,
 		now64(3) + toIntervalSecond(toInt64(86400 * (toInt64(target_prs) - toInt64(merged_prs)) / merged_per_day))
@@ -237,7 +243,7 @@ export function experimentQueries(active: readonly Experiment[]) {
 	return { assigned, experiments };
 }
 
-export const { assigned, experiments } = experimentQueries(EXPERIMENTS);
+export const { assigned, experiments } = experimentQueries(registry);
 
 /** Merged PRs landed in the last `days` days by each host that uploaded a session on them, and those no session names. */
 export const coverage = (where: string, days: string) => `SELECT host, uniqExact(repository, number) AS prs,

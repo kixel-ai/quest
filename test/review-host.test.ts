@@ -177,7 +177,7 @@ fakes("--reviewers lists every level's reviewers and whether each harness can ru
 	const named = SIZES.flatMap((level) => REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`));
 	expect(
 		reviewers.map((e: { harness: string; model: string; effort: string }) => `${e.harness} ${e.model} ${e.effort}`),
-	).toEqual([...new Set([...named, "codex gpt-6.3-astra xhigh"])]);
+	).toEqual([...new Set(named)]);
 	expect(harnesses.map((h: { harness: string }) => h.harness)).toEqual([...REVIEW_HARNESSES]);
 	expect(harnesses).toEqual([
 		{ harness: "claude", state: "ready" },

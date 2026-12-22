@@ -3,7 +3,7 @@ import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { DISPUTE_MEDIUM, REFERENCE_LINE, REVIEW_ASTRA_EFFORT, drawExperiment } from "../packages/core/src";
+import { REFERENCE_LINE } from "../packages/core/src";
 import { bodyDigest } from "../packages/github/src/review-trust";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
 import { FINDING, at, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
@@ -696,32 +696,29 @@ fakes.each([
 	{
 		number: 1,
 		size: "XL",
-		shift: "nominal",
 		ask: "A",
 		effort: "high",
 		override: "medium",
 	},
-	{ number: 41, size: "L", shift: "nominal", ask: "B", effort: "high" },
+	{ number: 41, size: "L", ask: "B", effort: "high" },
 	{
 		number: 7,
 		size: "XL",
-		shift: "nominal",
 		ask: "A",
 		effort: "high",
 	},
-	{ number: 14, size: "XL", shift: "down", ask: "B", effort: "high" },
+	{ number: 14, size: "XL", ask: "B", effort: "high" },
 	{
 		number: 1,
 		size: "XL",
-		shift: "nominal",
 		ask: "A",
 		effort: "high",
 		harness: "claude",
 	},
-] as const)("Claude pilots run and record only eligible treatments %p", async (row) => {
+] as const)("the Claude pilot runs and records only on its eligible seat %p", async (row) => {
 	const s = setup(null);
 	const queued: Started[] = [];
-	const { number, size, shift, ask, effort } = row;
+	const { number, size, ask, effort } = row;
 	await review(
 		{
 			root: s.repo,
@@ -743,18 +740,6 @@ fakes.each([
 	expect(turns).toHaveLength(ask === "B" ? 1 : 2);
 	expect(turns[0]!.stdin.startsWith("/code-review ")).toBe(ask === "A");
 	expect(turns[0]!.argv.includes("--json-schema")).toBe(ask === "B");
-	const key = `acme/widget#${number}`;
-	const dispute = "harness" in row ? undefined : drawExperiment(DISPUTE_MEDIUM, key);
-	const astra = "harness" in row || "override" in row ? undefined : drawExperiment(REVIEW_ASTRA_EFFORT, key);
-	expect(queued.find((q) => q.harness === "claude")?.routing?.experiments).toEqual({
-		"review-shift-down": shift,
-		"claude-ask": ask,
-		...(dispute && { "dispute-medium": dispute }),
-	});
-	if (!("harness" in row))
-		expect(queued.find((q) => q.harness === "codex")?.routing?.experiments).toEqual({
-			"review-shift-down": shift,
-			"dispute-medium": dispute,
-			...(astra && { "review-astra-effort": astra }),
-		});
+	expect(queued.find((q) => q.harness === "claude")?.routing?.experiments).toEqual({ "claude-ask": ask });
+	if (!("harness" in row)) expect(queued.find((q) => q.harness === "codex")?.routing?.experiments).toBeUndefined();
 });

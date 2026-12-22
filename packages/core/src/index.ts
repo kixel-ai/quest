@@ -434,10 +434,8 @@ export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused"
 export {
 	type Experiment,
 	EXPERIMENTS,
+	ENDED_EXPERIMENTS,
 	WRITER_EXPERIMENTS,
-	REVIEW_SHIFT,
 	CLAUDE_ASK,
-	REVIEW_ASTRA_EFFORT,
-	DISPUTE_MEDIUM,
 	drawExperiment,
 } from "./experiments";

@@ -1126,7 +1126,13 @@ function modelHealthTab() {
 		const deltaCost = !isCtrl && cost != null && ctrl?.[costKey] != null ? cost - ctrl[costKey] : null;
 		const target = obs.target_prs;
 		const progress = target ? `${num(obs.merged_prs ?? 0)} / ${num(target)}` : num(obs.prs ?? 0);
-		const eta = obs.eta_at ? (utc(obs.eta_at) <= now ? pill("Ready", "green") : fmt(time(obs.eta_at))) : "—";
+		const eta = design.ended
+			? pill(`Ended ${design.ended}`, "muted")
+			: obs.eta_at
+				? utc(obs.eta_at) <= now
+					? pill("Ready", "green")
+					: fmt(time(obs.eta_at))
+				: "—";
 		return [
 			e(design.cohort),
 			e(design.surface),
@@ -1142,7 +1148,7 @@ function modelHealthTab() {
 	});
 	const expPanel = expRows.length
 		? panel(
-				"Active A/B experiments",
+				"A/B experiments",
 				table(
 					[
 						"Experiment",

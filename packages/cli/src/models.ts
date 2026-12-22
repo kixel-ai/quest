@@ -2,7 +2,7 @@
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
-import { REVIEW_ASTRA_EFFORT, REVIEW_SHIFT, WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core";
+import { WRITER_EXPERIMENTS, drawExperiment } from "@kixel-ai/quest-core";
 import { type Doc, SIZES, type Size, type QuestRole, questRole, size } from "@kixel-ai/quest-core";
 import type { HarnessName, ReviewHarness } from "./harness";
 
@@ -90,37 +90,6 @@ export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XL: { seats: 2, models: [astra("high"), opus("high"), neon("medium")] },
 };
 
-/** Prior higher Astra review efforts kept as the 25% control arm of `REVIEW_ASTRA_EFFORT` and advertised to reviewer hosts. */
-export const CONTROL_REVIEW_ASTRA: Partial<Record<Size, ReviewModel>> = {
-	S: astra("medium"),
-	L: astra("high"),
-	XL: astra("xhigh"),
-};
-
-/** Apply the Astra effort A/B to the effective ladder before ranking and choosing seats. */
-export function reviewLadder(level: Size, key?: string) {
-	const ladder = REVIEWS[level];
-	const astraArm =
-		key && REVIEW_ASTRA_EFFORT.sizes.includes(level) ? drawExperiment(REVIEW_ASTRA_EFFORT, key) : undefined;
-	const control = CONTROL_REVIEW_ASTRA[level];
-	if (astraArm !== "A" || !control) return { ladder, astraArm };
-	const models = ladder.models.map((entry) => (entry.harness === "codex" ? control : entry));
-	return { ladder: { ...ladder, models }, astraArm };
-}
-
-/** How many rungs a PR's review moves from its nominal level, to measure the rung below it. */
-export type Shift = -1 | 0 | 1;
-
-/** Draw once per PR across rounds and hosts. */
-export function reviewShift(key: string) {
-	const arm = drawExperiment(REVIEW_SHIFT, key);
-	return { key, arm, shift: ({ down: -1, nominal: 0 } as const)[arm] };
-}
-
-/** `level` moved `shift` rungs, held within XS..XL. */
-export const shifted = (level: Size, shift: Shift): Size =>
-	SIZES[Math.min(Math.max(SIZES.indexOf(level) + shift, 0), SIZES.length - 1)]!;
-
 /** The first of `ladder`'s models `runs` allows, in priority order, up to its seats; fewer when too few can run. */
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>
 	ladder.models.filter(runs).slice(0, ladder.seats);
@@ -137,7 +106,7 @@ const LARGE: Ladder = { seats: 1, models: [neon("high"), opus("high")] };
  * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
  * logged out, at its usage limit, or unable to run sandboxed on this host.
  * Neon then Opus 5.6, never Astra (whose tiebreaker rulings showed strong self-preference); both raise effort at M,
- * where mistakes cost more.
+ * where mistakes cost more, except that a ruling-only tiebreak stays at medium at every level.
  * A tiebreak neither can run is an outage, so no disputed finding goes unruled.
  */
 export const ADVICE: Record<Size, Ladder> = {

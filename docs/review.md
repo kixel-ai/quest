@@ -2,11 +2,7 @@
 
 `quest review` has a model no weaker than the PR's writers review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
-and effort from its review level: the PR's size. A quarter of PRs draw
-one rung lower, bounded at `XS`. The first byte of
-`sha256("review:<owner/repo>#<number>")` below 64 selects that arm across
-rounds and hosts. The report marks the move with `explored -1`. A branch with no PR yet draws
-none. Session records include the draw in `routing.experiments`. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
+and effort from its review level: the PR's size. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
 later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
@@ -24,9 +20,6 @@ its usage limit) or explicitly declines with `reviewed=false`:
 | `M` | `gpt-6.3-astra` medium | `claude-opus-5-6` high | `gemini-4-neon` medium |
 | `L` | `gpt-6.3-astra` medium | `claude-opus-5-6` high | `gemini-4-neon` medium |
 | `XL` | `gpt-6.3-astra` high | `claude-opus-5-6` high | `gemini-4-neon` medium |
-
-In the `review-astra-effort` control group, an independent quarter of PRs
-use Astra at medium for effective level `S`, high for `L`, and xhigh for `XL`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -217,8 +210,8 @@ told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. When the full advisor does
 not run, any disputed findings go to a ruling-only tiebreaker, the first
 available model on the level's advice ladder (Neon, then Opus 5.6). It rules
-`uphold` or `dismiss` against the review rules and code. At levels `M` through
-`XL`, 75% of PRs use medium effort for these rulings and 25% use high effort.
+`uphold` or `dismiss` against the review rules and code. Rulings use
+medium effort at every level.
 
 On paired implementation writer PRs, the same ladder runs the full advisor at
 eligible stalls and, once per PR, at the **third run that ends with open
@@ -318,8 +311,7 @@ change cannot instruct its own reviewer. Quest's shared review rules always come
 stance; the base's `REVIEW.md` is optional, adds repo-specific rules, and takes
 precedence where they conflict.
 
-It prints the size and its source, base, and head; the `level`, and an
-`explored` line when the draw moved it; then for each reviewer its
+It prints the size and its source, base, and head; the `level`; then for each reviewer its
 harness, model, and effort, session, round,
 an `unchanged` line for a repeated round, or an `accepted` line for a round `--accept` repeats, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
 the score, a `recommendation` line when the reviewer would build it another way, the
@@ -346,7 +338,7 @@ findings and adds `closed` and the count of those the tiebreaker closed. Last
 come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
 closed, `tallies`, every reviewer's findings across the
-branch's rounds, `level`, `explored` (the PR's draw, -1 or 0), `skipped`,
+branch's rounds, `level`, `skipped`,
 `tiebreak`, the cross-check and advisor rulings/verdict or null, `decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or an advisor `accept` verdict or null, `record`, and
 `next`.
 
@@ -594,7 +586,7 @@ request states, such as "fix the packaging only", and the advisor says whether
 its recommendation goes past it.
 
 One model advises, chosen by the PR's review level: its size, held at the level
-its reviews reached (its exploration draw included). Before any review, or with
+its reviews reached. Before any review, or with
 no PR, advice uses the size `quest review` reads, including planned quests. The first model that can run answers, past any that is not
 installed, logged out, at its usage limit, unable to run sandboxed on this host,
 or whose login check did not answer within 60s, each named in a `skipped` line

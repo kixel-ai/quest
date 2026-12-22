@@ -194,8 +194,8 @@ export const queries = {
 		sql: routing.reviewers(REPO),
 	},
 	experiments: {
-		title: "Active experiments",
-		description: `Lifetime by assigned arm. Writers include follow-up fixes and reviewers aggregate seats per PR. Subscription estimates use $200/mo plans. Target PRs are the mature merged PRs each arm needs, sized pairwise by share against control, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started. Unknown counts size-matched quest writes or reviewed PRs opened in that window without a recorded draw.`,
+		title: "A/B experiments",
+		description: `Lifetime by assigned arm, ended experiments included. Writers include follow-up fixes and reviewers aggregate seats per PR. Subscription estimates use $200/mo plans. Target PRs are the mature merged PRs each arm needs, sized pairwise by share against control, to tell its control arm's 10% 7-day escape rate from 15% at 5% significance and 80% power. The ETA is when the target-th merged PR matures at the arm's merge rate over the last 14 days, or since the A/B started, and null once it ended. Unknown counts size-matched quest writes or reviewed PRs opened in that window without a recorded draw while the A/B runs.`,
 		sql: routing.experiments(REPO),
 	},
 	prCoverage: {

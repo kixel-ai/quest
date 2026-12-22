@@ -360,7 +360,6 @@ agyFakes("every PR asks Neon first, with no exploration draw", async () => {
 	for (const number of [1, 2, 3, 4, 7]) {
 		const { advised } = await asked(s, {}, { number });
 		expect(advised.entry).toEqual(LADDER.M.models[0]);
-		expect(adviceLines(advised).some((line) => line.startsWith("explored "))).toBe(false);
 	}
 });
 

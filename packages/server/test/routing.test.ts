@@ -4,7 +4,7 @@
 
 import { beforeAll, expect, test } from "bun:test";
 
-import { DISPUTE_MEDIUM, REVIEW_SHIFT, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
+import { ENDED_EXPERIMENTS, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { pages } from "../dashboards/pages";
 import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";
@@ -13,6 +13,11 @@ import { sharedClickHouse } from "./clickhouse";
 import { syntheticWriter } from "./fixture";
 import { DAY, admit, breakage, finding, iso, pull, repositoryId, reviewRun, round, session, sha } from "./seed";
 import { progressSql } from "../../cli/src/review-progress";
+
+const ended = (id: string) => ENDED_EXPERIMENTS.find((x) => x.id === id)!;
+const REVIEW_SHIFT = ended("review-shift-down");
+const DISPUTE_MEDIUM = ended("dispute-medium");
+type Arm = (typeof REVIEW_SHIFT)["arms"][number];
 
 const REPOSITORY = "routing/view";
 const NOW = Date.now();
@@ -439,7 +444,7 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 		eta_at: null,
 	});
 	expect(arm(WRITER_COHORT, "unknown")).toMatchObject({ prs: 1, target_prs: null, share: null, eta_at: null });
-	// An ended cohort's arms leave the table.
+	// A cohort the registry no longer names leaves the table.
 	await insert(db, "sessions", [
 		writer("ended", 10, 1, {
 			arm: "B",
@@ -454,7 +459,7 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 test("one design per A/B sizes each arm by its share, matching the readout's ~685 per arm at 50/50", () => {
 	const even = { ...syntheticWriter, arms: syntheticWriter.arms.map((a) => ({ ...a, share: 128 })) };
 	expect(targets(even)).toEqual({ A: 686, B: 686 });
-	const [down, control] = REVIEW_SHIFT.arms;
+	const [down, control] = REVIEW_SHIFT.arms as [Arm, Arm];
 	const smaller = { ...down, share: 32 },
 		larger = { arm: "up", share: 96, label: "One rung up" };
 	const low = targets({ ...REVIEW_SHIFT, arms: [control, smaller] });
@@ -646,6 +651,9 @@ test("concurrent review draws collapse restarts", async () => {
 		unique_per_pr: 2,
 		missed_bugs: 1,
 	});
+	// An ended experiment keeps its recorded arms on the dashboard, with no ETA and no undrawn PRs counted against it.
+	const shift = (await data("experiments")).filter((r) => r.cohort === "review-shift-down");
+	expect(shift).toMatchObject([{ arm: "down", prs: 1, eta_at: null }]);
 	expect((await data("cellPulls", { cell: "arm:review-shift-down:down" })).map((x) => x.number)).toEqual([3]);
 });
 

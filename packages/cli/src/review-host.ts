@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { SIZES } from "@kixel-ai/quest-core";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { git } from "./git";
-import { CONTROL_REVIEW_ASTRA, REVIEWS, type ReviewModel } from "./models";
+import { REVIEWS, type ReviewModel } from "./models";
 import {
 	type Context,
 	type Finding,
@@ -32,7 +32,7 @@ import {
 /** Every reviewer any level seats, once each, in level order. */
 export function reviewerEntries(): ReviewModel[] {
 	const entries = new Map<string, ReviewModel>();
-	for (const entry of [...SIZES.flatMap((level) => REVIEWS[level].models), ...Object.values(CONTROL_REVIEW_ASTRA)]) {
+	for (const entry of SIZES.flatMap((level) => REVIEWS[level].models)) {
 		const key = `${entry.harness} ${entry.model} ${entry.effort}`;
 		if (!entries.has(key)) entries.set(key, entry);
 	}

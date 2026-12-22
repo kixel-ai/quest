@@ -3,16 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import {
-	type Model,
-	REVIEWS,
-	fill,
-	higher,
-	outrankable,
-	reviewShift,
-	shifted,
-	weaker,
-} from "../packages/cli/src/models";
+import { type Model, REVIEWS, fill, higher, outrankable, weaker } from "../packages/cli/src/models";
 import { SIZES, type Size, REFERENCE_LINE, type ReviewUpload, parseReviews } from "../packages/core/src";
 import { ReviewOutageError, authored, pickReviewer, review } from "../packages/cli/src/review";
 import {
@@ -78,28 +69,6 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		expect(seated(level, withoutHarness("claude", "agy"))).toEqual(["gpt-6.3-astra"]);
 	}
 	expect(seated("XL", () => true)).toEqual(["gpt-6.3-astra", "claude-opus-5-6"]);
-
-	// A quarter of PRs review a rung down and three quarters stay nominal, drawn per PR so every round draws the same.
-	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
-	const share = (shift: number) => pulls.filter((pull) => reviewShift(pull).shift === shift).length / pulls.length;
-	for (const [shift, expected] of [
-		[-1, 0.25],
-		[0, 0.75],
-	] as const) {
-		expect(Math.abs(share(shift) - expected)).toBeLessThan(0.03);
-	}
-	// The first byte of sha256("review:<PR>"), as `sha256sum` gives it: #1002's 0x0c moves down, and acme/widget#6's
-	// 0x71 and #999's 0xb2 stay nominal.
-	expect(reviewShift("kixel-ai/quest#1002").shift).toBe(-1);
-	expect(reviewShift("acme/widget#6").shift).toBe(0);
-	expect(reviewShift("kixel-ai/quest#999").shift).toBe(0);
-	expect(SIZES.map((level) => [shifted(level, -1), shifted(level, 1)])).toEqual([
-		["XS", "S"],
-		["XS", "M"],
-		["S", "L"],
-		["M", "XL"],
-		["L", "XL"],
-	]);
 
 	const none = authored({});
 	const at = (level: Size, wrote: typeof none) => {

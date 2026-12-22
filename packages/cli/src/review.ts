@@ -37,9 +37,6 @@ import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
 	CLAUDE_ASK,
-	DISPUTE_MEDIUM,
-	REVIEW_ASTRA_EFFORT,
-	REVIEW_SHIFT,
 	drawExperiment,
 	SIZES,
 	type Size,
@@ -91,13 +88,9 @@ import {
 	type Model,
 	REVIEWS,
 	type ReviewModel,
-	type Shift,
 	fill,
 	higher,
 	outrankable,
-	reviewLadder,
-	reviewShift,
-	shifted,
 	unfit,
 	weaker,
 } from "./models";
@@ -532,8 +525,8 @@ export function pickReviewer(
 	level: Size,
 	choice: Choice,
 	avoided: (entry: Model) => boolean,
-	list = REVIEWS[level].models,
 ): { picked: ReviewModel; at: number } {
+	const list = REVIEWS[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
 	const first = choice.harness === undefined ? undefined : ours[0];
@@ -568,14 +561,15 @@ interface Lineup {
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
  * avoided ones are, to fill its seats, is a usage error.
  */
-function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean, ladder = REVIEWS[level]): Lineup {
+function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
+	const ladder = REVIEWS[level];
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
 			const { picked } = pickReviewer(level, choice, avoided);
 			return { ladder: { seats: 1, models: [picked] }, named: picked };
 		}
 		if (choice.model === undefined && choice.effort === undefined) return { ladder };
-		const { picked, at } = pickReviewer(level, choice, avoided, ladder.models);
+		const { picked, at } = pickReviewer(level, choice, avoided);
 		const rest = ladder.models.filter((_, i) => i !== at);
 		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, named: picked };
 	})();
@@ -838,10 +832,8 @@ export interface Reviewed {
 	/** Disputes attached to the posted rounds, including those a repeat or acceptance re-posts. */
 	disputes: PostedDispute[];
 	tallies: Tally[];
-	/** The level the run reviewed at: the size moved by the PR's draw, or the branch's earlier level, which never lowers. */
+	/** The level the run reviewed at: the size, or the branch's earlier level, which never lowers. */
 	level: Size;
-	/** The rungs this PR's draw moved its level from the size's, before the level's floor holds it. */
-	explored: Shift;
 	/** The level's reviewers passed over before the last one seated, since they could not run, in the ladder's order. */
 	skipped: Skip[];
 	/** The branch whose session the run continued, and the head, base, and size it reviewed. */
@@ -4652,8 +4644,7 @@ function unanswered(
  * `--harness`'s, each resuming its session on the branch unless `fresh`. Every reviewer runs at once, and the first to
  * fail stops the others, saving no round. An unavailable or declining reviewer gives way to the next eligible model.
  *
- * The level is the head's size moved by the PR's draw, and never lower than the branch's earlier runs
- * reviewed at.
+ * The level is the head's size, and never lower than the branch's earlier runs reviewed at.
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
@@ -4730,9 +4721,8 @@ async function reviewHead(
 	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
-	// Drawn from the PR, so every round and host of it reviews at the same level; a branch with no PR yet draws none.
-	const draw = pull && reviewShift(`${pull.repository}#${pull.number}`);
-	const explored = draw?.shift ?? 0;
+	// Drawn from the PR, so every host reviews it the same way; a branch with no PR yet draws none.
+	const drawKey = pull && `${pull.repository}#${pull.number}`;
 
 	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const {
@@ -4803,8 +4793,8 @@ async function reviewHead(
 	// Keyed by canonical ID, so a saved session's other spelling of a model is the same model.
 	const passedOver = new Map<string, ReviewerUnavailableError>();
 	const plan = (seated: ReviewModel[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
-	// A PR's level never lowers, whatever a later head's size or its draw moves it to.
-	const levelAt = (size: Size) => higher(shifted(size, explored), floor);
+	// A PR's level never lowers, whatever a later head's size.
+	const levelAt = (size: Size) => higher(size, floor);
 
 	let mergeBase: string;
 	try {
@@ -5061,7 +5051,6 @@ async function reviewHead(
 			disputes: accepting[0]!.disputes ?? [],
 			tallies,
 			level,
-			explored,
 			skipped: [],
 			branch,
 			head,
@@ -5100,8 +5089,7 @@ async function reviewHead(
 		};
 	}
 
-	const { ladder, astraArm } = reviewLadder(level, auto && options.effort === undefined ? draw?.key : undefined);
-	const lineup = seating(level, options, avoided, ladder);
+	const lineup = seating(level, options, avoided);
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: Model) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -5126,9 +5114,6 @@ async function reviewHead(
 		if (seated.length < lineup.ladder.seats) throw new ReviewOutageError(level, skipped, messages);
 		return seated;
 	};
-	const disputeArm =
-		auto && draw && DISPUTE_MEDIUM.sizes.includes(level) ? drawExperiment(DISPUTE_MEDIUM, draw.key) : undefined;
-	const astraModel = ladder.models.find((each) => each.harness === "codex")?.model;
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
 	const routing = (entry: ReviewModel, opening: Opening): Routing => ({
@@ -5136,18 +5121,9 @@ async function reviewHead(
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
-		...(draw && {
-			experiments: {
-				[REVIEW_SHIFT.id]: draw.arm,
-				...(disputeArm && { [DISPUTE_MEDIUM.id]: disputeArm }),
-				...(entry.harness === "codex" &&
-					astraArm &&
-					astraModel &&
-					sameModel(entry.model, astraModel) && { [REVIEW_ASTRA_EFFORT.id]: astraArm }),
-				...(entry.harness === "claude" &&
-					"full" in opening && { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, draw.key) }),
-			},
-		}),
+		...(drawKey &&
+			entry.harness === "claude" &&
+			"full" in opening && { experiments: { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, drawKey) } }),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
@@ -5305,7 +5281,6 @@ async function reviewHead(
 					level,
 					manual: manualBranch,
 					trigger,
-					disputeMedium: disputeArm === "B",
 					signal: options.signal,
 				},
 				seats,
@@ -5500,7 +5475,6 @@ async function reviewHead(
 		...(rounds.length < REVIEWS[level].seats && { partial: true }),
 		tallies: after,
 		level,
-		explored,
 		skipped,
 		branch,
 		head,
@@ -5703,7 +5677,6 @@ async function crossCheck(
 		level: Size;
 		manual: boolean;
 		trigger: AdviceTrigger | null;
-		disputeMedium?: boolean;
 		signal: AbortSignal | undefined;
 	},
 	seats: Seat[],
@@ -5873,10 +5846,9 @@ async function crossCheck(
 	const start = Date.now();
 	if (shared.trigger === null) {
 		// Outside an eligible advisor trigger, disputes run a focused ruling-only tiebreaker without whole-PR advice.
-		const tiebreakers = shared.disputeMedium ? ADVICE.S.models : ADVICE[shared.level].models;
 		let answer: Answer<ReturnType<typeof parseDispute>, Model>;
 		try {
-			answer = await question(tiebreakers, {
+			answer = await question(ADVICE.S.models, {
 				schema: DISPUTE_SCHEMA,
 				prompt: disputePrompt({ context, disputes, responses }),
 				who: "tiebreaker",
@@ -6829,14 +6801,13 @@ export function nextStep(
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
- * The plain report: the size, base, and head the reviewers share, its level and the rungs the PR's draw moved it, if any, each reviewer skipped since it could not run, then
+ * The plain report: the size, base, and head the reviewers share, its level, each reviewer skipped since it could not run, then
  * each reviewer's round, one record per line, and its findings, numbered across the reviewers in order, each with its
  * body indented.
  */
 export function roundLines({
 	rounds,
 	level,
-	explored,
 	skipped,
 	head,
 	base,
@@ -6850,10 +6821,8 @@ export function roundLines({
 		`size ${sized.size} ${sized.from}`,
 		`base ${base.sha} ${base.ref}`,
 		`head ${head}`,
-		// Held when an earlier head of the branch reviewed higher than this one's size and draw reach.
-		`level ${level}${shifted(sized.size, explored) === level ? "" : " held"}`,
-		// Only a draw that moved the level, past the XS..XL clamp.
-		...(shifted(sized.size, explored) === sized.size ? [] : [`explored ${explored > 0 ? "+" : ""}${explored}`]),
+		// Held when an earlier head of the branch reviewed higher than this one's size.
+		`level ${level}${sized.size === level ? "" : " held"}`,
 		...skipped.map((skip) => `skipped ${skipLine(skip)}`),
 	];
 	let number = 0;

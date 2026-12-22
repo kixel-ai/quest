@@ -2,19 +2,24 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { utf8ToBytes } from "@noble/hashes/utils.js";
 import { SIZES, type Size } from "./doc";
 
-/** An active experiment. Ordered shares partition the 256 possible first digest bytes. */
+/** An experiment. Ordered shares partition the 256 possible first digest bytes. */
 export interface Experiment<A extends string = string> {
 	id: string;
+	/** What it asks, shared by cohorts that ask it of different sizes. */
+	question: string;
 	surface: "writer" | "reviewer";
 	sizes: readonly Size[];
 	control: string;
 	arms: readonly { arm: A; share: number; label: string }[];
 	start: string;
+	/** The day its draws stopped, once ended. */
+	end?: string;
 	hashPrefix: string;
 }
 
 const writer = <const Id extends string>(
 	id: Id,
+	question: string,
 	size: Size,
 	control: string,
 	alternative: string,
@@ -23,6 +28,7 @@ const writer = <const Id extends string>(
 ) =>
 	({
 		id,
+		question,
 		surface: "writer",
 		sizes: [size],
 		control: "A",
@@ -36,24 +42,10 @@ const writer = <const Id extends string>(
 
 /** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
 export const WRITER_EXPERIMENTS = [
-	writer("m-opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),
-	writer("l-opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"),
-	writer("xl-opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"),
+	writer("m-opus-astra", "opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),
+	writer("l-opus-astra", "opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"),
+	writer("xl-opus-astra", "opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"),
 ];
-
-/** Review level relative to the PR's nominal size (75% nominal / 25% one rung down; `up` retired after audit). */
-export const REVIEW_SHIFT = {
-	id: "review-shift-down",
-	surface: "reviewer",
-	sizes: SIZES,
-	control: "nominal",
-	hashPrefix: "review",
-	start: "2026-12-20",
-	arms: [
-		{ arm: "down", share: 64, label: "One rung down" },
-		{ arm: "nominal", share: 192, label: "Nominal level" },
-	],
-} as const satisfies Experiment;
 
 const reviewer = <const Id extends string>(
 	id: Id,
@@ -65,6 +57,7 @@ const reviewer = <const Id extends string>(
 ) =>
 	({
 		id,
+		question: id,
 		surface: "reviewer",
 		sizes,
 		control: "A",
@@ -79,34 +72,45 @@ const reviewer = <const Id extends string>(
 /** How Claude reads the whole change on its first round. */
 export const CLAUDE_ASK = reviewer("claude-ask", SIZES, "direct ask", "/code-review");
 
-/** Lower Codex Astra effort on S, L, and XL reviews (75% lower effort / 25% prior higher effort control). */
-export const REVIEW_ASTRA_EFFORT = reviewer(
-	"review-astra-effort",
-	["S", "L", "XL"],
-	"lower Astra effort",
-	"prior Astra effort",
-	"2026-12-20",
-	192,
-);
+/** All active draws, at most one question per surface. */
+export const EXPERIMENTS = [...WRITER_EXPERIMENTS, CLAUDE_ASK] as const;
 
-/** Medium-effort tiebreaker on M–XL ruling-only disputes (75% medium / 25% high control). */
-export const DISPUTE_MEDIUM = reviewer(
-	"dispute-medium",
-	["M", "L", "XL"],
-	"medium tiebreaker",
-	"high tiebreaker",
-	"2026-12-20",
-	192,
-);
-
-/** All active draws. */
-export const EXPERIMENTS = [
-	...WRITER_EXPERIMENTS,
-	REVIEW_SHIFT,
-	CLAUDE_ASK,
-	REVIEW_ASTRA_EFFORT,
-	DISPUTE_MEDIUM,
-] as const;
+/** Reviewer pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
+export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{
+		id: "review-shift-down",
+		question: "review-shift-down",
+		surface: "reviewer",
+		sizes: SIZES,
+		control: "nominal",
+		hashPrefix: "review",
+		start: "2026-12-20",
+		end: "2026-12-22",
+		arms: [
+			{ arm: "down", share: 64, label: "One rung down" },
+			{ arm: "nominal", share: 192, label: "Nominal level" },
+		],
+	},
+	{
+		...reviewer(
+			"review-astra-effort",
+			["S", "L", "XL"],
+			"lower Astra effort",
+			"prior Astra effort",
+			"2026-12-20",
+			192,
+		),
+		end: "2026-12-22",
+	},
+	{
+		...reviewer("dispute-medium", ["M", "L", "XL"], "medium tiebreaker", "high tiebreaker", "2026-12-20", 192),
+		end: "2026-12-22",
+	},
+	{
+		...reviewer("early-advise", SIZES, "Stalls + R1<=4 (M+) / R2<=7", "Stalls only", "2026-12-19", 192),
+		end: "2026-12-22",
+	},
+];
 
 /** Draw from the bare quest path or a domain-separated PR key. */
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {

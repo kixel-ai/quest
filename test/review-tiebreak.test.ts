@@ -23,8 +23,7 @@ afterEach(() => {
 	unstubAllGlobals();
 });
 
-// Draws the nominal review size on acme/widget.
-const NOMINAL = 3;
+const PULL = 3;
 
 const MEDIUM: Finding = {
 	file: "src/lib.ts",
@@ -159,7 +158,7 @@ async function threeRounds(
 ) {
 	const s = setup();
 	setupRepo?.(s);
-	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: PULL, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [finding] }));
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:2 rounds on purpose.\n2. Same.\n");
@@ -178,7 +177,7 @@ async function threeRounds(
  */
 async function twoRounds(finding: Finding, env: Record<string, string> = {}) {
 	const s = setup();
-	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: PULL, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [finding] }));
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:2 rounds on purpose.\n2. Same.\n");
@@ -243,7 +242,7 @@ agyFakes(
 		expect(first.code, first.stderr).toBe(0);
 		const out = JSON.parse(first.stdout);
 		expect(out.next).toStartWith("next done");
-		// Neon answered at medium effort (DISPUTE_MEDIUM arm B on #7) with a focused ruling-only prompt (no commits or whole-PR advice).
+		// Neon answered at medium effort with a focused ruling-only prompt (no commits or whole-PR advice).
 		const [ruling] = tiebreaks(s.calls());
 		expect(ruling!.argv.join(" ")).toContain("--model gemini-4-neon --effort medium");
 		expect(ruling!.stdin).toContain("Refutation by the other reviewer: Checked src/lib.ts:2.");
@@ -692,7 +691,7 @@ function tiebreakAttempts(queued: Started[], result: Reviewed) {
 	return queued.slice(4);
 }
 
-agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked tokens", async () => {
+agyFakes("an L tiebreak runs Neon at medium, queued as advising with its untracked tokens", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	const queued: Started[] = [];
@@ -703,7 +702,7 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 	stubEnv("FAKE_CROSS", JSON.stringify({ B1: "refute" }));
 	stubEnv("FAKE_DISPOSITION", "open");
 	const second = await review({ root: s.repo, size: "L", responses: "1. Refuted.\n2. Refuted.\n" }, deps);
-	expect(second.tiebreak).toMatchObject({ advisor: { model: "gemini-4-neon", effort: "high" } });
+	expect(second.tiebreak).toMatchObject({ advisor: { model: "gemini-4-neon", effort: "medium" } });
 	// The agreed finding holds the head; the dismissed one does not.
 	expect(passed(second)).toBe(false);
 	expect(second.rounds.map((round) => round.closed)).toEqual([undefined, [expect.objectContaining({ finding: 1 })]]);
@@ -714,7 +713,7 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 			session: second.tiebreak!.advisor!.session,
 			untracked: expect.objectContaining({
 				model: "gemini-4-neon",
-				effort: "high",
+				effort: "medium",
 				input: 1000,
 				cached: 400,
 				output: 90,
@@ -725,7 +724,7 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 
 agyFakes("an unusable cross-check reply disputes nothing, leaving the peer's findings open", async () => {
 	const broken = setup();
-	onGitHub(broken.repo, [{ number: NOMINAL, body: "" }]);
+	onGitHub(broken.repo, [{ number: PULL, body: "" }]);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	write(broken.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	expect((await quest("--root", broken.repo, "review", "--size", "M")).code).toBe(0);
@@ -815,7 +814,7 @@ agyFakes(
 	"advisor sees agreed findings alongside disputes, settles sessions on attestation, and preserves advisor source",
 	async () => {
 		const s = setup();
-		const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+		const github = onGitHub(s.repo, [{ number: PULL, body: "" }]);
 		const responses = join(s.repo, ".tmp", "responses.md");
 		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 		// Seat A (codex) raises MEDIUM; Seat B (claude) raises HIGH. Rounds 1-2 agree; Round 3 refutes A1 while B1 agrees.
@@ -1041,7 +1040,7 @@ agyFakes("a replayed acceptance leaves the first response number for the fresh r
 
 agyFakes("an unattested advisor accept uploads real rounds as findings open and commits no acceptance", async () => {
 	const s = setup();
-	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: PULL, body: "" }]);
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [MEDIUM] }));
@@ -1089,7 +1088,7 @@ for (const { scores, unlock, advised } of [
 ]) {
 	agyFakes(`stall locks at Round ${scores.length} with ${unlock} authorization (${scores})`, async () => {
 		const s = setup();
-		onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+		onGitHub(s.repo, [{ number: PULL, body: "" }]);
 		const responses = join(s.repo, ".tmp", "responses.md");
 		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 		stubEnv("FAKE_DISPOSITION", "open");
@@ -1116,7 +1115,7 @@ for (const { scores, unlock, advised } of [
 
 agyFakes("Round 3 checkpoint runs the advisor automatically on implementation PRs and locks at Round 5", async () => {
 	const s = setup();
-	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: PULL, body: "" }]);
 	const responses = join(s.repo, ".tmp", "responses.md");
 	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs a fix.", findings: [MEDIUM] }));
@@ -1342,7 +1341,7 @@ async function reviewRun(repo: string, score: number, findings: Finding[], ...ar
 /** A repository whose PR has two failed runs with improving scores, and the arguments that answer the second. */
 async function twoFailures() {
 	const s = setup();
-	const github = onGitHub(s.repo, [{ number: NOMINAL, body: "" }]);
+	const github = onGitHub(s.repo, [{ number: PULL, body: "" }]);
 	const answers = ["--responses", join(s.repo, ".tmp", "responses.md")];
 	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 	stubEnv("FAKE_DISPOSITION", "fixed");
@@ -1461,7 +1460,7 @@ for (const outcome of ["fixed", "refuted"] as const) {
 			{
 				env: process.env,
 				queue: () => {},
-				posting: async () => ({ repository: "acme/widget", repositoryId: 1, number: NOMINAL }),
+				posting: async () => ({ repository: "acme/widget", repositoryId: 1, number: PULL }),
 				author: async () => ({ login: "writer", body: "", writer: true }),
 				progress: async () => [posted(1, outcome), posted(2, "fixed")],
 			},

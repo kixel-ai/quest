@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
-import { DISPUTE_MEDIUM, type Size, drawExperiment } from "../packages/core/src";
+import { type Size } from "../packages/core/src";
 import { type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
@@ -918,12 +918,11 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.3-astra high"]);
 });
 
-fakes("a quarter of PRs each review a rung down or up, the same every round, under the level's floor", async () => {
+fakes("every PR reviews at its size, the same every round, under the level's floor", async () => {
 	const s = setup();
-	// acme/widget#5 draws a rung down.
+	// The ended pilots drew acme/widget#5 a rung down.
 	onGitHub(s.repo, [{ number: 5, body: "" }]);
 	try {
-		// Level S, moved down to XS: Astra low and Opus medium.
 		stubEnv(
 			"FAKE_REPLY",
 			JSON.stringify({
@@ -935,10 +934,9 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 		const first = await quest("--root", s.repo, "review", "--size", "S");
 		stubEnv("FAKE_REPLY", undefined);
 		expect(first.code, first.stderr).toBe(0);
-		expect(first.stdout).toContain("\nlevel XS\nexplored -1\n");
+		expect(first.stdout).toContain("\nlevel S\n\n");
 		const seats = ["reviewer codex gpt-6.3-astra low", "reviewer claude claude-opus-5-6 medium second"];
 		expect(reviewersOf(first.stdout)).toEqual(seats);
-		// The next round, on a later head, draws the same.
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "fix");
 		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
@@ -946,51 +944,23 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 		const again = await quest("--root", s.repo, "review", "--size", "S", "--json", "--responses", responses);
 		expect(again.code, again.stderr).toBe(0);
 		const later = JSON.parse(again.stdout);
-		expect([later.level, later.explored]).toEqual(["XS", -1]);
+		expect(later.level).toBe("S");
 		expect(
 			later.rounds.map(
 				(r: Round) => `reviewer ${r.reviewer} ${r.model} ${r.effort}${r.seat ? ` ${r.seat}` : ""}`,
 			),
 		).toEqual(seats);
-		// A larger size moves down from its own level, and the floor then holds it whatever a later run's size.
+		// The floor holds a larger size's level whatever a later run's size.
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		const large = await quest("--root", s.repo, "review", "--size", "XL", "--new");
 		expect(large.code, large.stderr).toBe(0);
-		expect(large.stdout).toContain("\nlevel L\nexplored -1\n");
+		expect(large.stdout).toContain("\nlevel XL\n\n");
 		const held = await quest("--root", s.repo, "review", "--size", "XS", "--new");
 		expect(held.code, held.stderr).toBe(0);
-		// XS's draw, a rung below the least level, moves nothing, so the run names none.
-		expect(held.stdout).toContain("\nlevel L held\n\n");
+		expect(held.stdout).toContain("\nlevel XL held\n\n");
 	} finally {
 		unstubAllGlobals();
 	}
-
-	// The draw holds within XS..XL, and a branch with no PR draws none.
-	const deps = (number?: number) => ({
-		env: process.env,
-		queue: () => {},
-		posting: async () => (number === undefined ? null : { repository: "acme/widget", repositoryId: 1, number }),
-	});
-	const restart = (x: number) => {
-		git(s.repo, "reset", "-q", "--hard", "origin/main");
-		write(s.repo, "src/lib.ts", `export const x = ${x};\n`);
-		git(s.repo, "commit", "-qam", "remainder");
-	};
-	const at = async (size: Size, number?: number) => {
-		const { level, explored } = await review({ root: s.repo, size, fresh: true }, deps(number));
-		return [level, explored];
-	};
-	// acme/widget#14 draws a rung down; #16, #21, and #11 stay nominal (no upward shift).
-	restart(10);
-	expect(await at("XS", 14)).toEqual(["XS", -1]);
-	restart(11);
-	expect(await at("XL", 16)).toEqual(["XL", 0]);
-	restart(12);
-	expect(await at("M", 21)).toEqual(["M", 0]);
-	restart(13);
-	expect(await at("M", 11)).toEqual(["M", 0]);
-	restart(14);
-	expect(await at("M")).toEqual(["M", 0]);
 });
 
 fakes("accepting a level XL head's findings refuses a lower level's rounds", async () => {
@@ -1315,7 +1285,7 @@ fakes("a contributor PR does not replay across a diff-identical rebase", async (
 	}
 });
 
-fakes("a later Claude round keeps the effort draw and skips the whole-change draw", async () => {
+fakes("a later Claude round skips the whole-change draw", async () => {
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Ready.", findings: [] }));
 	const s = setup(null);
 	const queued: Started[] = [];
@@ -1336,9 +1306,8 @@ fakes("a later Claude round keeps the effort draw and skips the whole-change dra
 	write(s.repo, "src/lib.ts", "export const x = 10;\n");
 	git(s.repo, "commit", "-qam", "update");
 	await run();
-	const dispute = drawExperiment(DISPUTE_MEDIUM, "acme/widget#1");
 	expect(queued.filter((q) => q.harness === "claude").map((q) => q.routing?.experiments)).toEqual([
-		{ "review-shift-down": "nominal", "dispute-medium": dispute, "claude-ask": "A" },
-		{ "review-shift-down": "nominal", "dispute-medium": dispute },
+		{ "claude-ask": "A" },
+		undefined,
 	]);
 });
