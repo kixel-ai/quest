@@ -294,8 +294,8 @@ all disk caches and uses the remote cache for reads only. A
 Cargo task's selection hits remotely only when every crate in it does.
 Unconfigured repositories stay on disk. Public repositories allow anonymous
 reads or reads with `QUEST_TASK_CACHE_TOKEN`; private repositories read with a
-read-only org token in `QUEST_TASK_CACHE_TOKEN` and skip remote lookup cleanly
-when no token is configured locally.
+read-only org token in `QUEST_TASK_CACHE_TOKEN` or trusted Actions OIDC, and
+skip remote lookup cleanly with neither.
 
 To share passes across accounts or hosts, first set `task_cache = "public"`
 or `"private"` under `[repo]` in the client repository’s `quest.toml`. Without
@@ -358,7 +358,8 @@ loopback only on hosts whose accounts you trust. Keep the cache host in
 `NO_PROXY`, or a configured HTTP proxy receives its requests and token.
 
 Protected GitHub Actions pushes and schedules on `main`, `nightly`, and
-`stable` publish valid new passes for their checked-out commit when the
+`stable`, and protected pushes to `quest-queue/<main|nightly|stable>/candidate`,
+publish valid new passes for their checked-out commit when the
 repository opts in with `[repo] task_cache` and the caller grants
 `id-token: write`. A cache server that refuses a request (HTTP `4xx` other
 than a miss) or names a download outside its storage stops the run. One that

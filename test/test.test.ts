@@ -3886,6 +3886,32 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("a queue candidate's OIDC token reads and records private passes only on a protected push", async () => {
+	const { dir, producer, calls, claims, fetch, passes } = remoteFixture("private");
+	const run = () =>
+		runIn(dir, { all: true, cache: true }, { XDG_CACHE_HOME: tempDir(), ...producer }, undefined, undefined, fetch);
+	for (const refused of [
+		{ ref: "refs/heads/quest-queue/main/candidate", ref_protected: "false" },
+		{ ref: "refs/heads/quest-queue/release/candidate", ref_protected: "true" },
+	]) {
+		Object.assign(claims, refused);
+		const out = await run();
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.stdout).toContain("ran");
+		expect(calls).toEqual([]);
+	}
+	for (const base of ["main", "nightly", "stable"]) {
+		Object.assign(claims, { ref: `refs/heads/quest-queue/${base}/candidate`, ref_protected: "true" });
+		passes.clear();
+		calls.length = 0;
+		const recorded = await run();
+		expect(recorded.code, recorded.stderr).toBe(0);
+		const replayed = await run();
+		expect(replayed.stderr).toContain("quest: cached (hit) check\n");
+		expect(calls.map((c) => c.op)).toEqual(["lookup", "upload", "lookup", "download"]);
+	}
+});
+
 test.if(posix)(
 	"remote upload omits resources if host-metrics consent is withdrawn and re-enabled during the run",
 	async () => {

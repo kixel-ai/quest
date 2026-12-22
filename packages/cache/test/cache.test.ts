@@ -1205,6 +1205,31 @@ test("protected stable jobs replace legacy release jobs for private task passes"
 	});
 });
 
+test("protected queue candidate pushes record and read private task passes", async () => {
+	const upload = `${SITE}/tasks/upload`;
+	const lookup = `${SITE}/tasks/lookup`;
+	const privatePass = { ...pass, visibility: "private" };
+	const candidate = (base: string) => `refs/heads/quest-queue/${base}/candidate`;
+	for (const claims of [
+		{ ref: candidate("main"), ref_protected: "false" },
+		{ ref: candidate("main"), event_name: "workflow_dispatch" },
+		{ ref: candidate("release") },
+	]) {
+		const oidc = await token({ repository_visibility: "private", ...claims });
+		expect((await post(upload, privatePass, oidc)).status).toBe(403);
+		expect((await post(lookup, query, oidc)).status).toBe(403);
+	}
+	expect(objects.has(`/tasks-private/${taskKey}`)).toBe(false);
+	for (const base of ["main", "nightly", "stable"]) {
+		objects.delete(`/tasks-private/${taskKey}`);
+		const oidc = await token({ repository_visibility: "private", ref: candidate(base) });
+		expect(await (await post(upload, privatePass, oidc)).json()).toEqual({ stored: true });
+		expect(await (await post(lookup, query, oidc)).json()).toMatchObject({
+			results: [{ url: expect.stringContaining(`/tasks-private/${taskKey}`) }],
+		});
+	}
+});
+
 test("the three cache surfaces are isolated by hostname", async () => {
 	expect((await route(`${SITE}/nix-cache-info`)).status).toBe(404);
 	expect((await post(`${NIX}/mbx/credentials`, {})).status).toBe(404);

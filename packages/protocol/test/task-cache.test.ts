@@ -21,7 +21,7 @@ test("a pass's object path keys it by bucket, repository, system, task, package,
 	expect(url.pathname).toBe(path("@kixel-ai/quest-core"));
 });
 
-test("only a protected main, nightly, or stable push or schedule is trusted", () => {
+test("a protected push or schedule is trusted on main, nightly, and stable but no other plain ref", () => {
 	const trusted = { ref: "refs/heads/main", protected: true, event: "push" };
 	expect(taskCacheTrusted(trusted)).toBe(true);
 	for (const ref of ["refs/heads/nightly", "refs/heads/stable"])
@@ -32,4 +32,23 @@ test("only a protected main, nightly, or stable push or schedule is trusted", ()
 		expect(taskCacheTrusted({ ...trusted, ref })).toBe(false);
 	for (const event of ["pull_request", "workflow_dispatch", "pull_request_target"])
 		expect(taskCacheTrusted({ ...trusted, event })).toBe(false);
+});
+
+test("only a protected push to main's, nightly's, or stable's queue candidate is trusted", () => {
+	for (const base of ["main", "nightly", "stable"]) {
+		const trusted = { ref: `refs/heads/quest-queue/${base}/candidate`, protected: true, event: "push" };
+		expect(taskCacheTrusted(trusted)).toBe(true);
+		expect(taskCacheTrusted({ ...trusted, protected: false })).toBe(false);
+		for (const event of ["schedule", "workflow_dispatch", "pull_request", "pull_request_target"])
+			expect(taskCacheTrusted({ ...trusted, event })).toBe(false);
+	}
+	for (const ref of [
+		"refs/heads/quest-queue/release/candidate",
+		"refs/heads/quest-queue/main/other",
+		"refs/heads/quest-queue/main/candidate/x",
+		"refs/heads/quest-queue/main",
+		"refs/tags/quest-queue/main/candidate",
+		"quest-queue/main/candidate",
+	])
+		expect(taskCacheTrusted({ ref, protected: true, event: "push" })).toBe(false);
 });

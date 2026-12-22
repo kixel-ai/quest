@@ -313,10 +313,20 @@ export function taskObjectPath(visibility: TaskVisibility, scope: TaskScope, uni
 }
 
 /** The protected branches whose reviewed runs may record passes. */
-const TRUSTED_REFS = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/stable"]);
-const TRUSTED_EVENTS = new Set(["push", "schedule"]);
+const TRUSTED_BRANCHES = new Set(["refs/heads/main", "refs/heads/nightly", "refs/heads/stable"]);
+/** Their merge queue candidates, which hold only reviewed picks and run only on push. */
+const TRUSTED_CANDIDATES = new Set([
+	"refs/heads/quest-queue/main/candidate",
+	"refs/heads/quest-queue/nightly/candidate",
+	"refs/heads/quest-queue/stable/candidate",
+]);
 
-/** Whether an Actions run may record passes or read private ones: a protected main, nightly, or stable push or schedule. */
+/**
+ * Whether an Actions run may record passes or read private ones: a protected push or schedule on main, nightly, or
+ * stable, or a protected push to one's `quest-queue/<branch>/candidate`.
+ */
 export function taskCacheTrusted(run: { ref: string; protected: boolean; event: string }): boolean {
-	return run.protected && TRUSTED_REFS.has(run.ref) && TRUSTED_EVENTS.has(run.event);
+	if (!run.protected) return false;
+	if (run.event === "push") return TRUSTED_BRANCHES.has(run.ref) || TRUSTED_CANDIDATES.has(run.ref);
+	return run.event === "schedule" && TRUSTED_BRANCHES.has(run.ref);
 }

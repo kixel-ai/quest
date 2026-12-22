@@ -70,6 +70,11 @@ For a public repository, use an ephemeral GitHub-hosted `post` job. In private
 repositories replace `ubuntu-latest` with an isolated, single-use self-hosted
 runner. Install a trusted pinned Quest in each job. Keep candidate code and
 host tokens out of `post` and OIDC off the build and any persistent pool.
+An ephemeral candidate job in a repository that sets `[repo] task_cache` may
+instead grant `id-token: write` to use the task cache on protected pushes to
+`quest-queue/<main|nightly|stable>/candidate`. First add a ruleset that lets
+only the queue and admins create or update all three refs, whichever you queue,
+since the cache trusts each of them.
 This example uses a job named `build`. For reusable workflows use the qualified
 job name as in [Queue](../.github/workflows/queue.yml). The required check must
 depend only on the build.

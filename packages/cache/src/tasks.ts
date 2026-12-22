@@ -193,7 +193,7 @@ function admit(
 		if ((write || signed === "private") && !taskCacheTrusted(claims)) {
 			return json(
 				{
-					error: "Only a protected main, nightly, or stable push or schedule may write or read private passes with OIDC.",
+					error: "Only a protected push or schedule on main, nightly, or stable, or a protected push to quest-queue/<main|nightly|stable>/candidate, may write or read private passes with OIDC.",
 				},
 				403,
 			);
