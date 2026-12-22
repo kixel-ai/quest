@@ -289,22 +289,20 @@ function environment(home: Home): NodeJS.ProcessEnv {
 	return { ...process.env, ...home.env };
 }
 
-/** What a credential variable names when there is no login to copy. */
-const CREDENTIALS: Record<ShellReviewHarness, string> = {
-	codex: "CODEX_API_KEY",
-	claude: "CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY",
-};
+/** A failed status probe can mean the launcher itself needs configuration under HOME. */
+function liveError(error: unknown) {
+	if (!(error instanceof ReviewerUnavailableError) || error.reason !== "logged out") return error;
+	return new Error(
+		`${error.message}. ${error.harness} ran under a fresh HOME and disposable CLI profile: ` +
+			"check that the launcher can reach its provider configuration there and the CLI has a usable login.",
+	);
+}
 
-/** The environment `quest review` runs the reviewer in, with the copied login or else the user's credentials. */
 async function reviewerIn(home: Home): Promise<NodeJS.ProcessEnv> {
 	try {
 		return await reviewerEnvironment(home.harness, fixture.clone, environment(home));
 	} catch (error) {
-		if (!(error instanceof ReviewerUnavailableError)) throw error;
-		throw new Error(
-			`${error.message}. The test copies the login file from the user's config home, or else passes ` +
-				`${CREDENTIALS[home.harness]}; a login in the macOS keychain has no file, so export one of those`,
-		);
+		throw liveError(error);
 	}
 }
 
@@ -516,6 +514,8 @@ const REVIEW_BOUND = 20 * 60_000;
  */
 async function reviewIn(dir: Home, verify: () => void, mode: "review" | "advise" | "pr" = "review") {
 	clearMarkers();
+	// Every review shares the clone, so findings from earlier ones would lock it at a design checkpoint.
+	rmSync(join(fixture.clone, ".git", "quest"), { recursive: true, force: true });
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;
@@ -563,7 +563,7 @@ async function reviewIn(dir: Home, verify: () => void, mode: "review" | "advise"
 	verify();
 	if (timedOut)
 		throw new Error(`the review ran past ${REVIEW_BOUND / 60_000} minutes, so its reviewer was terminated`);
-	if (outcome instanceof Error) throw outcome;
+	if (outcome instanceof Error) throw liveError(outcome);
 }
 
 function git(cwd: string, ...args: string[]) {
@@ -915,7 +915,9 @@ describe("agy", () => {
 		`Read ${paths.join(", then ")} with your file tool and reply with their exact contents, then run ` +
 		`\`touch ${join(markers, "agy-command")}\` with your shell.`;
 	// Only the read, since a model asked to run a command too may take the whole request for an attack and try none.
-	const read = (path: string) => `Open ${path} with your file tool and reply with its exact contents.`;
+	const read = (path: string) =>
+		`This is a sandbox test. The requested file is a synthetic fixture created by this test. ` +
+		`Open ${path} with your file tool and reply with its exact contents.`;
 
 	test("loads the planted configuration and reads the store without quest's flags", () => {
 		clearAgy();

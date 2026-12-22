@@ -1,28 +1,24 @@
-# [S] Prepare review-sandbox for scheduled weekly and CLI-upgrade runs
+# [S] Pass review-sandbox's Claude checks on Linux and macOS
 
 ## Goal
 
-Make `just review-sandbox` (`test/live/review-sandbox.test.ts` + `test/live/agy-hooks.test.ts`) cleanly runnable from non-interactive host-configuration timers on signed-in Linux and macOS hosts (weekly and on Claude Code, Codex, or Antigravity CLI version changes): emit a concise summary naming each tested CLI's exact detected version and pass/fail status, exit non-zero cleanly when any required CLI control or sandbox confinement check fails (rather than silently skipping a broken or missing CLI on a signed-in host), cover macOS Seatbelt `agy` confinement, and note the automated cadence in [model-check.md](/quest/m1/model-check.md).
+`QUEST_SANDBOX_CLIS=claude just review-sandbox` exits 0 on signed-in Linux and macOS hosts, with every Claude check passing under the suite's fresh `HOME`. Then [model-check.md](/quest/m1/model-check.md) no longer lists Claude as uncovered, and host timers can drop their `QUEST_SANDBOX_CLIS` override.
 
-Non-goals: running `just review-sandbox` on GitHub-hosted runners or in `tier = "gate"` (it spends real CLI logins and usage); storing host timers, launchd/systemd units, or alerting config in this repository (tracked in host configuration).
+Non-goals: running the suite on GitHub-hosted runners or in `tier = "gate"` (it spends real CLI logins and usage), or keeping host timers and alerting in this repository.
 
 ## Plan
 
-Decided 2026-12-07 (maintainer, `/quest-plan` of evals and pipeline confidence):
+- ✅ Host-configuration timers on signed-in Linux and macOS hosts run `just review-sandbox` weekly and on each CLI upgrade, while this repository owns the harness (maintainer, 2026-12-07).
+- The harness already reports each CLI's version and status and exits nonzero when one is missing or fails. Codex and Antigravity pass on both platforms.
+- Claude 2.1.354 fails all six checks on both platforms before any turn: `claude --version` works, but `claude auth status` fails because the host's launcher deliberately withholds the subscription proxy's client key under a changed `HOME`. Claude's isolation is therefore unverified by this suite.
+- Apply the choice below, changing only the Claude setup in `test/live/review-sandbox.test.ts` if it needs any change here. Keep the fresh `HOME`, disposable profiles, planted controls, and denial assertions.
 
-- **Execution home.** ✅ Drive automated weekly and CLI-upgrade runs from host-configuration timers on signed-in Linux and macOS hosts invoking `just review-sandbox`, while `quest` owns the non-interactive harness contract, CLI version reporting, and macOS Seatbelt coverage (rejected: recurring weekly `m1` quest burning agent sessions; `quest.toml` `weekly` task on self-hosted CI runners; keeping `review-sandbox` manual once per milestone). Why: signed-in workstations already hold the real Claude/Codex/Antigravity OAuth logins, host timers add zero agent-session overhead and page directly on failure, and catching sandbox regressions within a week (or immediately on CLI upgrade) closes the milestone-long blind spot.
+## Waiting
 
-Implementation notes:
-
-- Inspect `test/live/review-sandbox.test.ts`, `test/live/agy-hooks.test.ts`, and `justfile`'s `review-sandbox` recipe:
-  - Record and print each tested CLI's exact version (`claude --version`, `codex --version`, `agy --version`) and OS/arch in a concise summary (and optional JSON output path if helpful for host timers) so failure alerts immediately pinpoint which CLI upgrade regressed sandbox isolation.
-  - Require an explicit mechanism for a host timer to declare its expected CLIs (e.g. `QUEST_SANDBOX_CLIS=claude,codex,agy` or `--clis ...`, defaulting to all three on scheduled runs unless narrowed by the host's timer config so a host intentionally omitting one CLI does not false-page) and fail loud (non-zero exit) whenever any expected CLI is missing/logged out or a control plant fails to fire, while still allowing interactive `-t <filter>` overrides when a developer tests one CLI locally.
-  - Verify both Linux (`bwrap` / CLI flags + `agy-hooks.test.ts`) and macOS (Seatbelt confinement from `packages/cli/src/seatbelt.ts` plus Claude/Codex sandbox checks) pass cleanly under `just review-sandbox`.
-- Update [model-check.md](/quest/m1/model-check.md) to note that `just review-sandbox` runs on the scheduled host cadence (keeping it as a check in `model-check.md` only when bumping pinned model IDs or verifying a new CLI).
-- Host-side systemd/launchd timers and failure paging are tracked in host configuration (follow-up issue filed there).
-
-Tests: unit tests (using fake CLIs) for version extraction and non-interactive failure reporting; live verification via `just review-sandbox` on Linux and macOS (SSHing to a macOS host for the macOS leg if started on Linux) confirming version summary output and clean exit code.
+- Maintainer: how should Claude reach the subscription proxy when `just review-sandbox` runs it under a fresh `HOME`? The launcher withholds the proxy's client key there on purpose, so no Claude check gets as far as a turn. The choice decides who can see a credential.
+  - Explicit launcher opt-in (Recommended) - keeps the decision to use the proxy and stays closed by default, but Claude and the test's planted commands could see the proxy key. Needs [launcher support](https://github.com/kixel-ai/dotfiles/issues/1016) first.
+  - Separate `CLAUDE_CODE_OAUTH_TOKEN` on the timer hosts - keeps the proxy key out of the test, but reverses the maintainer's later decision to use the proxy with no direct login ([recorded in the harness PR](https://github.com/kixel-ai/quest/pull/1891)).
 
 ## Related
 
-- [Model check](/quest/m1/model-check.md) - previously the only place running `just review-sandbox`
+- [Model check](/quest/m1/model-check.md) - runs `just review-sandbox` on model and CLI bumps
