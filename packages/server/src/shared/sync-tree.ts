@@ -89,7 +89,7 @@ export async function syncTree(repository: string) {
 		fetch,
 		now: Date.now,
 		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-		readToken: token,
+		readToken: await gh.claimToken(installationId),
 		warn: console.warn,
 		quota: "fail",
 	});

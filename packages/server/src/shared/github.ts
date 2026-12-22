@@ -13,8 +13,7 @@ const run = promisify(execFile);
 
 /** What the server's installation tokens may do. */
 const SCOPE = {
-	// Checks read lets claim reads verify a landing receipt by its watcher App's queue check runs.
-	permissions: { contents: "read", pull_requests: "read", checks: "read" },
+	permissions: { contents: "read", pull_requests: "read" },
 } as const;
 
 /** An authenticated review uploader and the admitted installation serving its repository. */
@@ -162,6 +161,10 @@ export async function github(id: number, pem: string) {
 		repositories: async (installation: number) =>
 			pages("/installation/repositories?per_page=100", await token(installation, true), "repositories"),
 	};
+	// Only sync-tree reads claims, verifying a landing receipt by its watcher App's queue check runs. GitHub lists a
+	// commit's checks and statuses together, and refuses the whole list when it holds a kind the token cannot read.
+	const claimToken = (installation: number) =>
+		client.token(installation, { permissions: { ...SCOPE.permissions, checks: "read", statuses: "read" } });
 	// Only sync-tree needs to read issues. Keep webhook and listing tokens independent.
 	const openIssues = async (repository: number, installation: number) =>
 		list(
@@ -197,6 +200,7 @@ export async function github(id: number, pem: string) {
 		pull,
 		resolve,
 		listing,
+		claimToken,
 		openIssues,
 	};
 }

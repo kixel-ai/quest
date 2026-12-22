@@ -1,5 +1,8 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { landedComment, landedHeads } from "@kixel-ai/quest-github/claims";
+import { GitHubReader } from "@kixel-ai/quest-github/client";
+import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { github } from "../src/shared/github";
 
 afterEach(() => {
@@ -40,8 +43,7 @@ test("each repository listing and name lookup mints its own installation token, 
 		"/repos/old/name Bearer t4",
 		"/repositories/7/git/ref/heads/main Bearer t4",
 	]);
-	// Reading claims checks a landing receipt from a watcher App by its queue check runs.
-	expect(scopes[0]).toEqual({ contents: "read", pull_requests: "read", checks: "read" });
+	expect(scopes[0]).toEqual({ contents: "read", pull_requests: "read" });
 });
 
 test("a name resolves to the repository GitHub serves it as, by a moved repository's redirect without following it", async () => {
@@ -97,7 +99,6 @@ test("review push grants follow immutable IDs, expire after 15 minutes and never
 			expect(JSON.parse(String(init?.body)).permissions).toEqual({
 				contents: "read",
 				pull_requests: "read",
-				checks: "read",
 			});
 			return Response.json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
 		}
@@ -165,4 +166,60 @@ test("native membership requires a complete GraphQL result for the same head and
 	expect(await gh.queued(pulls, 5)).toEqual(new Set([1]));
 	nodes.pop();
 	await expect(gh.queued(pulls, 5)).rejects.toThrow("incomplete");
+});
+
+test("the claim token reads a landing receipt whose tested head has both check runs and commit statuses", async () => {
+	const { privateKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+		privateKeyEncoding: { type: "pkcs1", format: "pem" },
+		publicKeyEncoding: { type: "spki", format: "pem" },
+	});
+	const [tested, commit] = ["a".repeat(40), "b".repeat(40)];
+	const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+	let granted: Record<string, string> = {};
+	spyOn(globalThis, "fetch").mockImplementation((async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname === "/app/installations/5/access_tokens") {
+			granted = JSON.parse(String(init?.body)).permissions;
+			return Response.json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+		}
+		const { query } = JSON.parse(String(init?.body));
+		if (query.includes("LandingComments")) {
+			const author = { __typename: "Bot", login: "gate" };
+			const body = landedComment("main", commit, tested, "https://example");
+			return Response.json({
+				data: { repository: { pullRequest: { comments: page([{ author, body, lastEditedAt: null }]) } } },
+			});
+		}
+		if (!query.includes("QueueChecks")) throw new Error(query);
+		// GitHub nulls each context the token cannot read and reports it as an error. The query selects no
+		// StatusContext fields, so a readable status is an empty object.
+		const contexts = [
+			{ permission: "statuses", node: {} },
+			{ permission: "checks", node: { name: QUEUE_CHECK, checkSuite: { app: { slug: "gate" } } } },
+		].map(({ permission, node }) => (granted[permission] === "read" ? node : null));
+		const errors = contexts.flatMap((node, index) =>
+			node
+				? []
+				: {
+						type: "FORBIDDEN",
+						path: ["repository", "object", "statusCheckRollup", "contexts", "nodes", index],
+						message: "Resource not accessible by integration",
+					},
+		);
+		return Response.json({
+			data: { repository: { object: { statusCheckRollup: { contexts: page(contexts as object[]) } } } },
+			...(errors.length ? { errors } : {}),
+		});
+	}) as typeof fetch);
+	const gh = await github(1, privateKey);
+	const reader = new GitHubReader({
+		fetch,
+		now: () => 0,
+		sleep: async () => undefined,
+		readToken: await gh.claimToken(5),
+		warn: () => undefined,
+		quota: "fail",
+	});
+	const row = { number: 4, state: "MERGED", headRefOid: commit, baseRefName: "main", mergeCommit: { oid: commit } };
+	expect(await landedHeads(reader, { owner: "example", repo: "project" }, row)).toEqual([tested, commit]);
 });

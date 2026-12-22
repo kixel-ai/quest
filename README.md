@@ -3937,7 +3937,7 @@ adds `queue_landings.commit`, which the refreshed views require. The first
 startup rewrites the legacy ledger and drops `otel_spans`, `breakages` and
 `transcripts`. Take a backup first. Fresh databases need no legacy migrations.
 
-Server administrators run `kixel-quest-sync-tree <owner/repo>` on the visibility server once per repository before webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue membership), and upstream claim refs that did not land. Enable Issues and Pull requests read permissions and issue, pull request, review and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
+Server administrators run `kixel-quest-sync-tree <owner/repo>` on the visibility server once per repository before webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest tree and root `flake.lock` pins, latest stable release, open issues, open PRs (including auto-merge and native queue membership), and upstream claim refs that did not land. Enable Checks, Commit statuses, Contents, Issues and Pull requests read permissions and issue, pull request, review and release events on the App first. Rerun the seed for existing repositories. The dashboard leaves the import count unknown until the complete listing arrives. Repositories with no branches still seed their issues.
 
 ### Engineering dashboard
 
