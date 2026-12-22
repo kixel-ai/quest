@@ -13,11 +13,14 @@ export function sampler(config: Config, signal: AbortSignal) {
 	const startedAt = Date.now();
 	let capturedAt = startedAt - 1;
 	const incarnation = randomUUID();
-	const boot =
-		process.platform === "linux" ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() : incarnation;
+	// Hashing with a secret keeps the boot ID, and device names a reader could guess, off the wire.
+	const secret =
+		process.platform === "linux" ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() : randomUUID();
+	const opaque = (input: string) => createHash("sha256").update(`${secret}:${input}`).digest("hex");
+	const boot = opaque("boot");
 	let sample = 0;
 	// Include the actual configured device, even when a deployment reassigns a public alias.
-	const deviceEpoch = (device: string) => boot + ":" + createHash("sha256").update(device).digest("hex");
+	const deviceEpoch = (device: string) => opaque("device:" + device);
 	const previous = new Map<string, HostSource>();
 	return async (): Promise<HostSnapshot> => {
 		// A correction can also happen between two reads of the same frame.
@@ -125,7 +128,7 @@ export function sampler(config: Config, signal: AbortSignal) {
 						: "process:" + start,
 			};
 		});
-		source("ci", "work", () => native.workload(config.cgroup, boot));
+		source("ci", "work", () => native.workload(config.cgroup, opaque));
 		for (const mount of config.mounts)
 			source("mount", mount.id, async () => (node ? (await node).mount(mount) : native.mount(mount)));
 		for (const service of config.services)

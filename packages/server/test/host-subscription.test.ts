@@ -39,8 +39,10 @@ test("the recorder never dials with an expired, writable or overbroad grant", ()
 		grant(config.grant, patch);
 		expect(() => subscriptionGrant(config)).toThrow();
 	}
-	grant(config.grant);
-	expect(subscriptionGrant(config).hosts).toEqual(["build"]);
+	for (const path of [golden.scope, golden.scope + "/**"]) {
+		grant(config.grant, { subscribe: [path] });
+		expect(subscriptionGrant(config).hosts).toEqual(["build"]);
+	}
 });
 
 test("Bun receives the latest authorized snapshot, reconnects on rotation and closes a quiet reader", async () => {

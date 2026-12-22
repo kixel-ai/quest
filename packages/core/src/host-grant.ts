@@ -22,6 +22,12 @@ export function hostCredential(path: string) {
 	}
 }
 
+/** The paths a claim names. Signers spell the prefix `foo` as `foo/**`, which grants the same subtree. */
+export function claimPaths(claim: unknown): string[] {
+	if (!Array.isArray(claim)) return [];
+	return claim.map((path) => p.text(path, "path").replace(/\/\*\*$/, ""));
+}
+
 /** Read a private relay credential. The relay verifies its signature, each caller checks its own scopes. */
 export function hostGrant(path: string, project: string) {
 	const token = hostCredential(path);

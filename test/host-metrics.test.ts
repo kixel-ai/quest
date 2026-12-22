@@ -1,7 +1,8 @@
 import { test, expect, setSystemTime } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { writeFileSync, unlinkSync, chmodSync, mkdirSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, unlinkSync, chmodSync, mkdirSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Snapshot } from "@moq/json";
 import { type Origin, Path } from "@moq/net";
@@ -47,12 +48,14 @@ test("strict config and single-project grant", () => {
 	const input = { host: "build", relay: "https://example.org/project", grant: path };
 	const config = hostConfig(input);
 	expect(() => readGrant(config)).toThrow();
-	for (const publication of ["hosts/other", "hosts/**", scope + "/**", ""]) {
+	for (const publication of ["hosts/other", "hosts/**", scope + "/**/**", ""]) {
 		grant(path, 2000000000, publication);
 		expect(() => readGrant(config)).toThrow();
 	}
-	grant(path, 2000000000);
-	expect(readGrant(config).expires).toBe(2000000000000);
+	for (const publication of [scope, scope + "/**"]) {
+		grant(path, 2000000000, publication);
+		expect(readGrant(config).expires).toBe(2000000000000);
+	}
 	if (process.platform !== "win32") {
 		chmodSync(path, 0o640);
 		expect(() => readGrant(config)).toThrow();
@@ -105,7 +108,7 @@ test.skipIf(process.platform !== "linux")("a replaced aggregate cgroup gets a ne
 		mkdirSync(path);
 		writeFileSync(join(path, "cpu.stat"), "usage_usec 1500000\n");
 		writeFileSync(join(path, "memory.current"), "1024\n");
-		return workload(path, "boot");
+		return workload(path, (identity) => identity);
 	}
 	const initial = measure();
 	expect(initial).toMatchObject({ kind: "ci", cpuSeconds: 1.5, memoryBytes: 1024 });
@@ -187,6 +190,10 @@ private_metric{cmd="secret"} 1
 	const slow = await consume(first.origin);
 	const initial = await slow();
 	expect(JSON.stringify(initial)).not.toMatch(/private|secret|sda|eth0/);
+	for (const device of ["sda", "eth0"])
+		expect(JSON.stringify(initial)).not.toContain(createHash("sha256").update(device).digest("hex"));
+	if (process.platform === "linux")
+		expect(JSON.stringify(initial)).not.toContain(readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim());
 	expect(source(initial, "disk").observation?.reading).toMatchObject({ readBytes: 100 });
 	const fast = await consume(first.origin);
 	const late = await fast((s) => s.sample >= initial.sample + 3);

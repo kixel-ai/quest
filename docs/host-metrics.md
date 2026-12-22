@@ -28,8 +28,8 @@ unknown fields. Here is a complete example.
 
 The grant file contains a raw signed JWT. On Unix it must belong to the
 service user with mode 0400 or 0600. For the example, set `root` to
-`example`, `publish` to exactly `["hosts/build"]` (no wildcard spelling)
-and `exp` to Unix seconds. The publisher checks these claims locally and
+`example`, `publish` to only `["hosts/build"]` (signers may spell it
+`hosts/build/**`, which means the same) and `exp` to Unix seconds. The publisher checks these claims locally and
 the relay verifies the signature. Replace the file atomically to rotate.
 The publisher checks every second and at expiry, disconnects on loss and
 waits for a valid grant. Change other settings by restarting.
@@ -82,6 +82,7 @@ Give a separate reader a subscribe-only JWT for the same project and path.
 Run this as a Bun script at the checkout root with dependencies installed.
 The publisher serves complete state on the timed `snapshot` track over
 MoQ Lite 07 on WebSocket. Each reader can skip directly to the newest frame.
+Start the publisher first; until it connects the read fails as `unroutable`.
 
 ```ts
 import { readFileSync } from "node:fs";
@@ -98,12 +99,14 @@ const session = await Connection.connect({
   consume: origin,
 });
 const request = origin.request(scope);
+// Fail instead of waiting when the relay refuses the grant.
+void session.closed.then(() => request.close());
 try {
   const broadcast = await request.broadcast();
   const reader = new Snapshot.Consumer({ track: broadcast.track("snapshot") });
   try {
     const frame = await reader.latest();
-    if (frame) console.log(parseHostSnapshot(frame.value, scope));
+    if (frame) console.log(JSON.stringify(parseHostSnapshot(frame.value, scope), null, 2));
   } finally {
     reader.close();
     broadcast.close();

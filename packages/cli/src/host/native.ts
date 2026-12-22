@@ -60,11 +60,11 @@ export function pressure(resource: string, epoch: string): HostReading | null {
 }
 
 /** Measure just the configured aggregate. Discard a sample spanning directory replacement. */
-export function workload(path: string | undefined, boot: string): HostReading | null {
+export function workload(path: string | undefined, opaque: (identity: string) => string): HostReading | null {
 	if (!path || process.platform !== "linux") return null;
 	const identity = () => {
 		const { dev, ino } = statSync(path, { bigint: true });
-		return `${boot}:${dev}:${ino}`;
+		return opaque(`cgroup:${dev}:${ino}`);
 	};
 	const epoch = identity();
 	const cpuSeconds = field(readFileSync(join(path, "cpu.stat"), "utf8"), /^usage_usec (\d+)$/m) / 1e6;

@@ -1,4 +1,4 @@
-import { hostGrant } from "@kixel-ai/quest-core/host-grant";
+import { claimPaths, hostGrant } from "@kixel-ai/quest-core/host-grant";
 import { isAbsolute } from "node:path";
 import { hostAlias, hostScope, resourceLimit } from "@kixel-ai/quest-protocol/host";
 import { parser } from "@kixel-ai/quest-protocol/parse";
@@ -95,7 +95,8 @@ export type Config = ReturnType<typeof hostConfig>;
 /** Check local scope and lifetime. Only the relay can verify the issuer's signature. */
 export function readGrant(config: Config) {
 	const { token, expires, claims } = hostGrant(config.grant, config.project);
-	if (!Array.isArray(claims.publish) || claims.publish.length !== 1 || claims.publish[0] !== config.scope)
+	const paths = claimPaths(claims.publish);
+	if (paths.length !== 1 || paths[0] !== config.scope)
 		throw new Error("expected a JWT with exp and only this host's publication scope");
 	return { token, expires };
 }

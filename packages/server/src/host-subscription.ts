@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { hostGrant } from "@kixel-ai/quest-core/host-grant";
+import { claimPaths, hostGrant } from "@kixel-ai/quest-core/host-grant";
 import { hostAlias, hostScope } from "@kixel-ai/quest-protocol/host";
 import { parser } from "@kixel-ai/quest-protocol/parse";
 import { Snapshot } from "@moq/json";
@@ -46,16 +46,16 @@ type Config = ReturnType<typeof historyConfig>;
 export function subscriptionGrant(config: Config) {
 	const { token, expires, claims } = hostGrant(config.grant, config.project);
 	const scopes = config.hosts.map(hostScope);
+	const paths = claimPaths(claims.subscribe);
 	if (
 		expires <= Date.now() ||
 		"publish" in claims ||
 		"get" in claims ||
-		!Array.isArray(claims.subscribe) ||
-		!claims.subscribe.length ||
-		!claims.subscribe.every((scope) => scopes.includes(scope))
+		!paths.length ||
+		!paths.every((path) => scopes.includes(path))
 	)
 		p.fail("subscribe-only grant");
-	const allowed = new Set(claims.subscribe as string[]);
+	const allowed = new Set(paths);
 	return {
 		token,
 		expires,
