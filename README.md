@@ -3268,13 +3268,19 @@ changes to agent rules and merge gates, and the review checkpoint before
 any acceptance. Later passes reuse locally saved choices for the exact
 statuses they cover. A fresh checkout uses
 the host's ingest token at `GET /ingest/review-decisions` with `repositoryId`,
-`number`, and `unrecorded=1`. The server verifies current push access before
-returning this PR's verified lists. `unrecorded=1` additionally returns
+`number`, `unrecorded=1`, and up to 100 comma-separated status node IDs in
+`statuses`. The server verifies current push access before returning this PR's
+verified lists and those recorded with the named statuses on the repository's
+other PRs, each with its PR's `number`. `unrecorded=1` additionally returns
 verified rows without a recorded list (other than `findings open`) as
 `decisions: null`. Deploy the server
 with migration 0062 before releasing CLIs with this reader to writer hosts. A
 missing endpoint reports HTTP 404.
-An explicit empty list only repeats an earlier hold. If a list is unavailable,
+A branch reused after its PR landed inherits that PR's statuses. A hold recorded
+on another PR that GitHub or the queue's landing comment shows landed is
+settled; one from an open or closed-unlanded PR is recovered as this PR's own.
+An explicit empty list only repeats an earlier hold, so it clears with the
+landed holds once no other remains. If a list is unavailable,
 the hold stays in place and the review reports
 `next stop: decision list incomplete`, naming each affected head and status.
 A `null` row matching a flagged hold's head and status marks it a historical

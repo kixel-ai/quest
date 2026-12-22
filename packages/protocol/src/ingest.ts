@@ -37,8 +37,11 @@ export type IngestKind = keyof typeof INGEST;
 /** The ingest endpoint answering `GET` with `{"repositories": ["owner/repo", ...]}`, the lowercase names it covers. */
 export const INGEST_REPOSITORIES = "/ingest/repositories";
 
-/** Writer-only verified decision lists for one repository ID and PR number. */
+/** Writer-only verified decision lists for one repository ID and PR number, plus any review statuses named. */
 export const REVIEW_DECISIONS = "/ingest/review-decisions";
+
+/** The most comma-separated `statuses` one {@link REVIEW_DECISIONS} request may name. */
+export const REVIEW_DECISION_STATUSES = 100;
 
 /** Successful merge picks for one repository, timed at the pick, before any retries. */
 export interface MergeUpload {

@@ -406,6 +406,8 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 	expect((await get(TOKEN, 1)).status).toBe(403);
 	expect((await get(TOKEN, QUEST_ID, 0)).status).toBe(400);
 	expect((await get(TOKEN, QUEST_ID, 73, "&unrecorded=0")).status).toBe(400);
+	for (const statuses of ["", "a,", "a'b", "a b", "a".repeat(129), Array(101).fill("a").join(",")])
+		expect((await get(TOKEN, QUEST_ID, 73, `&statuses=${encodeURIComponent(statuses)}`)).status).toBe(400);
 	const decisions = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];
 	const run = {
 		repository: "kixel-ai/quest",
@@ -444,17 +446,25 @@ test("only current writers recover verified decisions scoped to an admitted PR",
 	const response = await get(TOKEN);
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
 	expect(await response.json()).toEqual([
-		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
-		{ head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
+		{ number: 73, head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
+		{ number: 73, head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
 	]);
 	// Upgraded CLIs pass `unrecorded=1` to also see pre-upload verified rows.
 	const withHistorical = await get(TOKEN, QUEST_ID, 73, "&unrecorded=1");
 	expect(withHistorical.headers.get("Cache-Control")).toBe("no-store");
 	expect(await withHistorical.json()).toEqual([
-		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
-		{ head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
-		{ head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
+		{ number: 73, head: run.head, status: "old", decisions: null, coveredStatuses: [] },
+		{ number: 73, head: run.head, status: "propagated", decisions: [], coveredStatuses: ["propagated-status"] },
+		{ number: 73, head: run.head, status: "known", decisions, coveredStatuses: ["known-status"] },
 	]);
+	// Named statuses also find the repository's other PRs, for writers only and never an unverified post.
+	const named = `&statuses=${["other", "private", "absent", ...Array(97).fill("b".repeat(128))].join(",")}`;
+	expect(await (await get(TOKEN, QUEST_ID, 72, named)).json()).toEqual([
+		{ number: 74, head: run.head, status: "other", decisions, coveredStatuses: [] },
+	]);
+	expect(await (await get(TOKEN, QUEST_ID, 73, "&statuses=other")).json()).toHaveLength(3);
+	expect((await get(READER_TOKEN, QUEST_ID, 72, named)).status).toBe(403);
+	expect((await get(TOKEN, 1, 72, named)).status).toBe(403);
 });
 
 test("merge picks are explicit, admitted by name and ID, and replaced in pick order", async () => {
@@ -1737,9 +1747,11 @@ test("review-decisions?unrecorded=1 only adds non-open runs without recorded dec
 		expect(response.status).toBe(200);
 		return response.json();
 	};
-	expect(await get("")).toEqual([{ head: run.head, status: "open", decisions, coveredStatuses: ["open-status"] }]);
+	expect(await get("")).toEqual([
+		{ number: 75, head: run.head, status: "open", decisions, coveredStatuses: ["open-status"] },
+	]);
 	expect(await get("&unrecorded=1")).toEqual([
-		{ head: run.head, status: "old", decisions: null, coveredStatuses: [] },
-		{ head: run.head, status: "open", decisions, coveredStatuses: ["open-status"] },
+		{ number: 75, head: run.head, status: "old", decisions: null, coveredStatuses: [] },
+		{ number: 75, head: run.head, status: "open", decisions, coveredStatuses: ["open-status"] },
 	]);
 });

@@ -12,6 +12,7 @@ import {
 	INGEST,
 	INGEST_REPOSITORIES,
 	REVIEW_DECISIONS,
+	REVIEW_DECISION_STATUSES,
 	TASK_CACHE_EVENTS_PATH,
 	type FindingOutcome,
 	type HoldUpload,
@@ -287,6 +288,9 @@ function unavailable(path: string, error: unknown) {
 	return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
 }
 
+/** A GitHub node ID, bounded so that a full list fits an HTTP request line; no character needs escaping in ClickHouse. */
+const NODE_ID = /^[A-Za-z0-9_+/=-]{1,128}$/;
+
 async function reviewDecisions(request: Request, poster: Poster, config: IngestConfig) {
 	const params = new URL(request.url).searchParams;
 	const id = params.get("repositoryId") ?? "";
@@ -300,6 +304,9 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 	)
 		return refuse(400, "expected a repositoryId and PR number");
 	if (unrecorded !== null && unrecorded !== "1") return refuse(400, "expected unrecorded=1");
+	const statuses = params.get("statuses")?.split(",") ?? [];
+	if (statuses.length > REVIEW_DECISION_STATUSES || !statuses.every((status) => NODE_ID.test(status)))
+		return refuse(400, `expected at most ${REVIEW_DECISION_STATUSES} comma-separated status node IDs`);
 	const repository = Number(id);
 	const admitted = [...(await repositories(config.db)).values()].find((row) => row.repository_id === repository);
 	if (!admitted || poster.kind !== "token" || !poster.sender.githubId) return refuse(403, "writer access required");
@@ -319,6 +326,7 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 		return refuse(503, "GitHub could not confirm push access");
 	}
 	const rows = await query<{
+		number: number;
 		head: string;
 		status: string;
 		decisions: string;
@@ -326,18 +334,25 @@ async function reviewDecisions(request: Request, poster: Poster, config: IngestC
 		recorded: boolean;
 	}>(
 		config.db,
-		`SELECT head, review_status AS status, decisions, covered_statuses,
+		`SELECT number, head, review_status AS status, decisions, covered_statuses,
 			toBool(propagated OR decisions != '[]') AS recorded
 		FROM verified_review_runs FINAL
-		WHERE repository_id = {id:UInt64} AND number = {number:UInt32}
+		WHERE repository_id = {id:UInt64}
+		AND (number = {number:UInt32} OR review_status IN {statuses:Array(String)})
 		AND review_status IS NOT NULL
 		AND (recorded OR ({includeUnrecorded:Bool} AND outcome != 'findings open'))
 		ORDER BY ingested_at, review_status`,
-		{ param_id: id, param_number: number, param_includeUnrecorded: String(unrecorded === "1") },
+		{
+			param_id: id,
+			param_number: number,
+			param_includeUnrecorded: String(unrecorded === "1"),
+			param_statuses: `[${statuses.map((status) => `'${status}'`).join(",")}]`,
+		},
 	);
 	return json(
 		200,
-		rows.map(({ head, status, decisions, covered_statuses, recorded }) => ({
+		rows.map(({ number, head, status, decisions, covered_statuses, recorded }) => ({
+			number,
 			head,
 			status,
 			decisions: recorded ? JSON.parse(decisions) : null,

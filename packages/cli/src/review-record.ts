@@ -5,6 +5,7 @@ import {
 	matches,
 	parseReviewDecision,
 	REVIEW_DECISIONS,
+	REVIEW_DECISION_STATUSES,
 	type Repository,
 	REVIEW_MARK,
 	type ReviewedRun,
@@ -631,9 +632,11 @@ function reviewPull(
  */
 export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promise<boolean> {
 	const [owner, repo] = pull.repository.split("/");
-	const github = new GitHub(deps.github());
-	const data = await snapshot(github, { owner, repo }, pull.number);
-	return (await landedHeads(github, { owner, repo }, data)).length > 0;
+	return landed(new GitHub(deps.github()), { owner, repo }, pull.number);
+}
+
+async function landed(github: GitHub, repository: Repository, number: number): Promise<boolean> {
+	return (await landedHeads(github, repository, await snapshot(github, repository, number))).length > 0;
 }
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
@@ -725,7 +728,10 @@ export async function requirePosting(
 	return { repository: pull.repository, repositoryId: pull.repositoryId, number: pull.number };
 }
 
-/** Only a verified post for the same PR, status and head can account for a GitHub hold. */
+/**
+ * Only a verified post for the same status and head can account for a GitHub hold. A branch reused after its PR landed
+ * inherits that PR's holds, which the landing settled; an inherited hold of any other PR is recovered as the PR's own.
+ */
 async function recoverDecisions(
 	pull: ReviewPull,
 	repository: Repository,
@@ -734,14 +740,17 @@ async function recoverDecisions(
 ) {
 	const recovered: Flagged[] = [];
 	const historical = new Map<string, string>();
+	const unreadable = new Set<string>();
 	let holds: Map<string, string> | undefined;
 	let lookupFailed = false;
 	let released = false;
+	let settled = false;
 	const requested = new Set(reviewed.releaseMissingUpload);
 	const releases = new Map<string, string>();
 	try {
 		const history = await flaggedDecisions(pull.reader, { ...repository, number: pull.number, base: pull.base });
 		holds = history.holds;
+		const statuses = [...holds.keys()];
 		const flagged = holds.size > 0;
 		for (const id of reviewed.decisionStatuses ?? []) holds.delete(id);
 		if (!holds.size) {
@@ -753,30 +762,65 @@ async function recoverDecisions(
 			return;
 		}
 		const target = requireIngest(deps.env);
-		const params = new URLSearchParams({
-			repositoryId: String(pull.repositoryId),
-			number: String(pull.number),
-			unrecorded: "1",
-		});
-		const response = await ingestGet(target, REVIEW_DECISIONS + "?" + params, deps.fetch, 5000);
-		const rows: unknown = await response.json();
-		if (!Array.isArray(rows)) throw new Error("invalid decision response");
+		const rows: ObjectValue[] = [];
+		for (let i = 0; i < statuses.length; i += REVIEW_DECISION_STATUSES) {
+			const params = new URLSearchParams({
+				repositoryId: String(pull.repositoryId),
+				number: String(pull.number),
+				unrecorded: "1",
+				statuses: statuses.slice(i, i + REVIEW_DECISION_STATUSES).join(","),
+			});
+			const response = await ingestGet(target, REVIEW_DECISIONS + "?" + params, deps.fetch, 5000);
+			const page: unknown = await response.json();
+			if (!Array.isArray(page)) throw new Error("invalid decision response");
+			rows.push(...page.map(object));
+		}
+		const landings = new Map<number, Promise<boolean>>();
+		/** Whether the row's PR is another one that landed, or null when GitHub cannot say. */
+		const landedElsewhere = async (row: ObjectValue): Promise<boolean | null> => {
+			// An older server names no PR and returns only this one's rows.
+			if (row.number === undefined || row.number === pull.number) return false;
+			const number = Number(row.number);
+			if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid decision PR number");
+			let landing = landings.get(number);
+			if (!landing) landings.set(number, (landing = landed(pull.reader, repository, number)));
+			try {
+				return await landing;
+			} catch (error) {
+				if (requested.size) throw error;
+				deps.warn(
+					`cannot tell whether PR #${number}, which recorded ${String(row.status)}, landed: ${String(error)}`,
+				);
+				return null;
+			}
+		};
 		const covered = new Set<string>();
-		for (const value of rows) {
-			const row = object(value);
+		const closed = new Set<string>();
+		for (const row of rows) {
 			const status = string(row.status);
 			const head = string(row.head);
+			const held = holds.get(status) === head;
+			const elsewhere = held || history.acceptances.get(status) === head ? await landedElsewhere(row) : false;
+			if (elsewhere === null) {
+				if (held) unreadable.add(status);
+				continue;
+			}
 			if (
 				history.acceptances.get(status) === head &&
 				Array.isArray(row.decisions) &&
 				row.coveredStatuses !== undefined
 			) {
 				if (!Array.isArray(row.coveredStatuses)) throw new Error("invalid covered statuses");
-				for (const id of row.coveredStatuses) covered.add(string(id));
+				for (const id of row.coveredStatuses) (elsewhere ? closed : covered).add(string(id));
 			}
-			if (holds.get(status) !== head) {
+			if (!held) {
 				if (requested.has(status))
 					throw new ReviewInputError(`cannot release ${status}: a verified upload already exists`);
+				continue;
+			}
+			if (elsewhere) {
+				holds.delete(status);
+				settled = true;
 				continue;
 			}
 			if (row.decisions === null) {
@@ -791,14 +835,17 @@ async function recoverDecisions(
 			holds.delete(status);
 			historical.delete(status);
 		}
+		// The landing also settled the missing uploads its PR released.
+		for (const id of closed) if (!historical.has(id) && !unreadable.has(id)) holds.delete(id);
 		// A late upload takes precedence over a release, including a historical record.
 		for (const id of covered) {
-			if (!historical.has(id) && holds.delete(id)) released = true;
+			if (!historical.has(id) && !unreadable.has(id) && holds.delete(id)) released = true;
 		}
 	} catch (error) {
 		// With no known hold, an unreadable history must still prevent publishing a plain pass.
 		if (requested.size || (!holds && !reviewed.decisions?.length)) throw error;
 		lookupFailed = true;
+		settled = false;
 		deps.warn(`cannot recover review decisions: ${String(error)}`);
 	}
 	if (recovered.length) reviewed.decisions = mergeDecisions(reviewed.decisions ?? [], recovered);
@@ -808,11 +855,18 @@ async function recoverDecisions(
 		releases.set(status, holds.get(status)!);
 		holds.delete(status);
 	}
-	if (!holds || holds.size || (!reviewed.decisions?.length && !requested.size && !released)) {
+	const empty = !reviewed.decisions?.length && !requested.size && !released;
+	// Any empty list left only repeated the holds a landing settled, so nothing still waits on the maintainer.
+	if (holds?.size === 0 && empty && settled) return;
+	if (!holds || holds.size || empty) {
 		const missing: UnrecoveredDecisionHold[] = [];
 		if (holds) {
 			for (const [status, head] of holds) {
-				const cause = historical.has(status) ? "historical" : lookupFailed ? "unreadable" : "missing";
+				const cause = historical.has(status)
+					? "historical"
+					: lookupFailed || unreadable.has(status)
+						? "unreadable"
+						: "missing";
 				missing.push({ head, status, cause });
 			}
 		}

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
 import { parseReviews } from "../packages/core/src";
+import { landedComment } from "../packages/github/src/claims";
 import { flushReviews } from "../packages/cli/src/review-queue";
 import { FINDING, KIXEL, fakes, git, write, quest, questFrom, setup } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
@@ -335,7 +336,7 @@ fakes("a fresh checkout recovers multiple rounds from a moved acceptance and rep
 	expect(unsupported.stdout).toContain("decision list incomplete");
 	expect(unsupported.stdout).toContain(`unreadable verified upload(s): ${head} (SC_2)`);
 	expect(unsupported.stderr).toContain(
-		"/ingest/review-decisions?repositoryId=3001&number=7&unrecorded=1 answered HTTP 404",
+		"/ingest/review-decisions?repositoryId=3001&number=7&unrecorded=1&statuses=SC_2 answered HTTP 404",
 	);
 	expect(writes.posts.at(-1)!.runs[0]!.decisions).toEqual([]);
 	forget();
@@ -352,7 +353,7 @@ fakes("a fresh checkout recovers multiple rounds from a moved acceptance and rep
 			.sort(),
 	).toEqual(["First", "Second"]);
 	expect(JSON.parse(result.stdout).next).toContain("next done");
-	expect(reads.at(-1)).toBe("?repositoryId=3001&number=7&unrecorded=1");
+	expect(reads.at(-1)).toBe("?repositoryId=3001&number=7&unrecorded=1&statuses=SC_4%2CSC_3%2CSC_2");
 	const count = reads.length;
 	stubEnv("FAKE_REPLY", PASS);
 	outage = 503;
@@ -535,4 +536,169 @@ fakes("a maintainer can release only named missing uploads with an attested reas
 	expect((await run()).stdout).toContain("pick,second src/lib.ts:1 Choose");
 	forget();
 	expect((await run()).stdout).toContain("pick,second src/lib.ts:1 Choose");
+});
+
+/** PR 7 flags a decision, then PR 8 reuses its branch from a fresh checkout. `lookup` changes what the reads answer. */
+async function reusedBranch() {
+	const { repo } = setup();
+	const pull: FakePull = { number: 7, body: "## Models\n\n- Size: M\n" };
+	const writes = onGitHub(repo, [pull]);
+	writes.permissions.acme = "write";
+	const run = (...args: string[]) => questFrom(undefined, "--root", repo, "review", ...args);
+	const forget = () => rmSync(join(repo, ".git", "quest", "review"), { recursive: true, force: true });
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({
+			...JSON.parse(PASS),
+			decisions: [{ file: "src/lib.ts", line: 1, title: "Inherited", body: "Choose." }],
+		}),
+	);
+	expect((await run()).code).toBe(0);
+	const status = writes.posts[0]!.runs[0]!.status!;
+	const head = git(repo, "rev-parse", "HEAD");
+	const landing = "a".repeat(40);
+	const lookup = {
+		recording: "merged" as "merged" | "queued" | "open" | "closed" | "unreadable",
+		outage: false,
+		row: (row: Record<string, unknown>): Record<string, unknown> | null => row,
+	};
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		const url = new URL(input);
+		if (url.pathname === "/ingest/review-decisions") {
+			if (lookup.outage) return busy(404);
+			const statuses = url.searchParams.get("statuses")!.split(",");
+			return Response.json(
+				writes.posts
+					.flatMap((post) => post.runs)
+					.filter(
+						(r) =>
+							r.status &&
+							(r.number === Number(url.searchParams.get("number")) || statuses.includes(r.status)),
+					)
+					.map(({ number, head, status, decisions, coveredStatuses }) =>
+						lookup.row({
+							number,
+							head,
+							status,
+							decisions: decisions ?? null,
+							coveredStatuses: coveredStatuses ?? [],
+						}),
+					)
+					.filter((row) => row !== null),
+			);
+		}
+		const { query, variables } = url.pathname === "/graphql" ? JSON.parse(String(init?.body)) : {};
+		if (variables?.number !== 7 && !query?.includes("query LandingBase(")) return github(input, init);
+		const result = (repository: object) => Response.json({ data: { repository } });
+		if (query.includes("query ReviewPull(")) {
+			if (lookup.recording === "unreadable") return busy(404);
+			return result({
+				nameWithOwner: "acme/widget",
+				pullRequest: {
+					number: 7,
+					state: { merged: "MERGED", open: "OPEN", queued: "CLOSED", closed: "CLOSED" }[lookup.recording],
+					headRefOid: head,
+					baseRefName: "main",
+					mergeCommit: lookup.recording === "merged" ? { oid: landing } : null,
+				},
+			});
+		}
+		if (query.includes("query LandingComments(")) {
+			const nodes =
+				lookup.recording === "queued"
+					? [
+							{
+								body: landedComment("main", landing, head, "https://example.test"),
+								lastEditedAt: null,
+								author: { __typename: "Bot", login: "kixel-quest" },
+							},
+						]
+					: [];
+			return result({ pullRequest: { comments: { nodes, pageInfo: { hasNextPage: false } } } });
+		}
+		if (query.includes("query LandingBase("))
+			return result({ ref: { compare: { status: "BEHIND", headTarget: { oid: landing } } } });
+		return github(input, init);
+	});
+	forget();
+	pull.number = 8;
+	stubEnv("FAKE_REPLY", PASS);
+	return { run, forget, writes, lookup, status, head, last: () => writes.statuses.at(-1)?.description };
+}
+
+fakes("a reused branch settles decisions its landed PR recorded, however it landed", async () => {
+	const { run, forget, writes, lookup, last } = await reusedBranch();
+	for (const recording of ["merged", "queued"] as const) {
+		lookup.recording = recording;
+		forget();
+		// Twice, since a later pass from the same checkout walks the same inherited status again.
+		for (let pass = 0; pass < 2; pass++) {
+			const result = await run();
+			expect(result.code, result.stderr).toBe(0);
+			expect(result.stdout).toContain("next done");
+			expect(result.stdout).not.toContain("Inherited");
+			expect(last()).toBe("Review: passed");
+			expect(writes.posts.at(-1)?.runs[0] ?? {}).not.toHaveProperty("coveredStatuses");
+		}
+	}
+	// The landed PR settles even a review from before decisions were uploaded.
+	lookup.row = (row) => ({ ...row, decisions: null });
+	forget();
+	expect((await run()).stdout).toContain("next done");
+	expect(last()).toBe("Review: passed");
+});
+
+fakes("an empty hold from a failed lookup clears once its landed PR settles, in any checkout", async () => {
+	for (const fresh of [false, true]) {
+		const { run, forget, writes, lookup, last } = await reusedBranch();
+		lookup.outage = true;
+		expect((await run()).stdout).toContain("decision list incomplete");
+		expect(last()).toBe("Review: passed, decisions");
+		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({ number: 8, decisions: [] });
+		lookup.outage = false;
+		if (fresh) forget();
+		const result = await run();
+		expect(result.stdout, result.stderr).toContain("next done");
+		expect(last()).toBe("Review: passed");
+	}
+});
+
+fakes("a reused branch recovers decisions from a PR that did not land", async () => {
+	const { run, forget, writes, lookup, last } = await reusedBranch();
+	for (const recording of ["open", "closed"] as const) {
+		lookup.recording = recording;
+		forget();
+		const result = await run();
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stdout).toContain("pick,second src/lib.ts:1 Inherited");
+		expect(last()).toBe("Review: passed, decisions");
+		expect(writes.posts.at(-1)!.runs[0]!.decisions).toHaveLength(1);
+	}
+});
+
+fakes("a reused branch keeps a hold no landed PR verifiably recorded", async () => {
+	const { run, forget, lookup, status, head, last } = await reusedBranch();
+	const row = lookup.row;
+	const held = async (cause: string) => {
+		forget();
+		const result = await run();
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stdout).toContain(`decision list incomplete`);
+		expect(result.stdout).toContain(`${cause} verified upload(s): ${head} (${status})`);
+		expect(last()).toBe("Review: passed, decisions");
+		return result;
+	};
+	lookup.row = (each) => (each.status === status ? null : each);
+	await held("missing");
+	lookup.row = (each) => (each.status === status ? { ...each, head: "b".repeat(40) } : each);
+	await held("missing");
+	lookup.row = row;
+	lookup.recording = "unreadable";
+	expect((await held("unreadable")).stderr).toContain(`cannot tell whether PR #7, which recorded ${status}, landed`);
+	// Those passes left only empty holds, so the landing clears them all.
+	lookup.recording = "merged";
+	forget();
+	expect((await run()).stdout).toContain("next done");
+	expect(last()).toBe("Review: passed");
 });
