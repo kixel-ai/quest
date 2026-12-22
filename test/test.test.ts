@@ -2272,6 +2272,175 @@ test.if(posix)("Cargo config cache keys travel across checkouts and distinguish 
 	expect((await go(join(second, "nested"), alias)).stderr).toContain("quest: cached (hit) test\n");
 });
 
+/** `--explain-key` output as each line's hash or reason by its unit and part. */
+const explained = (out: { stdout: string }) =>
+	Object.fromEntries(
+		out.stdout
+			.trimEnd()
+			.split("\n")
+			.map((line) => {
+				const [unit, part, ...rest] = line.split(" ");
+				return [`${unit} ${part}`, rest.join(" ")];
+			}),
+	);
+
+test.if(posix)(
+	"explain-key names the part of the key that changed, running nothing and printing no value",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": `[setup.gen]\nrun = "echo generated"\ninputs = ["schema"]\n
+[tests.later]\ntier = "pr"\nrun = "echo later"\nafter = ["gen"]\npaths = ["src/"]\n
+[tests.test]\ntier = "pr"\nrun = "echo tested"\npaths = ["src/"]\npass = ["CARGO_HOME"]\nenvironment = { MODE = "hidden-mode" }\n`,
+			"src/a": "hidden-a",
+			schema: "hidden-schema",
+		});
+		const home = tempDir();
+		write(home, { "config.toml": "[net]\nretry = 2\n" });
+		const base: NodeJS.ProcessEnv = { XDG_CACHE_HOME: tempDir(), CARGO_HOME: home, NEXTEST_PROFILE: "hidden-one" };
+		const explain = async (env = base, name = "test") => {
+			const out = await runIn(dir, { all: true, explainKey: name }, env);
+			expect(out.code, out.stderr).toBe(0);
+			expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+			expect(out.stdout + out.stderr).not.toMatch(/hidden|retry|echo/);
+			return explained(out);
+		};
+		const first = await explain();
+		expect(existsSync(join(base.XDG_CACHE_HOME!, "quest", "tasks"))).toBe(false);
+		expect(Object.keys(first)).toEqual(
+			[
+				...["digest", "version", "system", "cpu", "shell", "run", "environment"],
+				...["variables", "variables:NEXTEST_PROFILE", "variables:RUSTFLAGS"],
+				...["cargoConfig", "cargoConfig:home:config.toml", "junit", "metrics", "unit", "files", "after"],
+			].map((part) => `test ${part}`),
+		);
+		expect(first["test cpu"]).toBe("unset");
+
+		// A real run records its pass under the digest explained.
+		const run = await runIn(dir, { only: ["test"], all: true, cache: true }, base);
+		expect(run.code, run.stderr).toBe(0);
+		expect(cachedKeys(base)).toEqual([first["test digest"]!]);
+
+		const changed = (next: Record<string, string>, from = first) =>
+			[...new Set([...Object.keys(from), ...Object.keys(next)])].filter((part) => from[part] !== next[part]);
+		expect(changed(await explain())).toEqual([]);
+		expect(changed(await explain({ ...base, NEXTEST_PROFILE: "hidden-two" }))).toEqual([
+			"test digest",
+			"test variables",
+			"test variables:NEXTEST_PROFILE",
+		]);
+		for (const [root, path, text, restored, parts] of [
+			[dir, "src/a", "hidden-b", "hidden-a", ["files"]],
+			[
+				home,
+				"config.toml",
+				"[net]\nretry = 3\n",
+				"[net]\nretry = 2\n",
+				["cargoConfig", "cargoConfig:home:config.toml"],
+			],
+		] as const) {
+			write(root, { [path]: text });
+			expect(changed(await explain())).toEqual(["digest", ...parts].map((part) => `test ${part}`));
+			write(root, { [path]: restored });
+		}
+		const later = await explain(base, "later");
+		write(dir, { schema: "hidden-new" });
+		expect(changed(await explain(base, "later"), later)).toEqual(["later digest", "later after"]);
+		expect(changed(await explain())).toEqual([]);
+		write(dir, { ".cargo/config.toml": '[env]\nTOKEN = "hidden-token"\n' });
+		expect(changed(await explain())).toEqual([
+			"test digest",
+			"test cargoConfig",
+			"test cargoConfig:repo:config.toml",
+		]);
+	},
+);
+
+test.if(posix)("explain-key gives a Cargo selection one key, with each crate's digest", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": "",
+		"Cargo.lock": "",
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"quest.toml": `[tests.rs]\ntier = "pr"\nworkspace = "cargo"\nrun = "echo ran"\n`,
+	});
+	writeFileSync(join(dir, ".git", "stub-metadata.json"), metadata(dir, { a: {}, b: {} }));
+	const digests = async (options: Partial<TestOptions>) => {
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const out = await runIn(dir, { explainKey: "rs", ...options }, env);
+		expect(out.code, out.stderr).toBe(0);
+		const { "rs digest": batch, ...rest } = explained(out);
+		const units = Object.entries(rest).filter(([part]) => part.endsWith(" digest"));
+		expect(batch).toMatch(/^[0-9a-f]{64}$/);
+		expect((await runIn(dir, { cache: true, ...options }, env)).code).toBe(0);
+		expect(cachedKeys(env).sort()).toEqual(units.map(([, hash]) => hash).sort());
+		return units.map(([part]) => part);
+	};
+	expect(await digests({ all: true })).toEqual(["rs:a digest", "rs:b digest"]);
+	expect(await digests({ units: new Set(["b"]) })).toEqual(["rs:b digest"]);
+});
+
+test.if(posix)("explain-key says why a task is uncached, and refuses an unknown one", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": [
+			'[setup.gen]\nrun = "echo ran"\n',
+			'[setup.both]\nrun = "echo ran"\nenvironment = { CARGO_RESOLVER_LOCKFILE_PATH = "x" }\n',
+			task("host", "echo ran"),
+			'[tests.off]\ntier = "pr"\nrun = "echo ran"\ncache = false\n',
+			'[tests.night]\ntier = "nightly"\nrun = "echo ran"\n',
+			'[tests.week]\ntier = "weekly"\nrun = "echo ran"\n',
+			'[tests.bench]\ntier = "pr"\nrun = "echo ran"\nmetrics = "bench.json"\n',
+			'[tests.first]\ntier = "pr"\nrun = "echo ran"\n',
+			'[tests.second]\ntier = "pr"\nrun = "echo ran"\nafter = ["first"]\n',
+			'[tests.behind]\ntier = "pr"\nrun = "echo ran"\nafter = ["host"]\n',
+			'[tests.locked]\ntier = "pr"\nrun = "echo ran"\nenvironment = { CARGO_RESOLVER_LOCKFILE_PATH = "x" }\n',
+		].join("\n"),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	for (const [name, reason, keyed] of [
+		["gen", "it is a setup step, which is never cached", true],
+		["host", "it runs without Nix, which pins none of its tools", false],
+		["off", "it sets cache = false", true],
+		["night", "it is a nightly test that does not set cache = true", true],
+		["week", "it is a weekly test, which is never cached", true],
+		["bench", "it declares metrics and does not set cache = true", true],
+		["first", "second runs after it and it does not set cache = true", true],
+		["behind", "it runs after host, whose inputs no digest names", false],
+		["locked", "it uses a Cargo lockfile override", false],
+	] as const) {
+		const out = await runIn(dir, { all: true, explainKey: name }, env);
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+		const lines = explained(out);
+		expect(lines[`${name} uncached`]).toBe(reason);
+		// Its digest still enters those of the tasks after it.
+		expect(`${name} digest` in lines, name).toBe(keyed);
+	}
+	const both = await runIn(dir, { all: true, explainKey: "both" }, env);
+	expect(both.stdout).toBe(
+		"both uncached it is a setup step, which is never cached\nboth uncached it uses a Cargo lockfile override\n",
+	);
+	await expect(runIn(dir, { all: true, explainKey: "nope" }, env)).rejects.toThrow(
+		"declares no test or setup step named nope",
+	);
+
+	const cli = async (...args: string[]) => {
+		let stderr = "";
+		const code = await main(["--root", dir, "test", "--explain-key", "off", ...args], {
+			stdout: () => {},
+			stderr: (text) => void (stderr += text),
+		});
+		return { code, stderr };
+	};
+	for (const args of [["--query"], ["--only", "off"], ["--no-cache"]]) {
+		const out = await cli(...args);
+		expect(out.code).not.toBe(0);
+		expect(out.stderr).toContain("cannot be used with");
+	}
+});
+
 test.if(posix)("path-free link arguments in a Cargo config keep cache passes portable across checkouts", async () => {
 	// moq-dev/moq's Android flags: library names and operand-free linker switches name no file.
 	const android =

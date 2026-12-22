@@ -113,6 +113,8 @@ export interface TestOptions {
 	phases: boolean;
 	/** Print the picked tasks as JSON instead of running them. */
 	query: boolean;
+	/** Print the hash of each part of this task's cache key instead of running anything; stands in for `only`. */
+	explainKey?: string;
 	/** The directory to copy each task's JUnit XML and metrics into, or undefined. */
 	report: string | undefined;
 	/** Take and record cached passes; false bypasses both local and remote caches. */
@@ -421,6 +423,9 @@ const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "CARG
  */
 const CARRIED_VARIABLES = [...SHELL_STABLE_VARIABLES, ...SHELL_LIVE_VARIABLES];
 
+/** Why a task outside Nix is uncached: nothing pins the host's tools. */
+const WITHOUT_NIX = "it runs without Nix, which pins none of its tools";
+
 /** Whether `name` is `CI`, which a task with `ci = false` never gets; Windows ignores case. */
 const isCi = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name) === "CI";
 
@@ -488,8 +493,53 @@ function changes(top: string, ref: string): { base: string; changed: string[] } 
 	return { base, changed: [...changed].sort() };
 }
 
-/** Run, or with `query` print, the tasks `options` picks, returning the exit status. */
+/** Everything a cache group's digest names, in the order it is hashed; a part left undefined stays out of the digest. */
+interface KeyMaterial {
+	version: number;
+	system: string;
+	cpu: string[] | undefined;
+	shell: string;
+	run: string;
+	environment: [string, string][];
+	variables: [string, string][];
+	cargoConfig: Exclude<CargoConfigs, { uncached: string }>;
+	junit: string | null;
+	metrics: string | null;
+	unit: unknown;
+	files: string[][];
+	after: (string | null)[];
+}
+
+/** Why quest.toml leaves `task` out of the cache, given the manifest's other `tasks`. */
+function uncachedTask(task: ManifestTask, tasks: ManifestTask[]): string {
+	if (task.kind === "setup") return "it is a setup step, which is never cached";
+	if (!task.nix) return WITHOUT_NIX;
+	if (task.tier === "weekly") return "it is a weekly test, which is never cached";
+	if (task.tier === "nightly") return "it is a nightly test that does not set cache = true";
+	if (task.metrics !== null) return "it declares metrics and does not set cache = true";
+	const later = tasks.find((each) => each.after.includes(task.name));
+	if (later !== undefined) return `${later.name} runs after it and it does not set cache = true`;
+	return "it sets cache = false";
+}
+
+/** One line per part of a cache key, `<name> <part> <hash>`, naming variables and Cargo configs but no value. */
+function explainKey(name: string, key: { digest: string; material: KeyMaterial }): string {
+	const lines = [["digest", key.digest]];
+	for (const [part, value] of Object.entries(key.material)) {
+		lines.push([part, value === undefined ? "unset" : digest(value)]);
+		if (part === "variables")
+			for (const [variable, text] of key.material.variables) lines.push([`${part}:${variable}`, digest(text)]);
+		if (part === "cargoConfig")
+			for (const [origin, ...config] of key.material.cargoConfig)
+				lines.push([`${part}:${origin}`, digest(config)]);
+	}
+	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
+}
+
+/** Run, or with `query` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
+	const explained = options.explainKey;
+	if (explained !== undefined) options = { ...options, only: [explained] };
 	if (!options.query) {
 		const host = nativeOs();
 		const foreign = options.os.filter((os) => os !== host);
@@ -547,7 +597,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		return 0;
 	}
 	// An opted-in host logs what the run used and what caching and the diff saved it.
-	const consent = hostMetricsConsent(io.env);
+	const consent = explained === undefined ? hostMetricsConsent(io.env) : undefined;
 	const capture = consent !== undefined;
 	/** Each unit's record for the cache-savings log, by unit. */
 	const savings = new Map<Unit, UnitSaving>();
@@ -612,7 +662,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (problem !== null) throw new Error(problem);
 	const local = options.cache && options.localCache !== false;
 	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
-	const caching = (local || remote) && tasks.some((task) => task.cache);
+	const caching = explained !== undefined || ((local || remote) && tasks.some((task) => task.cache));
 	// No child process, cached or not, can read the cache token or mint an Actions OIDC token.
 	const taskEnv = taskCacheEnvironment(io.env);
 	delete taskEnv.QUEST_NIGHTLY_CHECKPOINT;
@@ -623,7 +673,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const fingerprint = new Set<string>();
 	if (caching)
 		for (const task of [...tasks].reverse())
-			if (task.cache || fingerprint.has(task.name)) {
+			if (task.cache || task.name === explained || fingerprint.has(task.name)) {
 				fingerprint.add(task.name);
 				for (const before of task.after) fingerprint.add(before);
 			}
@@ -827,7 +877,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				`crate ${unit.member!.name}'s package ID holds whitespace, which QUEST_CARGO_PACKAGES cannot pass: ${(unit.member as CargoCrate).id}`,
 			);
 
-	const cache = caching && local ? taskCache(io.env) : null;
+	const cache = caching && local && explained === undefined ? taskCache(io.env) : null;
 	const lookups = new Map<Unit, { digest: string; lookedUpAt: string }>();
 	const noteLookup = (groups: Unit[][]) => {
 		if (!capture) return;
@@ -854,7 +904,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				group: Unit[],
 				files: TreeFile[],
 				prior: Map<Unit, string | null>,
-		  ) => { digest: string } | { uncached: string })
+		  ) => { digest: string; material: KeyMaterial } | { uncached: string })
 		| null = null;
 	/** The working tree as the run read it at its start, which every digest names. */
 	let tree: Tree | null = null;
@@ -886,7 +936,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					uncached: `cargo metadata lists no crate at ${[...new Set(unlisted)].join(", ")}, a path dependency it may build`,
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
-			if (!task.nix) return { uncached: "it runs without Nix, which pins none of its tools" };
+			if (!task.nix) return { uncached: WITHOUT_NIX };
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 			// pass list's, then its environment table's.
 			const shell = shells.get(task.devShell)!;
@@ -909,7 +959,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				if (!cargoInputs.has(files)) cargoInputs.set(files, new Map());
 				cargoInputs.get(files)!.set(task.devShell, cargoGraph);
 			}
-			const key = digest({
+			const material: KeyMaterial = {
 				// The Cargo batch key supersedes the per-crate key without invalidating other task caches.
 				version: isCargo ? 8 : 7,
 				system: `${process.arch}-${process.platform}`,
@@ -930,8 +980,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						: { kind: task.workspace, name: member.name, packages: member.packages, manifest: null },
 				files: files.filter((file) => read.has(file)).map(fileKey),
 				after,
-			});
-			return { digest: key };
+			};
+			return { digest: digest(material), material };
 		};
 		tree = treeFiles(top);
 		const digests = new Map<Unit, string | null>();
@@ -942,13 +992,29 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				unit.digest = "digest" in key ? key.digest : null;
 				digests.set(unit, unit.digest);
 			}
-			if (!group[0]!.task.cache) continue;
+			const { task } = group[0]!;
+			if (task.name === explained) {
+				const name = task.workspace === "cargo" ? task.name : group[0]!.name;
+				// An uncached task's digest still enters those of the tasks after it, so its parts print too, or why it has none.
+				const reasons = new Set<string>();
+				if (!task.cache) reasons.add(uncachedTask(task, manifest.tasks));
+				if ("uncached" in key) reasons.add(key.uncached);
+				for (const reason of reasons) io.stdout(`${name} uncached ${reason}\n`);
+				if ("digest" in key) {
+					io.stdout(explainKey(name, key));
+					if (task.workspace === "cargo")
+						for (const unit of group) io.stdout(`${unit.name} digest ${cacheKey(unit)}\n`);
+				}
+				continue;
+			}
+			if (!task.cache) continue;
 			if ("uncached" in key) {
 				for (const unit of group) io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
 				continue;
 			}
 			cached.push(group);
 		}
+		if (explained !== undefined) return 0;
 		// Every disk lookup at once, each group's units included.
 		if (cache !== null) noteLookup(cached);
 		const found =

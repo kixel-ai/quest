@@ -539,7 +539,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
 				"--query prints the picked tasks as JSON for a CI runner's matrix and runs nothing: " +
 				"{include: [{task, os, tier, tags, after, nix, capabilities, caches}]}, one entry per task and operating " +
-				"system (tier is null for a setup step), each picking its own tasks and what they run after.",
+				"system (tier is null for a setup step), each picking its own tasks and what they run after.\n\n" +
+				"--explain-key prints <unit> <part> <hash> lines for a task's cache key, including one per keyed " +
+				"variable and Cargo config, to diff between hosts whose passes do not match, and <unit> uncached " +
+				"<reason> for each reason it is not cached. It runs no task, reads no pass, and prints no value.",
 		)
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
 		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
@@ -580,6 +583,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--fail-fast", "Stop every running task once one fails")
 		.option("--no-phases", "On a pr or gate run, start main-phase tasks without waiting for the fast phase")
 		.option("--query", "Print the picked tasks as JSON instead of running them")
+		.addOption(
+			new Option(
+				"--explain-key <task>",
+				"Print a hash of each part of this task's cache key instead of running it",
+			).conflicts(["query", "only", "tag", "unitsEmpty", "report", "cache"]),
+		)
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
 		.option("--no-remote-cache", "Use only this user's disk cache")
@@ -597,6 +606,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				failFast?: boolean;
 				phases: boolean;
 				query?: boolean;
+				explainKey?: string;
 				report?: string;
 				cache: boolean;
 				localCache: boolean;
@@ -615,6 +625,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						failFast: options.failFast ?? false,
 						phases: options.phases,
 						query: options.query ?? false,
+						explainKey: options.explainKey,
 						report: options.report,
 						cache: options.cache,
 						localCache: options.localCache,

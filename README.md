@@ -1822,6 +1822,7 @@ quest test --no-cache                      # run every test, taking no cached pa
 quest test --no-remote-cache               # use only this user's disk cache
 quest test --no-local-cache                # use only remote cache reads
 quest test --tier gate --query --os linux --os macos   # a runner's matrix
+quest test --explain-key test --all        # a hash of each part of its cache key
 ```
 
 By default `quest test` diffs the working tree, untracked files included, against the
@@ -2154,6 +2155,15 @@ submodules hashes the tree again, since a submodule's commit can move with
 nothing it `lstat`s changing. A task
 reading a submodule with uncommitted changes runs uncached, as do the tasks
 after it.
+
+When two hosts miss each other's passes, run `quest test --explain-key <task>`
+on each and `diff` the output. Without running a task or reading a pass, it
+prints `<unit> <part> <hash>` for the digest and each part of it, with a line
+for each keyed variable (`variables:RUSTFLAGS`) and Cargo configuration file
+(`cargoConfig:home:config.toml`), and `<unit> uncached <reason>` for each reason
+it is not cached. When `after` differs, explain the tasks it runs after. Pass `--all`
+or the same `--unit`s on both, since a Cargo batch's digest covers its
+selection. It prints no value, but a short one can be guessed from its hash.
 
 The digest leaves out `QUEST_TIER` and `QUEST_BASE`, so a pass holds across
 tiers and rebases; a task whose outcome depends on either sets `cache = false`.
