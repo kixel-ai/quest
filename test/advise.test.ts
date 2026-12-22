@@ -1,42 +1,41 @@
+import { afterEach, expect, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { afterEach, expect, test, vi } from "bun:test";
-
 import {
 	type Advice,
-	type Advising,
 	AdviseBusyError,
-	advise,
+	type AdviseDependencies,
+	type Advising,
 	adviceLines,
+	advise,
 	adviseFile,
 	advisors,
 	parseAdvice,
 	priced,
 	untrackedSession,
-	type AdviseDependencies,
 } from "../packages/cli/src/advise";
 import { lockFile } from "../packages/cli/src/lock";
-import { SIZES } from "../packages/core/src";
 import { ADVICE as LADDER } from "../packages/cli/src/models";
+import { PROVIDER_QUOTA_PATH_ENV, readProviderQuota, recordObservedLimit } from "../packages/cli/src/provider-quota";
 import {
 	ABORT_GRACE_MS,
+	agyEnvironment,
 	ReviewInputError,
 	ReviewLimitError,
+	review,
 	STATUS_TIMEOUT_MS,
 	UnansweredError,
 	UnrunError,
-	agyEnvironment,
-	review,
 } from "../packages/cli/src/review";
-import { PROVIDER_QUOTA_PATH_ENV, readProviderQuota, recordObservedLimit } from "../packages/cli/src/provider-quota";
 import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
+import { SIZES } from "../packages/core/src";
 import { tempDir } from "./fixture";
-import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { agyFakes, caseInsensitive, fakes, git, quest, type Setup, setup, without, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
-import { stubEnv, stubGlobal, unstubAllGlobals, unstubAllEnvs } from "./stubs";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -237,12 +236,7 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 	expect(turns).toHaveLength(1);
 	const [turn] = turns;
 	expect(turn!.argv).toEqual(
-		expect.arrayContaining([
-			"--agent",
-			"quest-advisor",
-			"--dangerously-skip-permissions",
-			"--disable-slash-commands",
-		]),
+		expect.arrayContaining(["--agent", "quest-advisor", "--dangerously-skip-permissions", "--disable-slash-commands"]),
 	);
 	// The coordinating session's Antigravity variables never reach it.
 	expect(turn!.env.ANTIGRAVITY_CONVERSATION_ID).toBeUndefined();

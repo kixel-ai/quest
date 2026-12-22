@@ -1,5 +1,5 @@
+import { InputError, PASSED_REASONS, type Routing, SIZES } from "@kixel-ai/quest-core";
 import { Command, InvalidArgumentError, Option } from "commander";
-import { InputError, SIZES, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core";
 import { HARNESSES } from "./harness";
 import { ARM_NAMES } from "./models";
 
@@ -26,13 +26,9 @@ export function routeCommand(command = new Command("route")): Command {
 				"Claude Code's hook supplies the session ID, and Antigravity reads ANTIGRAVITY_CONVERSATION_ID.",
 		)
 		.addOption(
-			new Option("--size <size>", "Size or review level that ranked the entry")
-				.choices(SIZES)
-				.makeOptionMandatory(),
+			new Option("--size <size>", "Size or review level that ranked the entry").choices(SIZES).makeOptionMandatory(),
 		)
-		.addOption(
-			new Option("--harness <name>", "Harness running this session").choices(HARNESSES).makeOptionMandatory(),
-		)
+		.addOption(new Option("--harness <name>", "Harness running this session").choices(HARNESSES).makeOptionMandatory())
 		.requiredOption("--model <model>", "Model of the selected entry")
 		.requiredOption("--effort <effort>", "Reasoning effort of the selected entry")
 		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))

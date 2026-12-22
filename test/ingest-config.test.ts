@@ -1,7 +1,6 @@
+import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-
-import { expect, test } from "bun:test";
 
 import { queryPath, queryTarget } from "../packages/cli/src/query";
 import { ingestPath, ingestTarget, telemetryToken } from "../packages/cli/src/tokens";

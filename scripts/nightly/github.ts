@@ -45,5 +45,5 @@ export function output(key: string, value: string) {
 /** Leave the evidence in the job summary and log. */
 export function summary(text: string) {
 	console.log(text);
-	appendFileSync(process.env.GITHUB_STEP_SUMMARY!, text + "\n");
+	appendFileSync(process.env.GITHUB_STEP_SUMMARY!, `${text}\n`);
 }

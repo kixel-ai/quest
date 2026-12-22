@@ -1,15 +1,15 @@
+import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
 
-import { type Model, REVIEWS, fill, higher, outrankable, weaker } from "../packages/cli/src/models";
-import { SIZES, type Size, REFERENCE_LINE, type ReviewUpload, parseReviews } from "../packages/core/src";
-import { ReviewOutageError, authored, pickReviewer, review } from "../packages/cli/src/review";
+import { fill, higher, type Model, outrankable, REVIEWS, weaker } from "../packages/cli/src/models";
+import { authored, pickReviewer, ReviewOutageError, review } from "../packages/cli/src/review";
+import { parseReviews, REFERENCE_LINE, type ReviewUpload, SIZES, type Size } from "../packages/core/src";
 import {
+	agyFakes,
 	CLAUDE_LOGGED_OUT,
 	CODEX_LOGGED_OUT,
-	agyFakes,
 	effortOf,
 	fakes,
 	git,
@@ -19,8 +19,8 @@ import {
 	without,
 	write,
 } from "./review-fakes";
-import { stubEnv, unstubAllEnvs } from "./stubs";
 import { codexReset, onGitHub } from "./review-shared";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -144,9 +144,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(() => pickReviewer("S", { harness: "codex" }, astraExcluded)).toThrow(
 		"gpt-6.3-astra is avoided, as excluded or weaker than a writer; pass --model",
 	);
-	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, astraExcluded).picked.model).toBe(
-		"gpt-6-astra",
-	);
+	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, astraExcluded).picked.model).toBe("gpt-6-astra");
 	// Nor does --model bring back an avoided model.
 	expect(() => pickReviewer("S", { harness: "codex", model: "gpt-6.3-astra" }, astraExcluded)).toThrow(
 		"gpt-6.3-astra is avoided",
@@ -531,10 +529,7 @@ agyFakes(
 			const agyTurns = s
 				.calls()
 				.filter(
-					(c) =>
-						c.argv.includes("--model") &&
-						c.argv.includes("gemini-4-neon") &&
-						!c.stdin.includes("<peer-findings>"),
+					(c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon") && !c.stdin.includes("<peer-findings>"),
 				);
 			expect(agyTurns).toHaveLength(2);
 			expect(agyTurns[1]!.argv).toContain("--resume");
@@ -608,8 +603,7 @@ fakes.each([
 	const codex = s.calls().filter((c) => c.argv[0] === "exec");
 	expect(codex.length).toBeGreaterThan(0);
 	for (const call of codex) expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
-	if (flag === "--harness")
-		expect(s.calls().filter((c) => c.argv[0] !== "exec" && c.argv[0] !== "login")).toEqual([]);
+	if (flag === "--harness") expect(s.calls().filter((c) => c.argv[0] !== "exec" && c.argv[0] !== "login")).toEqual([]);
 });
 
 fakes("a failed turn whose reply only quotes a usage limit is no limit, so no other reviewer runs", async () => {
@@ -764,9 +758,7 @@ fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", 
 	expect(result.stderr).toContain("codex hit a rate limit");
 	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(4);
 	// Claude's cancelled turn is never relaunched.
-	expect(s.calls().filter((c) => c.argv.includes("--session-id") && !c.argv.includes("--json-schema"))).toHaveLength(
-		1,
-	);
+	expect(s.calls().filter((c) => c.argv.includes("--session-id") && !c.argv.includes("--json-schema"))).toHaveLength(1);
 });
 
 agyFakes("an Antigravity throttle's retry delay is waited out in-process, and a spent quota never is", async () => {

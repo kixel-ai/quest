@@ -1,10 +1,9 @@
 // The core's line merge against `git merge-file --diff3`, which it ports, and against merge-ort itself.
 
+import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { describe, expect, test } from "bun:test";
 
 import { spawnPiped } from "../packages/cli/src/program";
 import { merge, render } from "../packages/core/src";
@@ -31,7 +30,7 @@ async function gitMerges(cases: readonly (readonly [string, string, string])[], 
 		// On macOS Bun can emit node:child_process's close before spawn returns. Its native exit
 		// promise retains the result even then. Drain both pipes as well, as close would.
 		const child = spawnPiped(["git", ...args], { stdin: "ignore", env: process.env, detached: false });
-		const label = `git merge-file ${first === undefined ? "case " + i : "seed " + (first + i)} (pid ${child.pid})`;
+		const label = `git merge-file ${first === undefined ? `case ${i}` : `seed ${first + i}`} (pid ${child.pid})`;
 		const started = performance.now();
 		const events: Record<string, number> = {};
 		const timed = async <T>(name: string, result: Promise<T>) => {
@@ -273,8 +272,7 @@ describe("merge", () => {
 			return [a, b] as const;
 		});
 		const expected = gitHistograms(pairs.map(([a, b]) => [a.join(""), b.join("")] as const));
-		for (const [i, [a, b]] of pairs.entries())
-			expect(diff(a, b, "histogram"), `seed ${i + 1}`).toEqual(expected[i]!);
+		for (const [i, [a, b]] of pairs.entries()) expect(diff(a, b, "histogram"), `seed ${i + 1}`).toEqual(expected[i]!);
 	});
 
 	test("settles a conflict whose sides end up the same, as merge-ort does and merge-file --diff3 does not", async () => {

@@ -2,12 +2,11 @@
 // and the issues a closed PR links as closing closed on the default branch, against the shared fake GitHub
 // (test/land-shared.ts), whose upstream replays ref updates in order as GitHub does.
 
+import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, test } from "bun:test";
-
-import { git, members, queued, queueSetup, questOnPath, report } from "./land-shared";
+import { git, members, questOnPath, queued, queueSetup, report } from "./land-shared";
 
 questOnPath();
 
@@ -98,11 +97,7 @@ describe("the own queue's landing on GitHub", () => {
 		const moved = moves(forge.origin).length;
 		expect(await pass()).toEqual(["landed 1"]);
 		// The resumed pass first put the head back, then landed it again, head before base.
-		expect(moves(forge.origin).slice(moved)).toEqual([
-			"refs/heads/topic-1",
-			"refs/heads/topic-1",
-			"refs/heads/main",
-		]);
+		expect(moves(forge.origin).slice(moved)).toEqual(["refs/heads/topic-1", "refs/heads/topic-1", "refs/heads/main"]);
 		expect(git(forge.origin, "rev-parse", "refs/heads/topic-1")).toBe(tested);
 		expect(one.merged).toBe(true);
 	});
@@ -166,9 +161,7 @@ describe("the own queue's landing on GitHub", () => {
 		const fork = forge.pull("Fork", { "f.txt": "f\n" }, { contributor: "friend", edits: false });
 		fork.closes = [50];
 		await pass();
-		expect(git(forge.origin, "log", "-1", "--format=%B", queued(forge)!)).toContain(
-			"\n\nCloses upstream/project#50",
-		);
+		expect(git(forge.origin, "log", "-1", "--format=%B", queued(forge)!)).toContain("\n\nCloses upstream/project#50");
 		report(forge, "SUCCESS");
 		// The author links another issue after the build.
 		fork.closes = [50, 51];
@@ -193,7 +186,9 @@ describe("the own queue's landing on GitHub", () => {
 		const base = forge.main();
 		report(forge, "SUCCESS");
 		// A maintainer closes Two as One's head moves.
-		hooks.token = () => void (two.closed = true);
+		hooks.token = () => {
+			two.closed = true;
+		};
 		expect(await pass()).toEqual(["refused 2"]);
 		expect(forge.main()).toBe(base);
 		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(pin);
@@ -253,9 +248,7 @@ describe("the own queue's landing on GitHub", () => {
 		expect(await pass()).toEqual(["refused 1"]);
 		expect(lagged).toBe(true);
 		expect(forge.main()).toBe(base);
-		expect(["topic-1", "topic-2"].map((branch) => forge.ref("upstream/project", `refs/heads/${branch}`))).toEqual(
-			pins,
-		);
+		expect(["topic-1", "topic-2"].map((branch) => forge.ref("upstream/project", `refs/heads/${branch}`))).toEqual(pins);
 	});
 });
 

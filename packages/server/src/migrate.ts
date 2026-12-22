@@ -137,10 +137,7 @@ export async function migrate(
 	);
 	const done = new Map(
 		(
-			await rows<{ version: number; checksum: string }>(
-				db,
-				"SELECT version, checksum FROM schema_migrations FINAL",
-			)
+			await rows<{ version: number; checksum: string }>(db, "SELECT version, checksum FROM schema_migrations FINAL")
 		).map((row) => [row.version, row.checksum]),
 	);
 	const schema = list.find((migration) => migration.version === 1);
@@ -165,12 +162,9 @@ export async function migrate(
 	} else {
 		for (const [version, checksum] of done) {
 			const migration = list.find((m) => m.version === version);
-			if (migration === undefined)
-				throw new Error(`the database holds migration ${version}, which this server lacks`);
+			if (migration === undefined) throw new Error(`the database holds migration ${version}, which this server lacks`);
 			if (migration.checksum !== checksum)
-				throw new Error(
-					`migration ${version}_${migration.name} changed after it was applied; add a new migration`,
-				);
+				throw new Error(`migration ${version}_${migration.name} changed after it was applied; add a new migration`);
 		}
 	}
 	for (const migration of list) {

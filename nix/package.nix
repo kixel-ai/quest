@@ -91,11 +91,8 @@ stdenvNoCC.mkDerivation {
     runHook postInstallCheck
   '';
 
-  # The rev-free bundle, and the tarball of a package bun.lock pins, by its lock key, such as the formatter's Prettier.
-  passthru = {
-    inherit bundle;
-    inherit (questLock) tarball;
-  };
+  # The rev-free bundle.
+  passthru = { inherit bundle; };
 
   meta = {
     inherit (manifest) description;

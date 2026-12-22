@@ -1,14 +1,14 @@
+import { expect, test } from "bun:test";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
 
 import {
-	type WriterRow,
 	iterateEntry,
-	readPullWriters,
 	knownWriters,
 	parseWriterRows,
 	pullWriters,
+	readPullWriters,
+	type WriterRow,
 	writerSql,
 } from "../packages/cli/src/writers";
 import { Tree } from "./fixture";

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ciResources } from "../packages/cli/src/ci-run";
 import { readStages } from "../packages/cli/src/ci-post";
+import { ciResources } from "../packages/cli/src/ci-run";
 import { main } from "../packages/cli/src/main";
 import {
 	cgroupMetrics,
@@ -22,7 +22,7 @@ test("a private scope reports its peak, a shared cgroup contributes only interva
 		writeFileSync(join(dir, "io.stat"), `8:0 rbytes=${n} wbytes=${n * 2}\n8:1 rbytes=2 wbytes=1\n`);
 		writeFileSync(join(dir, "memory.peak"), "999999");
 		for (const kind of ["io", "memory", "cpu"])
-			writeFileSync(join(dir, kind + ".pressure"), `some avg10=0 total=${n * 500}\n`);
+			writeFileSync(join(dir, `${kind}.pressure`), `some avg10=0 total=${n * 500}\n`);
 		return cgroupMetrics(dir);
 	};
 	const before = sample(200);

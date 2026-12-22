@@ -1,39 +1,39 @@
 // Recover a dropped pick only from deterministic evidence. Persist the chosen head before a leased push.
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DANGLING, type LandingReceipt, Refusal, UNSIZED } from "@kixel-ai/quest-core";
 import {
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
-	object,
 	type ObjectValue,
+	object,
 	string,
 } from "@kixel-ai/quest-github/client";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
 import { UNREFUSED } from "../../cli/src/hold";
+import { contains, enqueue, type RemoteRead, tryGit } from "../../cli/src/land";
 import { treeCheck } from "../../cli/src/landed";
-import { push, remoteHead } from "./land-head";
-import { type Filing, readRed, type RedFiling, saveRed, scanRed, suiteName } from "./land-watch-red";
-import { type LandingFiling, readLanding, saveLanding, scanLanding } from "./land-watch-landing";
-import { tryGit, contains, enqueue, type RemoteRead } from "../../cli/src/land";
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, readPull } from "./land";
-import { generatedBy, generation, regenerate, GenerateRefusal } from "./land-generated";
-import { regeneratedFrom } from "./land-regenerate";
 import { IDLE_DELAY, save } from "./land-daemon";
+import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
+import { push, remoteHead } from "./land-head";
 import {
+	COLLECTION_ATTEMPTS,
 	carriedBy,
-	saveCarry,
+	Handback,
+	jobsSection,
 	post,
 	publishHead,
-	Handback,
-	COLLECTION_ATTEMPTS,
-	jobsSection,
 	quoted,
+	saveCarry,
 } from "./land-publish";
+import { regeneratedFrom } from "./land-regenerate";
 import type { Removal } from "./land-watch";
+import { type LandingFiling, readLanding, saveLanding, scanLanding } from "./land-watch-landing";
+import { type Filing, type RedFiling, readRed, saveRed, scanRed, suiteName } from "./land-watch-red";
 
 class ReviewRefusal extends Handback {}
 class SignalRefusal extends Handback {}
@@ -530,9 +530,7 @@ async function requeue(
 	if (unreviewed !== null) {
 		const replayed = generatedBy(state, number, head) ?? regeneratedFrom(root, head);
 		unreviewed =
-			"not" in replayed
-				? `${unreviewed}; ${replayed.not}`
-				: await unreviewedProtected(github, pr, head, replayed);
+			"not" in replayed ? `${unreviewed}; ${replayed.not}` : await unreviewedProtected(github, pr, head, replayed);
 	}
 	// Even a deterministic merge changes a contributor's head and needs a fresh security pass.
 	const clearance =
@@ -681,8 +679,7 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 			if (filing.done !== undefined) {
 				const landed = tryGit(context.root, ["show", `${base.sha}:${filing.quest}`]);
 				const filed = tryGit(context.root, ["show", `${filing.head}:${filing.quest}`]);
-				if ((landed.status === 0 && landed.stdout === filed.stdout) || !(await isOpen(filing)))
-					ended.add(filing);
+				if ((landed.status === 0 && landed.stdout === filed.stdout) || !(await isOpen(filing))) ended.add(filing);
 				continue;
 			}
 			const { name, title, body } = kind.pull(filing);
@@ -706,9 +703,7 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 			}
 			if (filing.id === undefined) {
 				const source = `${repository.split("/")[0]}:${branch}`;
-				const [open] = await github.all(
-					`/repos/${repository}/pulls?head=${encodeURIComponent(source)}&state=open`,
-				);
+				const [open] = await github.all(`/repos/${repository}/pulls?head=${encodeURIComponent(source)}&state=open`);
 				const pull =
 					open ??
 					object(

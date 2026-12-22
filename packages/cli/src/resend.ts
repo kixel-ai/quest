@@ -2,12 +2,11 @@
 // never received, as when hooks did not recognize a repository's checkouts. The pass it runs in then builds and posts
 // them like any queued stop. The store keeps one row per harness and session, so sending one twice replaces it.
 import { randomUUID } from "node:crypto";
-
-import { readFor, storeTarget } from "./reprice";
-import { type SendDependencies, enqueue, queuedSessions, transcriptStart } from "./send";
-import { type Reviewed, type Session, currentNamer, currentNames, currentStarts, fold, owners } from "./sessions";
 import { GitHub } from "@kixel-ai/quest-github/client";
+import { readFor, storeTarget } from "./reprice";
 import { readStarted } from "./routing";
+import { enqueue, queuedSessions, type SendDependencies, transcriptStart } from "./send";
+import { currentNamer, currentNames, currentStarts, fold, owners, type Reviewed, type Session } from "./sessions";
 import { coverage } from "./tokens";
 import { eachLine } from "./transcript-parse";
 
@@ -94,11 +93,7 @@ export async function resendMissing(
 	const rounds = new Map<string, { repository: string; number: number }>();
 	for (let at = 0; at < local.length; at += BATCH) {
 		const batch = local.slice(at, at + BATCH);
-		for (const row of await readFor(
-			deps,
-			batch,
-			(keys) => `SELECT harness, session FROM sessions FINAL WHERE ${keys}`,
-		))
+		for (const row of await readFor(deps, batch, (keys) => `SELECT harness, session FROM sessions FINAL WHERE ${keys}`))
 			stored.add(`${row("harness")}\0${row("session")}`);
 		for (const row of await readFor(
 			deps,

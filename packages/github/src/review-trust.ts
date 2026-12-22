@@ -4,26 +4,26 @@
 import {
 	BaseMerges,
 	type PullRequest,
+	protectedReason,
 	type Repository,
 	type ReviewRecord,
 	type SecurityPass,
-	protectedReason,
 } from "@kixel-ai/quest-core";
 import { eachPull } from "./batch";
 import {
+	array,
 	GitHubDeadline,
 	GitHubGraphQLError,
-	link,
 	type GitHubReader,
+	link,
 	type ObjectValue,
-	array,
 	object,
 	repositoryPath,
 	string,
 } from "./client";
+import { history } from "./history";
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
-import { history } from "./history";
 import { pullAuthor, verifiedWriterComments, writersOf } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
@@ -131,7 +131,7 @@ async function* reviewedCommits(github: GitHubReader, pr: PullRequest) {
 	for (const head of heads) {
 		before = null;
 		for (;;) {
-			let data;
+			let data: ObjectValue;
 			try {
 				data = await github.graphql(FORMER, { owner, repo, number, head, before });
 			} catch (error) {
@@ -286,7 +286,8 @@ export interface ReviewStatus {
  * any. `earlier` lists, nearest first, the PR heads that head itself regenerated in turn, as the watcher's records show.
  */
 export type Regeneration =
-	{ kind: "check-fix"; parent: string } | { kind: "generated"; parents: string[]; earlier: string[] };
+	| { kind: "check-fix"; parent: string }
+	| { kind: "generated"; parents: string[]; earlier: string[] };
 
 /**
  * Why `sha`, the head of `pr` about to land, must wait for a new `quest review` round, or null when it may land.

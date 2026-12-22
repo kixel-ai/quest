@@ -2,6 +2,7 @@
 // remotes, with GitHub replayed in memory. URL rewrites (`insteadOf`) let a
 // github.com remote name reach a local bare repository.
 
+import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -16,18 +17,16 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 
-import { describe, expect, test } from "bun:test";
-
 import { claims, openDrafts, target } from "../packages/cli/src/claims";
-import { QUEUE_APP, landedComment } from "../packages/github/src/claims";
 import { githubRepository, readRemote, remoteRepository } from "../packages/cli/src/github";
+import { main, type Output } from "../packages/cli/src/main";
+import { notUpstream, releaseQuest, startQuest } from "../packages/cli/src/start";
+import { Refusal } from "../packages/core/src";
+import { landedComment, QUEUE_APP } from "../packages/github/src/claims";
 import { type GitHubDependencies, type ObjectValue, reading } from "../packages/github/src/client";
 import { GitHubForge } from "../packages/github/src/forge";
-import { type Output, main } from "../packages/cli/src/main";
-import { Refusal } from "../packages/core/src";
-import { notUpstream, releaseQuest, startQuest } from "../packages/cli/src/start";
 import { ago } from "../packages/github/src/hold";
-import { EPIC_README, GIT_SETTINGS, TWO, Tree, configure, initRepository, template, tempDir } from "./fixture";
+import { configure, EPIC_README, GIT_SETTINGS, initRepository, Tree, TWO, tempDir, template } from "./fixture";
 import { KIXEL } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -372,7 +371,14 @@ function tip(bare: string, branch = BRANCH): string {
 async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 	let stdout = "";
 	let stderr = "";
-	const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+	const out: Output = {
+		stdout: (text) => {
+			stdout += text;
+		},
+		stderr: (text) => {
+			stderr += text;
+		},
+	};
 	const code = await main(args, out);
 	return { code, stdout, stderr };
 }
@@ -817,13 +823,7 @@ describe("start on GitHub", () => {
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
 		const elsewhere = join(tempDir(), "mine");
 		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
-		git(
-			elsewhere,
-			"update-index",
-			"--add",
-			"--cacheinfo",
-			`160000,${git(elsewhere, "rev-parse", "HEAD")},deps/lib`,
-		);
+		git(elsewhere, "update-index", "--add", "--cacheinfo", `160000,${git(elsewhere, "rev-parse", "HEAD")},deps/lib`);
 		git(elsewhere, "commit", "-q", "-m", "pin a submodule");
 		mkdirSync(join(elsewhere, "deps/lib"), { recursive: true });
 		writeFileSync(join(elsewhere, "deps/lib/.git"), "gitdir: nowhere\n");
@@ -1334,7 +1334,7 @@ describe("start on another forge", () => {
 		// Upstream finished One: it deleted the quest and its links, so Two is ready there.
 		land(work, {
 			"quest/m0/epic/README.md": EPIC_README.replace("- [One](/quest/m0/epic/one.md)\n", ""),
-			"quest/m0/epic/two.md": TWO.replace(/\n## Required\n[^]*$/, ""),
+			"quest/m0/epic/two.md": TWO.replace(/\n## Required\n[\s\S]*$/, ""),
 			[ONE]: null,
 		});
 

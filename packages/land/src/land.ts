@@ -1,7 +1,5 @@
-import { ALLOWS, METHOD_NAMES, CONTEXTS, contexts, git, tryGit } from "../../cli/src/land";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-
 import {
 	afkUnsure,
 	emptiedEpics,
@@ -10,33 +8,34 @@ import {
 	MANIFEST_FILE,
 	parseQuestManifest,
 	permanent,
+	type Repository,
 	refused,
 	remove,
-	type Repository,
 } from "@kixel-ai/quest-core";
-import { LAND_CHECK, type Reason, pinned } from "@kixel-ai/quest-github/land";
-import {
-	GitHub,
-	type GitHubDependencies,
-	object,
-	type ObjectValue,
-	type RequiredCheck,
-	array,
-	currentChecks,
-	requirements,
-	type Requirements,
-	string,
-	repositoryPath,
-} from "@kixel-ai/quest-github/client";
 import type { WorkflowRun } from "@kixel-ai/quest-github/checks";
 import { appOf } from "@kixel-ai/quest-github/checks";
-import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-github/status";
-import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
-
-import { committedSources } from "../../cli/src/tree";
-import { fixEdits } from "../../cli/src/move";
+import {
+	array,
+	currentChecks,
+	GitHub,
+	type GitHubDependencies,
+	type ObjectValue,
+	object,
+	type RequiredCheck,
+	type Requirements,
+	repositoryPath,
+	requirements,
+	string,
+} from "@kixel-ai/quest-github/client";
+import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
+import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
+import { ALLOWS, CONTEXTS, contexts, git, METHOD_NAMES, tryGit } from "../../cli/src/land";
+import { fixEdits } from "../../cli/src/move";
 import { isolated } from "../../cli/src/resolve";
+import { committedSources } from "../../cli/src/tree";
+
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
 	labels(first: 100) { nodes { name } }
@@ -254,7 +253,7 @@ const THREADS = `query($id: ID!, $after: String) {
 /** How many of a PR's review threads are unresolved. */
 async function unresolved(github: GitHub, id: string): Promise<number> {
 	let count = 0;
-	for (let after: string | null = null; ;) {
+	for (let after: string | null = null; ; ) {
 		const threads = object(object(object((await github.graphql(THREADS, { id, after })).node).reviewThreads));
 		count += array(threads.nodes).filter((thread) => thread.isResolved !== true).length;
 		const info = object(threads.pageInfo);
@@ -282,7 +281,8 @@ function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carri
  * - `source: "pinned"` matches only the required check with exact `name` and `app` (`null` for any source).
  */
 export type CandidateCheck =
-	{ name: string; source: "unique" } | { name: string; source: "pinned"; app: number | null };
+	| { name: string; source: "unique" }
+	| { name: string; source: "pinned"; app: number | null };
 
 /** Format a candidate-only declaration as `name` or `name (from app <id|any>)`. */
 function formatCandidateCheck(check: CandidateCheck): string {
@@ -608,8 +608,7 @@ function checks(
 			reported = true;
 		}
 		const name = need.app === null ? need.name : `${need.name} (from app ${need.app})`;
-		if (result === "failing")
-			failing.push(unsuccessful && !failed ? `${name} (${unsuccessful}, not success)` : name);
+		if (result === "failing") failing.push(unsuccessful && !failed ? `${name} (${unsuccessful}, not success)` : name);
 		else if (result === "pending") pending.push(name);
 	}
 	return { failing: failing.sort(), pending: pending.sort() };

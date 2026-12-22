@@ -1,4 +1,4 @@
-import { describe as group, expect, test } from "bun:test";
+import { expect, describe as group, test } from "bun:test";
 
 import { GitHubReader } from "../packages/github/src/client";
 import type { Activity } from "../packages/github/src/online-review";
@@ -53,9 +53,7 @@ group("signals", () => {
 				review("r2", bot("rabbit"), "Old pass.", "2026-11-10T16:00:00Z", OLD),
 			],
 			reviewThreads: [
-				thread([
-					reply(bot("rabbit"), "<!-- marker -->\n\n**<img src=x> Minor**\n\nLeaks the handle.", "r1", "1"),
-				]),
+				thread([reply(bot("rabbit"), "<!-- marker -->\n\n**<img src=x> Minor**\n\nLeaks the handle.", "r1", "1")]),
 				thread([reply(bot("rabbit"), "Answered.", "r1", "2"), reply(person, "Declined: closed below.", null)]),
 				thread([reply(bot("rabbit"), "Resolved.", "r1", "3")], true),
 				// A bot's reply, or one by an account that cannot push, answers nothing.
@@ -114,9 +112,7 @@ group("signals", () => {
 			comment(person, "Moot after merging main.", "2026-11-10T17:07:00Z", "4"),
 		];
 		expect(signals(pull, WRITERS)).toHaveLength(2);
-		pull.comments.push(
-			comment(person, `See ${URL_}#pullrequestreview-r1: both refuted.`, "2026-11-10T17:08:00Z", "5"),
-		);
+		pull.comments.push(comment(person, `See ${URL_}#pullrequestreview-r1: both refuted.`, "2026-11-10T17:08:00Z", "5"));
 		expect(signals(pull, WRITERS)).toEqual([]);
 		// An answer word alone cannot tell which finding it meant.
 		pull.comments.pop();
@@ -130,9 +126,7 @@ group("signals", () => {
 				review("a", bot("rabbit"), "[P1] Guard null", "2026-11-10T17:05:00Z"),
 				review("b", bot("frog"), "[P2] Name it", "2026-11-10T17:06:00Z"),
 			],
-			comments: [
-				comment(person, `Declined ${URL_}#pullrequestreview-a: checked above.`, "2026-11-10T17:07:00Z", "1"),
-			],
+			comments: [comment(person, `Declined ${URL_}#pullrequestreview-a: checked above.`, "2026-11-10T17:07:00Z", "1")],
 		});
 		expect(signals(pull, WRITERS).map((signal) => signal.text)).toEqual(["name it"]);
 		pull.reviews.push(review("c", bot("rabbit"), "No findings.", "2026-11-10T17:08:00Z"));
@@ -172,9 +166,7 @@ group("signals", () => {
 				review("r3", bot("rabbit"), "", "2026-11-10T17:11:00Z"),
 			],
 			// r3 only replies, so it is no pass.
-			reviewThreads: [
-				thread([reply(bot("rabbit"), "New.", "r2", "1"), reply(bot("rabbit"), "More.", "r3")], true),
-			],
+			reviewThreads: [thread([reply(bot("rabbit"), "New.", "r2", "1"), reply(bot("rabbit"), "More.", "r3")], true)],
 		});
 		expect(signals(pull, WRITERS)).toEqual([]);
 		pull.reviewThreads = [
@@ -271,9 +263,7 @@ group("signals", () => {
 			],
 		});
 		expect(signals(pull, WRITERS)).toHaveLength(2);
-		pull.comments.push(
-			comment(person, `See #pullrequestreview-1, and #issuecomment-9.`, "2026-11-10T17:08:00Z", "3"),
-		);
+		pull.comments.push(comment(person, `See #pullrequestreview-1, and #issuecomment-9.`, "2026-11-10T17:08:00Z", "3"));
 		expect(signals(pull, WRITERS)).toEqual([]);
 	});
 });
@@ -345,9 +335,9 @@ group("canPush and writersOf", () => {
 		expect(await canPush(client, repo, { login: "reader", bot: false, association: "CONTRIBUTOR" })).toBe(false);
 		expect(await canPush(client, repo, { login: "stranger", bot: false, association: "NONE" })).toBe(false);
 		// Default mode ("throw", used by landing gates) keeps unreadable permissions fatal for every association.
-		await expect(
-			canPush(client, repo, { login: "hidden", bot: false, association: "CONTRIBUTOR" }),
-		).rejects.toThrow("cannot read the permission of hidden");
+		await expect(canPush(client, repo, { login: "hidden", bot: false, association: "CONTRIBUTOR" })).rejects.toThrow(
+			"cannot read the permission of hidden",
+		);
 		await expect(canPush(client, repo, { login: "hidden", bot: false, association: "NONE" })).rejects.toThrow(
 			"cannot read the permission of hidden",
 		);
@@ -450,12 +440,7 @@ group("canPush and writersOf", () => {
 						authorAssociation: "CONTRIBUTOR",
 					},
 					{
-						...comment(
-							{ __typename: "User", login: "kixelated" },
-							"Follow-up note.",
-							"2026-11-10T17:11:00Z",
-							"2",
-						),
+						...comment({ __typename: "User", login: "kixelated" }, "Follow-up note.", "2026-11-10T17:11:00Z", "2"),
 						authorAssociation: "NONE",
 					},
 					{
@@ -472,12 +457,7 @@ group("canPush and writersOf", () => {
 						authorAssociation: "NONE",
 					},
 					{
-						...comment(
-							{ __typename: "User", login: "direct-owner" },
-							"Another.",
-							"2026-11-10T17:14:00Z",
-							"5",
-						),
+						...comment({ __typename: "User", login: "direct-owner" }, "Another.", "2026-11-10T17:14:00Z", "5"),
 						authorAssociation: "OWNER",
 					},
 				],
@@ -515,13 +495,10 @@ group("canPush and writersOf", () => {
 			},
 		});
 		// Landing read (default unreadable: "throw") must never silently drop a decision when permission is unreadable.
-		await expect(readSignals(outsideOnly.client, repo, [1])).rejects.toThrow(
-			"cannot read the permission of outsider",
-		);
+		await expect(readSignals(outsideOnly.client, repo, [1])).rejects.toThrow("cannot read the permission of outsider");
 		// Contributor-facing status read fails closed to no decision when the token cannot read collaborators.
 		expect(
-			(await readSignals(outsideOnly.client, repo, [1], undefined, { unreadable: "contributor" })).get(1)!
-				.signals,
+			(await readSignals(outsideOnly.client, repo, [1], undefined, { unreadable: "contributor" })).get(1)!.signals,
 		).toEqual([]);
 
 		// Even in contributor mode, a NONE review before a MEMBER decision for the same login must not shadow MEMBER.

@@ -39,9 +39,7 @@ export function parser(what: string) {
 		return /^[a-z\d._-]+\/[a-z\d._-]+$/.test(name) ? name : fail(`${field} is not a lowercase owner/repo`);
 	};
 	const sha = (value: unknown, field: string): string =>
-		typeof value === "string" && /^[0-9a-f]{40}$/.test(value)
-			? value
-			: fail(`${field} is not a full lowercase SHA`);
+		typeof value === "string" && /^[0-9a-f]{40}$/.test(value) ? value : fail(`${field} is not a full lowercase SHA`);
 	const score = (value: unknown, field: string): number =>
 		Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 10
 			? (value as number)

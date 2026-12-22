@@ -33,11 +33,11 @@ test("Access scopes both historical reads and renewable browser grants, even on 
 		setting,
 	);
 	const get = (path: string, email = "alice") =>
-		site(new Request("http://dashboard/" + path, { headers: { test: email } }));
+		site(new Request(`http://dashboard/${path}`, { headers: { test: email } }));
 	for (const path of ["live.js", "dashboard/hosts", "dashboard/grant?host=build"])
 		expect((await get(path, "")).status).toBe(401);
 	for (const query of ["", "?host=other", "?host=build&host=other", "?host=build&host=build"])
-		expect((await get("dashboard/grant" + query)).status).toBe(403);
+		expect((await get(`dashboard/grant${query}`)).status).toBe(403);
 	const grant = await get("dashboard/grant?host=build");
 	expect(grant.headers.get("cache-control")).toContain("no-store");
 	const { token, expires } = (await grant.json()) as {

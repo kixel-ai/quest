@@ -1,14 +1,14 @@
 // `workspace = "js"`'s discovery: members, dependency closures, bun.lock packages, and cross-tree reads.
+
+import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { expect, test } from "bun:test";
-
 import { jsWorkspace, parseBunLock } from "../packages/cli/src/js-workspace";
-import { type ManifestTask } from "../packages/core/src";
 import { inputFiles, unitSelected, type WorkspaceUnit } from "../packages/cli/src/task-cache";
-import { jsFiles } from "./js-fixture";
+import type { ManifestTask } from "../packages/core/src";
 import { tempDir } from "./fixture";
+import { jsFiles } from "./js-fixture";
 
 /** A checkout holding `files`, and the workspace read from all of them. */
 function discover(files: Record<string, string>) {
@@ -59,9 +59,7 @@ test("bun.lock reads as JSON whatever trailing commas, spacing, and escapes Bun 
 	const write = (item: unknown): string => {
 		const trailing = () => (next(2) === 0 ? `,${space()}` : "");
 		if (Array.isArray(item))
-			return item.length === 0
-				? `[${space()}]`
-				: `[${space()}${item.map(write).join(`,${space()}`)}${trailing()}]`;
+			return item.length === 0 ? `[${space()}]` : `[${space()}${item.map(write).join(`,${space()}`)}${trailing()}]`;
 		if (item !== null && typeof item === "object") {
 			const entries = Object.entries(item).map(
 				([key, each]) => `${JSON.stringify(key)}${space()}:${space()}${write(each)}`,
@@ -172,9 +170,7 @@ test("an uppercase or duplicate package name, or a stale bun.lock, fails discove
 	);
 	const files = jsFiles(base, lock);
 	files["packages/a/package.json"] = JSON.stringify({ name: "@s/a", dependencies: { "left-pad": "1.1.0" } });
-	expect(() => discover(files)).toThrow(
-		"bun.lock's dependencies of workspace packages/a differ from its package.json",
-	);
+	expect(() => discover(files)).toThrow("bun.lock's dependencies of workspace packages/a differ from its package.json");
 	const missing = jsFiles(base, { vitest: lock.vitest, tinyspy: lock.tinyspy });
 	expect(() => discover(missing)).toThrow("bun.lock has no package left-pad, which @s/a depends on");
 	const { "bun.lock": _, ...unlocked } = jsFiles(base, lock);
@@ -191,8 +187,7 @@ test("a package reads the files its sources name outside its tree, and the sourc
 			},
 			{ commander: { resolution: "commander@1.0.0" } },
 		),
-		"packages/cli/src/main.ts":
-			'import { sync } from "../../server/src/sync-tree";\nconst f = "../../../fixtures/";\n',
+		"packages/cli/src/main.ts": 'import { sync } from "../../server/src/sync-tree";\nconst f = "../../../fixtures/";\n',
 		"packages/server/src/sync-tree.ts": 'import { hook } from "./webhook";\nexport const sync = hook;\n',
 		"packages/server/src/webhook.ts": 'import { x } from "../../../shared/x.js";\nexport const hook = x;\n',
 		"packages/server/src/unrelated.ts": "",

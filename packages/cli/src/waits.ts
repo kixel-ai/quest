@@ -73,8 +73,7 @@ export function appendLog(dir: string, value: unknown, now: number, what: string
 		}
 		const oldest = day(now - KEEP_DAYS * DAY);
 		for (const name of readdirSync(dir))
-			if (/^\d{4}-\d\d-\d\d\.jsonl$/.test(name) && name.slice(0, 10) < oldest)
-				rmSync(join(dir, name), { force: true });
+			if (/^\d{4}-\d\d-\d\d\.jsonl$/.test(name) && name.slice(0, 10) < oldest) rmSync(join(dir, name), { force: true });
 	} catch (error) {
 		throw new Error(`cannot log the ${what} in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
 	}

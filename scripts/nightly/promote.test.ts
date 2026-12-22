@@ -1,9 +1,9 @@
-import { writeFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { scratchDir } from "../../test/state";
 import { mock } from "../shell";
-import { git, type Api } from "./github";
-import { changes, snapshot, prepare, reconcile, publish } from "./promote";
+import { type Api, git } from "./github";
+import { changes, prepare, publish, reconcile, snapshot } from "./promote";
 
 const cwd = process.cwd();
 let root: string, main: string, stable: string;
@@ -13,7 +13,7 @@ const commit = (path: string, text: string) => {
 	git("commit", "-qm", text);
 	return git("rev-parse", "HEAD");
 };
-const point = (branch: string, id: string) => git("update-ref", "refs/remotes/origin/" + branch, id);
+const point = (branch: string, id: string) => git("update-ref", `refs/remotes/origin/${branch}`, id);
 const bot = "quest-sync/main-to-stable";
 const repo = "org/repo";
 const pr = (tip: string, draft = false, body = "") => ({
@@ -106,21 +106,15 @@ echo '[{"name":"lib","version":"2.0.0","breaking":true}]'`,
 	const { action } = exercise({ pull: pr(main), preview });
 	if (action.kind !== "publish") throw new Error("expected preview");
 	expect(action.body).toContain("lib → 2.0.0 **breaking**");
-	const pull = pr(main, false, action.body.replaceAll("\n", "\r\n") + "\r\n\r\nMigration guide");
+	const pull = pr(main, false, `${action.body.replaceAll("\n", "\r\n")}\r\n\r\nMigration guide`);
 	expect(exercise({ pull, preview }).writes).toEqual([]);
 	expect(exercise({ pull, preview, release: "v2" }).writes).toEqual([
-		[
-			"PATCH",
-			"pulls/7",
-			{ body: expect.stringMatching(/v2[\s\S]*<!-- \/quest-preview -->\r\n\r\nMigration guide$/) },
-		],
+		["PATCH", "pulls/7", { body: expect.stringMatching(/v2[\s\S]*<!-- \/quest-preview -->\r\n\r\nMigration guide$/) }],
 	]);
 	git("switch", "-q", "stable");
 	stable = commit("backport", "fix");
 	point("stable", stable);
-	expect(exercise({ pull, preview }).writes).toEqual([
-		["PATCH", "pulls/7", { body: expect.stringContaining(stable) }],
-	]);
+	expect(exercise({ pull, preview }).writes).toEqual([["PATCH", "pulls/7", { body: expect.stringContaining(stable) }]]);
 	mock(".", preview, "#!/bin/sh\necho '[]'");
 	expect(() => exercise({ pull, preview })).toThrow("Empty version preview");
 });

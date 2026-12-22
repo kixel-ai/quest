@@ -1,3 +1,4 @@
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
 	appendFileSync,
@@ -11,46 +12,43 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-
-import { expect, test } from "bun:test";
-
-import {
-	type Heartbeat,
-	INGEST,
-	type RecordUpload,
-	REFERENCE_LINE,
-	type Routing,
-	type SessionRecord,
-	parseDecisions,
-	parseHeartbeat,
-	parseUpload,
-} from "../packages/core/src";
-import { diskResponseCache } from "../packages/cli/src/response-cache";
+import { type FlushDependencies, flush, RECORDS_INTERVAL } from "../packages/cli/src/flush";
 import { agyHook, hook } from "../packages/cli/src/hooks";
-import { type FlushDependencies, RECORDS_INTERVAL, flush } from "../packages/cli/src/flush";
+import { repriceIncomplete } from "../packages/cli/src/reprice";
+import { resendLines, resendMissing } from "../packages/cli/src/resend";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
+import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
 import {
-	HEARTBEAT_INTERVAL,
-	type Pending,
-	type SendDependencies,
-	heartbeat,
 	flushRequest,
+	HEARTBEAT_INTERVAL,
+	heartbeat,
+	type Pending,
 	parseInstant,
 	postIngest,
 	queue,
 	reportIncident,
+	type SendDependencies,
 	sendPass,
 	writeFailure,
 } from "../packages/cli/src/send";
-import { repriceIncomplete } from "../packages/cli/src/reprice";
-import { resendLines, resendMissing } from "../packages/cli/src/resend";
-import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
-import { ingestPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/sessions";
-import { dialog, t3State } from "./t3";
+import { setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { ingestPath } from "../packages/cli/src/tokens";
+import {
+	type Heartbeat,
+	INGEST,
+	parseDecisions,
+	parseHeartbeat,
+	parseUpload,
+	REFERENCE_LINE,
+	type RecordUpload,
+	type Routing,
+	type SessionRecord,
+} from "../packages/core/src";
 import { run, tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
-import { setupTelemetry } from "../packages/cli/src/telemetry-config";
 import { stubEnv, unstubAllEnvs } from "./stubs";
+import { dialog, t3State } from "./t3";
 
 const URL_ = "https://kixel.example";
 const ENDPOINT = `${URL_}/ingest/records`;
@@ -217,13 +215,13 @@ function sender(
 			// Kixel Quest says which repositories it serves, at GET /ingest/repositories, before anything is posted.
 			if (String(input) === `${URL_}/ingest/repositories`) {
 				expect(init?.method).toBe("GET");
-				asked.push(String((init?.headers as Record<string, string>).authorization));
+				asked.push(String((init!.headers as Record<string, string>).authorization));
 				return json({ login: "me", repositories: served });
 			}
 			if (String(input) === `${URL_}/ingest/heartbeats`) {
 				expect([init?.method, init?.redirect]).toEqual(["POST", "error"]);
 				beats.push({
-					token: String((init?.headers as Record<string, string>).authorization),
+					token: String((init!.headers as Record<string, string>).authorization),
 					body: parseHeartbeat(JSON.parse(String(init?.body))),
 				});
 				return beat.status === 200
@@ -234,7 +232,7 @@ function sender(
 			// A redirect fails the upload, never followed into a GET or off Kixel Quest with the token.
 			expect(init?.redirect).toBe("error");
 			uploads.push({
-				token: String((init?.headers as Record<string, string>).authorization),
+				token: String((init!.headers as Record<string, string>).authorization),
 				body: JSON.parse(String(init?.body)),
 			});
 			during();
@@ -266,14 +264,15 @@ test.each(["t3/work", null])("a refused Codex iteration on %p still counts towar
 	const cwd = checkout();
 	const path = transcript();
 	const call = (payload: object) =>
-		JSON.stringify({ type: "response_item", timestamp: "2026-11-06T10:01:00Z", payload }) + "\n";
+		`${JSON.stringify({ type: "response_item", timestamp: "2026-11-06T10:01:00Z", payload })}\n`;
 	appendFileSync(
 		path,
 		call({
 			type: "custom_tool_call",
 			name: "exec",
 			call_id: "a",
-			input: 'await tools.exec_command({cmd:"quest records route --size M --harness codex"}); await tools.exec_command({cmd:"quest iterate 3"})',
+			input:
+				'await tools.exec_command({cmd:"quest records route --size M --harness codex"}); await tools.exec_command({cmd:"quest iterate 3"})',
 		}) + call({ type: "custom_tool_call_output", call_id: "a", output: '{"exit_code":1,"output":"starter hold"}' }),
 	);
 	queue({ cwd, transcript: path, harness: "codex", session: "iter" }, env);
@@ -320,9 +319,7 @@ test.each([
 	const first = sender(env, 200, [parent, child]);
 	const before = pending(env);
 	await sendPass(first.deps);
-	expect(parseUpload(first.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(
-		1,
-	);
+	expect(parseUpload(first.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(1);
 	expect(pending(env)).toEqual(before);
 
 	writeFileSync(file, `${prefix}{"type":"assistant"}\n`);
@@ -479,8 +476,7 @@ test("a gate run owned by another harness stays off the queued session", async (
 	const outer = session("s1", "main");
 	const inner = session("thread", "main", { harness: "codex", start: outer.start + 1000 });
 	const pass = sender(env, 200, [outer, inner]);
-	pass.deps.sessions = (_, selection) =>
-		selection && !selection.roots.includes("thread") ? [outer] : [outer, inner];
+	pass.deps.sessions = (_, selection) => (selection && !selection.roots.includes("thread") ? [outer] : [outer, inner]);
 	pass.deps.waits = () => [
 		{
 			kind: "gate",
@@ -505,10 +501,7 @@ test("a child in a deleted checkout borrows its repository from outside the targ
 	const root = checkout();
 	queue(stopped(root), env);
 	const cwd = join(tempDir(), "gone");
-	const tree = [
-		session("s1", "quest/m0/a"),
-		session("child", "quest/m0/a", { parent: "s1", cwd, repositories: null }),
-	];
+	const tree = [session("s1", "quest/m0/a"), session("child", "quest/m0/a", { parent: "s1", cwd, repositories: null })];
 	const pass = sender(env, 200, [...tree, session("other", "main", { cwd, recorded: true })]);
 	const window = pass.deps.sessions;
 	pass.deps.sessions = (since, only) => (only ? tree : window(since));
@@ -774,15 +767,7 @@ test("a private fork of a public repository sends nothing under its parent, whil
 		const root = checkout();
 		if (split) {
 			execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/acme/proj.git"]);
-			execFileSync("git", [
-				"-C",
-				root,
-				"remote",
-				"set-url",
-				"--push",
-				"origin",
-				"https://github.com/me/proj.git",
-			]);
+			execFileSync("git", ["-C", root, "remote", "set-url", "--push", "origin", "https://github.com/me/proj.git"]);
 		} else execFileSync("git", ["-C", root, "remote", "set-url", "origin", "https://github.com/me/proj.git"]);
 		queue(stopped(root), env);
 		const pass = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["me/proj"] })]);
@@ -822,8 +807,7 @@ test.each([false, true])(
 		forkOfAcme(pass.deps, { fork: true, parent: false });
 		queue(stopped(root), env);
 		if (backoff) await expect(sendPass(pass.deps)).rejects.toThrow("answered 500");
-		for (const id of ["private", "borrower", "public"])
-			queue({ ...stopped(root), harness: "codex", session: id }, env);
+		for (const id of ["private", "borrower", "public"]) queue({ ...stopped(root), harness: "codex", session: id }, env);
 		if (backoff) {
 			await sendPass(pass.deps);
 			await heartbeat(pass.deps);
@@ -2120,7 +2104,7 @@ function askedTranscript(): string {
 		},
 	];
 	return transcriptFile(
-		[
+		`${[
 			{
 				type: "assistant",
 				timestamp: "2026-11-06T10:15:00Z",
@@ -2135,7 +2119,7 @@ function askedTranscript(): string {
 			},
 		]
 			.map((line) => JSON.stringify(line))
-			.join("\n") + "\n",
+			.join("\n")}\n`,
 	);
 }
 
@@ -2147,7 +2131,7 @@ function decisionsAnswer(deps: SendDependencies, answers: (number | "malformed" 
 		if (String(input) !== `${URL_}/ingest/decisions`) return fetch(input, init);
 		expect(init?.redirect).toBe("error");
 		posts.push({
-			token: String((init?.headers as Record<string, string>).authorization),
+			token: String((init!.headers as Record<string, string>).authorization),
 			body: parseDecisions(JSON.parse(String(init?.body))),
 		});
 		const answer = answers[Math.min(posts.length - 1, answers.length - 1)]!;
@@ -2274,8 +2258,7 @@ test("the sender posts each Agent: entry its session introduced into a PR body i
 			},
 		},
 	];
-	const transcript =
-		readFileSync(askedTranscript(), "utf8") + lines.map((line) => JSON.stringify(line)).join("\n") + "\n";
+	const transcript = `${readFileSync(askedTranscript(), "utf8") + lines.map((line) => JSON.stringify(line)).join("\n")}\n`;
 	const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [transcriptFile(transcript)] })]);
 	const posts = decisionsAnswer(deps, [{ refused: [] }]);
 	expect(await sendPass(deps)).toEqual([expect.objectContaining({ records: 1, decisions: 2 })]);
@@ -2453,7 +2436,7 @@ test.each([false, true])(
 			options: [{ label: `${long} (Recommended)` }],
 		}));
 		const path = transcriptFile(
-			[
+			`${[
 				{
 					type: "assistant",
 					timestamp: "2026-11-06T10:05:00Z",
@@ -2476,7 +2459,7 @@ test.each([false, true])(
 				},
 			]
 				.map((line) => JSON.stringify(line))
-				.join("\n") + "\n",
+				.join("\n")}\n`,
 		);
 		const { deps } = sender(env, 200, [session("s1", "quest/m0/a", { files: [path] })]);
 		// A malformed answer to one post is said, and the rest are still sent.
@@ -2619,10 +2602,7 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	expect(await heartbeat(deps)).toEqual([]);
 	clock.now += HEARTBEAT_INTERVAL;
 	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/ingest/heartbeats`, ended: 1 }]);
-	expect(beats.map((b) => b.body.ended)).toEqual([
-		[],
-		[{ repository: "acme/proj", harness: "claude", session: "s1" }],
-	]);
+	expect(beats.map((b) => b.body.ended)).toEqual([[], [{ repository: "acme/proj", harness: "claude", session: "s1" }]]);
 	expect(beats[1]!.token).toBe("Bearer secret");
 
 	// A session is named even when its record fails to upload, so records a host stops delivering show as lost. A
@@ -2666,7 +2646,7 @@ test("ingest posts records and opted-in decisions with the static token while tr
 		const worker = deps.fetch;
 		const posted: string[] = [];
 		deps.fetch = (async (input, init) => {
-			if (String(input) === URL_ + "/ingest/repositories") return worker(input, init);
+			if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 			expect(init?.method).toBe("POST");
 			posted.push(new URL(String(input)).pathname);
@@ -2692,10 +2672,7 @@ test("records carry the quest version their stop queued, sub-agents their neares
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
 	const before = new Set(pending(env));
 	queue({ ...stopped(root), session: "old" }, env);
-	const file = join(
-		dir,
-		pending(env).find((name) => !before.has(name))!,
-	);
+	const file = join(dir, pending(env).find((name) => !before.has(name))!);
 	const { rules: _rules, ...older } = JSON.parse(readFileSync(file, "utf8"));
 	writeFileSync(file, JSON.stringify(older));
 	const sessions = [
@@ -2735,9 +2712,7 @@ test("an ingest host whose ingest token is refused drops its queued records and 
 	expect(posted).toEqual([`${URL_}/ingest/repositories`]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env).notices).toEqual([
-		expect.stringContaining(
-			`${URL_}/ingest refused this host's token (401), so it is sent no more session records`,
-		),
+		expect.stringContaining(`${URL_}/ingest refused this host's token (401), so it is sent no more session records`),
 	]);
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
@@ -2828,7 +2803,7 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	const worker = deps.fetch;
 	let upload: RecordUpload | undefined;
 	deps.fetch = (async (input, init) => {
-		if (String(input) === URL_ + "/ingest/repositories") return worker(input, init);
+		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
 		upload = JSON.parse(String(init?.body));
 		return Response.json({ rows: {} });
 	}) as typeof fetch;
@@ -2847,7 +2822,7 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	}) as typeof globalThis.fetch;
 	const exact = (body: RecordUpload) => Buffer.byteLength(JSON.stringify(body));
 	const post = (body: RecordUpload, limit: number) =>
-		postIngest(fetch, URL_ + "/ingest/records", "static", body, limit);
+		postIngest(fetch, `${URL_}/ingest/records`, "static", body, limit);
 	expect((await post(one, exact(one))).oversized.size).toBe(0);
 	expect((await post(two, exact(two))).oversized.size).toBe(0);
 	expect(sizes).toEqual([exact(one), exact(two)]);
@@ -2873,7 +2848,7 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 		return { sent, fetch };
 	};
 	const refused = answers([200, 400, 200]);
-	const settled = await postIngest(refused.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	const settled = await postIngest(refused.fetch, `${URL_}/ingest/records`, "static", three, exact(one));
 	expect(refused.sent).toEqual([200, 400, 200]);
 	expect(settled.response?.status).toBe(200);
 	expect([...settled.refused!.records]).toEqual([three.records[1]!]);
@@ -2882,11 +2857,11 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	expect(revoked.sent).toEqual([200, 422]);
 	expect(halted.response?.status).toBe(422);
 	const failing = answers([400, 503, 200]);
-	const retried = await postIngest(failing.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	const retried = await postIngest(failing.fetch, `${URL_}/ingest/records`, "static", three, exact(one));
 	expect(failing.sent).toEqual([400, 503]);
 	expect(retried.response?.status).toBe(503);
 	// With every post refused, nothing was stored.
-	const all = await postIngest(answers([413, 400, 400]).fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	const all = await postIngest(answers([413, 400, 400]).fetch, `${URL_}/ingest/records`, "static", three, exact(one));
 	expect(all.response).toBeNull();
 	expect(all.refused?.records.size).toBe(3);
 });
@@ -2911,7 +2886,7 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	const probeWorker = sized.deps.fetch;
 	sized.deps.fetch = (async (input, init) => {
 		if (String(input).endsWith("/ingest/records")) one = Buffer.byteLength(String(init?.body));
-		return String(input) === URL_ + "/ingest/repositories" ? probeWorker(input, init) : Response.json({ rows: {} });
+		return String(input) === `${URL_}/ingest/repositories` ? probeWorker(input, init) : Response.json({ rows: {} });
 	}) as typeof fetch;
 	await sendPass(sized.deps);
 	expect(one).toBeGreaterThan(0);
@@ -2924,7 +2899,7 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	const posted: string[] = [];
 	const decided: string[] = [];
 	deps.fetch = (async (input, init) => {
-		if (String(input) === URL_ + "/ingest/repositories") return worker(input, init);
+		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
 		const body = JSON.parse(String(init?.body));
 		if (String(input).endsWith("/decisions")) {
 			decided.push(...new Set<string>(body.decisions.map((d: { session: string }) => d.session)));
@@ -2976,7 +2951,7 @@ test("hooks and a flush read ingest.json alike, and a queue keeps its origin whe
 	const worker = deps.fetch;
 	const posted: string[] = [];
 	deps.fetch = (async (input, init) => {
-		if (String(input) === URL_ + "/ingest/repositories") return worker(input, init);
+		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
 		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 		posted.push(new URL(String(input)).pathname);
 		return Response.json({ rows: {} });
@@ -3014,7 +2989,7 @@ test("a pass routes and authorizes from one read of ingest.json, so an edit mid-
 	const worker = deps.fetch;
 	const posted: string[] = [];
 	deps.fetch = (async (input, init) => {
-		if (String(input) === URL_ + "/ingest/repositories") return worker(input, init);
+		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
 		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 		posted.push(new URL(String(input)).pathname);
 		return Response.json({ rows: {} });
@@ -3044,9 +3019,7 @@ const NEW_CATALOG = "00000000000000bb";
 /** `s` priced by a token-max that lacks its model's rates, or by one that has them. */
 const unpriced = (s: Session): Session => ({
 	...s,
-	models: [
-		{ ...s.models[0]!, model: "new-model", cost: 0, complete: false, unpricedCodes: ["missing_catalog_rate"] },
-	],
+	models: [{ ...s.models[0]!, model: "new-model", cost: 0, complete: false, unpricedCodes: ["missing_catalog_rate"] }],
 	catalogRevision: OLD_CATALOG,
 	cost: 0,
 	complete: false,
@@ -3455,8 +3428,7 @@ test("a manual pass waits for a killed holder and preserves the request through 
 	const events: string[] = [];
 	const fetch = deps.fetch;
 	deps.fetch = (async (input, init) => {
-		if (String(input).includes("/api/query"))
-			events.push(`query: ${locks.has(path)} ${existsSync(flushRequest(env))}`);
+		if (String(input).includes("/api/query")) events.push(`query: ${locks.has(path)} ${existsSync(flushRequest(env))}`);
 		return fetch(input, init);
 	}) as typeof fetch;
 	deps.sleep = async () => {

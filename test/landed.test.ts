@@ -1,14 +1,12 @@
 // `quest check --base`: a PR from a quest's branch deletes or edits its quest.
 
+import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-
 import { chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, test } from "bun:test";
-
 import { landingCheck } from "../packages/cli/src/landed";
-import { TWO, Tree, initRepository, tempDir } from "./fixture";
+import { initRepository, Tree, TWO, tempDir } from "./fixture";
 
 const FINDING = "neither deletes nor edits its quest since main";
 
@@ -273,11 +271,11 @@ describe("quest merge's landing check", () => {
 			token: "token",
 			closing: new Set(),
 			repository: "example/project",
-			retire: prefix + "quest/m0/epic/one.md",
+			retire: `${prefix}quest/m0/epic/one.md`,
 		});
 		expect(findings).toContainEqual(
 			expect.objectContaining({
-				path: prefix + "quest/m0/epic/two.md",
+				path: `${prefix}quest/m0/epic/two.md`,
 				message: expect.stringContaining("link does not resolve"),
 			}),
 		);
@@ -324,7 +322,7 @@ describe("quest merge's landing check", () => {
 		] as const)("refuses when the replacement quest %s", async (_reason, path, replacement) => {
 			const tree = tracked();
 			tree.remove(owner).write(path, replacement);
-			tree.write(sibling, TWO.replace(/\n## Required[^]*/, ""));
+			tree.write(sibling, TWO.replace(/\n## Required[\s\S]*/, ""));
 			commit(tree, "move and rewrite the quest");
 			expect(git(tree, "diff", "--name-status", "-M", "main", branch)).not.toMatch(/^R/m);
 			expect(await closing(tree)).toEqual([{ path, line: null, message: expect.stringContaining(issue) }]);
@@ -332,13 +330,13 @@ describe("quest merge's landing check", () => {
 
 		test("refuses a Git rename with a changed title and goal and no issue link", async () => {
 			const tree = Tree.committed();
-			const plan = "\n## Plan\n\n" + "Keep this distinctive implementation plan in the moved quest.\n".repeat(8);
+			const plan = `\n## Plan\n\n${"Keep this distinctive implementation plan in the moved quest.\n".repeat(8)}`;
 			tree.append(owner, `${plan}${closes}`);
 			commit(tree, "track issue with a plan");
 			git(tree, "switch", "--quiet", "-c", branch);
 			const path = "quest/m0/epic/moved.md";
 			tree.remove(owner).write(path, `# [S] Another title\n\n## Goal\n\nChanged goal.\n${plan}`);
-			tree.write(sibling, TWO.replace(/\n## Required[^]*/, ""));
+			tree.write(sibling, TWO.replace(/\n## Required[\s\S]*/, ""));
 			commit(tree, "rename with a rewrite");
 			expect(git(tree, "diff", "--name-status", "-M", "main", branch)).toMatch(/^R/m);
 			expect(await closing(tree)).toEqual([{ path, line: null, message: expect.stringContaining(issue) }]);
@@ -347,7 +345,7 @@ describe("quest merge's landing check", () => {
 		test("refuses when a surviving quest takes over Closes", async () => {
 			const tree = tracked()
 				.remove(owner)
-				.write(sibling, TWO.replace(/\n## Required[^]*/, closes));
+				.write(sibling, TWO.replace(/\n## Required[\s\S]*/, closes));
 			commit(tree, "transfer issue to surviving quest");
 			expect(await closing(tree)).toEqual([
 				{ path: sibling, line: expect.any(Number), message: expect.stringContaining(issue) },
@@ -357,7 +355,7 @@ describe("quest merge's landing check", () => {
 		test("allows completion alongside an unrelated quest", async () => {
 			const tree = tracked()
 				.remove(owner)
-				.write(sibling, TWO.replace(/\n## Required[^]*/, ""));
+				.write(sibling, TWO.replace(/\n## Required[\s\S]*/, ""));
 			tree.write("quest/m0/epic/new.md", "# [S] New\n\n## Goal\n\nUnrelated work.\n");
 			commit(tree, "finish the quest");
 			expect(await closing(tree)).toEqual([]);
@@ -680,9 +678,7 @@ describe("quest merge's landing check", () => {
 		git(tree, "rm", "--quiet", "-r", "quest");
 		commit(tree, "purge");
 		const findings = await inspect(tree, "fix/purge");
-		expect(findings).toEqual([
-			{ path: "quest", line: null, message: expect.stringContaining("no quest documents") },
-		]);
+		expect(findings).toEqual([{ path: "quest", line: null, message: expect.stringContaining("no quest documents") }]);
 	});
 
 	test("a base without quests does not use them", async () => {

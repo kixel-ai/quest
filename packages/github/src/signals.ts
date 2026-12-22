@@ -3,9 +3,9 @@
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
 import type { Repository, Signal } from "@kixel-ai/quest-core";
-import { type GitHubReader, type ObjectValue, array, object, string } from "./client";
-import { permission } from "./permission";
+import { array, type GitHubReader, type ObjectValue, object, string } from "./client";
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";
+import { permission } from "./permission";
 
 /** The picked heads whose signals a later commit carries unread, and when the pick was made. */
 export interface Carried {
@@ -141,8 +141,7 @@ export function signals(pull: Activity, writers: ReadonlySet<string>, carried?: 
 	const committed = Math.min(Date.parse(pull.committed), carried ? Date.parse(carried.picked) : Infinity);
 	for (const decision of comments) {
 		if (!decision.writer || !DECISION.test(decision.body) || decision.at <= committed) continue;
-		if (comments.some((reply) => reply.writer && reply.at > decision.at && links(reply.body, decision.url)))
-			continue;
+		if (comments.some((reply) => reply.writer && reply.at > decision.at && links(reply.body, decision.url))) continue;
 		found.push({
 			kind: "decision",
 			url: decision.url,
@@ -313,7 +312,7 @@ export async function requiredPosters(
 	after: string | null = null,
 ): Promise<Set<string>> {
 	const posters = new Set<string>();
-	for (let cursor = after; ;) {
+	for (let cursor = after; ; ) {
 		const data = await client.graphql(REQUIRED, {
 			owner: repository.owner,
 			name: repository.repo,
@@ -355,8 +354,7 @@ async function readRequiredPosters(
 			const posters = new Set<string>();
 			const next = collectPosters(repo[`c${i}`], number, commit, posters);
 			if (next !== null)
-				for (const poster of await requiredPosters(client, repository, number, commit, next))
-					posters.add(poster);
+				for (const poster of await requiredPosters(client, repository, number, commit, next)) posters.add(poster);
 			results.set(key, posters);
 		}
 	}
@@ -439,8 +437,7 @@ export async function readSignals(
 			signals: found
 				.filter(
 					({ kind, poster, commit }) =>
-						kind !== "finding" ||
-						(!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster)),
+						kind !== "finding" || (!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster)),
 				)
 				.map(({ kind, url, author, text }) => ({ kind, url, author, text })),
 		});

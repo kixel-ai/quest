@@ -37,7 +37,7 @@ function observe(dir: string, at: number): number {
 			rmSync(staged, { force: true });
 		}
 	}
-	return Number.parseInt(readFileSync(marker, "utf8"));
+	return Number.parseInt(readFileSync(marker, "utf8"), 10);
 }
 
 let command = "-";
@@ -128,8 +128,7 @@ export function countGitHubRequests(
 				if (!existsSync(path))
 					for (const name of readdirSync(dir)) {
 						const named = /^(\d+)(?:\.routes)?$/.exec(name);
-						if (named && Number(named[1]) < hour - QUOTA_AGE / REQUEST_HOUR)
-							rmSync(join(dir, name), { force: true });
+						if (named && Number(named[1]) < hour - QUOTA_AGE / REQUEST_HOUR) rmSync(join(dir, name), { force: true });
 					}
 				lastHour = hour;
 			}

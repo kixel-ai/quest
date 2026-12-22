@@ -6,7 +6,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { parameters, queries } from "../dashboards/queries";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { DAY, admit, iso, pull, session, sha, snapshot } from "./seed";
+import { admit, DAY, iso, pull, session, sha, snapshot } from "./seed";
 
 const REPOSITORY = "sizes/view";
 const QUEST = "quest/m0/a.md";

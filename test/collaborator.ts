@@ -6,7 +6,7 @@ export function collaborator(login: string, permission?: string | number) {
 		typeof permission === "string"
 			? [{ node: { login: login.toUpperCase() }, permission: permission.toUpperCase() }]
 			: [];
-	edges.unshift({ node: { login: login + "-other" }, permission: "ADMIN" });
+	edges.unshift({ node: { login: `${login}-other` }, permission: "ADMIN" });
 	return Response.json({ data: { repository: { collaborators: { edges } } } });
 }
 

@@ -32,8 +32,7 @@ export function targets(experiment: Experiment): Record<string, number> {
 		const [p1, p2] = [BASE_ESCAPE, DETECTED_ESCAPE];
 		const pooled = (p1 + k * p2) / (1 + k);
 		const n =
-			(Z * Math.sqrt(pooled * (1 - pooled) * (1 + 1 / k)) +
-				Z_POWER * Math.sqrt(p1 * (1 - p1) + (p2 * (1 - p2)) / k)) **
+			(Z * Math.sqrt(pooled * (1 - pooled) * (1 + 1 / k)) + Z_POWER * Math.sqrt(p1 * (1 - p1) + (p2 * (1 - p2)) / k)) **
 				2 /
 			(p2 - p1) ** 2;
 		result[control] = Math.max(result[control]!, Math.ceil(n));
@@ -202,9 +201,7 @@ export function experimentQueries(tracked: readonly Experiment[]) {
 	/** Each arm's value from `pick`, keyed by its cell. */
 	const byArm = (pick: (x: Experiment) => Record<string, number>) =>
 		literal(
-			tracked.flatMap((x) =>
-				Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.id}:${arm}`, n]),
-			),
+			tracked.flatMap((x) => Object.entries(pick(x)).map(([arm, n]): [string, number] => [`arm:${x.id}:${arm}`, n])),
 		);
 
 	/**

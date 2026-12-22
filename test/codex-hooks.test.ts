@@ -1,20 +1,19 @@
 // Diagnosing why Codex skips Quest's hooks, from `hooks.json` and Codex's own `hooks/list`.
 
+import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "bun:test";
-
 import {
-	type HookRun,
-	type ListedHook,
 	codexHooks,
 	describe,
+	type HookRun,
+	type ListedHook,
 	observe,
 	probeOk,
 	unrouted,
 } from "../packages/cli/src/codex-hooks";
-import { CODEX_HOOKS, CODEX_HOOK_COMMAND, type Target, setup } from "../packages/cli/src/hooks";
+import { CODEX_HOOK_COMMAND, CODEX_HOOKS, setup, type Target } from "../packages/cli/src/hooks";
 import { main } from "../packages/cli/src/main";
 import { tempDir } from "./fixture";
 
@@ -176,9 +175,7 @@ test("an unintercepted Codex routing call names why the hook did not run", async
 	);
 	hooks[2]!.trustStatus = "modified";
 	expect(await unrouted(env, "/", async () => hooks)).toContain("(modified); review and trust them with /hooks");
-	expect(await unrouted({ ...env, CODEX_HOME: join(tempDir(), "none") }, "/", never)).toContain(
-		"does not exist here",
-	);
+	expect(await unrouted({ ...env, CODEX_HOME: join(tempDir(), "none") }, "/", never)).toContain("does not exist here");
 });
 
 test("quest records route --harness codex fails closed, naming the diagnosis", async () => {

@@ -1,16 +1,15 @@
 // The own queue landing `quest-sync/*` pull requests as two-parent merge commits beside squashed ordinary picks,
 // against the shared fake GitHub and local git repositories (land-shared.ts).
 
+import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, test } from "bun:test";
-
-import { type Pull } from "../../../test/github";
+import type { Pull } from "../../../test/github";
 import { LOST_PUSH_GRACE } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
 import { repoBranches } from "../src/land-watch-red";
-import { git, members, QUEST, queued, questOnPath, queueSetup, report, shown } from "./land-shared";
+import { git, members, QUEST, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
 
 questOnPath();
 
@@ -136,11 +135,7 @@ describe("a sync pull request in a squash queue", () => {
 	});
 
 	const refusals: [string, (context: Context) => void, string][] = [
-		[
-			"the repository allows no merge commits",
-			({ forge }) => (forge.repo.mergeMethods = ["squash"]),
-			"does not allow",
-		],
+		["the repository allows no merge commits", ({ forge }) => (forge.repo.mergeMethods = ["squash"]), "does not allow"],
 		[
 			"the base requires linear history",
 			({ forge }) => (forge.repo.rules = [{ type: "required_linear_history", ruleset_id: 2 }]),
@@ -154,35 +149,28 @@ describe("a sync pull request in a squash queue", () => {
 				]),
 			"allowed_merge_methods without merge",
 		],
-		[
-			"the base's quest.toml is malformed",
-			({ forge }) => forge.advance({ "quest.toml": "[repo\n" }),
-			"does not name",
-		],
+		["the base's quest.toml is malformed", ({ forge }) => forge.advance({ "quest.toml": "[repo\n" }), "does not name"],
 	];
 	for (const when of ["before", "while"] as const)
-		test.each(refusals)(
-			`ejects it when %s ${when} it builds, and lands ordinary picks on`,
-			async (_, refuse, why) => {
-				const context = queueSetup({ batch: 8 });
-				const { forge, pass } = context;
-				const sync = forge.pull("Sync", { "sync.txt": "1\n" }, { branch: BACK_SYNC });
-				const head = sync.head;
-				const next = forge.pull("Next", { "next.txt": "1\n" });
-				if (when === "while") {
-					expect(await pass()).toEqual(["building 1"]);
-					report(forge, "SUCCESS");
-				}
-				refuse(context);
-				expect(await pass()).toEqual(["ejected 1", "building 2"]);
-				expect(forge.comment(1)).toContain(why);
-				expect(forge.comment(1)).toContain("<!-- quest land: merge_refused -->");
-				expect(shown(forge)[1]).toBe("failure Removed from the queue");
-				expect([sync.closed, sync.landing, sync.head]).toEqual([undefined, false, head]);
-				expect(await drain(context)).toEqual([{ picks: [2], parents: [1] }]);
-				expect(next.merged).toBe(true);
-			},
-		);
+		test.each(refusals)(`ejects it when %s ${when} it builds, and lands ordinary picks on`, async (_, refuse, why) => {
+			const context = queueSetup({ batch: 8 });
+			const { forge, pass } = context;
+			const sync = forge.pull("Sync", { "sync.txt": "1\n" }, { branch: BACK_SYNC });
+			const head = sync.head;
+			const next = forge.pull("Next", { "next.txt": "1\n" });
+			if (when === "while") {
+				expect(await pass()).toEqual(["building 1"]);
+				report(forge, "SUCCESS");
+			}
+			refuse(context);
+			expect(await pass()).toEqual(["ejected 1", "building 2"]);
+			expect(forge.comment(1)).toContain(why);
+			expect(forge.comment(1)).toContain("<!-- quest land: merge_refused -->");
+			expect(shown(forge)[1]).toBe("failure Removed from the queue");
+			expect([sync.closed, sync.landing, sync.head]).toEqual([undefined, false, head]);
+			expect(await drain(context)).toEqual([{ picks: [2], parents: [1] }]);
+			expect(next.merged).toBe(true);
+		});
 
 	test("keeps both parents when a lost push is pushed again and a restart resumes the landing", async () => {
 		const context = queueSetup();

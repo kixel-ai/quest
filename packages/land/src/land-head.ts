@@ -1,6 +1,7 @@
 // Trusted publication. Generators never receive this repository or state.
-import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+
 import type { GitHub } from "@kixel-ai/quest-github/client";
+import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { git, type RemoteRead, tryGit } from "../../cli/src/land";
 
 /** What `push` sends where, and the credential it sends it with. */

@@ -1,10 +1,10 @@
 // The disk cache's size bound under concurrent writes.
+
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
-
-import { expect, spyOn, test } from "bun:test";
 
 import { diskCache } from "../packages/cli/src/disk-cache";
 import { tempDir } from "./fixture";

@@ -1,16 +1,16 @@
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
+import { afterEach, describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { afterEach, describe, expect, test } from "bun:test";
-
+import { tempDir } from "../../../test/fixture";
 import { ACTIONS_APP, type Pull } from "../../../test/github";
+import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
 import { commandEnvironment } from "../../cli/src/land";
-import { UPHELD, admissionChecks, mergeBase, parseCandidateCheck, resolveQueue } from "../src/land";
-
-import { pin } from "../../github/src/land";
 import { GitHub, GitHubReader, reading, requirements } from "../../github/src/client";
+import { pin } from "../../github/src/land";
+import { admissionChecks, mergeBase, parseCandidateCheck, resolveQueue, UPHELD } from "../src/land";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,
@@ -29,10 +29,7 @@ import {
 	recordRateLimit,
 	startDaemon,
 } from "../src/land-daemon";
-import { generateKeyPairSync } from "node:crypto";
-import { tempDir } from "../../../test/fixture";
-import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
-import { REPOSITORY, SQUASH, MERGE, git, Forge, questOnPath } from "./land-shared";
+import { Forge, git, MERGE, questOnPath, REPOSITORY, SQUASH } from "./land-shared";
 
 questOnPath();
 
@@ -133,8 +130,9 @@ describe("quest land", () => {
 		const forge = new Forge();
 		const test = (conclusion: string, suite: number) => ({ name: "test", conclusion, url: "u", suite });
 		const workflow = (pull: Pull, runs: [number, string, string][]) => {
-			for (const [id, conclusion, started] of runs)
-				(forge.repo.actionRuns ??= []).push({
+			for (const [id, conclusion, started] of runs) {
+				forge.repo.actionRuns ??= [];
+				forge.repo.actionRuns.push({
 					id,
 					workflow_id: 7,
 					check_suite_id: id * 10,
@@ -147,6 +145,7 @@ describe("quest land", () => {
 					html_url: "u",
 					jobs: [],
 				});
+			}
 		};
 		// As on kixelated/token-max#78: an edit's run cancelled the push's run, and has yet to report a check.
 		const replaced = forge.pull("Replaced", { "1.txt": "1\n" }, { pull: { runs: [test("CANCELLED", 10)] } });
@@ -234,8 +233,9 @@ describe("quest land", () => {
 		for (const [id, status, started] of [
 			[1, "completed", "2026-11-12T10:00:00Z"],
 			[2, "queued", "2026-11-12T11:00:00Z"],
-		] as const)
-			(forge.repo.actionRuns ??= []).push({
+		] as const) {
+			forge.repo.actionRuns ??= [];
+			forge.repo.actionRuns.push({
 				id,
 				workflow_id: 7,
 				check_suite_id: id * 10,
@@ -251,6 +251,7 @@ describe("quest land", () => {
 				html_url: "u",
 				jobs: [],
 			});
+		}
 		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
 		expect(plan.waiting?.map(({ entry, pending }) => [entry.number, pending])).toEqual([
@@ -324,9 +325,9 @@ describe("quest land", () => {
 				parameters: { required_approving_review_count: 1, require_code_owner_review: true },
 			},
 		];
-		expect(
-			(await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).queue,
-		).toHaveLength(1);
+		expect((await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).queue).toHaveLength(
+			1,
+		);
 		forge.repo.rules.push(
 			{
 				type: "update",
@@ -378,9 +379,7 @@ describe("quest land", () => {
 		forge.pull("Unreviewed", { "4.txt": "4\n" }, { pull: { runs: runs(true), review: "REVIEW_REQUIRED" } });
 		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
-		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([
-			[3, "unresolved_conversations"],
-		]);
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([[3, "unresolved_conversations"]]);
 		expect(plan.waiting?.map(({ entry }) => entry.number)).toEqual([2, 4]);
 	});
 
@@ -639,11 +638,7 @@ describe("quest land", () => {
 
 		// Case mismatch waives nothing.
 		expect(
-			admissionChecks(
-				[{ name: "Queue", app: ACTIONS_APP }],
-				[{ name: "queue", source: "unique" }],
-				"repo's main",
-			),
+			admissionChecks([{ name: "Queue", app: ACTIONS_APP }], [{ name: "queue", source: "unique" }], "repo's main"),
 		).toEqual({
 			admission: [{ name: "Queue", app: ACTIONS_APP }],
 			warnings: ["quest land: candidate-only check queue is not required on repo's main"],

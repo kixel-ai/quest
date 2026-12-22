@@ -65,12 +65,7 @@ test("only workflows and actions are protected, with why", () => {
 		{ path: ".github/workflows/ci.yml", rule: expect.objectContaining({ pattern: ".github/workflows/" }) },
 		{ path: ".github/actions/setup/action.yml", rule: expect.objectContaining({ pattern: ".github/actions/" }) },
 	]);
-	for (const path of [
-		".github/dependabot.yml",
-		"RISK.md",
-		"docs/.github/workflows/ci.yml",
-		".github/workflows-old/x",
-	])
+	for (const path of [".github/dependabot.yml", "RISK.md", "docs/.github/workflows/ci.yml", ".github/workflows-old/x"])
 		expect(protectedHits([path]), path).toEqual([]);
 	expect(protectedReason(["src/a.ts", ".github/workflows/ci.yml"])).toBe(
 		"it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets",

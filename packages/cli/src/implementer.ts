@@ -6,10 +6,10 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { HarnessName } from "./harness";
-import { claudeLogs, eachLine, parseLine } from "./transcript-parse";
 import { HARNESSES } from "./review-record";
 import { readRouting } from "./routing";
 import { type Session, TOKEN_MAX_SESSION_INSTALL } from "./sessions";
+import { claudeLogs, eachLine, parseLine } from "./transcript-parse";
 import type { EnvSession } from "./waits";
 
 /** One model at one effort. */

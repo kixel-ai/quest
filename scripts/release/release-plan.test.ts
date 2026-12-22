@@ -1,10 +1,10 @@
 // Offline regressions for Release's plan: what ships, and the next version, each `next` test in a fresh repository.
+
+import { beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { beforeEach, describe, expect, test } from "bun:test";
 
 import { scratchDir } from "../../test/state";
 import { run } from "../shell";

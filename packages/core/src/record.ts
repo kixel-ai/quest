@@ -1,7 +1,7 @@
+import { parser } from "@kixel-ai/quest-protocol/parse";
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
 import { SIZES, type Size, storedSize } from "./doc";
-import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape.
 // One session is one record: a resend under the same harness and session ID replaces it. A
@@ -350,9 +350,7 @@ export function parseRecord(value: unknown): SessionRecord {
 			? {}
 			: {
 					breakerVerdict:
-						value.breakerVerdict === null
-							? null
-							: oneOf(value.breakerVerdict, BREAKER_VERDICTS, "breaker verdict"),
+						value.breakerVerdict === null ? null : oneOf(value.breakerVerdict, BREAKER_VERDICTS, "breaker verdict"),
 				}),
 	};
 	if ((record.breakerVerdict ?? null) !== null && record.role !== "breaking")
@@ -592,7 +590,6 @@ export function parseHeartbeat(value: unknown): Heartbeat {
 			session: beat.text(e.session, "an ended session's ID"),
 		};
 	});
-	if (new Set(ended.map((e) => `${e.harness}\0${e.session}`)).size !== ended.length)
-		beat.fail("a session named twice");
+	if (new Set(ended.map((e) => `${e.harness}\0${e.session}`)).size !== ended.length) beat.fail("a session named twice");
 	return { ended };
 }

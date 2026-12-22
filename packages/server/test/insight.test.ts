@@ -3,13 +3,12 @@
 // must agree on who wrote and reviewed each PR, what it cost with its later fix, and what escaped. Dated from now, since
 // the dashboard windows on the wall clock.
 
-import { createHash, createHmac } from "node:crypto";
-
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash, createHmac } from "node:crypto";
 
 import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 
-import { QUERY_TOKEN, SERVER_URL, query } from "../../cli/src/query";
+import { QUERY_TOKEN, query, SERVER_URL } from "../../cli/src/query";
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { insert } from "../src/shared/clickhouse";
@@ -138,7 +137,7 @@ async function close(number: number, opened: number, closed: number, { merged = 
 		headers: {
 			"x-github-delivery": `close-${number}`,
 			"x-github-event": "pull_request",
-			"x-hub-signature-256": "sha256=" + createHmac("sha256", "secret").update(bytes).digest("hex"),
+			"x-hub-signature-256": `sha256=${createHmac("sha256", "secret").update(bytes).digest("hex")}`,
 		},
 		body: bytes,
 	});

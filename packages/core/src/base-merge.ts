@@ -83,9 +83,7 @@ export class BaseMerges {
 		if ((await history.onBase(sha)) || !(await history.onBase(theirs))) return null;
 		const base = await history.mergeBase(ours, theirs);
 		if (base === null) return null;
-		const [b, o, t] = await Promise.all(
-			[base, ours, theirs].map(async (each) => (await history.commit(each)).tree),
-		);
+		const [b, o, t] = await Promise.all([base, ours, theirs].map(async (each) => (await history.commit(each)).tree));
 		return (await new TreeMerge(history, [b!, o!, t!]).check(tree)) ? ours : null;
 	}
 }
@@ -103,19 +101,28 @@ class Cached implements History {
 
 	commit(sha: string) {
 		let found = this.#commits.get(sha);
-		if (found === undefined) this.#commits.set(sha, (found = this.#history.commit(sha)));
+		if (found === undefined) {
+			found = this.#history.commit(sha);
+			this.#commits.set(sha, found);
+		}
 		return found;
 	}
 
 	tree(oid: string) {
 		let found = this.#trees.get(oid);
-		if (found === undefined) this.#trees.set(oid, (found = this.#history.tree(oid)));
+		if (found === undefined) {
+			found = this.#history.tree(oid);
+			this.#trees.set(oid, found);
+		}
 		return found;
 	}
 
 	blob(oid: string) {
 		let found = this.#blobs.get(oid);
-		if (found === undefined) this.#blobs.set(oid, (found = this.#history.blob(oid)));
+		if (found === undefined) {
+			found = this.#history.blob(oid);
+			this.#blobs.set(oid, found);
+		}
 		return found;
 	}
 
@@ -208,9 +215,7 @@ class TreeMerge {
 		if (m.mode !== mode) return false;
 		const driver = await this.#driver(path);
 		if (driver === "other") return false;
-		const [bt, ot, tt] = await Promise.all(
-			[b, o, t].map(async (entry) => text(await this.#history.blob(entry.oid))),
-		);
+		const [bt, ot, tt] = await Promise.all([b, o, t].map(async (entry) => text(await this.#history.blob(entry.oid))));
 		if (bt === null || ot === null || tt === null) return false;
 		const written = await this.#history.blob(m.oid);
 		const matches = (chunks: Chunk[]) =>
@@ -303,7 +308,7 @@ function mergeMacros(source: string): Set<string> {
 	const definitions = lines(source).flatMap(([pattern, ...attributes]) =>
 		pattern!.startsWith("[attr]") ? [{ name: pattern!.slice(6), attributes }] : [],
 	);
-	for (let grew = true; grew;) {
+	for (let grew = true; grew; ) {
 		grew = false;
 		for (const { name, attributes } of definitions)
 			if (!found.has(name) && attributes.some((each) => touches(each, found))) {

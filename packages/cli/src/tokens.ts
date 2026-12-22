@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { INGEST_REPOSITORIES } from "@kixel-ai/quest-core";
 import { SERVER_URL } from "./query";
-import { type Target, configDirectory, httpsOrigin, readTarget } from "./user-config";
+import { configDirectory, httpsOrigin, readTarget, type Target } from "./user-config";
 
 /** The variable naming the visibility server, which ingest posts and `quest query` share. */
 export const INGEST_URL = SERVER_URL;
@@ -38,7 +38,7 @@ export function requireIngest(env: NodeJS.ProcessEnv): Target {
 /** Check that the destination and credential still match before discarding a refused queue. */
 export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {
 	const target = ingestTarget(env);
-	return target && target.url + "/ingest" === url ? target.token : null;
+	return target && `${target.url}/ingest` === url ? target.token : null;
 }
 
 /** How to resume uploads after a token refusal. */
@@ -79,10 +79,7 @@ export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout
 		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, timeout);
 		const body = (await response.json()) as { repositories?: unknown } | null;
 		const names = body?.repositories;
-		if (
-			!Array.isArray(names) ||
-			!names.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name))
-		)
+		if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name)))
 			throw new Error(`${target.url + INGEST_REPOSITORIES} returned invalid repositories`);
 		return new Set(names.map((name: string) => name.toLowerCase()));
 	}

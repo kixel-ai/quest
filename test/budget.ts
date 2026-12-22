@@ -2,9 +2,8 @@
 // spawned and waited for. A wall-clock limit would instead measure the host's load, so the wall
 // timeout in scripts/test.ts only catches a test awaiting what never comes.
 
-import { readFileSync } from "node:fs";
-
 import { afterEach, beforeEach } from "bun:test";
+import { readFileSync } from "node:fs";
 
 /** The CPU one test may spend, five times the 2 s a test should stay under (the heaviest: 1.6 s on Linux, 2026-11-28). */
 const CPU_BUDGET_MS = 10_000;

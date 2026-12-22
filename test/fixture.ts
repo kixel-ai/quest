@@ -1,20 +1,18 @@
 // A minimal but complete quest tree on disk: root epic -> milestone ->
 // epic -> two quests, one blocking the other.
 
+import { expect } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-
-import { expect } from "bun:test";
-
-import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src";
 import { git, type RemoteRead } from "../packages/cli/src/land";
-import { type Output, main } from "../packages/cli/src/main";
+import { main, type Output } from "../packages/cli/src/main";
 import { NIX_CACHE, NIX_CACHE_KEY } from "../packages/cli/src/test";
-import { type Terminal } from "../packages/cli/src/theme";
+import type { Terminal } from "../packages/cli/src/theme";
 import { checkout, load } from "../packages/cli/src/tree";
+import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src";
 import { onTestEnd, tempDir, template } from "./teardown";
 
 /** The date tests read readiness on, so a `## Scheduled` date never depends on the wall clock. */
@@ -197,7 +195,14 @@ export class Tree {
 	async exec(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 		let stdout = "";
 		let stderr = "";
-		const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+		const out: Output = {
+			stdout: (text) => {
+				stdout += text;
+			},
+			stderr: (text) => {
+				stderr += text;
+			},
+		};
 		const code = await main(["--root", this.path, ...args], out);
 		return { code, stdout, stderr };
 	}

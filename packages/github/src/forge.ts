@@ -14,7 +14,7 @@ import type {
 	WatchOptions,
 } from "@kixel-ai/quest-core";
 import { held, openPullRequests } from "./claims";
-import { GitHubReader, type GitHubReadDependencies, object, string } from "./client";
+import { type GitHubReadDependencies, GitHubReader, object, string } from "./client";
 import { openPullFiles } from "./files";
 import { pullRequestStatus, pullRequestStatuses } from "./status";
 import { pullView } from "./view";
@@ -39,9 +39,8 @@ export class GitHubForge implements Forge {
 
 	/** The viewer, read on `github`, whose deadline then bounds the read; kept once read, and read again after a failure. */
 	#viewerOn(github: GitHubReader): Promise<string> {
-		const read = (this.#viewer ??= github
-			.graphql("query { viewer { login } }", {})
-			.then((data) => string(object(data.viewer).login)));
+		this.#viewer ??= github.graphql("query { viewer { login } }", {}).then((data) => string(object(data.viewer).login));
+		const read = this.#viewer;
 		read.catch(() => {
 			if (this.#viewer === read) this.#viewer = undefined;
 		});

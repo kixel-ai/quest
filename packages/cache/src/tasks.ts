@@ -1,8 +1,8 @@
 import {
-	TASK_CACHE_EVENTS_PATH,
-	TASK_STORAGE,
 	parseTaskLookup,
 	parseTaskUpload,
+	TASK_CACHE_EVENTS_PATH,
+	TASK_STORAGE,
 	type TaskCacheEvent,
 	type TaskHit,
 	type TaskLookup,
@@ -14,10 +14,10 @@ import {
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
 import type { AwsClient } from "aws4fetch";
-import { allowedOwner, identify, visibilityOf, type Caller, type Owners, type Tokens } from "./auth";
+import { allowedOwner, type Caller, identify, type Owners, type Tokens, visibilityOf } from "./auth";
 import { client } from "./b2";
-import { amzDate, discard, each } from "./s3";
 import { json, logError, parseJson } from "./response";
+import { amzDate, discard, each } from "./s3";
 
 type Env = Record<`TASKS_B2_${"PUBLIC" | "PRIVATE"}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
 
@@ -150,16 +150,11 @@ export async function storePass(env: Env, found: Bucket, sent: TaskUpload): Prom
 	const { result } = sent;
 	const unit = { task: result.task, crate: result.crate, digest: sent.digest };
 	return storage(async () => {
-		const res = await send(
-			found.visibility,
-			writer(env, found.visibility),
-			objectUrl(found.visibility, sent, unit),
-			{
-				method: "PUT",
-				headers: { "Content-Type": "application/json", [SECONDS]: String(result.seconds) },
-				body: JSON.stringify(result),
-			},
-		);
+		const res = await send(found.visibility, writer(env, found.visibility), objectUrl(found.visibility, sent, unit), {
+			method: "PUT",
+			headers: { "Content-Type": "application/json", [SECONDS]: String(result.seconds) },
+			body: JSON.stringify(result),
+		});
 		await discard(res);
 		if (res.status !== 200) throw failed(found.visibility, res.status, `PUT ${unit.task}/${unit.digest}`);
 		return json({ stored: true });
@@ -193,7 +188,8 @@ function admit(
 		if ((write || signed === "private") && !taskCacheTrusted(claims)) {
 			return json(
 				{
-					error: "Only a protected push or schedule on main, nightly, or stable, or a protected push to quest-queue/<main|nightly|stable>/candidate, may write or read private passes with OIDC.",
+					error:
+						"Only a protected push or schedule on main, nightly, or stable, or a protected push to quest-queue/<main|nightly|stable>/candidate, may write or read private passes with OIDC.",
 				},
 				403,
 			);
@@ -232,12 +228,7 @@ export async function lookup(
 }
 
 /** Records a pass from a protected GitHub job or the outer queue runner. */
-export async function upload(
-	env: Env & Tokens,
-	authorization: string | undefined,
-	text: string,
-	now: number,
-): Promise<Response> {
+export async function upload(env: Env & Tokens, authorization: string | undefined, text: string): Promise<Response> {
 	const who = await identify(env, authorization);
 	if (who instanceof Response) return who;
 	if (who.kind === "reader") return json({ error: "Organization tokens may read passes only." }, 403);

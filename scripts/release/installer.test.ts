@@ -1,11 +1,11 @@
 // Offline regressions for the release shell installer, run by a real `sh` against a local release.
+
+import { beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { beforeEach, describe, expect, test } from "bun:test";
 
 import { scratchDir } from "../../test/state";
 import { mock, run } from "../shell";
@@ -67,11 +67,7 @@ describe.skipIf(process.platform === "win32")("installer", () => {
 			"uname",
 			'#!/bin/sh\ncase "$1" in -s) echo "$INSTALL_TEST_OS" ;; -m) echo "$INSTALL_TEST_ARCH" ;; *) exit 1 ;; esac\n',
 		);
-		mock(
-			bin,
-			"sysctl",
-			'#!/bin/sh\n[ "$1" = -n ] && [ "$2" = hw.optional.arm64 ] && echo "$INSTALL_TEST_ROSETTA"\n',
-		);
+		mock(bin, "sysctl", '#!/bin/sh\n[ "$1" = -n ] && [ "$2" = hw.optional.arm64 ] && echo "$INSTALL_TEST_ROSETTA"\n');
 		for (const target of TARGETS) pack(target, `quest 0.1.0 ${target}`);
 		writeFileSync(join(release, "quest-installer.sh"), render("kixel-ai/quest", "v0.2.0", ""));
 		sum();
@@ -103,9 +99,7 @@ describe.skipIf(process.platform === "win32")("installer", () => {
 		expect(refuses({ INSTALL_TEST_OS: "Darwin", INSTALL_TEST_ARCH: "arm64" })).toContain(
 			"the aarch64-apple-darwin binary does not run on this machine",
 		);
-		expect(execFileSync(join(installed, "quest"), { encoding: "utf8" })).toBe(
-			"quest 0.1.0 x86_64-unknown-linux-gnu\n",
-		);
+		expect(execFileSync(join(installed, "quest"), { encoding: "utf8" })).toBe("quest 0.1.0 x86_64-unknown-linux-gnu\n");
 	});
 
 	test("installs nothing for unsupported platforms, bad checksums, or missing files", () => {
@@ -116,10 +110,7 @@ describe.skipIf(process.platform === "win32")("installer", () => {
 			"checksum mismatch for quest-aarch64-unknown-linux-gnu.tar.gz",
 		);
 		sum();
-		cpSync(
-			join(release, "quest-aarch64-apple-darwin.tar.gz"),
-			join(release, "quest-x86_64-unknown-linux-gnu.tar.gz"),
-		);
+		cpSync(join(release, "quest-aarch64-apple-darwin.tar.gz"), join(release, "quest-x86_64-unknown-linux-gnu.tar.gz"));
 		expect(refuses()).toContain("checksum mismatch for quest-x86_64-unknown-linux-gnu.tar.gz");
 		rmSync(join(release, "quest-x86_64-unknown-linux-gnu.tar.gz"));
 		refuses();

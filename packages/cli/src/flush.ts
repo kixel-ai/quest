@@ -184,9 +184,7 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, backfi
 		),
 	);
 	await step(async () =>
-		(await heartbeat(deps)).map(
-			(each) => `sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`,
-		),
+		(await heartbeat(deps)).map((each) => `sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`),
 	);
 	await step(() => quotaPass(deps));
 	await step(() => hostLogsPass(deps));

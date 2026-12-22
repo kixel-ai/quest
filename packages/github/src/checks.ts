@@ -18,7 +18,9 @@ export function appOf(context: RollupContext): number | null {
 /** The repository and path of the workflow file a check run's job runs in, when the query asked for them. */
 function workflowOf(context: RollupContext): [unknown, unknown] | null {
 	const suite = context.checkSuite as
-		{ workflowRun?: { file?: { repositoryName?: unknown; path?: unknown } | null } | null } | null | undefined;
+		| { workflowRun?: { file?: { repositoryName?: unknown; path?: unknown } | null } | null }
+		| null
+		| undefined;
 	const file = suite?.workflowRun?.file;
 	return file ? [file.repositoryName ?? null, file.path ?? null] : null;
 }
@@ -87,8 +89,7 @@ export function cancelled(context: RollupContext): boolean {
  */
 export function currentContexts<T extends RollupContext>(contexts: T[], runs: WorkflowRun[]): T[] {
 	const replaced = new Set(runs.filter((run) => replacedRun(run, runs)).map((run) => run.check_suite_id));
-	const suite = (context: T) =>
-		Number((context.checkSuite as { databaseId?: unknown } | null | undefined)?.databaseId);
+	const suite = (context: T) => Number((context.checkSuite as { databaseId?: unknown } | null | undefined)?.databaseId);
 	return latestContexts(contexts).filter((context) => !(cancelled(context) && replaced.has(suite(context))));
 }
 

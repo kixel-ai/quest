@@ -12,9 +12,8 @@
 		"bundle": "bun run --cwd packages/cli bundle",
 		"compile": "bun run --cwd packages/cli compile",
 		"quest": "bun packages/cli/src/bin.ts",
-		"check": "tsc && tsc -p packages/core && tsc -p packages/github && tsc -p packages/protocol && tsc -p packages/server && prettier --cache --check .",
-		"test": "bun scripts/test.ts",
-		"fix": "prettier --write ."
+		"check": "tsc && tsc -p packages/core && tsc -p packages/github && tsc -p packages/protocol && tsc -p packages/server",
+		"test": "bun scripts/test.ts"
 	},
 	"devDependencies": {
 		"@moq/json": "0.22.1",
@@ -23,7 +22,6 @@
 		"@types/bun": "1.4.5",
 		"@types/mdast": "4.0.4",
 		"@types/node": "26.6.12",
-		"prettier": "3.10.2",
 		"typescript": "7.0.2"
 	},
 	"trustedDependencies": [],

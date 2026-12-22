@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
-
 import { describe, expect, test, vi } from "bun:test";
-
+import { createHash } from "node:crypto";
+import { CHUNK, eachPull } from "../packages/github/src/batch";
 import {
 	GitHub,
 	GitHubDeadline,
@@ -10,7 +9,6 @@ import {
 	GitHubReader,
 	uncharged,
 } from "../packages/github/src/client";
-import { CHUNK, eachPull } from "../packages/github/src/batch";
 import { reviewStatusesOf } from "../packages/github/src/review-trust";
 
 const repo = "/repos/example/project";
@@ -273,22 +271,14 @@ describe("confirmed writes", () => {
 	});
 
 	test("a comment that did not post is posted again", async () => {
-		const { github, calls } = fixture([
-			json([]),
-			dropped(),
-			json([{ id: 1, body: "older" }]),
-			json({ id: 2 }, 201),
-		]);
+		const { github, calls } = fixture([json([]), dropped(), json([{ id: 1, body: "older" }]), json({ id: 2 }, 201)]);
 		await github.request(`${repo}/issues/1/comments`, { body: { body: text } });
 		expect(calls.map(({ method }) => method)).toEqual(["GET", "POST", "GET", "POST"]);
 	});
 
 	test("a pull request whose response was lost is found by its branch", async () => {
 		const created = { number: 7, created_at: "2026-10-31T12:00:00Z" };
-		const { github, calls } = fixture([
-			bad(502),
-			json([{ number: 3, created_at: "2026-10-01T00:00:00Z" }, created]),
-		]);
+		const { github, calls } = fixture([bad(502), json([{ number: 3, created_at: "2026-10-01T00:00:00Z" }, created])]);
 		const response = await github.request(`${repo}/pulls`, { body: { head: "quest/m0/a", base: "main" } });
 		expect(await response.json()).toEqual(created);
 		expect(calls[1].path).toBe(`${repo}/pulls?state=open&head=example%3Aquest%2Fm0%2Fa&per_page=100`);
@@ -516,12 +506,9 @@ describe("GraphQL", () => {
 	test("a mutation without a confirmation never repeats", async () => {
 		const { github, calls } = fixture([bad(502)]);
 		await expect(
-			github.graphql(
-				'mutation($id: ID!) { addComment(input: { subjectId: $id, body: "x" }) { clientMutationId } }',
-				{
-					id: "PR_1",
-				},
-			),
+			github.graphql('mutation($id: ID!) { addComment(input: { subjectId: $id, body: "x" }) { clientMutationId } }', {
+				id: "PR_1",
+			}),
 		).rejects.toThrow("GitHub HTTP 502");
 		expect(calls).toHaveLength(1);
 	});
@@ -569,8 +556,7 @@ describe("batched PR reads", () => {
 		const found = await eachPull(reader, pulls, { operation: "Probe", select: () => "{ id }" });
 		expect(found.map((row) => row.id)).toEqual(
 			pulls.map(
-				(pull) =>
-					`${pull.owner === "Example" ? "example/project" : `${pull.owner}/${pull.repo}`}#${pull.number}`,
+				(pull) => `${pull.owner === "Example" ? "example/project" : `${pull.owner}/${pull.repo}`}#${pull.number}`,
 			),
 		);
 		expect(queries.map((query) => [query.repo, query.numbers.length])).toEqual([
@@ -620,10 +606,7 @@ describe("batched PR reads", () => {
 					data: {
 						repository: {
 							p1: commits(true, [status("a2", "2026-01-02T00:00:00Z")]),
-							p2: commits(false, [
-								status("b1", "2026-01-03T00:00:00Z"),
-								{ commit: { oid: "b2", status: null } },
-							]),
+							p2: commits(false, [status("b1", "2026-01-03T00:00:00Z"), { commit: { oid: "b2", status: null } }]),
 						},
 					},
 				});

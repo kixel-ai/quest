@@ -51,7 +51,7 @@ export function psi(input: string, epoch: string): HostReading {
 export function pressure(resource: string, epoch: string): HostReading | null {
 	if (process.platform !== "linux") return null;
 	try {
-		return psi(readFileSync("/proc/pressure/" + resource, "utf8"), epoch);
+		return psi(readFileSync(`/proc/pressure/${resource}`, "utf8"), epoch);
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === "ENOENT" || code === "EOPNOTSUPP") return null;
@@ -81,9 +81,8 @@ function mounted(path: string) {
 			.split("\n")
 			.some(
 				(line) =>
-					line
-						.split(" ")[4]
-						?.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))) === target,
+					line.split(" ")[4]?.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))) ===
+					target,
 			);
 	}
 	return target === dirname(target) || statSync(target).dev !== statSync(dirname(target)).dev;

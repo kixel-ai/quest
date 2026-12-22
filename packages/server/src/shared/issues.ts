@@ -1,4 +1,4 @@
-import { array, object, string, type ObjectValue } from "@kixel-ai/quest-github/client";
+import { array, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { type Connection, insert } from "./clickhouse";
 import { identity } from "./repositories";
 

@@ -4,19 +4,16 @@ import {
 	INSTRUCTIONS,
 	matches,
 	parseReviewDecision,
-	REVIEW_DECISIONS,
 	REVIEW_DECISION_STATUSES,
-	type Repository,
+	REVIEW_DECISIONS,
 	REVIEW_MARK,
+	type Repository,
 	type ReviewedRun,
 	type ReviewUpload,
 	type RunOutcome,
-	type SeatRole,
 	reviewSection,
+	type SeatRole,
 } from "@kixel-ai/quest-core";
-import { ingestGet, requireIngest } from "./tokens";
-import { recorded } from "./models-record";
-import { type ClaimDependencies, ensure, same } from "./claims";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-github/claims";
 import {
 	CLOCK_SKEW,
@@ -27,43 +24,46 @@ import {
 	repositoryPath,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { authorAccess } from "@kixel-ai/quest-github/signals";
 import {
-	REVIEW_CONTEXT,
-	type Security,
-	type WriterComment,
 	attestation,
 	bodyDigest,
 	flaggedDecisions,
+	REVIEW_CONTEXT,
 	reviewTarget,
+	type Security,
 	securityFinding,
+	type WriterComment,
 	writerComments,
 } from "@kixel-ai/quest-github/review-trust";
+import { authorAccess } from "@kixel-ai/quest-github/signals";
+import { type ClaimDependencies, ensure, same } from "./claims";
 import { GitError, git } from "./git";
-import { version } from "./version";
-import type { Fork } from "./sessions";
-import { contains } from "./land";
 import { pullRequest, remoteRepository, requireRemote } from "./github";
+import { contains } from "./land";
+import { recorded } from "./models-record";
 import {
 	type Contributor,
 	type Finding,
 	type Flagged,
-	mergeDecisions,
 	type IdentifiedPull,
+	mergeDecisions,
+	openCount,
+	openFindings,
 	type PostedOn,
 	type PullModels,
+	parseBase,
 	type Reviewed,
+	ReviewFailure,
+	ReviewInputError,
 	type Round,
 	SEVERITIES,
 	type Tally,
 	type UnrecoveredDecisionHold,
-	ReviewFailure,
-	ReviewInputError,
-	openCount,
-	openFindings,
-	parseBase,
 } from "./review";
+import type { Fork } from "./sessions";
 import { revises } from "./tiebreak";
+import { ingestGet, requireIngest } from "./tokens";
+import { version } from "./version";
 
 /** The name a PR body's review record gives each reviewer's CLI. */
 export const HARNESSES: Record<Round["reviewer"], string> = {
@@ -156,8 +156,7 @@ export function parseReview(body: string): ReviewSummary[] {
 		};
 		const reviewer = match(/^- Reviewer: (.+?), (\S+), (\S+) effort(?:(, shadow)|(, second))?\r?$/m);
 		const counts = parseCounts(text);
-		const tally =
-			accepted && counts !== null ? { ...counts, settled: counts.settled + counts.open, open: 0 } : counts;
+		const tally = accepted && counts !== null ? { ...counts, settled: counts.settled + counts.open, open: 0 } : counts;
 		// A reviewer the latest run left out has its tally, and its session with no round once tallies name it.
 		const session =
 			tally !== null && !/^- Session: /m.test(text)
@@ -170,7 +169,7 @@ export function parseReview(body: string): ReviewSummary[] {
 		const score = /^- Score: (\d+)\/10,/m.exec(text);
 		const open = { high: 0, medium: 0, low: 0 };
 		if (!accepted)
-			for (const [, severity] of text.matchAll(/^  - (High|Medium|Low), /gm))
+			for (const [, severity] of text.matchAll(/^ {2}- (High|Medium|Low), /gm))
 				open[severity!.toLowerCase() as keyof typeof open]++;
 		return {
 			harness: reviewer[1]!,
@@ -201,8 +200,7 @@ function parseCounts(text: string): Counts | null {
 		const findings = { high: 0, medium: 0, low: 0 };
 		for (const part of list?.split(", ") ?? []) {
 			const [severity, count] = part.split(" ");
-			if (!SEVERITIES.includes(severity as keyof typeof findings) || !/^\d+$/.test(count ?? ""))
-				throw malformed();
+			if (!SEVERITIES.includes(severity as keyof typeof findings) || !/^\d+$/.test(count ?? "")) throw malformed();
 			findings[severity as keyof typeof findings] = Number(count);
 		}
 		if (SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) !== Number(total))
@@ -358,9 +356,7 @@ async function reviewRemote(top: string, name: string, deps: ClaimDependencies, 
 			parent: parent && repository(parent),
 			isolated: info.isPrivate === true && parent !== null && parent.isPrivate !== true,
 			push:
-				info.viewerPermission == null
-					? null
-					: ["ADMIN", "MAINTAIN", "WRITE"].includes(string(info.viewerPermission)),
+				info.viewerPermission == null ? null : ["ADMIN", "MAINTAIN", "WRITE"].includes(string(info.viewerPermission)),
 		};
 	};
 	const pushed = remoteRepository(remote, true).repository;
@@ -444,7 +440,7 @@ export async function selectPull(root: string, value: string, baseRef: string | 
 	if (fork && !same(github.head.repository, repository)) throw new ReviewInputError(`--base does not target ${name}`);
 	const url = `https://github.com/${name}/pull/${number}`;
 	const data = (fork ? github.head : github.up).pr;
-	if (!data || data.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
+	if (data?.state !== "OPEN") throw new ReviewInputError(`${url} is not open`);
 	if (data.number !== number) throw new Error(`GitHub returned a different PR for ${url}`);
 	const author = await snapshotAuthor(github.client, repository, data);
 	if (!remote || !matches(remote)) throw new ReviewInputError(`--pr needs a --base remote fetching from ${name}`);
@@ -600,9 +596,7 @@ function reviewPull(
 				allow: [403, 404, 422],
 				// A lost response can hide a successful write. A prior failure can still be within clock skew.
 				repeat: async (started) => {
-					const { rows } = await client.list(
-						`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`,
-					);
+					const { rows } = await client.list(`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`);
 					const latest = rows.find((row) => row.context === REVIEW_CONTEXT);
 					if (!latest || Date.parse(string(latest.created_at)) < started - CLOCK_SKEW) return undefined;
 					if (latest.state === state && latest.description === description && latest.target_url === target)
@@ -757,9 +751,7 @@ async function recoverDecisions(
 		for (const id of reviewed.decisionStatuses ?? []) holds.delete(id);
 		if (!holds.size) {
 			if (requested.size)
-				throw new ReviewInputError(
-					`cannot release status(es) not held as missing: ${[...requested].join(", ")}`,
-				);
+				throw new ReviewInputError(`cannot release status(es) not held as missing: ${[...requested].join(", ")}`);
 			if (flagged && !reviewed.decisions?.length) reviewed.incompleteDecisions = [];
 			return;
 		}
@@ -772,7 +764,7 @@ async function recoverDecisions(
 				unrecorded: "1",
 				statuses: statuses.slice(i, i + REVIEW_DECISION_STATUSES).join(","),
 			});
-			const response = await ingestGet(target, REVIEW_DECISIONS + "?" + params, deps.fetch, 5000);
+			const response = await ingestGet(target, `${REVIEW_DECISIONS}?${params}`, deps.fetch, 5000);
 			const page: unknown = await response.json();
 			if (!Array.isArray(page)) throw new Error("invalid decision response");
 			rows.push(...page.map(object));
@@ -785,14 +777,15 @@ async function recoverDecisions(
 			const number = Number(row.number);
 			if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid decision PR number");
 			let landing = landings.get(number);
-			if (!landing) landings.set(number, (landing = landed(pull.reader, repository, number)));
+			if (!landing) {
+				landing = landed(pull.reader, repository, number);
+				landings.set(number, landing);
+			}
 			try {
 				return await landing;
 			} catch (error) {
 				if (requested.size) throw error;
-				deps.warn(
-					`cannot tell whether PR #${number}, which recorded ${String(row.status)}, landed: ${String(error)}`,
-				);
+				deps.warn(`cannot tell whether PR #${number}, which recorded ${String(row.status)}, landed: ${String(error)}`);
 				return null;
 			}
 		};

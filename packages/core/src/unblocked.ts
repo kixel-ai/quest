@@ -2,23 +2,23 @@
 
 import { handBackItems } from "./claim";
 import {
-	type Doc,
-	SCHEDULED,
 	ancestors,
 	branchQuest,
 	children,
+	type Doc,
 	entries,
 	gates,
 	holds,
 	isEpic,
 	pending,
 	permanent,
+	SCHEDULED,
 } from "./doc";
 import type { Repository } from "./forge";
 import { type Evidence, type Ref, references } from "./liveness";
 import { ready, treeOrder } from "./ready";
-import { ROOT, check, formatFinding } from "./rules";
-import { type Wait, type WaitItem, type WaitProblem, onMaintainer, standingWaits, waitItems } from "./waiting";
+import { check, formatFinding, ROOT } from "./rules";
+import { onMaintainer, standingWaits, type Wait, type WaitItem, type WaitProblem, waitItems } from "./waiting";
 
 export interface RankedQuest {
 	path: string;
@@ -152,7 +152,9 @@ function stalled(docs: Doc[], today: string): ({ path: string } & Gate)[] {
 				: [target];
 			return open.some((path) => {
 				const found = holders(path);
-				found?.forEach((section) => sections.add(section));
+				found?.forEach((section) => {
+					sections.add(section);
+				});
 				return found === null;
 			});
 		});

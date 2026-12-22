@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core";
+import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
 	array,
 	GitHub,
@@ -11,50 +13,48 @@ import {
 	GitHubGraphQLError,
 	link,
 	memoryResponseCache,
-	object,
 	type ObjectValue,
+	object,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core";
-import { lacksApproval } from "@kixel-ai/quest-github/merge";
-import { type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-github/land";
-import { authenticatedRead } from "./land-git";
+import { lacksApproval } from "@kixel-ai/quest-github/merge";
+import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import { jobLog } from "./land-checks";
-import { COLLECTION_ATTEMPTS, carriedOf, quoted, post } from "./land-publish";
-import { runnerFailure, type RunnerFailure } from "./land-watch-flaky";
 import {
 	activePollDelay,
 	apiDependencies,
 	daemonLoop,
 	defaultBranch,
-	IDLE_DELAY,
-	type PassState,
-	type RateLimit,
-	repositoryId,
 	EXCERPT,
 	excerpt,
+	IDLE_DELAY,
 	installationToken,
+	type PassState,
 	privateRepository,
+	type RateLimit,
+	repositoryId,
 	save,
 	startDaemon,
 } from "./land-daemon";
+import { type QueueReporter, queueReporter } from "./land-events";
+import { authenticatedRead } from "./land-git";
+import { pruneLogs } from "./land-prune";
+import { COLLECTION_ATTEMPTS, carriedOf, post, quoted } from "./land-publish";
+import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
 	advanceRemovals,
 	announceDrop,
 	endPick,
 	HELD,
+	type Recovery,
+	type Repair,
 	readRemoval,
 	removalPath,
 	requeuedHeads,
-	type Recovery,
-	type Repair,
 } from "./land-recovery";
-import { queueReporter, type QueueReporter } from "./land-events";
-import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
-import { pruneLogs } from "./land-prune";
-import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
-import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { type RunnerFailure, runnerFailure } from "./land-watch-flaky";
 
 export interface WatchOptions {
 	base?: string;
@@ -265,7 +265,7 @@ async function pickOf(
 	const enqueues = array(object(object(data.node).timelineItems).nodes).filter(
 		(node) => typeof node.createdAt === "string" && node.createdAt <= at,
 	);
-	const continues = own !== undefined && own.heads.includes(head);
+	const continues = own?.heads.includes(head) === true;
 	// A pick an `unreviewed` handback paused continues on anyone's enqueue since, which the review's resume is.
 	const picks = enqueues.filter(
 		(node) =>
@@ -317,9 +317,7 @@ async function enqueueArmed(
 		const head = string(pull.headRefOid);
 		const armed = string(object(pull.autoMergeRequest).enabledAt);
 		// Queued since it was armed: GitHub took this pick, and a removal since is the removal handler's.
-		const enqueues = array(
-			object(object((await github.graphql(ENQUEUES, { id: pull.id })).node).timelineItems).nodes,
-		);
+		const enqueues = array(object(object((await github.graphql(ENQUEUES, { id: pull.id })).node).timelineItems).nodes);
 		if (enqueues.some((node) => typeof node.createdAt === "string" && node.createdAt >= armed)) continue;
 		if ((await enabledHead(github, pull, note)) !== head) continue;
 		const now = await readPull(github, string(pull.id));
@@ -408,8 +406,7 @@ async function readCachedSignals(
 		const head = string(pull.headRefOid);
 		const mayCache = cacheable(pull);
 		const updatedAt = typeof pull.updatedAt === "string" ? pull.updatedAt : undefined;
-		const entry =
-			mayCache && cache && rules !== undefined && updatedAt !== undefined ? cache.get(number) : undefined;
+		const entry = mayCache && cache && rules !== undefined && updatedAt !== undefined ? cache.get(number) : undefined;
 		if (
 			entry &&
 			entry.head === head &&
@@ -558,7 +555,8 @@ async function dequeueSignaled(
 		if (own?.paused) endPick(state, number, own.pick);
 		// Out of the queue, no later pass reads the PR, so its comment is kept from before the mutations, which a lost
 		// response or a crash may apply unseen, until GitHub takes it or it no longer holds.
-		(progress.unsaid ??= {})[number] = {
+		progress.unsaid ??= {};
+		progress.unsaid[number] = {
 			id: string(pull.id),
 			pick,
 			head,
@@ -572,10 +570,9 @@ async function dequeueSignaled(
 		let taken = false;
 		try {
 			if (now.mergeQueueEntry != null) {
-				await github.graphql(
-					"mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }",
-					{ id: pull.id },
-				);
+				await github.graphql("mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }", {
+					id: pull.id,
+				});
 				taken = true;
 			}
 			// Only the request this pass read is disarmed: a writer's push or new arming since is a newer pick.
@@ -657,9 +654,7 @@ async function sayUnsaid(
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
 			if (++entry.failures >= COLLECTION_ATTEMPTS) {
-				output.push(
-					`set aside the signal comment on ${number} after ${COLLECTION_ATTEMPTS} refusals: ${reason}`,
-				);
+				output.push(`set aside the signal comment on ${number} after ${COLLECTION_ATTEMPTS} refusals: ${reason}`);
 				drop();
 			} else {
 				entry.failedAt = now();
@@ -676,7 +671,7 @@ async function sayUnsaid(
 /** Every page of an Actions listing, whose rows are the response's `field`. */
 export async function listed(github: GitHub, path: string, field: string): Promise<ObjectValue[]> {
 	const rows: ObjectValue[] = [];
-	for (let next: string | undefined = path; next;) {
+	for (let next: string | undefined = path; next; ) {
 		const response = await github.request(next);
 		rows.push(...array(object(await response.json())[field]));
 		next = link(response, "next");
@@ -984,7 +979,7 @@ export async function watchPass(
 
 	const pulls: ObjectValue[] = [];
 	let sha: string | undefined;
-	for (let after: string | null = null; ;) {
+	for (let after: string | null = null; ; ) {
 		const data = object(
 			(
 				await github.graphql(OPEN, {
@@ -1014,7 +1009,8 @@ export async function watchPass(
 		for (const event of await removalsOf(github, pull, since)) {
 			const at = string(event.createdAt);
 			const id = string(event.id);
-			const handled = (progress.handled[number] ??= {});
+			progress.handled[number] ??= {};
+			const handled = progress.handled[number]!;
 			if (id in handled) continue;
 			const line = await handle(
 				github,

@@ -4,17 +4,17 @@ import { basename } from "node:path";
 import {
 	type Doc,
 	type Evidence,
+	evidence,
 	type GitHubFact,
 	type GitHubRef,
 	type Ref,
 	type WaitingQuest,
-	evidence,
 	waiting,
 } from "@kixel-ai/quest-core";
 import { lookupReferences } from "@kixel-ai/quest-github/references";
 import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
-import { requireRemote } from "./github";
 import { git } from "./git";
+import { requireRemote } from "./github";
 
 /** What `checkedWaiting` lists, as `waiting` takes it beyond the tree and drafts. */
 export interface CheckOptions {

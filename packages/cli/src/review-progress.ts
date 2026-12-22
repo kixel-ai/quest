@@ -96,7 +96,7 @@ export function thirdFailure(runs: PastRun[]): boolean {
 		run.findings.some((finding) => {
 			if (!finding.open) return false;
 			let last = all.get(findingKey(finding))!;
-			for (let next; last.carriedTo !== null; last = next) {
+			for (let next: typeof last | undefined; last.carriedTo !== null; last = next) {
 				next = all.get(last.carriedTo);
 				if (next === undefined || next.at <= last.at) break;
 			}

@@ -283,8 +283,7 @@ export function parseTaskLookupAnswer(value: unknown, units: readonly TaskUnit[]
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("the answer is not an object");
 	exact(value, ["results"], "the answer");
-	if (!Array.isArray(value.results) || value.results.length !== units.length)
-		fail("results does not answer each unit");
+	if (!Array.isArray(value.results) || value.results.length !== units.length) fail("results does not answer each unit");
 	const results = (value.results as unknown[]).map((hit, index): TaskHit | null => {
 		if (hit === null) return null;
 		if (!isObject(hit)) return fail(`results[${index}] is not an object`);

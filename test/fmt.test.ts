@@ -1,14 +1,14 @@
 // quest fmt: the dev shell's treefmt, run directly inside that shell and through nix develop outside it, or the
 // [fmt] table quest.toml declares instead.
+
+import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "bun:test";
-
 import { fmt } from "../packages/cli/src/fmt";
+import { argumentBoundary } from "../packages/cli/src/main";
 import { nixSystem } from "../packages/cli/src/task-cache";
 import { nativeOs } from "../packages/cli/src/test";
-import { argumentBoundary } from "../packages/cli/src/main";
 import { initRepository, tempDir } from "./fixture";
 
 // The stubs are shell scripts.
@@ -51,6 +51,7 @@ function setup(
 			'exec "$@"',
 		].join("\n"),
 	);
+	// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
 	if (treefmt) stub("treefmt", 'exit "${TREEFMT_EXIT:-0}"');
 	return {
 		dir,

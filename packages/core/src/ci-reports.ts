@@ -3,8 +3,6 @@
 // `<task>/<unit>/`. The rules are the legacy Worker's (the legacy artifact collectors), so `quest test`
 // refuses what it would.
 
-import { SaxesParser } from "saxes";
-
 import {
 	CI_MESSAGE_LIMIT,
 	CI_NAME_LIMIT,
@@ -13,6 +11,7 @@ import {
 	type TestStatus,
 } from "@kixel-ai/quest-protocol/ci";
 import { isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
+import { SaxesParser } from "saxes";
 
 /** One report directory: its task and crate, and its files' paths. */
 export interface ReportDir {
@@ -129,10 +128,8 @@ export function readMetrics(text: string, head: string): MetricsPoint[] {
 				if (!isObject(metric)) return fail(`${what} is not an object`);
 				exact(metric, ["value", "lower_value", "upper_value"], what);
 				const value = finite(metric.value, `${what}'s value`);
-				const lower =
-					metric.lower_value === undefined ? null : finite(metric.lower_value, `${what}'s lower_value`);
-				const upper =
-					metric.upper_value === undefined ? null : finite(metric.upper_value, `${what}'s upper_value`);
+				const lower = metric.lower_value === undefined ? null : finite(metric.lower_value, `${what}'s lower_value`);
+				const upper = metric.upper_value === undefined ? null : finite(metric.upper_value, `${what}'s upper_value`);
 				if ((lower !== null && lower > value) || (upper !== null && upper < value))
 					fail(`${what}'s value is outside its bounds`);
 				points.push({ benchmark, measure, unit, value, lower, upper, commit });

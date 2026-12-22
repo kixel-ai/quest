@@ -258,8 +258,7 @@ export const queries = {
 	},
 	escapes: {
 		title: "Escaped bugs",
-		description:
-			"Bugs found in the window after their culprit landed, or whose culprit's landing is not on record.",
+		description: "Bugs found in the window after their culprit landed, or whose culprit's landing is not on record.",
 		sql: `SELECT toDate(found_at) AS day, count() AS escaped_bugs FROM ui_bugs
 			WHERE ${WINDOW} AND ${REPO} GROUP BY day ${FILL}`,
 	},
@@ -394,8 +393,7 @@ export const queries = {
 	},
 	queueBacklog: {
 		title: "Live queue backlog",
-		description:
-			"Latest poll of eligible PRs per base. PRs awaiting approval are excluded. Polls expire after a week.",
+		description: "Latest poll of eligible PRs per base. PRs awaiting approval are excluded. Polls expire after a week.",
 		sql: `SELECT repository, base, depth, queued, testing, oldest_wait_ms, longest_build_ms, at AS refreshed_at
 			FROM ui_queue_backlog WHERE ${REPO_ID} ORDER BY depth DESC, oldest_wait_ms DESC, repository, base`,
 	},
@@ -416,7 +414,7 @@ export const queries = {
 	},
 	ciStages: {
 		title: "CI stages",
-		description: "Each stage is compared with the same stage of that job. " + REGRESSION_NOTE,
+		description: `Each stage is compared with the same stage of that job. ${REGRESSION_NOTE}`,
 		sql: `SELECT repository, workflow, job, stage, regressions, runs, failures, mean_wall_ms, p50_wall_ms, p95_wall_ms,
 			max_wall_ms, cpu_hours, peak_memory_bytes, nix_built_paths
 			FROM ui_ci_stages WHERE ${WINDOW} AND ${REPO} ORDER BY regressions DESC, repository, workflow, job, p95_wall_ms DESC, stage`,
@@ -582,7 +580,5 @@ export const defaults = {
 
 /** Pass only known query parameters. ClickHouse settings never come from the request. */
 export function parameters(search: URLSearchParams) {
-	return Object.fromEntries(
-		Object.entries(defaults).map(([key, value]) => ["param_" + key, search.get(key) ?? value]),
-	);
+	return Object.fromEntries(Object.entries(defaults).map(([key, value]) => [`param_${key}`, search.get(key) ?? value]));
 }

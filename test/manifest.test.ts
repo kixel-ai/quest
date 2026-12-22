@@ -1,7 +1,7 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
 import { expect, test } from "bun:test";
 
-import { type Manifest, type TaskPick, parseQuestManifest, pickTasks, unitMatches } from "../packages/core/src";
+import { type Manifest, parseQuestManifest, pickTasks, type TaskPick, unitMatches } from "../packages/core/src";
 
 const manifest = (text: string): Manifest => {
 	const parsed = parseQuestManifest(text);
@@ -187,7 +187,7 @@ metrics = "out/bench.json"
 
 test("unit_inputs selects a workspace task and its consumers outside paths, respecting exclusions", () => {
 	const task = '[tests.t]\ntier = "pr"\nrun = "test"\npaths = []\n';
-	const js = task + 'workspace = "js"\nexclude = ["schemas/old/"]\n';
+	const js = `${task}workspace = "js"\nexclude = ["schemas/old/"]\n`;
 	const parsed = manifest(
 		js +
 			`
@@ -201,18 +201,16 @@ paths = []
 `,
 	);
 	const picked = (path: string) =>
-		pickTasks(parsed, { tier: "pr", only: null, tags: null, changed: [path], os: ["linux"] }).map(
-			({ name }) => name,
-		);
+		pickTasks(parsed, { tier: "pr", only: null, tags: null, changed: [path], os: ["linux"] }).map(({ name }) => name);
 	expect(picked("schemas/a.json")).toEqual(["t", "consumer"]);
 	expect(picked("schemas/old/a.json")).toEqual([]);
 	expect(picked("schemas/a.txt")).toEqual([]);
-	expect(problems(task + "unit_inputs = {}")).toEqual([
+	expect(problems(`${task}unit_inputs = {}`)).toEqual([
 		"quest.toml: [tests.t] unit_inputs: applies only to a task with `workspace`",
 	]);
-	expect(problems(js + "unit_inputs = []").join()).toContain("expected a table");
-	expect(problems(js + 'unit_inputs.a = "schema"').join()).toContain("expected a list of strings");
-	expect(problems(js + 'unit_inputs.a = ["../schema"]').join()).toContain("segment");
+	expect(problems(`${js}unit_inputs = []`).join()).toContain("expected a table");
+	expect(problems(`${js}unit_inputs.a = "schema"`).join()).toContain("expected a list of strings");
+	expect(problems(`${js}unit_inputs.a = ["../schema"]`).join()).toContain("segment");
 });
 
 test("a workspace test runs its selected units at once, so per-unit metrics are refused", () => {
@@ -561,9 +559,7 @@ inputs = ["schema/"]
 	for (const path of ["flake.nix", "flake.lock", "nix/shell.nix"])
 		expect(selected([path]), path).toEqual(["check", "gen", "generated"]);
 	expect(selected(["other/flake.nix"])).toEqual([]);
-	expect(selected(["package.json", "Cargo.toml", "pyproject.toml", "rust-toolchain.toml", ".github/test"])).toEqual(
-		[],
-	);
+	expect(selected(["package.json", "Cargo.toml", "pyproject.toml", "rust-toolchain.toml", ".github/test"])).toEqual([]);
 	expect(selected(["src/a"])).toEqual(["check", "host", "gen", "generated"]);
 });
 
@@ -703,9 +699,7 @@ test("tests and setup steps share one name space, and a setup step runs after on
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\n[setup.b]\nrun = "y"\nafter = ["a"]\n')).toEqual([
 		"quest.toml: [setup.b] after: `a` is a test; a setup step runs after only other setup steps",
 	]);
-	expect(problems('[setup.b]\nrun = "y"\nafter = ["b"]\n')).toEqual([
-		"quest.toml: [setup.b] after: cycle `b` -> `b`",
-	]);
+	expect(problems('[setup.b]\nrun = "y"\nafter = ["b"]\n')).toEqual(["quest.toml: [setup.b] after: cycle `b` -> `b`"]);
 });
 
 test("a setup step runs only for the tests after it, and its inputs select only them", () => {
@@ -1036,9 +1030,7 @@ run = "x"
 	]);
 	expect(problems('[setup.a]\nrun = "x"\nphase = "fast"\n')).toEqual(["quest.toml: [setup.a]: unknown key `phase`"]);
 	expect(
-		problems(
-			'[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n',
-		),
+		problems('[tests.a]\ntier = "pr"\nrun = "x"\n[tests.b]\ntier = "pr"\nrun = "x"\nphase = "fast"\nafter = ["a"]\n'),
 	).toEqual(["quest.toml: [tests.b] after: `a` is a main-phase test, which a fast-phase test cannot run after"]);
 });
 

@@ -1,9 +1,8 @@
 // queue-build.yml's first step, run in a real shell against a mocked `gh`.
 
+import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { expect, test } from "bun:test";
 
 import { scratchDir } from "../test/state";
 import { mock, run } from "./shell";
@@ -116,20 +115,8 @@ const two = sha("2");
 const long = Array.from({ length: 33 }, (_, index) => (index + 16).toString(16).repeat(20));
 test.each<[string, string, Record<string, Commit>, Record<number, Pull>, string]>([
 	["no picks", BASE, {}, {}, "holds no picks"],
-	[
-		"a merge on a pick",
-		two,
-		{ [one]: squash(BASE, 1), [two]: merge(one) },
-		{ 1: { ref: "a" }, 7: SYNC },
-		"not alone",
-	],
-	[
-		"a pick on a merge",
-		two,
-		{ [one]: merge(BASE), [two]: squash(one, 2) },
-		{ 2: { ref: "a" }, 7: SYNC },
-		"not alone",
-	],
+	["a merge on a pick", two, { [one]: squash(BASE, 1), [two]: merge(one) }, { 1: { ref: "a" }, 7: SYNC }, "not alone"],
+	["a pick on a merge", two, { [one]: merge(BASE), [two]: squash(one, 2) }, { 2: { ref: "a" }, 7: SYNC }, "not alone"],
 	["a fork's merge", one, { [one]: merge(BASE) }, { 7: { ...SYNC, repo: "someone/quest" } }, "does not merge"],
 	["a deleted fork's merge", one, { [one]: merge(BASE) }, { 7: { ...SYNC, repo: null } }, "does not merge"],
 	["another branch's merge", one, { [one]: merge(BASE) }, { 7: { ref: "topic" } }, "does not merge"],

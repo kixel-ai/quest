@@ -1,8 +1,8 @@
+import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
 
 import { advise } from "../packages/cli/src/advise";
 import { alive, signalProcess } from "../packages/cli/src/program";
@@ -11,7 +11,7 @@ import { FAKES, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const windows = test.if(process.platform === "win32");
-const instructions = "Use 100% of the evidence.\n" + "Keep reviewer arguments intact.\n".repeat(1200);
+const instructions = `Use 100% of the evidence.\n${"Keep reviewer arguments intact.\n".repeat(1200)}`;
 const clean = { score: 10, rationale: "The change is sound.", findings: [] };
 
 afterEach(unstubAllEnvs);
@@ -58,7 +58,7 @@ for (const [install, shim] of [
 	["npm cmd-shim 9", npm9],
 	["pnpm shim", pnpm],
 ] as const) {
-	windows("review runs Claude through its " + install + " with a long, multiline base prompt", async () => {
+	windows(`review runs Claude through its ${install} with a long, multiline base prompt`, async () => {
 		const s = setup(null, instructions);
 		const script = join(s.bin, "review fixture.cjs");
 		writeFileSync(script, FAKES.claude!);
@@ -88,13 +88,11 @@ windows("review rejects arbitrary batch code before running it", async () => {
 	const s = setup();
 	const marker = join(s.bin, "ran-batch");
 	// Both, so no seat reaches the host's own CLI.
-	for (const name of ["claude", "codex"]) write(s.bin, name + ".cmd", '@echo started>"' + marker + '"\r\n');
+	for (const name of ["claude", "codex"]) write(s.bin, `${name}.cmd`, `@echo started>"${marker}"\r\n`);
 	for (const name of ["claude", "codex"]) {
 		const unsupported = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", name);
 		expect(unsupported.code).toBe(3);
-		expect(unsupported.stderr).toMatch(
-			new RegExp(name + "\\.cmd is not a supported npm or pnpm reviewer shim", "i"),
-		);
+		expect(unsupported.stderr).toMatch(new RegExp(`${name}\\.cmd is not a supported npm or pnpm reviewer shim`, "i"));
 	}
 	expect(existsSync(marker)).toBe(false);
 });

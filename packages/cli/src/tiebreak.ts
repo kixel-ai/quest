@@ -231,13 +231,11 @@ export function parseCross(value: unknown, ids: string[]): CrossRuling[] {
 	if (
 		!Array.isArray(rulings) ||
 		!rulings.every(
-			(each) =>
-				text(each?.id) && (CROSS_VERDICTS as readonly unknown[]).includes(each.verdict) && text(each.reason),
+			(each) => text(each?.id) && (CROSS_VERDICTS as readonly unknown[]).includes(each.verdict) && text(each.reason),
 		)
 	)
 		throw new Error("the cross-check reply does not match the schema");
-	if (!coversOnce(rulings, ids))
-		throw new Error(`the cross-check reply does not judge each of ${ids.join(", ")} once`);
+	if (!coversOnce(rulings, ids)) throw new Error(`the cross-check reply does not judge each of ${ids.join(", ")} once`);
 	return rulings as CrossRuling[];
 }
 
@@ -345,9 +343,7 @@ export function crossPrompt(input: {
 			"describe different defects, so judge each by the defect it describes, never by where it is.",
 		...(input.own.length === 0
 			? []
-			: [
-					`Your own findings on this head, for reference:\n\n<own-findings>\n${listed(input.own)}\n</own-findings>`,
-				]),
+			: [`Your own findings on this head, for reference:\n\n<own-findings>\n${listed(input.own)}\n</own-findings>`]),
 		`The other reviewer's findings, each to judge by its id:\n\n<peer-findings>\n${listed(input.peer)}\n</peer-findings>`,
 		...responsesPart(input.responses),
 		"Reply with one ruling per peer finding, by its id.",
@@ -357,8 +353,7 @@ export function crossPrompt(input: {
 function formatDisputes(disputes: Dispute[]): string {
 	return disputes
 		.map(
-			(each) =>
-				`${listed([each])}\n  Refutation by the other reviewer: ${each.refutation.replace(/\s+/g, " ").trim()}`,
+			(each) => `${listed([each])}\n  Refutation by the other reviewer: ${each.refutation.replace(/\s+/g, " ").trim()}`,
 		)
 		.join("\n");
 }

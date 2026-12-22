@@ -3,29 +3,25 @@
 // back with `quest query`'s client as the read-only user, so a sender, parser, schema, auth, or view that drifts from
 // the rest fails here before it deploys.
 
-import { createHash } from "node:crypto";
-
 import { afterAll, beforeAll, expect, test } from "bun:test";
-
-import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
-
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import { queueReporter } from "../../land/src/land-events";
+import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
 import { flushHolds, holdEnds, recordHold, resumeHolds } from "../../cli/src/hold-owners";
-import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
+import { QUERY_TOKEN, query as questQuery, SERVER_URL } from "../../cli/src/query";
 import { sendReviews } from "../../cli/src/review-queue";
 import { postIngest } from "../../cli/src/send";
 import { INGEST_TOKEN, INGEST_URL } from "../../cli/src/tokens";
+import { queueReporter } from "../../land/src/land-events";
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
-import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
+import { type Connection, insert } from "../src/shared/clickhouse";
 import { type Endpoint, PATHS } from "../src/wire";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { admit, repositoryId, pricingCodes } from "./seed";
-import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
+import { admit, pricingCodes, repositoryId } from "./seed";
+import { CANONICAL, NOW, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
 const DESKTOP_SECRET = "desktop-token";
@@ -43,9 +39,7 @@ beforeAll(async () => {
 	db = clickhouse.db;
 	// The payloads' repository, admitted under the ID they carry, as the App's seed records one.
 	const at = "2000-01-01T00:00:00Z";
-	await insert(db, "repository_names", [
-		{ repository_id: REPOSITORY_ID, name: "kixel-ai/quest", at, source: "seed" },
-	]);
+	await insert(db, "repository_names", [{ repository_id: REPOSITORY_ID, name: "kixel-ai/quest", at, source: "seed" }]);
 	await insert(db, "app_repositories", [{ repository_id: REPOSITORY_ID, installation: 1, admitted: true, at }]);
 	server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -144,8 +138,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 				status: 200,
 			});
 		}
-	for (const event of CANONICAL["task-cache"])
-		expect((await post("task-cache", event, CACHE_SECRET)).status).toBe(204);
+	for (const event of CANONICAL["task-cache"]) expect((await post("task-cache", event, CACHE_SECRET)).status).toBe(204);
 
 	// The dashboard's ui_* views window on the wall clock, and the payloads date from NOW, so windowed reads use tables.
 	expect(
@@ -172,7 +165,9 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	]);
 	// Gate runs, turn boundaries and passed-over models live only in the original record.
 	const sessions = await read<{ raw: string }>("SELECT raw FROM sessions ORDER BY session");
-	expect(sessions.map(({ raw }) => JSON.parse(raw))).toEqual(CANONICAL.records.map(({ records }) => records).flat());
+	expect(sessions.map(({ raw }) => JSON.parse(raw))).toEqual(
+		CANONICAL.records.flatMap<unknown>(({ records }) => records),
+	);
 	expect(
 		await read(
 			`SELECT size, model, effort, arm, cohort, shell_groups
@@ -190,9 +185,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 					group_id: "a".repeat(64),
 					cpu_ms: 250,
 					shared: false,
-					calls: [
-						{ command: "git", start: "2030-03-04 12:15:00.000", end: "2030-03-04 12:16:00.000", exit: 0 },
-					],
+					calls: [{ command: "git", start: "2030-03-04 12:15:00.000", end: "2030-03-04 12:16:00.000", exit: 0 }],
 				},
 			],
 		},
@@ -255,9 +248,7 @@ test("every curated view runs as the read-only user over the landed rows", async
 	const failures: string[] = [];
 	await concurrent(views, 4, async ({ name, query }) => {
 		// Exercise parameterized views with a nonempty interval or enabled flags.
-		const params = [
-			...new Set([...query.matchAll(/\{(\w+):(\w+)\}/g)].map(([, param, type]) => `${param}:${type}`)),
-		];
+		const params = [...new Set([...query.matchAll(/\{(\w+):(\w+)\}/g)].map(([, param, type]) => `${param}:${type}`))];
 		const args = params
 			.map((param) => {
 				const [key, type] = param.split(":");
@@ -285,11 +276,11 @@ test("each endpoint refuses a token issued for another", async () => {
 });
 
 const repositories = (token = INGEST_SECRET) =>
-	fetch(origin + "/ingest/repositories", { headers: { authorization: `Bearer ${token}` } });
+	fetch(`${origin}/ingest/repositories`, { headers: { authorization: `Bearer ${token}` } });
 
 test("only an ingest token can list repositories", async () => {
 	for (const token of [QUERY_SECRET, CACHE_SECRET, "wrong"]) expect((await repositories(token)).status).toBe(401);
-	const wrongMethod = await fetch(origin + "/ingest/repositories", { method: "POST" });
+	const wrongMethod = await fetch(`${origin}/ingest/repositories`, { method: "POST" });
 	expect(wrongMethod.status).toBe(405);
 	expect(wrongMethod.headers.get("Allow")).toBe("GET");
 	const response = await repositories();
@@ -478,14 +469,10 @@ test("a hold can be taken over only once its own session's host has found that s
 				children.push(child);
 				return {
 					hold: (key: string, options: { handOff?: boolean; shared?: boolean } = {}) =>
-						recordHold(
-							{ repository: "Kixel-AI/quest", repositoryId: REPOSITORY_ID, number: 70, key },
-							deps,
-							{
-								handOff: options.handOff,
-								session: { harness: "claude", session: id, pid: options.shared ? null : child.pid },
-							},
-						),
+						recordHold({ repository: "Kixel-AI/quest", repositoryId: REPOSITORY_ID, number: 70, key }, deps, {
+							handOff: options.handOff,
+							session: { harness: "claude", session: id, pid: options.shared ? null : child.pid },
+						}),
 					resume: () => resumeHolds({ harness: "claude", session: id, pid: child.pid }, deps),
 					async end() {
 						child.kill();

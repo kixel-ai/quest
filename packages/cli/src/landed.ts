@@ -11,19 +11,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-	type Doc,
-	type Finding,
-	MANIFEST_FILE,
 	branchQuest,
 	check,
+	type Doc,
+	type Finding,
 	isQuest,
 	issueOwners,
 	issueReferences,
+	MANIFEST_FILE,
 	parse,
 } from "@kixel-ai/quest-core";
 import { discoveryEnv } from "./git";
 import { conflicted } from "./land";
-import { type RootFile, manifestProblems } from "./test";
+import { manifestProblems, type RootFile } from "./test";
 import { type CommittedSource, committedSources, hasQuests } from "./tree";
 
 /**
@@ -45,13 +45,15 @@ export function landed(root: string, base: string, options: { branch?: string; h
 	const relative = options.head === undefined ? "./" : "";
 	const heads = options.head === undefined ? [] : [options.head];
 	const path = questAt(root, commit, name, relative);
-	const findings = added(root, base, commit, heads, relative).map((file): Finding => ({
-		path: file,
-		line: null,
-		message:
-			`branch ${name} adds a quest since ${base}; fetch the latest PR base first, ` +
-			"then do the work in this PR or file a GitHub issue for it; add quests only on quest-plan/* or quest-import/* branches",
-	}));
+	const findings = added(root, base, commit, heads, relative).map(
+		(file): Finding => ({
+			path: file,
+			line: null,
+			message:
+				`branch ${name} adds a quest since ${base}; fetch the latest PR base first, ` +
+				"then do the work in this PR or file a GitHub issue for it; add quests only on quest-plan/* or quest-import/* branches",
+		}),
+	);
 	if (path === null) return findings;
 	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);
 	if (diff.status === 1) return findings;
@@ -104,17 +106,7 @@ function questAdditions(
 	const diff = (args: string[]) => {
 		// `--relative` names paths from the root, as the pathspec is, rather than the top level.
 		const scope = heads.length ? [] : ["--relative"];
-		return lines(root, [
-			"diff",
-			...args,
-			"--no-ext-diff",
-			"-z",
-			...scope,
-			commit,
-			...heads,
-			"--",
-			`${relative}quest/`,
-		]);
+		return lines(root, ["diff", ...args, "--no-ext-diff", "-z", ...scope, commit, ...heads, "--", `${relative}quest/`]);
 	};
 	const list = (filter: string) =>
 		diff(["--no-renames", `--diff-filter=${filter}`, "--name-only"]).filter(
@@ -263,9 +255,7 @@ export function landingCheck(root: string): LandingCheck {
 				tree = treeCheck(dir, tip);
 			} catch (error) {
 				// An unreadable head hides what else it adds, so it is the head's to fix.
-				return [{ path: "quest", line: null, message: String((error as Error).message) }, ...accurate].map(
-					tidied,
-				);
+				return [{ path: "quest", line: null, message: String((error as Error).message) }, ...accurate].map(tidied);
 			}
 			// A finding the head branched with is not this PR's, such as a dangling link or an old format the
 			// base fixed since, whose fix the merge takes; nor is one the base tip has, as when the head

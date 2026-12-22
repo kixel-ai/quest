@@ -1,6 +1,6 @@
 // A PR body's `## Review` record, which `quest review` once wrote and the sender still reads for older PRs.
 
-import { SIZES, type Size, markdown } from "./doc";
+import { markdown, SIZES, type Size } from "./doc";
 
 /** The line that opens the record `quest review` writes, which only its rounds keep. */
 export const REVIEW_MARK = "Rewritten by `quest review` after each round.";

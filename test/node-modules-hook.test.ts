@@ -1,11 +1,11 @@
 // nix/node-modules-hook.sh, which quest's dev shell runs on entry to install node_modules for bun.lock, against a
 // stub `bun` that logs each install and lays down what a real one would.
+
+import { expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { expect, test } from "bun:test";
 
 import { tempDir } from "./fixture";
 

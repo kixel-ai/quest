@@ -5,50 +5,59 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { holds, isQuest, type Repository } from "@kixel-ai/quest-core";
+import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
 	array,
 	GitHub,
 	type GitHubDependencies,
 	link,
-	object,
 	type ObjectValue,
+	object,
 	type RequiredCheck,
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { landedComment } from "@kixel-ai/quest-github/claims";
-import { holds, isQuest, type Repository } from "@kixel-ai/quest-core";
+import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
 import { contains, git, tryGit } from "../../cli/src/land";
 import {
 	BACK_SYNC,
-	baseRemote,
 	BOT,
+	baseRemote,
 	type CandidateCheck,
 	causedByRefusal,
-	eject,
-	ejection,
 	type Ejection,
 	type Entry,
+	eject,
+	ejection,
 	isHeld,
 	type LandMethod,
 	MergeWorktree,
 	type Plan,
 	PROMOTION,
-	type Waiting,
 	readPull,
 	requiredChecks,
 	resolveQueue,
 	SETTLE_RETRIES,
 	unclearedPick,
+	type Waiting,
 } from "./land";
-
-import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
-import { carriedBy } from "./land-publish";
-import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+import { type PassState, save } from "./land-daemon";
 import { push, remoteHead } from "./land-head";
+import { carriedBy } from "./land-publish";
 import {
-	account,
+	advanceRemovals,
+	announceDrop,
+	endPick,
+	type Recovery,
+	readRemoval,
+	removalPath,
+	requeuedHeads,
+} from "./land-recovery";
+import {
 	AFTER,
+	account,
 	because,
 	type FailedJob,
 	failingJobs,
@@ -59,16 +68,6 @@ import {
 	type Removal,
 	removalLog,
 } from "./land-watch";
-import { type PassState, save } from "./land-daemon";
-import {
-	advanceRemovals,
-	announceDrop,
-	endPick,
-	type Recovery,
-	readRemoval,
-	removalPath,
-	requeuedHeads,
-} from "./land-recovery";
 import { runnerFailure } from "./land-watch-flaky";
 import { repoBranches } from "./land-watch-red";
 
@@ -313,7 +312,7 @@ async function commitChecksDigest(
 	const name = `${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
 	const hash = createHash("sha256");
 	const append = async (path: string) => {
-		for (let next: string | undefined = path; next;) {
+		for (let next: string | undefined = path; next; ) {
 			const response = await github.request(next);
 			hash.update(await response.text());
 			hash.update("\0");
@@ -548,8 +547,7 @@ class Queue {
 		const listing = await this.queue.read(this.queue.root, ["ls-remote", this.remote, `${prefix}*`]);
 		for (const line of listing.split("\n").filter(Boolean)) {
 			const ref = line.split("\t")[1];
-			if (ref.startsWith(prefix) && ref !== `refs/heads/${keep}`)
-				await this.clear(ref.slice("refs/heads/".length));
+			if (ref.startsWith(prefix) && ref !== `refs/heads/${keep}`) await this.clear(ref.slice("refs/heads/".length));
 		}
 	}
 
@@ -680,7 +678,8 @@ class Queue {
 	 */
 	async triage(plan: Plan, waits: Waiting[]): Promise<void> {
 		const { root, read } = this.queue;
-		const triaged = (this.queue.triaged ??= new Map());
+		this.queue.triaged ??= new Map();
+		const triaged = this.queue.triaged;
 		const key = (entry: Entry) => `${entry.head} ${plan.base.sha}`;
 		const live = new Set(waits.map(({ entry }) => entry.number));
 		for (const number of triaged.keys()) if (!live.has(number)) triaged.delete(number);
@@ -944,8 +943,7 @@ class Queue {
 	async shows(entry: Entry, head: string): Promise<boolean> {
 		for (let attempt = 0; ; attempt++) {
 			const pull = await readPull(this.github, entry.id);
-			if (pull.state !== "OPEN" || string(pull.headRefOid) !== entry.approved)
-				return string(pull.headRefOid) === head;
+			if (pull.state !== "OPEN" || string(pull.headRefOid) !== entry.approved) return string(pull.headRefOid) === head;
 			if (attempt >= SETTLE_RETRIES) return false;
 			await this.github.pause(500 * 2 ** attempt);
 		}
@@ -1189,10 +1187,9 @@ class Queue {
 	/** Whether GitHub marks the PR merged within its settling time after the push that landed it. */
 	async markedMerged(entry: Entry): Promise<boolean> {
 		for (let attempt = 0; ; attempt++) {
-			const data = await this.github.graphql(
-				"query($id: ID!) { node(id: $id) { ... on PullRequest { state } } }",
-				{ id: entry.id },
-			);
+			const data = await this.github.graphql("query($id: ID!) { node(id: $id) { ... on PullRequest { state } } }", {
+				id: entry.id,
+			});
 			const state = object(data.node).state;
 			if (state === "MERGED") return true;
 			if (state !== "OPEN" || attempt >= SETTLE_RETRIES) return false;
@@ -1210,11 +1207,7 @@ class Queue {
 		const commit = this.data.active!.tip;
 		const checks = await requiredChecks(this.github, this.repository, commit, required);
 		const runs = (
-			await listed(
-				this.github,
-				`/repos/${this.name}/actions/runs?head_sha=${commit}&per_page=100`,
-				"workflow_runs",
-			)
+			await listed(this.github, `/repos/${this.name}/actions/runs?head_sha=${commit}&per_page=100`, "workflow_runs")
 		).filter((run) => run.head_branch === candidateBranch(this.base));
 		return { ...checks, runs };
 	}
@@ -1226,8 +1219,7 @@ class Queue {
  * The full history reaches a merge commit's second parent even when the merge leaves the first one's workflows.
  */
 const touchesWorkflows = (root: string, from: string, to: string): boolean =>
-	git(root, ["log", "--full-history", "--format=", "--name-only", `${from}..${to}`, "--", ".github/workflows"]) !==
-	"";
+	git(root, ["log", "--full-history", "--format=", "--name-only", `${from}..${to}`, "--", ".github/workflows"]) !== "";
 
 /** Whether `pull`'s head is outside `repository`: in a fork, or in one since deleted. */
 const isFork = (pull: ObjectValue, repository: string): boolean =>

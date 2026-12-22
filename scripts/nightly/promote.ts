@@ -69,8 +69,8 @@ export function snapshot(request: Api, repo: string, main: string, versions: boo
 
 /** Compare tree ids directly: even a gitlink hidden by the caller's diff settings counts. */
 export function changes(stable: string, main: string) {
-	const tree = git("rev-parse", stable + "^{tree}");
-	if (tree === git("rev-parse", main + "^{tree}")) return false;
+	const tree = git("rev-parse", `${stable}^{tree}`);
+	if (tree === git("rev-parse", `${main}^{tree}`)) return false;
 	const merge = spawnSync("git", ["merge-tree", "--write-tree", stable, main], { encoding: "utf8" });
 	if (merge.status === 1) return true;
 	if (merge.status !== 0) throw merge.error ?? new Error(merge.stderr);
@@ -129,10 +129,10 @@ function label(s: Snapshot) {
 // Keep migration notes outside the generated block across backports and releases.
 const previewBlock = /<!-- quest-preview -->\r?\n([\s\S]*?)\r?\n<!-- \/quest-preview -->/;
 function stockBody(s: Snapshot, text: string) {
-	const generated = `<!-- quest-preview -->\n${label(s)}${text ? "\n\n" + text : ""}\n<!-- /quest-preview -->`;
+	const generated = `<!-- quest-preview -->\n${label(s)}${text ? `\n\n${text}` : ""}\n<!-- /quest-preview -->`;
 	const body = s.pull?.body ?? "";
 	if (previewBlock.test(body)) return body.replace(previewBlock, () => generated);
-	return body ? generated + "\n\n" + body : generated;
+	return body ? `${generated}\n\n${body}` : generated;
 }
 
 function obsolete(s: Snapshot): Skip {
@@ -152,7 +152,7 @@ export function prepare(s: Snapshot, o: Options): Prepared {
 				previewBlock
 					.exec(pull.body ?? "")?.[1]
 					.replaceAll("\r\n", "\n")
-					.startsWith(label(s) + "\n\n- "))
+					.startsWith(`${label(s)}\n\n- `))
 		)
 			return { kind: "nothing" };
 		return { kind: "stock", text: o.preview ? preview(o.preview, s) : "" };
@@ -172,7 +172,7 @@ export function prepare(s: Snapshot, o: Options): Prepared {
 		}
 		if (verified === main && base === stable && samePins) {
 			validate(tip, s, resolved);
-			if (!pull.draft || pull.body?.startsWith(label(s) + "\n")) return { kind: "nothing" };
+			if (!pull.draft || pull.body?.startsWith(`${label(s)}\n`)) return { kind: "nothing" };
 		}
 	}
 	const result = command(o.cut, ["build", main, stable, JSON.stringify(resolved)]);
@@ -202,7 +202,7 @@ export function reconcile(s: Snapshot, green: boolean, result: Prepared): Action
 		};
 	if (result.candidate === null) return obsolete(s);
 	validate(result.candidate, s, result.pins);
-	if (git("rev-parse", result.candidate + "^{tree}") === git("rev-parse", s.stable + "^{tree}")) return obsolete(s);
+	if (git("rev-parse", `${result.candidate}^{tree}`) === git("rev-parse", `${s.stable}^{tree}`)) return obsolete(s);
 	return {
 		kind: "publish",
 		candidate: result.candidate,

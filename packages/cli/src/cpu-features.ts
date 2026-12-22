@@ -213,7 +213,6 @@ export function hostCpuFeatures(platform: NodeJS.Platform = process.platform, ar
 	} catch (error) {
 		throw new Error(`cannot read this host's CPU features for cpu_features: ${(error as Error).message}`);
 	}
-	if (features === null)
-		throw new Error(`cannot read this host's (${arch}-${platform}) CPU features for cpu_features`);
+	if (features === null) throw new Error(`cannot read this host's (${arch}-${platform}) CPU features for cpu_features`);
 	return features;
 }

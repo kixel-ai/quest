@@ -83,13 +83,9 @@ export function verifier<C>(options: VerifierOptions<C>): (token: string) => Pro
 			const { kty, n, e } = jwk;
 			byId.set(
 				jwk.kid,
-				await crypto.subtle.importKey(
-					"jwk",
-					{ kty, n, e },
-					{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-					false,
-					["verify"],
-				),
+				await crypto.subtle.importKey("jwk", { kty, n, e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, [
+					"verify",
+				]),
 			);
 		}
 		return byId;
@@ -120,9 +116,7 @@ export function verifier<C>(options: VerifierOptions<C>): (token: string) => Pro
 			return found;
 		}
 		if (cached === undefined)
-			throw new Unavailable(
-				`key ${JSON.stringify(kid.slice(0, 64))} is unknown until GitHub's keys are read again`,
-			);
+			throw new Unavailable(`key ${JSON.stringify(kid.slice(0, 64))} is unknown until GitHub's keys are read again`);
 		return cached;
 	}
 
@@ -137,8 +131,7 @@ export function verifier<C>(options: VerifierOptions<C>): (token: string) => Pro
 		} catch {
 			throw new Refused("not a JWT");
 		}
-		if (header.alg !== "RS256" || typeof header.kid !== "string")
-			throw new Refused("not an RS256 token with a key id");
+		if (header.alg !== "RS256" || typeof header.kid !== "string") throw new Refused("not an RS256 token with a key id");
 		const signer = await key(header.kid);
 		const signed = await crypto.subtle.verify(
 			"RSASSA-PKCS1-v1_5",

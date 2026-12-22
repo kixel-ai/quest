@@ -3,75 +3,75 @@
 // keeping what failed for the next flush, and queues a sent session again once a PR opens on a branch its record could
 // not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
 
 import {
 	type BreakageRecord,
 	type DecisionRecord,
 	type EndedSession,
 	type Finder,
-	type RecordUpload,
-	type Repository,
-	type Routing,
-	type SessionRecord,
 	INGEST,
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
+	type RecordUpload,
+	type Repository,
+	type Routing,
+	type SessionRecord,
 } from "@kixel-ai/quest-core";
+import { CLOCK_SKEW, GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { type Untracked, unlisted, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
+import { destination, isolatedFrom } from "./claims";
 import {
 	type BodyVersion,
 	bodyHistory,
 	firstSent,
+	projectedAnswers,
 	pruneFirstSent,
 	sessionAnswers,
-	projectedAnswers,
 	sessionDecisions,
 	sessionPosts,
 	unsent,
 } from "./decisions";
-import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-github/client";
-import { destination, isolatedFrom } from "./claims";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
-import { type Answer, eachLine } from "./transcript-parse";
 import type { Posted } from "./posted";
 import { priced, sessionFacts } from "./records";
-import { ROUTING_AGE, privateTranscript, readRouting, readStarted, saveRouting, transcriptStays } from "./routing";
+import { privateTranscript, ROUTING_AGE, readRouting, readStarted, saveRouting, transcriptStays } from "./routing";
 import { questRoot } from "./rules";
 import {
+	commandPull,
+	currentNamer,
+	currentNames,
+	currentStarts,
+	fold,
+	folderDestinations,
+	heading,
+	key,
+	owners,
+	ownRepositories,
 	type Pins,
 	type Pull,
 	type Reached,
 	type Reviewed,
-	type Session,
-	commandPull,
-	currentNamer,
-	currentNames,
-	fold,
-	heading,
-	key,
 	readPull,
-	currentStarts,
-	startOf,
+	type Session,
 	type StartedOf,
-	ownRepositories,
-	folderDestinations,
-	owners,
 	sessionRecords,
+	startOf,
 	unheaded,
 	updatedPulls,
 } from "./sessions";
 import { decisionsEnabled } from "./telemetry-config";
-import { coverage, Refused, requireIngest, ingestTarget, telemetryToken, telemetryRecovery } from "./tokens";
-import { type Target, digest, readObject, writeObject } from "./user-config";
+import { coverage, ingestTarget, Refused, requireIngest, telemetryRecovery, telemetryToken } from "./tokens";
+import { type Answer, eachLine } from "./transcript-parse";
+import { digest, readObject, type Target, writeObject } from "./user-config";
 import { version } from "./version";
-import { type EnvSession, type LoggedWait } from "./waits";
+import type { EnvSession, LoggedWait } from "./waits";
 
 /** One queued session. */
 export interface Pending {
@@ -157,7 +157,8 @@ export function transcriptStart(harness: string, path: string): number | null {
  * for a seat, what it was routed for.
  */
 export type Stopped = { harness: string; session: string; cwd: string } & (
-	{ transcript: string } | ({ start: number; untracked?: Untracked; routing?: Routing } & Reviewed)
+	| { transcript: string }
+	| ({ start: number; untracked?: Untracked; routing?: Routing } & Reviewed)
 );
 
 /** What `queue` did, for the hook to say. */
@@ -194,7 +195,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	const pushed = pushTarget && `${pushTarget.owner}/${pushTarget.repo}`.toLowerCase();
 	const target = ingestTarget(env);
 	if (!target) return { notices, queued: false };
-	const url = target.url + "/ingest";
+	const url = `${target.url}/ingest`;
 	// Said here, once per refused token, since a flush's failure notice may be replaced before a stop reads it;
 	// marked said, not repeated, when that notice was just said.
 	const marker = refusal(env, url, target.token);
@@ -373,8 +374,7 @@ async function noteGroup(
 	for (const q of group) {
 		const { origin, pushed, harness, session } = q.pending;
 		const start = readStarted(env, harness, session);
-		const other =
-			start?.repositories.filter((name) => name !== origin && name !== pushed && name !== repository) ?? [];
+		const other = start?.repositories.filter((name) => name !== origin && name !== pushed && name !== repository) ?? [];
 		// During backoff defer ambiguous stops until the next attempt, without contacting GitHub.
 		if (other.length && !resolved) continue;
 		if (resolved && (await separate(resolved.client, resolved.id, other))) {
@@ -434,7 +434,7 @@ export async function heartbeat(
 ): Promise<{ endpoint: string; ended: number }[]> {
 	const target = ingestTarget(deps.env);
 	if (!target) return [];
-	const url = target.url + "/ingest";
+	const url = `${target.url}/ingest`;
 	const { token } = target;
 	if (existsSync(refusal(deps.env, url, token))) return [];
 	const beat = readBeat(deps.env, url);
@@ -560,9 +560,9 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 				for (const q of records) settle(q);
 				continue;
 			}
-			if (!target || url !== target.url + "/ingest") {
+			if (!target || url !== `${target.url}/ingest`) {
 				out.notes.push(
-					`session records queued for ${url} wait, since this flush posts to ${target ? target.url + "/ingest" : "no ingest server"}; give every flush the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks, or set neither and use ingest.json`,
+					`session records queued for ${url} wait, since this flush posts to ${target ? `${target.url}/ingest` : "no ingest server"}; give every flush the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks, or set neither and use ingest.json`,
 				);
 				continue;
 			}
@@ -606,7 +606,7 @@ async function prepare(
 	out: Pass,
 ): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
-	const url = target.url + "/ingest";
+	const url = `${target.url}/ingest`;
 	const { token } = target;
 	if (existsSync(refusal(deps.env, url, token))) {
 		for (const q of queued) settle(q);
@@ -829,9 +829,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			// Sorted by start, then session, since the queue's files are named at random and list in no set order.
 			const untracked = unlisted(
 				[...bySession(group).values()].flatMap((pending) =>
-					pending.untracked
-						? [untrackedSession({ ...pending, cwd: pending.root, untracked: pending.untracked })]
-						: [],
+					pending.untracked ? [untrackedSession({ ...pending, cwd: pending.root, untracked: pending.untracked })] : [],
 				),
 				kept,
 			).sort((a, b) => {
@@ -909,19 +907,13 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				// Its own start names the origin it fetched from, as a live checkout's does, or none off GitHub.
 				if (start !== null) return start.origin !== null && repositories.has(start.origin);
 				const names = known(s);
-				return names !== null && names.every((r) => repositories.has(r));
+				return names?.every((r) => repositories.has(r)) ?? false;
 			};
-			for (let grew = true; grew;) {
+			for (let grew = true; grew; ) {
 				grew = false;
 				for (const s of kept) {
 					const parent = s.parent === null ? undefined : byId.get(`${s.harness}\0${s.parent}`);
-					if (
-						s.id !== null &&
-						!emit.has(s) &&
-						parent !== undefined &&
-						emit.has(parent) &&
-						(await routed(s))
-					) {
+					if (s.id !== null && !emit.has(s) && parent !== undefined && emit.has(parent) && (await routed(s))) {
 						emit.add(s);
 						grew = true;
 					}
@@ -931,7 +923,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			// A refused hold need not update the PR. Look it up after routing excludes unrelated checkouts.
 			const factsOf = sessionFacts();
 			for (const s of emit) {
-				if (s.harness !== "codex" || pins.has(s.harness + "\0" + s.id)) continue;
+				if (s.harness !== "codex" || pins.has(`${s.harness}\0${s.id}`)) continue;
 				const names = known(s);
 				if (names?.length !== 1 || names[0] !== key(repository)) continue;
 				const number = commandPull(key(repository), factsOf(s));
@@ -989,9 +981,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				INGEST.records.limit,
 			);
 			if (oversized.size > 0)
-				notes.push(
-					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized.size}`,
-				);
+				notes.push(`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized.size}`);
 			if (response !== null && (response.status === 401 || response.status === 403)) {
 				refuseAll(response.status, key(repository), upload.records.length);
 				break;
@@ -1029,14 +1019,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			const stored = decisions.filter((d) => !droppedIds.has(`${d.actor.harness}\0${d.session}`));
 			let posted = 0;
 			if (stored.length > 0) {
-				const sentDecisions = await sendDecisions(
-					deps,
-					`${url}/decisions`,
-					token,
-					key(repository),
-					stored,
-					consent,
-				);
+				const sentDecisions = await sendDecisions(deps, `${url}/decisions`, token, key(repository), stored, consent);
 				if (sentDecisions.refusedToken) refuse(deps.env, url, token);
 				notes.push(...sentDecisions.notes);
 				posted = sentDecisions.posted;
@@ -1166,7 +1149,7 @@ export async function reportIncident(
 	const root = questRoot(resolve(incident.cwd));
 	if (root === null) throw new Error(`${incident.cwd} is not in a checkout that uses Quest`);
 	const { url: originUrl, token } = requireIngest(deps.env);
-	const url = originUrl + "/ingest";
+	const url = `${originUrl}/ingest`;
 	const remote = readRemote(root, "origin");
 	const origin = remote === null ? null : remoteRepository(remote).repository;
 	if (origin === null) throw new Error("origin is not on GitHub");
@@ -1310,8 +1293,7 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const home =
-		env.T3CODE_HOME || join(env[process.platform === "win32" ? "USERPROFILE" : "HOME"] || homedir(), ".t3");
+	const home = env.T3CODE_HOME || join(env[process.platform === "win32" ? "USERPROFILE" : "HOME"] || homedir(), ".t3");
 	const projected = projectedAnswers(join(home, "userdata", "statev2.sqlite"), read.repositories, notes);
 	const sessions: { session: Session; record: SessionRecord; answers: Answer[]; posts: Posted[] }[] = [];
 	for (const [session, record] of records) {
@@ -1407,10 +1389,7 @@ async function sendDecisions(
 		// A refusal of one post is a refusal of them all, as of a token or a repository, so the rest are not sent.
 		if (!response.ok) {
 			notes.push(
-				...said(
-					"decisions-refused",
-					`${endpoint} refused ${repository}'s decisions (${response.status}): ${shown}`,
-				),
+				...said("decisions-refused", `${endpoint} refused ${repository}'s decisions (${response.status}): ${shown}`),
 			);
 			if (response.status === 401) return { notes, posted: posted - post.length, refusedToken: true };
 			break;
@@ -1545,9 +1524,7 @@ function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 		const untrackedOnly = kept?.untracked !== undefined && pending.untracked === undefined;
 		sessions.set(
 			name,
-			(recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) || untrackedOnly
-				? kept!
-				: pending,
+			(recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) || untrackedOnly ? kept! : pending,
 		);
 	}
 	return sessions;

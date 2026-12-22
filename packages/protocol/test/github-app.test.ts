@@ -1,6 +1,5 @@
-import { generateKeyPairSync } from "node:crypto";
-
 import { expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 
 import { githubApp } from "../src/github-app";
 

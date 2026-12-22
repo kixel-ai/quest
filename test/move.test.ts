@@ -1,16 +1,14 @@
 // `quest mv` and `quest rm`: the core edits, and the CLI's git and claim handling.
 
+import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-
-import { describe, expect, test } from "bun:test";
-
-import { emptiedEpics, move, remove } from "../packages/core/src";
-import { GitHubForge } from "../packages/github/src/forge";
-import { reading, type GitHubDependencies } from "../packages/github/src/client";
 import { main } from "../packages/cli/src/main";
-import { EPIC_README, M0_README, ROOT_README, TWO, Tree, initRepository, tempDir } from "./fixture";
+import { emptiedEpics, move, remove } from "../packages/core/src";
+import { type GitHubDependencies, reading } from "../packages/github/src/client";
+import { GitHubForge } from "../packages/github/src/forge";
+import { EPIC_README, initRepository, M0_README, ROOT_README, Tree, TWO, tempDir } from "./fixture";
 
 function git(dir: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -105,12 +103,7 @@ describe("move", () => {
 				{ from: "quest/m0/e", to: "quest/m1/e" },
 			],
 		);
-		expect([...moved.texts.keys()]).toEqual([
-			"quest/m1/a.md",
-			"quest/m1/b.md",
-			"quest/m1/e/x.md",
-			"quest/m0/stay.md",
-		]);
+		expect([...moved.texts.keys()]).toEqual(["quest/m1/a.md", "quest/m1/b.md", "quest/m1/e/x.md", "quest/m0/stay.md"]);
 		expect(moved.texts.get("quest/m1/a.md")).toContain("- [B](/quest/m1/b.md#goal)\n- [E](/quest/m1/e/x.md)\n");
 		expect(moved.texts.get("quest/m1/b.md")).toContain("- [A](/quest/m1/a.md)\n");
 		expect(moved.texts.get("quest/m1/e/x.md")).toContain("- [B](/quest/m1/b.md)\n");
@@ -154,9 +147,7 @@ describe("emptiedEpics", () => {
 			"quest/m0/untitled/README.md": "## Goal\n\nG.\n",
 			"quest/m0/x.md": quest("X"),
 		});
-		const removed = ["kept", "sized", "waits", "needs", "owns", "bad", "untitled"].map(
-			(dir) => `quest/m0/${dir}/a.md`,
-		);
+		const removed = ["kept", "sized", "waits", "needs", "owns", "bad", "untitled"].map((dir) => `quest/m0/${dir}/a.md`);
 		expect(empties(sources, removed).size).toBe(0);
 		// A parent keeps a sibling epic's subtree.
 		const parent = tree({
@@ -246,9 +237,9 @@ describe("remove", () => {
 			"# [S] A\n\n## Goal\n\nSee **the** `b` quest, b, , [typo](/quest/typo.md), and [C](/quest/c.md).\n\n" +
 				"[ref]: /quest/b.md\n",
 		);
-		expect(
-			remove([{ path: "quest/a.md", text: "# [S] A\n\n## Goal\n\n[Typo](/quest/typo.md).\n" }], gone).size,
-		).toBe(0);
+		expect(remove([{ path: "quest/a.md", text: "# [S] A\n\n## Goal\n\n[Typo](/quest/typo.md).\n" }], gone).size).toBe(
+			0,
+		);
 	});
 	test("drops links to finished milestones until nothing changes", () => {
 		const sources = [
@@ -319,10 +310,7 @@ describe("quest mv", () => {
 
 	test("rewrites an untracked draft's link without staging the draft", async () => {
 		const tree = Tree.committed();
-		tree.write(
-			"quest/m0/draft.md",
-			"# [S] Draft\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n",
-		);
+		tree.write("quest/m0/draft.md", "# [S] Draft\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n");
 		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
 		expect(out.code).toBe(0);
 		expect(tree.read("quest/m0/draft.md")).toContain("- [One](/quest/m0/epic/first.md)");
@@ -365,9 +353,7 @@ describe("quest mv", () => {
 		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
 		expect(out.code).toBe(0);
 		expect(out.stderr).toContain("quest: notes.md:1: mentions quest/m0/epic/one.md; update it by hand\n");
-		expect(out.stderr).toContain(
-			"quest: quest/m0/epic/two.md:13: mentions quest/m0/epic/one.md; update it by hand\n",
-		);
+		expect(out.stderr).toContain("quest: quest/m0/epic/two.md:13: mentions quest/m0/epic/one.md; update it by hand\n");
 	});
 
 	test("reports mentions in untracked files but not ignored ones", async () => {
@@ -528,10 +514,7 @@ describe("quest mv", () => {
 					.write("quest/m0/taken.md", "# [S] T\n\n## Goal\n\nG.\n")
 					.write("quest/m2/README.md", "# M2\n\n## Goal\n\nNext.\n")
 					.write("quest/m2/a.md", "# [S] A2\n\n## Goal\n\nG.\n")
-					.write(
-						"quest/m0/a.md",
-						"# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n",
-					),
+					.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n"),
 			);
 			tree.write("quest/m0/draft.md", "# [S] Draft\n\n## Goal\n\nG.\n");
 			const before = tree.read("quest/m0/a.md");
@@ -594,9 +577,7 @@ describe("quest rm", () => {
 		for (const path of ["quest/m0/epic", "quest/m0/epic/README.md"]) {
 			const out = await quest(tree, "rm", path);
 			expect(out.code).toBe(1);
-			expect(out.stderr).toBe(
-				`quest: ${path} is an epic holding 3 quest documents; pass -r to remove them all\n`,
-			);
+			expect(out.stderr).toBe(`quest: ${path} is an epic holding 3 quest documents; pass -r to remove them all\n`);
 		}
 		expect(staged(tree)).toEqual([]);
 	});
@@ -808,9 +789,7 @@ describe("quest rm", () => {
 		const out = await quest(tree, "rm", "quest/m0/epic/one.md");
 		expect(out.code).toBe(0);
 		expect(tree.read("quest/m0/epic/two.md")).toContain("\nReuse one, as quest/m0/epic/one.md said.\n");
-		expect(out.stderr).toContain(
-			"quest: quest/m0/epic/two.md:9: mentions quest/m0/epic/one.md; update it by hand\n",
-		);
+		expect(out.stderr).toContain("quest: quest/m0/epic/two.md:9: mentions quest/m0/epic/one.md; update it by hand\n");
 		expect(out.stderr).not.toContain("link does not resolve");
 	});
 });
@@ -870,7 +849,7 @@ describe("quest check --fix", () => {
 			stdout: "M quest/m0/epic/two.md\nquest: 5 documents ok\n",
 			stderr: "",
 		});
-		expect(tree.read("quest/m0/epic/two.md")).toBe(TWO + "\n## Waiting\n\n- Maintainer: pick the name\n");
+		expect(tree.read("quest/m0/epic/two.md")).toBe(`${TWO}\n## Waiting\n\n- Maintainer: pick the name\n`);
 	});
 
 	test("leaves a misleveled heading for the check when text follows it or its section exists", async () => {
@@ -984,8 +963,7 @@ test("open pull requests come from every page, by head branch", async () => {
 		sleep: async () => undefined,
 		warn: () => undefined,
 		fetch: async (input, init) => {
-			if (new URL(String(input)).pathname !== "/graphql")
-				return new Response("core quota exhausted", { status: 403 });
+			if (new URL(String(input)).pathname !== "/graphql") return new Response("core quota exhausted", { status: 403 });
 			const {
 				variables: { after },
 			} = JSON.parse(String(init?.body));

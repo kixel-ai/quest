@@ -1,25 +1,24 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { type PostedRuling, parseReviews, QUERY_LIMIT } from "@kixel-ai/quest-core";
 
-import { type PostedRuling, QUERY_LIMIT, parseReviews } from "@kixel-ai/quest-core";
-
-import { SCHEMA_SQL, query } from "../../cli/src/query";
+import { query, SCHEMA_SQL } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
-import { reviews } from "../src/rows";
+import { DATABASE, migrate, migrations, READONLY_USER, statements } from "../src/migrate";
 import { handleQuery } from "../src/query";
+import { reviews } from "../src/rows";
+import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import {
-	DAY,
 	admit,
 	breakage,
+	DAY,
 	finding,
 	iso,
 	pull,
@@ -189,8 +188,7 @@ test("restarts after a database-only restore recreate the read-only role and use
 	await exec(db, `DROP USER ${READONLY_USER}`);
 	await exec(db, "DROP ROLE quest_reader");
 	await exec(db, "DROP SETTINGS PROFILE quest_reader");
-	for (let restart = 0; restart < 2; restart++)
-		expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
+	for (let restart = 0; restart < 2; restart++) expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: [] });
 	expect(await recorded()).toEqual(before);
 	expect(await readerGrants()).toEqual(grants);
 	expect(await readerRoles()).toEqual(roles);
@@ -212,9 +210,7 @@ test("a restart resets drifted read-only grants and settings", async () => {
 	]);
 	await refusedToReader("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
 	await refusedToReader("CREATE TABLE t (a UInt8) ENGINE = Memory");
-	expect(await read("SELECT value FROM system.settings WHERE name = 'max_execution_time'")).toEqual([
-		{ value: "10" },
-	]);
+	expect(await read("SELECT value FROM system.settings WHERE name = 'max_execution_time'")).toEqual([{ value: "10" }]);
 });
 
 test("a run refuses an applied migration that changed, or one the server lacks", async () => {
@@ -263,9 +259,9 @@ test("rebaselining a pre-squash ledger preserves pulls and drops dead tables", a
 			{ version: 1, name: "schema" },
 			{ version: 2, name: "drop_dead_tables" },
 		]);
-		expect(
-			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
-		).toEqual(before);
+		expect(await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL")).toEqual(
+			before,
+		);
 		expect(
 			await rows(
 				legacyDb,
@@ -306,9 +302,9 @@ test("an interrupted legacy ledger completes its rewrite", async () => {
 				.slice(1)
 				.map((m) => m.version),
 		});
-		expect(
-			await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL"),
-		).toEqual(before);
+		expect(await rows(legacyDb, "SELECT repository_id, number, title, head_repository_id FROM pulls FINAL")).toEqual(
+			before,
+		);
 		expect(await rows(legacyDb, "SELECT version FROM schema_migrations FINAL ORDER BY version")).toEqual(
 			migrations().map(({ version }) => ({ version })),
 		);
@@ -429,9 +425,7 @@ test("the read-only user can neither write, change its limits, nor reach outside
 		expect(error).toBeInstanceOf(ClickHouseError);
 		return (error as ClickHouseError).body;
 	};
-	expect(await refused("INSERT INTO sessions (harness, session) VALUES ('x', 'y')")).toMatch(
-		/READONLY|ACCESS_DENIED/,
-	);
+	expect(await refused("INSERT INTO sessions (harness, session) VALUES ('x', 'y')")).toMatch(/READONLY|ACCESS_DENIED/);
 	expect(await refused("CREATE TABLE t (a UInt8) ENGINE = Memory")).toMatch(/READONLY|ACCESS_DENIED/);
 	expect(await refused("DROP TABLE sessions")).toMatch(/READONLY|ACCESS_DENIED/);
 	expect(await refused("ALTER TABLE sessions DELETE WHERE 1")).toMatch(/READONLY|ACCESS_DENIED/);
@@ -860,9 +854,7 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 		breakage({ repository: b, culprit: 0, fix_repository: "", fix: 0, incident: "alert-2" }),
 	]);
 	expect(
-		await read(
-			`SELECT culprit, fix, incident, cross_repository FROM v_escaped_bugs WHERE culprit_repository = '${b}'`,
-		),
+		await read(`SELECT culprit, fix, incident, cross_repository FROM v_escaped_bugs WHERE culprit_repository = '${b}'`),
 	).toEqual([{ culprit: null, fix: null, incident: "alert-2", cross_repository: false }]);
 });
 
@@ -1092,9 +1084,7 @@ test("quest query runs SQL and --schema through the server", async () => {
 		"Escaped bugs",
 	);
 	expect(schema.find((row) => row.table === "sessions" && row.column === "pulls")!.comment).toContain("cost counts");
-	await expect(query("SELECT nope", "tsv", { env, fetch })).rejects.toThrow(
-		/answered HTTP 400: .*UNKNOWN_IDENTIFIER/,
-	);
+	await expect(query("SELECT nope", "tsv", { env, fetch })).rejects.toThrow(/answered HTTP 400: .*UNKNOWN_IDENTIFIER/);
 	await expect(query(SQL, "tsv", { env: { ...env, QUEST_QUERY_TOKEN: "wrong" }, fetch })).rejects.toThrow(
 		/answered HTTP 401/,
 	);
@@ -1105,16 +1095,7 @@ test("the quest binary prints a query's result from stdin", async () => {
 	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
 	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
 	const child = Bun.spawn(
-		[
-			process.execPath,
-			`--config=${join(root, "bunfig.toml")}`,
-			"--no-env-file",
-			bin,
-			"query",
-			"-",
-			"--format",
-			"json",
-		],
+		[process.execPath, `--config=${join(root, "bunfig.toml")}`, "--no-env-file", bin, "query", "-", "--format", "json"],
 		{
 			cwd: tmpdir(),
 			env: { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN },
@@ -2034,9 +2015,7 @@ test("v_dispute_rulings follows an upheld finding into the rounds that carried i
 			number: 1,
 			run: "codex:rc-a:2",
 			outcome: "findings open",
-			disputes: JSON.stringify([
-				dispute("codex:rc-a:2", "src/carried.ts", { verdict: "uphold", closed: false }, 2),
-			]),
+			disputes: JSON.stringify([dispute("codex:rc-a:2", "src/carried.ts", { verdict: "uphold", closed: false }, 2)]),
 			ingested_at: at(2),
 		}),
 	]);
@@ -2109,9 +2088,7 @@ test("v_dispute_rulings counts only the last dispute even without a deferral", a
 		{ round_number: 3, finding: 2, ruled_by: "tiebreaker", sided_with: "refuter", no_time: 0 },
 	]);
 	expect(
-		await read(
-			"SELECT rulings, reviewer_wins, refuter_wins FROM v_dispute_win_rates WHERE raising_model = 'repeated'",
-		),
+		await read("SELECT rulings, reviewer_wins, refuter_wins FROM v_dispute_win_rates WHERE raising_model = 'repeated'"),
 	).toEqual([{ rulings: 2, reviewer_wins: 1, refuter_wins: 1 }]);
 });
 
@@ -2252,12 +2229,12 @@ test("advisor-accepted runs preserve review_order and report ruled_by = advisor 
 		);
 	const uploaded = advisorUpload("SC_advisor", "2026-12-16 00:00:00.000");
 	for (const [table, list] of Object.entries(uploaded)) if (list.length > 0) await insert(db, table, list);
-	expect(await read(`SELECT review_order FROM review_round_orders FINAL WHERE repository = '${repository}'`)).toEqual(
-		[{ review_order: 777 }],
-	);
-	expect(
-		await read(`SELECT review_order FROM verified_review_runs FINAL WHERE repository = '${repository}'`),
-	).toEqual([{ review_order: 777 }]);
+	expect(await read(`SELECT review_order FROM review_round_orders FINAL WHERE repository = '${repository}'`)).toEqual([
+		{ review_order: 777 },
+	]);
+	expect(await read(`SELECT review_order FROM verified_review_runs FINAL WHERE repository = '${repository}'`)).toEqual([
+		{ review_order: 777 },
+	]);
 	expect(
 		await read(
 			`SELECT finding, ruled_by, sided_with, ruled_at FROM v_dispute_rulings WHERE repository = '${repository}' ORDER BY finding`,
@@ -2294,9 +2271,9 @@ test("advisor-accepted runs preserve review_order and report ruled_by = advisor 
 			head_sha: sha(1),
 		}),
 	]);
-	expect(
-		await read(`SELECT reasons FROM v_merge_outcomes WHERE repository = '${repository}' AND number = 1`),
-	).toEqual([{ reasons: [] }]);
+	expect(await read(`SELECT reasons FROM v_merge_outcomes WHERE repository = '${repository}' AND number = 1`)).toEqual([
+		{ reasons: [] },
+	]);
 	// A maintainer `--accept`-only upload still omits `tiebroken_at` so replays do not invent a tiebreak timestamp.
 	const manualAccept = reviews(
 		parseReviews({
@@ -2603,9 +2580,7 @@ test("v_landed matches queue-closed PRs whose head moved to the landed commit or
 		},
 	]);
 	expect(
-		await read(
-			`SELECT number, head_sha, tested_head FROM v_landed WHERE repository = '${repository}' ORDER BY number`,
-		),
+		await read(`SELECT number, head_sha, tested_head FROM v_landed WHERE repository = '${repository}' ORDER BY number`),
 	).toEqual([
 		{ number: 1, head_sha: sha(101), tested_head: sha(11) },
 		{ number: 2, head_sha: sha(202), tested_head: sha(21) },

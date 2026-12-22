@@ -1,15 +1,15 @@
 import {
-	type Wait,
 	ancestors,
 	dateOf,
 	entries,
 	gates,
-	ready,
 	isEpic,
 	isQuest,
 	parse,
+	ready,
 	size,
 	standingWaits,
+	type Wait,
 	waits,
 } from "@kixel-ai/quest-core";
 import { type Connection, insert } from "./clickhouse";

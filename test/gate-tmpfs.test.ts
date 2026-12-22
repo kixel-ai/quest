@@ -1,3 +1,4 @@
+import { expect, test } from "bun:test";
 import { type ChildProcessByStdio, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readlinkSync } from "node:fs";
@@ -6,7 +7,6 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "bun:test";
 import { admit, alive, fileHost, type Host, RAMP_MS } from "../packages/cli/src/gate";
 import { fileRuns, runsDirectory } from "../packages/cli/src/gate-runs";
 import { privateTmpfs, tmpfsSize } from "../packages/cli/src/gate-tmpfs";
@@ -238,6 +238,7 @@ for (const how of ["exits", "is cancelled"] as const)
 
 test.if(linux)("a command not opted in runs in the caller's namespace without a tmpfs", async () => {
 	const { code, stdout, stderr } = await finished(
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
 		gated('echo "${QUEST_GATE_TMPFS-unset} $(readlink /proc/self/ns/mnt) $(id -u)"'),
 	);
 	expect(code, stderr).toBe(0);

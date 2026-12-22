@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { tokenDigests } from "../src/auth";
-import { type Health, type HealthConfig, QUEUE_STALL_MINUTES, classify } from "../src/health";
+import { classify, type Health, type HealthConfig, QUEUE_STALL_MINUTES } from "../src/health";
 import { routes } from "../src/main";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
@@ -197,12 +197,7 @@ test("CI jobs without stage resources are partial coverage, and skipped jobs or 
 		ended_at: ago(5),
 		host: "runner",
 	});
-	await insert(db, "ci_runs", [
-		job("check"),
-		job("test"),
-		job("docs", "skipped"),
-		job("linux", "success", "platform"),
-	]);
+	await insert(db, "ci_runs", [job("check"), job("test"), job("docs", "skipped"), job("linux", "success", "platform")]);
 	await insert(db, "ci_stages", [
 		// An earlier run's `test` sent stages, so this run's `test` should have; `platform` never sends them.
 		{

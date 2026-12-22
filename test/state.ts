@@ -5,9 +5,8 @@
 // runs before any test, gets a home of the process's own, and test/home.ts fails the process if anything still
 // changed the real home's agent settings.
 
-import { join } from "node:path";
-
 import { afterAll, afterEach, beforeEach } from "bun:test";
+import { join } from "node:path";
 
 import { guard } from "./home";
 import { makeTemp, releaseFallback, remove } from "./temp";

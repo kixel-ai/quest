@@ -1,18 +1,17 @@
+import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, expect, test } from "bun:test";
-
 import { ADVICE } from "../packages/cli/src/models";
 import {
-	PROVIDER_QUOTA_PATH_ENV,
-	SNAPSHOT_TTL_MS,
 	localQuotaLimit,
 	observedQuotaPath,
+	PROVIDER_QUOTA_PATH_ENV,
 	providerQuotaPath,
 	readProviderQuota,
 	recordObservedLimit,
+	SNAPSHOT_TTL_MS,
 } from "../packages/cli/src/provider-quota";
 import { ReviewLimitError, ReviewOutageError, review } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
@@ -33,9 +32,7 @@ function writeSnapshot(path: string, value: unknown): void {
 }
 
 test("providerQuotaPath defaults under XDG_STATE_HOME or homedir and honors QUEST_PROVIDER_QUOTA_PATH", () => {
-	expect(providerQuotaPath({ XDG_STATE_HOME: "/tmp/state" })).toBe(
-		join("/tmp/state", "quest", "provider-quota.json"),
-	);
+	expect(providerQuotaPath({ XDG_STATE_HOME: "/tmp/state" })).toBe(join("/tmp/state", "quest", "provider-quota.json"));
 	expect(providerQuotaPath({})).toBe(join(homedir(), ".local", "state", "quest", "provider-quota.json"));
 	expect(
 		providerQuotaPath({
@@ -336,9 +333,7 @@ fakes("quest review skips exhausted local agy backup reviewer and tiebreaker wit
 	// When Claude is limited, backup Neon short-circuits immediately into ReviewOutageError without running agy.
 	stubEnv("FAKE_FAILS", "claude-opus-5-6");
 	stubEnv("FAKE_LIMITED", "unknown");
-	const outage = await review({ root: s.repo }, { env: process.env, queue: () => {} }).catch(
-		(error: unknown) => error,
-	);
+	const outage = await review({ root: s.repo }, { env: process.env, queue: () => {} }).catch((error: unknown) => error);
 	expect(outage).toBeInstanceOf(ReviewOutageError);
 	expect((outage as ReviewOutageError).skipped).toContainEqual(
 		expect.objectContaining({
@@ -368,9 +363,7 @@ agyFakes("a live agy backup review 429 persists observed quota so the next run s
 	stubEnv("FAKE_LIMITED", "1");
 
 	// First run hits live agy 429 (with explicit quotaResetTimeStamp: 2030-03-17T17:46:40Z) and caches it.
-	const first = await review({ root: s.repo }, { env: process.env, queue: () => {} }).catch(
-		(error: unknown) => error,
-	);
+	const first = await review({ root: s.repo }, { env: process.env, queue: () => {} }).catch((error: unknown) => error);
 	expect(first).toBeInstanceOf(ReviewOutageError);
 	const agyCallsAfterFirst = s
 		.calls()

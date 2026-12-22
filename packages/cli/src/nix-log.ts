@@ -95,7 +95,8 @@ export function nixLog(named: readonly string[]) {
 				const activity: Activity = { type, parent: typeof event.parent === "number" ? event.parent : 0 };
 				if (type === SUBSTITUTE && typeof fields[1] === "string") {
 					activity.substituter = substituterName(fields[1], named);
-					(tally.substituters[activity.substituter] ??= { paths: 0, downloadBytes: 0 }).paths++;
+					tally.substituters[activity.substituter] ??= { paths: 0, downloadBytes: 0 };
+					tally.substituters[activity.substituter]!.paths++;
 				} else if (type === BUILD) tally.builds++;
 				activities.set(id, activity);
 				return shown && typeof event.text === "string" && event.text !== "" ? event.text : null;

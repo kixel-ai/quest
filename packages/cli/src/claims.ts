@@ -1,22 +1,23 @@
 // Finding where a checkout's claims live, through its git remotes, and reading them there as
 // `packages/github/src/claims.ts` decides them. Commands that must not disturb held work look here first,
 // and `quest start` records a claim the same way, judging readiness by the upstream tree.
-import { git } from "./git";
-import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";
+
+import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core";
+import { questBranches } from "@kixel-ai/quest-github/claims";
 import {
-	type GitHubDependencies,
 	GitHub,
+	type GitHubDependencies,
 	METADATA_TTL,
-	RENAME_TTL,
 	object,
+	RENAME_TTL,
 	repositoryPath,
 	string,
 } from "@kixel-ai/quest-github/client";
-import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core";
-import { questBranches } from "@kixel-ai/quest-github/claims";
+import { git } from "./git";
+import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";
 import { landingCheck } from "./landed";
-import { GitHubWrites } from "./writes";
 import { type Snapshot, snapshot } from "./tree";
+import { GitHubWrites } from "./writes";
 
 export interface ClaimDependencies {
 	/** Called only when the remote is on GitHub, so other forges need no token. */
@@ -103,8 +104,7 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 	// Push somewhere other than the fetched repository, such as a fork, and that is the head; a push
 	// URL off GitHub can open no PR, so it falls back to the fetched repository.
 	const pushed = remoteRepository(remote, true).repository;
-	const headInfo =
-		pushed === null || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed, ttl);
+	const headInfo = pushed === null || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed, ttl);
 	const head = headInfo.repository;
 	// The README where this checkout's tree sits, which may be below the top level.
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
@@ -128,20 +128,13 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		prefix,
 		forge: () => (forge ??= deps.forge(up.repository)),
 		writes: () => (writes ??= new GitHubWrites(deps.github(), landingCheck(root))),
-		link: (path: string) =>
-			`https://github.com/${owner}/${repo}/blob/${up.defaultBranch}/${encodeURI(prefix + path)}`,
+		link: (path: string) => `https://github.com/${owner}/${repo}/blob/${up.defaultBranch}/${encodeURI(prefix + path)}`,
 	};
 	return {
 		// Reach an ancestor the way the remote is reached, so the same credentials work.
 		// An isolated fork the remote only pushes to is reached the way it pushes there.
 		git:
-			up === self
-				? remote.name
-				: up === headInfo
-					? remote.used().push
-					: /^https:/.test(source.url)
-						? up.https
-						: up.ssh,
+			up === self ? remote.name : up === headInfo ? remote.used().push : /^https:/.test(source.url) ? up.https : up.ssh,
 		get push() {
 			return remote.used().push;
 		},

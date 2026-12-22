@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { isQuest } from "@kixel-ai/quest-core";
-import { array, link, object, string, type ObjectValue } from "@kixel-ai/quest-github/client";
+import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
 import { id as githubId, identity } from "./repositories";
@@ -52,10 +52,7 @@ export async function github(id: number, pem: string) {
 		const account = await get(`/user/${githubId(sender)}`, credential);
 		if (account.id !== sender || !account.login) throw new Error("GitHub did not confirm the uploader's ID");
 		const login = encodeURIComponent(string(account.login));
-		const { permission, user } = await get(
-			`/repositories/${repository}/collaborators/${login}/permission`,
-			credential,
-		);
+		const { permission, user } = await get(`/repositories/${repository}/collaborators/${login}/permission`, credential);
 		if (user != null && object(user).id !== sender) throw new Error("GitHub returned another collaborator");
 		if (permission === "none" || permission === "read") return false;
 		if (user == null || (permission !== "write" && permission !== "maintain" && permission !== "admin"))
@@ -86,7 +83,8 @@ export async function github(id: number, pem: string) {
 		for (let i = 0; i < eligible.length; i += 100) {
 			const batch = eligible.slice(i, i + 100);
 			const response = await request("/graphql", "POST", await token(installation), {
-				query: "query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{number headRefOid baseRefName mergeQueueEntry{id}}}}",
+				query:
+					"query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{number headRefOid baseRefName mergeQueueEntry{id}}}}",
 				variables: { ids: batch.map((p) => string(p.node_id)) },
 			});
 			if (!response.ok) throw new Error(`GitHub queue lookup: HTTP ${response.status}`);
@@ -173,7 +171,7 @@ export async function github(id: number, pem: string) {
 		);
 	async function tagCommit(repository: number, tag: string, installation: number) {
 		const commit = await get(
-			`/repositories/${repository}/commits/${encodeURIComponent("refs/tags/" + tag)}`,
+			`/repositories/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`,
 			await token(installation),
 		);
 		return string(commit.sha);
@@ -231,7 +229,7 @@ export async function fetchTree(repository: string, sha: string, token: string) 
 		const files = new Map<string, string>();
 		async function walk(dir: string) {
 			for (const entry of await readdir(join(cwd, dir), { withFileTypes: true })) {
-				const path = dir ? dir + "/" + entry.name : entry.name;
+				const path = dir ? `${dir}/${entry.name}` : entry.name;
 				if (!dir && path !== "quest" && path !== "flake.lock") continue;
 				if (entry.isDirectory() && path !== "flake.lock") await walk(path);
 				else if (entry.isFile() && (path === "flake.lock" || isQuest(path)))

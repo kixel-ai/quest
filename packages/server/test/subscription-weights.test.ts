@@ -1,11 +1,10 @@
 // The per-model quota-weight estimator (scripts/subscription-weights.ts): NNLS against brute force, synthetic mixed-pool
 // hours (separable, collinear, sparse, and excluded), and its hourly SQL through `/api/query` against seeded readings.
 
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-
-import { type Hour, MIN_ACTIVE_HOURS, estimate, nnls, report } from "../scripts/subscription-weights";
+import { estimate, type Hour, MIN_ACTIVE_HOURS, nnls, report } from "../scripts/subscription-weights";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { type Connection, insert } from "../src/shared/clickhouse";

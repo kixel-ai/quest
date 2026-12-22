@@ -1,11 +1,11 @@
 // Offline regressions for .github/actions/setup-mbx/configure.sh in both auth modes, run by a real bash with curl
 // mocked.
+
+import { beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { beforeEach, describe, expect, test } from "bun:test";
 
 import { scratchDir } from "../test/state";
 import { mock, run } from "./shell";
@@ -199,7 +199,9 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 	test("only writers need full history at the selected path", () => {
 		expect(action.inputs.path.default).toBe(".");
 		expect(action.runs.steps.find((step) => step.run?.includes("configure.sh"))?.env).toMatchObject({
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 			CHECKOUT_PATH: "${{ inputs.path }}",
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 			WRITE: "${{ inputs.mbx-write }}",
 		});
 		const CHECKOUT_PATH = join(work, "shallow repo");
@@ -227,6 +229,7 @@ describe.skipIf(process.platform === "win32")("setup-mbx configure.sh", () => {
 		expect(action.inputs["probe-retries"].default).toBe("6");
 		const probes = action.runs.steps.filter((step) => step.env?.MBX_HTTP_RETRIES !== undefined);
 		expect(probes).toHaveLength(1);
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		expect(probes[0].env?.MBX_HTTP_RETRIES).toBe("${{ inputs.probe-retries }}");
 		mock(
 			join(work, "bin"),
@@ -262,9 +265,7 @@ echo '{"checks":[{"name":"remote","severity":"pass","detail":"ok"}]}'
 		const { env } = passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-write") });
 		expect(env).toContain("AWS_SECRET_ACCESS_KEY=minted-secret");
 		expect(env).toContain("MBX_REMOTE_MODE=read-write");
-		expect(readFileSync(join(work, "env"), "utf8") + readFileSync(join(work, "output"), "utf8")).not.toContain(
-			"\r",
-		);
+		expect(readFileSync(join(work, "env"), "utf8") + readFileSync(join(work, "output"), "utf8")).not.toContain("\r");
 	});
 
 	test("refuses OIDC inputs it picks itself, and answers it cannot use", () => {

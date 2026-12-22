@@ -6,13 +6,13 @@
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
-import { type RecordUpload, type SessionRecord, INGEST, parseRecord } from "@kixel-ai/quest-core";
+import { INGEST, parseRecord, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core";
 
 import { query, queryTarget } from "./query";
 import { priced, spendOf } from "./records";
-import { type SendDependencies, postIngest, refusal, refuse } from "./send";
+import { postIngest, refusal, refuse, type SendDependencies } from "./send";
+import { fold, type Session } from "./sessions";
 import { ingestTarget } from "./tokens";
-import { type Session, fold } from "./sessions";
 
 /** What the backfill did, for the flush to log. */
 export interface Repriced {
@@ -82,7 +82,7 @@ export function storeTarget(env: NodeJS.ProcessEnv, flag: string) {
 		throw new Error(
 			`${flag} resends to an ingest server, and none is configured; set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json`,
 		);
-	const url = target.url + "/ingest";
+	const url = `${target.url}/ingest`;
 	if (existsSync(refusal(env, url, target.token)))
 		throw new Error(`${url} refused this host's ingest token, so nothing is sent until it changes`);
 	const queried = queryTarget(env).url;
@@ -144,9 +144,7 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 			try {
 				record = parseRecord(JSON.parse(field(row, "raw")));
 			} catch (error) {
-				result.unread.push(
-					`${harness} session ${id}: ${error instanceof Error ? error.message : String(error)}`,
-				);
+				result.unread.push(`${harness} session ${id}: ${error instanceof Error ? error.message : String(error)}`);
 				continue;
 			}
 			// Only its tokens, cost, and pricing catalog are read afresh; everything else stays as first sent.
@@ -156,9 +154,7 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 			if (isDeepStrictEqual(spend, was)) continue;
 			const repositoryId = Number(field(row, "repository_id"));
 			if (repositoryId === 0) {
-				result.unread.push(
-					`${harness} session ${id}: the store resolves ${record.repository} to no repository`,
-				);
+				result.unread.push(`${harness} session ${id}: the store resolves ${record.repository} to no repository`);
 				continue;
 			}
 			const key = `${repositoryId}\0${record.repository}`;
@@ -186,9 +182,7 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 			await response?.body?.cancel();
 			if (refused) result.unread.push(`${endpoint} refused ${refused.records.size} records: ${refused.reason}`);
 			if (oversized.size > 0)
-				result.unread.push(
-					`${endpoint} takes no record over ${INGEST.records.limit} bytes; left ${oversized.size}`,
-				);
+				result.unread.push(`${endpoint} takes no record over ${INGEST.records.limit} bytes; left ${oversized.size}`);
 			const sent = group.records.filter((r) => !oversized.has(r) && !refused?.records.has(r));
 			result.sent += sent.length;
 			result.exact += sent.filter(priced).length;

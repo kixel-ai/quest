@@ -1,27 +1,35 @@
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
+import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { afterEach, describe, expect, test } from "bun:test";
-
-import { authenticatedRead } from "../src/land-git";
+import { tempDir } from "../../../test/fixture";
+import { databaseId, type Pull } from "../../../test/github";
+import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
 import { enqueue } from "../../cli/src/land";
-import { MergeWorktree } from "../src/land";
-
 import { GitHub, memoryResponseCache } from "../../github/src/client";
 import { gitAuthentication } from "../../github/src/git-auth";
-import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../src/land-queue";
 import { pin, QUEUE_CHECK } from "../../github/src/land";
-import { REPOSITORY } from "./land-shared";
-import { readRemoval } from "../src/land-recovery";
-import { createHash } from "node:crypto";
-import { tempDir } from "../../../test/fixture";
-import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
-import { databaseId, type Pull } from "../../../test/github";
-import { git, QUEST, LAUNCH, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
+import { MergeWorktree } from "../src/land";
 import { queueReporter } from "../src/land-events";
+import { authenticatedRead } from "../src/land-git";
+import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../src/land-queue";
+import { readRemoval } from "../src/land-recovery";
+import {
+	Forge,
+	git,
+	LAUNCH,
+	members,
+	QUEST,
+	questOnPath,
+	queued,
+	queueSetup,
+	REPOSITORY,
+	report,
+	shown,
+} from "./land-shared";
 
 questOnPath();
 
@@ -120,9 +128,7 @@ describe("the watcher's own queue", () => {
 					} = JSON.parse(String(init?.body));
 					if (snapshot) {
 						snapshots.push(
-							snapshot.entries.map(
-								(entry: { number: number; state: string }) => `${entry.number} ${entry.state}`,
-							),
+							snapshot.entries.map((entry: { number: number; state: string }) => `${entry.number} ${entry.state}`),
 						);
 						return Response.json({});
 					}
@@ -304,8 +310,7 @@ describe("the watcher's own queue", () => {
 
 	test("ejects an unnamed reviewer before building and allows a new pick after a body-only edit", async () => {
 		const { forge, pass } = setup();
-		const body =
-			"Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer; severity low)";
+		const body = "Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer; severity low)";
 		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
 		const head = pull.head!;
 		expect(await pass()).toEqual(["ejected 1"]);
@@ -583,9 +588,19 @@ describe("the watcher's own queue", () => {
 	});
 
 	test.each([
-		["closed", (pull: Pull) => void (pull.closed = true)],
+		[
+			"closed",
+			(pull: Pull) => {
+				pull.closed = true;
+			},
+		],
 		["disarmed", (pull: Pull) => void delete pull.autoMerge],
-		["re-armed", (pull: Pull) => void (pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:01:00Z" })],
+		[
+			"re-armed",
+			(pull: Pull) => {
+				pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:01:00Z" };
+			},
+		],
 		[
 			"pushed",
 			(pull: Pull, origin: string) => {
@@ -593,7 +608,12 @@ describe("the watcher's own queue", () => {
 				git(origin, "update-ref", `refs/heads/${pull.branch}`, tip);
 			},
 		],
-		["held", (pull: Pull) => void (pull.labels = ["quest:active"])],
+		[
+			"held",
+			(pull: Pull) => {
+				pull.labels = ["quest:active"];
+			},
+		],
 	] as const)("a conflicting waiting pick %s after the queue read it is not dropped", async (_, change) => {
 		const { forge, queue, pass, intercept } = setup();
 		const pick = forge.pull("Clash", { "code.txt": "one\nII\nthree\n" }, { pull: { runs: [] } });
@@ -687,7 +707,8 @@ describe("the watcher's own queue", () => {
 		// An older watcher's per-PR build branch, which the candidate replaces.
 		const stale = "quest-queue/main/9";
 		git(forge.origin, "update-ref", `refs/heads/${stale}`, forge.main());
-		(forge.repo.actionRuns ??= []).push({
+		forge.repo.actionRuns ??= [];
+		forge.repo.actionRuns.push({
 			id: 99,
 			name: "Queue",
 			head_branch: stale,
@@ -717,9 +738,7 @@ describe("the watcher's own queue", () => {
 		expect(one.landing).toBe(false);
 		expect(await pass(1)).toEqual(["handback 1"]);
 		expect(await pass(2)).toEqual([]);
-		expect(one.comments!.filter(({ body }) => body.includes("the queue removed this pull request"))).toHaveLength(
-			1,
-		);
+		expect(one.comments!.filter(({ body }) => body.includes("the queue removed this pull request"))).toHaveLength(1);
 	});
 
 	test("drops a pick's list links to a quest the base finished and unlinks its prose ones, in the tested and the landed head", async () => {
@@ -764,8 +783,7 @@ describe("the watcher's own queue", () => {
 			fetch: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
 				const req = new Request(input, init);
 				const res = await baseDeps.fetch(input, init);
-				if (req.method === "GET" && new URL(req.url).pathname.endsWith("/check-runs"))
-					statuses.push(res.status);
+				if (req.method === "GET" && new URL(req.url).pathname.endsWith("/check-runs")) statuses.push(res.status);
 				return res;
 			}) as typeof fetch,
 		};
@@ -781,7 +799,8 @@ describe("the watcher's own queue", () => {
 		const started = await ownPass(REPOSITORY, "main", queue, deps);
 		forge.settle();
 		const sha = queued(forge)!;
-		(forge.repo.commitRuns ??= {})[sha] = [];
+		forge.repo.commitRuns ??= {};
+		forge.repo.commitRuns[sha] = [];
 		expect(started.state).toBe("active");
 		expect(started.activeBuild?.commit).toBe(sha);
 		expect(started.activeBuild?.checkStatuses).toBe(true);

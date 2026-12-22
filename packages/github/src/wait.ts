@@ -3,23 +3,23 @@ import {
 	type Answer,
 	InputError,
 	type PullRequest,
-	type Watch,
 	type WaitEvent,
+	type Watch,
 	type WatchPoll,
 } from "@kixel-ai/quest-core";
+import { BRANCH_UPDATES, enabledHead } from "./activity";
+import { eachPull } from "./batch";
 import {
 	actor,
 	array,
 	currentChecks,
-	type GitHubReader,
 	type GitHubReadDependencies,
+	type GitHubReader,
 	link,
-	object,
 	type ObjectValue,
+	object,
 	string,
 } from "./client";
-import { BRANCH_UPDATES, enabledHead } from "./activity";
-import { eachPull } from "./batch";
 import { pinned } from "./land";
 import { classifyCheck, type Needs, type Reported, reported, requiredOf, unreported } from "./status";
 
@@ -251,11 +251,7 @@ export function watchLanding(github: GitHubReader, deps: GitHubReadDependencies,
 						const node = array(object(row.commits).nodes)[0];
 						const commit = node == null ? null : object(node.commit);
 						if (commit !== null && commit.oid === head && commit.statusCheckRollup != null) {
-							const contexts = await moreContexts(
-								pull,
-								head,
-								object(object(commit.statusCheckRollup).contexts),
-							);
+							const contexts = await moreContexts(pull, head, object(object(commit.statusCheckRollup).contexts));
 							if (contexts === null) continue;
 							const { checks: current } = await currentChecks(github, pull, head, contexts);
 							const failing = current.flatMap((entry) => {
@@ -268,9 +264,7 @@ export function watchLanding(github: GitHubReader, deps: GitHubReadDependencies,
 								const failed = failing.find(({ entry, classified }) => {
 									const workflow = reported(entry).workflow;
 									return (
-										requireAll ||
-										classified.required ||
-										(workflow !== undefined && needs.workflows.includes(workflow))
+										requireAll || classified.required || (workflow !== undefined && needs.workflows.includes(workflow))
 									);
 								});
 								if (failed !== undefined) {
@@ -395,8 +389,7 @@ async function start(
 				while (path) {
 					const { rows, response } = await github.list(path);
 					activities.push(...rows);
-					if (shaPoint ? rows.some(isPoint) : rows.some((row) => timestamp(string(row.timestamp)) <= time!))
-						break;
+					if (shaPoint ? rows.some(isPoint) : rows.some((row) => timestamp(string(row.timestamp)) <= time!)) break;
 					path = link(response, "next");
 				}
 				// The head was pushed, but GitHub lists a push seconds to minutes later (14s-6min observed),
@@ -609,10 +602,7 @@ async function start(
 				if (
 					type === "head_ref_force_pushed" &&
 					cursor.pushes.some(
-						(push) =>
-							push.sha === row.commit_id &&
-							event.time >= push.time &&
-							event.time - push.time <= TIMELINE_LAG,
+						(push) => push.sha === row.commit_id && event.time >= push.time && event.time - push.time <= TIMELINE_LAG,
 					)
 				)
 					continue;
@@ -743,9 +733,7 @@ function checkActivities(
 ): Activity[] {
 	const inWorkflow = (entry: Check) => entry.workflow !== undefined && needs.workflows.includes(entry.workflow);
 	const required =
-		needs.checks.length || needs.workflows.length
-			? all.filter((entry) => entry.required || inWorkflow(entry))
-			: all;
+		needs.checks.length || needs.workflows.length ? all.filter((entry) => entry.required || inWorkflow(entry)) : all;
 	const reached = (
 		outcome: "passed" | "failed",
 		entry: Check | undefined,

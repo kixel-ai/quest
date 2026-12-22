@@ -1,5 +1,5 @@
-import { object, string, type ObjectValue } from "@kixel-ai/quest-github/client";
-import { exec, insert, rows, type Connection } from "./clickhouse";
+import { type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import { type Connection, exec, insert, rows } from "./clickhouse";
 import type { Identity } from "./repositories";
 
 /** Store only direct GitHub inputs. Array edges follow another input and have no lock of their own. */

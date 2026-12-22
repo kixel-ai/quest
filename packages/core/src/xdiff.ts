@@ -524,10 +524,19 @@ function histogramDiff(x1: File, x2: File, line1: number, count1: number, line2:
 	};
 	for (;;) {
 		if (count1 <= 0 && count2 <= 0) return;
-		if (count1 === 0 || count2 === 0) return all();
+		if (count1 === 0 || count2 === 0) {
+			all();
+			return;
+		}
 		const lcs = findLcs(x1, x2, line1, count1, line2, count2);
-		if (lcs === null) return fallBack(x1, x2, line1, count1, line2, count2);
-		if (lcs.begin1 === 0 && lcs.begin2 === 0) return all();
+		if (lcs === null) {
+			fallBack(x1, x2, line1, count1, line2, count2);
+			return;
+		}
+		if (lcs.begin1 === 0 && lcs.begin2 === 0) {
+			all();
+			return;
+		}
 		histogramDiff(x1, x2, line1, lcs.begin1 - line1, line2, lcs.begin2 - line2);
 		// The rest after the common run, as git's tail call.
 		count1 = line1 + count1 - 1 - lcs.end1;
@@ -574,8 +583,7 @@ function findLcs(
 			lineMap[ptr - line1] = rec;
 			continue;
 		}
-		if (bucket.length === MAX_CHAIN_LENGTH)
-			throw new HistogramFailure("a hash bucket holds too many distinct lines");
+		if (bucket.length === MAX_CHAIN_LENGTH) throw new HistogramFailure("a hash bucket holds too many distinct lines");
 		const created = { ptr, cnt: 1 };
 		// Git's chains list the newest class first.
 		bucket.unshift(created);
@@ -586,7 +594,7 @@ function findLcs(
 	let cnt = MAX_CHAIN_LENGTH + 1;
 	let hasCommon = false;
 	const occurrences = (ptr: number) => lineMap[ptr - line1]!.cnt;
-	for (let bPtr = line2; bPtr <= end2;) {
+	for (let bPtr = line2; bPtr <= end2; ) {
 		// try_lcs
 		let bNext = bPtr + 1;
 		for (const rec of buckets[hash(x2.ha[bPtr - 1]!)]!) {

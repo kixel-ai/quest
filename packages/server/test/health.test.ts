@@ -127,9 +127,7 @@ test("model throughput excludes missing and zero active time and gates sparse wi
 		const body = (await (await get(app(), "/api/health")).json()) as Health;
 		const throughput = body.checks.modelThroughput;
 		const model =
-			throughput.ok && "models" in throughput
-				? throughput.models.find((x) => x.model === "sparse-model")
-				: undefined;
+			throughput.ok && "models" in throughput ? throughput.models.find((x) => x.model === "sparse-model") : undefined;
 		expect(model?.status).toBe("insufficient-data");
 		expect(model?.recent.sessions).toBe(9);
 	} finally {

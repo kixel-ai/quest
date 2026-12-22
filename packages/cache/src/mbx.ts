@@ -55,8 +55,7 @@ export async function mint(
 	if (mode instanceof Response) return mode;
 	// A protection rule on main means only reviewed code, or an admin, put the run there. Tags are left out, since mbx
 	// turns its remote off for tag builds.
-	const write =
-		mode === "policy" && claims.ref === "refs/heads/main" && claims.protected && WRITERS.has(claims.event);
+	const write = mode === "policy" && claims.ref === "refs/heads/main" && claims.protected && WRITERS.has(claims.event);
 	const origin = endpoint(env.NIX_R2_ENDPOINT);
 	const account = new URL(origin).hostname.split(".")[0];
 	const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/temp-access-credentials`, {

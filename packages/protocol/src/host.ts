@@ -30,7 +30,8 @@ const fields = {
 type Kind = keyof typeof fields;
 type Values<K extends Kind> = Record<(typeof fields)[K][number], number>;
 type Mount = { floorBytes: number } & (
-	{ state: "missing" | "unchecked" } | { state: "ok" | "low"; totalBytes: number; freeBytes: number }
+	| { state: "missing" | "unchecked" }
+	| { state: "ok" | "low"; totalBytes: number; freeBytes: number }
 );
 
 /** Counters are cumulative within epoch. Cores, memory and checks are gauges. */
@@ -41,9 +42,7 @@ export type HostReading = {
 			? { state: "failed" | "ok" | "unchecked" }
 			: K extends "memory"
 				? Values<K>
-				: { epoch: string } & (K extends "pressure"
-						? { someSeconds: number; fullSeconds: number | null }
-						: Values<K>));
+				: { epoch: string } & (K extends "pressure" ? { someSeconds: number; fullSeconds: number | null } : Values<K>));
 }[Kind];
 
 /** Error retains only the last successful observation, if there was one. */
@@ -66,7 +65,10 @@ export interface HostSnapshot {
 }
 
 function checkReading(value: unknown, kind: Kind): void {
-	if (!p.isObject(value) || value.kind !== kind) return p.fail("reading");
+	if (!p.isObject(value) || value.kind !== kind) {
+		p.fail("reading");
+		return;
+	}
 	const keys: string[] = ["kind", ...fields[kind]];
 	if (kind === "service") p.oneOf(value.state, ["ok", "failed", "unchecked"], "state");
 	else if (kind === "mount") {
@@ -75,7 +77,10 @@ function checkReading(value: unknown, kind: Kind): void {
 		if (state === "ok" || state === "low") {
 			p.count(value.totalBytes, "totalBytes");
 			p.count(value.freeBytes, "freeBytes");
-		} else return p.exact(value, ["kind", "state", "floorBytes"], "mount");
+		} else {
+			p.exact(value, ["kind", "state", "floorBytes"], "mount");
+			return;
+		}
 	} else {
 		if (kind !== "memory") {
 			keys.push("epoch");
@@ -110,7 +115,7 @@ export function parseHostSnapshot(value: unknown, expectedScope?: string): HostS
 		p.exact(source, ["kind", "id", "status", "observation"], "source");
 		const kind = p.oneOf(source.kind, Object.keys(fields) as Kind[], "kind");
 		const id = hostAlias(source.id);
-		const key = kind + ":" + id;
+		const key = `${kind}:${id}`;
 		const count = (counts.get(kind) ?? 0) + 1;
 		if (seen.has(key) || count > resourceLimit) p.fail("duplicate or excess source");
 		seen.add(key);

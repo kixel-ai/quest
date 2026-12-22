@@ -79,10 +79,8 @@ export default {
 				read: (authorization) => readNix(env, authorization),
 				async push(claims) {
 					const owner = allowedOwner(env, claims.repository, claims.ownerId);
-					if (owner === undefined)
-						return json({ error: "This GitHub owner is not allowed to use the cache." }, 403);
-					const spec =
-						claims.visibility === "public" ? undefined : PRIVATE_BUCKETS.find(([name]) => name === owner);
+					if (owner === undefined) return json({ error: "This GitHub owner is not allowed to use the cache." }, 403);
+					const spec = claims.visibility === "public" ? undefined : PRIVATE_BUCKETS.find(([name]) => name === owner);
 					return {
 						privateBucket: spec === undefined ? undefined : privateBucket(env, spec),
 						async tagGuarded() {

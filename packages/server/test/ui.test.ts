@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
 	ENDED_EXPERIMENTS,
@@ -10,21 +10,20 @@ import {
 	TASK_CACHE_EVENTS_LIMIT,
 	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core";
-
-import { type QueryId, parameters, queries } from "../dashboards/queries";
 import { pages } from "../dashboards/pages";
+import { parameters, type QueryId, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
-import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
-import { routes } from "../src/main";
 import { STALE_MINUTES } from "../src/health";
+import { routes } from "../src/main";
+import { type Connection, exec, insert, rows, send } from "../src/shared/clickhouse";
 import { concurrent, sharedClickHouse } from "./clickhouse";
 import {
-	DAY,
-	pricingCodes,
 	admit,
 	breakage,
+	DAY,
 	finding,
 	iso,
+	pricingCodes,
 	pull,
 	repositoryId,
 	reviewRun,
@@ -126,10 +125,7 @@ test("every panel's query handles an empty store", async () => {
 	const totals = ["pulse", "health", "attribution"];
 	const filled = ["spend", "escapes", "rework", "queue"];
 	await concurrent(Object.keys(queries) as QueryId[], 4, async (id) => {
-		const result = await data(
-			id,
-			id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "",
-		);
+		const result = await data(id, id.startsWith("pr") && id !== "prCost" && id !== "prReviews" ? "?repo=x&pr=1" : "");
 		const expected = totals.includes(id) ? 1 : filled.includes(id) ? 8 : id === "ingestion" ? STREAMS.length : 0;
 		expect(result.rows.length, id).toBe(expected);
 	});
@@ -235,13 +231,13 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 	expect((await data("taskCacheRepos", filter)).rows).toEqual([
 		{ repository: repo, lookups: 25, hits: 3, hit_pct: 12, estimated_wall_seconds_saved: 17.5 },
 	]);
-	expect((await data("taskCacheRepos", filter + "&days=1")).rows[0]).toMatchObject({
+	expect((await data("taskCacheRepos", `${filter}&days=1`)).rows[0]).toMatchObject({
 		lookups: 24,
 		hits: 2,
 		estimated_wall_seconds_saved: 12.5,
 	});
-	expect((await data("taskCacheTasks", filter + "&lookups=authenticated")).rows).toEqual(tasks.rows);
-	const all = filter + "&lookups=all";
+	expect((await data("taskCacheTasks", `${filter}&lookups=authenticated`)).rows).toEqual(tasks.rows);
+	const all = `${filter}&lookups=all`;
 	expect((await data("taskCacheRepos", all)).rows).toEqual([
 		{ repository: repo, lookups: 55, hits: 3, hit_pct: 300 / 55, estimated_wall_seconds_saved: 17.5 },
 	]);
@@ -349,7 +345,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 			number: 2,
 			state: "merged",
 			merged_at: at,
-			body: "This reverts commit " + sha(1),
+			body: `This reverts commit ${sha(1)}`,
 		}),
 		pull({ number: 3, quest, waits: ["review"] }),
 		pull({ number: 4, state: "merged", merged_at: iso(now - 50 * DAY) }),
@@ -433,7 +429,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		{ host: "build", person: "dev", resource: "core", at, limit: 5000, used: 1250, reset: at },
 	]);
 	const filter = "?repo=kixel-ai%2Fquest&days=1";
-	const measured = (await data("prBenchmark", filter + "&pr=1")).rows;
+	const measured = (await data("prBenchmark", `${filter}&pr=1`)).rows;
 	expect(measured).toHaveLength(1);
 	expect(measured[0]).toMatchObject({
 		number: 1,
@@ -442,17 +438,17 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		sessions: 2,
 		sessions_without_turns: 2,
 	});
-	const reviews = (await data("prRounds", filter + "&pr=1")).rows;
+	const reviews = (await data("prRounds", `${filter}&pr=1`)).rows;
 	expect(reviews).toHaveLength(1);
 	expect(reviews[0]).toMatchObject({ seat: "shadow", model: "gpt", score: 8, findings: 1 });
 	expect(reviews[0]).not.toHaveProperty("notes");
-	expect((await data("prRounds", filter + "&pr=3")).rows).toEqual([]);
+	expect((await data("prRounds", `${filter}&pr=3`)).rows).toEqual([]);
 	expect((await data("prReviews", filter)).rows).toEqual([expect.objectContaining({ number: 1, seat: "shadow" })]);
-	expect((await data("prDisputes", filter + "&pr=1")).rows).toEqual([
+	expect((await data("prDisputes", `${filter}&pr=1`)).rows).toEqual([
 		expect.objectContaining({ head: sha(1), tier: "medium", disputes }),
 	]);
-	expect((await data("prDisputes", filter + "&pr=3")).rows).toEqual([]);
-	expect((await data("prSpend", filter + "&pr=1")).rows).toEqual([
+	expect((await data("prDisputes", `${filter}&pr=3`)).rows).toEqual([]);
+	expect((await data("prSpend", `${filter}&pr=1`)).rows).toEqual([
 		expect.objectContaining({ total_usd: 6, fix_usd: 2, pr_url: "https://github.com/kixel-ai/quest/pull/1" }),
 	]);
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
@@ -464,8 +460,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("milestones", filter)).rows[0]).toMatchObject({ progress_pct: 50 });
 	// Charts read oldest first, so the latest day is last.
 	expect((await data("burndown", filter)).rows.at(-1)).toMatchObject({ open_quests: 1 });
-	expect((await data("quests", filter + "&state=ready")).rows).toEqual([]);
-	expect((await data("quests", filter + "&milestone=m0&state=claimed")).rows[0]?.quest_url).toContain(quest);
+	expect((await data("quests", `${filter}&state=ready`)).rows).toEqual([]);
+	expect((await data("quests", `${filter}&milestone=m0&state=claimed`)).rows[0]?.quest_url).toContain(quest);
 	expect((await data("claims", filter)).rows[0]?.claim_url).toContain("/pull/3");
 	expect((await data("pulls", filter)).rows[0]?.waiting).toBe(1);
 	// Daily count charts fill the window's quiet days with zeros.
@@ -473,7 +469,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	const spend = (await data("spend", filter)).rows;
 	expect(spend.length).toBeGreaterThanOrEqual(2);
 	expect(day(spend, "attributed_usd")).toEqual([expect.objectContaining({ attributed_usd: 4, unclaimed_usd: 1 })]);
-	expect((await data("breakdown", filter + "&dimension=role")).rows).toContainEqual(
+	expect((await data("breakdown", `${filter}&dimension=role`)).rows).toContainEqual(
 		expect.objectContaining({ series: "implementing", spend_usd: 4 }),
 	);
 	expect((await data("models")).rows).toContainEqual(
@@ -499,7 +495,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		culprit_url: "https://github.com/kixel-ai/quest/pull/1",
 		fix_url: "https://github.com/kixel-ai/other/pull/2",
 	});
-	expect((await data("prBugs", filter + "&pr=4")).rows).toEqual([expect.objectContaining({ incident: "old" })]);
+	expect((await data("prBugs", `${filter}&pr=4`)).rows).toEqual([expect.objectContaining({ incident: "old" })]);
 	// A fixing PR's detail lists the breakage it fixed, across repositories.
 	expect((await data("prBugs", "?repo=kixel-ai%2Fother&pr=2")).rows).toEqual([
 		expect.objectContaining({ culprit_url: "https://github.com/kixel-ai/quest/pull/1" }),
@@ -571,7 +567,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 	await insert(db, "finding_outcomes", [
 		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
 	]);
-	const filter = "?repo=" + encodeURIComponent(repository);
+	const filter = `?repo=${encodeURIComponent(repository)}`;
 	const prs = (await data("prCost", filter)).rows;
 	const quests = (await data("questCost", filter)).rows;
 	const original = {
@@ -643,7 +639,7 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 		breakage({ repository, culprit: 3, fix_repository: repository, fix: 4 }),
 	]);
 	await insert(db, "review_rounds", [round({ repository, number: 1, session: "reviewer" })]);
-	const filter = "?repo=" + encodeURIComponent(repository);
+	const filter = `?repo=${encodeURIComponent(repository)}`;
 	const prs = (await data("prCost", filter)).rows;
 	expect(prs.find((r) => r.number === 1)).toMatchObject({
 		spend_usd_complete: true,
@@ -659,7 +655,7 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 	expect((await data("reviewers", filter)).rows).toEqual([
 		expect.objectContaining({ spend_usd: 3, spend_usd_complete: true }),
 	]);
-	const quiet = await data("breakdown", filter + "&dimension=harness");
+	const quiet = await data("breakdown", `${filter}&dimension=harness`);
 	expect(quiet.rows.filter((row) => row.series === "quiet").map((row) => row.spend_usd)).toEqual([5, 0, 5]);
 });
 
@@ -677,7 +673,7 @@ test("a reviewer session spanning PRs charges each sub-agent once", async () => 
 		round({ repository, number: 2, session: "spanning" }),
 		round({ repository, number: 2, session: "spanning", round: 2 }),
 	]);
-	const filter = "?repo=" + encodeURIComponent(repository);
+	const filter = `?repo=${encodeURIComponent(repository)}`;
 	expect((await data("reviewers", filter)).rows).toEqual([
 		expect.objectContaining({ prs: 2, spend_usd: 13, spend_usd_complete: true }),
 	]);
@@ -821,7 +817,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		["quest/m0/branch#1.md", "https://github.com/example/rules/tree/quest/m0/branch%231"],
 		["quest/m0/pr.md", "https://github.com/example/rules/pull/3"],
 	]);
-	const models = (await data("breakdown", filter + "&dimension=model")).rows;
+	const models = (await data("breakdown", `${filter}&dimension=model`)).rows;
 	expect(models.map((row) => [row.series, row.sessions, row.spend_usd, row.incomplete_costs])).toEqual([
 		["a", 2, 4, 1],
 		["b", 1, 0, 1],
@@ -849,10 +845,10 @@ test("the monthly benchmark range rolls up by day while shorter windows keep per
 		FROM numbers(560)`,
 	);
 	const filter = "?repo=example%2Fmonth&days=";
-	const daily = await data("benchmarks", filter + "30");
+	const daily = await data("benchmarks", `${filter}30`);
 	expect(daily.rows).toHaveLength(28 * 10);
 	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, value: 0.5, maximum: 1, change_pct: null });
-	const trend = await data("benchmarkTrend", filter + "30");
+	const trend = await data("benchmarkTrend", `${filter}30`);
 	expect(trend.rows).toHaveLength(28 * 10);
 	for (const row of trend.rows) expect(row).toMatchObject({ value: 0.5 });
 	for (const days of [1, 7]) {
@@ -906,7 +902,7 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT '${repository}', 'main', repeat('0',40), 1, 1, now64(3) + INTERVAL 1 HOUR, 'future', 'time', 'ms', 1`,
 	);
-	const query = "?repo=" + encodeURIComponent(repository);
+	const query = `?repo=${encodeURIComponent(repository)}`;
 	const burndown = await data("burndown", query);
 	// The day's last push sets its count.
 	expect(burndown.rows[0]?.open_quests).toBe(2);
@@ -930,13 +926,13 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 		total_usd: 7,
 		total_usd_complete: false,
 	});
-	for (const days of [1, 7, 30]) expect((await data("benchmarks", query + "&days=" + days)).rows).toEqual([]);
+	for (const days of [1, 7, 30]) expect((await data("benchmarks", `${query}&days=${days}`)).rows).toEqual([]);
 	expect((await data("rework", query)).rows.reduce((n, r) => n + Number(r.reverts), 0)).toBe(1);
 });
 
 test("30-day operations panels roll up hourly samples within each UTC day", async () => {
 	const host = "daily-test";
-	const midnight = Date.parse(new Date(Date.now() - DAY).toISOString().slice(0, 10) + "T00:00:00Z");
+	const midnight = Date.parse(`${new Date(Date.now() - DAY).toISOString().slice(0, 10)}T00:00:00Z`);
 	const hours = [iso(midnight + 3_600_000), iso(midnight + 7_200_000)];
 	const sample = iso(midnight + 7_200_000 + 15 * 60_000);
 	await insert(
@@ -1527,10 +1523,12 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	const coverage = (await data("coverage", "days=1")).rows;
 	const covered = coverage.filter(({ host }) => /^cover-|^\(unknown\)$|^r2-backfill$/.test(String(host)));
 	expect(
-		covered.map(({ last_heartbeat_at, ...row }): Record<string, unknown> => ({
-			...row,
-			beat: last_heartbeat_at !== null,
-		})),
+		covered.map(
+			({ last_heartbeat_at, ...row }): Record<string, unknown> => ({
+				...row,
+				beat: last_heartbeat_at !== null,
+			}),
+		),
 	).toEqual([
 		{
 			host: "(unknown)",
@@ -1600,20 +1598,14 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		{ days: 30, heartbeats: 2, host_status: "stale" },
 	]);
 	expect(
-		await rows(
-			reader,
-			"SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')",
-		),
+		await rows(reader, "SELECT count() AS n FROM ui_host_coverage WHERE host IN ('cover-retired', 'cover-imported')"),
 	).toEqual([{ n: 0 }]);
 
 	const counts = (result: typeof before) =>
 		Object.fromEntries(result.rows.map(({ stream, events }) => [stream, events]));
 	const after = await data("ingestion", "days=1");
 	const added = Object.fromEntries(
-		Object.entries(counts(after)).map(([stream, events]) => [
-			stream,
-			Number(events) - Number(counts(before)[stream]),
-		]),
+		Object.entries(counts(after)).map(([stream, events]) => [stream, Number(events) - Number(counts(before)[stream])]),
 	);
 	expect(added).toEqual({
 		...Object.fromEntries(STREAMS.map((s) => [s, 0])),
@@ -1624,16 +1616,12 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		cache_savings: 1,
 	});
 	expect(after.rows.find(({ stream }) => stream === "decisions")!.latest_at).not.toBeNull();
-	const latest = (result: typeof before) =>
-		result.rows.find(({ stream }) => stream === "breakage_reports")!.latest_at;
+	const latest = (result: typeof before) => result.rows.find(({ stream }) => stream === "breakage_reports")!.latest_at;
 	expect(latest(after)).toEqual(latest(before));
 
-	const quiet = coverage.filter(
-		({ host_status }) => host_status === "stale" || host_status === "no heartbeat",
-	).length;
+	const quiet = coverage.filter(({ host_status }) => host_status === "stale" || host_status === "no heartbeat").length;
 	const active = coverage.filter(({ host_status }) => host_status === "active").length;
-	const count = (...statuses: string[]) =>
-		after.rows.filter(({ status }) => statuses.includes(String(status))).length;
+	const count = (...statuses: string[]) => after.rows.filter(({ status }) => statuses.includes(String(status))).length;
 	expect((await data("health", "days=1")).rows).toEqual([
 		{
 			active_hosts: active,
@@ -2245,7 +2233,7 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 			rules_version: "v1",
 		})),
 	);
-	const filter = "repo=" + current + "&days=7";
+	const filter = `repo=${current}&days=7`;
 	const decisions = (await data("decisions", filter)).rows;
 	expect(decisions.find((x) => x.category === "scope")).toMatchObject({
 		surfaced: 5,

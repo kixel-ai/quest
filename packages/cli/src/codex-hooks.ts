@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-import { CODEX_HOOK_COMMAND, type Target, hookState, targets } from "./hooks";
+import { CODEX_HOOK_COMMAND, hookState, type Target, targets } from "./hooks";
 import { version } from "./version";
 
 /** One hook as Codex's `hooks/list` reports it. */
@@ -152,9 +152,7 @@ export function observe(listed: ListedHook[], path: string, runs: HookRun[], ran
 	const ours = questHooks(listed, path);
 	const seen = (event: string): Observation | undefined => {
 		const orders = new Set(ours.filter((h) => h.eventName === event).map((h) => h.displayOrder));
-		const run = runs.find(
-			(r) => r.eventName === event && samePath(r.sourcePath, path) && orders.has(r.displayOrder),
-		);
+		const run = runs.find((r) => r.eventName === event && samePath(r.sourcePath, path) && orders.has(r.displayOrder));
 		return run === undefined ? undefined : { kind: "ran", status: run.status };
 	};
 	return {

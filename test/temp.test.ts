@@ -1,11 +1,10 @@
+import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, test } from "bun:test";
-
 import { tempDir } from "./fixture";
-import { type Remover, create, remove, sweep } from "./temp";
+import { create, type Remover, remove, sweep } from "./temp";
 
 /** An errno error as `rmSync` throws it. */
 function errno(code: string): NodeJS.ErrnoException {

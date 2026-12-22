@@ -180,8 +180,7 @@ test("a native pick's wait starts at eligibility and resets after a hold", async
 			warn: () => {},
 			fetch: (async (_input, init) => {
 				const snapshot = parseQueue(JSON.parse(String(init?.body))).snapshot!;
-				if (snapshot.entries.length)
-					ages.push(Date.parse(snapshot.at) - Date.parse(snapshot.entries[0].enqueuedAt));
+				if (snapshot.entries.length) ages.push(Date.parse(snapshot.at) - Date.parse(snapshot.entries[0].enqueuedAt));
 				return Response.json({});
 			}) as typeof fetch,
 		},

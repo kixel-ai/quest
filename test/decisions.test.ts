@@ -1,15 +1,18 @@
-import { dialog, t3State } from "./t3";
-import { initRepository, configure } from "./fixture";
-import { projectedAnswers } from "../packages/cli/src/decisions";
+import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { describe, expect, test } from "bun:test";
-
-import { type DecisionRecord, type Role, type SessionRecord, afkUnsure, parseDecisions } from "../packages/core/src";
-import { firstSent, sessionAnswers, sessionDecisions, sessionPosts } from "../packages/cli/src/decisions";
+import {
+	firstSent,
+	projectedAnswers,
+	sessionAnswers,
+	sessionDecisions,
+	sessionPosts,
+} from "../packages/cli/src/decisions";
 import type { Pull, Session } from "../packages/cli/src/sessions";
-import { tempDir } from "./fixture";
+
+import { afkUnsure, type DecisionRecord, parseDecisions, type Role, type SessionRecord } from "../packages/core/src";
+import { configure, initRepository, tempDir } from "./fixture";
+import { dialog, t3State } from "./t3";
 
 const lines = (...records: object[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
 
@@ -276,9 +279,7 @@ describe("sessionDecisions", () => {
 	test("an ad-hoc answer keeps its interactive actor without a PR", () => {
 		const path = transcript(...asked("q", "2026-11-06T09:01:00Z", 1, [question("Q?", "H", ["A"])], { "Q?": "A" }));
 		const decisions = build([path], "interactive", {}, { record: record("interactive", []), pulls: [] });
-		expect(parseDecisions({ decisions }).decisions).toMatchObject([
-			{ actor: { role: "interactive" }, number: null },
-		]);
+		expect(parseDecisions({ decisions }).decisions).toMatchObject([{ actor: { role: "interactive" }, number: null }]);
 	});
 
 	test("a session on several PRs names none, and counts no PR's waiting items", () => {
@@ -347,9 +348,7 @@ describe("sessionDecisions", () => {
 		expect(on({ start })).toEqual([7]);
 		expect(on({})).toEqual([null]);
 		// A branch noted only after the answer names none.
-		expect(on({ start: { ...start, branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }] } })).toEqual([
-			null,
-		]);
+		expect(on({ start: { ...start, branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }] } })).toEqual([null]);
 	});
 
 	test("names only a PR headed from the session's own repositories, as session attribution does", () => {

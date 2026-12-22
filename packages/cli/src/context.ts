@@ -10,11 +10,11 @@ import docs from "../../../assets/context/docs.md";
 import nix from "../../../assets/context/nix.md";
 import perf from "../../../assets/context/perf.md";
 import python from "../../../assets/context/python.md";
-import review from "../../../assets/REVIEW.md";
 import rust from "../../../assets/context/rust.md";
 import shell from "../../../assets/context/shell.md";
 import ts from "../../../assets/context/ts.md";
 import uniffi from "../../../assets/context/uniffi.md";
+import review from "../../../assets/REVIEW.md";
 import { guideSections } from "./skills";
 
 /** Shared base review rules loaded by `quest review` before a repository's own `REVIEW.md`. */

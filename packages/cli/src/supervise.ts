@@ -223,7 +223,7 @@ export function kill(group: string): void {
  */
 function signalGroup(group: string, signal: NodeJS.Signals, only: (pid: number) => boolean = () => true): void {
 	const signalled = new Set<number>();
-	for (let fresh = true; fresh;) {
+	for (let fresh = true; fresh; ) {
 		fresh = false;
 		for (const pid of members(group, true)) {
 			if (signalled.has(pid)) continue;
@@ -365,7 +365,7 @@ export async function subgroup(parent: string, cwd: string, command: string[], o
 			[
 				"/bin/sh",
 				"-c",
-				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' + handshake(peak),
+				`printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ${handshake(peak)}`,
 				"quest-gate",
 				group,
 			],
@@ -443,8 +443,7 @@ export function ciSliceWeight(group: string): number {
 	let running = 0;
 	try {
 		for (const entry of readdirSync(group, { withFileTypes: true }))
-			if (entry.isDirectory() && entry.name.startsWith(NESTED_GATE) && populated(join(group, entry.name)))
-				running++;
+			if (entry.isDirectory() && entry.name.startsWith(NESTED_GATE) && populated(join(group, entry.name))) running++;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
@@ -546,8 +545,7 @@ export function cgroupMetrics(group: string): Partial<CommandMetrics> {
 		try {
 			return readFileSync(join(group, file), "utf8").trim();
 		} catch (error) {
-			if (["ENOENT", "ENODEV", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? ""))
-				return undefined;
+			if (["ENOENT", "ENODEV", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 			throw error;
 		}
 	};
@@ -688,9 +686,7 @@ function contain(
 				signalGroup(group!, name);
 			} catch (error) {
 				// Such as EPERM from a process running as another user: signal what this process can.
-				process.stderr.write(
-					`quest: cannot signal every process in ${describe.name}, only its command: ${error}\n`,
-				);
+				process.stderr.write(`quest: cannot signal every process in ${describe.name}, only its command: ${error}\n`);
 				child.kill(name);
 				drain.abort();
 			}
@@ -713,8 +709,7 @@ function contain(
 			if (group !== undefined) return;
 			admission.destroy();
 			if (describe.local) {
-				if (!interrupted)
-					failure = new Error(`${describe.unsupported}: the launcher did not report its cgroup`);
+				if (!interrupted) failure = new Error(`${describe.unsupported}: the launcher did not report its cgroup`);
 				child.kill("SIGKILL");
 				return;
 			}

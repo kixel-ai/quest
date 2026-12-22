@@ -141,8 +141,7 @@ function readSnapshot(env: NodeJS.ProcessEnv, now: number): ParsedSnapshot | nul
 				if (
 					prev === undefined ||
 					modelPercent < prev.remainingPercent ||
-					(modelPercent === prev.remainingPercent &&
-						(modelResets.ms ?? -Infinity) > (prev.resetsAtMs ?? -Infinity))
+					(modelPercent === prev.remainingPercent && (modelResets.ms ?? -Infinity) > (prev.resetsAtMs ?? -Infinity))
 				) {
 					models.set(id, { remainingPercent: modelPercent, resetsAtMs: modelResets.ms });
 				}
@@ -235,18 +234,12 @@ function resolveAll(env: NodeJS.ProcessEnv, now: number): Partial<Record<Harness
 			if (
 				newerSnapshot &&
 				((snapModel !== undefined && snapModel.remainingPercent > 0) ||
-					(snapModel === undefined &&
-						hasFreshProviderSnap &&
-						snap.models.size === 0 &&
-						snap.remainingPercent > 0))
+					(snapModel === undefined && hasFreshProviderSnap && snap.models.size === 0 && snap.remainingPercent > 0))
 			) {
 				continue;
 			}
 			const resetsAtMs =
-				snapModel !== undefined &&
-				snapModel.remainingPercent === 0 &&
-				newerSnapshot &&
-				snapModel.resetsAtMs !== null
+				snapModel !== undefined && snapModel.remainingPercent === 0 && newerSnapshot && snapModel.resetsAtMs !== null
 					? snapModel.resetsAtMs
 					: obs.resetsAtMs;
 			models.set(obs.model, { remainingPercent: 0, resetsAtMs });

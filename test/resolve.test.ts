@@ -1,15 +1,13 @@
 // `quest resolve`, the merge driver, and its registration by `quest init`.
 
+import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { describe, expect, test } from "bun:test";
-
-import { check, parse, render } from "../packages/core/src";
 import { BinaryFile, DRIVER, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
 import { heal, init, uninstall } from "../packages/cli/src/setup";
+import { check, parse, render } from "../packages/core/src";
 import { run, tempDir } from "./fixture";
 
 /** Merge three versions with the driver; the merged text and how many conflicts remain. */
@@ -399,10 +397,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		git(dir, "add", "-A");
 		git(dir, "commit", "-q", "-m", "init");
 		const tools = tempDir();
-		writeFileSync(
-			join(tools, "quest"),
-			`#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`,
-		);
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`);
 		chmodSync(join(tools, "quest"), 0o755);
 		const path = `${tools}:${process.env.PATH}`;
 		expect(mergeMain(dir, path).status).toBe(0);

@@ -1,24 +1,23 @@
 import { createHash } from "node:crypto";
-import { dashboardHosts, historySQL } from "./hosts";
 import { readFileSync } from "node:fs";
+import { json, text } from "@kixel-ai/quest-protocol/http";
 import type { Verify } from "../src/access";
 import {
-	GAPS,
-	type HealthConfig,
-	QUEUE_STALL_MINUTES,
-	STREAM_STATUSES,
 	cacheHitRate,
 	classify,
 	escapeRate,
+	GAPS,
+	type HealthConfig,
+	QUEUE_STALL_MINUTES,
 	runawaySessions,
+	STREAM_STATUSES,
 	spendAnomaly,
 	streamPolicy,
 } from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
-
-import { json, text } from "@kixel-ai/quest-protocol/http";
-import { defaults, parameters, queries, type QueryId } from "./queries";
+import { dashboardHosts, historySQL } from "./hosts";
 import { type Page, pages } from "./pages";
+import { defaults, parameters, type QueryId, queries } from "./queries";
 
 const files: [string, string, string][] = [
 	["/", "text/html", "./ui/index.html"],
@@ -32,11 +31,11 @@ const assets = new Map(
 		([path, mime, file]) => [path, { mime, body: readFileSync(new URL(file, import.meta.url), "utf8") }] as const,
 	),
 );
-const bootstrap = assets.get("/")?.body.match(/<script>([^]*?)<\/script>/)?.[1];
+const bootstrap = assets.get("/")?.body.match(/<script>([\s\S]*?)<\/script>/)?.[1];
 if (!bootstrap) throw new Error("missing dashboard bootstrap");
 const hash = createHash("sha256").update(bootstrap.replaceAll("\r\n", "\n")).digest("base64");
 async function browser() {
-	const build = await Bun.build({ entrypoints: [import.meta.dir + "/ui/live.ts"], target: "browser", minify: true });
+	const build = await Bun.build({ entrypoints: [`${import.meta.dir}/ui/live.ts`], target: "browser", minify: true });
 	if (!build.success) throw new Error("dashboard bundle failed");
 	return build.outputs[0].text();
 }
@@ -71,7 +70,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 		...defaultsHeaders,
 		"Content-Security-Policy": defaultsHeaders["Content-Security-Policy"].replace(
 			"connect-src 'self'",
-			live ? "connect-src 'self' " + live.origin : "connect-src 'self'",
+			live ? `connect-src 'self' ${live.origin}` : "connect-src 'self'",
 		),
 	};
 	const stall = health.queueStallMinutes ?? QUEUE_STALL_MINUTES;
@@ -150,7 +149,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				const view = {
 					status: row.st as Parameters<typeof classify>[1]["status"],
 					reason: row.why as string,
-					observedAt: o === null ? null : Date.parse(o.replace(" ", "T") + "Z"),
+					observedAt: o === null ? null : Date.parse(`${o.replace(" ", "T")}Z`),
 				};
 				const { status, reason } = classify(row.s as string, view, policy);
 				return { ...row, st: status, why: reason };
@@ -172,7 +171,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				if (!rows.some((row) => row.h === h)) rows.push({ h, x: null, s: "missing" });
 			for (const row of rows)
 				if (row.x) {
-					const age = at - Date.parse(row.x.replace(" ", "T") + "Z");
+					const age = at - Date.parse(`${row.x.replace(" ", "T")}Z`);
 					row.s = age >= 0 && age <= health.staleMinutes * 60000 ? "active" : "stale";
 				}
 		}
@@ -202,7 +201,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 			!(pathname.startsWith("/reports/") && Object.hasOwn(queries, report))
 		)
 			return text(404, "not found");
-		let email;
+		let email: Awaited<ReturnType<Verify>>;
 		try {
 			email = await verify(request);
 			if (!email) return text(401, "sign in through Cloudflare Access", headers);
@@ -212,7 +211,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 		if (request.method !== "GET") return text(405, "GET required", { ...headers, Allow: "GET" });
 		if (asset)
 			return new Response(asset.body, {
-				headers: { ...headers, "Content-Type": asset.mime + "; charset=utf-8" },
+				headers: { ...headers, "Content-Type": `${asset.mime}; charset=utf-8` },
 			});
 		try {
 			if (script) {
@@ -246,7 +245,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 			if (history) {
 				const frames = hosts.length
 					? await read(db, historySQL, {
-							param_hosts: "[" + hosts.map((h) => "'" + h + "'").join(",") + "]",
+							param_hosts: `[${hosts.map((h) => `'${h}'`).join(",")}]`,
 							output_format_json_quote_64bit_integers: "0",
 						})
 					: [];
@@ -257,8 +256,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				if (
 					repo === null ||
 					(page === "project" &&
-						(searchParams.getAll("repo").length !== 1 ||
-							!/^[a-zA-Z0-9-]{1,39}\/[a-zA-Z0-9_.-]{1,100}$/.test(repo)))
+						(searchParams.getAll("repo").length !== 1 || !/^[a-zA-Z0-9-]{1,39}\/[a-zA-Z0-9_.-]{1,100}$/.test(repo)))
 				)
 					return text(400, "invalid repository", headers);
 				const at = now();
@@ -289,14 +287,11 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				if (!result) return text(404, "unknown repository", headers);
 				return json(
 					200,
-					page === "attention" || page === "system/fleet"
-						? { ...result, hosts, interval: live?.interval }
-						: result,
+					page === "attention" || page === "system/fleet" ? { ...result, hosts, interval: live?.interval } : result,
 					headers,
 				);
 			}
-			if (!["1", "7", "30"].includes(searchParams.get("days") ?? defaults.days))
-				return text(400, "invalid window");
+			if (!["1", "7", "30"].includes(searchParams.get("days") ?? defaults.days)) return text(400, "invalid window");
 			// Bound the visible slice even for high-cardinality reports. Keep the selected filters out of the cache.
 			const offset = searchParams.get("offset") ?? "0";
 			if (!/^\d{1,6}$/.test(offset)) return text(400, "invalid offset");

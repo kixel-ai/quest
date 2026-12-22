@@ -6,13 +6,13 @@ import {
 	ENDED_EXPERIMENTS,
 	EXPERIMENTS,
 	type Experiment,
-	WRITER_EXPERIMENTS,
 	parse,
 	parseRouting,
 	SIZES,
+	WRITER_EXPERIMENTS,
 } from "@kixel-ai/quest-core";
 import { HARNESSES } from "../packages/cli/src/harness";
-import { WRITER_MODELS, questWriters } from "../packages/cli/src/models";
+import { questWriters, WRITER_MODELS } from "../packages/cli/src/models";
 
 test("routing accepts independent assignments and rejects malformed maps", () => {
 	const routing = {

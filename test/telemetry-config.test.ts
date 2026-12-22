@@ -1,9 +1,8 @@
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { expect, test } from "bun:test";
 
 import { hostMetricsConsent, hostMetricsEnabled, setupTelemetry } from "../packages/cli/src/telemetry-config";
 import { onTestEnd, tempDir } from "./fixture";
@@ -56,7 +55,12 @@ async function configure(env: NodeJS.ProcessEnv, options: Parameters<typeof setu
 	const said: string[] = [];
 	await setupTelemetry(options, {
 		env,
-		ask: answers && (async (question) => (asked.push(question), answers[asked.length - 1] ?? null)),
+		ask:
+			answers &&
+			(async (question) => {
+				asked.push(question);
+				return answers[asked.length - 1] ?? null;
+			}),
 		say: (line) => said.push(line),
 	});
 	return { asked, said };
@@ -208,7 +212,9 @@ test("repeating a decisions choice keeps a captured host-metrics consent, and a 
 		const consent = hostMetricsConsent(env)!;
 		await rerun();
 		let wrote = false;
-		await consent(() => void (wrote = true));
+		await consent(() => {
+			wrote = true;
+		});
 		return wrote;
 	};
 	for (const decisions of [false, true]) {

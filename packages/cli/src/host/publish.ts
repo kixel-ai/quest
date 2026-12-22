@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import type { HostSnapshot } from "@kixel-ai/quest-protocol/host";
 import { Snapshot } from "@moq/json";
 import { Clock, Connection, Origin, Path, Time } from "@moq/net";
-import type { HostSnapshot } from "@kixel-ai/quest-protocol/host";
 import { interrupts } from "../interrupt";
 import { type Config, hostConfig, readGrant } from "./config";
 import { sampler } from "./sample";
@@ -19,7 +19,7 @@ async function pause(ms: number, signal: AbortSignal) {
 async function relay(config: Config, publish: Origin.Consumer, signal: AbortSignal) {
 	let backoff = 250;
 	while (!signal.aborted) {
-		let grant;
+		let grant: ReturnType<typeof readGrant> | undefined;
 		try {
 			grant = readGrant(config);
 		} catch {

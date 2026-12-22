@@ -81,9 +81,9 @@ test *args:
 review-sandbox *args: install
     QUEST_LIVE=1 bun run test "$@"
 
-# Apply formatters without changing program behavior.
+# Apply formatters and Biome's safe lint fixes.
 fix:
-    bun run fix
+    biome check --write .
     shfmt -w scripts/*/*.sh
     nixfmt flake.nix nix/*.nix
 

@@ -2,7 +2,7 @@
 
 import * as oidc from "@kixel-ai/quest-protocol/oidc";
 
-export { isJwt, ISSUER, Refused } from "@kixel-ai/quest-protocol/oidc";
+export { ISSUER, isJwt, Refused } from "@kixel-ai/quest-protocol/oidc";
 
 /** What a verified token says of its job. */
 export interface Claims {

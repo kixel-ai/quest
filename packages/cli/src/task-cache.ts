@@ -3,8 +3,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-	type BigIntStats,
 	accessSync,
+	type BigIntStats,
 	constants,
 	existsSync,
 	lstatSync,
@@ -20,19 +20,17 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-
-import { type TomlTable, parse } from "smol-toml";
-
 import {
-	WORKSPACE_LOCKS,
-	WORKSPACE_SHARED,
 	type ManifestTask,
-	type TaskResult,
-	type WorkspaceKind,
 	matches,
 	parseTaskResult,
+	type TaskResult,
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
+	type WorkspaceKind,
 	workspaceRoot,
 } from "@kixel-ai/quest-core";
+import { parse, type TomlTable } from "smol-toml";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { GitError, git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
@@ -109,10 +107,7 @@ function absoluteCargoPath(value: string): boolean {
 
 function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
 	if (key === "rustflags" || key === "rustdocflags") return !portableCompilerFlags(value);
-	if (
-		(key === "rustc-flags" || key === "rustc-cdylib-link-arg") &&
-		(typeof value === "string" || Array.isArray(value))
-	)
+	if ((key === "rustc-flags" || key === "rustc-cdylib-link-arg") && (typeof value === "string" || Array.isArray(value)))
 		return value.length > 0;
 	if (typeof value === "string") {
 		if (CARGO_PATH_KEYS.has(key) || (key === "target" && value.endsWith(".json"))) {
@@ -192,8 +187,7 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 			} catch {
 				return { uncached: `it cannot fingerprint the Cargo configuration ${path}` };
 			}
-			if (config.include !== undefined)
-				return { uncached: `the Cargo configuration ${path} includes other files` };
+			if (config.include !== undefined) return { uncached: `the Cargo configuration ${path} includes other files` };
 			if ((config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined) return OVERRIDDEN_LOCK;
 			let provenance = origin;
 			if (origin !== "home") {
@@ -325,7 +319,9 @@ export function treeFiles(top: string, { tracked = false }: { tracked?: boolean 
 		// Unfiltered, so a file whose bytes differ from its commit's, such as with CRLF endings, never matches it.
 		const paths = regular.map((file) => file.path).join("\n");
 		const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
-		regular.forEach((file, index) => (file.oid = oids[index]!));
+		regular.forEach((file, index) => {
+			file.oid = oids[index]!;
+		});
 	}
 	for (const path of untracked) {
 		const file = files.get(path);
@@ -411,16 +407,12 @@ export function devShell({ nix, top, name, env, log, flake = top }: ShellLookup 
 		outputs.push(`devShell.${system}`, `packages.${system}.default`, `defaultPackage.${system}`);
 	}
 	for (const output of outputs) {
-		const result = spawnSync(
-			nix,
-			["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${flake}#${output}`],
-			{
-				cwd: top,
-				env,
-				encoding: "utf8",
-				maxBuffer: 1 << 24,
-			},
-		);
+		const result = spawnSync(nix, ["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${flake}#${output}`], {
+			cwd: top,
+			env,
+			encoding: "utf8",
+			maxBuffer: 1 << 24,
+		});
 		if (result.error) throw result.error;
 		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
@@ -597,6 +589,7 @@ const PROBE =
 function customProbe(path: string, bytes: Buffer, input?: string): boolean {
 	let source = bytes.toString();
 	if (path === "nix/mk-flake.nix") {
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: Nix interpolation
 		source = source.replace('has = path: builtins.pathExists (self + "/${path}");', "");
 		// An added or computed probe in the helper also needs a key before it can be reused.
 		for (const name of [...SHELL_PROBES, "rust-toolchain.toml"]) source = source.replaceAll(`has "${name}"`, "");
@@ -618,10 +611,7 @@ export async function cachedDevShell(
 	},
 ): Promise<string> {
 	const { nix, env, patterns } = options;
-	if (
-		!options.useCache ||
-		["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined)
-	)
+	if (!options.useCache || ["NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_REMOTE"].some((name) => env[name] !== undefined))
 		return devShell(options);
 	const top = canonicalPath(options.top);
 	const inputs = shellInputs(top, patterns);
@@ -1265,10 +1255,7 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 		const shared = new Set<string>();
 		const local = new Set<string>([dir === "" ? "benches" : `${dir}/benches`]);
 		for (const target of each.targets ?? []) {
-			const at = inside(
-				dirname(target.src_path),
-				`crate ${each.name} has the source of its target ${target.name}`,
-			);
+			const at = inside(dirname(target.src_path), `crate ${each.name} has the source of its target ${target.name}`);
 			if (dir === "" || at === dir || at.startsWith(`${dir}/`)) continue;
 			(target.kind.every((kind) => LOCAL_KINDS.has(kind)) ? local : shared).add(at);
 		}
@@ -1281,8 +1268,7 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 		const under = (dir: string) => dir === "" || at === dir || at.startsWith(`${dir}/`);
 		let container: (typeof paths)[number] | undefined;
 		for (const each of paths)
-			if (under(each.dir) && (container === undefined || each.dir.length > container.dir.length))
-				container = each;
+			if (under(each.dir) && (container === undefined || each.dir.length > container.dir.length)) container = each;
 		if (container === undefined) continue;
 		const list = container.local.some(under) ? container.local : container.shared;
 		if (!list.includes(at)) list.push(at);
@@ -1422,10 +1408,7 @@ export function reads(
 		if ((flags & INPUT) !== 0 || unitInputs.some((pattern) => matches(pattern, path))) return true;
 		if (shared.includes(path)) return true;
 		// A submodule holding one of the unit's directories or files, whose files Git lists only as its commit.
-		if (
-			mode === "160000" &&
-			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
-		)
+		if (mode === "160000" && [...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`)))
 			return true;
 		// The member owning it, with `""` for a root package.
 		const dir = longestAncestor(all, path) ?? (all.has("") ? "" : undefined);
@@ -1497,9 +1480,7 @@ export function lockReach(head: readonly WorkspaceMember[], base: readonly Works
 	return {
 		kind: "units",
 		names: new Set(
-			head
-				.filter((member) => before.get(member.name) !== JSON.stringify(member.packages))
-				.map(({ name }) => name),
+			head.filter((member) => before.get(member.name) !== JSON.stringify(member.packages)).map(({ name }) => name),
 		),
 	};
 }

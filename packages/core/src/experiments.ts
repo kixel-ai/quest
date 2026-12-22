@@ -92,14 +92,7 @@ export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
 		],
 	},
 	{
-		...reviewer(
-			"review-astra-effort",
-			["S", "L", "XL"],
-			"lower Astra effort",
-			"prior Astra effort",
-			"2026-12-20",
-			192,
-		),
+		...reviewer("review-astra-effort", ["S", "L", "XL"], "lower Astra effort", "prior Astra effort", "2026-12-20", 192),
 		end: "2026-12-22",
 	},
 	{

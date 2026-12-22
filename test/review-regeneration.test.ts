@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { GitHubReader } from "../packages/github/src/client";
 import { unreviewedProtected } from "../packages/github/src/review-trust";
 import { A, B, CI, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
+
 describe("the land gate's trust", () => {
 	const passing = "Review: passed";
 	const open = "Review: findings open";
@@ -74,18 +75,14 @@ describe("the land gate's trust", () => {
 		expect(await unreviewedProtected(merged(medium, [A, MERGE_BASE]), base, B)).toContain(
 			`${B} needs a review of its own`,
 		);
-		expect(
-			await unreviewedProtected(merged(medium, [A, MERGE_BASE]), base, B, generated([A, MERGE_BASE])),
-		).toBeNull();
+		expect(await unreviewedProtected(merged(medium, [A, MERGE_BASE]), base, B, generated([A, MERGE_BASE]))).toBeNull();
 		expect(await unreviewedProtected(merged(medium, [A]), base, B, generated([A]))).toBeNull();
 		// The same commit as a quest check --fix replay needs one parent, and it has two.
 		expect(await unreviewedProtected(merged(medium, [A, MERGE_BASE]), base, B, fix(A))).toContain(
 			"is not its only parent",
 		);
 		// GitHub's parents must be exactly the pass's, in order.
-		expect(
-			await unreviewedProtected(merged(medium, [MERGE_BASE, A]), base, B, generated([A, MERGE_BASE])),
-		).toContain(
+		expect(await unreviewedProtected(merged(medium, [MERGE_BASE, A]), base, B, generated([A, MERGE_BASE]))).toContain(
 			`its parents are not ${A} then ${MERGE_BASE}, so its [land.generated] regeneration carries nothing`,
 		);
 		expect(await unreviewedProtected(merged(medium, [A]), base, B, generated([A, MERGE_BASE]))).toContain(

@@ -1,8 +1,8 @@
+import { afterEach, expect, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, createReadStream, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test, vi } from "bun:test";
 
 import { fetchBase } from "../packages/cli/src/review";
 import { stubEnv, unstubAllEnvs } from "./stubs";

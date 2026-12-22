@@ -1,14 +1,13 @@
+import { afterEach, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect } from "bun:test";
-
-import { type Size } from "../packages/core/src";
-import { type Finding, type Started, type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
+import { type Finding, type Round, review, type Started, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, afk, agyFakes, asked, fakes, git, quest, setup, without, write } from "./review-fakes";
+import type { Size } from "../packages/core/src";
+import { afk, agyFakes, asked, FINDING, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { codexReset, moveBase, onGitHub, reviewersOf } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { codexReset, onGitHub, reviewersOf, moveBase } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -281,11 +280,7 @@ fakes("a base that moved on keeps the review track, which checks only what chang
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	moveBase(s.repo, (dir) => write(dir, "notes.md", "new\n"));
 	git(s.repo, "merge", "-q", "--no-edit", "origin/main");
-	write(
-		s.repo,
-		"src/lib.ts",
-		"export const average = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;\n",
-	);
+	write(s.repo, "src/lib.ts", "export const average = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;\n");
 	git(s.repo, "add", "src/lib.ts");
 	git(s.repo, "commit", "-q", "-m", "Follow up after base merge");
 	const round = await quest("--root", s.repo, "review");
@@ -387,9 +382,7 @@ fakes(
 				round: 1,
 				score: 8,
 				rationale: "Lands once the off-by-one is fixed.",
-				findings: [
-					{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one", body: FINDING.body },
-				],
+				findings: [{ path: "src/lib.ts", start: 2, end: 2, severity: "high", title: "Off by one", body: FINDING.body }],
 				notes: [],
 			};
 			expect(writes.posts).toEqual([
@@ -541,9 +534,7 @@ fakes(
 			expect(accepted.stdout).toContain(
 				"\naccepted round 2 of this head, for the maintainer's reason; no reviewer ran\n",
 			);
-			expect(accepted.stdout).toMatch(
-				/\nnext done: the maintainer accepted the findings left open on this head\n$/,
-			);
+			expect(accepted.stdout).toMatch(/\nnext done: the maintainer accepted the findings left open on this head\n$/);
 			expect(writes.statuses.at(-1)).toMatchObject({
 				sha: kept,
 				state: "success",
@@ -838,17 +829,7 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 	write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	// --harness codex settles Sol's pick, and no --harness reaches Opus's second seat.
-	const alone = await quest(
-		"--root",
-		s.repo,
-		"review",
-		"--size",
-		"M",
-		"--harness",
-		"codex",
-		"--responses",
-		responses,
-	);
+	const alone = await quest("--root", s.repo, "review", "--size", "M", "--harness", "codex", "--responses", responses);
 	expect(alone.code).toBe(2);
 	expect(alone.stderr).toContain(
 		"claude (second) still has findings to settle on this branch; settle them in a run of the level's reviewers, without --harness, with --responses, or pass --new to drop them",
@@ -946,9 +927,7 @@ fakes("every PR reviews at its size, the same every round, under the level's flo
 		const later = JSON.parse(again.stdout);
 		expect(later.level).toBe("S");
 		expect(
-			later.rounds.map(
-				(r: Round) => `reviewer ${r.reviewer} ${r.model} ${r.effort}${r.seat ? ` ${r.seat}` : ""}`,
-			),
+			later.rounds.map((r: Round) => `reviewer ${r.reviewer} ${r.model} ${r.effort}${r.seat ? ` ${r.seat}` : ""}`),
 		).toEqual(seats);
 		// The floor holds a larger size's level whatever a later run's size.
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
@@ -1371,9 +1350,7 @@ agyFakes("only a fresh Codex pass can carry clean Claude across writer PR heads"
 		expect(refused.code, refused.stderr).toBe(0);
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 		write(repo, ".tmp/responses.md", "1. Fixed.\n");
-		expect((await run("--size", "S", "--responses", join(repo, ".tmp/responses.md"))).rounds[1]?.unchanged).toBe(
-			false,
-		);
+		expect((await run("--size", "S", "--responses", join(repo, ".tmp/responses.md"))).rounds[1]?.unchanged).toBe(false);
 		expect(statuses.at(-1)?.state).toBe("success");
 		change();
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: false, rationale: "Cannot review." }));

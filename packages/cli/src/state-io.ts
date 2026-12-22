@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
-	readFileSync,
 	readdirSync,
+	readFileSync,
 	renameSync,
 	rmdirSync,
 	rmSync,
@@ -13,7 +13,7 @@ import {
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Owner, alive, currentOwner } from "./supervise";
+import { alive, currentOwner, type Owner } from "./supervise";
 
 /** Another live process holds the directory lock. */
 class Busy extends Error {}

@@ -5,22 +5,22 @@ import {
 	type HeldPull,
 	type HoldEnds,
 	type HoldFact,
-	type PullRequest,
-	type StarterHold,
 	handedBack,
 	isHoldLabel,
 	latestHold,
+	type PullRequest,
+	type StarterHold,
 } from "@kixel-ai/quest-core";
+import { eachPull } from "./batch";
 import {
-	GitHubReader,
-	type GitHubReadDependencies,
-	type ObjectValue,
 	array,
+	type GitHubReadDependencies,
+	GitHubReader,
+	type ObjectValue,
 	object,
 	repositoryPath,
 	string,
 } from "./client";
-import { eachPull } from "./batch";
 import { lacksApproval } from "./merge";
 
 /** What {@link heldPull} reads of a `PullRequest`; a query may select the same fields again. */

@@ -1,5 +1,5 @@
 // Entries kept on disk by an opaque key, private to their user and bounded by size, shared by concurrent processes.
-import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** A store of `T` by a hex SHA-256 key. */
@@ -83,8 +83,12 @@ export function diskCache<T>(directory: string, parse: (value: unknown) => T | u
 				missing(error);
 			});
 			written += size;
-			if (summed === undefined || summed + written > limit || written > limit / 8)
-				await (summing ??= evict().finally(() => (summing = undefined)));
+			if (summed === undefined || summed + written > limit || written > limit / 8) {
+				summing ??= evict().finally(() => {
+					summing = undefined;
+				});
+				await summing;
+			}
 		},
 	};
 }

@@ -1,34 +1,34 @@
-import { flushReviews } from "../packages/cli/src/review-queue";
+import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
+import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 
 import {
-	type Finding,
-	type Round,
-	type Settled,
-	type Tally,
 	baseInstructions,
 	claudeFlags,
 	codexFlags,
+	type Finding,
 	flaggedUnion,
 	nextStep,
 	parseState,
+	type Round,
 	repairPrompt,
 	reportPrompt,
 	reviewPrompt,
+	type Settled,
 	savedReview,
 	sessionFile,
+	type Tally,
 	tallied,
 	verdict,
 } from "../packages/cli/src/review";
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { parseRouting } from "../packages/core/src";
-import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
-import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
+import { asked, FINDING, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -113,9 +113,7 @@ for (const scenario of [
 			if (scenario === "unchanged" || scenario === "Waiting edit") {
 				expect(accepted.code, accepted.stderr).toBe(0);
 				expect(accepted.stdout).toContain(reviewed);
-				expect(accepted.stdout).toContain(
-					"\nnext done: the maintainer accepted the findings left open on this head\n",
-				);
+				expect(accepted.stdout).toContain("\nnext done: the maintainer accepted the findings left open on this head\n");
 				expect(writes.statuses.at(-1)).toMatchObject({
 					sha: head,
 					state: "success",
@@ -137,9 +135,7 @@ for (const scenario of [
 						rounds: writes.posts[0]!.runs[0]!.rounds,
 					},
 				]);
-				expect(state.history).toMatchObject([
-					{ title: FINDING.title, disposition: "accepted", reason: "Fine." },
-				]);
+				expect(state.history).toMatchObject([{ title: FINDING.title, disposition: "accepted", reason: "Fine." }]);
 			} else {
 				expect(accepted.code, accepted.stdout).toBe(2);
 				if (scenario === "missing author") expect(accepted.stderr).toContain("cannot verify writer access");
@@ -241,9 +237,7 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	expect(repairs()).toHaveLength(1);
 	for (const { stdin } of repairs()) {
 		expect(stdin).toContain("is not JSON");
-		expect(stdin).toContain(
-			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
-		);
+		expect(stdin).toContain("Set `reviewed` to true only if your prior review turn above actually read and reviewed");
 		expect(stdin).toContain('"required"');
 		expect(stdin).not.toContain("by its `finding` number");
 	}
@@ -381,13 +375,9 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(() => verdict({ structured: { ...scored, rationale: " ", findings: [] } }, 0)).toThrow("no rationale");
 	// A recommendation is the approach the reviewer would build instead, or null; never missing or blank.
 	const instead = "Derive the average in the query, which drops the cache.";
-	expect(verdict({ structured: { ...scored, recommendation: instead, findings: [] } }, 0).recommendation).toBe(
-		instead,
-	);
+	expect(verdict({ structured: { ...scored, recommendation: instead, findings: [] } }, 0).recommendation).toBe(instead);
 	for (const recommendation of [undefined, " ", 3]) {
-		expect(() => verdict({ structured: { ...scored, recommendation, findings: [] } }, 0)).toThrow(
-			"no recommendation",
-		);
+		expect(() => verdict({ structured: { ...scored, recommendation, findings: [] } }, 0)).toThrow("no recommendation");
 	}
 
 	const fixed = { finding: 1, disposition: "fixed", refutation: null, reason: "src/lib.ts:2 divides by the length." };
@@ -396,9 +386,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(verdict({ structured: answered }, 2).earlier).toEqual([refuted, fixed]);
 	// A first round's schema has no `earlier`; a later one's requires it.
 	expect(verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 0).earlier).toEqual([]);
-	expect(() => verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1)).toThrow(
-		"no earlier list",
-	);
+	expect(() => verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1)).toThrow("no earlier list");
 	// A finding kept open is reported again above low, naming it in `carries`, so a reply cannot keep one open and read
 	// as clean, nor credit another finding's copy.
 	const open = { ...fixed, disposition: "open" };
@@ -438,9 +426,7 @@ test("the verdict is checked field by field, settling each earlier finding once"
 		{ ...refuted, finding: 1, refutation: "Invented." },
 		{ ...fixed, finding: 1.5 },
 	]) {
-		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow(
-			"earlier entry 1",
-		);
+		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow("earlier entry 1");
 	}
 });
 
@@ -509,9 +495,7 @@ test("the next step follows the checkpoint across seat session resets", () => {
 	);
 	expect(nextStep([open], true, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
 	expect(nextStep([{ ...open, round: 4 }], false)).toStartWith("next respond");
-	expect(nextStep([{ ...open, findings: [], notes: open.findings }], false)).toStartWith(
-		"next done: no finding holds",
-	);
+	expect(nextStep([{ ...open, findings: [], notes: open.findings }], false)).toStartWith("next done: no finding holds");
 });
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
@@ -594,9 +578,7 @@ test("saved sessions are read only in the current format, or refused naming --ne
 			floor,
 			sessions: [session],
 			tallies: [tally],
-			tiebreaks: [
-				{ head: "a", mergeBase: "m", checks: [], advisor: null, skipped: [], rulings: [], decide: false },
-			],
+			tiebreaks: [{ head: "a", mergeBase: "m", checks: [], advisor: null, skipped: [], rulings: [], decide: false }],
 		},
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
@@ -660,9 +642,7 @@ fakes("a default review replaces a saved Sol seat with Astra and settles its fin
 	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.3-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
 	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
-	expect(
-		JSON.parse(round.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed]),
-	).toEqual([
+	expect(JSON.parse(round.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed])).toEqual([
 		["codex", 2, 2, 1],
 		["claude", 2, 2, 1],
 	]);
@@ -832,7 +812,7 @@ test("a source run in a checkout is that checkout's own build, an installed one 
 	expect(runsFromCheckout(s.repo, [join(other, "bin.ts")])).toBe(false);
 	expect(runsFromCheckout(s.repo, [join(s.bin, "codex")])).toBe(false);
 	// A root that is no checkout is not one to judge.
-	expect(runsFromCheckout(other + "/nowhere", [join(other, "bin.ts")])).toBe(false);
+	expect(runsFromCheckout(`${other}/nowhere`, [join(other, "bin.ts")])).toBe(false);
 });
 
 test("quest merge from the checkout's own source refuses before any write", async () => {
@@ -872,9 +852,7 @@ test("report and repair prompts confirm the prior review turn instead of contrad
 	const repair = repairPrompt("is not JSON", { type: "object" }, 0);
 	for (const prompt of [report, repair]) {
 		expect(prompt).toContain("Read no files");
-		expect(prompt).toContain(
-			"Set `reviewed` to true only if your prior review turn above actually read and reviewed",
-		);
+		expect(prompt).toContain("Set `reviewed` to true only if your prior review turn above actually read and reviewed");
 		expect(prompt).toContain(
 			"If that prior turn could not complete the review, including after an error or refusal, set `reviewed` to false",
 		);

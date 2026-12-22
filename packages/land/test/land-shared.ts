@@ -2,23 +2,19 @@
 // with real squash and merge commits behind the fake merge API. test/land.test.ts, and land-queue-*
 // are one suite split so `bun test --parallel` runs its files in separate workers.
 
-import { watchPermissions } from "../src/land-watch";
+import { beforeEach, expect } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { beforeEach, expect } from "bun:test";
-
+import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir, template } from "../../../test/fixture";
+import { fakeGitHub, type Pull, type World } from "../../../test/github";
 import { stubEnv } from "../../../test/stubs";
-import { type Pull, type World, fakeGitHub } from "../../../test/github";
-import { type GitHubDependencies } from "../../github/src/client";
-import { type Target } from "../src/land";
-import { pin } from "../../github/src/land";
+import type { GitHubDependencies } from "../../github/src/client";
+import { pin, QUEUE_CHECK } from "../../github/src/land";
+import type { Target } from "../src/land";
 import { candidateBranch, type OwnQueue, ownPass } from "../src/land-queue";
-import { QUEUE_CHECK } from "../../github/src/land";
-
-import { GIT_SETTINGS, configure, initRepository, readRemote, template, tempDir } from "../../../test/fixture";
+import { watchPermissions } from "../src/land-watch";
 
 export const bin = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
 
@@ -39,10 +35,7 @@ export const MERGE: Target = { method: "merge" };
 export function questOnPath(): void {
 	beforeEach(() => {
 		const tools = tempDir();
-		writeFileSync(
-			join(tools, "quest"),
-			`#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`,
-		);
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`);
 		chmodSync(join(tools, "quest"), 0o755);
 		if (process.platform === "win32")
 			writeFileSync(join(tools, "quest.cmd"), `@"${process.execPath}" --config="${bunfig}" "${bin}" %*\r\n`);
@@ -525,7 +518,8 @@ export function report(forge: Forge, conclusion: "SUCCESS" | "FAILURE" | "SKIPPE
 			[sha]: [{ name: "test", conclusion, url: "https://ci.test/queue" }],
 		};
 	const id = (forge.repo.actionRuns ?? []).length + 1;
-	(forge.repo.actionRuns ??= []).push({
+	forge.repo.actionRuns ??= [];
+	forge.repo.actionRuns.push({
 		id,
 		workflow_id: 1,
 		name: "Queue",
@@ -627,7 +621,10 @@ export function queueSetup(
 		forge.settle();
 		// GitHub knows the pushed candidate, with no checks until the workflow reports them.
 		const sha = queued(forge);
-		if (sha) (forge.repo.commitRuns ??= {})[sha] ??= [];
+		if (sha) {
+			forge.repo.commitRuns ??= {};
+			forge.repo.commitRuns[sha] ??= [];
+		}
 		return result.lines.map((line) => line.split(" ").slice(0, 2).join(" "));
 	};
 	return { forge, queue, pass, refuse, intercept, warnings, pauses, scopes, hooks };

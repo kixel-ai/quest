@@ -28,7 +28,7 @@ beforeAll(() => {
 				if (script.fail === "candidates") return refuse();
 				return new Response(
 					script.candidates
-						.map((number) => JSON.stringify({ repository_id: 7, number, installation: 1 }) + "\n")
+						.map((number) => `${JSON.stringify({ repository_id: 7, number, installation: 1 })}\n`)
 						.join(""),
 				);
 			}

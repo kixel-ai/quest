@@ -24,9 +24,7 @@ function parse(value: unknown): CachedResponse | undefined {
 	if (typeof etag !== "string" || !etag || typeof body !== "string" || !Array.isArray(headers)) return undefined;
 	if (typeof cachedAt !== "number" || !Number.isFinite(cachedAt)) return undefined;
 	if (
-		!headers.every(
-			(pair) => Array.isArray(pair) && pair.length === 2 && pair.every((part) => typeof part === "string"),
-		)
+		!headers.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every((part) => typeof part === "string"))
 	)
 		return undefined;
 	return { etag, cachedAt, headers: headers as [string, string][], body };

@@ -1,8 +1,9 @@
 // Measure the actual server route against a generated 90-day ClickHouse store.
 // bun packages/server/test/pages.ts [scale] [runs]
-import { dashboard } from "../dashboards/server";
+
 import { pages } from "../dashboards/pages";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
+import { dashboard } from "../dashboards/server";
+import { DATABASE, migrate, READONLY_USER } from "../src/migrate";
 import { startClickHouse } from "./clickhouse";
 import { populate } from "./fixture";
 
@@ -22,7 +23,7 @@ try {
 		const load = async () => {
 			const start = performance.now();
 			const response = await serve(
-				new Request("http://local/dashboard/" + page + (page === "project" ? "?repo=kixel-ai/quest" : "")),
+				new Request(`http://local/dashboard/${page}${page === "project" ? "?repo=kixel-ai/quest" : ""}`),
 			);
 			if (!response.ok) throw new Error(await response.text());
 			const bytes = (await response.arrayBuffer()).byteLength;

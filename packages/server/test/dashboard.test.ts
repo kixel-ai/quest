@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { runInNewContext, SyntheticModule } from "node:vm";
-import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
-
-import { dashboard } from "../dashboards/server";
+import { exportJWK, generateKeyPair, type JWTPayload, SignJWT } from "jose";
 import { pages } from "../dashboards/pages";
-import { sharedClickHouse } from "./clickhouse";
-import { admit } from "./seed";
+import { dashboard } from "../dashboards/server";
 import { access } from "../src/access";
 import { routes } from "../src/main";
+import { sharedClickHouse } from "./clickhouse";
+import { admit } from "./seed";
+
 const issuer = "https://test-team.cloudflareaccess.com";
 const EMAIL = "user@example.com";
 let signer: CryptoKey;
@@ -52,7 +52,7 @@ beforeAll(async () => {
 	signer = pair.privateKey;
 	const jwk = { ...(await exportJWK(pair.publicKey)), kid: "test-key" };
 	verifier = access("test-team", "dashboard", (async (url) => {
-		expect(String(url)).toBe(issuer + "/cdn-cgi/access/certs");
+		expect(String(url)).toBe(`${issuer}/cdn-cgi/access/certs`);
 		keyReads++;
 		return Response.json({ keys: [jwk] });
 	}) as typeof fetch);
@@ -107,7 +107,7 @@ test("only a verified Access application token reaches pages, scripts and data",
 	}
 	for (const assertion of [
 		"invalid",
-		await sign({ iss: issuer + ".example" }),
+		await sign({ iss: `${issuer}.example` }),
 		await sign({ aud: "other" }),
 		await sign({ exp: 1 }),
 		await sign({ nbf: Math.ceil(Date.now() / 1000) + 100 }),
@@ -149,7 +149,7 @@ test("only packaged assets and named reads are exposed", async () => {
 test("the CSP admits the bootstrap and failed or stalled imports show recovery actions", async () => {
 	const response = await get("/");
 	const html = await response.text();
-	const script = html.match(/<script>([^]*?)<\/script>/)?.[1];
+	const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
 	if (!script) throw new Error("missing bootstrap");
 	const hash = createHash("sha256").update(script).digest("base64");
 	expect(response.headers.get("content-security-policy")).toContain(`script-src 'self' 'sha256-${hash}'`);
@@ -236,13 +236,13 @@ test("split views require Access and GET, and reject invalid selectors", async (
 		"system/fleet",
 		"system/sources",
 	]) {
-		const path = "/dashboard/" + page;
+		const path = `/dashboard/${page}`;
 		expect((await get(path, null)).status, path).toBe(401);
 		expect((await get(path, token, { method: "POST" })).status, path).toBe(405);
 		expect((await fetch(new URL(path, disabled.url))).status, path).toBe(404);
 	}
 	for (const suffix of ["", "?repo=", "?repo=bad", "?repo=a/b&repo=c/d", "?repo=a/b%27"])
-		expect((await get("/dashboard/project" + suffix)).status).toBe(400);
+		expect((await get(`/dashboard/project${suffix}`)).status).toBe(400);
 	for (const path of [
 		"overview",
 		"book",
@@ -258,7 +258,7 @@ test("split views require Access and GET, and reject invalid selectors", async (
 		"models/other",
 		"system/constructor",
 	])
-		expect((await get("/dashboard/" + path)).status).toBe(404);
+		expect((await get(`/dashboard/${path}`)).status).toBe(404);
 	expect((await get("/dashboard/grant?host=unknown")).status).toBe(403);
 });
 
@@ -270,13 +270,13 @@ test("split views handle an admitted repository without telemetry", async () => 
 		staleMinutes: 120,
 		redelivery: () => ({ status: "unconfigured" }),
 	});
-	const read = (page: string) => site(new Request("http://dashboard/dashboard/" + page));
+	const read = (page: string) => site(new Request(`http://dashboard/dashboard/${page}`));
 	expect((await read("project?repo=unknown/repo")).status).toBe(404);
 	for (const [name, queries] of Object.entries(pages)) {
 		const res = await read(name === "project" ? "project?repo=empty/repo" : name);
 		expect(res.status, name).toBe(200);
 		const { data } = (await res.json()) as { data: Record<string, unknown[]> };
-		for (const key of Object.keys(queries)) expect(Array.isArray(data[key]), name + "." + key).toBe(true);
+		for (const key of Object.keys(queries)) expect(Array.isArray(data[key]), `${name}.${key}`).toBe(true);
 		if (name === "attention") {
 			expect(data.pulse).toHaveLength(30);
 			expect(data.ciTrend).toHaveLength(30);

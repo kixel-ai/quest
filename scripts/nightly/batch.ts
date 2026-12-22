@@ -25,14 +25,12 @@ function* history(request: Api, { workflow, run }: Source, current: boolean) {
 		for (let n = each.run_attempt - (includeLatest ? 0 : 1); n > 0; n--) {
 			const attempt = `${path}/${n}`;
 			const conclusion = n === each.run_attempt ? each.conclusion : (request(attempt) as Run).conclusion;
-			if (!(each === run && n === each.run_attempt) && conclusion !== "success" && conclusion !== "failure")
-				continue;
-			for (const job of pages<Job>(request, attempt + "/jobs", "jobs")) {
+			if (!(each === run && n === each.run_attempt) && conclusion !== "success" && conclusion !== "failure") continue;
+			for (const job of pages<Job>(request, `${attempt}/jobs`, "jobs")) {
 				const match = marker.exec(job.name);
 				if (!match || job.conclusion === "skipped" || job.conclusion === "cancelled") continue;
 				const [, kind, suite, base, head, verdict, time] = match;
-				if (each.event === "schedule" ? kind !== "schedule" || head !== each.head_sha : kind !== "callback")
-					continue;
+				if (each.event === "schedule" ? kind !== "schedule" || head !== each.head_sha : kind !== "callback") continue;
 				yield { suite, base, head, verdict: verdict as Verdict, finished: Number(time) };
 			}
 		}
@@ -40,11 +38,7 @@ function* history(request: Api, { workflow, run }: Source, current: boolean) {
 	yield* jobs(run, current);
 	// No search filters: GitHub caps filtered workflow histories at 1,000 results.
 	for (const each of pages<Run>(request, `actions/workflows/${workflow}/runs`, "workflow_runs")) {
-		if (
-			each.id === run.id ||
-			each.head_branch !== "main" ||
-			!["schedule", "workflow_dispatch"].includes(each.event)
-		)
+		if (each.id === run.id || each.head_branch !== "main" || !["schedule", "workflow_dispatch"].includes(each.event))
 			continue;
 		yield* jobs(each);
 		yield { boundary: each.head_sha };
@@ -80,16 +74,14 @@ export function select(request: Api, source: Source, main: string[], current = f
 			// Earlier runs cannot have tested a later first-parent commit than their workflow SHA.
 			if ("boundary" in entry) {
 				const limit = index.get(entry.boundary);
-				if (limit !== undefined && suites.every((s) => index.get(checkpoints.get(s)?.head ?? "root")! < limit))
-					break;
+				if (limit !== undefined && suites.every((s) => index.get(checkpoints.get(s)?.head ?? "root")! < limit)) break;
 				continue;
 			}
 			const { suite, base, head: tip } = entry;
 			if (!suites.includes(suite)) continue;
 			const start = index.get(base),
 				end = index.get(tip);
-			if (start === undefined || end === undefined || start <= end)
-				throw new Error(`Invalid checkpoint for ${suite}`);
+			if (start === undefined || end === undefined || start <= end) throw new Error(`Invalid checkpoint for ${suite}`);
 			if (end >= target) {
 				const prior = checkpoints.get(suite);
 				if (!prior || end < index.get(prior.head)! || (end === index.get(prior.head) && newer(entry, prior)))

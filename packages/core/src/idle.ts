@@ -1,5 +1,5 @@
 // What an open PR waits on, as one word: who or what moves it next, so a coordinator can pick those it can advance.
-import { type Wait, onMaintainer } from "./waiting";
+import { onMaintainer, type Wait } from "./waiting";
 
 /** Why an open PR is idle, in the order they apply: a PR gives the first that fits it. */
 export const IDLE_REASONS = [

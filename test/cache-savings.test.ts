@@ -1,11 +1,10 @@
 // What caching saved: Nix's substitution tally and the pass's opted-in resources on the wire.
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
-
-import { parseTaskResult } from "../packages/core/src";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { nixLog, substituterName } from "../packages/cli/src/nix-log";
+import { parseTaskResult } from "../packages/core/src";
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)), "utf8");
 

@@ -1,11 +1,11 @@
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { once } from "node:events";
-import { expect, test } from "bun:test";
 import { main } from "../packages/cli/src/main";
 import { upgrade } from "../packages/cli/src/upgrade";
 
@@ -40,8 +40,8 @@ test("a current Windows install removes only its own previous images", async () 
 		const suffix = ".quest-upgrade-12345678-abcd-abcd-abcd-123456789abc.old";
 		const install = { path, compiled: true, current: "1.2.3", windows: true };
 		writeFileSync(path, "current");
-		writeFileSync(path + ".old", "backup");
-		writeFileSync(join(dir, "other.exe" + suffix), "other");
+		writeFileSync(`${path}.old`, "backup");
+		writeFileSync(join(dir, `other.exe${suffix}`), "other");
 		const before = readdirSync(dir).sort();
 		for (const check of [false, true]) {
 			writeFileSync(path + suffix, "previous");
@@ -83,7 +83,7 @@ test("release redirect, check, verified replacement and corrupt download", async
 			case "/releases/download/v1.2.3/SHA256SUMS":
 				res.end(`${digest}  ${asset}\n`);
 				break;
-			case "/releases/download/v1.2.3/" + asset:
+			case `/releases/download/v1.2.3/${asset}`:
 				res.end(corrupt ? "bad" : archive);
 				break;
 			default:

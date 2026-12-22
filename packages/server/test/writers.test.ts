@@ -1,14 +1,13 @@
 // Iterates and reviews read a PR's writer from the rows the ingest server
 // stores, through `/api/query`, across a repository rename.
 
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
-import { afterAll, beforeAll, expect, test } from "bun:test";
-
 import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/writers";
-import { insert } from "../src/shared/clickhouse";
-import { routes } from "../src/main";
 import { ingestTokens, tokenDigests } from "../src/auth";
+import { routes } from "../src/main";
+import { insert } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { DAY, repositoryId, session } from "./seed";
 
@@ -150,31 +149,28 @@ afterAll(async () => {
 });
 
 test("a PR's writers are every model its writing sessions spent on, with its first armed session's arm", async () => {
-	const writers = await readPullWriters(
-		{ repository: "acme/widget", repositoryId: WIDGET, number: 5 },
-		{ env, fetch },
-	);
+	const writers = await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 5 }, { env, fetch });
 	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-backup-writer" });
 	// The recorded arm survives for attribution but no longer overrides the iterate's size ladder.
 	expect(() => iterateEntry(writers!)).toThrow("cohort m-backup-writer has ended");
-	expect(
-		await readPullWriters({ repository: "Acme/Widget", repositoryId: WIDGET, number: 6 }, { env, fetch }),
-	).toEqual({
-		models: ["gpt-6.2-sol"],
-		arm: null,
-		cohort: null,
-	});
+	expect(await readPullWriters({ repository: "Acme/Widget", repositoryId: WIDGET, number: 6 }, { env, fetch })).toEqual(
+		{
+			models: ["gpt-6.2-sol"],
+			arm: null,
+			cohort: null,
+		},
+	);
 	expect(
 		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 7 }, { env, fetch }),
 	).toBeNull();
-	expect(
-		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 8 }, { env, fetch }),
-	).toEqual({
-		models: [],
-		arm: "B",
-		cohort: "m-backup-writer",
-	});
+	expect(await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 8 }, { env, fetch })).toEqual(
+		{
+			models: [],
+			arm: "B",
+			cohort: "m-backup-writer",
+		},
+	);
 });
 
 test("a review counts the PR's recorded writer, and reads none without the query token", async () => {
@@ -199,11 +195,11 @@ test("a review counts the PR's recorded writer, and reads none without the query
 });
 
 test("a renamed repository's PR keeps the writers posted under its former name", async () => {
-	expect(
-		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 9 }, { env, fetch }),
-	).toEqual({
-		models: ["claude-opus-5-5", "gpt-6.2-sol"],
-		arm: null,
-		cohort: null,
-	});
+	expect(await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 9 }, { env, fetch })).toEqual(
+		{
+			models: ["claude-opus-5-5", "gpt-6.2-sol"],
+			arm: null,
+			cohort: null,
+		},
+	);
 });

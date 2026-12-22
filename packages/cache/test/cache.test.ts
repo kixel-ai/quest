@@ -1,14 +1,14 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { base64url, fromBase64 } from "@kixel-ai/quest-protocol/crypto";
+import { ISSUER, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
-	TASK_CACHE_EVENTS_PATH,
 	parseTaskCacheEvent,
 	parseTaskLookupAnswer,
 	parseTaskPass,
+	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-protocol/task-cache";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { base64url, fromBase64 } from "@kixel-ai/quest-protocol/crypto";
 import worker from "../src/index";
-import { ISSUER, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 const SITE = "https://kixel.quest";
 const NIX = "https://nix.kixel.quest";
@@ -135,7 +135,7 @@ async function storage(request: Request, url: URL): Promise<Response> {
 			copied.push(source);
 			return new Response("<CopyObjectResult><ETag>etag</ETag></CopyObjectResult>");
 		}
-		if (url.pathname.endsWith("/" + NAR)) {
+		if (url.pathname.endsWith(`/${NAR}`)) {
 			expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("content-encoding;host;x-amz-checksum-sha256");
 			expect(request.headers.get("Content-Encoding")).toBe("identity");
 			expect(request.headers.get("x-amz-checksum-sha256")).toBe(CHECKSUM);
@@ -265,16 +265,12 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-test.each(["", B2, R2 + "/bucket", R2 + "?query", R2 + ".example.org"])(
+test.each(["", B2, `${R2}/bucket`, `${R2}?query`, `${R2}.example.org`])(
 	"Nix rejects an invalid R2 origin %s before signing",
 	async (endpoint) => {
 		vi.spyOn(console, "error").mockImplementation(() => {});
 		const ctx = createExecutionContext();
-		const response = await worker.fetch(
-			new Request(`${NIX}/${NARINFO}`),
-			{ ...env, NIX_R2_ENDPOINT: endpoint },
-			ctx,
-		);
+		const response = await worker.fetch(new Request(`${NIX}/${NARINFO}`), { ...env, NIX_R2_ENDPOINT: endpoint }, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(response.status).toBe(500);
 		expect(outbound).toEqual([]);
@@ -300,12 +296,10 @@ test("Nix private objects require a static credential and are never served publi
 	expect((await route(`${NIX}/${NARINFO}`)).status).toBe(404);
 	expect(outbound.some((url) => url.includes("/nix-private"))).toBe(false);
 	expect((await route(`${NIX}/private/${NARINFO}`)).status).toBe(401);
-	expect((await route(`${NIX}/private/${NARINFO}`, { headers: { Authorization: "Bearer runner" } })).status).toBe(
-		401,
+	expect((await route(`${NIX}/private/${NARINFO}`, { headers: { Authorization: "Bearer runner" } })).status).toBe(401);
+	expect((await route(`${NIX}/private/${NARINFO}`, { headers: { Authorization: "Bearer kixel-reader" } })).status).toBe(
+		404,
 	);
-	expect(
-		(await route(`${NIX}/private/${NARINFO}`, { headers: { Authorization: "Bearer kixel-reader" } })).status,
-	).toBe(404);
 	const res = await route(`${NIX}/private/${NARINFO}`, {
 		headers: { Authorization: `Basic ${btoa("quest:moq-reader")}` },
 	});
@@ -559,9 +553,7 @@ test("Nix verifies the owner, presigns NARs, signs narinfos, and leaves a just-u
 	const push = `${NIX}/push`;
 	expect((await post(`${push}/upload`, upload, await nixToken({ repository_owner_id: "999" }))).status).toBe(403);
 	expect((await post(`${push}/upload`, upload, await nixToken({ ref_protected: "false" }))).status).toBe(403);
-	expect((await post(`${push}/upload`, upload, await nixToken({ repository_visibility: "private" }))).status).toBe(
-		403,
-	);
+	expect((await post(`${push}/upload`, upload, await nixToken({ repository_visibility: "private" }))).status).toBe(403);
 	const answer = await post(`${push}/upload`, upload, await nixToken());
 	expect(answer.status).toBe(200);
 	const { uploads } = await answer.json<{
@@ -693,12 +685,7 @@ test.each([
 	const publicKey = await crypto.subtle.importKey("raw", fromBase64(secret).slice(32), "Ed25519", false, ["verify"]);
 	const fingerprint = `1;${STORE_PATH};sha256:1${"2".repeat(51)};120;`;
 	expect(
-		await crypto.subtle.verify(
-			"Ed25519",
-			publicKey,
-			fromBase64(signature[2]),
-			new TextEncoder().encode(fingerprint),
-		),
+		await crypto.subtle.verify("Ed25519", publicKey, fromBase64(signature[2]), new TextEncoder().encode(fingerprint)),
 	).toBe(true);
 });
 
@@ -738,9 +725,7 @@ test("Nix pushes resend R2 calls answered 429, 500, or 503 a few times, and fail
 	const fail = (key: string, ...statuses: number[]) =>
 		faults.set(
 			key,
-			statuses.map(
-				(status) => new Response(xml(status === 503 ? "ServiceUnavailable" : "InternalError"), { status }),
-			),
+			statuses.map((status) => new Response(xml(status === 503 ? "ServiceUnavailable" : "InternalError"), { status })),
 		);
 	const missing = async (hashes: string[]) =>
 		post(`${NIX}/push/missing`, { cache: "public-ci", hashes }, await nixToken());
@@ -1056,8 +1041,7 @@ test("task lookup respects visibility and scopes static reads to the token's org
 	expect(await (await post(lookup, query)).json()).toEqual({ results: [null] });
 	expect(outbound).toEqual([`HEAD ${B2}/tasks-public/${taskKey}`]);
 	const privateQuery = { ...query, visibility: "private" };
-	for (const reader of [undefined, "kixel-reader"])
-		expect((await post(lookup, privateQuery, reader)).status).toBe(404);
+	for (const reader of [undefined, "kixel-reader"]) expect((await post(lookup, privateQuery, reader)).status).toBe(404);
 	expect((await post(lookup, privateQuery, "runner")).status).toBe(200);
 	const response = await post(lookup, privateQuery, "moq-reader");
 	expect(response.status).toBe(200);
@@ -1146,8 +1130,7 @@ test("task uploads require the runner or a protected OIDC job and use name-based
 		results: [{ url: expect.stringContaining("/tasks-private/") }],
 	});
 	expect(
-		(await post(lookup, query, await token({ repository_visibility: "private", event_name: "pull_request" })))
-			.status,
+		(await post(lookup, query, await token({ repository_visibility: "private", event_name: "pull_request" }))).status,
 	).toBe(403);
 });
 
@@ -1182,9 +1165,7 @@ test("bare crates and scoped packages get distinct task objects at the same dige
 test("malformed package names are refused before reaching task storage", async () => {
 	for (const crate of ["../x", "@a/b/c", "@/x", "@a/x\n", `@a/${"x".repeat(198)}`]) {
 		expect((await post(`${SITE}/tasks/lookup`, { ...query, units: [{ ...unit, crate }] })).status).toBe(400);
-		expect((await post(`${SITE}/tasks/upload`, { ...pass, result: { ...result, crate } }, "runner")).status).toBe(
-			400,
-		);
+		expect((await post(`${SITE}/tasks/upload`, { ...pass, result: { ...result, crate } }, "runner")).status).toBe(400);
 	}
 	expect(outbound).toEqual([]);
 });

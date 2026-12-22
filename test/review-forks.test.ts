@@ -1,15 +1,15 @@
-import { flushReviews } from "../packages/cli/src/review-queue";
+import { afterEach, expect, test } from "bun:test";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
-
-import { type Round, authored, schema, sessionFile, verdict } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
-import { WRITER_COMMENT_BUDGET, boundComments } from "../packages/github/src/review-trust";
+
+import { authored, type Round, schema, sessionFile, verdict } from "../packages/cli/src/review";
+import { flushReviews } from "../packages/cli/src/review-queue";
+import { boundComments, WRITER_COMMENT_BUDGET } from "../packages/github/src/review-trust";
 import { configureIngest } from "./kixel-fakes";
-import { FINDING, KIXEL, at, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
-import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
+import { asked, at, FINDING, fakes, git, KIXEL, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -187,16 +187,14 @@ fakes(
 			writes.liveForkTip = git(origin, "commit-tree", "main^{tree}", "-p", "main", "-m", "advance");
 			const result = await quest("--root", s.repo, "review");
 			expect(result.code, result.stderr).toBe(0);
-			expect(git(s.repo, "rev-parse", writes.liveForkTip + "^{commit}")).toBe(writes.liveForkTip);
+			expect(git(s.repo, "rev-parse", `${writes.liveForkTip}^{commit}`)).toBe(writes.liveForkTip);
 			writes.liveForkTip = undefined;
 
 			expect(result.stdout).toContain(`record https://github.com/acme/widget/pull/5\n`);
 			expect(writes.posts).toEqual([]);
 			const head = git(s.repo, "rev-parse", "HEAD");
 			// With nothing to post, the status is set once, as the run ends.
-			expect(writes.statuses.map(({ sha, state }) => ({ sha, state }))).toEqual([
-				{ sha: head, state: "success" },
-			]);
+			expect(writes.statuses.map(({ sha, state }) => ({ sha, state }))).toEqual([{ sha: head, state: "success" }]);
 			expect(writes.statuses[0]!.description).toEndWith(": passed");
 			expect(writes.attestedIn).toEqual(["acme/widget"]);
 
@@ -264,9 +262,7 @@ fakes(
 
 			// A remote that fetches upstream and pushes to the fork reads upstream's base, which the fork's PR may not
 			// share, so it records nothing there and names the remote to use instead.
-			const local = /^url\.(.+)\.insteadof /.exec(
-				git(s.repo, "config", "--get-regexp", "^url\\..*\\.insteadof$"),
-			)![1]!;
+			const local = /^url\.(.+)\.insteadof /.exec(git(s.repo, "config", "--get-regexp", "^url\\..*\\.insteadof$"))![1]!;
 			git(s.repo, "config", "--unset-all", `url.${local}.insteadOf`);
 			git(s.repo, "config", "--add", `url.${local}.insteadOf`, "https://github.com/upstream/widget.git");
 			git(s.repo, "config", "--add", `url.${local}.pushInsteadOf`, "https://github.com/acme/widget.git");
@@ -667,10 +663,7 @@ fakes("a writer's decisions status bound to another base holds nothing on the PR
 		expect(writes.statuses.at(-1)!.description).toBe("Review: passed, decisions");
 		// As set for another PR sharing the commit, or before this PR was retargeted: another merge base.
 		for (const status of writes.statuses)
-			status.target_url = status.target_url.replace(
-				/\/compare\/[0-9a-f]{40}\.\.\./,
-				`/compare/${"f".repeat(40)}...`,
-			);
+			status.target_url = status.target_url.replace(/\/compare\/[0-9a-f]{40}\.\.\./, `/compare/${"f".repeat(40)}...`);
 
 		rmSync(join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "quest", "review"), {
 			recursive: true,
@@ -821,11 +814,7 @@ fakes(
 			stubEnv("QUEST_QUERY_TOKEN", undefined);
 			rows = [writer("claude-opus-5-5", 1)];
 			const file = join(process.env.XDG_CONFIG_HOME!, "quest", "query.json");
-			write(
-				join(process.env.XDG_CONFIG_HOME!, "quest"),
-				"query.json",
-				JSON.stringify({ url: QUERY, token: "reader" }),
-			);
+			write(join(process.env.XDG_CONFIG_HOME!, "quest"), "query.json", JSON.stringify({ url: QUERY, token: "reader" }));
 			chmodSync(file, 0o600);
 			expect((await quest(...sonnet)).code).toBe(2);
 			rmSync(file);
@@ -852,8 +841,7 @@ fakes("review warns and uses local history only on transient query outages", asy
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
 	let status = 530;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname.startsWith("/ingest/"))
-			return github(new URL(new URL(input).pathname, KIXEL), init);
+		if (new URL(input).pathname.startsWith("/ingest/")) return github(new URL(new URL(input).pathname, KIXEL), init);
 		if (new URL(input).origin !== query) return github(input, init);
 		return new Response("temporarily unavailable", { status });
 	});
@@ -891,9 +879,7 @@ fakes("the PR's Models record sizes the review", async () => {
 
 		// The writer's own model may review it: Astra reviews Astra's work (level S: Astra low).
 		pull.body = body("- Size: S", "- Implementer: Codex, gpt-6.3-astra, high effort");
-		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
-			"reviewer codex gpt-6.3-astra low\n",
-		);
+		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain("reviewer codex gpt-6.3-astra low\n");
 		// A latest implementer whose model is unknown avoids nothing (level M: Astra medium + Opus high).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
@@ -1055,9 +1041,7 @@ test("an Implementer line reads as agents write it", () => {
 	expect(read("Claude Code, Opus 5.5, high effort (arm C)")).toEqual(opus("high"));
 	// A cohort and advisor read from the notes, the advisor by any spelling of a model.
 	expect(
-		read(
-			"Claude Code, claude-sonnet-5-5, high effort (iterate, M, arm B, cohort advisor-2026-11, advisor Opus 5.5)",
-		),
+		read("Claude Code, claude-sonnet-5-5, high effort (iterate, M, arm B, cohort advisor-2026-11, advisor Opus 5.5)"),
 	).toEqual({
 		harness: "Claude Code",
 		model: "claude-sonnet-5-5",
@@ -1118,12 +1102,7 @@ fakes("a status GitHub refuses fails the run, unless the token cannot push, wher
 			true,
 			"status refused: GitHub refused the status (HTTP 403: Resource not accessible); the token needs write access to acme/widget's commit statuses",
 		],
-		[
-			404,
-			"Not Found",
-			false,
-			"status skipped: you cannot push to acme/widget, so only a maintainer's round counts",
-		],
+		[404, "Not Found", false, "status skipped: you cannot push to acme/widget, so only a maintainer's round counts"],
 	] as const) {
 		const s = setup();
 		const pull = { number: 9, body: "" };
@@ -1397,9 +1376,7 @@ for (const settle of ["fix", "accept"] as const)
 				const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 				expect(accepted.code, accepted.stderr).toBe(0);
 				expect(writes.posts).toHaveLength(2);
-				const { harness, session, round } = writes.posts[1]!.runs[0]!.rounds.find(
-					(r) => r.harness === "codex",
-				)!;
+				const { harness, session, round } = writes.posts[1]!.runs[0]!.rounds.find((r) => r.harness === "codex")!;
 				expect(codex(writes.posts[1]!.outcomes)).toEqual([
 					expect.objectContaining({ number: 7, finding: 1, outcome: "deferred", reason: "Fine." }),
 					expect.objectContaining({
@@ -1538,10 +1515,7 @@ fakes(
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
-			stubEnv(
-				"FAKE_REPLY",
-				JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }),
-			);
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
 			const github = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 				new URL(input).pathname === "/ingest/reviews"
@@ -1883,8 +1857,7 @@ fakes("posted seat scores lock a fresh checkout and preserve its highest level t
 	stubEnv("QUEST_INGEST_URL", "https://query.test");
 	stubEnv("QUEST_QUERY_TOKEN", "reader");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname.startsWith("/ingest/"))
-			return github(new URL(new URL(input).pathname, KIXEL), init);
+		if (new URL(input).pathname.startsWith("/ingest/")) return github(new URL(new URL(input).pathname, KIXEL), init);
 		if (new URL(input).origin !== "https://query.test") return github(input, init);
 		expect(String(init?.body)).toContain("verified_review_runs");
 		return new Response(
@@ -1895,7 +1868,7 @@ fakes("posted seat scores lock a fresh checkout and preserve its highest level t
 						JSON.stringify({
 							level,
 							run: String(i),
-							turn: "codex:remote:" + (i + 1),
+							turn: `codex:remote:${i + 1}`,
 							seat: "pick",
 							score: 7,
 							findings: 1,

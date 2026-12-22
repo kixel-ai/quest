@@ -71,8 +71,7 @@ export class Metrics {
 			const number = /^[+]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(match[1]) ? Number(match[1]) : NaN;
 			this.values.set(key, this.values.has(key) ? NaN : number);
 			if (name === "node_filesystem_size_bytes") this.filesystems = true;
-			if (name === "node_cpu_seconds_total" && selected.get("mode") === "idle")
-				this.cpus.add(selected.get("cpu")!);
+			if (name === "node_cpu_seconds_total" && selected.get("mode") === "idle") this.cpus.add(selected.get("cpu")!);
 		}
 	}
 	get(...series: string[]) {
@@ -109,14 +108,9 @@ export class Metrics {
 		if (!check && !this.filesystems) return { kind: "mount", floorBytes, state: "unchecked" };
 		if (check) floorBytes = this.get("quest_mount_floor_bytes", id) ?? floorBytes;
 		if (check && present === undefined) return { kind: "mount", floorBytes, state: "unchecked" };
-		const totalBytes = check
-			? this.get("quest_mount_total_bytes", id)
-			: this.get("node_filesystem_size_bytes", path);
-		if (present === 0 || (!check && totalBytes === undefined))
-			return { kind: "mount", floorBytes, state: "missing" };
-		const freeBytes = check
-			? this.need("quest_mount_free_bytes", id)
-			: this.need("node_filesystem_avail_bytes", path);
+		const totalBytes = check ? this.get("quest_mount_total_bytes", id) : this.get("node_filesystem_size_bytes", path);
+		if (present === 0 || (!check && totalBytes === undefined)) return { kind: "mount", floorBytes, state: "missing" };
+		const freeBytes = check ? this.need("quest_mount_free_bytes", id) : this.need("node_filesystem_avail_bytes", path);
 		return {
 			kind: "mount",
 			floorBytes,
@@ -126,9 +120,7 @@ export class Metrics {
 		};
 	}
 	service({ unit, id, check }: Config["services"][number]): HostReading {
-		const failed = check
-			? this.flag("quest_service_failed", id)
-			: this.flag("node_systemd_unit_state", unit, "failed");
+		const failed = check ? this.flag("quest_service_failed", id) : this.flag("node_systemd_unit_state", unit, "failed");
 		return { kind: "service", state: failed === undefined ? "unchecked" : failed ? "failed" : "ok" };
 	}
 }

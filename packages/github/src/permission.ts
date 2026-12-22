@@ -1,5 +1,13 @@
 import type { Repository } from "@kixel-ai/quest-core";
-import { array, GitHubGraphQLError, type GitHubReader, object, repositoryPath, string } from "./client";
+import {
+	array,
+	GitHubGraphQLError,
+	type GitHubReader,
+	type ObjectValue,
+	object,
+	repositoryPath,
+	string,
+} from "./client";
 
 type Access = { kind: "write" } | { kind: "no-write"; role: string } | { unreadable: string };
 
@@ -11,7 +19,7 @@ function access(permission: unknown): Access {
 /** Another account's push access, distinguishing a refused lookup from no access. */
 export async function permission(github: GitHubReader, repository: Repository, login: string): Promise<Access> {
 	const { owner, repo } = repository;
-	let data;
+	let data: ObjectValue;
 	try {
 		data = await github.graphql(
 			`query PushPermission($owner: String!, $repo: String!, $login: String!) {

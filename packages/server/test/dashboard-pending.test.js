@@ -278,9 +278,9 @@ test("Overview ignores retired informational hosts in alerts and Fleet hides the
 test("each Spend & Quality and System sub-tab renders independently", async () => {
 	for (const page of ["models", "system"])
 		for (const tab of Object.keys(display.sections[page])) {
-			const key = page + "/" + tab;
-			const { reads, html } = await render("#" + key);
-			expect(reads).toEqual(["/dashboard/" + key]);
+			const key = `${page}/${tab}`;
+			const { reads, html } = await render(`#${key}`);
+			expect(reads).toEqual([`/dashboard/${key}`]);
 			expect(html).not.toContain("Loading…");
 		}
 });

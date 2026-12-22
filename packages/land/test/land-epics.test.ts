@@ -1,11 +1,13 @@
 // A base that opts in through `[land] prune_empty_epics` lands sibling PRs that each finish one of a grouping epic's
 // last quests without leaving its unsized README behind.
+
+import { describe, expect, test } from "bun:test";
 import { mkdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
-import { MergeWorktree, mergeBase } from "../src/land";
 import { commit, git, repository } from "../../../test/git-history";
+import { MergeWorktree, mergeBase } from "../src/land";
 import { questOnPath } from "./land-shared";
+
 questOnPath();
 
 const OPT_IN = "[land]\nprune_empty_epics = true\n";

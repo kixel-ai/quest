@@ -5,16 +5,16 @@ import {
 	type ClaimSource,
 	type ClaimSources,
 	type Holdings,
-	type OpenPull,
-	type Repository,
 	handedBack,
 	landed,
+	type OpenPull,
+	type Repository,
 	retireBranch,
 } from "@kixel-ai/quest-core";
-import { METADATA_TTL, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import { array, type GitHubReader, METADATA_TTL, type ObjectValue, object, repositoryPath, string } from "./client";
+import { QUEUE_CHECK } from "./land";
 import { login } from "./online-review";
 import { permission } from "./permission";
-import { QUEUE_CHECK } from "./land";
 
 /** Every open PR in `repository`, from any head repository. */
 export async function openPullRequests(github: GitHubReader, repository: Repository): Promise<OpenPull[]> {
@@ -121,7 +121,10 @@ export async function held(github: GitHubReader, sources: ClaimSources, branches
 		const author = authors.get(pull.url) ?? null;
 		if (author === null) return null;
 		let writes = access.get(author);
-		if (writes === undefined) access.set(author, (writes = permission(github, upstream.repository, author)));
+		if (writes === undefined) {
+			writes = permission(github, upstream.repository, author);
+			access.set(author, writes);
+		}
 		const result = await writes;
 		return "kind" in result && result.kind === "no-write" ? author : null;
 	};
@@ -301,8 +304,7 @@ export async function landedHeads(github: GitHubReader, repository: Repository, 
 		const comparison = ref == null ? null : object(ref).compare;
 		if (comparison == null) continue;
 		const { status, headTarget } = object(comparison);
-		if ((status === "BEHIND" || status === "IDENTICAL") && object(headTarget).oid === commit)
-			return [tested, commit];
+		if ((status === "BEHIND" || status === "IDENTICAL") && object(headTarget).oid === commit) return [tested, commit];
 	}
 	return [];
 }

@@ -222,9 +222,7 @@ export const CANONICAL = {
 					})),
 					shell: [
 						{
-							calls: [
-								{ command: "git", start: iso(NOW - 15 * MINUTE), end: iso(NOW - 14 * MINUTE), exit: 0 },
-							],
+							calls: [{ command: "git", start: iso(NOW - 15 * MINUTE), end: iso(NOW - 14 * MINUTE), exit: 0 }],
 							cpu: 250,
 							shared: false,
 							groupId: "a".repeat(64),
@@ -337,12 +335,8 @@ export const CANONICAL = {
 							round: 1,
 							score: 8,
 							rationale: "Ready.",
-							findings: [
-								{ path: "a.ts", start: 1, end: 2, severity: "high", title: "A bug", body: "Details." },
-							],
-							notes: [
-								{ path: "b.ts", start: null, end: null, severity: "low", title: "A nit", body: "Nit." },
-							],
+							findings: [{ path: "a.ts", start: 1, end: 2, severity: "high", title: "A bug", body: "Details." }],
+							notes: [{ path: "b.ts", start: null, end: null, severity: "low", title: "A nit", body: "Nit." }],
 						},
 					],
 					level: "M",
@@ -539,9 +533,7 @@ export const CANONICAL = {
 				nixSubstitutedPaths: 1,
 				nixDownloadedBytes: 50,
 			},
-			stages: [
-				{ name: "build", status: "success", wallMs: 10, cpuMs: 1.5, peakMemoryBytes: 100, nixBuiltPaths: 0 },
-			],
+			stages: [{ name: "build", status: "success", wallMs: 10, cpuMs: 1.5, peakMemoryBytes: 100, nixBuiltPaths: 0 }],
 		},
 	],
 	queue: [

@@ -5,15 +5,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
+	assemble,
+	extract,
+	load,
 	MissingWireError,
 	PARSERS_PATH,
 	PAYLOADS_PATH,
 	type Parse,
-	type Wire,
-	assemble,
-	extract,
-	load,
 	skew,
+	type Wire,
 } from "../scripts/skew";
 import { type Body, PARSERS, PATHS } from "../src/wire";
 import { CANONICAL, NOW, PAYLOADS, type Variants } from "./wire";
@@ -126,9 +126,7 @@ describe("skew", () => {
 		expect(skew(head, serverFirst)).toEqual([]);
 		// Its first sender lands only once the old server serves it.
 		const posted = wire({ parsers, paths, payloads: { ...PAYLOADS, beacon: [queue] } });
-		expect(skew(head, posted)).toEqual([
-			"the new sender posts to /ingest/beacon, which the old server does not serve",
-		]);
+		expect(skew(head, posted)).toEqual(["the new sender posts to /ingest/beacon, which the old server does not serve"]);
 		expect(skew(serverFirst, posted)).toEqual([]);
 	});
 });
@@ -313,9 +311,7 @@ test("job metrics, stages and snapshots parse strictly", () => {
 		{ testingSince: event.at },
 		{ enqueuedAt: new Date(NOW).toISOString() },
 	])
-		expect(() =>
-			PARSERS.queue({ ...queue, snapshot: { ...snapshot, entries: [{ ...entry, ...changes }] } }),
-		).toThrow();
+		expect(() => PARSERS.queue({ ...queue, snapshot: { ...snapshot, entries: [{ ...entry, ...changes }] } })).toThrow();
 	expect(() => PARSERS.queue({ ...queue, snapshot: { ...snapshot, entries: [entry, entry] } })).toThrow();
 	expect(() => PARSERS.queue({ ...queue, snapshot: { ...snapshot, repository: "org/other" } })).toThrow();
 });

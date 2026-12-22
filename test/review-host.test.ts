@@ -1,14 +1,15 @@
 // `quest review --head` reviewing a commit range offline, as a reviewer host does, and `--reviewers`.
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+
 import { afterEach, expect } from "bun:test";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 
 import { REVIEW_HARNESSES } from "../packages/cli/src/harness";
 import { REVIEWS } from "../packages/cli/src/models";
 import { exportHead } from "../packages/cli/src/review";
 import { SIZES } from "../packages/core/src";
-import { FINDING, type Setup, fakes, git, only, quest, setup, write } from "./review-fakes";
+import { FINDING, fakes, git, only, quest, type Setup, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 afterEach(() => {
@@ -106,33 +107,13 @@ fakes(
 		);
 		expect(s.calls()).toEqual([]);
 
-		const unnamed = await quest(
-			"--root",
-			bare,
-			"review",
-			"--head",
-			"feature",
-			"--base",
-			"main",
-			"--harness",
-			"claude",
-		);
+		const unnamed = await quest("--root", bare, "review", "--head", "feature", "--base", "main", "--harness", "claude");
 		expect(unnamed.code).toBe(2);
 		expect(unnamed.stderr).toContain(
 			"--head needs --base naming the base commit, and --harness, --model, and --effort",
 		);
 
-		const extra = await quest(
-			"--root",
-			bare,
-			"review",
-			"--head",
-			"feature",
-			"--base",
-			"main",
-			...REVIEWER,
-			"--new",
-		);
+		const extra = await quest("--root", bare, "review", "--head", "feature", "--base", "main", ...REVIEWER, "--new");
 		expect(extra.code).toBe(2);
 		expect(extra.stderr).toContain("so it takes only --base, --harness, --model, --effort, and --json");
 		expect(files(home)).toEqual(before);

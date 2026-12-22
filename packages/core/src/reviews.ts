@@ -1,6 +1,8 @@
-import { SIZES, type Size } from "./doc";
 import { storedSize, TIERS, type Tier } from "@kixel-ai/quest-protocol/constants";
+import { SIZES, type Size } from "./doc";
+
 export { TIERS, type Tier } from "@kixel-ai/quest-protocol/constants";
+
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -618,8 +620,7 @@ export function parseReviews(value: unknown): ReviewUpload {
 	exact(value, ["repositoryId", "runs", "outcomes"], "the post");
 	const repositoryId = pull(value.repositoryId, "the post's repository ID");
 	const upload = parseWorkerReviews({ runs: value.runs, outcomes: value.outcomes });
-	if (new Set(upload.runs.map((run) => run.repository)).size > 1)
-		fail("the post's runs name more than one repository");
+	if (new Set(upload.runs.map((run) => run.repository)).size > 1) fail("the post's runs name more than one repository");
 	return { repositoryId, ...upload };
 }
 
@@ -645,8 +646,7 @@ export function parseWorkerReviews(value: unknown): WorkerReviewUpload {
 		for (const r of run.rounds) {
 			if (r.seat === "shadow") continue;
 			const open = r.findings.findIndex(
-				(_, i) =>
-					!refuted.has(`${run.repository}\0${run.number}\0${r.harness}\0${r.session}\0${r.round}\0${i + 1}`),
+				(_, i) => !refuted.has(`${run.repository}\0${run.number}\0${r.harness}\0${r.session}\0${r.round}\0${i + 1}`),
 			);
 			if (open >= 0) fail("a run with findings did not pass");
 		}

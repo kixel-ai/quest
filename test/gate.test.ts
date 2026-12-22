@@ -1,6 +1,9 @@
+import { ptr } from "bun:ffi";
+import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import * as fs from "node:fs";
 import {
 	chmodSync,
 	existsSync,
@@ -17,56 +20,53 @@ import { constants, hostname } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import * as fs from "node:fs";
-import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
-import { parseHostLogEntry } from "../packages/core/src";
-import { ptr } from "bun:ffi";
+import { admission } from "../packages/cli/src/admission";
 import {
-	admit,
+	type Admission,
 	type AdmitOptions,
+	accountHome,
+	admit,
 	alive,
+	bound,
 	COLD_CPU,
 	COMMAND_MEMORY,
-	commandMemory,
-	coldCharge,
-	darwinMemory,
-	GROUP_TREE,
 	claimDirectory,
+	coldCharge,
+	commandMemory,
+	cpuPressure,
+	darwinMemory,
 	direct,
 	fileHost,
+	GROUP_TREE,
 	gate,
 	group,
-	hold,
-	inside,
-	type Admission,
 	type Host,
+	hold,
 	hostLimits,
+	inside,
+	job,
 	LEDGER_VERSION,
+	LIBC,
 	type Limits,
 	linuxMemory,
-	cpuPressure,
 	memoryPressure,
 	type Owner,
 	owner,
 	POLL_MS,
 	PRESSURE,
+	passwdDir,
 	processStart,
 	RAMP_MS,
 	REFRESH_MS,
 	release,
 	STARVE_MS,
+	scope,
+	spawnedHome,
 	stageTier,
 	type Tier,
 	type Wait,
 	waitNotice,
-	job,
-	scope,
-	bound,
 	workingSet,
-	accountHome,
-	LIBC,
-	passwdDir,
-	spawnedHome,
 } from "../packages/cli/src/gate";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
 import {
@@ -78,17 +78,17 @@ import {
 	RECENT_RUNS,
 	type Runs,
 } from "../packages/cli/src/gate-runs";
-import { withPeak } from "../packages/cli/src/job";
 import {
-	type GroupProbe,
-	forwards,
 	foregroundStat,
+	forwards,
+	type GroupProbe,
 	interrupts,
 	signalGroup,
 	statProcess,
 } from "../packages/cli/src/interrupt";
-import { admission } from "../packages/cli/src/admission";
+import { withPeak } from "../packages/cli/src/job";
 import { argumentBoundary, main } from "../packages/cli/src/main";
+import { requireProgram } from "../packages/cli/src/program";
 import {
 	cgroupUsage,
 	ciSlice,
@@ -96,12 +96,11 @@ import {
 	measuredRun,
 	alive as ownerAlive,
 	questScope,
-	scopeGroup,
 	START_LIMIT,
+	scopeGroup,
 } from "../packages/cli/src/supervise";
-import { requireProgram } from "../packages/cli/src/program";
-import { SHIM_FIRST } from "../packages/core/src";
 import { readWaits } from "../packages/cli/src/waits";
+import { parseHostLogEntry, SHIM_FIRST } from "../packages/core/src";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { waitForScopeRemoval } from "./scope-removal";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -763,9 +762,7 @@ test("the queue's stage comes from QUEST_GATE_STAGE, and an unknown one fails", 
 	expect(stageTier({ QUEST_GATE_STAGE: "" })).toBe("start");
 	expect(stageTier({ QUEST_GATE_STAGE: "start" })).toBe("start");
 	expect(stageTier({ QUEST_GATE_STAGE: "finish" })).toBe("finish");
-	expect(() => stageTier({ QUEST_GATE_STAGE: "land" })).toThrow(
-		'QUEST_GATE_STAGE must be finish or start, not "land"',
-	);
+	expect(() => stageTier({ QUEST_GATE_STAGE: "land" })).toThrow('QUEST_GATE_STAGE must be finish or start, not "land"');
 });
 
 test("concurrent processes never overcommit the budgets, and admit every caller", async () => {
@@ -925,9 +922,7 @@ test("a long failure still charges its use but never lengthens the default deadl
 		now.mockRestore();
 	}
 	const recent = runs.read({ command: failing, cwd: process.cwd(), units: process.env.QUEST_UNITS });
-	expect(recent).toEqual([
-		{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number), ok: false },
-	]);
+	expect(recent).toEqual([{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number), ok: false }]);
 	expect(deadline(recent)).toBe(DEFAULT_TIMEOUT);
 });
 
@@ -1115,10 +1110,7 @@ test("a new background scope starts beside a build whose reservation would fill 
 	const proc = tempDir();
 	const cgroups = tempDir();
 	mkdirSync(join(proc, "self"));
-	writeFileSync(
-		join(proc, "meminfo"),
-		`MemTotal: ${(125 * GiB) / 1024} kB\nMemAvailable: ${(101 * GiB) / 1024} kB\n`,
-	);
+	writeFileSync(join(proc, "meminfo"), `MemTotal: ${(125 * GiB) / 1024} kB\nMemAvailable: ${(101 * GiB) / 1024} kB\n`);
 	writeFileSync(join(cgroups, "cgroup.controllers"), "memory\n");
 	const manager = "/user.slice/user-1000.slice/user@1000.service";
 	const caller = `${manager}/app.slice/agent.scope`;
@@ -1450,8 +1442,8 @@ describe.each(process.platform === "win32" ? [["a Job Object", job] as const] : 
 				const exited = posix ? pipeReceipt(exiting) : undefined;
 				const report = posix
 					? `fs.writeFileSync(${quote(ready)}, String(process.pid));`
-					: `fs.writeFileSync(${quote(ready + ".tmp")}, String(process.pid));
-					fs.renameSync(${quote(ready + ".tmp")}, ${quote(ready)});`;
+					: `fs.writeFileSync(${quote(`${ready}.tmp`)}, String(process.pid));
+					fs.renameSync(${quote(`${ready}.tmp`)}, ${quote(ready)});`;
 				writeFileSync(
 					leaf,
 					`process.on("SIGTERM", () => {});
@@ -1612,11 +1604,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 		const started = pipeReceipt(ready);
 		const pid = join(dir, "descendant");
 		// The descendant must inherit the ignored signal so TERM cannot make wait return.
-		const command = [
-			"/bin/sh",
-			"-c",
-			`trap '' TERM; sleep 1000 & echo $! > ${quote(pid)}; : > ${quote(ready)}; wait`,
-		];
+		const command = ["/bin/sh", "-c", `trap '' TERM; sleep 1000 & echo $! > ${quote(pid)}; : > ${quote(ready)}; wait`];
 		const { stop, kill, cancel } = cancellation();
 		const result = run(command, process.env, cancel);
 		await started;
@@ -1747,7 +1735,8 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		let seen = 0;
 		await until(() => {
 			const group = scopeGroup(unit);
-			return (seen = (group === undefined ? null : cgroupUsage(group)) ?? 0) > 0;
+			seen = (group === undefined ? null : cgroupUsage(group)) ?? 0;
+			return seen > 0;
 		});
 		writeFileSync(done, "");
 		expect(await result).toBe(0);
@@ -1814,22 +1803,15 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 	test("keeps a successful command's exit status when its CPU cannot be read", async () => {
 		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
-			const result = await measuredRun(
-				`quest-gate-${randomUUID()}.scope`,
-				process.cwd(),
-				["/bin/sh", "-c", "exit 0"],
-				{
-					cancel: cancellation().cancel,
-					within: null,
-					usage: () => {
-						throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-					},
+			const result = await measuredRun(`quest-gate-${randomUUID()}.scope`, process.cwd(), ["/bin/sh", "-c", "exit 0"], {
+				cancel: cancellation().cancel,
+				within: null,
+				usage: () => {
+					throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
 				},
-			);
+			});
 			expect(result).toEqual({ status: 0, cpu: null });
-			expect(warn.mock.calls.map(([text]) => String(text)).join("")).toMatch(
-				/cannot read the CPU .* used: .*EACCES/,
-			);
+			expect(warn.mock.calls.map(([text]) => String(text)).join("")).toMatch(/cannot read the CPU .* used: .*EACCES/);
 		} finally {
 			warn.mockRestore();
 		}
@@ -1902,9 +1884,7 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 	test("fails a run whose scope never starts, cancelling its start job without waiting on it", async () => {
 		const { unit, outcome, args, launcherAlive } = await neverStarted(false, false);
 		expect(outcome).toEqual(
-			new Error(
-				`the systemd user manager did not start ${unit} within 60 seconds; see \`systemctl --user list-jobs\``,
-			),
+			new Error(`the systemd user manager did not start ${unit} within 60 seconds; see \`systemctl --user list-jobs\``),
 		);
 		expect(args).toBe(`--user stop --no-block ${unit}`);
 		// Killing it would free its PID for the queued start job to adopt.
@@ -2013,11 +1993,7 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 		const ready = join(dir, "ready");
 		const pid = join(dir, "pid");
 		// Ignoring SIGTERM, it outlives the forwarded signal, so only the bound scope's stop ends it.
-		const command = [
-			"/bin/sh",
-			"-c",
-			`trap '' TERM; sleep 1000 & echo $! > ${quote(pid)}; : > ${quote(ready)}; wait`,
-		];
+		const command = ["/bin/sh", "-c", `trap '' TERM; sleep 1000 & echo $! > ${quote(pid)}; : > ${quote(ready)}; wait`];
 		const started = pipeReceipt(ready);
 		const { stop, kill, cancel } = cancellation();
 		const result = scoped(nestedGate(dir, command), outside(), cancel);
@@ -2644,13 +2620,13 @@ exec /usr/bin/env -i PATH="$DEV" MBX_CARGO_SHIM_DIR="$DEV" "$@"`,
 	);
 	executable(join(home, "nix-shell"), `exec /usr/bin/env -i PATH="$DEV" /bin/sh -c "$3"`);
 	stubEnv("DEV", shell);
-	stubEnv("PATH", home + ":" + process.env.PATH);
+	stubEnv("PATH", `${home}:${process.env.PATH}`);
 	const host = unlimitedHost();
 	const cases: [string[], string, number][] = [
 		[["nix", "develop", "--command", "lake", "env", "secret *"], "lake env", 0],
 		[["nix", "develop", "-c", "./lake", "build", "secret *"], "lake build", 0],
 		[["nix", "develop", "-c", "true"], "true", 0],
-		[["nix", "develop", "-c", "env", "PATH=" + home, "host-only"], "host-only", 0],
+		[["nix", "develop", "-c", "env", `PATH=${home}`, "host-only"], "host-only", 0],
 		[
 			[
 				"nix",

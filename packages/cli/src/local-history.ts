@@ -50,7 +50,7 @@ export function localHistory(root: string) {
 				if (!body) return remote.tree(oid);
 				const entries = new Map<string, TreeEntry>();
 				// A raw SHA-1 tree stores <mode> SP <name> NUL <20 bytes>, with no quoting or path prefix.
-				for (let at = 0; at < body.length;) {
+				for (let at = 0; at < body.length; ) {
 					const space = body.indexOf(32, at);
 					const nul = body.indexOf(0, space + 1);
 					if (space < 0 || nul < 0 || nul + 21 > body.length) return remote.tree(oid);

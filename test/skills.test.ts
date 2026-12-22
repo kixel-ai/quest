@@ -1,14 +1,12 @@
 // The bundled skills and the stubs this repository installs.
 
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-
 import { expect, test } from "bun:test";
-
-import { SKILL_DIRS } from "../packages/core/src";
-import { CONTEXT_LIMIT } from "../packages/cli/src/hooks";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../packages/cli/src/context";
-import { CONTEXT, GUIDE_SECTIONS, INLINE_LIMIT, SKILLS, guideSections, skill } from "../packages/cli/src/skills";
+import { CONTEXT_LIMIT } from "../packages/cli/src/hooks";
+import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill } from "../packages/cli/src/skills";
+import { SKILL_DIRS } from "../packages/core/src";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
 	expect(skill.description).not.toBe("");
@@ -141,9 +139,7 @@ test("reviewer-flagged decisions settle before holding auto-merge, reach the pic
 	expect(review).toMatch(/On takeover with live clearance[^.]*flagged decisions and their seats[^.]*replacement PR/);
 	expect(guideSections(["Contributors"])).toContain("Carry flagged decisions and their seats into its `## Review`");
 	// A pass whose list stayed in another checkout's state skips no round, so the pick can still ask each decision.
-	expect(review).toMatch(
-		/\*\*Review\*\*[^\n]*`decisions` is `clear` or you hold the flagged list[^\n]*skip to step 5/,
-	);
+	expect(review).toMatch(/\*\*Review\*\*[^\n]*`decisions` is `clear` or you hold the flagged list[^\n]*skip to step 5/);
 	expect(review).toMatch(/\*\*Review\*\*[^\n]*with `decisions pending` and no list, run a round to list them again/);
 });
 

@@ -1,7 +1,6 @@
+import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { expect, test } from "bun:test";
 
 import { cliVersion, expectedClis, sandbox, summary } from "./sandbox";
 import { makeTemp } from "./temp";

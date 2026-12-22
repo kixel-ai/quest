@@ -1,5 +1,5 @@
-import { claimPaths, hostGrant } from "@kixel-ai/quest-core/host-grant";
 import { isAbsolute } from "node:path";
+import { claimPaths, hostGrant } from "@kixel-ai/quest-core/host-grant";
 import { hostAlias, hostScope, resourceLimit } from "@kixel-ai/quest-protocol/host";
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
@@ -43,26 +43,13 @@ export function hostConfig(value: unknown) {
 	if (!p.isObject(value)) return p.fail("object");
 	p.exact(
 		value,
-		[
-			"host",
-			"relay",
-			"grant",
-			"intervalMs",
-			"node",
-			"cache",
-			"cgroup",
-			"mounts",
-			"services",
-			"disks",
-			"interfaces",
-		],
+		["host", "relay", "grant", "intervalMs", "node", "cache", "cgroup", "mounts", "services", "disks", "interfaces"],
 		"config",
 	);
 	const relay = endpoint(value.relay);
 	const project = hostAlias(relay.pathname.slice(1));
 	const node = value.node === undefined ? undefined : endpoint(value.node);
-	const device = (list: unknown) =>
-		resources(list, ["device"], (item) => ({ device: p.text(item.device, "device") }));
+	const device = (list: unknown) => resources(list, ["device"], (item) => ({ device: p.text(item.device, "device") }));
 	const mounts = resources(value.mounts, ["path", "floorBytes", "check"], (item) => ({
 		path: path(item.path),
 		floorBytes: p.whole(item.floorBytes, "floorBytes"),

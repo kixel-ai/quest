@@ -38,7 +38,8 @@ export function cliVersion(cli: SandboxCli, env: NodeJS.ProcessEnv = process.env
 
 /** One CLI's result: `missing` when `--version` failed, so none of its tests ran. */
 export type Outcome =
-	{ cli: SandboxCli; status: "missing" } | { cli: SandboxCli; status: "pass" | "fail"; version: string };
+	| { cli: SandboxCli; status: "missing" }
+	| { cli: SandboxCli; status: "pass" | "fail"; version: string };
 
 /** The run's summary: the host's OS and architecture, then each CLI's status and exact version. */
 export function summary(outcomes: Outcome[], platform: string = process.platform, arch: string = process.arch) {

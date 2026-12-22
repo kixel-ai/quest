@@ -1,4 +1,4 @@
-import { array, GitHubDeadline, type GitHubReader, link, object, type ObjectValue, string } from "./client";
+import { array, GitHubDeadline, type GitHubReader, link, type ObjectValue, object, string } from "./client";
 import { pinned } from "./land";
 
 /** Repository activity types that move a branch to a new head, including merges into it. */

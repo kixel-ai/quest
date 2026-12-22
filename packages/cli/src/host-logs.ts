@@ -8,13 +8,13 @@ import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 
 import {
+	emptyHostMetrics,
+	freshHostMetrics,
 	HOST_METRICS_LIMITS,
-	INGEST,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostSpec,
-	emptyHostMetrics,
-	freshHostMetrics,
+	INGEST,
 	parseHostLogEntry,
 	parseHostMetrics,
 } from "@kixel-ai/quest-core";
@@ -245,9 +245,7 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 			upload = parseHostMetrics(freshHostMetrics(raw, deps.now()), deps.now());
 		} catch (error) {
 			rmSync(path, { force: true });
-			lines.push(
-				`dropped the queued host metrics ${name}: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			lines.push(`dropped the queued host metrics ${name}: ${error instanceof Error ? error.message : String(error)}`);
 			continue;
 		}
 		if (emptyHostMetrics(upload)) {
@@ -255,7 +253,8 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 			lines.push(`dropped the queued host metrics ${name}, older than a week`);
 			continue;
 		}
-		const body = JSON.stringify(coveredOnly(upload, await (covered ??= coveredRepositories(deps, target))));
+		covered ??= coveredRepositories(deps, target);
+		const body = JSON.stringify(coveredOnly(upload, await covered));
 		let pending: ReturnType<typeof post> | undefined;
 		await consent(() => {
 			pending = post(deps, target, body, lines);
@@ -325,8 +324,7 @@ export async function hostLogsPass(deps: HostLogsDependencies): Promise<string[]
 	const lists: Lists = { gateRuns: [], admitWaits: [], cacheSavings: [] };
 	const head = { host: deps.host, at: new Date(now).toISOString(), spec: hostSpec(deps.host), rollups: [] };
 	const budget = {
-		bytes:
-			INGEST["host-metrics"].limit - Buffer.byteLength(JSON.stringify({ ...head, ...lists, cacheScrapes: [] })),
+		bytes: INGEST["host-metrics"].limit - Buffer.byteLength(JSON.stringify({ ...head, ...lists, cacheScrapes: [] })),
 	};
 	cursors["host-runs"] = drainLog(logDirectory("host-runs", env), cursors["host-runs"], now, lists, budget);
 	cursors["cache-savings"] = drainLog(cacheSavingsDirectory(env), cursors["cache-savings"], now, lists, budget);

@@ -1,11 +1,10 @@
 // The rules `quest hook` checks on a shell call or question dialog.
 
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "bun:test";
-
-import { CHECKED_CONTEXT, RULES, USER_ASKED, broken, standaloneCommand } from "../packages/cli/src/rules";
+import { broken, CHECKED_CONTEXT, RULES, standaloneCommand, USER_ASKED } from "../packages/cli/src/rules";
 import { CONTEXT } from "../packages/cli/src/skills";
 
 const DENIED_REWRITE = `${RULES.rewrite} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
@@ -113,9 +112,7 @@ test("stress-ng and stress are blocked, while help and lookups pass", () => {
 });
 
 test("docs/context.md is the rules `quest context` prints, for agents without the CLI", () => {
-	expect(readFileSync(join(import.meta.dirname, "../docs/context.md"), "utf8")).toBe(
-		`${CONTEXT}\n${CHECKED_CONTEXT}`,
-	);
+	expect(readFileSync(join(import.meta.dirname, "../docs/context.md"), "utf8")).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
 });
 
 test("a command substitution's commands are checked, and quoted text runs nothing", () => {

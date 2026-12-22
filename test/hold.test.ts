@@ -1,24 +1,21 @@
-import { tempDir } from "./fixture";
 import { flushReviews } from "../packages/cli/src/review-queue";
 import { parseMerges } from "../packages/core/src";
 import { collaborator, collaboratorPermission } from "./collaborator";
+import { tempDir } from "./fixture";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
-
-import type { GitHubDependencies, ObjectValue } from "../packages/github/src/client";
 import { finish, land, release, take } from "../packages/cli/src/hold";
+import * as landedModule from "../packages/cli/src/landed";
+import { main, type Output } from "../packages/cli/src/main";
 import { retirementBody } from "../packages/cli/src/retire";
+import { GitHubWrites } from "../packages/cli/src/writes";
+import { type HeldPull, type HoldEnds, Refusal, withoutHandBack } from "../packages/core/src";
+import type { GitHubDependencies, ObjectValue } from "../packages/github/src/client";
 import { object } from "../packages/github/src/client";
-import { withoutHandBack } from "../packages/core/src";
 import { attestation, bodyDigest, reviewTarget } from "../packages/github/src/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
-import { type Output, main } from "../packages/cli/src/main";
-import { type HeldPull, type HoldEnds, Refusal } from "../packages/core/src";
-import * as landedModule from "../packages/cli/src/landed";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-
-import { GitHubWrites } from "../packages/cli/src/writes";
 
 const realCheck = landedModule.landingCheck;
 // `quest merge` and `quest ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
@@ -235,9 +232,7 @@ class FakePull {
 		if (/^\/repos\/example\/project\/rules\/branches\/[\w-]+$/.test(url.pathname)) {
 			const checks = this.required.map((context) => ({ context }));
 			return json(200, [
-				...(checks.length
-					? [{ type: "required_status_checks", parameters: { required_status_checks: checks } }]
-					: []),
+				...(checks.length ? [{ type: "required_status_checks", parameters: { required_status_checks: checks } }] : []),
 				...this.rules,
 			]);
 		}
@@ -269,13 +264,12 @@ class FakePull {
 				return { data: {} };
 			}
 			if (name === "addLabelsToLabelable" || name === "removeLabelsFromLabelable") {
-				if (!this.viewerCanLabel)
-					return { errors: [{ type: "FORBIDDEN", message: "Must have triage access" }] };
+				if (!this.viewerCanLabel) return { errors: [{ type: "FORBIDDEN", message: "Must have triage access" }] };
 				expect(variables.label).toBe(this.labelId);
 				const add = name === "addLabelsToLabelable";
 				if (add) this.label("quest:active");
 				else this.labels = this.labels.filter((label) => label !== "quest:active");
-				this.writes.push((add ? "add" : "remove") + " quest:active");
+				this.writes.push(`${add ? "add" : "remove"} quest:active`);
 				return { data: {} };
 			}
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
@@ -457,7 +451,14 @@ describe("taking a PR", () => {
 		try {
 			let stdout = "";
 			let stderr = "";
-			const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+			const out: Output = {
+				stdout: (text) => {
+					stdout += text;
+				},
+				stderr: (text) => {
+					stderr += text;
+				},
+			};
 			expect(await main(["iterate", URL_], out)).toBe(0);
 			expect(stdout).toBe("");
 			expect(stderr).toContain("continuing without a hold");
@@ -583,9 +584,9 @@ describe("taking a PR", () => {
 		const ends: HoldEnds = async (holds) => holds.map(() => ({ ended: session }));
 		expect(await refused(take(PR, null, pull.deps(), { ended: ends }))).toContain("no hold");
 		pull.label("quest:active");
-		expect(
-			await refused(take(PR, null, pull.deps(), { ended: async () => [{ unknown: "nobody knows" }] })),
-		).toContain("not taken over: nobody knows");
+		expect(await refused(take(PR, null, pull.deps(), { ended: async () => [{ unknown: "nobody knows" }] }))).toContain(
+			"not taken over: nobody knows",
+		);
 		// Another coordinator proves the same end first and takes it.
 		const raced: HoldEnds = async (holds) => {
 			pull.labels = [];
@@ -664,8 +665,12 @@ describe("taking a PR", () => {
 				let stdout = "";
 				let stderr = "";
 				const out: Output = {
-					stdout: (text) => void (stdout += text),
-					stderr: (text) => void (stderr += text),
+					stdout: (text) => {
+						stdout += text;
+					},
+					stderr: (text) => {
+						stderr += text;
+					},
 				};
 				expect(await main(["iterate", URL_], out)).toBe(0);
 				expect(await main(["iterate", URL_, "LabeledEvent_1", "--hand-off"], out)).toBe(0);
@@ -704,11 +709,10 @@ describe("ready", () => {
 	test("checks committed objects against the stacked base even after a local quest deletion", async () => {
 		const dir = repository();
 		const pull = new FakePull();
-		const path = pull.branch + ".md";
+		const path = `${pull.branch}.md`;
 		const goal = "## Goal\n\nWork.\n";
-		const quest =
-			"# [S] Example\n\n" + goal + "\n## Closes\n\n- [#9](https://github.com/example/project/issues/9)\n";
-		commit(dir, { "quest/README.md": "# Project\n\n" + goal, "quest/m0/README.md": "# First\n\n" + goal });
+		const quest = `# [S] Example\n\n${goal}\n## Closes\n\n- [#9](https://github.com/example/project/issues/9)\n`;
+		commit(dir, { "quest/README.md": `# Project\n\n${goal}`, "quest/m0/README.md": `# First\n\n${goal}` });
 		pull.baseRef = "stack";
 		git(dir, "switch", "-c", pull.baseRef);
 		pull.base = commit(dir, { [path]: quest });
@@ -785,24 +789,21 @@ describe("ready", () => {
 		},
 	);
 
-	test.each([
-		{ head: FORK },
-		{ base: FORK },
-		{ baseRef: "release" },
-		{ branch: "quest/other" },
-		{ body: "Fixes #9" },
-	])("refuses changed inputs %j before writing", async (change) => {
-		const pull = new FakePull();
-		pull.draft = true;
-		const reason = await refused(
-			finish(PR, null, pull.deps(), async () => {
-				Object.assign(pull, change);
-				return [];
-			}),
-		);
-		expect(reason).toContain("during quest check");
-		expect(pull.writes).toEqual([]);
-	});
+	test.each([{ head: FORK }, { base: FORK }, { baseRef: "release" }, { branch: "quest/other" }, { body: "Fixes #9" }])(
+		"refuses changed inputs %j before writing",
+		async (change) => {
+			const pull = new FakePull();
+			pull.draft = true;
+			const reason = await refused(
+				finish(PR, null, pull.deps(), async () => {
+					Object.assign(pull, change);
+					return [];
+				}),
+			);
+			expect(reason).toContain("during quest check");
+			expect(pull.writes).toEqual([]);
+		},
+	);
 
 	test("uses the latest body and draft state after checking", async () => {
 		const pull = new FakePull();
@@ -900,9 +901,11 @@ describe("merge --land", () => {
 			detailsUrl: `https://ci.example/${databaseId}`,
 			checkSuite: { databaseId: suite, app: { databaseId: 15368 } },
 		});
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		pull.checks = [run(1, "Tests (${{ matrix.os }})", "CANCELLED", 10), run(2, "Tests (macos-15)", "SUCCESS", 20)];
 		pull.runs = [{ id: 1, workflow_id: 7, check_suite_id: 10, run_started_at: "2026-11-12T23:42:53Z" }];
 		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 			"Tests (${{ matrix.os }})",
 		);
 		expect(pull.writes).toEqual([]);
@@ -1032,9 +1035,9 @@ describe("merge --land", () => {
 				},
 			};
 		};
-		expect(
-			await refused(land(PR, { sha: HEAD, method: "merge", direct: true, check: clean }, pull.deps())),
-		).toContain("Maintainer decision: late.");
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", direct: true, check: clean }, pull.deps()))).toContain(
+			"Maintainer decision: late.",
+		);
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -1166,9 +1169,7 @@ describe("merge --land", () => {
 			"its starter still holds",
 		);
 		pull.state = "MERGED";
-		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
-			"is merged",
-		);
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain("is merged");
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -1322,7 +1323,7 @@ describe("merge --land", () => {
 	});
 
 	for (const auto of [false, true])
-		test("merge queues a " + (auto ? "coordinator" : "manual") + " pick through an offline flush", async () => {
+		test(`merge queues a ${auto ? "coordinator" : "manual"} pick through an offline flush`, async () => {
 			const pull = new FakePull();
 			pull.queue = true;
 			pull.mergeState = "CLEAN";
@@ -1386,7 +1387,9 @@ describe("merge --land", () => {
 			let stdout = "";
 			expect(
 				await main(["merge", URL_, "--land", HEAD, "--direct"], {
-					stdout: (text) => void (stdout += text),
+					stdout: (text) => {
+						stdout += text;
+					},
 					stderr: () => undefined,
 				}),
 			).toBe(0);
@@ -1496,9 +1499,7 @@ describe("merge --land", () => {
 			];
 			for (const [methods, named, refusal] of cases) {
 				const pull = allowing(...methods);
-				expect(await refused(land(PR, { sha: HEAD, method: named, check: clean }, pull.deps()))).toContain(
-					refusal,
-				);
+				expect(await refused(land(PR, { sha: HEAD, method: named, check: clean }, pull.deps()))).toContain(refusal);
 				expect(pull.writes).toEqual([]);
 			}
 		});
@@ -1515,9 +1516,7 @@ describe("merge --land", () => {
 				gated.required = ["quest land"];
 				if (ruled) gated.rules = [{ type: "pull_request", parameters: { allowed_merge_methods: [...ruled] } }];
 				await land(PR, { sha: HEAD, check: clean }, gated.deps());
-				expect(gated.writes.at(-1)).toBe(
-					`enablePullRequestAutoMerge ${HEAD} ${signal} Quest-Land-Head: ${HEAD}`,
-				);
+				expect(gated.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} ${signal} Quest-Land-Head: ${HEAD}`);
 			}
 			const refusing = allowing("merge", "squash");
 			refusing.required = ["quest land"];
@@ -1597,10 +1596,7 @@ describe("merge --land", () => {
 				return "Pull request is in clean status";
 			};
 			await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
-			expect(pull.writes).toEqual([
-				`enablePullRequestAutoMerge ${HEAD} SQUASH`,
-				`mergePullRequest ${HEAD} SQUASH`,
-			]);
+			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} SQUASH`, `mergePullRequest ${HEAD} SQUASH`]);
 			expect(pull.reads).toBe(3); // The first read, the reread before landing, then one after refusal.
 			expect(pull.state).toBe("MERGED");
 		},
@@ -1690,7 +1686,12 @@ test("drops each Waiting section up to the next heading, whatever its line endin
 describe("arguments", () => {
 	async function cli(...args: string[]) {
 		let stderr = "";
-		const out: Output = { stdout: () => undefined, stderr: (text) => void (stderr += text) };
+		const out: Output = {
+			stdout: () => undefined,
+			stderr: (text) => {
+				stderr += text;
+			},
+		};
 		return { code: await main(args, out), stderr };
 	}
 
@@ -1718,7 +1719,13 @@ test("iterate and release exit 0 when stdout returns a value", async () => {
 	stubGlobal("fetch", pull.deps().fetch);
 	try {
 		let stdout = "";
-		const out = { stdout: (text: string) => ((stdout += text), true), stderr: () => true } as Output;
+		const out = {
+			stdout: (text: string) => {
+				stdout += text;
+				return true;
+			},
+			stderr: () => true,
+		} as Output;
 		expect(await main(["iterate", URL_], out)).toBe(0);
 		const token = stdout.trim();
 		expect(pull.labels).toEqual(["quest:active"]);
@@ -1784,10 +1791,7 @@ class Retirements {
 			return sha === undefined ? Response.json({}, { status: 404 }) : Response.json({ object: { sha } });
 		}
 		const tip = this.refs.get(Retirements.BRANCH);
-		if (
-			path === `/compare/main...${Retirements.BRANCH}` ||
-			(tip !== undefined && path === `/compare/main...${tip}`)
-		)
+		if (path === `/compare/main...${Retirements.BRANCH}` || (tip !== undefined && path === `/compare/main...${tip}`))
 			return Response.json({ files: this.files });
 		if (path === "/commits/main")
 			return Response.json({ sha: Retirements.TRUNK, commit: { tree: { sha: "2".repeat(40) } } });
@@ -2065,12 +2069,7 @@ describe("merge --land of a --base claim", () => {
 		pull.branch = Retirements.BRANCH;
 		const nested = "packages/app/quest/m0/example.md";
 		const backport = pull.backport.url;
-		pull.body = retirementBody(
-			`https://github.com/example/project/blob/main/${nested}`,
-			nested,
-			backport,
-			"release",
-		);
+		pull.body = retirementBody(`https://github.com/example/project/blob/main/${nested}`, nested, backport, "release");
 		const github = new Retirements(pull);
 		github.quest = nested;
 		github.others = ["packages/app/quest/README.md"];
@@ -2326,9 +2325,7 @@ describe("merge --land of a head changing a protected path", () => {
 		const pull = guarded();
 		review(pull, OLD);
 		pull.git = async (url) =>
-			url.pathname.includes("/git/commits/")
-				? Response.json({ message: "Not Found" }, { status: 404 })
-				: undefined;
+			url.pathname.includes("/git/commits/") ? Response.json({ message: "Not Found" }, { status: 404 }) : undefined;
 		expect(await refused(land_(pull))).toContain(
 			`since ${WHY}, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
 		);
@@ -2412,9 +2409,7 @@ describe("merge --land on a base that requires an approval the head lacks", () =
 		pull.queue = true;
 		pull.reviewDecision = "REVIEW_REQUIRED";
 		pull.beforeAutoMerge = () => "Pull request is in clean status";
-		expect(await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()))).toContain(
-			"GitHub refused to enqueue",
-		);
+		expect(await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()))).toContain("GitHub refused to enqueue");
 		// The refused attempt is all: no enqueue follows.
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});

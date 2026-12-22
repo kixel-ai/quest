@@ -1,9 +1,10 @@
 // Launch a program that receives credentials by absolute path, never from the
 // directory it runs in, on POSIX and native Windows alike.
+
+import { spawnSync } from "node:child_process";
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
 
 // The full Bun ambient types augment Node's globals, including the fetch API the CLI mocks in tests.
 declare const Bun: {
@@ -100,9 +101,7 @@ export function which(name: string, env: NodeJS.ProcessEnv): string | undefined 
 	const platform = process.platform;
 	const extensions =
 		platform === "win32"
-			? (variable(env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD")
-					.split(";")
-					.filter((ext) => LAUNCHABLE.test(ext))
+			? (variable(env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((ext) => LAUNCHABLE.test(ext))
 			: [""];
 	const found = findProgram(name, env, extensions);
 	return found === undefined ? undefined : realpathSync(found);
@@ -154,7 +153,7 @@ export function directProgram(
 ): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
 	if (process.platform !== "win32" || !BATCH.test(program)) return { file: program, args, env };
 	const unsupported = () =>
-		new Error(program + " is not a supported npm or pnpm reviewer shim; use the reviewer's native installer");
+		new Error(`${program} is not a supported npm or pnpm reviewer shim; use the reviewer's native installer`);
 	if (!/\.cmd$/i.test(program)) throw unsupported();
 	const text = readFileSync(program, "utf8")
 		.split(/\r?\n/)
@@ -199,7 +198,7 @@ export function directProgram(
 		node = found === undefined ? undefined : realpathSync(found);
 	}
 	if (node === undefined)
-		throw new Error(program + " needs node.exe; install Node.js or use the reviewer's native installer");
+		throw new Error(`${program} needs node.exe; install Node.js or use the reviewer's native installer`);
 	return { file: node, args: [...(nodeFlag === undefined ? [] : [nodeFlag]), target, ...args], env };
 }
 

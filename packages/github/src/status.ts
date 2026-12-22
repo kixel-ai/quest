@@ -1,24 +1,10 @@
 // A pull request's current state on GitHub, as facts for an agent to judge: what `quest status` prints.
-import {
-	actor,
-	array,
-	currentChecks,
-	GitHubReader,
-	type GitHubReadDependencies,
-	object,
-	type ObjectValue,
-	requirements,
-	string,
-	workflowKey,
-} from "./client";
-import { appOf, contextOutcome } from "./checks";
-import { enabledHead } from "./activity";
-import { EJECTED, LAND_CHECK } from "./land";
+
 import {
 	afkUnsure,
+	type Check,
 	handBackWaits,
 	idleReason,
-	type Check,
 	type PullRequest,
 	type Reaction,
 	type Repository,
@@ -27,20 +13,35 @@ import {
 	type Status,
 	type Thread,
 } from "@kixel-ai/quest-core";
+import { enabledHead } from "./activity";
+import { eachPull } from "./batch";
+import { appOf, contextOutcome } from "./checks";
+import {
+	actor,
+	array,
+	currentChecks,
+	type GitHubReadDependencies,
+	GitHubReader,
+	type ObjectValue,
+	object,
+	requirements,
+	string,
+	workflowKey,
+} from "./client";
 import { abandoned, ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
 import { IDLE_FIELDS, idleSince } from "./idle";
-import { eachPull } from "./batch";
-import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
+import { EJECTED, LAND_CHECK } from "./land";
 import { login } from "./online-review";
 import {
 	attestsLock,
 	countedReview,
+	passExempt,
 	type ReviewStatus,
 	reviewStatuses,
 	reviewStatusesOf,
-	passExempt,
 	securityPass,
 } from "./review-trust";
+import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
 
 /** Timeline items that end landing: merge-queue removals, disabled auto-merge, and `quest-land` ejection comments. */
 export const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
@@ -187,8 +188,7 @@ export async function pullRequestStatus(
 		else if (current.headRefOid !== first.headRefOid)
 			throw new Error("the PR head changed while reading its pages; rerun quest status");
 		const commit = object(object(array(object(current.commits).nodes)[0]).commit);
-		if (commit.oid !== current.headRefOid)
-			throw new Error("the PR head changed during the query; rerun quest status");
+		if (commit.oid !== current.headRefOid) throw new Error("the PR head changed during the query; rerun quest status");
 		rollup = commit.statusCheckRollup === null ? null : object(commit.statusCheckRollup);
 		if (cursors.checks !== undefined) {
 			if (rollup === null) cursors.checks = undefined;
@@ -272,9 +272,7 @@ export async function pullRequestStatus(
 	}
 	if (status.state === "open") {
 		const [ended] =
-			fresh && known.abandoned !== undefined
-				? [known.abandoned]
-				: await abandoned([ownership.held], deps.holdEnds);
+			fresh && known.abandoned !== undefined ? [known.abandoned] : await abandoned([ownership.held], deps.holdEnds);
 		status.idleSince = idleSince(first!);
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
 		status.idleReason = idleReason({
@@ -317,10 +315,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 		const numbers = pulls
 			.filter((each) => `${each.owner}/${each.repo}`.toLowerCase() === key)
 			.map((each) => each.number);
-		signals.set(
-			key,
-			await readSignals(github, pull, [...new Set(numbers)], undefined, { unreadable: "contributor" }),
-		);
+		signals.set(key, await readSignals(github, pull, [...new Set(numbers)], undefined, { unreadable: "contributor" }));
 	}
 	const required = new Map<string, Promise<Needs>>();
 	const access = new Map<string, Promise<Author | null>>();
@@ -399,8 +394,7 @@ export function unreported(found: Reported[], needs: Needs): string[] {
 	return [
 		...needs.checks
 			.filter(
-				(need) =>
-					!found.some((entry) => entry.name === need.name && (need.app === null || entry.app === need.app)),
+				(need) => !found.some((entry) => entry.name === need.name && (need.app === null || entry.app === need.app)),
 			)
 			.map((need) => (need.app === null ? need.name : `${need.name} (from app ${need.app})`)),
 		...needs.workflows.filter((key) => !found.some((entry) => entry.workflow === key)),

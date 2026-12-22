@@ -18,10 +18,7 @@ declare const Bun: {
 		fetch(
 			request: Request,
 			server: {
-				upgrade(
-					request: Request,
-					options: { headers: Record<string, string>; data: { protocol: string } },
-				): boolean;
+				upgrade(request: Request, options: { headers: Record<string, string>; data: { protocol: string } }): boolean;
 			},
 		): Response | undefined;
 		websocket: {

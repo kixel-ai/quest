@@ -7,8 +7,9 @@
 // only where it is one of the fixed `VERBS`. Any other word read as one, such as a password a misread
 // here-document or quote gave, becomes `?` or is left out, so a misreading costs the audit detail, never a secret.
 
-import { programName, shellScript, unwrap } from "./wrappers";
 import { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
+import { programName, shellScript, unwrap } from "./wrappers";
+
 export { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
 
 /** A program's name: a path's last part, short and of plain characters, or `?` for one written otherwise. */
@@ -277,7 +278,7 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 	const substitute = (from: number, close: number) => {
 		const stop = close === -1 ? n : close;
 		commands.push(...simpleCommands(script.slice(from, stop), offset + from, true));
-		word = (word ?? "") + "\0";
+		word = `${word ?? ""}\0`;
 		i = stop + 1;
 	};
 	/** Read a quoted or plain word from `i` with no command structure, as a redirection's target. */
@@ -377,7 +378,7 @@ export function simpleCommands(script: string, offset = 0, nested = false): Simp
 		} else if (c === "$" && script.startsWith("((", i + 1)) {
 			// Arithmetic runs no program.
 			const close = script.indexOf("))", i + 3);
-			word = (word ?? "") + "\0";
+			word = `${word ?? ""}\0`;
 			i = close === -1 ? n : close + 2;
 		} else if (c === "$" && script[i + 1] === "(") {
 			substitute(i + 2, closing(script, i + 2));

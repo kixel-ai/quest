@@ -6,15 +6,15 @@ import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, s
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Repository } from "@kixel-ai/quest-core";
-import { type Remote, githubRepository, readRemote, remoteRepository } from "./github";
-import { RECOMMENDED, checkoutRoot } from "./rules";
+import { githubRepository, type Remote, readRemote, remoteRepository } from "./github";
+import { checkoutRoot, RECOMMENDED } from "./rules";
 
 /**
  * Visit each line of the file at `path`, reading it in bounded chunks since logs reach gigabytes. The last line is
  * marked incomplete when no newline ends it, as while its session is still writing it. Reading stops once `visit`
  * returns false.
  */
-export function eachLine(path: string, visit: (line: string, complete: boolean) => boolean | void): void {
+export function eachLine(path: string, visit: (line: string, complete: boolean) => boolean | undefined): void {
 	const fd = openSync(path, "r");
 	try {
 		const chunk = Buffer.alloc(1 << 22);
@@ -337,8 +337,7 @@ export function readClaudeMessages(
 		const content = (record.message as { content?: unknown } | undefined)?.content;
 		if (record.type === "assistant" && Array.isArray(content)) {
 			for (const block of content) {
-				if (block?.type !== "tool_use" || block.name !== "AskUserQuestion" || typeof block.id !== "string")
-					continue;
+				if (block?.type !== "tool_use" || block.name !== "AskUserQuestion" || typeof block.id !== "string") continue;
 				const start = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
 				if (Number.isNaN(start)) throw new Error(`${path} has a question without a timestamp`);
 				starts.set(block.id, start);
@@ -363,9 +362,7 @@ export function readClaudeMessages(
 		if (asked) {
 			const ids = Array.isArray(content)
 				? content.flatMap((block) =>
-						block?.type === "tool_result" && typeof block.tool_use_id === "string"
-							? [block.tool_use_id as string]
-							: [],
+						block?.type === "tool_result" && typeof block.tool_use_id === "string" ? [block.tool_use_id as string] : [],
 					)
 				: [];
 			const dialogId = ids.length === 1 ? ids[0]! : (ids.find((id) => starts.has(id)) ?? null);
@@ -375,9 +372,7 @@ export function readClaudeMessages(
 			if (typeof answers !== "object" || answers === null)
 				throw new Error(`${path} has answers in a shape quest does not know`);
 			for (const [questionIndex, q] of (result!.questions as Record<string, unknown>[]).entries()) {
-				const options = Array.isArray(q?.options)
-					? q.options.map((o) => (o as { label?: unknown })?.label)
-					: null;
+				const options = Array.isArray(q?.options) ? q.options.map((o) => (o as { label?: unknown })?.label) : null;
 				if (typeof q?.question !== "string" || !options?.every((o): o is string => typeof o === "string"))
 					throw new Error(`${path} has a question in a shape quest does not know`);
 				const given = answers[q.question];
@@ -565,13 +560,7 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 				if (!Array.isArray(picked) || !picked.every((p) => typeof p === "string"))
 					throw new Error(`${path} has a Codex answer in a shape quest does not know`);
 				entries.push(
-					answer(
-						{ ...base, skill, questionIndex, dialogId, askedAt },
-						q.question,
-						q.header,
-						q.options,
-						picked,
-					),
+					answer({ ...base, skill, questionIndex, dialogId, askedAt }, q.question, q.header, q.options, picked),
 				);
 			}
 			return;
@@ -606,9 +595,7 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			const kinds = meta?.content_item_kinds;
 			if (!Array.isArray(kinds) || kinds.length === 0 || kinds.includes("unknown")) {
 				if (Array.isArray(kinds) && kinds.length > 0 && kinds.every((kind) => kind === "unknown")) return;
-				throw new Error(
-					`${path} has a user turn without Codex's provenance, so typed text cannot be told apart`,
-				);
+				throw new Error(`${path} has a user turn without Codex's provenance, so typed text cannot be told apart`);
 			}
 			sources = kinds.map((kind) => {
 				if (kind === "user.text") return "user";
@@ -641,8 +628,7 @@ export function codexSkill(text: string): string | null {
 /** Whether a Codex version predates 0.162, the first seen to mark who wrote each part of a user turn. */
 function writesNoProvenance(version: unknown): boolean {
 	const [major, minor] =
-		/^(\d+)\.(\d+)\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version))?.slice(1, 3).map(Number) ??
-		[];
+		/^(\d+)\.(\d+)\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version))?.slice(1, 3).map(Number) ?? [];
 	return major === 0 && minor !== undefined && minor < 162;
 }
 
@@ -707,9 +693,7 @@ export function readT3Messages(path: string, since: number, repositories: Reposi
 				throw new Error(`T3 Code message ${row.id} names an unknown sender: ${String(payload.createdBy)}`);
 			if (payload.creationSource === "server" || payload.scheduledTaskId !== undefined) return [];
 			if (payload.creationSource !== "web" && payload.creationSource !== "mobile")
-				throw new Error(
-					`T3 Code message ${row.id} comes from an unknown client: ${String(payload.creationSource)}`,
-				);
+				throw new Error(`T3 Code message ${row.id} comes from an unknown client: ${String(payload.creationSource)}`);
 			if (typeof payload.text !== "string") throw new Error(`T3 Code message ${row.id} has no text`);
 			if (row.root === null) throw new Error(`T3 Code message ${row.id} belongs to no project`);
 			const native = row.provider === null ? null : (JSON.parse(row.provider) as Record<string, unknown>);
@@ -870,12 +854,7 @@ function readT3Projects(path: string): Map<string, T3Project> {
 		return new Map(
 			rows.flatMap((row) =>
 				typeof row.session === "string"
-					? [
-							[
-								row.session,
-								{ root: row.root, worktree: typeof row.worktree === "string" ? row.worktree : null },
-							],
-						]
+					? [[row.session, { root: row.root, worktree: typeof row.worktree === "string" ? row.worktree : null }]]
 					: [],
 			),
 		);

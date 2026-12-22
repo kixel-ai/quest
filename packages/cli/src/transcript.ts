@@ -1,5 +1,5 @@
-import { codexCall, FORK_COPY } from "./posted";
 import { simpleCommands, unwrap } from "@kixel-ai/quest-core";
+import { codexCall, FORK_COPY } from "./posted";
 // What a session's own transcript on this host adds to its record: the quest skills it ran in order, which give its
 // role, along with turn and question timings. No prompt or reply text leaves this module.
 import { CODEX_ASK, claudeSkill, codexReplies, codexSkill, eachLine, parseLine } from "./transcript-parse";
@@ -88,8 +88,7 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		const delegate = line.includes("delegate_task");
 		const user = /"type"\s*:\s*"user"/.test(line);
 		const stop = line.includes('"stop_hook_summary"');
-		const prior =
-			ask || delegate || line.includes("Base directory for this skill") || line.includes('"tool_use_id"');
+		const prior = ask || delegate || line.includes("Base directory for this skill") || line.includes('"tool_use_id"');
 		if (!user && !stop && !prior) return;
 		const record = parseLine(
 			path,
@@ -307,8 +306,7 @@ function readCodex(path: string, facts: TranscriptFacts, charged: Set<string>, w
 			}
 			for (const command of commands) {
 				if (!command.includes("quest")) continue;
-				for (const { argv } of simpleCommands(command))
-					unwrap(argv, { quest: (args) => addQuestCommand(facts, args) });
+				for (const { argv } of simpleCommands(command)) unwrap(argv, { quest: (args) => addQuestCommand(facts, args) });
 			}
 			return;
 		}
@@ -328,8 +326,9 @@ function readCodex(path: string, facts: TranscriptFacts, charged: Set<string>, w
 		}
 		if (item.role !== "user" || !Array.isArray(item.content)) return;
 		const sources = (
-			(item.internal_chat_message_metadata_passthrough as Record<string, unknown> | undefined)
-				?.content_item_metadata as unknown[] | undefined
+			(item.internal_chat_message_metadata_passthrough as Record<string, unknown> | undefined)?.content_item_metadata as
+				| unknown[]
+				| undefined
 		)?.map((each) => (each as { provenance?: { type?: unknown } } | null)?.provenance?.type);
 		(item.content as Record<string, unknown>[]).forEach((part, i) => {
 			if (typeof part?.text !== "string") return;
@@ -369,8 +368,7 @@ function unwrapAgyArg(value: unknown): string | null {
  */
 function readAgy(path: string, facts: TranscriptFacts): void {
 	eachLine(path, (line, complete) => {
-		if (!line.includes('"tool_calls"') || (!line.includes("quest skill") && !line.includes("delegate_task")))
-			return;
+		if (!line.includes('"tool_calls"') || (!line.includes("quest skill") && !line.includes("delegate_task"))) return;
 		const record = parseLine(path, line, complete);
 		const calls = record?.tool_calls;
 		if (!Array.isArray(calls)) return;

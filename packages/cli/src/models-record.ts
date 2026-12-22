@@ -1,7 +1,7 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
 import { SIZES } from "@kixel-ai/quest-core";
-import { ADVICE, ARM_NAMES, type Arm, WRITER_MODELS, REVIEWS, WRITERS } from "./models";
+import { ADVICE, ARM_NAMES, type Arm, REVIEWS, WRITER_MODELS, WRITERS } from "./models";
 
 const SECTION = /^## Models[ \t]*\r?$/m;
 
@@ -127,7 +127,7 @@ export function implementer(item: string): Implementer | null {
 	if (notes) rest = rest.slice(0, notes.index);
 	const parts = rest.split(/,\s*/).map((part) => part.trim());
 	if (parts.length > 3) return null;
-	const listed = notes?.[1]!.split(/,\s*/) ?? [];
+	const listed = notes ? notes[1]!.split(/,\s*/) : [];
 	const labeled = (label: string) =>
 		listed
 			.find((each) => each.startsWith(`${label} `))

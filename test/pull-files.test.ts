@@ -1,8 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-
-import type { HeldPull, PullFiles } from "../packages/core/src";
 import { discoveryEnv } from "../packages/cli/src/git";
-import { type Output, main } from "../packages/cli/src/main";
+import { main, type Output } from "../packages/cli/src/main";
+import type { HeldPull, PullFiles } from "../packages/core/src";
 import type { GitHub } from "../packages/github/src/client";
 import { openPullFiles } from "../packages/github/src/files";
 import { configure, initRepository, tempDir } from "./fixture";
@@ -21,7 +20,14 @@ afterEach(() => {
 async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 	let stdout = "";
 	let stderr = "";
-	const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+	const out: Output = {
+		stdout: (text) => {
+			stdout += text;
+		},
+		stderr: (text) => {
+			stderr += text;
+		},
+	};
 	const code = await main(args, out);
 	return { code, stdout, stderr };
 }
@@ -325,13 +331,7 @@ describe("GitHub's files", () => {
 				{ repositoryId: 1, number: 3, key: "claim3", login: "agent" },
 			],
 		]);
-		expect(pulls.map(({ idleReason }) => idleReason)).toEqual([
-			"abandoned",
-			"held",
-			"abandoned",
-			"held",
-			"actionable",
-		]);
+		expect(pulls.map(({ idleReason }) => idleReason)).toEqual(["abandoned", "held", "abandoned", "held", "actionable"]);
 	});
 
 	test("reads each PR's triage state from the same sweep", async () => {
@@ -545,8 +545,7 @@ describe("GitHub's files", () => {
 		const github = {
 			graphql: async (query: string, variables: { number?: number }) => {
 				expect(query).toContain("baseRefOid");
-				if (variables.number === 4)
-					return { repository: { pullRequest: node(4, [["fresh", "ADDED"]], false, live) } };
+				if (variables.number === 4) return { repository: { pullRequest: node(4, [["fresh", "ADDED"]], false, live) } };
 				return one(node(9, [["small", "ADDED"]]), node(4, [], true)).graphql(query, variables);
 			},
 			all: async () => Array.from({ length: count }, (_, i) => ({ filename: `rest${i}` })),

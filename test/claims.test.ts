@@ -1,13 +1,13 @@
-import { collaborator, collaboratorPermission } from "./collaborator";
 import { expect, test } from "bun:test";
 import { destination } from "../packages/cli/src/claims";
-import { permission } from "../packages/github/src/permission";
 import { skipped } from "../packages/cli/src/start";
 import { type Claim, type OpenPull, retirement } from "../packages/core/src";
 import { GitHub, type GitHubDependencies, held } from "../packages/github/src";
-import { QUEUE_APP, landedComment, landedHeads, landedMarker } from "../packages/github/src/claims";
-import { QUEUE_CHECK } from "../packages/github/src/land";
+import { landedComment, landedHeads, landedMarker, QUEUE_APP } from "../packages/github/src/claims";
 import type { ObjectValue } from "../packages/github/src/client";
+import { QUEUE_CHECK } from "../packages/github/src/land";
+import { permission } from "../packages/github/src/permission";
+import { collaborator, collaboratorPermission } from "./collaborator";
 
 const upstream = { owner: "example", repo: "project" };
 const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });
@@ -45,9 +45,7 @@ function github(world: {
 			const name = `${owner}/${repo}`;
 			if (rest.length === 0) return Response.json({ default_branch: "main" });
 			if (rest.join("/") === "git/matching-refs/heads/quest/")
-				return Response.json(
-					Object.entries(world.refs[name] ?? {}).map(([ref, sha]) => ({ ref, object: { sha } })),
-				);
+				return Response.json(Object.entries(world.refs[name] ?? {}).map(([ref, sha]) => ({ ref, object: { sha } })));
 			return new Response("not found", { status: 404 });
 		},
 	};
@@ -289,16 +287,14 @@ test("a closed PR counts as landed only on the queue App's marker at the head it
 				return result({
 					object: {
 						statusCheckRollup: {
-							contexts: page(
-								queueChecks.map((slug) => ({ name: QUEUE_CHECK, checkSuite: { app: { slug } } })),
-							),
+							contexts: page(queueChecks.map((slug) => ({ name: QUEUE_CHECK, checkSuite: { app: { slug } } }))),
 						},
 					},
 				});
 			if (query.includes("LandingBase") && variables.base === "refs/heads/main")
 				return result({
 					ref: {
-						compare: onBase.has(variables.commit + "...main")
+						compare: onBase.has(`${variables.commit}...main`)
 							? { status: "BEHIND", headTarget: { oid: commit } }
 							: null,
 					},

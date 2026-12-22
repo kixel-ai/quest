@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { type HostReading, type HostSource, type HostSnapshot, parseHostSnapshot } from "@kixel-ai/quest-protocol/host";
+import { type HostReading, type HostSnapshot, type HostSource, parseHostSnapshot } from "@kixel-ai/quest-protocol/host";
 import type { Config } from "./config";
 import { scrape } from "./exporter";
 import * as native from "./native";
@@ -20,7 +20,7 @@ export function sampler(config: Config, signal: AbortSignal) {
 	const boot = opaque("boot");
 	let sample = 0;
 	// Include the actual configured device, even when a deployment reassigns a public alias.
-	const deviceEpoch = (device: string) => opaque("device:" + device);
+	const deviceEpoch = (device: string) => opaque(`device:${device}`);
 	const previous = new Map<string, HostSource>();
 	return async (): Promise<HostSnapshot> => {
 		// A correction can also happen between two reads of the same frame.
@@ -33,7 +33,7 @@ export function sampler(config: Config, signal: AbortSignal) {
 		const cache = config.cache && scrape(config.cache, signal);
 		const tasks: Promise<HostSource>[] = [];
 		function source(kind: HostSource["kind"], id: string, read: Read) {
-			const key = kind + ":" + id;
+			const key = `${kind}:${id}`;
 			const last = previous.get(key)?.observation ?? null;
 			async function observe(): Promise<HostSource> {
 				try {
@@ -51,15 +51,15 @@ export function sampler(config: Config, signal: AbortSignal) {
 		}
 		// A device name may be reused before reboot. Keep its suffix through subsequent scrapes.
 		function epoch(kind: "disk" | "network" | "cache", id: string, a: number, b: number, base: string) {
-			const old = previous.get(kind + ":" + id)?.observation?.reading;
-			if (!old || old.kind !== kind || !(old.epoch === base || old.epoch.startsWith(base + ":"))) return base;
+			const old = previous.get(`${kind}:${id}`)?.observation?.reading;
+			if (!old || old.kind !== kind || !(old.epoch === base || old.epoch.startsWith(`${base}:`))) return base;
 			const [x, y] =
 				old.kind === "disk"
 					? [old.readBytes, old.writtenBytes]
 					: old.kind === "network"
 						? [old.receivedBytes, old.sentBytes]
 						: [old.lookupHits, old.lookupMisses];
-			return a < x || b < y ? base + ":" + randomUUID() : old.epoch;
+			return a < x || b < y ? `${base}:${randomUUID()}` : old.epoch;
 		}
 		source("cpu", "host", async () => (node ? (await node).cpu(boot) : native.cpu(boot)));
 		source("memory", "host", async () => {
@@ -123,9 +123,7 @@ export function sampler(config: Config, signal: AbortSignal) {
 				lookupHits,
 				lookupMisses,
 				epoch:
-					start === undefined
-						? epoch("cache", "server", lookupHits, lookupMisses, incarnation)
-						: "process:" + start,
+					start === undefined ? epoch("cache", "server", lookupHits, lookupMisses, incarnation) : `process:${start}`,
 			};
 		});
 		source("ci", "work", () => native.workload(config.cgroup, opaque));
@@ -136,7 +134,7 @@ export function sampler(config: Config, signal: AbortSignal) {
 				node ? (await node).service(service) : { kind: "service", state: "unchecked" },
 			);
 		const sources = await Promise.all(tasks);
-		for (const source of sources) previous.set(source.kind + ":" + source.id, source);
+		for (const source of sources) previous.set(`${source.kind}:${source.id}`, source);
 		return parseHostSnapshot({
 			version: 1,
 			scope: config.scope,

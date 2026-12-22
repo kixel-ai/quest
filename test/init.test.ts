@@ -1,12 +1,14 @@
 import { spawnSync } from "node:child_process";
+
 // `quest init` and `quest uninstall` in temporary repositories.
 
+import { expect, test } from "bun:test";
 import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	readFileSync,
 	readdirSync,
+	readFileSync,
 	readlinkSync,
 	rmSync,
 	symlinkSync,
@@ -14,10 +16,8 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
-import { expect, test } from "bun:test";
-
 import { CONTEXT_LIMIT, hook } from "../packages/cli/src/hooks";
-import { REFERENCE_LINE, init, stubFindings, uninstall } from "../packages/cli/src/setup";
+import { init, REFERENCE_LINE, stubFindings, uninstall } from "../packages/cli/src/setup";
 import { CONTEXT, SKILLS } from "../packages/cli/src/skills";
 import { tempDir } from "./fixture";
 
@@ -366,10 +366,7 @@ for (const [layout, link] of [
 		"a linked SKILL.md",
 		(dir: string) => {
 			mkdirSync(join(dir, ".agents/skills/quest-import"));
-			symlinkSync(
-				"../../../.claude/skills/quest-import/SKILL.md",
-				join(dir, ".agents/skills/quest-import/SKILL.md"),
-			);
+			symlinkSync("../../../.claude/skills/quest-import/SKILL.md", join(dir, ".agents/skills/quest-import/SKILL.md"));
 		},
 	],
 ] as const)

@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { onProcessEnd } from "../../../test/teardown";
+import { DATABASE, migrate, READONLY_USER } from "../src/migrate";
 import { type Connection, exec } from "../src/shared/clickhouse";
-import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 
 /** A running server, and how to stop it. */
 export interface TestServer {
@@ -36,8 +36,7 @@ async function phase<T>(name: string, log: () => string, work: () => Promise<T>)
 		return await work();
 	} finally {
 		clearTimeout(timer);
-		if (reported)
-			console.error(`ClickHouse setup: ${name} ended after ${Math.round(performance.now() - started)}ms`);
+		if (reported) console.error(`ClickHouse setup: ${name} ended after ${Math.round(performance.now() - started)}ms`);
 	}
 }
 
@@ -135,9 +134,7 @@ export async function startClickHouse(): Promise<TestServer> {
 					reject(new Error(`clickhouse did not start (the dev shell provides it): ${error.message}`));
 				});
 				// On close, once the streams are read, so the error carries the whole log.
-				child.once("close", (code) =>
-					reject(new Error(`clickhouse exited with ${code} before it was ready:\n${log}`)),
-				);
+				child.once("close", (code) => reject(new Error(`clickhouse exited with ${code} before it was ready:\n${log}`)));
 				// The console log goes to stderr. Both streams are read to the end, so a full pipe never blocks the server.
 				const read = (chunk: Buffer) => {
 					log += chunk.toString();

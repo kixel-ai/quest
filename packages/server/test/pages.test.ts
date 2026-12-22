@@ -1,13 +1,13 @@
 import { beforeAll, expect, test } from "bun:test";
+import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { pages } from "../dashboards/pages";
 import { queries } from "../dashboards/queries";
-import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { dashboard } from "../dashboards/server";
-import { sharedClickHouse, concurrent } from "./clickhouse";
+import { type Connection, insert, rows } from "../src/shared/clickhouse";
+import { issueEvent, seedIssues } from "../src/shared/issues";
+import { concurrent, sharedClickHouse } from "./clickhouse";
 import { populate, syntheticWriter } from "./fixture";
-import { seedIssues, issueEvent } from "../src/shared/issues";
-import { admit, breakage, iso, pull, repositoryId, reviewRun, round, session, snapshot, DAY } from "./seed";
-import { insert, rows, type Connection } from "../src/shared/clickhouse";
+import { admit, breakage, DAY, iso, pull, repositoryId, reviewRun, round, session, snapshot } from "./seed";
 
 let db: Connection;
 let at = Date.now();
@@ -26,7 +26,7 @@ beforeAll(async () => {
 	);
 });
 async function get<Row = { cpu_hours: number }>(path: string) {
-	const res = await site(new Request("http://dashboard" + path));
+	const res = await site(new Request(`http://dashboard${path}`));
 	expect(res.status, path).toBe(200);
 	return (await res.json()) as {
 		data: Record<string, unknown[]> & {
@@ -36,12 +36,11 @@ async function get<Row = { cpu_hours: number }>(path: string) {
 		rows: Row[];
 	};
 }
-const pathFor = (name: string) => "/dashboard/" + name + (name === "project" ? "?repo=" + repository : "");
+const pathFor = (name: string) => `/dashboard/${name}${name === "project" ? `?repo=${repository}` : ""}`;
 test("every tab reads a populated store as the restricted reader", async () => {
 	for (const name of Object.keys(pages)) {
 		const { data } = await get(pathFor(name));
-		for (const key of Object.keys(pages[name as keyof typeof pages]))
-			expect(Array.isArray(data[key]), key).toBe(true);
+		for (const key of Object.keys(pages[name as keyof typeof pages])) expect(Array.isArray(data[key]), key).toBe(true);
 		if (name === "attention" || name === "projects") {
 			expect(data.quests).toBeUndefined();
 			expect(data.repoSummary).toHaveLength(4);
@@ -87,7 +86,7 @@ test("every tab reads a populated store as the restricted reader", async () => {
 test("every report accepts its named filters and the default window", async () => {
 	await concurrent(Object.keys(queries), 3, async (name) => {
 		const filter = queries[name as keyof typeof queries].sql.includes("{pr:") ? "?repo=kixel-ai%2Fquest&pr=1" : "";
-		const result = await get("/reports/" + name + filter);
+		const result = await get(`/reports/${name}${filter}`);
 		expect(result.rows.length).toBeLessThanOrEqual(100);
 	});
 	const result = await get("/reports/hostCommands?days=7");
@@ -96,10 +95,8 @@ test("every report accepts its named filters and the default window", async () =
 		"SELECT sum(cpu_ms)/3600000 hours FROM host_gate_runs FINAL WHERE start BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)",
 	);
 	expect(source[0]!.hours).toBeGreaterThan(0);
-	expect(result.rows.reduce((n: number, x: { cpu_hours: number }) => n + x.cpu_hours, 0)).toBeCloseTo(
-		source[0]!.hours,
-	);
-	expect((await get("/reports/pulls?repo=" + encodeURIComponent("x' OR 1=1 --"))).rows).toEqual([]);
+	expect(result.rows.reduce((n: number, x: { cpu_hours: number }) => n + x.cpu_hours, 0)).toBeCloseTo(source[0]!.hours);
+	expect((await get(`/reports/pulls?repo=${encodeURIComponent("x' OR 1=1 --")}`)).rows).toEqual([]);
 });
 test("an empty listing, issue edits, late webhooks and PRs remain distinct across refreshes", async () => {
 	const start = new Date(at).toISOString();
@@ -144,7 +141,7 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 		seats.map(([start, end], i) =>
 			session({
 				repository,
-				session: "timeline-" + i,
+				session: `timeline-${i}`,
 				harness: "codex",
 				role: "reviewing",
 				pulls: i ? [] : [42],
@@ -156,7 +153,7 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 	await insert(
 		db,
 		"review_rounds",
-		seats.map((_, i) => round({ ...key, session: "timeline-" + i, seat: i ? "second" : "pick", findings: 2 })),
+		seats.map((_, i) => round({ ...key, session: `timeline-${i}`, seat: i ? "second" : "pick", findings: 2 })),
 	);
 	await insert(db, "review_runs", [reviewRun(key)]);
 	await insert(db, "host_gate_runs", [
@@ -193,7 +190,7 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 		{ ...key, repository: "other/repo", at: time(1) },
 		{ ...key, number: 43, at: time(2) },
 	]);
-	const report = (name: string) => "/reports/" + name + "?repo=" + repo + "&pr=42";
+	const report = (name: string) => `/reports/${name}?repo=${repo}&pr=42`;
 	for (const name of ["prLifecycle", "prWaits"])
 		expect((await get(report(name))).rows[0]).toMatchObject({
 			review_ms: 85,
@@ -205,7 +202,7 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 	const first = await get<Event>(report("prTimeline"));
 	expect(first.rows).toHaveLength(100);
 	expect(first.more).toBe(true);
-	const last = await get<Event>(report("prTimeline") + "&offset=100");
+	const last = await get<Event>(`${report("prTimeline")}&offset=100`);
 	expect(last.more).toBe(false);
 	const events = [...first.rows, ...last.rows];
 	expect(events.map((x) => x.kind)).toEqual([
@@ -237,7 +234,7 @@ test("Project detail summarizes untriaged issues and GitHub merge flags under th
 	await insert(db, "pulls", [pull({ repository: old, number: 12, auto_merge: false, merge_queue: true })]);
 	await insert(db, "repository_names", [{ repository_id, name: r, at: iso(at), source: "repository.renamed" }]);
 	at += 60_000;
-	const { data } = await get("/dashboard/project?repo=" + encodeURIComponent(r));
+	const { data } = await get(`/dashboard/project?repo=${encodeURIComponent(r)}`);
 	expect(data.repoSummary).toEqual([expect.objectContaining({ r, imports: 1, merging: 1, ready: 0, draft: 0 })]);
 });
 
@@ -343,7 +340,7 @@ test("attention separates hand-backs and merge picks from queued work", async ()
 			maintainer_waiting: 2,
 		}),
 	);
-	const path = "/dashboard/project?repo=" + repository;
+	const path = `/dashboard/project?repo=${repository}`;
 	const detail = (await get(path)).data;
 	expect(detail.repoSummary).toEqual([expect.objectContaining({ r: repository, draft: 2, ready: 3, merging: 4 })]);
 	await insert(db, "pulls", [pull({ repository, number: 10 })]);
@@ -361,7 +358,7 @@ test("weekly spend summarizes closed-unmerged PRs across repositories", async ()
 	);
 	await insert(db, "pulls", [
 		...Array.from({ length: 500 }, (_, i) =>
-			pull({ repository: "weekly/merged" + i, state: "merged", merged_at: ended }),
+			pull({ repository: `weekly/merged${i}`, state: "merged", merged_at: ended }),
 		),
 		pull({ repository, state: "closed", closed_at: ended }),
 	]);
@@ -418,10 +415,10 @@ test("System links keep their repository when another project takes its name", a
 	expect(ci.ci).toContainEqual(expect.objectContaining({ w: "ops", r: "ops/current", n: 3, f: 3 }));
 	expect(ci.ci).not.toContainEqual(expect.objectContaining({ w: "ops", r: old }));
 
-	const filter = "?days=7&repo=" + encodeURIComponent(old);
-	expect((await get("/reports/ciRuns" + filter)).rows).toContainEqual(expect.objectContaining({ runs: 4 }));
+	const filter = `?days=7&repo=${encodeURIComponent(old)}`;
+	expect((await get(`/reports/ciRuns${filter}`)).rows).toContainEqual(expect.objectContaining({ runs: 4 }));
 	for (const report of ["hostCommands", "hostWaits"]) {
-		expect((await get("/reports/" + report + filter)).rows).toContainEqual(
+		expect((await get(`/reports/${report}${filter}`)).rows).toContainEqual(
 			expect.objectContaining({ host: caller.host }),
 		);
 	}

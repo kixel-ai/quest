@@ -91,8 +91,7 @@ export function readPrivateJson(path: string): unknown {
 		if (process.platform !== "win32") {
 			const stat = fstatSync(fd);
 			if (stat.uid !== process.getuid?.()) throw new Error(`${path} is owned by another user`);
-			if ((stat.mode & 0o077) !== 0)
-				throw new Error(`${path} is accessible by other users; run \`chmod 600 ${path}\``);
+			if ((stat.mode & 0o077) !== 0) throw new Error(`${path} is accessible by other users; run \`chmod 600 ${path}\``);
 		}
 		// PowerShell 5.1 writes UTF-8 with a byte-order mark.
 		text = readFileSync(fd, "utf8").replace(/^\uFEFF/, "");

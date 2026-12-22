@@ -1,21 +1,19 @@
-import { postedProgress, progressSql } from "../../cli/src/review-progress";
-import { ciPost as questCiPost } from "../../cli/src/ci-post";
-import { heartbeat } from "../../cli/src/send";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
-
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { INGEST } from "@kixel-ai/quest-core";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
+import { ciPost as questCiPost } from "../../cli/src/ci-post";
+import { postedProgress, progressSql } from "../../cli/src/review-progress";
+import { heartbeat } from "../../cli/src/send";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
 import { ISSUER, verifier } from "../src/oidc";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { admit, repositoryId } from "./seed";
 
@@ -209,9 +207,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		complete: false,
 		host: "laptop",
 		start: "2030-03-04 11:30:00.000",
-		waits: [
-			{ kind: "pull", start: "2030-03-04 12:20:00.000", end: "2030-03-04 12:25:00.000", until: "checks:passed" },
-		],
+		waits: [{ kind: "pull", start: "2030-03-04 12:20:00.000", end: "2030-03-04 12:25:00.000", until: "checks:passed" }],
 	});
 	expect(JSON.parse(session!.raw as string)).toEqual(record());
 	expect(await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM v_breakages")).toEqual([
@@ -533,9 +529,7 @@ describe("hold owners", () => {
 			[QUEUE_TOKEN, { session: "b", at: iso(NOW + 3000) }],
 		];
 		const orders = (items: number[]): number[][] =>
-			items.length === 0
-				? [[]]
-				: items.flatMap((i) => orders(items.filter((j) => j !== i)).map((o) => [i, ...o]));
+			items.length === 0 ? [[]] : items.flatMap((i) => orders(items.filter((j) => j !== i)).map((o) => [i, ...o]));
 		const all = orders([0, 1, 2, 3]);
 		for (const order of all)
 			for (const i of [...order, order[0]!]) {
@@ -830,9 +824,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		runs: [{ ...seated("resolved", 500, ["dismissed"]), outcome: "findings accepted", status: "SC_resolved" }],
 		outcomes: [{ ...outcome, number: 8, session: "resolved", round: 1, outcome: "refuted" }],
 	});
-	expect(
-		await read("SELECT review_order FROM verified_review_runs FINAL WHERE review_status = 'SC_resolved'"),
-	).toEqual([{ review_order: 500 }]);
+	expect(await read("SELECT review_order FROM verified_review_runs FINAL WHERE review_status = 'SC_resolved'")).toEqual(
+		[{ review_order: 500 }],
+	);
 	expect((await effective(8)).find((row) => row.session === "newer")).toMatchObject({ outcome: "superseded" });
 
 	// Quoting advisor advice in --accept doesn't make it an advisor acceptance.
@@ -1098,25 +1092,21 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		rulesVersion: "v1",
 	};
 	expect(await postTwice(INGEST.decisions.path, { decisions: [decision] })).toEqual({ rows: { decisions: 1 } });
-	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, dialog_id FROM decisions FINAL")).toEqual(
-		[
-			{
-				harness: "claude",
-				ordinal: 1,
-				answer: "agreed",
-				prompts: 2,
-				answer_ms: 5000,
-				dialog_id: null,
-			},
-		],
-	);
+	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, dialog_id FROM decisions FINAL")).toEqual([
+		{
+			harness: "claude",
+			ordinal: 1,
+			answer: "agreed",
+			prompts: 2,
+			answer_ms: 5000,
+			dialog_id: null,
+		},
+	]);
 	// A sender naming the prompt stores it; an unasked decision names none, and an empty one is refused.
 	expect(
 		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, index: 3, dialogId: "toolu_01" }] }),
 	).toEqual({ rows: { decisions: 1 } });
-	expect(await select("SELECT dialog_id FROM decisions FINAL WHERE ordinal = 3")).toEqual([
-		{ dialog_id: "toolu_01" },
-	]);
+	expect(await select("SELECT dialog_id FROM decisions FINAL WHERE ordinal = 3")).toEqual([{ dialog_id: "toolu_01" }]);
 	// An ad-hoc session's decision lands under the interactive role.
 	const interactive = { ...decision, index: 4, actor: { ...decision.actor, role: "interactive" } };
 	expect(await postTwice(INGEST.decisions.path, { decisions: [interactive] })).toEqual({ rows: { decisions: 1 } });
@@ -1183,8 +1173,7 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		{ repository_id: 41, state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
 	]);
 	expect(
-		(await post(INGEST.queue.path, { repositoryId: 41, events: [{ ...event, commit: sha(77) }] }, QUEUE_TOKEN))
-			.status,
+		(await post(INGEST.queue.path, { repositoryId: 41, events: [{ ...event, commit: sha(77) }] }, QUEUE_TOKEN)).status,
 	).toBe(400);
 });
 
@@ -1334,15 +1323,13 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 	const status = async (path: string, body: unknown, token: string | null = TOKEN) =>
 		(await post(path, body, token)).status;
 	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, null)).toBe(401);
-	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, "wrong")).toBe(
-		401,
-	);
+	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, "wrong")).toBe(401);
 	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, QUERY_TOKEN)).toBe(
 		401,
 	);
-	expect(
-		await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, DOTTED_TOKEN),
-	).toBe(200);
+	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [], breakages: [] }, DOTTED_TOKEN)).toBe(
+		200,
+	);
 	expect(await status(INGEST.ci.path, ciPost(ciRun({ runId: 3 })), DOTTED_TOKEN)).toBe(200);
 	expect(
 		(await fetch(`${origin}${INGEST.records.path}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status,
@@ -1366,9 +1353,7 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 		}),
 	).toBe(400);
 	const fractional = record({ models: [{ ...record().models[0], input: 1.5 }] });
-	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [fractional], breakages: [] })).toBe(
-		400,
-	);
+	expect(await status(INGEST.records.path, { repositoryId: QUEST_ID, records: [fractional], breakages: [] })).toBe(400);
 	expect(
 		await status(INGEST.records.path, {
 			repositoryId: QUEST_ID,
@@ -1525,9 +1510,7 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 			},
 		]);
 		expect(
-			await select(
-				"SELECT attempt, benchmark, value, upper FROM benchmarks FINAL WHERE run_id = 555 ORDER BY attempt",
-			),
+			await select("SELECT attempt, benchmark, value, upper FROM benchmarks FINAL WHERE run_id = 555 ORDER BY attempt"),
 		).toEqual([
 			{ attempt: 1, benchmark: "decode", value: 7, upper: 8 },
 			{ attempt: 2, benchmark: "decode", value: 7, upper: 8 },

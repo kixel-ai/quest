@@ -159,7 +159,8 @@ export function questBranch(path: string): string {
 
 /** The t-shirt sizes a quest's title gives it, smallest first. */
 import { SIZES, type Size } from "@kixel-ai/quest-protocol/constants";
-export { SIZES, storedSize, type Size } from "@kixel-ai/quest-protocol/constants";
+
+export { SIZES, type Size, storedSize } from "@kixel-ai/quest-protocol/constants";
 
 /**
  * A quest's size from its literal title, `# [XS|S|M|L|XL] Title`, or null when
@@ -450,18 +451,18 @@ export function rendered(node: Nodes): string {
 export function itemParts(item: ListItem): Part[] {
 	const line = (node: Nodes) => node.position?.start.line ?? 1;
 	return item.children
-		.map((child): Part =>
-			child.type === "list"
-				? {
-						line: line(child),
-						bullets: child.children.map((bullet) => ({
-							line: line(bullet),
-							text: collapse(rendered(bullet)),
-							lead:
-								bullet.children[0]?.type === "paragraph" ? collapse(rendered(bullet.children[0])) : "",
-						})),
-					}
-				: collapse(rendered(child)),
+		.map(
+			(child): Part =>
+				child.type === "list"
+					? {
+							line: line(child),
+							bullets: child.children.map((bullet) => ({
+								line: line(bullet),
+								text: collapse(rendered(bullet)),
+								lead: bullet.children[0]?.type === "paragraph" ? collapse(rendered(bullet.children[0])) : "",
+							})),
+						}
+					: collapse(rendered(child)),
 		)
 		.filter((part) => part !== "");
 }

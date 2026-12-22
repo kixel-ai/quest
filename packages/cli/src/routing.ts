@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
-	readFileSync,
 	readdirSync,
+	readFileSync,
 	renameSync,
 	rmSync,
 	statSync,
@@ -14,9 +14,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { InputError, type Routing, parseRouting } from "@kixel-ai/quest-core";
-import { envSessions, logDirectory } from "./waits";
+import { InputError, parseRouting, type Routing } from "@kixel-ai/quest-core";
 import { writeObject } from "./user-config";
+import { envSessions, logDirectory } from "./waits";
 
 /** How long a session's routing is kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;

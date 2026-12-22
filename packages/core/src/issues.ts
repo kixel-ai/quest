@@ -1,8 +1,8 @@
 import type { Nodes } from "mdast";
-import { type Doc, collectDefinitions, markdown } from "./doc";
+import { collectDefinitions, type Doc, markdown } from "./doc";
 
-const REPO = String.raw`[a-z0-9-]+/[a-z0-9_.-]+`;
-const NUMBER = String.raw`0*([1-9][0-9]*)`;
+const REPO = "[a-z0-9-]+/[a-z0-9_.-]+";
+const NUMBER = "0*([1-9][0-9]*)";
 const URL = String.raw`https?://github\.com/(${REPO})/issues/${NUMBER}`;
 const ISSUE_URL = new RegExp(`^${URL}/?(?:[?#].*)?$`, "i");
 const REF = String.raw`(?:${URL}/?|(${REPO})?#${NUMBER})(?![\w/-])`;

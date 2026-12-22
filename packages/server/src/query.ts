@@ -3,11 +3,9 @@
 // handler only authenticates, bounds the request, and picks the output format.
 
 import { QUERY_FORMATS, QUERY_LIMIT, type QueryFormat } from "@kixel-ai/quest-core";
-
+import { bounded, text } from "@kixel-ai/quest-protocol/http";
 import { bearer, match } from "./auth";
 import { type Connection, send } from "./shared/clickhouse";
-
-import { bounded, text } from "@kixel-ai/quest-protocol/http";
 
 /** ClickHouse's name for each output format. */
 const CLICKHOUSE_FORMATS: Record<QueryFormat, string> = {

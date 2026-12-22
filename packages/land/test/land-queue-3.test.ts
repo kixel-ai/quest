@@ -6,15 +6,14 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { GitHub } from "../../github/src/client";
-import { ownQueue, watchPermissions } from "../src/land-watch";
-import { readRemoval } from "../src/land-recovery";
 import { CACHED_FLAKE, readRemote, run, tempDir } from "../../../test/fixture";
 import { ACTIONS_APP, type Pull } from "../../../test/github";
+import { GitHub } from "../../github/src/client";
 import { parseCandidateCheck } from "../src/land";
 import { candidateBranch } from "../src/land-queue";
-import { REPOSITORY, git, Forge, members, queued, report, shown, queueSetup, questOnPath } from "./land-shared";
+import { readRemoval } from "../src/land-recovery";
+import { ownQueue, watchPermissions } from "../src/land-watch";
+import { Forge, git, members, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
 
 questOnPath();
 
@@ -89,10 +88,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			expect(forge.comment(pull.number)).toContain(`${pins[index]} -->`);
 			if (pull.contributor) expect([pull.closed, pull.merged, pull.head]).toEqual([true, undefined, pins[index]]);
 			else
-				expect([pull.merged, git(forge.origin, "merge-base", "--is-ancestor", pull.head!, "main")]).toEqual([
-					true,
-					"",
-				]);
+				expect([pull.merged, git(forge.origin, "merge-base", "--is-ancestor", pull.head!, "main")]).toEqual([true, ""]);
 			expect(shown(forge)[pull.number]).toBe("success Landed");
 		}
 		expect(await pass()).toEqual([]);
@@ -178,9 +174,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		expect(await pass(1)).toEqual(["retrying 1,2", "building 1,2"]);
 		const second = queued(forge)!;
 		expect(second).not.toBe(first);
-		expect(git(forge.origin, "rev-parse", `${second}^{tree}`)).toBe(
-			git(forge.origin, "rev-parse", `${first}^{tree}`),
-		);
+		expect(git(forge.origin, "rev-parse", `${second}^{tree}`)).toBe(git(forge.origin, "rev-parse", `${first}^{tree}`));
 		report(forge, "FAILURE", BROKEN_RUNNER);
 		expect(await pass(2)).toEqual(["bisecting 1,2", "building 1"]);
 	});
@@ -229,7 +223,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 					"check",
 					"--no-stubs",
 					"--base",
-					commit + "^",
+					`${commit}^`,
 					"--branch",
 					`topic-${index + 1}`,
 				);
@@ -350,7 +344,8 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			};
 			if (!check.context) {
 				const id = (forge.repo.actionRuns ?? []).length + 1;
-				(forge.repo.actionRuns ??= []).push({
+				forge.repo.actionRuns ??= [];
+				forge.repo.actionRuns.push({
 					id,
 					workflow_id: 1,
 					name: "Queue",
@@ -389,21 +384,13 @@ describe("the watcher's own batch-and-bisect queue", () => {
 
 			// Wrong-App check run and commit status SUCCESS must never satisfy the pinned App requirement.
 			reportContext(forge, { name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/other", app: 99 }, tip);
-			reportContext(
-				forge,
-				{ name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/status", context: true },
-				tip,
-			);
+			reportContext(forge, { name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/status", context: true }, tip);
 			expect(await pass()).toEqual([]);
 			expect(forge.main()).toBe(base);
 			expect(pull.merged).toBeFalsy();
 
 			// Only SUCCESS from the pinned App on the exact tip advances the base.
-			reportContext(
-				forge,
-				{ name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/ok", app: ACTIONS_APP },
-				tip,
-			);
+			reportContext(forge, { name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/ok", app: ACTIONS_APP }, tip);
 			expect(await pass()).toEqual(["landed 1"]);
 			expect(forge.main()).toBe(tip);
 			expect(pull.merged).toBe(true);
@@ -499,11 +486,7 @@ describe("the watcher's own batch-and-bisect queue", () => {
 			const tip = queued(forge)!;
 
 			// Candidate-only Queue passes, but lint (required at both stages) has not passed on the candidate tip yet.
-			reportContext(
-				forge,
-				{ name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/q", app: ACTIONS_APP },
-				tip,
-			);
+			reportContext(forge, { name: "Queue", conclusion: "SUCCESS", url: "https://ci.test/q", app: ACTIONS_APP }, tip);
 			expect(await pass()).toEqual([]);
 			expect(forge.main()).toBe(base);
 

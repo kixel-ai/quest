@@ -59,8 +59,7 @@ function statusRecords(status: Status): string[] {
 		...status.checkpoints.map((c) => `checkpoint ${c.reviewer} round ${c.round} ${c.url}`),
 		...status.reactions.map((r) => `reacted:${r.content} ${r.actor} ${r.createdAt} ${r.url}`),
 		...status.threads.map(
-			(t) =>
-				`thread ${t.id} ${t.outdated ? "outdated" : "current"} ${t.lastAuthor} ${t.url} ${t.path}:${dash(t.line)}`,
+			(t) => `thread ${t.id} ${t.outdated ? "outdated" : "current"} ${t.lastAuthor} ${t.url} ${t.path}:${dash(t.line)}`,
 		),
 		...status.signals.map((s) => `signal ${s.kind} ${s.url} ${s.author}: ${s.text}`),
 		...(status.afkUnsure ? [`afk-unsure ${status.afkUnsure}`] : []),

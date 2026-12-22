@@ -1,11 +1,11 @@
 // A sandbox receives a disposable checkout and the base's argv. Only the watcher can write the published tree.
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { commandEnvironment, contains, git, tryGit } from "../../cli/src/land";
-import { spawnPiped } from "../../cli/src/program";
-import { BOT, mergeBase } from "./land";
 import { join } from "node:path";
 import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
+import { commandEnvironment, contains, git, tryGit } from "../../cli/src/land";
+import { spawnPiped } from "../../cli/src/program";
+import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";
 
 /** Reject conflicts that Git cannot attribute to a declared path. */
@@ -20,7 +20,7 @@ function unlistedConflict(output: string): string | undefined {
 	const listed = new Set(conflicts);
 	let unlisted: string | undefined;
 	// Each message is its path count, those paths, its type, and its text.
-	for (at++; at < fields.length && fields[at] !== "";) {
+	for (at++; at < fields.length && fields[at] !== ""; ) {
 		const count = Number(fields[at]);
 		if (!Number.isSafeInteger(count) || count < 0 || at + count + 2 >= fields.length)
 			throw new Error("invalid protected merge message");
@@ -47,8 +47,7 @@ export interface Generation {
 function declaredGenerated(root: string, commit: string): LandGenerated | null {
 	if (tryGit(root, ["cat-file", "-e", `${commit}:${MANIFEST_FILE}`]).status !== 0) return null;
 	const parsed = parseQuestManifest(git(root, ["show", `${commit}:${MANIFEST_FILE}`]));
-	if (!parsed.ok)
-		throw new GenerateRefusal(`${MANIFEST_FILE} at ${commit} is invalid: ${parsed.problems.join("; ")}`);
+	if (!parsed.ok) throw new GenerateRefusal(`${MANIFEST_FILE} at ${commit} is invalid: ${parsed.problems.join("; ")}`);
 	return parsed.manifest.land.generated;
 }
 

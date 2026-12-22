@@ -46,8 +46,7 @@ export async function eachPull(github: GitHubReader, pulls: PullRequest[], batch
 ${batch.fragments ?? ""}`,
 				{ owner, repo },
 			);
-			if (data.repository == null)
-				throw new Error(`cannot read ${owner}/${repo}; check the repository and token`);
+			if (data.repository == null) throw new Error(`cannot read ${owner}/${repo}; check the repository and token`);
 			const found = object(data.repository);
 			for (const number of chunk) {
 				const pull = found[`p${number}`];

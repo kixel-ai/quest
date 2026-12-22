@@ -7,7 +7,7 @@
 // coherent, and already done by some other PR - and answering it means asking
 // the forge, so it belongs to the flow that is already talking to it.
 
-import { type Doc, SCHEDULED, ancestors, children, entries, has, isEpic, pending, rooted } from "./doc";
+import { ancestors, children, type Doc, entries, has, isEpic, pending, rooted, SCHEDULED } from "./doc";
 import { comparePaths, normalize } from "./path";
 
 /** One thing standing between a quest and being started. */

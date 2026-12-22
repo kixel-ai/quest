@@ -1,4 +1,3 @@
-import type { TranscriptFacts } from "./transcript";
 import { spawnSync } from "node:child_process";
 import {
 	CATALOG_REVISION,
@@ -7,19 +6,20 @@ import {
 	type SessionRecord,
 	UNPRICED_CODE,
 } from "@kixel-ai/quest-core";
-import { type Started } from "./routing";
-import { githubRepository } from "./github";
 import {
 	type GitHub,
 	type GitHubReader,
-	type ObjectValue,
 	link,
+	type ObjectValue,
 	object,
 	repositoryPath,
 } from "@kixel-ai/quest-github/client";
-import { reviewSessions } from "./review-record";
+import { githubRepository } from "./github";
 import { buildRecords, coordinates, reachedBranches, sessionFacts } from "./records";
-import { type LoggedWait } from "./waits";
+import { reviewSessions } from "./review-record";
+import type { Started } from "./routing";
+import type { TranscriptFacts } from "./transcript";
+import type { LoggedWait } from "./waits";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
 export interface Tokens {
@@ -142,9 +142,7 @@ const pushedTo = (session: Session, start: Started | null): string[] => {
 export const ownRepositories = (session: Session, started?: StartedOf): string[] | null => {
 	const resolved = session.repositories?.length ? session.repositories : null;
 	const start = startOf(session, started);
-	return session.recorded && resolved
-		? [...resolved, ...pushedTo(session, start)]
-		: (start?.repositories ?? resolved);
+	return session.recorded && resolved ? [...resolved, ...pushedTo(session, start)] : (start?.repositories ?? resolved);
 };
 
 /**
@@ -302,19 +300,13 @@ export function parseSessions(text: string): Session[] {
 					...(row.catalogRevision === undefined
 						? {}
 						: {
-								catalogRevision: matching(
-									row.catalogRevision,
-									CATALOG_REVISION,
-									"a 16-hex catalog revision",
-								),
+								catalogRevision: matching(row.catalogRevision, CATALOG_REVISION, "a 16-hex catalog revision"),
 							}),
 					cost: count(row.costUsd, "a cost"),
 					complete,
 					skippedLines: count(row.skippedLines, "a skipped line count"),
 					deferredBytes: count(row.deferredBytes, "a deferred byte count"),
-					files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) =>
-						word(f, "a file"),
-					),
+					files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) => word(f, "a file")),
 				},
 			];
 		});
@@ -703,7 +695,7 @@ export function commandPull(repository: string, facts: TranscriptFacts | null): 
 	const refs = facts.prRefs;
 	const numbers = new Set<number>();
 	for (const ref of refs) {
-		const prefix = "https://github.com/" + repository + "/pull/";
+		const prefix = `https://github.com/${repository}/pull/`;
 		const number = Number(ref.startsWith(prefix) ? ref.slice(prefix.length) : ref);
 		if (!Number.isSafeInteger(number) || number <= 0) return;
 		numbers.add(number);

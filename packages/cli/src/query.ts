@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-core";
 
-import { type Target, configDirectory, httpsOrigin, readTarget } from "./user-config";
+import { configDirectory, httpsOrigin, readTarget, type Target } from "./user-config";
 
 /** The variable naming the visibility server's origin, which ingest posts share. */
 export const SERVER_URL = "QUEST_INGEST_URL";
@@ -69,9 +69,7 @@ export function queryTarget(env: NodeJS.ProcessEnv): Target {
 	const path = queryPath(env);
 	const file = readTarget(path);
 	if (file === null)
-		throw new Error(
-			`${QUERY_TOKEN} is not set and ${path} does not exist; either holds the token for ${QUERY_PATH}`,
-		);
+		throw new Error(`${QUERY_TOKEN} is not set and ${path} does not exist; either holds the token for ${QUERY_PATH}`);
 	return file;
 }
 

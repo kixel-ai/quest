@@ -7,15 +7,15 @@ import type {
 	BreakageRecord,
 	CiUpload,
 	DecisionUpload,
-	Heartbeat,
 	FindingOutcome,
+	Heartbeat,
 	HoldUpload,
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
-	WorkerReviewUpload,
 	SessionRecord,
 	SubscriptionQuotaUpload,
+	WorkerReviewUpload,
 } from "@kixel-ai/quest-core";
 import { sessionTiming } from "@kixel-ai/quest-core";
 
@@ -282,8 +282,7 @@ export function reviews(
 		};
 		// Older senders omit `acceptedBy`; until they drain, advisor acceptances are the ones with a review order, even on replay.
 		// Explicit --accept sends no order, regardless of the maintainer's reason.
-		const runAcceptedBy =
-			r.acceptedBy ?? (r.status !== undefined && r.order !== undefined ? "advisor" : "maintainer");
+		const runAcceptedBy = r.acceptedBy ?? (r.status !== undefined && r.order !== undefined ? "advisor" : "maintainer");
 		rows.review_runs!.push({
 			...attempt,
 			accepted_by: r.outcome === "findings accepted" ? runAcceptedBy : null,
@@ -321,7 +320,8 @@ export function reviews(
 						open_high_findings: open.filter((n) => findings[n - 1]!.severity === "high"),
 					};
 				});
-			(rows.verified_review_runs ??= []).push({
+			rows.verified_review_runs ??= [];
+			rows.verified_review_runs.push({
 				...attempt,
 				propagated: r.decisions?.length === 0,
 				covered_statuses: r.coveredStatuses ?? [],
@@ -375,7 +375,7 @@ export function reviews(
 				[false, round.findings],
 				[true, notes],
 			] as const)
-				list.forEach((f, i) =>
+				list.forEach((f, i) => {
 					rows.review_findings!.push({
 						...key,
 						note,
@@ -386,8 +386,8 @@ export function reviews(
 						severity: f.severity,
 						title: f.title,
 						body: f.body ?? null,
-					}),
-				);
+					});
+				});
 		}
 	}
 	for (const o of upload.outcomes) {
@@ -400,13 +400,15 @@ export function reviews(
 			finding: u16(o.finding, "an outcome's finding"),
 		};
 		const acceptance = accepted.get(roundKey(key));
-		if (o.outcome === "deferred" && acceptance !== undefined && o.finding <= acceptance.findings)
-			(rows.finding_acceptances ??= []).push({
+		if (o.outcome === "deferred" && acceptance !== undefined && o.finding <= acceptance.findings) {
+			rows.finding_acceptances ??= [];
+			rows.finding_acceptances.push({
 				...key,
 				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
 				accepted_by: acceptance.by,
 				named_at: namedAt,
 			});
+		}
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
 		if (o.outcome === "superseded") {
 			const to = o.carriedTo;
@@ -567,8 +569,7 @@ export function queue(upload: QueueUpload, sender: Sender, trusted: boolean): Ro
 				entries: snapshot.entries.map((entry) => ({
 					number: u32(entry.number, "a queue entry's number"),
 					enqueued_at: instant(entry.enqueuedAt, "a queue entry's enqueue time"),
-					testing_since:
-						entry.state === "testing" ? instant(entry.testingSince, "a queue entry's test start") : null,
+					testing_since: entry.state === "testing" ? instant(entry.testingSince, "a queue entry's test start") : null,
 				})),
 			},
 		];

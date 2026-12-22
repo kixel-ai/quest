@@ -21,9 +21,7 @@ const ref = git("rev-parse", "--verify", "--quiet", "--end-of-options", `${base}
 const fork = ref.status === 0 ? git("merge-base", ref.stdout.trim(), "HEAD") : ref;
 if (fork.status !== 0) {
 	if (supplied || fork.status !== 1)
-		throw new Error(
-			`no merge base with ${base}: ${fork.stderr.trim() || "fetch its history or pass another base"}`,
-		);
+		throw new Error(`no merge base with ${base}: ${fork.stderr.trim() || "fetch its history or pass another base"}`);
 	console.error(`check: no merge base with ${base}; skipping the wire comparison`);
 	process.exit(0);
 }

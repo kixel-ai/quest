@@ -1,6 +1,6 @@
+import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
 import { boundedLines, strippedEnvironment } from "../packages/cli/src/harness";
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../packages/cli/src/program";
 import { tempDir } from "./fixture";

@@ -1,8 +1,8 @@
+import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
 
 import { lockFile } from "../packages/cli/src/lock";
 import { pathExecutable } from "../packages/cli/src/program";
@@ -35,9 +35,7 @@ test("a lock refuses a second holder until released, and a killed holder leaves 
 			await new Promise<void>((done, reject) => {
 				holder.stdout.once("data", () => done());
 				holder.once("error", reject);
-				holder.once("close", (code) =>
-					reject(new Error(`the holder exited without acquiring its lock: ${code}`)),
-				);
+				holder.once("close", (code) => reject(new Error(`the holder exited without acquiring its lock: ${code}`)));
 			});
 			expect(await lockFile(path)).toBeNull();
 		} finally {

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 
 import {
-	type Doc,
 	check,
+	type Doc,
+	gating,
 	handBackItems,
 	handBackWaits,
 	handedBack,
@@ -10,7 +11,6 @@ import {
 	parse,
 	readWait,
 	standingWaits,
-	gating,
 	unblocked,
 	waiting,
 	waitLine,
@@ -465,9 +465,7 @@ test("a wait-only quest alone gates each dependent nothing else blocks", () => {
 	// c.md waits on a.md, unfinished code work, so the release does not gate it.
 	expect(gating(docs, TODAY)).toEqual([{ path: "quest/m0/release.md", alone: 2, jointly: 0 }]);
 	const listed = waiting(docs, TODAY);
-	expect(listed.map((quest) => [quest.path, quest.gates])).toEqual([
-		["quest/m0/release.md", { alone: 2, jointly: 0 }],
-	]);
+	expect(listed.map((quest) => [quest.path, quest.gates])).toEqual([["quest/m0/release.md", { alone: 2, jointly: 0 }]]);
 });
 
 test("an epic shrunk to wait-only children gates its dependents jointly", () => {

@@ -64,8 +64,7 @@ export type SubscriptionQuotaSample = SubscriptionSeat & {
 } & (
 		| {
 				window: "fable";
-				/** The fraction of the weekly window the scoped window spans, or null. */ share_of_weekly:
-					number | null;
+				/** The fraction of the weekly window the scoped window spans, or null. */ share_of_weekly: number | null;
 		  }
 		| { window: "five_hour" | "seven_day"; share_of_weekly: null }
 	);

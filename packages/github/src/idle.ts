@@ -1,6 +1,6 @@
 // When work last happened on an open PR, read from its own GraphQL node so it costs no request.
 import { isHoldLabel } from "@kixel-ai/quest-core";
-import { type ObjectValue, array, object, string } from "./client";
+import { array, type ObjectValue, object, string } from "./client";
 import { REVIEW_CONTEXT } from "./review-trust";
 
 /** The `PullRequest` fields {@link idleSince} reads; a query may select the same ones again. */

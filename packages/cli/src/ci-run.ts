@@ -68,7 +68,7 @@ export async function ciRun(name: string, command: string[], env: NodeJS.Process
 		const line = nix!.stream();
 		for await (const raw of createInterface({ input: stderr, crlfDelay: Infinity })) {
 			const text = line(raw);
-			if (text !== null) process.stderr.write(text + "\n");
+			if (text !== null) process.stderr.write(`${text}\n`);
 		}
 	};
 	let scoped = false;
@@ -110,9 +110,7 @@ export async function ciRun(name: string, command: string[], env: NodeJS.Process
 				// --collect releases the scope, but its implicitly created parent slice can stay active.
 				const stop = spawnSync("systemctl", ["--user", "stop", "--no-block", slice], { env, stdio: "inherit" });
 				if (stop.status !== 0)
-					process.stderr.write(
-						`quest ci run: cannot stop ${slice}: ${stop.error ?? stop.status ?? stop.signal}\n`,
-					);
+					process.stderr.write(`quest ci run: cannot stop ${slice}: ${stop.error ?? stop.status ?? stop.signal}\n`);
 				// Drop the runtime CPUWeight its gates set (see `weighCiSlice`), which systemd keeps past the slice.
 				if (cpuDelegated()) {
 					const revert = spawnSync("systemctl", ["--user", "revert", "--no-reload", slice], {
@@ -170,7 +168,7 @@ export async function ciRun(name: string, command: string[], env: NodeJS.Process
 	};
 	try {
 		mkdirSync(dir, { recursive: true });
-		appendFileSync(join(dir, "stages.jsonl"), JSON.stringify(row) + "\n");
+		appendFileSync(join(dir, "stages.jsonl"), `${JSON.stringify(row)}\n`);
 	} catch (error) {
 		// A missing artifact must not change the required build result.
 		process.stderr.write(`quest ci run: cannot save stage: ${error}\n`);

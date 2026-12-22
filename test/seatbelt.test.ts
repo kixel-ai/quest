@@ -1,3 +1,4 @@
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
@@ -10,11 +11,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-
-import { expect, test } from "bun:test";
-
-import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "../packages/cli/src/seatbelt";
 import { which } from "../packages/cli/src/program";
+import { agyHome, agyProfile, agyPrograms, agyToken, confined, SANDBOX_EXEC } from "../packages/cli/src/seatbelt";
 import { tempDir } from "./fixture";
 
 /** The confined program in these tests: a shell whose builtins read, write, and connect without starting another. */
@@ -168,11 +166,7 @@ macos("Seatbelt starts what agy's install starts, and nothing outside it", () =>
 	// agy's binary. The system's own programs, since macOS first assesses a freshly written one, slowly under load.
 	const ENV = "/usr/bin/env";
 	const run = (programs: [string, ...string[]], script: string) => {
-		const command = confined(agyProfile({ programs, turn: at.turn, home: at.home }), ENV, [
-			"/bin/zsh",
-			"-fc",
-			script,
-		]);
+		const command = confined(agyProfile({ programs, turn: at.turn, home: at.home }), ENV, ["/bin/zsh", "-fc", script]);
 		const ran = spawnSync(command.file, command.args, { cwd: at.turn, encoding: "utf8", timeout: 30_000 });
 		return { code: ran.status, out: ran.stdout.trim(), err: ran.stderr.trim() };
 	};

@@ -1,12 +1,12 @@
-import { flushReviews } from "../packages/cli/src/review-queue";
+import { test } from "bun:test";
 // The fake Codex and Claude Code CLIs and the fixture clone the review tests run them in.
 import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	readFileSync,
 	readdirSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -14,9 +14,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { test } from "bun:test";
-
-import { type Output, main } from "../packages/cli/src/main";
+import { main, type Output } from "../packages/cli/src/main";
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 import { stubEnv } from "./stubs";

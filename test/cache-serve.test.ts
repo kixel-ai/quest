@@ -1,3 +1,4 @@
+import { expect, test } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -5,12 +6,11 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { expect, test } from "bun:test";
 import {
+	parseTaskLookupAnswer,
 	TASK_LOOKUP_BODY_LIMIT,
 	TASK_LOOKUP_LIMIT,
 	TASK_UPLOAD_LIMIT,
-	parseTaskLookupAnswer,
 	type TaskUnit,
 } from "@kixel-ai/quest-protocol/task-cache";
 import { initRepository, onTestEnd, tempDir } from "./fixture";
@@ -199,7 +199,7 @@ test.if(posix)("cache serve enforces the wire limits and supports no listing", a
 		"/tasks/pass",
 		"/tasks/pass/public/",
 		"/tasks/pass/public/x",
-		"/tasks/pass/public/" + "0".repeat(65),
+		`/tasks/pass/public/${"0".repeat(65)}`,
 	])
 		expect((await fetch(base + path)).status).toBe(404);
 });
@@ -231,9 +231,9 @@ test.if(posix)(
 		const [b, c] = await hits(restarted.base, { ...scope, visibility: "public", units });
 		expect(b).toBeNull();
 		expect(c?.seconds).toBe(result.seconds);
-		expect(
-			await hits(restarted.base, { ...lookup, units: [{ ...unit, digest: large.digest }] }, "read_token"),
-		).toEqual([null]);
+		expect(await hits(restarted.base, { ...lookup, units: [{ ...unit, digest: large.digest }] }, "read_token")).toEqual(
+			[null],
+		);
 	},
 );
 
@@ -248,11 +248,11 @@ test.if(posix)("SIGTERM drains an accepted upload and releases the store for res
 	socket.write(
 		[
 			"POST /tasks/upload HTTP/1.1",
-			"Host: " + new URL(base).host,
+			`Host: ${new URL(base).host}`,
 			"Authorization: Bearer write-token",
 			"Expect: 100-continue",
 			"Connection: close",
-			"Content-Length: " + body.length,
+			`Content-Length: ${body.length}`,
 			"",
 			"",
 		].join("\r\n"),

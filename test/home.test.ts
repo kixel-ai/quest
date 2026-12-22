@@ -1,10 +1,8 @@
+import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { expect, test } from "bun:test";
-
-import { REAL_HOMES, guard } from "./home";
 import { tempDir } from "./fixture";
+import { guard, REAL_HOMES } from "./home";
 
 test("the real-home guard fails on a created, rewritten, or removed agent settings file", () => {
 	const home = tempDir();

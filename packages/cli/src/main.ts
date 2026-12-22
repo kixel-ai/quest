@@ -5,153 +5,151 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
-
-import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "commander";
-
-import { description } from "../../../package.json";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Hold, PullRequest } from "@kixel-ai/quest-core";
 import {
-	SIZES,
-	type Size,
-	type Blocker,
-	type Doc,
-	type RankedQuest,
 	ancestors,
+	type Blocker,
 	blockers,
+	CI_STATUSES,
+	type CiStatus,
 	check,
-	formatFinding,
-	hosts,
-	label,
-	lookup,
-	questBranch,
-	ready,
-	renderBlocker,
+	type Doc,
 	FINDERS,
 	type Finder,
-	size,
+	formatFinding,
+	gateBoundary,
 	gating,
+	HOST,
+	type Host,
+	hosts,
+	InputError,
+	label,
+	lookup,
+	onMaintainer,
+	QUERY_FORMATS,
+	type QueryFormat,
+	questBranch,
+	questCommand,
+	type RankedQuest,
+	Refusal,
+	ready,
+	renderBlocker,
+	SIZES,
+	type Size,
+	size,
+	standingWaits,
+	TASK_TIERS,
+	type TaskTier,
 	unblocked,
 	waiting,
 	waitLine,
 	waits,
-	onMaintainer,
-	standingWaits,
-	HOST,
-	type Host,
-	InputError,
-	Refusal,
-	TASK_TIERS,
-	type TaskTier,
-	gateBoundary,
-	questCommand,
-	QUERY_FORMATS,
-	type QueryFormat,
-	CI_STATUSES,
-	type CiStatus,
 } from "@kixel-ai/quest-core";
-import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
-import { cancelled, interrupts } from "./interrupt";
-import type { Hold, PullRequest } from "@kixel-ai/quest-core";
-import { GitHubWrites } from "./writes";
+import { GitHub, type GitHubDependencies, reading } from "@kixel-ai/quest-github/client";
+import { GitHubForge } from "@kixel-ai/quest-github/forge";
+import { Argument, Command, CommanderError, InvalidArgumentError, Option } from "commander";
+import { description } from "../../../package.json";
+import { admission, probe as probeAdmission, processAdmission } from "./admission";
+import { AdviseBusyError, adviceLines, advise } from "./advise";
+import { advisories, advisoryLines, advisoryReader } from "./advisories";
+import { push as cachePush, realNix } from "./cache-push";
+import { type CacheOptions, serveCache } from "./cache-serve";
+import { ciPost } from "./ci-post";
+import { ciRun } from "./ci-run";
 import {
 	type ClaimDependencies,
-	held,
 	currentRepository,
+	held,
 	openDrafts,
 	reach,
 	target,
 	upstream,
 	upstreamRefs,
 } from "./claims";
-import { checkedWaiting, evidenceColumn } from "./liveness";
-import { GitHubForge } from "@kixel-ai/quest-github/forge";
-import { which } from "./program";
-import { admission, probe as probeAdmission, processAdmission } from "./admission";
-import { push as cachePush, realNix } from "./cache-push";
-import { type CacheOptions, serveCache } from "./cache-serve";
+import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
+import { CONTEXT_PACKS, contextPacks } from "./context";
+import { type FlushDependencies, flush, RECORDS_INTERVAL, startFlush } from "./flush";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { tmpfsSize } from "./gate-tmpfs";
-import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
-import { localHistory } from "./local-history";
 import { gitHubDependencies, gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
-import { advisories, advisoryLines, advisoryReader } from "./advisories";
 import { attributeGitHubRequests } from "./github-requests";
-import { GitHub, reading, type GitHubDependencies } from "@kixel-ai/quest-github/client";
-import { setTimeout as sleep } from "node:timers/promises";
+import { type HarnessName, REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import { runawaySessionSignal } from "./health";
+import { callingSession, forgetHold, holdEnds, recordHold, resumeHolds, type TakenHold } from "./hold-owners";
+import { agyHook, hook as handleHook, hookState, setup, targets } from "./hooks";
+import { implementerLine, invokingSession, sessionWriter } from "./implementer";
+import { cancelled, interrupts } from "./interrupt";
 import { currentBranch, landed, landingCheck } from "./landed";
-import { type Report, fixQuests, moveQuests, removeQuest } from "./move";
-import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
+import { checkedWaiting, evidenceColumn } from "./liveness";
+import { localHistory } from "./local-history";
+import { lockFile } from "./lock";
 import {
+	ADVICE,
 	ARM_NAMES,
-	armEntry,
 	type Arm,
+	armEntry,
 	MODEL_ROLES,
 	type Model,
 	type ModelRole,
+	questWriters,
 	REVIEWS,
 	WRITERS,
-	questWriters,
-	ADVICE,
 } from "./models";
+import { fixQuests, moveQuests, type Report, removeQuest } from "./move";
+import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
+import { which } from "./program";
+import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "./query";
+import { resendLines, resendMissing } from "./resend";
+import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
+	nextStep,
+	ReviewerUnavailableError,
 	ReviewInputError,
 	ReviewOutageError,
-	TiebreakOutageError,
-	type Started,
-	type UnrecoveredDecisionHold,
-	ReviewerUnavailableError,
-	UnansweredError,
 	review,
-	nextStep,
 	roundLines,
+	type Started,
+	TiebreakOutageError,
+	UnansweredError,
+	type UnrecoveredDecisionHold,
 } from "./review";
-import { rangeLines, readiness, reviewRange, reviewerEntries, unavailable } from "./review-host";
+import { rangeLines, readiness, reviewerEntries, reviewRange, unavailable } from "./review-host";
+import { postedProgress } from "./review-progress";
+import { queueMerge, queueReview } from "./review-queue";
 import {
-	type Recorded,
 	pullBody,
-	reviewAuthor,
 	pullMerged,
 	pullModels,
 	pullOn,
-	selectPull,
+	type Recorded,
 	recordRounds,
 	requirePosting,
+	reviewAuthor,
+	selectPull,
 } from "./review-record";
-import { resendLines, resendMissing } from "./resend";
-import { queueMerge, queueReview } from "./review-queue";
-import { AdviseBusyError, advise, adviceLines } from "./advise";
-import { agyHook, hook as handleHook, hookState, setup, targets } from "./hooks";
-import { codexHooks, describe, describeObservation, listHooks, probe, probeOk, unrouted } from "./codex-hooks";
-import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
-import { envSessions, logWait, pullWaitKind, readWaits } from "./waits";
-import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
-import { type FlushDependencies, RECORDS_INTERVAL, flush, startFlush } from "./flush";
-import { lockFile } from "./lock";
-import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
-import { heal, init, referenceFindings, stubFindings, uninstall } from "./setup";
-import { type TakenHold, callingSession, forgetHold, holdEnds, recordHold, resumeHolds } from "./hold-owners";
-import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
-import { setupTelemetry } from "./telemetry-config";
-import { INGEST_TOKEN } from "./tokens";
-import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
-import { CONTEXT_PACKS, contextPacks } from "./context";
-import { type Terminal, Theme } from "./theme";
-import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
-import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "./status";
-import { runawaySessionSignal } from "./health";
-import { implementerLine, invokingSession, sessionWriter } from "./implementer";
+import { CHECKED_CONTEXT, checkoutRoot, questRoot, USER_ASKED } from "./rules";
+import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
+import { removeSender } from "./service";
 import { type Fork, runTokenMax, tokenMaxVersion } from "./sessions";
-import { waitForActivity, waitForLanding, WaitTimeout } from "./wait";
+import { heal, init, referenceFindings, stubFindings, uninstall } from "./setup";
+import { CONTEXT, GUIDE, GUIDE_SECTIONS, guideSections, SKILLS, sectionHeading, skill } from "./skills";
+import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
+import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "./status";
+import { setupTelemetry } from "./telemetry-config";
+import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
+import { type Terminal, Theme } from "./theme";
+import { INGEST_TOKEN } from "./tokens";
+import { checkout, collect, load, type Snapshot, snapshot, under } from "./tree";
 import { installation, upgrade } from "./upgrade";
 import { version } from "./version";
-import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
-import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
-import { ciPost } from "./ci-post";
-import { ciRun } from "./ci-run";
+import { WaitTimeout, waitForActivity, waitForLanding } from "./wait";
+import { envSessions, logWait, pullWaitKind, readWaits } from "./waits";
 import { iterateEntry, knownWriters, readPullWriters } from "./writers";
-import { postedProgress } from "./review-progress";
+import { GitHubWrites } from "./writes";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -183,9 +181,7 @@ function incompleteDecisionsNext(holds: UnrecoveredDecisionHold[]): string {
 			`missing verified upload(s): ${format(missing)} (flush queued review records or check the review handoff)`,
 		);
 	if (unreadable.length)
-		parts.push(
-			`unreadable verified upload(s): ${format(unreadable)} (check the warning above and verified uploads)`,
-		);
+		parts.push(`unreadable verified upload(s): ${format(unreadable)} (check the warning above and verified uploads)`);
 	return parts.length
 		? `next stop: decision list incomplete; keep the hold — ${parts.join("; ")}`
 		: "next stop: decision list incomplete; keep the hold and check the review handoff and verified uploads";
@@ -225,10 +221,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		}
 	};
 	let shared: GitHubDependencies | undefined;
-	const github = (quota: GitHubDependencies["quota"] = "fail") => ({
-		...(shared ??= gitHubDependencies(warn)),
-		quota,
-	});
+	const github = (quota: GitHubDependencies["quota"] = "fail") => {
+		shared ??= gitHubDependencies(warn);
+		return { ...shared, quota };
+	};
 	const postingDeps = { env: process.env, fetch: globalThis.fetch, now: Date.now };
 	const forge = (quota?: GitHubDependencies["quota"], signal?: AbortSignal) =>
 		new GitHubForge(
@@ -280,9 +276,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.helpOption("-h, --help", "Print help")
 		.helpCommand("help [command]", "Print this message or the help of the given subcommand")
 		.addOption(
-			new Option("--root <root>", "Repository root holding the quest/ directory")
-				.default(".")
-				.argParser(nonEmpty),
+			new Option("--root <root>", "Repository root holding the quest/ directory").default(".").argParser(nonEmpty),
 		)
 		.configureOutput({ writeOut: out.stdout, writeErr: out.stderr })
 		.configureHelp({ showGlobalOptions: true })
@@ -341,8 +335,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						throw new UsageError("gate admit accepts only --try or --probe");
 					const deps = processAdmission(process.env, warn);
 					if (options.probe) {
-						const arch =
-							process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
+						const arch = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
 						print(
 							JSON.stringify({
 								os: nativeOs(),
@@ -402,11 +395,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				.conflicts(["all", "base", "query", "unitsEmpty"]),
 		)
 		.addOption(
-			new Option("--units-empty", "Select no workspace units and run nothing").conflicts([
-				"all",
-				"base",
-				"query",
-			]),
+			new Option("--units-empty", "Select no workspace units and run nothing").conflicts(["all", "base", "query"]),
 		)
 		.option(
 			"--only <task>",
@@ -689,6 +678,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 
 	/** A claim command's outcome: 0 when done, 3 when refused, and 1 for any other failure. */
+	// biome-ignore lint/suspicious/noConfusingVoidType: callers may pass a callback that returns nothing
 	const settle = <T>(work: Promise<T>, done: (result: T) => number | void | Promise<number | void>) => {
 		pending = work.then(
 			async (result) => (await done(result)) ?? 0,
@@ -731,10 +721,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--unclaimed", "Skip quests with a claim branch or open PR, listing them on stderr")
 		.option("--remote <name>", "Remote whose upstream holds the claims", "origin")
 		.action(
-			(
-				path: string | undefined,
-				options: { json?: boolean; limit?: number; unclaimed?: boolean; remote: string },
-			) => {
+			(path: string | undefined, options: { json?: boolean; limit?: number; unclaimed?: boolean; remote: string }) => {
 				if (path !== undefined) {
 					if (options.json || options.limit !== undefined || options.unclaimed) {
 						throw new UsageError("--json, --limit, and --unclaimed apply to the ranking; omit the path");
@@ -761,8 +748,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						);
 						return;
 					}
-					if (theme)
-						print("Ready quests by milestone and downstream impact (other prerequisites may remain):");
+					if (theme) print("Ready quests by milestone and downstream impact (other prerequisites may remain):");
 					for (const quest of shown) print(`${quest.dependents}\t${quest.path}`);
 				};
 				if (!options.unclaimed) {
@@ -836,9 +822,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				const kept = { maintainer: options.maintainer, pc: options.pc, limit: options.limit };
 				const listed = options.check
 					? checkedWaiting(root(), options.remote, tree.docs, today(), Date.now(), kept, deps)
-					: openDrafts(root(), options.remote, deps).then((drafts) =>
-							waiting(tree.docs, today(), { ...kept, drafts }),
-						);
+					: openDrafts(root(), options.remote, deps).then((drafts) => waiting(tree.docs, today(), { ...kept, drafts }));
 				settle(listed, (found) => {
 					for (const quest of found)
 						for (const problem of quest.problems)
@@ -856,8 +840,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						);
 						return;
 					}
-					if (theme)
-						print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
+					if (theme) print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
 					for (const quest of found) {
 						for (const wait of quest.waits) {
 							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";
@@ -890,10 +873,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`${DOCS}/quest-log.md#claim-a-quest`,
 		)
 		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
-		.option(
-			"--release",
-			"Release the claim instead: delete the branch and close its PR, only while no work is on it",
-		)
+		.option("--release", "Release the claim instead: delete the branch and close its PR, only while no work is on it")
 		.option(
 			"--cleared",
 			"Claim a waiting quest once you verified every outside wait on it and its epics cleared; Maintainer items still refuse",
@@ -987,10 +967,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--since <point>", "ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)")
 		.option("--timeout <seconds>", "Maximum wait in seconds", positiveSeconds)
 		.action((values: string[], options: { land?: boolean; since?: string; timeout?: number }) => {
-			if (!options.land && values.length > 1)
-				throw new UsageError("pass --land to wait on multiple pull requests");
-			if (options.land && options.since !== undefined)
-				throw new UsageError("--since cannot be combined with --land");
+			if (!options.land && values.length > 1) throw new UsageError("pass --land to wait on multiple pull requests");
+			if (options.land && options.since !== undefined) throw new UsageError("--since cannot be combined with --land");
 			const prs = values.map((value) => pullRequest(value, root()));
 			const started = new Date().toISOString();
 			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
@@ -1259,8 +1237,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					const remote = readRemote(root(), options.remote);
 					if (remote === null) throw new InputError(`no ${options.remote} remote in ${root()}`);
 					const { repository } = remoteRepository(remote);
-					if (repository === null)
-						throw new InputError(`${options.remote} does not name a github.com repository`);
+					if (repository === null) throw new InputError(`${options.remote} does not name a github.com repository`);
 					return {
 						repository,
 						found: await advisories(advisoryReader(gitHubToken(), warn), repository),
@@ -1421,9 +1398,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
 		.addOption(
-			new Option("--role <role>", "Model list to print: code, review, or advice")
-				.choices(MODEL_ROLES)
-				.default("code"),
+			new Option("--role <role>", "Model list to print: code, review, or advice").choices(MODEL_ROLES).default("code"),
 		)
 		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
@@ -1528,16 +1503,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("[sql]", "The SQL statement, or - to read it from stdin")
 		.option("--schema", "Print the tables and views and their columns instead of running SQL")
 		.addOption(
-			new Option(
-				"--format <format>",
-				"Output format: tab-separated with a header row, JSON lines, or a Markdown table",
-			)
+			new Option("--format <format>", "Output format: tab-separated with a header row, JSON lines, or a Markdown table")
 				.choices(QUERY_FORMATS)
 				.default("tsv"),
 		)
 		.action((sql: string | undefined, options: { schema?: boolean; format: QueryFormat }) => {
-			if (options.schema === true && sql !== undefined)
-				throw new UsageError("give either SQL or --schema, not both");
+			if (options.schema === true && sql !== undefined) throw new UsageError("give either SQL or --schema, not both");
 			if (options.schema !== true && sql === undefined)
 				throw new UsageError("give the SQL to run, - for stdin, or --schema");
 			const statement = options.schema === true ? SCHEMA_SQL : sql === "-" ? readFileSync(0, "utf8") : sql!;
@@ -1610,9 +1581,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
 				settle(
 					unrouted(process.env, process.cwd()).then((reason) => {
-						throw new InputError(
-							`Quest's Codex PreToolUse hook did not intercept this routing call: ${reason}`,
-						);
+						throw new InputError(`Quest's Codex PreToolUse hook did not intercept this routing call: ${reason}`);
 					}),
 					() => {},
 				);
@@ -1652,8 +1621,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--since <date>",
 			"The first local date to price again (default: all), or, with --resend-missing, to look from, as YYYY-MM-DD",
 			(value) => {
-				if (parseInstant(`${value}T00:00:00Z`) === null)
-					throw new InvalidArgumentError("a date must be YYYY-MM-DD");
+				if (parseInstant(`${value}T00:00:00Z`) === null) throw new InvalidArgumentError("a date must be YYYY-MM-DD");
 				return new Date(`${value}T00:00:00`).getTime();
 			},
 		)
@@ -1661,56 +1629,50 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"--resend-missing <owner/repo>",
 			"First queue this host's sessions of the repository since --since that the ingest server never stored; repeatable",
 			(value: string, all: string[] = []) => {
-				if (!/^[\w.-]+\/[\w.-]+$/.test(value))
-					throw new InvalidArgumentError("a repository must be owner/repo");
+				if (!/^[\w.-]+\/[\w.-]+$/.test(value)) throw new InvalidArgumentError("a repository must be owner/repo");
 				return [...all, value.toLowerCase()];
 			},
 		)
 		.option("--dry-run", "With --resend-missing, print what it would send, and queue and send nothing")
-		.action(
-			(options: { repriceIncomplete?: boolean; since?: number; resendMissing?: string[]; dryRun?: boolean }) => {
-				if (options.repriceIncomplete && options.resendMissing)
-					throw new UsageError(
-						"--reprice-incomplete and --resend-missing are separate backfills; run one at a time",
-					);
-				if (options.since !== undefined && !options.repriceIncomplete && !options.resendMissing)
-					throw new UsageError("--since only applies with --reprice-incomplete or --resend-missing");
-				if (options.resendMissing && options.since === undefined)
-					throw new UsageError("--resend-missing needs --since");
-				if (options.dryRun && !options.resendMissing)
-					throw new UsageError("--dry-run only applies with --resend-missing");
-				background();
-				const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
-				const deps: FlushDependencies = {
-					env: process.env,
-					github,
-					sessions: runTokenMax,
-					tokenMaxVersion,
-					waits: (since) => readWaits(since),
-					fetch: globalThis.fetch,
-					now: Date.now,
-					interval: BACKOFF_START,
-					host: hostname(),
-					lock: lockFile,
-					sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-				};
-				const resend = options.resendMissing && {
-					repositories: options.resendMissing,
-					since: options.since!,
-				};
-				if (resend && options.dryRun) {
-					settle(resendMissing(deps, resend, { dryRun: true }), (report) => {
-						for (const line of resendLines(report, true)) log(line);
-						return 0;
-					});
-					return;
-				}
-				const backfill = options.repriceIncomplete
-					? { reprice: { since: options.since ?? null }, followUp: flushRecords }
-					: resend && { resend, followUp: flushRecords };
-				settle(flush(deps, log, backfill), (ok) => (ok ? 0 : 1));
-			},
-		);
+		.action((options: { repriceIncomplete?: boolean; since?: number; resendMissing?: string[]; dryRun?: boolean }) => {
+			if (options.repriceIncomplete && options.resendMissing)
+				throw new UsageError("--reprice-incomplete and --resend-missing are separate backfills; run one at a time");
+			if (options.since !== undefined && !options.repriceIncomplete && !options.resendMissing)
+				throw new UsageError("--since only applies with --reprice-incomplete or --resend-missing");
+			if (options.resendMissing && options.since === undefined) throw new UsageError("--resend-missing needs --since");
+			if (options.dryRun && !options.resendMissing)
+				throw new UsageError("--dry-run only applies with --resend-missing");
+			background();
+			const log = (line: string) => print(`${new Date().toISOString()} ${line}`);
+			const deps: FlushDependencies = {
+				env: process.env,
+				github,
+				sessions: runTokenMax,
+				tokenMaxVersion,
+				waits: (since) => readWaits(since),
+				fetch: globalThis.fetch,
+				now: Date.now,
+				interval: BACKOFF_START,
+				host: hostname(),
+				lock: lockFile,
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+			};
+			const resend = options.resendMissing && {
+				repositories: options.resendMissing,
+				since: options.since!,
+			};
+			if (resend && options.dryRun) {
+				settle(resendMissing(deps, resend, { dryRun: true }), (report) => {
+					for (const line of resendLines(report, true)) log(line);
+					return 0;
+				});
+				return;
+			}
+			const backfill = options.repriceIncomplete
+				? { reprice: { since: options.since ?? null }, followUp: flushRecords }
+				: resend && { resend, followUp: flushRecords };
+			settle(flush(deps, log, backfill), (ok) => (ok ? 0 : 1));
+		});
 	recordsCommand
 		.command("install")
 		.summary("Deprecated: remove the resident record sender an older quest installed; use quest records flush")
@@ -1743,10 +1705,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	recordsCommand
 		.command("incident")
 		.summary("Report a breakage a deploy or alert found, open until its culprit is named")
-		.argument(
-			"<id>",
-			"A stable ID for the incident, such as the alert's URL; a later report with it replaces this one",
-		)
+		.argument("<id>", "A stable ID for the incident, such as the alert's URL; a later report with it replaces this one")
 		.description(
 			"Post one breakage to Kixel Quest at once, without retrying. Without --pr the incident stays open; " +
 				"report the same ID again with --pr, or name it as (incident <id>) on the fix's ## Caused by line " +
@@ -1759,8 +1718,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--pr <number>", "The PR that caused it", positiveInteger("--pr"))
 		.option("--at <instant>", "When it was found, as an ISO 8601 date and time with a Z or offset (default: now)")
 		.action((id: string, options: { found: Finder; pr?: number; at?: string }) => {
-			if (/[\r\n]/.test(id) || id.trim() === "")
-				throw new UsageError("the incident ID must be one non-empty line");
+			if (/[\r\n]/.test(id) || id.trim() === "") throw new UsageError("the incident ID must be one non-empty line");
 			const at = options.at === undefined ? Date.now() : parseInstant(options.at);
 			if (at === null)
 				throw new UsageError(
@@ -1829,9 +1787,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`${DOCS}/review.md`,
 		)
 		.addOption(
-			new Option("--pr <number|url>", "Review an open GitHub PR without checking it out here").conflicts([
-				"branch",
-			]),
+			new Option("--pr <number|url>", "Review an open GitHub PR without checking it out here").conflicts(["branch"]),
 		)
 		.option(
 			"--base <remote/branch>",
@@ -1855,10 +1811,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			(value: string, previous: string[] = []) => [...previous, value],
 		)
 		.addOption(
-			new Option(
-				"--size <size>",
-				"The PR's size, instead of its quest's, its PR record's, or the default",
-			).choices(SIZES),
+			new Option("--size <size>", "The PR's size, instead of its quest's, its PR record's, or the default").choices(
+				SIZES,
+			),
 		)
 		.option("--responses <file>", "The author's responses to the last round's findings; - reads stdin")
 		.option("--new", "Start a new review session instead of resuming the branch's")
@@ -1940,10 +1895,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						throw new UsageError(
 							"--head needs --base naming the base commit, and --harness, --model, and --effort naming the reviewer",
 						);
-					pending = reviewRange(
-						{ root: root(), base, head, reviewer: { harness, model, effort } },
-						process.env,
-					).then(
+					pending = reviewRange({ root: root(), base, head, reviewer: { harness, model, effort } }, process.env).then(
 						(reviewed) => {
 							if (options.json) print(JSON.stringify(reviewed));
 							else for (const line of rangeLines(reviewed)) print(line);
@@ -1970,8 +1922,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
 				if (
 					accept !== undefined &&
-					(options.responses ?? options.harness ?? options.model ?? options.effort ?? options.new) !==
-						undefined
+					(options.responses ?? options.harness ?? options.model ?? options.effort ?? options.new) !== undefined
 				)
 					throw new UsageError(
 						"--accept runs no reviewer, so it takes no --responses, --harness, --model, --effort, or --new",
@@ -1993,9 +1944,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							for (const notice of queued.notices) warn(notice.replace(/^quest: /, ""));
 							any ||= queued.queued;
 						} catch (error) {
-							warn(
-								`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
-							);
+							warn(`cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`);
 						}
 					}
 					if (any) flushRecords();
@@ -2007,8 +1956,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					const github = { ...deps, selected };
 					// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 					const own =
-						runsFromCheckout(root(), out.entry) ||
-						(selected !== undefined && runsFromHead(selected.head, out.entry));
+						runsFromCheckout(root(), out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
 					// Check where the review can be recorded before a reviewer spends a round.
 					const posting = own
 						? undefined
@@ -2041,10 +1989,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),
 							// Only --pr requires a forge lookup for a checkout's own build.
-							author:
-								own && !selected
-									? undefined
-									: (dir, base, branch) => reviewAuthor(dir, base, branch, github),
+							author: own && !selected ? undefined : (dir, base, branch) => reviewAuthor(dir, base, branch, github),
 							...(own && {
 								identify: (dir: string, base: string, branch: string) =>
 									pullOn(dir, base, branch, github).catch(() => null),
@@ -2139,9 +2084,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							print(next);
 						}
 						if (failure === undefined)
-							return (status !== undefined && "refused" in status) ||
-								(explicitAccept && !attested) ||
-								unattestedAdvisor
+							return (status !== undefined && "refused" in status) || (explicitAccept && !attested) || unattestedAdvisor
 								? 1
 								: 0;
 						warn(
@@ -2172,10 +2115,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"usage error, and 3 when no advisor could run.\n\n" +
 				`${DOCS}/review.md#ask-for-advice`,
 		)
-		.argument(
-			"<question...>",
-			"The choices and constraints, or what you tried and where you are stuck. - reads stdin.",
-		)
+		.argument("<question...>", "The choices and constraints, or what you tried and where you are stuck. - reads stdin.")
 		.option("--base <remote/branch>", "Base branch the change is against (default: origin's default branch)")
 		.option(
 			"--branch <name>",
@@ -2530,16 +2470,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					flush: flushRecords,
 				}),
 			);
-			if (input.hook_event_name !== "SessionStart" || options.packs || typeof input.session_id !== "string")
-				return;
+			if (input.hook_event_name !== "SessionStart" || options.packs || typeof input.session_id !== "string") return;
 			const variable = options.codex ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID";
 			const { pid } = callingSession({ CLAUDE_PID: process.env.CLAUDE_PID, [variable]: input.session_id });
 			const resumed = { harness: options.codex ? "codex" : "claude", session: input.session_id, pid };
 			settle(
 				resumeHolds(resumed, postingDeps).catch((error: unknown) =>
-					warn(
-						`cannot renew this session's holds: ${error instanceof Error ? error.message : String(error)}`,
-					),
+					warn(`cannot renew this session's holds: ${error instanceof Error ? error.message : String(error)}`),
 				),
 				() => 0,
 			);

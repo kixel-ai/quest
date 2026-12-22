@@ -3,7 +3,7 @@
 // After a delivery or seed that may admit such a reference, the server reads each missing culprit from GitHub once.
 
 import { recordedSize } from "@kixel-ai/quest-core";
-import { type ObjectValue } from "@kixel-ai/quest-github/client";
+import type { ObjectValue } from "@kixel-ai/quest-github/client";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 
 /** PR `number` of the repository with ID `repository`, as its installation reads it, or null when it has none. */

@@ -5,12 +5,11 @@
 // a clean tree, so each case starts from the same valid fixture and breaks
 // exactly one thing. The cases that must still PASS matter just as much.
 
+import { describe, expect, test } from "bun:test";
 import { basename } from "node:path";
 
-import { describe, expect, test } from "bun:test";
-
 import { collect } from "../packages/cli/src/tree";
-import { ONE, TWO, Tree } from "./fixture";
+import { ONE, Tree, TWO } from "./fixture";
 
 const tree = Tree.baseline;
 
@@ -60,10 +59,7 @@ describe("links", () => {
 
 	test("a dangling absolute link", () => {
 		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Related\n\n- [Gone](/quest/m0/epic/gone.md) - completed and deleted\n",
-			)
+			.append("quest/m0/epic/one.md", "\n## Related\n\n- [Gone](/quest/m0/epic/gone.md) - completed and deleted\n")
 			.rejects("link does not resolve: /quest/m0/epic/gone.md");
 	});
 
@@ -147,12 +143,7 @@ describe("headings", () => {
 	// it would leave a blocked quest reading as ready.
 	test.each([
 		["a missing goal", "one", "# [S] One\n\n## Plan\n\nA quest with no stated outcome.\n", "missing '## Goal'"],
-		[
-			"a title without a size",
-			"one",
-			ONE.replace("# [S] One", "# One"),
-			"quest title must be '# [XS|S|M|L|XL] Title'",
-		],
+		["a title without a size", "one", ONE.replace("# [S] One", "# One"), "quest title must be '# [XS|S|M|L|XL] Title'"],
 		["an XXL title", "one", ONE.replace("# [S] One", "# [XXL] One"), "quest title must be '# [XS|S|M|L|XL] Title'"],
 		["a typo in a heading", "two", TWO.replace("## Required", "## Requires"), "unknown '## Requires'"],
 		["a setext heading", "one", `${ONE}\nRequired\n--------\n\n${entry}`, literal],
@@ -163,12 +154,7 @@ describe("headings", () => {
 			"'Required' must be written literally",
 		],
 		["a decorated heading", "one", `${ONE}\n## \`Required\`\n\n${entry}`, literal],
-		[
-			"a struck-through heading",
-			"one",
-			`${ONE}\n## ~~Required~~\n\n${entry}`,
-			"'Required' must be written literally",
-		],
+		["a struck-through heading", "one", `${ONE}\n## ~~Required~~\n\n${entry}`, "'Required' must be written literally"],
 		["a heading with a trailing space", "one", `${ONE}\n## Required  \n\n${entry}`, literal],
 		// grep sees a CR-only file as one line, so `^## Required$` matches nothing in it.
 		["a CR-only document", "two", TWO.replaceAll("\n", "\r"), "'Required' must be written literally"],
@@ -214,8 +200,7 @@ describe("headings", () => {
 describe("epics", () => {
 	test("a quest and an epic cannot share a page and branch path", () => {
 		const t = tree().write("quest/m0/epic.md", ONE);
-		const finding =
-			"quest/m0/epic.md: quest path collides with quest/m0/epic/README.md; rename one of these documents";
+		const finding = "quest/m0/epic.md: quest path collides with quest/m0/epic/README.md; rename one of these documents";
 		expect(t.findings()).toEqual([finding]);
 		expect(t.run("check")).toEqual({ code: 1, stdout: "", stderr: `quest: ${finding}\n` });
 	});
@@ -428,11 +413,7 @@ describe("Required", () => {
 		["a cycle through a link after a non-breaking space", "- &nbsp;[Two](/quest/m0/epic/two.md)\n", cycle],
 		["a cycle through a link after blank code", "- ` ` [Two](/quest/m0/epic/two.md)\n", cycle],
 		["a link mid-sentence", "- A customer who also justifies [the epic](/quest/m0/epic/README.md).\n", prose],
-		[
-			"a link on a wrapped bullet",
-			"- A customer who also justifies\n  [the epic](/quest/m0/epic/README.md).\n",
-			prose,
-		],
+		["a link on a wrapped bullet", "- A customer who also justifies\n  [the epic](/quest/m0/epic/README.md).\n", prose],
 		[
 			"a link in a later paragraph",
 			"- A customer who justifies the work.\n\n  [The epic](/quest/m0/epic/README.md) would follow.\n",
@@ -620,10 +601,7 @@ describe("scheduled", () => {
 	test("a date is listed before Required entries, on the quest and on an epic above it", () => {
 		const t = tree()
 			.append("quest/m0/epic/two.md", scheduled("2027-01-15"))
-			.append(
-				"quest/m0/epic/README.md",
-				`${scheduled("2027-01-01")}\n## Required\n\n- [Other](/quest/m0/other.md)\n`,
-			)
+			.append("quest/m0/epic/README.md", `${scheduled("2027-01-01")}\n## Required\n\n- [Other](/quest/m0/other.md)\n`)
 			.write("quest/m0/other.md", "# [S] Other\n\n## Goal\n\nWork.\n");
 		t.accepts();
 		expect(t.blockers("quest/m0/epic/two.md", "2026-12-01")).toEqual([
@@ -759,10 +737,7 @@ describe("Required links to a later milestone", () => {
 	test("earlier and same-milestone links pass", () => {
 		later()
 			.write("quest/m1/other.md", "# [S] Other\n\n## Goal\n\nSame milestone.\n")
-			.append(
-				"quest/m1/late.md",
-				"\n## Required\n\n- [One](/quest/m0/epic/one.md)\n- [Other](/quest/m1/other.md)\n",
-			)
+			.append("quest/m1/late.md", "\n## Required\n\n- [One](/quest/m0/epic/one.md)\n- [Other](/quest/m1/other.md)\n")
 			.accepts();
 	});
 });

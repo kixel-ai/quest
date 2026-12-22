@@ -1,7 +1,6 @@
+import { expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-
-import { expect, test } from "bun:test";
 
 import { RUN_TEMP } from "./temp";
 

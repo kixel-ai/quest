@@ -1,15 +1,13 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { expect, test } from "bun:test";
-
-import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src";
 import { attributeGitHubRequests, countGitHubRequests, gitHubRequests } from "../packages/cli/src/github-requests";
-import { diskResponseCache } from "../packages/cli/src/response-cache";
-import { GitHub, METADATA_TTL } from "../packages/github/src/client";
 import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
+import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { stateDirectory } from "../packages/cli/src/send";
-import { createHash } from "node:crypto";
+import { parseQuota, QUOTA_AGE, type QuotaUpload } from "../packages/core/src";
+import { GitHub, METADATA_TTL } from "../packages/github/src/client";
 import { tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 
@@ -41,7 +39,7 @@ function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = String(input);
 			if (url === "https://api.github.com/rate_limit") {
-				lookups.push(String((init?.headers as Record<string, string>).authorization));
+				lookups.push(String((init!.headers as Record<string, string>).authorization));
 				if (!clock.github) return new Response("down", { status: 502 });
 				const reset = Math.floor(clock.now / 1000) + 1800;
 				return Response.json({
@@ -61,7 +59,7 @@ function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[
 				return answer();
 			}
 			posted.push({
-				token: (init?.headers as Record<string, string>).authorization!,
+				token: (init!.headers as Record<string, string>).authorization!,
 				body: JSON.parse(String(init?.body)),
 				at: clock.now,
 			});
@@ -73,7 +71,7 @@ function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[
 		host: "fedora",
 	};
 	const pending = () => {
-		const dir = join(stateDirectory(env), "quota", digest(URL_ + "/ingest"), "pending");
+		const dir = join(stateDirectory(env), "quota", digest(`${URL_}/ingest`), "pending");
 		return existsSync(dir) ? readdirSync(dir).sort() : [];
 	};
 	return {
@@ -406,7 +404,7 @@ test("ingest receives both count and sample as POST with the host token", async 
 	const posts: QuotaUpload[] = [];
 	deps.fetch = (async (input, init) => {
 		if (String(input).startsWith("https://api.github.com/")) return worker(input, init);
-		expect(String(input)).toBe(URL_ + "/ingest/quota");
+		expect(String(input)).toBe(`${URL_}/ingest/quota`);
 		expect([init?.method, new Headers(init?.headers).get("authorization")]).toEqual(["POST", "Bearer static"]);
 		posts.push(parseQuota(JSON.parse(String(init?.body)), deps.now()));
 		return Response.json({ rows: {} });
@@ -469,7 +467,7 @@ test("a security advisory or a private fork of a public repository is counted wi
 	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
 	expect(readFileSync(hour, "utf8")).toBe(".......");
 	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
-		"advisories\tGET :private\t200 core\n".repeat(6) + "advisories\tGET /repos/me/private\t200 core\n",
+		`${"advisories\tGET :private\t200 core\n".repeat(6)}advisories\tGET /repos/me/private\t200 core\n`,
 	);
 });
 
@@ -502,7 +500,7 @@ test("write routes use only fresh cached visibility without a metadata request",
 	expect(methods).toEqual(["GET", "PATCH", "PATCH"]);
 	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
 	expect(
-		readFileSync(hour + ".routes", "utf8")
+		readFileSync(`${hour}.routes`, "utf8")
 			.split("\n")
 			.slice(1, 3)
 			.map((line) => line.split("\t")[1]),

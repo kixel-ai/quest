@@ -4,28 +4,28 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { SIZES } from "@kixel-ai/quest-core";
-import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { git } from "./git";
+import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { REVIEWS, type ReviewModel } from "./models";
 import {
-	type Context,
-	type Finding,
-	ReviewInputError,
-	ReviewLimitError,
-	ReviewerUnavailableError,
-	type Usage,
-	type Verdict,
 	baseRules,
+	type Context,
 	emptyTree,
 	exportHead,
+	type Finding,
 	freshRound,
 	instructionsPrompt,
 	located,
 	prepare,
-	roundDiff,
+	ReviewerUnavailableError,
+	ReviewInputError,
+	ReviewLimitError,
 	requireAttrSource,
+	roundDiff,
 	saveSchema,
 	schema,
+	type Usage,
+	type Verdict,
 	workspace,
 } from "./review";
 
@@ -63,8 +63,8 @@ export function unavailable(error: ReviewerUnavailableError): Unavailable {
 		error.reason === "not installed"
 			? "missing"
 			: error.reason === "logged out" ||
-				  error.reason === "login rejected" ||
-				  error.reason === "gateway without credential"
+					error.reason === "login rejected" ||
+					error.reason === "gateway without credential"
 				? "logged-out"
 				: error.reason === "not supported"
 					? "unsupported"

@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 
 import {
 	type Doc,
+	evidence,
 	type Facts,
 	type GitHubFact,
-	type Ref,
-	evidence,
 	handBackItems,
 	parse,
+	type Ref,
 	references,
 	waitItems,
 	waiting,
@@ -269,9 +269,7 @@ test("references keep a bare number beside a shorthand one, read dot-named repos
 		"kixel-ai/quest#42",
 	]);
 	expect(
-		labels(
-			references("owner/.github#3", [{ url: "https://github.com/owner/.github/pull/4", text: "four" }], DRAFT),
-		),
+		labels(references("owner/.github#3", [{ url: "https://github.com/owner/.github/pull/4", text: "four" }], DRAFT)),
 	).toEqual(["owner/.github#4", "owner/.github#3"]);
 	expect(
 		labels(
@@ -300,7 +298,13 @@ test("a check reads an outside party's bare numbers in its repository, skips a d
 	const found = waiting(docs, TODAY, {
 		drafts: [draft],
 		pc: false,
-		check: { repository: HERE, evidence: (refs) => (seen.push(labels(refs)), []) },
+		check: {
+			repository: HERE,
+			evidence: (refs) => {
+				seen.push(labels(refs));
+				return [];
+			},
+		},
 	});
 	expect(seen).toEqual([["kixel-ai/quest#3"], ["moq-dev/moq#812"]]);
 	expect(found.map((quest) => quest.problems)).toEqual([[], []]);

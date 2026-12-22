@@ -10,16 +10,16 @@ import {
 	type Doc,
 	type Entry,
 	type Heading,
-	type Link,
 	has,
 	holds,
+	type Link,
 	owner,
 	parse,
 	permanent,
 	rooted,
 	withoutFragment,
 } from "./doc";
-import { HEADINGS, LIST_SECTIONS, UNSIZED, check, finishedMilestone } from "./rules";
+import { check, finishedMilestone, HEADINGS, LIST_SECTIONS, UNSIZED } from "./rules";
 
 /** One quest document as loaded: its repository-relative path and source text. */
 export interface Source {
@@ -155,7 +155,7 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 		const path = target(entry);
 		return entry.section === "Required" && path !== null && texts.has(path) && holds(doc.path, path);
 	};
-	for (let progress = true; progress;) {
+	for (let progress = true; progress; ) {
 		progress = false;
 		const docs = [...texts].map(([path, text]) => parse(path, text));
 		const finished = finishedMilestone(docs);

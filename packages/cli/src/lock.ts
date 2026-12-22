@@ -41,7 +41,7 @@ export async function lockFile(path: string): Promise<(() => Promise<void>) | nu
 		: [tool, ...flags, path, "/bin/sh", "-c", "printf locked; while read -r _; do :; done"];
 	// In its own process group, so an interrupt sent to ours leaves the lock held until the owner releases it after
 	// its cleanup. On Windows a hidden console child uses the pipe alone.
-	let child;
+	let child: ReturnType<typeof spawnPiped<"pipe">>;
 	try {
 		// On macOS a contended locker can exit before node:child_process lets the caller attach a close listener.
 		child = spawnPiped(command, {

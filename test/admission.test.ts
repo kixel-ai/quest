@@ -1,15 +1,15 @@
+import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
 import {
-	AGENT_POLL_MS,
 	type AdmissionDependencies,
-	PENDING_MS,
+	AGENT_POLL_MS,
 	admit,
+	PENDING_MS,
 	probe,
 	processAdmission,
 } from "../packages/cli/src/admission";
-import { type Admission, type Entry, type Host, entryHost, fileHost, room } from "../packages/cli/src/gate";
+import { type Admission, type Entry, entryHost, fileHost, type Host, room } from "../packages/cli/src/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
@@ -270,7 +270,7 @@ async function simulate(backpressure: boolean) {
 	if (!backpressure) deps.limits = { ...limits, cpu: Infinity };
 	const end = state.now + 2 * 60 * 60_000;
 	const agents: number[] = [];
-	let queue: Admission[] = [];
+	const queue: Admission[] = [];
 	let running: (Admission & { ends: number })[] = [];
 	const waits: number[] = [];
 	let completed = 0;

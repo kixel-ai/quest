@@ -1,14 +1,15 @@
 // The PR body's `## Review` record as `quest review` wrote it before it posted rounds to Kixel Quest, which the sender
 // still reads from merged PRs' bodies; tests build those bodies with it.
+
+import { located, type Reviewed, SEVERITIES, sameSeat, type Tally } from "../packages/cli/src/review";
+import { type Counts, findingsText, HARNESSES, passed } from "../packages/cli/src/review-record";
 import { REVIEW_MARK } from "../packages/core/src";
-import { type Reviewed, SEVERITIES, type Tally, located, sameSeat } from "../packages/cli/src/review";
-import { type Counts, HARNESSES, findingsText, passed } from "../packages/cli/src/review-record";
 
 /** One-line `text` as an inline code span that renders it whole, whatever backticks it holds. */
 function codeSpan(text: string): string {
 	const fence = "`".repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1);
 	// Markdown strips one space from each edge of a span that has one at both and is not all spaces.
-	const pad = /^`|`$/.test(text) || (/^ [^]* $/.test(text) && /[^ ]/.test(text)) ? " " : "";
+	const pad = /^`|`$/.test(text) || (/^ [\s\S]* $/.test(text) && /[^ ]/.test(text)) ? " " : "";
 	return `${fence}${pad}${text}${pad}${fence}`;
 }
 

@@ -1,6 +1,6 @@
-import type { Removal } from "./land-watch";
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
+import type { Removal } from "./land-watch";
 
 /** How long a finished log stays, so a person can still read what a recent comment cites. */
 export const LOG_RETENTION = 7 * 24 * 3_600_000;

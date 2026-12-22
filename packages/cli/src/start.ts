@@ -7,24 +7,24 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
-import { type Claim, type OpenPull, Refusal, questBranch } from "@kixel-ai/quest-core";
+import { type Claim, type OpenPull, questBranch, Refusal } from "@kixel-ai/quest-core";
+import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
+import { ago } from "@kixel-ai/quest-github/hold";
 import {
 	type ClaimDependencies,
-	type Hosting,
-	type Target,
-	type Upstream,
 	defaultBranch,
 	ensure,
+	type Hosting,
 	held,
 	remoteBranches,
+	type Target,
+	type Upstream,
 	upstream,
 	upstreamRefs,
 	upstreamTip,
 } from "./claims";
 import { discoveryEnv, GitError, git } from "./git";
 import { requireRemote } from "./github";
-import { ago } from "@kixel-ai/quest-github/hold";
-import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
 
 export interface Started {
 	branch: string;
@@ -138,9 +138,7 @@ export async function startQuest(
 		worktree = top === null ? null : join(top, git(root, ["rev-parse", "--show-prefix"]).replace(/\/$/, ""));
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(
-			`claimed ${path}${url === null ? "" : ` at ${url}`}, but no checkout is on ${branch}: ${message}`,
-		);
+		throw new Error(`claimed ${path}${url === null ? "" : ` at ${url}`}, but no checkout is on ${branch}: ${message}`);
 	}
 	return { branch, sha, url, repositoryId: up.github?.repositoryId ?? null, worktree };
 }
@@ -248,14 +246,7 @@ async function obstructed(
 	const states = await Promise.all(
 		found.map(async ({ tip, name }) => {
 			if (github === null) return `- ${name}: whether it is a merged PR's head is unknown off GitHub`;
-			const url = await mergedPull(
-				github.client,
-				github.repository,
-				github.head,
-				name,
-				tip,
-				github.defaultBranch,
-			);
+			const url = await mergedPull(github.client, github.repository, github.head, name, tip, github.defaultBranch);
 			return `- ${name}: ${url === null ? "not a merged PR's head" : `the head of ${url}, which merged`}`;
 		}),
 	);
@@ -385,8 +376,7 @@ function checkout(root: string, branch: string, sha: string, warn: (message: str
 		// A stale branch the claim already restarted is at the claim, holding nothing to resume.
 		if (exists && git(root, ["rev-parse", ref]) !== sha) {
 			warn(
-				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
-					`switch to it; ${resume(sha)}`,
+				`claimed, but local branch ${branch} already exists from an earlier attempt; ` + `switch to it; ${resume(sha)}`,
 			);
 		} else if (!succeeds(root, ["switch", "--quiet", ...(exists ? [branch] : ["-c", branch, sha])])) {
 			if (!exists) git(root, ["update-ref", ref, sha, ""]);
@@ -614,8 +604,7 @@ function exclude(repository: string): void {
 	} catch (error) {
 		if (!(error instanceof GitError && error.status === 1)) throw error;
 	}
-	const file =
-		canonical(git(repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) + "/info/exclude";
+	const file = `${canonical(git(repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))}/info/exclude`;
 	mkdirSync(dirname(file), { recursive: true });
 	const old = existsSync(file) ? readFileSync(file, "utf8") : "";
 	appendFileSync(file, `${old && !old.endsWith("\n") ? "\n" : ""}/.worktrees/\n`);

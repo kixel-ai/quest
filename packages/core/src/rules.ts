@@ -12,33 +12,33 @@
 // all.
 
 import {
-	type Doc,
-	type Entry,
 	children,
+	type Doc,
+	dateOf,
+	type Entry,
 	entries,
-	has,
-	holds,
+	gates,
 	HOST_TOKENS,
 	HOSTS,
+	has,
+	holds,
 	hostOf,
-	ROLE,
-	QUEST_ROLES,
-	roleOf,
-	SCHEDULED,
-	dateOf,
 	isEpic,
 	owner,
 	permanent,
+	QUEST_ROLES,
 	questBranch,
-	gates,
+	ROLE,
 	resolve,
+	roleOf,
 	rooted,
+	SCHEDULED,
 	size,
 	withoutFragment,
 } from "./doc";
-import { comparePaths, join } from "./path";
-import { MAINTAINER, WAITING, readWait } from "./waiting";
 import { issueOwners } from "./issues";
+import { comparePaths, join } from "./path";
+import { MAINTAINER, readWait, WAITING } from "./waiting";
 
 /** How `check` opens the finding for a link to nothing, which the land watcher reads in a failed build's log. */
 export const DANGLING = "link does not resolve";
@@ -438,8 +438,7 @@ function inversions(found: Finding[], docs: Doc[]) {
 				permanent(target) ? null : `move ${name(target)} to ${early}`,
 				permanent(doc.path) ? null : `move ${name(doc.path)} to ${late}`,
 			].filter((move) => move !== null);
-			const fix =
-				moves.length > 0 ? `${moves.join(" or ")} with \`quest mv\`, or remove the link` : "remove the link";
+			const fix = moves.length > 0 ? `${moves.join(" or ")} with \`quest mv\`, or remove the link` : "remove the link";
 			found.push({
 				path: doc.path,
 				line: entry.line,

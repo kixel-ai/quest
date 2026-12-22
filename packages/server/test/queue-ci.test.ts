@@ -3,15 +3,15 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ciPost } from "../../cli/src/ci-post";
 import { tempDir } from "../../../test/teardown";
+import { ciPost } from "../../cli/src/ci-post";
 
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
-import { type Health } from "../src/health";
+import type { Health } from "../src/health";
 import { routes } from "../src/main";
 import { type Connection, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { DAY, admit, iso, repositoryId, sha } from "./seed";
+import { admit, DAY, iso, repositoryId, sha } from "./seed";
 import { CANONICAL, legacyCi } from "./wire";
 
 const repository = "org/new";
@@ -49,9 +49,9 @@ afterAll(async () => {
 
 const read = (sql: string) => rows(reader, sql);
 const post = async (kind: "queue" | "ci", body: unknown, token = "one", expected = 200) => {
-	const response = await fetch(new URL("/ingest/" + kind, server.url), {
+	const response = await fetch(new URL(`/ingest/${kind}`, server.url), {
 		method: "POST",
-		headers: { Authorization: "Bearer " + token },
+		headers: { Authorization: `Bearer ${token}` },
 		body: JSON.stringify(body),
 	});
 	expect(response.status, await response.text()).toBe(expected);
@@ -240,8 +240,7 @@ test("CI summaries distinguish missing measurements and compare each job and sta
 		]);
 	for (const job of ["wall", "cpu", "builds", "normal", "legacy"]) {
 		await post("ci", sample(job, 8 * 24 * 60, 100000, { ...resources, cpuMs: 100000000, nixBuiltPaths: 80 }));
-		if (job !== "legacy")
-			for (const days of [2, 3, 4]) await post("ci", sample(job, days * 24 * 60, 1000, resources));
+		if (job !== "legacy") for (const days of [2, 3, 4]) await post("ci", sample(job, days * 24 * 60, 1000, resources));
 		const run = sample(
 			job,
 			90,
@@ -385,16 +384,14 @@ test("baselines and wall times use only successes, yet every attempt is compared
 	]);
 	// Prove the cases above sit just under the gate: one more prior success flags the same run.
 	await post10("two", 180);
-	expect(await read("SELECT regressions FROM ui_ci_runs WHERE days = 1 AND job = 'two'")).toEqual([
-		{ regressions: 1 },
-	]);
+	expect(await read("SELECT regressions FROM ui_ci_runs WHERE days = 1 AND job = 'two'")).toEqual([{ regressions: 1 }]);
 });
 
 test("the CLI's stage artifact reaches job and stage views through the real ingest route", async () => {
 	const stages = join(tempDir(), "stages.jsonl");
 	writeFileSync(
 		stages,
-		JSON.stringify({ name: "compile", status: "success", wallMs: 123, ioReadBytes: 456, nixBuiltPaths: 2 }) + "\n",
+		`${JSON.stringify({ name: "compile", status: "success", wallMs: 123, ioReadBytes: 456, nixBuiltPaths: 2 })}\n`,
 	);
 	await ciPost(
 		{ stages, report: null, status: "success", startedAt: ago(3), endedAt: ago(2), job: "sent" },

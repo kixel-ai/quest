@@ -1,8 +1,8 @@
 import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { acquire, unlock, waiting } from "./state-io";
 import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
-import { acquire, unlock, waiting } from "./state-io";
 
 interface Config {
 	telemetry?: {

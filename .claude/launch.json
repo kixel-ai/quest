@@ -1,11 +1,11 @@
 {
-  "version": "0.0.1",
-  "configurations": [
-    {
-      "name": "worker-seeded",
-      "runtimeExecutable": "nix",
-      "runtimeArgs": ["develop", "-c", "just", "worker-seeded"],
-      "port": 8787
-    }
-  ]
+	"version": "0.0.1",
+	"configurations": [
+		{
+			"name": "worker-seeded",
+			"runtimeExecutable": "nix",
+			"runtimeArgs": ["develop", "-c", "just", "worker-seeded"],
+			"port": 8787
+		}
+	]
 }

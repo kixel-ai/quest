@@ -64,9 +64,7 @@ export function unzip(zip: Uint8Array<ArrayBuffer>): Archive {
 		const found = files.get(name) ?? fail(`no file named ${name}`);
 		if (found.flags & 1) fail(`${name} is encrypted`);
 		if (found.size > limit)
-			throw new Unreadable(
-				`${name} is ${found.size} bytes inflated, over the ${limit} inflated bytes left to read`,
-			);
+			throw new Unreadable(`${name} is ${found.size} bytes inflated, over the ${limit} inflated bytes left to read`);
 		if (found.compressed === 0xffffffff || found.size === 0xffffffff) fail("ZIP64");
 		if (u32(found.local) !== 0x04034b50) fail("bad local header");
 		const start = found.local + 30 + u16(found.local + 26) + u16(found.local + 28);

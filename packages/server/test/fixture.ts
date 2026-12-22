@@ -1,8 +1,8 @@
 // A populated store for measuring the dashboards: about 90 days of telemetry across four repositories and four hosts,
 // generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
 
-import { type Connection, exec } from "../src/shared/clickhouse";
 import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
+import { type Connection, exec } from "../src/shared/clickhouse";
 import { admit, repositoryId } from "./seed";
 
 /** A writer experiment available only to seeded dashboard queries. */

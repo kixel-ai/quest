@@ -1,21 +1,23 @@
-import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
-import { parseLandingReport, readLanding } from "../src/land-watch-landing";
 import { zip } from "../../../test/zip";
-import { parseQuestManifest } from "../../core/src/manifest";
-import { check as checkDocs, parse as parseDoc } from "../../core/src";
 import { committedSources } from "../../cli/src/tree";
-import { bodyDigest, reviewTarget } from "../../github/src/review-trust";
+import { check as checkDocs, parse as parseDoc } from "../../core/src";
+import { parseQuestManifest } from "../../core/src/manifest";
 import { EJECTED } from "../../github/src/land";
+import { bodyDigest, reviewTarget } from "../../github/src/review-trust";
 import { carriedBy, jobsSection } from "../src/land-publish";
+import { parseLandingReport, readLanding } from "../src/land-watch-landing";
+import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
+
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
+import { beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, openSync, symlinkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { beforeEach, describe, expect, test } from "bun:test";
-
+import { collaborator } from "../../../test/collaborator";
+import { CACHED_FLAKE, configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
+import { stubEnv } from "../../../test/stubs";
 import { type GitHubDependencies, memoryResponseCache } from "../../github/src/client";
 import {
 	ACTIVE_MAX_DELAY,
@@ -27,13 +29,10 @@ import {
 	type RateLimit,
 	recordRateLimit,
 } from "../src/land-daemon";
+import { type Recovery, readRemoval } from "../src/land-recovery";
 import { createWatchIteration, SETTLE, SIGNAL_CACHE_TTL, watchPass, watchPermissions } from "../src/land-watch";
-import { queued, queueSetup, report, REPOSITORY as FORGE_REPOSITORY } from "./land-shared";
-import { runnerFailure, clip } from "../src/land-watch-flaky";
-import { readRemoval, type Recovery } from "../src/land-recovery";
-import { CACHED_FLAKE, configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
-import { stubEnv } from "../../../test/stubs";
-import { collaborator } from "../../../test/collaborator";
+import { clip, runnerFailure } from "../src/land-watch-flaky";
+import { REPOSITORY as FORGE_REPOSITORY, queued, queueSetup, report } from "./land-shared";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
 
@@ -238,9 +237,7 @@ function deps(world: World): GitHubDependencies {
 				expect(new Headers(init?.headers).has("authorization")).toBe(false);
 				const status = world.storage?.shift();
 				if (status !== undefined) return new Response("storage", { status });
-				const artifact = world.runs
-					.flatMap((run) => run.artifacts ?? [])
-					.find((item) => `/${item.id}` === path)!;
+				const artifact = world.runs.flatMap((run) => run.artifacts ?? []).find((item) => `/${item.id}` === path)!;
 				return new Response(artifact.zip);
 			}
 			const workflowRuns = /^\/repos\/upstream\/project\/actions\/workflows\/([^/]+)\/runs$/.exec(path);
@@ -384,11 +381,7 @@ function deps(world: World): GitHubDependencies {
 				if (mutation === "dequeuePullRequest" || mutation === "disablePullRequestAutoMerge") {
 					const pull = pullOf();
 					// Like GitHub, which refuses to disable an auto-merge request that is gone.
-					if (
-						mutation === "disablePullRequestAutoMerge" &&
-						pull.armed === undefined &&
-						pull.queued === undefined
-					)
+					if (mutation === "disablePullRequestAutoMerge" && pull.armed === undefined && pull.queued === undefined)
 						return Response.json({
 							errors: [{ type: "UNPROCESSABLE", message: "auto-merge is not enabled" }],
 						});
@@ -609,9 +602,7 @@ function deps(world: World): GitHubDependencies {
 			if (compared) {
 				const [, base, head] = compared;
 				const from = world.origin ? git(world.origin, "merge-base", `refs/heads/${base}`, head!) : GROUP;
-				const changed = world.origin
-					? git(world.origin, "diff", "--name-only", "--no-renames", from, head!)
-					: "";
+				const changed = world.origin ? git(world.origin, "diff", "--name-only", "--no-renames", from, head!) : "";
 				const files = changed
 					.split("\n")
 					.filter(Boolean)
@@ -633,11 +624,12 @@ function deps(world: World): GitHubDependencies {
 			}
 			const comments = /^\/repos\/upstream\/project\/issues\/(\d+)\/comments$/.exec(path);
 			if (comments) {
-				const list = (world.comments[Number(comments[1])] ??= []);
+				const number = Number(comments[1]);
+				world.comments[number] ??= [];
+				const list = world.comments[number]!;
 				if (init?.method === "POST") {
 					const comment = { user: { login: `${APP}[bot]` }, body: JSON.parse(String(init.body)).body };
-					const refused =
-						world.refuse?.findIndex((text) => `#${comments[1]} ${comment.body}`.includes(text)) ?? -1;
+					const refused = world.refuse?.findIndex((text) => `#${comments[1]} ${comment.body}`.includes(text)) ?? -1;
 					if (refused >= 0) {
 						world.refuse!.splice(refused, 1);
 						return Response.json({ message: "refused" }, { status: 422 });
@@ -815,9 +807,7 @@ test("a comment already posted before a crash is not posted again", async () => 
 			number: 4,
 			head: HEAD,
 			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-			removals: [
-				{ id: "R1", createdAt: at(2), reason: "merge_conflict", actor: "github-merge-queue", before: null },
-			],
+			removals: [{ id: "R1", createdAt: at(2), reason: "merge_conflict", actor: "github-merge-queue", before: null }],
 		},
 	]);
 	await watchPass(REPOSITORY, { state }, deps(github));
@@ -1033,10 +1023,7 @@ test("an armed pick GitHub never queued is enqueued once ready, only at the head
 
 	github.pulls[0].mergeState = "HAS_HOOKS";
 	github.unlisted = [];
-	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
-		`enqueued 20 ${HEAD}`,
-		`enqueued 25 ${HEAD}`,
-	]);
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([`enqueued 20 ${HEAD}`, `enqueued 25 ${HEAD}`]);
 	expect(github.mutations).toEqual([`enqueuePullRequest 20 ${HEAD}`, `enqueuePullRequest 25 ${HEAD}`]);
 	// Queued now: nothing more to do.
 	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
@@ -1413,9 +1400,7 @@ test("the runner's errors past its job-started hook, such as a container pull's,
 	])
 		expect(
 			runnerFailure([
-				job(
-					`${healthyHook}\n##[group]Checking docker version\n##[command]/usr/bin/docker pull ghcr.io/x/y\n${error}`,
-				),
+				job(`${healthyHook}\n##[group]Checking docker version\n##[command]/usr/bin/docker pull ghcr.io/x/y\n${error}`),
 			]),
 		).toBeUndefined();
 	// The runner's own error after the hook's output, with no group between, is no evidence either.
@@ -1498,14 +1483,7 @@ function upstream() {
 			git(work, "fetch", "--quiet", origin, "refs/heads/main");
 			git(work, "checkout", "--quiet", "-B", `branch-${number}`, main());
 			const head = commit(files, `PR ${number}`);
-			git(
-				work,
-				"push",
-				"--quiet",
-				origin,
-				`${head}:refs/heads/branch-${number}`,
-				`${head}:refs/pull/${number}/head`,
-			);
+			git(work, "push", "--quiet", origin, `${head}:refs/heads/branch-${number}`, `${head}:refs/pull/${number}/head`);
 			return head;
 		},
 		/** A writer's push to PR `number`. */
@@ -1748,7 +1726,8 @@ describe("adaptive active-build polling", () => {
 					// Tick 1: started build -> active, sleeps 5s.
 					expect(result).toBe("active");
 					const sha = queued(forge)!;
-					(forge.repo.commitRuns ??= {})[sha] = [];
+					forge.repo.commitRuns ??= {};
+					forge.repo.commitRuns[sha] = [];
 					graphqlBeforePolls = requests.filter((r) => r.path === "/graphql").length;
 					// Drop remaining quota to 20% before tick 2's poll so tick 2 backs off to 10s.
 					simulatedQuota = { remaining: 1000, limit: 5000 };
@@ -1820,7 +1799,8 @@ describe("adaptive active-build polling", () => {
 		expect(await iteration()).toBe("active");
 		forge.settle();
 		const sha1 = queued(forge)!;
-		(forge.repo.commitRuns ??= {})[sha1] = [];
+		forge.repo.commitRuns ??= {};
+		forge.repo.commitRuns[sha1] = [];
 		const afterFirstFull = graphqlCount;
 
 		// At +5s: lightweight REST probe only, zero GraphQL calls.
@@ -1919,9 +1899,9 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 
 		const out = await watchPass(REPOSITORY, { state }, deps(github), context);
 		const merged = git(repo.origin, "rev-parse", "refs/heads/branch-3");
-		expect(git(repo.origin, "show", merged + ":quest/m0/launch.md")).toBe(LAUNCH(["a", "b", "c"]).trim());
-		expect(git(repo.origin, "rev-parse", merged + "^1", merged + "^2").split("\n")).toEqual([quests, base]);
-		expect(out).toContain("requeued 3 " + merged);
+		expect(git(repo.origin, "show", `${merged}:quest/m0/launch.md`)).toBe(LAUNCH(["a", "b", "c"]).trim());
+		expect(git(repo.origin, "rev-parse", `${merged}^1`, `${merged}^2`).split("\n")).toEqual([quests, base]);
+		expect(out).toContain(`requeued 3 ${merged}`);
 		expect(out).toContain("handback 4");
 		expect(out).toContain("handback 6");
 		expect(EJECTED.exec(github.comments[4].at(-1)!.body)?.[1]).toBe("merge_conflict");
@@ -1969,8 +1949,8 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
 			const merged = git(repo.origin, "rev-parse", "refs/heads/branch-5");
 			if (dangling === "finished") {
-				expect(out).toContain("requeued 5 " + merged);
-				expect(git(repo.origin, "show", merged + ":quest/m0/b.md")).toBe("# [S] B\n\n## Goal\n\nB, after A.");
+				expect(out).toContain(`requeued 5 ${merged}`);
+				expect(git(repo.origin, "show", `${merged}:quest/m0/b.md`)).toBe("# [S] B\n\n## Goal\n\nB, after A.");
 			} else {
 				expect(out).toContain("handback 5");
 				expect(merged).toBe(head);
@@ -2069,8 +2049,8 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
 			const merged = git(repo.origin, "rev-parse", "refs/heads/branch-5");
 			if (success) {
-				expect(out).toContain("requeued 5 " + merged);
-				expect(git(repo.origin, "rev-parse", merged + "^1", merged + "^2").split("\n")).toEqual([head, built]);
+				expect(out).toContain(`requeued 5 ${merged}`);
+				expect(git(repo.origin, "rev-parse", `${merged}^1`, `${merged}^2`).split("\n")).toEqual([head, built]);
 				expect(git(repo.origin, "ls-tree", "-r", "--name-only", merged, "--", "quest/m0").split("\n")).toEqual([
 					"quest/m0/README.md",
 					"quest/m0/a.md",
@@ -2154,7 +2134,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			origin: repo.origin,
 			now: Date.parse(at(6)),
 		};
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain("requeued 5 " + head);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toContain(`requeued 5 ${head}`);
 		expect(github.mutations).toEqual([`enqueuePullRequest 5 ${head}`]);
 	});
 
@@ -2198,7 +2178,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 			github.now = Date.parse(at(6));
 			github.refuse = ["requeued R5"];
 			const watch = () => watchPass(REPOSITORY, { state }, deps(github), { ...context });
-			expect(await watch()).toContain("requeued 5 " + head);
+			expect(await watch()).toContain(`requeued 5 ${head}`);
 			expect(github.mutations).toHaveLength(1);
 			expect(github.comments[5]).toHaveLength(1);
 			pull.queued = pull.armed = undefined;
@@ -2243,7 +2223,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		github.now = Date.parse(at(6));
 		github.refuse = Array(3).fill("removed R5");
 		const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
-		expect(await watch()).toContain("requeued 6 " + github.pulls[1].head);
+		expect(await watch()).toContain(`requeued 6 ${github.pulls[1].head}`);
 		for (let minute = 1; minute <= 2; minute++) {
 			github.now += IDLE_DELAY;
 			await watch();
@@ -2325,7 +2305,7 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		};
 		drop(5, 10, "ci-1");
 
-		expect(await watch()).toEqual(["removed 5 failed_checks fix", "requeued 5 " + heads[0]]);
+		expect(await watch()).toEqual(["removed 5 failed_checks fix", `requeued 5 ${heads[0]}`]);
 		drop(5, 20, "ci-1");
 		expect(await watch()).toEqual(["removed 5 failed_checks fix", "handback 5"]);
 		expect(github.comments[5].at(-1)!.body).toContain("unchanged retry also failed");
@@ -2369,41 +2349,38 @@ describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
 		};
 	}
 
-	test.each(["merge", "generate"])(
-		"a cleared takeover leaves the contributor branch untouched on %s",
-		async (kind) => {
-			const { repo, state, context } = setup();
-			repo.advance(GENERATED);
-			const head = repo.pull(5, { lock: "2\n", "nix/hash": "2\n" });
-			repo.advance(kind === "generate" ? { "nix/hash": "base\n" } : { other: "base\n" });
-			const pull = dropped(5, head, "merge_conflict");
-			pull.author = { login: "outside", association: "NONE" };
-			pull.activity = {
-				comments: {
-					pageInfo: { hasNextPage: false, endCursor: null },
-					nodes: [
-						{
-							author: { __typename: "User", login: "maintainer" },
-							authorAssociation: "OWNER",
-							body: "Maintainer decision: takeover",
-						},
-					],
-				},
-			};
-			const reviews = reviewed(repo, head);
-			reviews[head]![0]!.description = `Review, body ${await bodyDigest("")}, security clear: passed`;
-			const github = { ...world([pull]), origin: repo.origin, reviews, now: Date.parse(at(6)) };
-			context.generator = join(state, "generator");
-			writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
-			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
-			await context.running?.done;
-			expect(context.running).toBeUndefined();
-			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(head);
-			expect(out).toContain("handback 5");
-			expect(github.comments[5].at(-1)!.body).toContain("writer-owned replacement");
-			expect(github.mutations).toEqual([]);
-		},
-	);
+	test.each(["merge", "generate"])("a cleared takeover leaves the contributor branch untouched on %s", async (kind) => {
+		const { repo, state, context } = setup();
+		repo.advance(GENERATED);
+		const head = repo.pull(5, { lock: "2\n", "nix/hash": "2\n" });
+		repo.advance(kind === "generate" ? { "nix/hash": "base\n" } : { other: "base\n" });
+		const pull = dropped(5, head, "merge_conflict");
+		pull.author = { login: "outside", association: "NONE" };
+		pull.activity = {
+			comments: {
+				pageInfo: { hasNextPage: false, endCursor: null },
+				nodes: [
+					{
+						author: { __typename: "User", login: "maintainer" },
+						authorAssociation: "OWNER",
+						body: "Maintainer decision: takeover",
+					},
+				],
+			},
+		};
+		const reviews = reviewed(repo, head);
+		reviews[head]![0]!.description = `Review, body ${await bodyDigest("")}, security clear: passed`;
+		const github = { ...world([pull]), origin: repo.origin, reviews, now: Date.parse(at(6)) };
+		context.generator = join(state, "generator");
+		writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+		const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+		await context.running?.done;
+		expect(context.running).toBeUndefined();
+		expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(head);
+		expect(out).toContain("handback 5");
+		expect(github.comments[5].at(-1)!.body).toContain("writer-owned replacement");
+		expect(github.mutations).toEqual([]);
+	});
 
 	test("a running generator leaves other picks live and cannot publish after a hold", async () => {
 		const { repo, state, context } = setup();
@@ -2432,7 +2409,7 @@ exec "$@"
 			const next = dropped(6, repo.pull(6, { feature: "new" }));
 			github.pulls.push(next);
 			github.runs.push(waitingRun(6, repo.main()));
-			expect(await watch()).toContain("requeued 6 " + next.head);
+			expect(await watch()).toContain(`requeued 6 ${next.head}`);
 			expect(context.running).toBe(job);
 			pull.labels = ["quest:active"];
 		} finally {
@@ -2489,7 +2466,7 @@ exec "$@"
 				expect(fixed()).toBe(head);
 				return;
 			}
-			expect(await watch()).toEqual(["requeued 5 " + fixed()]);
+			expect(await watch()).toEqual([`requeued 5 ${fixed()}`]);
 			expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
 			expect(git(repo.origin, "ls-tree", "-r", "--name-only", fixed(), "--", "quest/m0/group")).toBe("");
 		});
@@ -2511,9 +2488,7 @@ exec "$@"
 			number: 5,
 			head,
 			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-			removals: [
-				{ id: "R1", createdAt: at(5), reason: "merge_conflict", actor: "github-merge-queue", before: head },
-			],
+			removals: [{ id: "R1", createdAt: at(5), reason: "merge_conflict", actor: "github-merge-queue", before: head }],
 			mergeState: "BLOCKED",
 		};
 		const github = { ...world([pull]), origin: repo.origin };
@@ -2527,7 +2502,7 @@ exec "$@"
 		await context.running!.done;
 		const result = await watch();
 		const fixed = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
-		expect(result).toEqual(["requeued 5 " + fixed()]);
+		expect(result).toEqual([`requeued 5 ${fixed()}`]);
 		// The watcher's own commit merges the base into the reviewed head, regenerated from the merged lockfile.
 		expect(git(repo.origin, "rev-parse", `${fixed()}^1`, `${fixed()}^2`).split("\n")).toEqual([head, base]);
 		expect(git(repo.origin, "show", `${fixed()}:nix/hash`)).toBe("2");
@@ -2553,8 +2528,8 @@ exec "$@"
 		expect(await watch()).toEqual(["removed 5 merge_conflict fix"]);
 		await context.running!.done;
 		const next = await watch();
-		expect(next).toContain("requeued 5 " + fixed());
-		expect(git(repo.origin, "rev-parse", fixed() + "^1", fixed() + "^2").split("\n")).toEqual([first, newer]);
+		expect(next).toContain(`requeued 5 ${fixed()}`);
+		expect(git(repo.origin, "rev-parse", `${fixed()}^1`, `${fixed()}^2`).split("\n")).toEqual([first, newer]);
 		expect(carriedBy(state, 5, fixed())).toEqual({ heads: [head, first], picked: at(1) });
 	});
 });
@@ -2604,10 +2579,7 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 	].join("\n");
 	expect(redSuites(log, parsed.manifest)).toEqual({
 		suites: new Map([
-			[
-				"unit",
-				["queue > drops a stale head", "queue > keeps order", "unit:packages/cache", "unit:packages/core"],
-			],
+			["unit", ["queue > drops a stale head", "queue > keeps order", "unit:packages/cache", "unit:packages/core"]],
 		]),
 		units: 5,
 		unknown: ["gone"],
@@ -2821,11 +2793,11 @@ describe.skipIf(process.platform === "win32")("the watcher's red suites", () => 
 			"quest/0.22.x/red/unit.md",
 		]);
 		expect(git(repo.origin, "show", `${head}:quest/0.22.x/red/unit.md`)).toEndWith(
-			"at `" + base + "`: [test](https://github.com/upstream/project/actions/runs/11/job/110)",
+			`at \`${base}\`: [test](https://github.com/upstream/project/actions/runs/11/job/110)`,
 		);
 		const lint = git(repo.origin, "rev-parse", `refs/heads/${github.pulls[2]!.branch}`);
 		expect(git(repo.origin, "show", `${lint}:quest/0.22.x/red/lint.md`)).toEndWith(
-			"at `" + base + "`: [lint](https://github.com/upstream/project/actions/runs/11/job/111)",
+			`at \`${base}\`: [lint](https://github.com/upstream/project/actions/runs/11/job/111)`,
 		);
 	});
 
@@ -2923,11 +2895,7 @@ describe.skipIf(process.platform === "win32")("the watcher's landing checks", ()
 		const base = repo.main();
 		github.runs.push(
 			pushed(10, sha("a"), report(sha("a"), "pass"), { conclusion: "success" }),
-			pushed(
-				11,
-				sha("b"),
-				report(sha("b"), "regression", { details: ["control `x`\nmoved +3%", "fn y moved -2%"] }),
-			),
+			pushed(11, sha("b"), report(sha("b"), "regression", { details: ["control `x`\nmoved +3%", "fn y moved -2%"] })),
 			// A consecutive failure is its own landing.
 			pushed(12, sha("c"), report(sha("c"), "measurement_failure", { pull: null })),
 			pushed(13, sha("d"), report(sha("d"), "accepted")),
@@ -2954,8 +2922,9 @@ describe.skipIf(process.platform === "win32")("the watcher's landing checks", ()
 			"quest/m0/landing/README.md",
 			quest,
 		]);
-		expect(git(repo.origin, "show", `${head}:${quest}`))
-			.toBe(`# [S] Fix the kuic regression from ${"b".repeat(12)} on main
+		expect(
+			git(repo.origin, "show", `${head}:${quest}`),
+		).toBe(`# [S] Fix the kuic regression from ${"b".repeat(12)} on main
 
 ## Goal
 

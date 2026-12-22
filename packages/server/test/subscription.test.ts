@@ -2,15 +2,14 @@
 // retried posts, a weekly reset, a mid-window Fable refund, an unexplained drop, a tier price change, a seat shared by
 // two pools, missing intervals, and an unpriced seat.
 
-import { createHash } from "node:crypto";
-
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 
 import { INGEST, parseSubscriptionQuota } from "@kixel-ai/quest-core";
 
 import { ingestTokens } from "../src/auth";
-import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
+import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { session } from "./seed";
 
@@ -36,9 +35,7 @@ beforeAll(async () => {
 			query: { readonly: db, tokens: [] },
 			ingest: {
 				db,
-				tokens: ingestTokens(
-					`kixelated:1@desktop=${digest("desktop")}, kixelated:1@fedora=${digest("fedora")}`,
-				),
+				tokens: ingestTokens(`kixelated:1@desktop=${digest("desktop")}, kixelated:1@fedora=${digest("fedora")}`),
 				oidc: null,
 				now: () => NOW,
 			},
@@ -152,11 +149,7 @@ describe("the parser", () => {
 		["a reading from the future", { at: iso(NOW + HOUR) }, "last 90 days"],
 		["a multi-line account", { account: "a\nb" }, "account"],
 		["an unknown field", { host: "desktop" }, "unknown field host"],
-		[
-			"a claim after its reading",
-			{ grant_claim: { grant: "g", result: "r", at: iso(D0 + HOUR) } },
-			"after its sample",
-		],
+		["a claim after its reading", { grant_claim: { grant: "g", result: "r", at: iso(D0 + HOUR) } }, "after its sample"],
 	])("refuses %s", (_, fields, message) => {
 		expect(parse([sample(D0, 1, fields)])).toThrow(message);
 	});
@@ -253,18 +246,16 @@ describe("ingest", () => {
 			fable(25, 2.5, { grant_claim: claim }),
 			fable(30, 9, { grant_claim: claim }),
 		]);
-		expect((await readings("claude-a", "fable")).map((r) => [r.boundary, r.delta_percent, r.capacity_usd])).toEqual(
-			[
-				["first", null, null],
-				["", 10, null],
-				["refund", null, null],
-				["", 3, null],
-				["ambiguous", null, null],
-				// After an unexplained drop, use counts again only past the period's earlier high of 8%.
-				["", 0, null],
-				["", 1, null],
-			],
-		);
+		expect((await readings("claude-a", "fable")).map((r) => [r.boundary, r.delta_percent, r.capacity_usd])).toEqual([
+			["first", null, null],
+			["", 10, null],
+			["refund", null, null],
+			["", 3, null],
+			["ambiguous", null, null],
+			// After an unexplained drop, use counts again only past the period's earlier high of 8%.
+			["", 0, null],
+			["", 1, null],
+		]);
 		// Fable stays out of the weekly burn and its unknown intervals.
 		const [pool] = (await pools(D0)).filter((p) => p.pool === "claude");
 		// No session ran on the pool that day: zero API $, none of it unpriced.

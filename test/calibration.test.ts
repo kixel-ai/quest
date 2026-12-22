@@ -2,16 +2,16 @@ import { describe, expect, test } from "bun:test";
 
 import {
 	type DecisionRecord,
+	decisionKey,
 	type FindingOutcome,
 	type PostedDispute,
 	type PostedFinding,
-	ROLES,
-	type ReviewRun,
-	type ReviewUpload,
-	decisionKey,
 	parseDecisions,
 	parseReviews,
 	parseWorkerReviews,
+	type ReviewRun,
+	type ReviewUpload,
+	ROLES,
 } from "../packages/core/src";
 
 const A = "a".repeat(40);
@@ -196,13 +196,11 @@ describe("parseReviews calibration fields", () => {
 
 	test("rejects an empty finding body, and notes that are not findings", () => {
 		const round = run().rounds[0]!;
-		expect(() =>
-			parseReviews(upload([run({ rounds: [{ ...round, findings: [{ ...finding, body: "" }] }] })])),
-		).toThrow("body");
-		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: {} as never }] })]))).toThrow("notes");
-		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: [finding] }] })]))).toThrow(
-			"not low severity",
+		expect(() => parseReviews(upload([run({ rounds: [{ ...round, findings: [{ ...finding, body: "" }] }] })]))).toThrow(
+			"body",
 		);
+		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: {} as never }] })]))).toThrow("notes");
+		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: [finding] }] })]))).toThrow("not low severity");
 		expect(() =>
 			parseReviews(upload([run({ rounds: [{ ...round, notes: [{ ...finding, x: 1 } as never] }] })])),
 		).toThrow("unknown field");

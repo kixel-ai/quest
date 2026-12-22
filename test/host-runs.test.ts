@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { commandMetrics, declaresRecipe, gateSource } from "../packages/cli/src/host-runs";
 import { cgroupMetrics } from "../packages/cli/src/supervise";
 import { initRepository, tempDir } from "./fixture";

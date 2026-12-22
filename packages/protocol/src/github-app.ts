@@ -14,9 +14,7 @@ export function appKey(pem: string): Promise<CryptoKey> {
 
 /** The DER inside the PKCS#1 PEM GitHub hands out for an App's private key. */
 function pkcs1(pem: string): Uint8Array {
-	const match = /^-----BEGIN RSA PRIVATE KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)-----END RSA PRIVATE KEY-----\s*$/.exec(
-		pem,
-	);
+	const match = /^-----BEGIN RSA PRIVATE KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)-----END RSA PRIVATE KEY-----\s*$/.exec(pem);
 	if (!match?.[1]) throw new Error("the App's private key is not a PKCS#1 PEM");
 	return fromBase64(match[1]);
 }

@@ -11,7 +11,6 @@ import {
 	isMilestone,
 	isQuest,
 	type Move,
-	type Source,
 	move,
 	normalize,
 	permanent,
@@ -20,6 +19,7 @@ import {
 	relocate,
 	relocateAll,
 	remove,
+	type Source,
 } from "@kixel-ai/quest-core";
 import { type ClaimDependencies, claims } from "./claims";
 import { GitError, git } from "./git";
@@ -102,8 +102,7 @@ function plan(root: string, args: readonly string[], docs: readonly Source[]): M
 	const destArg = args[args.length - 1];
 	const dest = treePath(root, destArg);
 	const into = exists(root, dest) && statSync(join(root, dest)).isDirectory();
-	if (args.length > 2 && !into)
-		throw new Error(`${destArg} must be an existing directory to move several paths into`);
+	if (args.length > 2 && !into) throw new Error(`${destArg} must be an existing directory to move several paths into`);
 	const tracked = git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean);
 	const moves: (Move & { fromArg: string; toArg: string })[] = args.slice(0, -1).map((fromArg) => {
 		const from = treePath(root, fromArg);
@@ -192,8 +191,7 @@ export async function removeQuest(
 	const trackedInside = [...tracked].filter((path) => isQuest(path) && under(path)).sort();
 	const holding = new Set([...inside.map((doc) => doc.path), ...trackedInside]);
 	// A milestone goes only once empty, so retiring one never deletes the work in it, even with -r.
-	const milestone =
-		isMilestone(readme) && (exists(root, readme) || tracked.has(readme)) ? posix.dirname(readme) : null;
+	const milestone = isMilestone(readme) && (exists(root, readme) || tracked.has(readme)) ? posix.dirname(readme) : null;
 	const others = [...holding].filter((path) => path !== readme).length;
 	if (milestone !== null && others > 0)
 		throw new Error(
@@ -232,10 +230,7 @@ export async function removeQuest(
 			? git(root, ["ls-files", "-z", "--", literal(epic)])
 					.split("\0")
 					.filter(Boolean)
-					.map(
-						(path) =>
-							`${path} is not a quest document, so rm kept it; delete it with git rm if it should go too`,
-					)
+					.map((path) => `${path} is not a quest document, so rm kept it; delete it with git rm if it should go too`)
 			: [];
 	const keptDrafts = drafts.map(
 		(doc) => `${doc.path} is an untracked draft, so rm kept it; delete it by hand if it should go too`,
@@ -324,9 +319,7 @@ function verified(root: string, ref: string): boolean {
 function treePath(root: string, arg: string): string {
 	const tree = normalize(arg.replace(/^\/(?=quest(\/|$))/, ""));
 	const path =
-		tree === "quest" || tree.startsWith("quest/")
-			? tree
-			: relative(resolve(root), resolve(arg)).split(sep).join("/");
+		tree === "quest" || tree.startsWith("quest/") ? tree : relative(resolve(root), resolve(arg)).split(sep).join("/");
 	if (path !== "quest" && !path.startsWith("quest/")) throw new Error(`${arg} is not under ${under(root, "quest")}`);
 	return path;
 }

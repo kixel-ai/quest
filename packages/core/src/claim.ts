@@ -5,7 +5,7 @@
 import type { Nodes, Root, RootContent } from "mdast";
 
 import { collectDefinitions, itemParts, markdown, rendered } from "./doc";
-import { type ItemLink, MAINTAINER, type Wait, type WaitItem, question, readDraftWait } from "./waiting";
+import { type ItemLink, MAINTAINER, question, readDraftWait, type Wait, type WaitItem } from "./waiting";
 
 // The heading that hands a draft back to the maintainer.
 const HAND_BACK = /^waiting$/i;

@@ -1,7 +1,7 @@
+import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
 
 import { advise } from "../packages/cli/src/advise";
 import { emptyTree, floorPlanned, plannedSize } from "../packages/cli/src/review";
@@ -92,9 +92,7 @@ test("an edited quest counts only for its title, goal, or plan, at the larger of
 	// A move, as `quest mv` makes with the links it rewrites, plans nothing, and a moved quest keeps its old size.
 	const linking = { ...base, "quest/m1/c.md": questText("XL", "See [a](/quest/m0/a.md).") };
 	const moved = { "quest/m0/a.md": null, "quest/m1/a.md": questText("L") };
-	expect(
-		planned(linking, { ...moved, "quest/m1/c.md": questText("XL", "See [a](/quest/m1/a.md).") }).size,
-	).toBeNull();
+	expect(planned(linking, { ...moved, "quest/m1/c.md": questText("XL", "See [a](/quest/m1/a.md).") }).size).toBeNull();
 	// So does a removal, as `quest rm` makes with the links it unlinks.
 	expect(planned(linking, { "quest/m0/a.md": null, "quest/m1/c.md": questText("XL", "See a.") }).size).toBeNull();
 	expect(planned(base, { "quest/m0/a.md": null, "quest/m1/a.md": questText("XS", "Do it.\n\nMore.") }).size).toEqual({
@@ -145,7 +143,7 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	// Accepting reports the size its rounds were reviewed at, reading no diff.
 	const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
-	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[^]*\nlevel L\n/);
+	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[\s\S]*\nlevel L\n/);
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
 	expect(sized.stdout).toMatch(/^size S --size\n/);
 });

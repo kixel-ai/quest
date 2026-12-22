@@ -2,12 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewSection } from "@kixel-ai/quest-core";
 import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
-import { type Entry, type Plan } from "./land";
-import { push } from "./land-head";
-import { save } from "./land-daemon";
-import { redactTokens } from "./land-checks";
-import type { Carried } from "@kixel-ai/quest-github/signals";
 import type { Reason } from "@kixel-ai/quest-github/land";
+import type { Carried } from "@kixel-ai/quest-github/signals";
+import type { Entry, Plan } from "./land";
+import { redactTokens } from "./land-checks";
+import { save } from "./land-daemon";
+import { push } from "./land-head";
 export class Handback extends Error {}
 
 export const COLLECTION_ATTEMPTS = 3;
@@ -98,6 +98,7 @@ export function quoted(text: string, max = 500): string {
 		.replaceAll("<", "&lt;")
 		.replaceAll("#", "&#35;")
 		.replaceAll("`", "&#96;")
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: matches control characters to refuse or strip them
 		.replace(/[\r\n\u0000-\u001f\u007f]/g, " ");
 	return `\`${value}\``;
 }

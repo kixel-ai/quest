@@ -1,7 +1,7 @@
 // The deletion-only PR that retires a quest claimed with `quest start --base`: `quest merge` opens it into the default
 // branch before that claim's PR lands on its base, so its open PR holds the quest once GitHub deletes the claim
 // branch, and lands it only after that PR merged there.
-import { type PullRequest, Refusal, branchQuest, retireBranch, retirement } from "@kixel-ai/quest-core";
+import { branchQuest, type PullRequest, Refusal, retireBranch, retirement } from "@kixel-ai/quest-core";
 import { landedHeads } from "@kixel-ai/quest-github/claims";
 import { type GitHub, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
 
@@ -93,12 +93,7 @@ async function prepare(
 	if (quest === null) return;
 	const head = retireBranch(branch);
 	await checkDeletion(branch, sha, quest);
-	const body = retirementBody(
-		`https://github.com/${pull.owner}/${pull.repo}/blob/${trunk}/${quest}`,
-		quest,
-		url,
-		base,
-	);
+	const body = retirementBody(`https://github.com/${pull.owner}/${pull.repo}/blob/${trunk}/${quest}`, quest, url, base);
 	const open = async () => {
 		const query = new URLSearchParams({
 			state: "open",
@@ -174,9 +169,7 @@ async function merged(
 	if (base !== trunk) throw new Refusal(`${url} retires ${quest} only on ${trunk}, not ${base}`);
 	const target = retires(body, pull);
 	if (target === null || target.base === trunk)
-		throw new Refusal(
-			`${url} retires ${quest} but names no PR of ${branch} that must merge into another base first`,
-		);
+		throw new Refusal(`${url} retires ${quest} but names no PR of ${branch} that must merge into another base first`);
 	const path = repositoryPath(pull);
 	const tip = string(object(await (await github.request(`${path}/commits/${encodeURIComponent(trunk)}`)).json()).sha);
 	const file = await located(github, path, tip, branch);

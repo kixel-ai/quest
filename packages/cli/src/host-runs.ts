@@ -2,11 +2,11 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } 
 import { dirname, join } from "node:path";
 import {
 	type CommandMetrics,
+	HOST_HARNESSES,
 	type HostAdmitWait,
 	type HostGateRun,
-	type LoggedGateRun,
-	HOST_HARNESSES,
 	isPackageUnitName,
+	type LoggedGateRun,
 	recipeWord,
 } from "@kixel-ai/quest-core";
 import { GitError, git } from "./git";
@@ -58,7 +58,7 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 	const source = `${text}\n`;
 	let inBody = false;
 	let line = "";
-	for (let index = 0; index < source.length;) {
+	for (let index = 0; index < source.length; ) {
 		if (inBody) {
 			bodyLine.lastIndex = index;
 			if (bodyLine.test(source)) {
@@ -133,9 +133,7 @@ export function gateSource(
 		task: env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK) ? env.QUEST_RUN_TASK : null,
 		// A batch of one crate or package is that unit's run; a batch of several stays at the task's scope.
 		crate:
-			env.QUEST_UNITS && env.QUEST_UNITS.length <= 200 && isPackageUnitName(env.QUEST_UNITS)
-				? env.QUEST_UNITS
-				: null,
+			env.QUEST_UNITS && env.QUEST_UNITS.length <= 200 && isPackageUnitName(env.QUEST_UNITS) ? env.QUEST_UNITS : null,
 	};
 }
 

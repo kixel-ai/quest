@@ -1,24 +1,24 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
 import {
-	type HoldEnds,
-	type PullFiles,
-	type PullTriage,
-	type Repository,
 	afkUnsure,
+	type HoldEnds,
 	handBackWaits,
 	handedBack,
 	idleReason,
 	isHoldLabel,
+	type PullFiles,
+	type PullTriage,
+	type Repository,
 } from "@kixel-ai/quest-core";
 import { appOf, contextOutcome, latestContexts } from "./checks";
-import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
 import { history, recursiveTree } from "./history";
-import { HOLD_FIELDS, abandoned, heldPull } from "./hold";
+import { abandoned, HOLD_FIELDS, heldPull } from "./hold";
 import { IDLE_FIELDS, idleSince } from "./idle";
 import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
-import { REVIEW_CONTEXT, attestsLock } from "./review-trust";
+import { attestsLock, REVIEW_CONTEXT } from "./review-trust";
 
 /** The most files GitHub's REST API lists for a PR. */
 const REST_LIMIT = 3000;
@@ -210,8 +210,7 @@ async function diff(
 			const a = left?.get(name);
 			const b = right?.get(name);
 			if (a?.oid === b?.oid && a?.mode === b?.mode && a?.type === b?.type) continue;
-			if (flat && depth + name.split("/").length - 1 > MAX_DEPTH)
-				throw new Error("Git tree exceeds maximum depth");
+			if (flat && depth + name.split("/").length - 1 > MAX_DEPTH) throw new Error("Git tree exceeds maximum depth");
 			const path = prefix + name;
 			if ((a && a.type !== "tree") || (b && b.type !== "tree")) add(path);
 			if (!flat && (a?.type === "tree" || b?.type === "tree"))
@@ -244,9 +243,7 @@ async function pullFiles(
 			return { ...pull, files: array(files.nodes).map((file) => string(file.path)) };
 		const baseSha = string(node.baseRefOid);
 		// Skip 30 discarded pages for known large PRs. REST can still hit the cap if the count lags.
-		const rest = capped
-			? null
-			: await github.all(`${repositoryPath(repository)}/pulls/${number}/files?per_page=100`);
+		const rest = capped ? null : await github.all(`${repositoryPath(repository)}/pulls/${number}/files?per_page=100`);
 		const changed =
 			rest === null || rest.length >= REST_LIMIT
 				? await diff(github, repository, state, baseSha)
@@ -266,7 +263,7 @@ export async function openPullFiles(
 	ends?: HoldEnds,
 ): Promise<PullFiles[]> {
 	const pulls: PullFiles[] = [];
-	for (let after: string | null = null, more = true; more;) {
+	for (let after: string | null = null, more = true; more; ) {
 		const data = await github.graphql(OPEN, { owner: repository.owner, repo: repository.repo, after });
 		if (data.repository === null)
 			throw new Error(`cannot read ${repository.owner}/${repository.repo}; check the repository and token`);

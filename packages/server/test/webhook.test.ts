@@ -1,20 +1,20 @@
-import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { createHash, createHmac } from "node:crypto";
 import { afkUnsure, handBackWaits, onMaintainer, parse, waits } from "@kixel-ai/quest-core";
-import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
+import { ingestTokens } from "../src/auth";
 import { type Lookups, lookups } from "../src/culprits";
+import { routes } from "../src/main";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
-import { identity, observation } from "../src/shared/repositories";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { seedIssues } from "../src/shared/issues";
-import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { pins } from "../src/shared/releases";
+import { identity, observation } from "../src/shared/repositories";
+import { snapshot as syncSnapshot } from "../src/shared/sync-tree";
 import { writeTree } from "../src/shared/tree";
-import { routes } from "../src/main";
 import { pullRow } from "../src/shared/webhook";
-import { ingestTokens } from "../src/auth";
 import { sharedClickHouse } from "./clickhouse";
-import { admit, snapshot as seedSnapshot, pull as seedPull, repositoryId, session, sha } from "./seed";
+import { admit, repositoryId, pull as seedPull, snapshot as seedSnapshot, session, sha } from "./seed";
 
 let db: Connection;
 let reader: Connection;
@@ -37,9 +37,7 @@ beforeAll(async () => {
 		return culpritPulls.has(key) ? culpritPulls.get(key)! : { number, merged_at: null, body: "" };
 	});
 	const tokens = ingestTokens(
-		["worker", "queue"]
-			.map((host) => `owner:1@${host}=${createHash("sha256").update(host).digest("hex")}`)
-			.join(","),
+		["worker", "queue"].map((host) => `owner:1@${host}=${createHash("sha256").update(host).digest("hex")}`).join(","),
 	);
 	api = Bun.serve({
 		port: 0,
@@ -97,7 +95,7 @@ function deliver(
 		headers: {
 			"x-github-delivery": id,
 			"x-github-event": event,
-			...(signature !== null && { "x-hub-signature-256": "sha256=" + signature }),
+			...(signature !== null && { "x-hub-signature-256": `sha256=${signature}` }),
 		},
 	});
 }
@@ -250,12 +248,7 @@ test("workflow deliveries fold sparse states across merges and join only the exa
 		{ workflow_run: { ...run, run_attempt: 1, status: "queued", updated_at: created_at } },
 		"late",
 	);
-	await post(
-		"workflow_run",
-		"in_progress",
-		{ workflow_run: { ...run, run_attempt: 1, status: "in_progress" } },
-		"tie",
-	);
+	await post("workflow_run", "in_progress", { workflow_run: { ...run, run_attempt: 1, status: "in_progress" } }, "tie");
 	expect(await rows(reader, "SELECT repository_id FROM repository_names WHERE source LIKE 'workflow%'")).toEqual([]);
 	await insert(db, "repository_names", [
 		{ repository_id: repository.id, name: "org/new", at: completed_at, source: "seed" },
@@ -321,7 +314,7 @@ const event = (pr: object, action: string, review?: object) =>
 test("PR and review deliveries deduplicate, older payloads lose and a merged cross-repository fix records both repositories", async () => {
 	const merged = {
 		...fix,
-		body: fix.body.replace("## Waiting", "## Settled") + "\n- org/base#5 - wrong (found by queue)",
+		body: `${fix.body.replace("## Waiting", "## Settled")}\n- org/base#5 - wrong (found by queue)`,
 		state: "closed",
 		merged_at: newer,
 		closed_at: newer,
@@ -360,19 +353,12 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	for (const [kind, data, id] of [
 		["pull_request", event(merged, "closed"), "merge"],
 		["pull_request", event(merged, "closed"), "merge"],
-		[
-			"pull_request",
-			event({ ...fix, body: fix.body + "\n\n## Decisions\n- AFK (unsure): choose" }, "edited"),
-			"held",
-		],
+		["pull_request", event({ ...fix, body: `${fix.body}\n\n## Decisions\n- AFK (unsure): choose` }, "edited"), "held"],
 		["pull_request_review", event(fix, "submitted", { state: "APPROVED", submitted_at: old }), "review"],
 	] as const)
 		expect((await deliver(kind, data, id)).status).toBe(204);
 	expect(
-		await rows(
-			db,
-			"SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL WHERE number = 9",
-		),
+		await rows(db, "SELECT state,size,quest,head_repository,length(waits) AS waits FROM pulls FINAL WHERE number = 9"),
 	).toEqual([{ state: "merged", size: "M", quest: "quest/m0/a.md", head_repository: repo, waits: 0 }]);
 	expect(
 		await rows(
@@ -633,8 +619,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	);
 	const observed = () =>
 		rows(db, "SELECT path,state,claim_url FROM v_quests WHERE repository='org/live' ORDER BY path");
-	const counts = () =>
-		rows(db, "SELECT ready,claimed,blocked,scheduled FROM v_milestones WHERE repository='org/live'");
+	const counts = () => rows(db, "SELECT ready,claimed,blocked,scheduled FROM v_milestones WHERE repository='org/live'");
 	expect(await counts()).toEqual([{ ready: 3, claimed: 0, blocked: 2, scheduled: 0 }]);
 	const before = await rows(db, "SELECT * FROM v_burndown WHERE repository='org/live'");
 	let lookups = 0;
@@ -661,7 +646,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		after: sha(1),
 	};
 	for (const name of ["a", "b"])
-		await refs("push", { ...payload, ref: "refs/heads/quest/m0/" + name }, "create" + name);
+		await refs("push", { ...payload, ref: `refs/heads/quest/m0/${name}` }, `create${name}`);
 	const pr = { ...fix, head: { ...fix.head, repo: { id: repositoryId(repository), full_name: repository } } };
 	const post = (p: object, action: string) =>
 		deliver(
@@ -684,7 +669,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	const land = (host: string) =>
 		fetch(new URL("/ingest/queue", api.url), {
 			method: "POST",
-			headers: { Authorization: "Bearer " + host },
+			headers: { Authorization: `Bearer ${host}` },
 			body: JSON.stringify({
 				repositoryId: repositoryId(repository),
 				events: [
@@ -778,15 +763,9 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 	await post(closed(4), "closed");
 	await post(open(4), "synchronize");
 	const observe = async () => ({
-		pulls: await rows(
-			db,
-			`SELECT number, state FROM pulls FINAL WHERE repository = '${repository}' ORDER BY number`,
-		),
+		pulls: await rows(db, `SELECT number, state FROM pulls FINAL WHERE repository = '${repository}' ORDER BY number`),
 		open: await rows(db, `SELECT number FROM v_open_prs WHERE repository = '${repository}' ORDER BY number`),
-		claims: await rows(
-			db,
-			`SELECT quest, claim_url FROM v_claims WHERE repository = '${repository}' ORDER BY quest`,
-		),
+		claims: await rows(db, `SELECT quest, claim_url FROM v_claims WHERE repository = '${repository}' ORDER BY quest`),
 	});
 	const url = (n: number) => `https://github.com/${repository}/pull/${n}`;
 	const expected = {
@@ -933,18 +912,14 @@ test("recovery groups all pages by GUID and retries only outstanding failures", 
 	const calls: string[] = [];
 	const attempt = (guid: string, id: number, status: string) => ({ guid, id, status, delivered_at: old });
 	const sweep = await redeliver(async (path, method) => {
-		calls.push(method + " " + path);
+		calls.push(`${method} ${path}`);
 		if (method === "POST") return new Response(null, { status: 202 });
 		if (path === "page2") return Response.json([attempt("recovered", 2, "Failed"), attempt("broken", 1, "Failed")]);
 		return Response.json([attempt("recovered", 5, "OK"), attempt("broken", 4, "Failed")], {
 			headers: { Link: '<page2>; rel="next"' },
 		});
 	}, 0);
-	expect(calls).toEqual([
-		"GET /app/hook/deliveries?per_page=100",
-		"GET page2",
-		"POST /app/hook/deliveries/4/attempts",
-	]);
+	expect(calls).toEqual(["GET /app/hook/deliveries?per_page=100", "GET page2", "POST /app/hook/deliveries/4/attempts"]);
 	expect(sweep).toEqual({ failed: ["broken"], succeeded: ["recovered"], refused: [] });
 });
 
@@ -964,7 +939,7 @@ test("signed issue deliveries update seeded repositories through label changes a
 				changes,
 			}),
 		);
-		expect((await deliver("issues", bytes, "issue-" + second)).status).toBe(204);
+		expect((await deliver("issues", bytes, `issue-${second}`)).status).toBe(204);
 	};
 	await sendIssue("opened", 1);
 	expect(await open()).toEqual([{ number: 3, labels: ["bug"] }]);
@@ -985,7 +960,7 @@ test("signed releases and complete pin snapshots track the latest stable tag", a
 	const repository = { id: repositoryId("other/lib"), full_name: "Other/Lib" };
 	const publish = async (action: string, version: number, prerelease = false, invalid = false) => {
 		const release = {
-			tag_name: "v" + version,
+			tag_name: `v${version}`,
 			target_commitish: version === 2 ? "main" : sha(version),
 			prerelease,
 			published_at: `2025-01-0${version}T00:00:00Z`,
@@ -1017,14 +992,9 @@ test("signed releases and complete pin snapshots track the latest stable tag", a
 					},
 				}),
 			);
-		await syncSnapshot(
-			db,
-			{ name, id: repositoryId(name), created: null },
-			sha(n),
-			`2025-02-0${n}T00:00:00Z`,
-			"test",
-			{ read: async () => files },
-		);
+		await syncSnapshot(db, { name, id: repositoryId(name), created: null }, sha(n), `2025-02-0${n}T00:00:00Z`, "test", {
+			read: async () => files,
+		});
 	};
 	const read = () =>
 		rows(
@@ -1050,9 +1020,7 @@ test("signed releases and complete pin snapshots track the latest stable tag", a
 	await snapshot(1, { hidden: "lib" }, "outside/consumer");
 	expect(await read()).toEqual([{ input_name: "old", locked_ref: "stable", tag: "v2", current: false, behind: 1 }]);
 	await snapshot(2, { renamed: "lib" });
-	expect(await read()).toEqual([
-		{ input_name: "renamed", locked_ref: "stable", tag: "v2", current: true, behind: 0 },
-	]);
+	expect(await read()).toEqual([{ input_name: "renamed", locked_ref: "stable", tag: "v2", current: true, behind: 0 }]);
 	await publish("edited", 2, true);
 	expect((await read())[0]?.tag).toBe("v1");
 	await publish("edited", 2);
@@ -1098,13 +1066,8 @@ test("signed PR updates carry auto-merge and native membership through review an
 		};
 		const review = action === "submitted" ? { state: "APPROVED", submitted_at: pull.updated_at } : undefined;
 		expect(
-			(
-				await deliver(
-					review ? "pull_request_review" : "pull_request",
-					event(pull, action, review),
-					"state-" + tick,
-				)
-			).status,
+			(await deliver(review ? "pull_request_review" : "pull_request", event(pull, action, review), `state-${tick}`))
+				.status,
 		).toBe(204);
 		return rows(db, "SELECT draft,auto_merge,merge_queue FROM v_open_prs WHERE number=106");
 	}

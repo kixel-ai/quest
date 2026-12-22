@@ -1,16 +1,16 @@
 // Each session's record, as the stop hook sends it: its PRs, role, spend, and waits.
 import {
+	branchQuest,
 	type GatedRun,
 	type Role,
 	type Routing,
 	type SessionRecord,
 	type SessionWait,
-	branchQuest,
 } from "@kixel-ai/quest-core";
 import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
-import { type TranscriptFacts, transcriptFacts } from "./transcript";
 import type { Pins, Pull, Session } from "./sessions";
+import { type TranscriptFacts, transcriptFacts } from "./transcript";
 import type { LoggedWait } from "./waits";
 
 /** The role the first role-bearing quest skill a session ran gives it; a skill not listed gives none. Retired skills stay while transcripts still run them. */
@@ -208,9 +208,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			.filter((t) => t.end > input.since)
 			.map((t) => ({ start: iso(Math.max(t.start, input.since)), end: iso(t.end) }));
 		const gated: GatedRun[] = logged.flatMap((w) =>
-			w.kind === "gate"
-				? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }]
-				: [],
+			w.kind === "gate" ? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }] : [],
 		);
 		records.set(s, {
 			harness: s.harness,

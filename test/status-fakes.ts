@@ -1,9 +1,8 @@
-import { collaborator, collaboratorPermission } from "./collaborator";
 // A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
-
-import { type GitHubReadDependencies } from "../packages/github/src/client";
+import type { GitHubReadDependencies } from "../packages/github/src/client";
 import { reviewTarget } from "../packages/github/src/review-trust";
+import { collaborator, collaboratorPermission } from "./collaborator";
 
 export const A = "a".repeat(40);
 export const B = "b".repeat(40);
@@ -71,9 +70,7 @@ export function pull(
 									oid: head,
 									committedDate: "2026-10-07T11:30:00Z",
 									statusCheckRollup:
-										checks === null
-											? null
-											: { state: "FAILURE", ...(checks ? { contexts: checks } : {}) },
+										checks === null ? null : { state: "FAILURE", ...(checks ? { contexts: checks } : {}) },
 								},
 							},
 						],
@@ -179,8 +176,7 @@ export function setup(
 			if (routed) return routed;
 			// Without a repository, every commit is an ordinary one, merging nothing.
 			const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(path.pathname);
-			if (read)
-				return Response.json({ sha: read[1], tree: { sha: "0".repeat(40) }, parents: [{ sha: MERGE_BASE }] });
+			if (read) return Response.json({ sha: read[1], tree: { sha: "0".repeat(40) }, parents: [{ sha: MERGE_BASE }] });
 			if (path.pathname === "/repos/fork/project/activity") {
 				activityRequests.push(`${path.pathname}${path.search}`);
 				const page = activityPages.shift();
@@ -196,8 +192,7 @@ export function setup(
 				return options.noBase
 					? Response.json({ message: "Branch not found" }, { status: 404 })
 					: Response.json({ protection: { enabled: false } });
-			if (path.pathname === "/repos/example/project/rules/branches/main")
-				return Response.json(options.rules ?? []);
+			if (path.pathname === "/repos/example/project/rules/branches/main") return Response.json(options.rules ?? []);
 			if (path.pathname === "/repos/example/project/actions/runs") {
 				if (!options.runs) throw new Error("unexpected workflow run request");
 				return Response.json({ total_count: options.runs.length, workflow_runs: options.runs });
@@ -215,9 +210,7 @@ export function setup(
 			if (compare) {
 				const diff = options.diffs?.[compare[1]!];
 				if (diff === undefined) throw new Error("unexpected compare request");
-				return typeof diff === "number"
-					? Response.json({ message: "No diff" }, { status: diff })
-					: new Response(diff);
+				return typeof diff === "number" ? Response.json({ message: "No diff" }, { status: diff }) : new Response(diff);
 			}
 			if (/^\/repos\/example\/project\/collaborators\/[^/]+\/permission$/.test(path.pathname))
 				return collaboratorPermission(404);
@@ -336,9 +329,7 @@ export function setup(
 				if (!last) throw new Error("ownership read before PR state");
 				const row = last.data.repository.pullRequest;
 				const events = (row.timelineItems as { nodes: Node[] }).nodes.filter((event) =>
-					["LabeledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(
-						String(event.__typename),
-					),
+					["LabeledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(String(event.__typename)),
 				);
 				const read = { ...row, timelineItems: { nodes: events }, ...options.holdFields };
 				return Response.json({

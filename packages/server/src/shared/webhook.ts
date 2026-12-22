@@ -1,12 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { afkUnsure, branchQuest, causedBy, claimBranch, handBackWaits, recordedSize } from "@kixel-ai/quest-core";
-import { object, string, type ObjectValue } from "@kixel-ai/quest-github/client";
-import { type Connection, insert } from "./clickhouse";
+import { type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { boundedBytes, text } from "@kixel-ai/quest-protocol/http";
-import { releaseEvent } from "./releases";
-import { waitItem } from "./tree";
+import { type Connection, insert } from "./clickhouse";
 import { issueEvent } from "./issues";
+import { releaseEvent } from "./releases";
 import { id, identity, observation, type Resolve, repositoryEvent } from "./repositories";
+import { waitItem } from "./tree";
 
 /** GitHub’s maximum delivery size in bytes. */
 export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
@@ -209,15 +209,12 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 	const event = headers.get("x-github-event");
 	if (!event) return text(400, "missing GitHub event");
 	if (
-		["pull_request", "pull_request_review", "push", "delete", "release", "workflow_job", "workflow_run"].includes(
-			event,
-		)
+		["pull_request", "pull_request_review", "push", "delete", "release", "workflow_job", "workflow_run"].includes(event)
 	) {
 		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");
 		const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
-		if (event === "workflow_job" || event === "workflow_run")
-			await workflowEvent(config.db, event, payload, delivery);
+		if (event === "workflow_job" || event === "workflow_run") await workflowEvent(config.db, event, payload, delivery);
 		else if (event === "release") {
 			const repo = identity(payload.repository);
 			await releaseEvent(config.db, repo, string(payload.action), object(payload.release), (tag) =>

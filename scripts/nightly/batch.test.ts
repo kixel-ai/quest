@@ -1,11 +1,11 @@
+import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { expect, test } from "bun:test";
 import { nativeOs } from "../../packages/cli/src/test";
 import { scratchDir } from "../../test/state";
 import { mock, run } from "../shell";
 import { select } from "./batch";
-import { type Api } from "./github";
+import type { Api } from "./github";
 
 // windows.yml schedule and job fields from run 50085471356. Keep the
 // authenticated run SHA distinct from the named head in the job marker.
@@ -25,15 +25,14 @@ const dispatch = { ...schedule, event: "workflow_dispatch" };
 const source = { workflow: "windows.yml", run: { ...schedule, id: 50085471357 }, named: "", suites: ["x64", "arm64"] };
 const callback = { ...source, run: { ...dispatch, id: source.run.id }, named: previous };
 const record = (name: string, finished = 100) => ({
-	name: "windows / quest-v1 " + name + " " + finished,
+	name: `windows / quest-v1 ${name} ${finished}`,
 	conclusion: "success",
 });
 function replay(...runs: [typeof schedule, string[]][]): Api {
 	return (path) => {
 		if (path.startsWith("actions/workflows/windows.yml/runs?")) return { workflow_runs: runs.map(([run]) => run) };
 		for (const [run, jobs] of runs)
-			if (path.startsWith(`actions/runs/${run.id}/attempts/1/jobs?`))
-				return { jobs: jobs.map((name) => record(name)) };
+			if (path.startsWith(`actions/runs/${run.id}/attempts/1/jobs?`)) return { jobs: jobs.map((name) => record(name)) };
 		throw new Error(path);
 	};
 }
@@ -78,9 +77,7 @@ test("cancelled, manual, missing and skipped evidence never skip a suite, and AP
 		[dispatch, "schedule"],
 		[schedule, "callback"],
 	] as const)
-		expect(select(replay([run, [`${marker} x64 ${previous}..${tip} green`]]), source, main)[0].verdict).toBe(
-			"pending",
-		);
+		expect(select(replay([run, [`${marker} x64 ${previous}..${tip} green`]]), source, main)[0].verdict).toBe("pending");
 	const fail = () => {
 		throw new Error("HTTP 403");
 	};
@@ -133,12 +130,14 @@ type Workflow = {
 		{ uses: string; with: Record<string, string>; if: string; steps: { id: string; run: string }[] }
 	>;
 };
-const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(workflows, name + ".yml"), "utf8")) as Workflow;
+const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(workflows, `${name}.yml`), "utf8")) as Workflow;
 test("Windows schedules coalesce independently of callbacks, then cancel only an unchanged tested schedule", () => {
 	const windows = workflow("windows"),
 		planner = workflow("batch");
 	expect(windows.concurrency).toEqual({
-		group: "${{ github.workflow }}-${{ inputs.only && github.run_id || inputs.head || github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}",
+		group:
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
+			"${{ github.workflow }}-${{ inputs.only && github.run_id || inputs.head || github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}",
 		"cancel-in-progress": false,
 	});
 	expect(windows.jobs.batch.uses).toBe("./.github/workflows/batch.yml");
@@ -149,7 +148,7 @@ test("Windows schedules coalesce independently of callbacks, then cancel only an
 	const dir = scratchDir("windows-");
 	const env = {
 		...process.env,
-		PATH: dir + ":" + process.env.PATH,
+		PATH: `${dir}:${process.env.PATH}`,
 		GITHUB_REF: "refs/heads/main",
 		GITHUB_SHA: tip,
 		GITHUB_RUN_ID: "11",
@@ -280,7 +279,7 @@ run="true"
 		writeFileSync(env.GITHUB_OUTPUT, "");
 		const blocked = run(
 			process.execPath,
-			["--config=" + resolve("bunfig.toml"), cli, "test", "--tier", "nightly", "--all"],
+			[`--config=${resolve("bunfig.toml")}`, cli, "test", "--tier", "nightly", "--all"],
 			env,
 			{ cwd },
 		);

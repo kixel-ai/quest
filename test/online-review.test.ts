@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
-
-import type { GitHub } from "../packages/github/src/client";
 import type { Repository } from "../packages/core/src";
+import type { GitHub } from "../packages/github/src/client";
 import { bodyFindings, readActivity } from "../packages/github/src/online-review";
 import { points } from "../packages/github/src/points";
 import { readSignals } from "../packages/github/src/signals";
@@ -56,10 +55,7 @@ test("a head pushed while later pages are read marks the read moved, which fails
 						repository: {
 							c0: {
 								statusCheckRollup: {
-									contexts: page(
-										[{ __typename: "StatusContext", isRequired: true, creator: bot("rabbit") }],
-										false,
-									),
+									contexts: page([{ __typename: "StatusContext", isRequired: true, creator: bot("rabbit") }], false),
 								},
 							},
 						},

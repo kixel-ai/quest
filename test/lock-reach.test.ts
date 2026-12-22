@@ -1,16 +1,16 @@
 // Which units a lockfile change reaches: `Cargo.lock` entries diffed against each crate's resolved closure, and
 // `bun.lock` packages resolved through the base's lockfile against each package's today.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { bunLockBase, jsWorkspace } from "../packages/cli/src/js-workspace";
 import {
 	type CargoWorkspace,
-	type LockReach,
 	cargoLockReach,
 	cargoWorkspace,
+	type LockReach,
 	lockReach,
 	unitSelected,
 } from "../packages/cli/src/task-cache";

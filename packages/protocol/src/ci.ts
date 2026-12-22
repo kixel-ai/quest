@@ -241,8 +241,7 @@ export function parseCi(value: unknown): CiUpload {
 	if ("stages" in value) {
 		if (!Array.isArray(value.stages)) return fail("the post's stage list");
 		upload.stages = value.stages.map(stage);
-		if (new Set(upload.stages.map((s) => s.name)).size !== upload.stages.length)
-			fail("the post holds a stage twice");
+		if (new Set(upload.stages.map((s) => s.name)).size !== upload.stages.length) fail("the post holds a stage twice");
 	}
 	return upload;
 }

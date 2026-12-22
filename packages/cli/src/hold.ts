@@ -2,47 +2,47 @@
 // a time. It holds the `quest:active` label, and the ID of the timeline event
 // that added the label is its hold token, since sessions often share an account.
 // `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
-import { REVIEW_CONTEXT, contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
+
 import {
 	ACTIVE_LABEL,
 	afkUnsure,
+	refused as causedByRefused,
+	type EndedHold,
 	formatFinding,
+	type Hold,
+	type HoldEnds,
 	handedBack,
 	heldToken,
 	issueReferences,
-	latestHold,
-	type EndedHold,
-	type Hold,
-	type HoldEnds,
 	type LandingReceipt,
+	latestHold,
 	type Method,
 	type PullRequest,
 	Refusal,
-	refused as causedByRefused,
 	withoutHandBack,
 } from "@kixel-ai/quest-core";
-import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
 import {
 	currentChecks,
-	updatePull,
-	WRITE,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
-	object,
 	type ObjectValue,
+	object,
+	repositoryPath,
 	requirements,
 	string,
-	repositoryPath,
+	updatePull,
+	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
-import { retire } from "./retire";
-import { LAND_CHECK } from "@kixel-ai/quest-github/land";
-import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
-import type { LandingCheck, LandingHead } from "./landed";
-import { classifyCheck } from "@kixel-ai/quest-github/status";
-import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-github/hold";
+import { ago, readSnapshot, type Snapshot, starterHeld } from "@kixel-ai/quest-github/hold";
+import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
+import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
+import { contributorClearance, REVIEW_CONTEXT, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { classifyCheck } from "@kixel-ai/quest-github/status";
+import { ALLOWS, contexts, enqueue, METHOD_NAMES } from "./land";
+import type { LandingCheck, LandingHead } from "./landed";
+import { retire } from "./retire";
 
 /** How {@link take} takes a PR it holds no token for. */
 export interface TakeOptions {
@@ -307,9 +307,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const clearance = await contributorClearance(labels.github, target, sha);
 	if (!clearance.trusted) {
 		if (clearance.uncleared !== null)
-			throw new Refusal(
-				`${snapshot.url} head ${clearance.uncleared}; run quest review on it, then land it again`,
-			);
+			throw new Refusal(`${snapshot.url} head ${clearance.uncleared}; run quest review on it, then land it again`);
 		cleared = clearance.body;
 		if (snapshot.body !== cleared)
 			throw new Refusal(
@@ -359,8 +357,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		return kind === "none" ? fresh : readyToLand();
 	};
 	if (gated) {
-		if (named !== undefined)
-			deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
+		if (named !== undefined) deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
 		const method = signalMethod(repository, needs.rules, named, snapshot.url, snapshot.base);
 		await prepare();
 		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method));
@@ -592,9 +589,7 @@ function held(snapshot: Snapshot, token: string): string {
 		);
 	}
 	if (heldToken(snapshot, event.label) !== token) {
-		throw new Refusal(
-			`${event.label} was added to ${snapshot.url} again after ${token}, so another session holds it`,
-		);
+		throw new Refusal(`${event.label} was added to ${snapshot.url} again after ${token}, so another session holds it`);
 	}
 	return event.label;
 }

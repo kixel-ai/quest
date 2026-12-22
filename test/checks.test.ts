@@ -124,10 +124,13 @@ const tokenMax = {
 		workflowRun(4, "2026-11-12T23:42:56Z"),
 	],
 	contexts: [
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		job("Tests (${{ matrix.os }})", 11, "SKIPPED", 10),
 		job("Check", 12, "FAILURE", 10),
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		job("Tests (${{ matrix.os }})", 21, "SKIPPED", 20),
 		job("Check", 22, "FAILURE", 20),
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		job("Tests (${{ matrix.os }})", 31, "CANCELLED", 30),
 		job("Check", 32, "FAILURE", 30),
 		job("Tests (macos-15)", 41, "SUCCESS", 40),
@@ -147,10 +150,7 @@ test("a cancelled check counts while nothing replaced its run, and other results
 	// Run 2 is another workflow, so it replaces nothing of run 1's.
 	expect(
 		checksState(
-			currentContexts(contexts, [
-				workflowRun(1, "2026-11-12T10:00:00Z"),
-				workflowRun(2, "2026-11-12T11:00:00Z", 2),
-			]),
+			currentContexts(contexts, [workflowRun(1, "2026-11-12T10:00:00Z"), workflowRun(2, "2026-11-12T11:00:00Z", 2)]),
 		),
 	).toBe("FAILURE");
 	const replaced = currentContexts(contexts, [

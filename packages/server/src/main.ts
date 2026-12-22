@@ -30,33 +30,31 @@
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
-
-import { recordHosts } from "./host-subscription";
-import { github } from "./shared/github";
-import { lookups } from "./culprits";
-import { type Recovery, recovery } from "./redelivery";
-import { refEvents } from "./refs";
-import { tracker } from "./shared/repositories";
-import { snapshot } from "./shared/sync-tree";
-import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./shared/webhook";
+import { dashboard } from "../dashboards/server";
+import { access, type Verify } from "./access";
 import { ingestTokens, queueSenders, tokenDigests } from "./auth";
-import { type Connection } from "./shared/clickhouse";
+import { lookups } from "./culprits";
 import {
-	type HealthConfig,
-	STALE_MINUTES,
 	disabledStreams,
 	expectedHosts,
+	type HealthConfig,
 	handleHealth,
 	handleHealthz,
+	STALE_MINUTES,
 	staleMinutes,
 } from "./health";
-import { type IngestConfig, handleIngest, isIngest } from "./ingest";
-import { DATABASE, READONLY_USER, migrate } from "./migrate";
+import { recordHosts } from "./host-subscription";
+import { handleIngest, type IngestConfig, isIngest } from "./ingest";
+import { DATABASE, migrate, READONLY_USER } from "./migrate";
 import { verifier } from "./oidc";
-import { type QueryConfig, handleQuery } from "./query";
-
-import { access, type Verify } from "./access";
-import { dashboard } from "../dashboards/server";
+import { handleQuery, type QueryConfig } from "./query";
+import { type Recovery, recovery } from "./redelivery";
+import { refEvents } from "./refs";
+import type { Connection } from "./shared/clickhouse";
+import { github } from "./shared/github";
+import { tracker } from "./shared/repositories";
+import { snapshot } from "./shared/sync-tree";
+import { handleWebhook, WEBHOOK_LIMIT, type Webhook } from "./shared/webhook";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -93,8 +91,7 @@ export function routes(config: Config) {
 			const path = new URL(request.url).pathname;
 			if (path === "/healthz") return handleHealthz(request, config.query.readonly);
 			if (path === "/api/health") return handleHealth(request, config.query, health);
-			if (path === "/webhooks/github")
-				return config.webhook ? handleWebhook(request, config.webhook) : notFound();
+			if (path === "/webhooks/github") return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
 			if (isIngest(path)) return handleIngest(request, path, config.ingest);
 			return site ? site(request) : notFound();
@@ -133,9 +130,7 @@ if (import.meta.main) {
 	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
 	const stale = staleSetting === undefined ? STALE_MINUTES : staleMinutes(staleSetting);
 	if (stale === null) throw new Error("QUEST_HEARTBEAT_STALE_MINUTES is not whole minutes from 1 to 10080");
-	const stall = process.env.QUEST_QUEUE_STALL_MINUTES
-		? staleMinutes(process.env.QUEST_QUEUE_STALL_MINUTES)
-		: undefined;
+	const stall = process.env.QUEST_QUEUE_STALL_MINUTES ? staleMinutes(process.env.QUEST_QUEUE_STALL_MINUTES) : undefined;
 	if (stall === null) throw new Error("QUEST_QUEUE_STALL_MINUTES is not whole minutes from 1 to 10080");
 	const disabled = disabledStreams(process.env.QUEST_DISABLED_STREAMS ?? "");
 	if (senders.size === 0 && !disabled.includes("queue_snapshots")) disabled.push("queue_snapshots");
@@ -149,9 +144,7 @@ if (import.meta.main) {
 	const missing = app.filter((name) => !process.env[name]);
 	if (missing.length > 0 && missing.length < app.length) throw new Error(`${missing.join(", ")} not set`);
 	const gh =
-		missing.length === 0
-			? await github(Number(required("GITHUB_APP_ID")), required("GITHUB_APP_PRIVATE_KEY"))
-			: null;
+		missing.length === 0 ? await github(Number(required("GITHUB_APP_ID")), required("GITHUB_APP_PRIVATE_KEY")) : null;
 	const internal = gh ? owners(required("QUEST_INTERNAL_OWNERS")) : [];
 	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
 	const repositories = gh ? tracker(db, gh.listing, internal, Date.now) : null;

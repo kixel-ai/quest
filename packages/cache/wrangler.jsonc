@@ -10,13 +10,13 @@
 	"routes": [
 		{ "pattern": "nix.kixel.quest/*", "zone_name": "kixel.quest" },
 		{ "pattern": "kixel.quest/mbx/*", "zone_name": "kixel.quest" },
-		{ "pattern": "kixel.quest/tasks/*", "zone_name": "kixel.quest" },
+		{ "pattern": "kixel.quest/tasks/*", "zone_name": "kixel.quest" }
 	],
 	"version_metadata": { "binding": "VERSION" },
 	"vars": {
 		"GITHUB_OWNER_IDS": { "kixel-ai": 355263551, "kixelated": 432854, "moq-dev": 248218914 },
 		"GITHUB_APP_ID": 5733688,
-		"GITHUB_INSTALLATION_IDS": { "kixel-ai": 184876198, "kixelated": 187027458, "moq-dev": 184884283 },
+		"GITHUB_INSTALLATION_IDS": { "kixel-ai": 184876198, "kixelated": 187027458, "moq-dev": 184884283 }
 	},
 	"secrets": {
 		"required": [
@@ -58,7 +58,7 @@
 			"TASKS_B2_PRIVATE_WRITE_KEY_ID",
 			"TASKS_B2_PRIVATE_WRITE_KEY",
 			"TASKS_RUNNER_TOKEN_SHA256",
-			"TASK_CACHE_EVENTS_TOKEN",
-		],
-	},
+			"TASK_CACHE_EVENTS_TOKEN"
+		]
+	}
 }

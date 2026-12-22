@@ -1,38 +1,36 @@
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import { expect, test } from "bun:test";
-
-import { main } from "../packages/cli/src/main";
-import { InputError } from "../packages/core/src";
 import { pullRequest } from "../packages/cli/src/github";
-import { LAND_POLL, waitForLanding, WaitTimeout } from "../packages/cli/src/wait";
+import { main } from "../packages/cli/src/main";
+import { LAND_POLL, WaitTimeout, waitForLanding } from "../packages/cli/src/wait";
+import { InputError } from "../packages/core/src";
 import { reading } from "../packages/github/src/client";
 import { GitHubForge } from "../packages/github/src/forge";
 import { pin } from "../packages/github/src/land";
 import {
 	A,
 	B,
-	C,
-	POINT,
-	pr,
 	base,
-	timeline,
-	response,
-	pull,
-	pushed,
-	committed,
-	reviewed,
-	reactions,
-	reacted,
-	replied,
+	C,
 	type CheckFixture,
 	checks,
-	setup,
-	waitOn,
-	graphql,
+	committed,
 	cursor,
+	graphql,
+	POINT,
+	pr,
+	pull,
+	pushed,
+	reacted,
+	reactions,
+	replied,
+	response,
+	reviewed,
+	setup,
+	timeline,
+	waitOn,
 } from "./wait-fakes";
 
 test("default point includes reviews already submitted on the current head and uses the fork's push time", async () => {
@@ -166,9 +164,7 @@ test("historical timestamp and SHA starts detect pushes through repository activ
 		);
 		const lines = await waitOn(pr, { since }, fixture.deps);
 		expect(lines).toHaveLength(1);
-		expect(lines[0]).toContain(
-			`2026-10-07T12:05:00Z pushed author https://github.com/contributor/fork/commit/${B}`,
-		);
+		expect(lines[0]).toContain(`2026-10-07T12:05:00Z pushed author https://github.com/contributor/fork/commit/${B}`);
 	}
 });
 
@@ -253,10 +249,7 @@ test("a later force push back to a SHA pushed before the starting point is activ
 	const fixture = setup(
 		[
 			pull(undefined, B),
-			response([
-				pushed(B, "2026-10-07T12:05:00Z", "force_push"),
-				pushed(A, "2026-10-07T11:00:00Z", "force_push"),
-			]),
+			response([pushed(B, "2026-10-07T12:05:00Z", "force_push"), pushed(A, "2026-10-07T11:00:00Z", "force_push")]),
 			response([
 				committed(B),
 				forcePushed(A, "2026-10-07T11:00:01Z"),
@@ -937,6 +930,7 @@ test("a cancelled check a newer run replaced never fails the wait, which stays b
 		created_at: `2026-10-07T12:0${id}:00Z`,
 	});
 	const cancelled: CheckFixture = {
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		name: "Tests (${{ matrix.os }})",
 		result: "CANCELLED",
 		time: LATER,
@@ -1399,10 +1393,7 @@ test("wait --land wakes unpinned armed PRs on conflicts and required check failu
 				p1: landingPull(1, { autoMergeRequest: unpinned, mergeable: "CONFLICTING" }),
 				p2: landingPull(2, {
 					autoMergeRequest: unpinned,
-					commits: rollup([
-						landingCheck("lint", "FAILURE"),
-						landingCheck("check", "SUCCESS", { required: true }),
-					]),
+					commits: rollup([landingCheck("lint", "FAILURE"), landingCheck("check", "SUCCESS", { required: true })]),
 				}),
 				p3: landingPull(3, {
 					autoMergeRequest: unpinned,
@@ -1436,12 +1427,7 @@ test("wait --land times out with no cursor", async () => {
 	const fixture = landingFixture([{ p1: landingPull(1) }]);
 	let caught: unknown;
 	try {
-		await waitForLanding(
-			[pr],
-			{ timeout: 60 },
-			{ choose: async () => new GitHubForge(fixture.deps) },
-			fixture.deps,
-		);
+		await waitForLanding([pr], { timeout: 60 }, { choose: async () => new GitHubForge(fixture.deps) }, fixture.deps);
 	} catch (error) {
 		caught = error;
 	}

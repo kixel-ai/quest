@@ -39,7 +39,7 @@ test("the recorder never dials with an expired, writable or overbroad grant", ()
 		grant(config.grant, patch);
 		expect(() => subscriptionGrant(config)).toThrow();
 	}
-	for (const path of [golden.scope, golden.scope + "/**"]) {
+	for (const path of [golden.scope, `${golden.scope}/**`]) {
 		grant(config.grant, { subscribe: [path] });
 		expect(subscriptionGrant(config).hosts).toEqual(["build"]);
 	}

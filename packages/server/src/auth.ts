@@ -55,8 +55,9 @@ export function tokenDigests(list: string, setting = "QUEST_QUERY_TOKEN_SHA256")
  */
 export function ingestTokens(list: string): IngestToken[] {
 	const tokens = entries(list).map((entry): IngestToken => {
-		const match =
-			/^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})):([1-9]\d{0,15})@([A-Za-z0-9][A-Za-z0-9._-]{0,99})=(.*)$/.exec(entry);
+		const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})):([1-9]\d{0,15})@([A-Za-z0-9][A-Za-z0-9._-]{0,99})=(.*)$/.exec(
+			entry,
+		);
 		if (match === null)
 			throw new Error(
 				"an ingest token is not `login:githubId@host=<sha256>` with a GitHub login, its user ID, and host",

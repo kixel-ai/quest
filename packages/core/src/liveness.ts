@@ -64,6 +64,7 @@ const ANY_URL = /https?:\/\/\S+/g;
 const SHORTHAND = new RegExp(`(?<![\\w./-])(${OWNER})/(${REPO})#(\\d+)\\b`, "g");
 const BARE = /(?<![\w/&#-])#(\d+)\b/g;
 // A decoded control character, such as NUL, names no file git can be asked about.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matches control characters to refuse or strip them
 const QUEST_FILE = /^quest\/[^\x00-\x1f]+\.md$/;
 const QUEST_PATH = /(?<![\w/.-])\/?(quest\/(?:[\w.-]+\/)*[\w.-]+\.md)(?![\w/-])/g;
 // Only a date a condition names is one the wait waits for; `Decided 2026-12-01` or `as of 2026-12-04` is history.
@@ -132,8 +133,7 @@ export function references(text: string, links: readonly ItemLink[], context: Re
 	}
 	for (const match of text.matchAll(DATE)) {
 		const value = match[2];
-		if (instant(value) !== null)
-			add({ kind: "date", condition: match[1].toLowerCase().replace(/\s+/g, " "), value });
+		if (instant(value) !== null) add({ kind: "date", condition: match[1].toLowerCase().replace(/\s+/g, " "), value });
 	}
 	return [...found.values()];
 }

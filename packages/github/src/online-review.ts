@@ -1,5 +1,5 @@
-import { type GitHubReader, type ObjectValue, array, object } from "./client";
 import type { Repository } from "@kixel-ai/quest-core";
+import { array, type GitHubReader, type ObjectValue, object } from "./client";
 
 /**
  * The finding lines of a review body, `[P1] ...` or `P1 — ...` with a dash after the bare marker, in a list item or
@@ -75,8 +75,7 @@ export async function readActivity(
 				throw new Error(`GitHub has no PR #${number} in ${repository.owner}/${repository.repo} for this token`);
 			const pull = object(value);
 			const commit = object(object(array(object(pull.commits).nodes)[0] ?? {}).commit ?? {});
-			if (commit.oid !== pull.headRefOid)
-				throw new Error(`the head of PR #${number} changed while it was read; retry`);
+			if (commit.oid !== pull.headRefOid) throw new Error(`the head of PR #${number} changed while it was read; retry`);
 			const nodes = { head: String(pull.headRefOid), committed: String(commit.committedDate) } as Activity;
 			const cursors: Partial<Record<Connection, string>> = {};
 			for (const name of connections) {
@@ -91,7 +90,7 @@ export async function readActivity(
 	}
 	for (const { number, cursors } of more) {
 		const nodes = pulls.get(number)!;
-		for (let left = cursors; Object.keys(left).length;) {
+		for (let left = cursors; Object.keys(left).length; ) {
 			const names = connections.filter((name) => left[name] !== undefined);
 			const data = await client.graphql(
 				`query($owner: String!, $name: String!, $number: Int!, ${names.map((name) => `$${name}: String!`).join(", ")}) { ` +
@@ -118,7 +117,7 @@ export async function readActivity(
 		for (const thread of nodes.reviewThreads) {
 			const comments = object(thread.comments);
 			const all = array(comments.nodes);
-			for (let info = object(comments.pageInfo); info.hasNextPage === true;) {
+			for (let info = object(comments.pageInfo); info.hasNextPage === true; ) {
 				const data = await client.graphql(
 					"query($id: ID!, $after: String!) { node(id: $id) { ... on PullRequestReviewThread { " +
 						"pullRequest { headRefOid } " +

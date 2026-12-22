@@ -43,7 +43,7 @@ export function dialog(path: string, call: string) {
 		"INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, 'thread','resolved','user_input','2026-11-06T10:00:00.000Z','2026-11-06T10:01:00.000Z',?)",
 	).run(
 		call,
-		JSON.stringify({ nativeRequestRef: { nativeId: "async:" + call }, answers: { a: "green", b: ["green"] } }),
+		JSON.stringify({ nativeRequestRef: { nativeId: `async:${call}` }, answers: { a: "green", b: ["green"] } }),
 	);
 	db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES ('thread','run','user_input_request',?)").run(
 		JSON.stringify({
@@ -52,7 +52,7 @@ export function dialog(path: string, call: string) {
 			questions: ["a", "b"].map((id) => ({
 				id,
 				header: "Colour",
-				question: "Private " + id,
+				question: `Private ${id}`,
 				options: [
 					{ label: id === "a" ? "Green (Recommended)" : "Green", value: "green" },
 					{ label: id === "a" ? "Blue" : "Blue (Recommended)" },

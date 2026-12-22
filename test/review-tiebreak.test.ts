@@ -1,19 +1,19 @@
+import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
 
 import {
 	type Finding,
 	type Reviewed,
-	type Started,
-	TiebreakOutageError,
 	review,
+	type Started,
 	sessionFile,
+	TiebreakOutageError,
 } from "../packages/cli/src/review";
+import type { Attempt } from "../packages/cli/src/review-progress";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseDispute, parseTiebreak, ruled, ruledDisputes } from "../packages/cli/src/tiebreak";
 import { parseReviews } from "../packages/core/src";
-import type { Attempt } from "../packages/cli/src/review-progress";
 import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -265,10 +265,7 @@ agyFakes(
 		});
 		// The raw findings stay on the rounds for calibration, closed.
 		expect(
-			out.rounds.map((round: { findings: unknown[]; closed: unknown[] }) => [
-				round.findings.length,
-				round.closed,
-			]),
+			out.rounds.map((round: { findings: unknown[]; closed: unknown[] }) => [round.findings.length, round.closed]),
 		).toEqual([
 			[1, [{ finding: 1, reason: "The refutation holds at src/lib.ts:2." }]],
 			[1, [{ finding: 1, reason: "The refutation holds at src/lib.ts:2." }]],
@@ -800,9 +797,7 @@ agyFakes("an attested --accept settles a drop hand-back with no finding left ope
 	const post = github.posts.at(-1)!;
 	expect(post.runs[0]).toMatchObject({
 		outcome: "findings accepted",
-		disputes: expect.arrayContaining([
-			expect.objectContaining({ ruling: expect.objectContaining({ closed: true }) }),
-		]),
+		disputes: expect.arrayContaining([expect.objectContaining({ ruling: expect.objectContaining({ closed: true }) })]),
 	});
 	// The refutations the earlier post carried go again with the accepted rounds.
 	expect(post.outcomes.filter((each) => each.outcome === "refuted")).toHaveLength(2);
@@ -995,9 +990,7 @@ for (const verdict of ["uphold", "dismiss"]) {
 		const resized = JSON.parse(await run("XL", [], "--json"));
 		expect(resized.rounds[1].unchanged).toBe(true);
 		expect(resized.accepted).toContain("Advisor (");
-		expect(github.posts.at(-1)!.outcomes).toContainEqual(
-			expect.objectContaining({ finding: 2, outcome: "deferred" }),
-		);
+		expect(github.posts.at(-1)!.outcomes).toContainEqual(expect.objectContaining({ finding: 2, outcome: "deferred" }));
 
 		write(repo, "src/lib.ts", "export const x = 3;\n");
 		git(repo, "commit", "-qam", "clean follow-up");
@@ -1372,6 +1365,7 @@ for (const verdict of ["split", "redesign", "continue"] as const) {
 		});
 		const prompt = tiebreaks(s.calls())[0]!.stdin;
 		const told = JSON.parse(/<earlier-runs>\n(.*)\n<\/earlier-runs>/.exec(prompt)![1]!);
+		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 		expect(told.map((run: any) => run.findings.map((f: any) => [f.title, f.outcome]))).toEqual([
 			[
 				["Rounds down", "fixed"],
@@ -1486,7 +1480,7 @@ for (const [scores, verdict] of [
 		const { repo } = setup();
 		onGitHub(repo, [{ number: NOMINAL, body: "" }]);
 		write(repo, ".tmp/responses.md", "1. Fixed.\n");
-		let result;
+		let result: Awaited<ReturnType<typeof reviewRun>>;
 		for (const [i, score] of scores.entries()) {
 			stubEnv(
 				"FAKE_CODEX_REPLY",

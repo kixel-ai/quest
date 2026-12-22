@@ -1,21 +1,19 @@
+import { describe, expect, test, vi } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { describe, expect, test, vi } from "bun:test";
-
+import { buildRecords } from "../packages/cli/src/records";
+import { type Pull, type Session, sessionRecords } from "../packages/cli/src/sessions";
+import { transcriptFacts } from "../packages/cli/src/transcript";
+import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
 import {
 	type BreakageRecord,
-	type SessionRecord,
-	type SessionWait,
 	parseBreakage,
 	parseRecord,
 	parseUpload,
 	parseWorkerUpload,
+	type SessionRecord,
+	type SessionWait,
 } from "../packages/core/src";
-import { buildRecords } from "../packages/cli/src/records";
-import { transcriptFacts } from "../packages/cli/src/transcript";
-import { type Pull, type Session, sessionRecords } from "../packages/cli/src/sessions";
-import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
 
 const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
@@ -43,9 +41,7 @@ const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
 	complete: true,
 	start: "2026-11-06T10:00:00.000Z",
 	end: "2026-11-06T11:00:00.000Z",
-	waits: [
-		{ kind: "pull", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:20:00.000Z", until: "checks:passed" },
-	],
+	waits: [{ kind: "pull", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:20:00.000Z", until: "checks:passed" }],
 	gated: [
 		{
 			command: "just check",
@@ -116,9 +112,7 @@ describe("parseRecord", () => {
 		[
 			"a wait ending before it starts",
 			record({
-				waits: [
-					{ kind: "person", start: "2026-11-06T10:20:00.000Z", end: "2026-11-06T10:10:00.000Z", until: null },
-				],
+				waits: [{ kind: "person", start: "2026-11-06T10:20:00.000Z", end: "2026-11-06T10:10:00.000Z", until: null }],
 			}),
 			"ends before",
 		],
@@ -178,16 +172,8 @@ describe("parseRecord", () => {
 			"program names alone",
 		],
 		["a quest that is not a path", record({ quest: "a.md" }), "quest path"],
-		[
-			"a breaker verdict on another role",
-			record({ breakerVerdict: "clean" }),
-			"breaker verdict on role implementing",
-		],
-		[
-			"an unknown breaker verdict",
-			record({ role: "breaking", breakerVerdict: "flaky" as never }),
-			"breaker verdict",
-		],
+		["a breaker verdict on another role", record({ breakerVerdict: "clean" }), "breaker verdict on role implementing"],
+		["an unknown breaker verdict", record({ role: "breaking", breakerVerdict: "flaky" as never }), "breaker verdict"],
 		[
 			"a breaker summary, which records never carry",
 			{ ...record({ role: "breaking", breakerVerdict: "reproduced" }), breakerSummary: "x" },
@@ -278,15 +264,12 @@ describe("parseBreakage", () => {
 		const closed = breakage({ fix: null, incident: "i1" });
 		const open = breakage({ fix: null, incident: "i1", culprit: null });
 		expect(
-			parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage({ fix: 10 }), closed] })
-				.breakages,
+			parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage({ fix: 10 }), closed] }).breakages,
 		).toHaveLength(3);
 		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage()] })).toThrow(
 			"breakage twice",
 		);
-		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [closed, open] })).toThrow(
-			"breakage twice",
-		);
+		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [closed, open] })).toThrow("breakage twice");
 		// A fix closing the incident replaces it, so the two never travel together.
 		expect(() =>
 			parseUpload({ repositoryId: 7, records: [], breakages: [open, breakage({ incident: "i1" })] }),
@@ -525,7 +508,8 @@ describe("transcriptFacts", () => {
 					type: "custom_tool_call",
 					name: "exec",
 					call_id: "c1",
-					input: 'const r = await tools.exec_command({cmd:"quest records route --size M"});\nconst s = await tools.exec_command({cmd:"quest iterate 42"});',
+					input:
+						'const r = await tools.exec_command({cmd:"quest records route --size M"});\nconst s = await tools.exec_command({cmd:"quest iterate 42"});',
 				},
 			}) +
 				line({
@@ -589,9 +573,7 @@ describe("buildRecords", () => {
 		branches: [],
 		start: at("10:00:00"),
 		end: at("12:00:00"),
-		models: [
-			{ model: "m", effort: "high", input: 1, cacheWrite: 0, cacheRead: 0, output: 1, cost: 1, complete: true },
-		],
+		models: [{ model: "m", effort: "high", input: 1, cacheWrite: 0, cacheRead: 0, output: 1, cost: 1, complete: true }],
 		cost: 1,
 		complete: true,
 		skippedLines: 0,
@@ -1128,11 +1110,7 @@ describe("buildRecords", () => {
 			repository: "acme/proj",
 			sessions,
 			evidence: sessions,
-			pulls: [
-				pull(21, "quest/m0/x", "09:30:00"),
-				pull(22, "quest/m0/y", "10:30:00"),
-				pull(30, "other", "09:00:00"),
-			],
+			pulls: [pull(21, "quest/m0/x", "09:30:00"), pull(22, "quest/m0/y", "10:30:00"), pull(30, "other", "09:00:00")],
 			waits: [],
 			since: 0,
 			emit: new Set(sessions),

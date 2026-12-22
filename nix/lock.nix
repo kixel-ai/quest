@@ -54,8 +54,6 @@ let
     };
 in
 {
-  inherit tarball;
-
   # The shell that links each workspace into ./node_modules and puts in every lock entry the workspaces reach
   # through their npm dependencies, a dependency nested under a workspace into that workspace's own node_modules. The
   # entries come unpacked from one derivation whose inputs are only their tarballs, so a source edit puts them in again

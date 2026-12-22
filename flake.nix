@@ -65,29 +65,6 @@
         # bun.lock's packages, parsed once for every derivation that reads them.
         (final: _: { questBunLock = final.callPackage ./nix/lock.nix { }; })
       ];
-      fmt =
-        { pkgs, ... }:
-        let
-          # The Prettier bun.lock pins, which `bun run check` runs from node_modules, so a fresh clone formats too.
-          prettier = pkgs.runCommand "prettier" { } ''
-            mkdir "$out"
-            tar -xzf ${pkgs.questBunLock.tarball "prettier"} --strip-components=1 -C "$out"
-          '';
-        in
-        {
-          settings.formatter.prettier = {
-            command = pkgs.lib.getExe pkgs.bun;
-            options = [
-              "${prettier}/bin/prettier.cjs"
-              "--write"
-            ];
-            includes = [
-              "*.ts"
-              "*.mjs"
-              "*.json"
-            ];
-          };
-        };
       perSystem =
         { pkgs, system }:
         let

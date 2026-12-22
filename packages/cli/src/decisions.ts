@@ -10,28 +10,28 @@ import {
 	type DecisionAnswer,
 	type DecisionCategory,
 	type DecisionRecord,
+	handBackWaits,
 	type Repository,
 	type Role,
 	type SessionRecord,
-	handBackWaits,
 } from "@kixel-ai/quest-core";
+import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-github/client";
+import { FORK_COPY, type Posted, PULL_URL, postedEntries } from "./posted";
+import { reachedBranches } from "./records";
+import type { Started } from "./routing";
+import { RECOMMENDED } from "./rules";
+import { headedAt, type Pull, type Session } from "./sessions";
 import {
 	type Answer,
 	eachLine,
+	missingAnswers,
 	parseLine,
 	readClaudeMessages,
 	readCodexMessages,
 	readT3Answers,
-	missingAnswers,
 	repositories,
 } from "./transcript-parse";
-import { FORK_COPY, PULL_URL, type Posted, postedEntries } from "./posted";
-import { RECOMMENDED } from "./rules";
-import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-github/client";
 import { digest, readObject, writeObject } from "./user-config";
-import { type Pull, type Session, headedAt } from "./sessions";
-import { reachedBranches } from "./records";
-import type { Started } from "./routing";
 
 /** Load local T3 answers once per consenting repository group, even for sessions without JSONL files. */
 export function projectedAnswers(state: string, admitted: ReadonlySet<string>, notes: string[]) {
@@ -200,24 +200,26 @@ export function sessionDecisions(sources: DecisionSources): DecisionRecord[] {
 	});
 	return [
 		...asked,
-		...unasked.map(({ number, at, before, body }, i): DecisionRecord => ({
-			repository,
-			number,
-			session: session.id!,
-			index: i + 1,
-			at,
-			// Only that an entry was made leaves the host, never its words.
-			title: "local-choice entry",
-			actor,
-			category: "local-choice",
-			surfaced: false,
-			dialogId: null,
-			recommended: null,
-			picked: null,
-			answer: null,
-			load: { prompts: before, waiting: body === null ? 0 : handBackWaits(body).length, answerMs: null },
-			rulesVersion: record.rulesVersion,
-		})),
+		...unasked.map(
+			({ number, at, before, body }, i): DecisionRecord => ({
+				repository,
+				number,
+				session: session.id!,
+				index: i + 1,
+				at,
+				// Only that an entry was made leaves the host, never its words.
+				title: "local-choice entry",
+				actor,
+				category: "local-choice",
+				surfaced: false,
+				dialogId: null,
+				recommended: null,
+				picked: null,
+				answer: null,
+				load: { prompts: before, waiting: body === null ? 0 : handBackWaits(body).length, answerMs: null },
+				rulesVersion: record.rulesVersion,
+			}),
+		),
 	];
 }
 

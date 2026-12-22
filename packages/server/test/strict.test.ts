@@ -1,14 +1,13 @@
 // A writer whose rows name a column its table lacks, as a mapper that drifted from the schema would, fails loud on every
 // write path rather than storing the rest of the row: each test drops a column its path writes, then drives the path.
 
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 
-import { afterAll, beforeAll, expect, test } from "bun:test";
-
-import { tokenDigests, ingestTokens } from "../src/auth";
-import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
+import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { DATABASE } from "../src/migrate";
+import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { PATHS } from "../src/wire";
 import { sharedClickHouse } from "./clickhouse";
 import { pull, repositoryId, sha } from "./seed";
@@ -28,14 +27,7 @@ beforeAll(async () => {
 	// Copy the migrated definitions so dropping columns cannot change another file's schema.
 	await exec(admin, "CREATE DATABASE strict");
 	db = { ...admin, database: "strict" };
-	for (const table of [
-		"pulls",
-		"decisions",
-		"task_cache_events",
-		"repository_names",
-		"pull_events",
-		"quota_requests",
-	])
+	for (const table of ["pulls", "decisions", "task_cache_events", "repository_names", "pull_events", "quota_requests"])
 		await exec(db, `CREATE TABLE ${table} AS ${DATABASE}.${table}`);
 	server = Bun.serve({
 		hostname: "127.0.0.1",

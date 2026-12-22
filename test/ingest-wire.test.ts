@@ -3,10 +3,10 @@ import { expect, test } from "bun:test";
 import {
 	CI_BENCHMARK_LIMIT,
 	CI_TEST_LIMIT,
-	QUEUE_EVENT_LIMIT,
-	QUEUE_REASON_LIMIT,
 	parseCi,
 	parseQueue,
+	QUEUE_EVENT_LIMIT,
+	QUEUE_REASON_LIMIT,
 } from "../packages/core/src";
 
 const sha = "a".repeat(40);

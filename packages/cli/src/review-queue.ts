@@ -1,20 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, rmSync } from "node:fs";
-import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
 	type FindingOutcome,
 	type MergeUpload,
-	parseMerges,
-	type ReviewUpload,
 	outcomeKey,
+	parseMerges,
 	parseOutcomesRefused,
 	parseReviews,
+	type ReviewUpload,
 } from "@kixel-ai/quest-core";
-import { requestFlush, stateDirectory, writeFailure } from "./send";
 import { lockFile } from "./lock";
+import { requestFlush, stateDirectory, writeFailure } from "./send";
 import { coverage, ingestTarget } from "./tokens";
-import { type Target, digest, readPrivateJson, writeObject } from "./user-config";
+import { digest, readPrivateJson, type Target, writeObject } from "./user-config";
 
 type PostingDependencies = {
 	env: NodeJS.ProcessEnv;
@@ -48,7 +48,7 @@ export async function queueReview(
 		const target = ingestTarget(env);
 		if (!target) return "this host has no ingest configuration";
 		parseReviews(upload);
-		const group = upload.repositoryId + "-" + upload.runs[0]!.number;
+		const group = `${upload.repositoryId}-${upload.runs[0]!.number}`;
 		const dir = directory(env, target.url);
 		const path = join(dir, `${deps.now()}-${group}-${randomUUID()}.json`);
 		writeObject(path, upload);
@@ -107,7 +107,7 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 	try {
 		const served = await coverage(target, deps.fetch, 5000)();
 		for (const [group, paths] of groups) {
-			const lock = join(dir, group + ".lock");
+			const lock = join(dir, `${group}.lock`);
 			let release = await lockFile(lock);
 			if (only && !release) {
 				const deadline = performance.now() + 5000;
@@ -125,9 +125,8 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 						if (group.startsWith("merge")) {
 							const upload = parseMerges(body);
 							const { repository } = upload.picks[0]!;
-							if (!served.has(repository))
-								throw new PostFailure(`${target.url} does not serve ${repository}`, true);
-							await post(target.url + "/ingest/merges", target.token, deps, upload);
+							if (!served.has(repository)) throw new PostFailure(`${target.url} does not serve ${repository}`, true);
+							await post(`${target.url}/ingest/merges`, target.token, deps, upload);
 							rmSync(path);
 							continue;
 						}
@@ -140,9 +139,7 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 					} catch (error) {
 						if (!(error instanceof PostFailure) || !error.permanent) throw error;
 						if (path === only?.path) delivery = "skipped";
-						warnings.push(
-							`${group.startsWith("merge") ? "merge" : "review"} upload skipped: ${error.message}`,
-						);
+						warnings.push(`${group.startsWith("merge") ? "merge" : "review"} upload skipped: ${error.message}`);
 						rmSync(path);
 					}
 				}
@@ -177,7 +174,7 @@ async function deliver(
 	let outcomes = upload.outcomes.filter((each) => served.has(each.repository.toLowerCase()));
 	while (upload.runs.length || outcomes.length) {
 		try {
-			await sendReviews(target.url + "/ingest", target.token, deps, { ...upload, outcomes });
+			await sendReviews(`${target.url}/ingest`, target.token, deps, { ...upload, outcomes });
 			break;
 		} catch (error) {
 			if (!(error instanceof PostFailure)) throw error;

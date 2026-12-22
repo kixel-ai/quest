@@ -1,10 +1,8 @@
+import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
-
-import { expect, test } from "bun:test";
-
-import { COMMAND_LIMIT, SHIM_FIRST, argvName, commandName, isCommandName } from "../packages/core/src";
 import { runs } from "../packages/cli/src/program";
+import { argvName, COMMAND_LIMIT, commandName, isCommandName, SHIM_FIRST } from "../packages/core/src";
 import { tempDir } from "./fixture";
 
 /** The programs a host in these tests can run, by name or path. */
@@ -141,7 +139,10 @@ test.skipIf(process.platform === "win32")(
 
 test("a Windows path names its program by its last part, without its extension", () => {
 	const ran: string[] = [];
-	const host = (program: string) => (ran.push(program), true);
+	const host = (program: string) => {
+		ran.push(program);
+		return true;
+	};
 	expect(argvName(["C:\\tools\\cargo.exe", "build"], host)).toBe("cargo build");
 	expect(commandName("'C:\\tools\\gh.cmd' pr view 1", host)).toBe("gh pr");
 	expect(ran).toEqual(["C:\\tools\\cargo.exe", "C:\\tools\\gh.cmd"]);
@@ -197,9 +198,9 @@ test("a relative Nix fallback resolves after cd", () => {
 });
 
 test("Nix option values never become commands", () => {
-	expect(
-		argvName(["nix", "develop", "--argstr", "value", "-c", "flake", "--command", "lake", "env"], () => true),
-	).toBe("lake env");
+	expect(argvName(["nix", "develop", "--argstr", "value", "-c", "flake", "--command", "lake", "env"], () => true)).toBe(
+		"lake env",
+	);
 	expect(argvName(["nix-shell", "--argstr", "value", "--run", "file.nix"], () => true)).toBe("nix-shell");
 });
 

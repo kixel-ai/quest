@@ -2,28 +2,27 @@
 // Agents already running are never paused or stopped.
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { hostCaller, isoTime, logHostRun } from "./host-runs";
-import { type ProviderQuotaMap, readProviderQuota } from "./provider-quota";
-import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
-
 import {
-	type Entry,
-	type Host,
-	LEDGER_VERSION,
-	type Limits,
-	type Waited,
-	gateSnapshot,
 	claimDirectory,
 	commandMemory,
 	cpuStarved,
+	type Entry,
 	entryHost,
 	fileHost,
+	gateSnapshot,
+	type Host,
 	hostLimits,
-	processStart,
+	LEDGER_VERSION,
+	type Limits,
 	owner,
+	processStart,
 	sliceUser,
 	usableMemory,
+	type Waited,
 } from "./gate";
+import { hostCaller, isoTime, logHostRun } from "./host-runs";
+import { type ProviderQuotaMap, readProviderQuota } from "./provider-quota";
+import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
 /**
  * How long an admitted agent counts against the host's memory: an agent adds no gated work until its first build. Of

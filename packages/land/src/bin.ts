@@ -1,8 +1,8 @@
-import { Command, Option, InvalidArgumentError } from "commander";
 import { resolve } from "node:path";
+import { Command, InvalidArgumentError, Option } from "commander";
 import { remoteRepository, requireRemote } from "../../cli/src/github";
-import { parseCandidateCheck, type CandidateCheck } from "./land";
-import { watch, type WatchOptions } from "./land-watch";
+import { type CandidateCheck, parseCandidateCheck } from "./land";
+import { type WatchOptions, watch } from "./land-watch";
 
 const program = new Command("quest-land")
 	.exitOverride((error) => {

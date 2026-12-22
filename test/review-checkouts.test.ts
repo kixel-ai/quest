@@ -1,14 +1,13 @@
+import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
-
+import { laterPrompt, review, reviewPrompt, type Started, type Tally } from "../packages/cli/src/review";
 import { REFERENCE_LINE } from "../packages/core/src";
 import { bodyDigest } from "../packages/github/src/review-trust";
-import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
-import { FINDING, at, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
+import { asked, at, effortOf, FINDING, fakes, git, quest, setup, write } from "./review-fakes";
+import { moveBase, onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
-import { onGitHub, moveBase } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -86,8 +85,7 @@ fakes("the reviewer CLI is found on PATH, never in the checkout it reviews", asy
 		expect(result.code).toBe(0);
 		expect(existsSync(planted)).toBe(false);
 		// Nor can the reviewer's own commands find one there.
-		for (const call of s.calls())
-			expect(call.env.PATH.split(":").every((entry) => entry.startsWith("/"))).toBe(true);
+		for (const call of s.calls()) expect(call.env.PATH.split(":").every((entry) => entry.startsWith("/"))).toBe(true);
 	}
 });
 

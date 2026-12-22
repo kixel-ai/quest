@@ -1,9 +1,9 @@
 // The core's check that a head only merged the base since a review, against real merges and git's own.
+
+import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { describe, expect, test } from "bun:test";
 
 import { localHistory } from "../packages/cli/src/local-history";
 import { BaseMerges, merge, render } from "../packages/core/src";
@@ -246,12 +246,7 @@ describe("a review does not carry", () => {
 	});
 
 	test("across a clean merge of a file whose attributes name another merge", async () => {
-		for (const attributes of [
-			"a.txt -merge\n",
-			"*.txt merge=union\n",
-			"a.txt binary\n",
-			"[attr]m merge=x\n* m\n",
-		]) {
+		for (const attributes of ["a.txt -merge\n", "*.txt merge=union\n", "a.txt binary\n", "[attr]m merge=x\n* m\n"]) {
 			const { dir, reviewed: head } = reviewed();
 			git(dir, "switch", "-q", "main");
 			commit(dir, { ".gitattributes": attributes });
@@ -278,10 +273,7 @@ describe("GitHub's merge base", () => {
 			warn: () => {},
 			fetch: async (url, init) => {
 				calls.push(new URL(String(url)).pathname);
-				return (
-					(await routes(new URL(String(url)), init)) ??
-					Response.json({ message: "Not Found" }, { status: 404 })
-				);
+				return (await routes(new URL(String(url)), init)) ?? Response.json({ message: "Not Found" }, { status: 404 });
 			},
 		});
 	};
@@ -445,9 +437,7 @@ describe("a quest file", () => {
 		expect(mergeMain(dir, true)).toBe(true);
 		writeFileSync(join(dir, "quest/y.md"), quest("First.\n\nSecond.", ["a", "b", "c", "m", "p"]));
 		const merged = conclude(dir);
-		expect(git(dir, "show", "HEAD:quest/x.md")).toBe(
-			quest("First.\n\nSecond.", ["a", "b", "c", "p", "m"]).trimEnd(),
-		);
+		expect(git(dir, "show", "HEAD:quest/x.md")).toBe(quest("First.\n\nSecond.", ["a", "b", "c", "p", "m"]).trimEnd());
 		expect(await carries(dir, head, merged)).toBe(false);
 	});
 

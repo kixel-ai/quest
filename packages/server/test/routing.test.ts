@@ -5,14 +5,14 @@
 import { beforeAll, expect, test } from "bun:test";
 
 import { ENDED_EXPERIMENTS, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
+import { progressSql } from "../../cli/src/review-progress";
 import { pages } from "../dashboards/pages";
-import { type QueryId, parameters, queries } from "../dashboards/queries";
+import { parameters, type QueryId, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
 import { syntheticWriter } from "./fixture";
-import { DAY, admit, breakage, finding, iso, pull, repositoryId, reviewRun, round, session, sha } from "./seed";
-import { progressSql } from "../../cli/src/review-progress";
+import { admit, breakage, DAY, finding, iso, pull, repositoryId, reviewRun, round, session, sha } from "./seed";
 
 const ended = (id: string) => ENDED_EXPERIMENTS.find((x) => x.id === id)!;
 const REVIEW_SHIFT = ended("review-shift-down");
@@ -486,12 +486,12 @@ test("merged PR coverage splits each host's measured PRs from those no session n
 		{ host: "laptop", prs: 1, complete_prs: 0, incomplete_prs: 1, sessions: 1, ...totals, merged_pct: 20 },
 	]);
 	// The 7-day window holds only PRs 4 and 8.
-	expect(
-		(await data("prCoverage", { days: "7" })).map(({ host, prs, merged_prs }) => [host, prs, merged_prs]),
-	).toEqual([
-		["(no sessions)", 1, 2],
-		["workstation", 1, 2],
-	]);
+	expect((await data("prCoverage", { days: "7" })).map(({ host, prs, merged_prs }) => [host, prs, merged_prs])).toEqual(
+		[
+			["(no sessions)", 1, 2],
+			["workstation", 1, 2],
+		],
+	);
 });
 
 test("the Models health tab reads the same experiment cells across every repository", async () => {
@@ -507,9 +507,7 @@ test("weekly scores read gating seats and count mature PRs once", async () => {
 	await insert(
 		db,
 		"pulls",
-		([1, 3, 4] as const).map((number) =>
-			pull({ repository, number, state: "merged", merged_at: iso(landed[number]) }),
-		),
+		([1, 3, 4] as const).map((number) => pull({ repository, number, state: "merged", merged_at: iso(landed[number]) })),
 	);
 	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 3, fix: 0, incident: "score-3", at: iso(landed[3] + DAY) }),
@@ -525,13 +523,9 @@ test("weekly scores read gating seats and count mature PRs once", async () => {
 		round({ ...fields, session: "young", number: 4, seat: "second" }),
 		round({ ...fields, session: "ignored", number: 1, seat: "shadow" }),
 	]);
-	const scores = await rows(
-		reader,
-		"SELECT * FROM v_review_scores WHERE model = 'score-fixture' ORDER BY week, seat",
-		{
-			output_format_json_quote_64bit_integers: "0",
-		},
-	);
+	const scores = await rows(reader, "SELECT * FROM v_review_scores WHERE model = 'score-fixture' ORDER BY week, seat", {
+		output_format_json_quote_64bit_integers: "0",
+	});
 	expect(scores).toMatchObject([
 		{ week: "2025-02-03", seat: "pick", score: 6, rounds: 1, mature_prs: 1, escaped_prs_7d: 0 },
 		{ week: "2025-03-03", seat: "pick", score: 6, rounds: 2, mature_prs: 1, escaped_prs_7d: 1 },

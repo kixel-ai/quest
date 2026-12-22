@@ -1,16 +1,15 @@
 // Where a PR lives, which only GitHub hosts, and GitHub's writes.
-import { execFileSync } from "node:child_process";
 
 import { describe, expect, test } from "bun:test";
-
-import { InputError } from "../packages/core/src";
+import { execFileSync } from "node:child_process";
 import { upstream } from "../packages/cli/src/claims";
 import { originRepository, pullRequest } from "../packages/cli/src/github";
 import { main } from "../packages/cli/src/main";
 import { GitHubWrites } from "../packages/cli/src/writes";
+import { InputError } from "../packages/core/src";
 import type { GitHubDependencies } from "../packages/github/src/client";
-import { KIXEL, REPOSITORY } from "./kixel-fakes";
 import { tempDir } from "./fixture";
+import { KIXEL, REPOSITORY } from "./kixel-fakes";
 
 /** A checkout whose origin is `url`. */
 function checkout(url: string): string {
@@ -51,7 +50,12 @@ describe("where a PR lives", () => {
 		};
 		expect((await upstream(work, remote, { github, forge: github, warn: () => undefined })).github).toBeNull();
 		let stderr = "";
-		const out = { stdout: () => undefined, stderr: (text: string) => void (stderr += text) };
+		const out = {
+			stdout: () => undefined,
+			stderr: (text: string) => {
+				stderr += text;
+			},
+		};
 		expect(await main(["--root", work, "pr", "list"], out)).toBe(2);
 		expect(stderr).toContain("origin does not name a github.com repository");
 		stderr = "";
@@ -63,6 +67,7 @@ describe("where a PR lives", () => {
 describe("GitHub's writes", () => {
 	/** A GitHub answering `graphql` by the mutation or query it names, recording each request. */
 	function github(node: unknown, lost = false) {
+		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 		const requests: { path: string; body: any }[] = [];
 		const deps: GitHubDependencies = {
 			fetch: async (input, init) => {

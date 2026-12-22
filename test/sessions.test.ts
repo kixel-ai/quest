@@ -1,15 +1,14 @@
-import { delimiter, join } from "node:path";
-import { readFileSync, writeFileSync, rmSync } from "node:fs";
-
 import { describe, expect, test } from "bun:test";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 import { implementer } from "../packages/cli/src/models-record";
 import type { Round, Tally } from "../packages/cli/src/review";
 import { parseReview, reviewSessions } from "../packages/cli/src/review-record";
-import { reviewRecord } from "./review-body";
-import { type Pull, runTokenMax, fold, parseSessions, unheaded } from "../packages/cli/src/sessions";
-import { stubEnv, unstubAllEnvs } from "./stubs";
+import { fold, type Pull, parseSessions, runTokenMax, unheaded } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";
+import { reviewRecord } from "./review-body";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
 const CLAUDE = "0d8d9084-40a0-48e2-921b-8ba0d67baa2f";
@@ -57,7 +56,7 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 	...extra,
 });
 
-const parse = (...rows: object[]) => parseSessions(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+const parse = (...rows: object[]) => parseSessions(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
 
 describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 	// A fake token-max that records its arguments, or fails as v0.1.2 does on --session.
@@ -475,9 +474,9 @@ describe("PR records", () => {
 			"1; findings 1 (severe 1): fixed 1, refuted 0, open 0",
 			"one",
 		])
-			expect(() =>
-				parseReview(`## Review\n\n${record.replace(/^- Rounds: .*$/m, `- Rounds: ${line}`)}\n`),
-			).toThrow(/Rounds line/);
+			expect(() => parseReview(`## Review\n\n${record.replace(/^- Rounds: .*$/m, `- Rounds: ${line}`)}\n`)).toThrow(
+				/Rounds line/,
+			);
 	});
 
 	test("a section no round wrote, or a fixer-only one, has no round", () => {
@@ -518,9 +517,7 @@ describe("unheaded", () => {
 	test("keeps waiting on the recorded upstream for a branch only the fork's PR heads", () => {
 		const branches = [{ name: "quest/m0/fork", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }];
 		// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
-		const [session] = parse(
-			exported(THREAD, "gpt-6.2-sol", "high", 1, { repositoriesSource: "recorded", branches }),
-		);
+		const [session] = parse(exported(THREAD, "gpt-6.2-sol", "high", 1, { repositoriesSource: "recorded", branches }));
 		const started = () => ({ origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null });
 		const fork: Pull = {
 			number: 20,

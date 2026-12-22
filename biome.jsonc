@@ -1,0 +1,17 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+	// The mk-flake fixtures are repositories of their own, one with its own root biome.jsonc.
+	"files": { "includes": ["**", "!!test/fixtures/mk-flake"] },
+	"formatter": { "indentStyle": "tab", "lineWidth": 120 },
+	"linter": {
+		"rules": {
+			"preset": "recommended",
+			// `!` marks an invariant TypeScript cannot see and throws when it breaks. The rule's fix, `?.`, hides the break.
+			"style": { "noNonNullAssertion": "off" }
+		}
+	},
+	// Biome's Markdown formatter breaks the YAML frontmatter in skills; leave Markdown and YAML to editorconfig.
+	"markdown": { "formatter": { "enabled": false } },
+	"yaml": { "formatter": { "enabled": false } }
+}

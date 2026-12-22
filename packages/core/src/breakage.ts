@@ -1,8 +1,9 @@
 // A breakage: what a merged PR broke, as `quest` sends it to Kixel Code beside the session records. It comes from a
 // later PR naming the culprit under `## Caused by`, or from an incident a deploy or alert reports. Reverts and red
 // default-branch runs are left to the store, which reads them from the forge itself.
-import { SIZES, type Size } from "./doc";
+
 import { parser } from "@kixel-ai/quest-protocol/parse";
+import { SIZES, type Size } from "./doc";
 import { SEVERITIES, type Severity, TIERS, type Tier } from "./reviews";
 
 /** Who or what found a breakage, cheapest first: a person or customer finding it costs more than a check. */

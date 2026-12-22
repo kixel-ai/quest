@@ -420,8 +420,7 @@ async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[])
 	const out = new Set<string>();
 	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch, signal) => {
 		const answer = await post(io, token, "/push/missing", { cache, hashes: batch }, signal);
-		if (!Array.isArray(answer.missing))
-			throw new Error("Kixel Quest's /push/missing answer lists no missing paths");
+		if (!Array.isArray(answer.missing)) throw new Error("Kixel Quest's /push/missing answer lists no missing paths");
 		for (const hash of answer.missing) out.add(String(hash));
 	});
 	return out;
@@ -531,7 +530,9 @@ function nix(args: string[], cwd?: string): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("nix", args, { cwd, stdio: ["ignore", "pipe", "inherit"] });
 		let out = "";
-		child.stdout.setEncoding("utf8").on("data", (text: string) => void (out += text));
+		child.stdout.setEncoding("utf8").on("data", (text: string) => {
+			out += text;
+		});
 		child.on("error", reject);
 		child.on("close", (code) =>
 			code === 0 ? resolve(out) : reject(new Error(`nix ${args.join(" ")} exited with ${code}`)),

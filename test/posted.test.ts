@@ -13,7 +13,10 @@ const file = (...records: (object | string)[]) => {
 };
 
 let clock = Date.parse("2026-11-06T10:00:00Z");
-const tick = () => new Date((clock += 60_000)).toISOString();
+const tick = () => {
+	clock += 60_000;
+	return new Date(clock).toISOString();
+};
 
 /** A Claude Code tool call. */
 const call = (name: string, input: object, id = `c${clock}`, extra: object = {}) => ({
@@ -115,8 +118,7 @@ describe("postedEntries", () => {
 				call("Edit", {
 					file_path: "/w/.tmp/pr.md",
 					old_string: "- Agent: kept the old flag for one more release because downstream pins it",
-					new_string:
-						"- Agent: kept the old flag for one more release, until their migration lands next week",
+					new_string: "- Agent: kept the old flag for one more release, until their migration lands next week",
 				}),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 			),
@@ -392,17 +394,9 @@ describe("postedEntries", () => {
 	test("a failed call's writes to a body file stand for a later post", () => {
 		expect(
 			claude(
-				call(
-					"Bash",
-					{ command: `printf '%s' "${body("checked")}" > .tmp/pr.md && rg -q missing .tmp/pr.md` },
-					"f",
-				),
+				call("Bash", { command: `printf '%s' "${body("checked")}" > .tmp/pr.md && rg -q missing .tmp/pr.md` }, "f"),
 				failure("f", ""),
-				call(
-					"Bash",
-					{ command: `printf '%s' "${body("refused")}" >> .tmp/pr.md && gh pr edit 7 -F .tmp/pr.md` },
-					"g",
-				),
+				call("Bash", { command: `printf '%s' "${body("refused")}" >> .tmp/pr.md && gh pr edit 7 -F .tmp/pr.md` }, "g"),
 				failure("g", "GraphQL: Could not resolve"),
 				call("Bash", { command: "gh pr edit 7 --body-file .tmp/pr.md" }),
 			),
@@ -486,9 +480,7 @@ describe("postedEntries", () => {
 			}),
 			'{"type":"response_item","payload":{"type":"message","content":"- Agent: cut short',
 		);
-		expect(postedEntries("codex", "x", [path], "acme/proj").map((p) => [p.number, p.entries])).toEqual([
-			[7, ["one"]],
-		]);
+		expect(postedEntries("codex", "x", [path], "acme/proj").map((p) => [p.number, p.entries])).toEqual([[7, ["one"]]]);
 	});
 
 	test("a harness without transcripts has no posts", () => {

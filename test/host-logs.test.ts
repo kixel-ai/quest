@@ -1,18 +1,16 @@
+import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-
-import { expect, test } from "bun:test";
-
+import { drainLog, type HostLogsDependencies, hostLogsPass, metricsDirectory } from "../packages/cli/src/host-logs";
 import {
 	type CacheSavingsSummary,
 	HOST_METRICS_AGE,
 	HOST_METRICS_LIMITS,
 	type HostMetricsUpload,
-	type UnitSaving,
 	parseHostLogEntry,
 	parseHostMetrics,
+	type UnitSaving,
 } from "../packages/core/src";
-import { type HostLogsDependencies, drainLog, hostLogsPass, metricsDirectory } from "../packages/cli/src/host-logs";
 import { tempDir } from "./fixture";
 
 const HOUR = 3_600_000;
@@ -181,6 +179,7 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 		cacheScrapes: [scrape(T0)],
 	};
 	expect(parseHostMetrics(upload, now)).toEqual(upload as HostMetricsUpload);
+	// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 	const broken = (change: (copy: any) => void) => {
 		const copy = structuredClone(upload);
 		change(copy);
@@ -203,6 +202,7 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
 	// A unit or gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
 	const named = (crate: string) => {
+		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 		const copy: any = structuredClone(upload);
 		copy.gateRuns[0].crate = crate;
 		copy.cacheSavings[0].units[0] = { ...copy.cacheSavings[0].units[0], unit: `test:${crate}`, crate };
@@ -218,14 +218,10 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is malformed");
 	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
 	expect(
-		broken(
-			(c) => (c.cacheSavings[0].cargoBaselines = Array(HOST_METRICS_LIMITS.cargoBaselines + 1).fill(baseline)),
-		),
+		broken((c) => (c.cacheSavings[0].cargoBaselines = Array(HOST_METRICS_LIMITS.cargoBaselines + 1).fill(baseline))),
 	).toThrow("cargoBaselines is not an array of at most");
 	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline]))).toThrow("baseline's task repeats");
-	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow(
-		"baseline's cpuMs",
-	);
+	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow("baseline's cpuMs");
 	expect(
 		broken((c) => (c.cacheSavings[0].nix.substituters["https://user:pw@cache"] = { paths: 0, downloadBytes: 0 })),
 	).toThrow("substituter");
@@ -284,7 +280,7 @@ test("draining reads only top-level daily logs, skips stale, malformed, and scra
 	write(join(dir, "2026-11-01.jsonl"), line(gateRun(Date.parse("2026-11-01T00:00:00Z"))));
 	write(
 		join(dir, "2026-11-30.jsonl"),
-		line(gateRun(T0)) + "\n{not json\n" + line({ kind: "gate", bogus: true }) + line(scrape(T0)) + '{"kind":"gate"',
+		`${line(gateRun(T0))}\n{not json\n${line({ kind: "gate", bogus: true })}${line(scrape(T0))}{"kind":"gate"`,
 	);
 	write(join(dir, "exits", "2026-11-30.jsonl"), line(gateRun(T0 + 1)));
 	write(join(dir, "scrape.json"), "{}");
@@ -343,12 +339,12 @@ function optedIn(
 		now: () => clock.now,
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			if (String(input) === "https://ingest.example/ingest/repositories") {
-				expect((init?.headers as Record<string, string>).authorization).toBe("Bearer host-token");
+				expect((init!.headers as Record<string, string>).authorization).toBe("Bearer host-token");
 				return covered === null ? new Response("down", { status: 503 }) : Response.json(covered);
 			}
 			posted.push({
 				url: String(input),
-				token: String((init?.headers as Record<string, string>).authorization),
+				token: String((init!.headers as Record<string, string>).authorization),
 				body: JSON.parse(String(init?.body)),
 			});
 			const answer = answers.shift();
@@ -415,10 +411,7 @@ test("with host metrics off a pass posts nothing and clears its queue", async ()
 	host.log(gateRun(T0), T0);
 	await hostLogsPass(host.deps);
 	expect(host.queue()).toHaveLength(1);
-	write(
-		join(host.env.XDG_CONFIG_HOME!, "quest", "config.json"),
-		JSON.stringify({ telemetry: { hostMetrics: false } }),
-	);
+	write(join(host.env.XDG_CONFIG_HOME!, "quest", "config.json"), JSON.stringify({ telemetry: { hostMetrics: false } }));
 	host.clock.now += 10 * HOUR;
 	expect(await hostLogsPass(host.deps)).toEqual([]);
 	expect(existsSync(metricsDirectory(host.env))).toBe(false);

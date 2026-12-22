@@ -1,8 +1,8 @@
-import { isCommandName } from "./command";
-import { TASK_TIERS, type TaskTier } from "./manifest";
 import { parser } from "@kixel-ai/quest-protocol/parse";
 import { DIGEST, TASK_PROVENANCES, type TaskProvenance } from "@kixel-ai/quest-protocol/task-cache";
 import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
+import { isCommandName } from "./command";
+import { TASK_TIERS, type TaskTier } from "./manifest";
 
 // An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged, and what
 // caching saved it. Hardware specs, resource rollups, and cache scrapes stay in the body for hosts on an older `quest`;
@@ -431,11 +431,7 @@ function checks(now: number) {
 	};
 
 	const rollup = (v: unknown): HostRollup => {
-		const r = object(
-			v,
-			["start", "end", "samples", "cpu", "memory", "psi", "disk", "network", "slots"],
-			"a rollup",
-		);
+		const r = object(v, ["start", "end", "samples", "cpu", "memory", "psi", "disk", "network", "slots"], "a rollup");
 		const start = instant(r.start, "a rollup's start");
 		const end = instant(r.end, "a rollup's end");
 		if (Date.parse(start) % HOUR !== 0 || Date.parse(end) - Date.parse(start) !== HOUR)
@@ -456,15 +452,7 @@ function checks(now: number) {
 		}
 		const m = object(
 			r.memory,
-			[
-				"usedMeanBytes",
-				"usedP95Bytes",
-				"usedMaxBytes",
-				"availMinBytes",
-				"swapUsedMaxBytes",
-				"majorFaults",
-				"oomKills",
-			],
+			["usedMeanBytes", "usedP95Bytes", "usedMaxBytes", "availMinBytes", "swapUsedMaxBytes", "majorFaults", "oomKills"],
 			"a rollup's memory",
 		);
 		const psi =
@@ -714,18 +702,16 @@ function checks(now: number) {
 		if (r.kind !== "run") fail("a cache-savings run's kind is not run");
 		const cargoBaselines =
 			"cargoBaselines" in r
-				? list(
-						r.cargoBaselines,
-						HOST_METRICS_LIMITS.cargoBaselines,
-						"a cache-savings run's cargoBaselines",
-					).map((v) => {
-						const b = object(v, ["task", "seconds", "cpuMs"], "a Cargo baseline");
-						return {
-							task: matching(b.task, NAME, "a Cargo baseline's task"),
-							seconds: maybe(b.seconds, real, "a Cargo baseline's seconds"),
-							cpuMs: maybe(b.cpuMs, real, "a Cargo baseline's cpuMs"),
-						};
-					})
+				? list(r.cargoBaselines, HOST_METRICS_LIMITS.cargoBaselines, "a cache-savings run's cargoBaselines").map(
+						(v) => {
+							const b = object(v, ["task", "seconds", "cpuMs"], "a Cargo baseline");
+							return {
+								task: matching(b.task, NAME, "a Cargo baseline's task"),
+								seconds: maybe(b.seconds, real, "a Cargo baseline's seconds"),
+								cpuMs: maybe(b.cpuMs, real, "a Cargo baseline's cpuMs"),
+							};
+						},
+					)
 				: undefined;
 		if (cargoBaselines !== undefined && new Set(cargoBaselines.map((b) => b.task)).size !== cargoBaselines.length)
 			fail("a Cargo baseline's task repeats");
@@ -797,8 +783,7 @@ export function parseHostLogEntry(value: unknown, now: number): HostLogEntry {
 		case "gate": {
 			// Older lines lack the local-only working-set peak; the upload never carries it.
 			const { peakWorkingSetBytes, ...run } = value;
-			if (peakWorkingSetBytes !== undefined)
-				c.maybe(peakWorkingSetBytes, c.real, "a gate run's peakWorkingSetBytes");
+			if (peakWorkingSetBytes !== undefined) c.maybe(peakWorkingSetBytes, c.real, "a gate run's peakWorkingSetBytes");
 			return c.gateRun(run);
 		}
 		case "agent-admit":
@@ -841,17 +826,7 @@ export function parseHostMetrics(value: unknown, now: number): HostMetricsUpload
 
 	const s = object(
 		root.spec,
-		[
-			"host",
-			"os",
-			"arch",
-			"cpuModel",
-			"physicalCores",
-			"logicalCores",
-			"memTotalBytes",
-			"diskTotalBytes",
-			"isBattery",
-		],
+		["host", "os", "arch", "cpuModel", "physicalCores", "logicalCores", "memTotalBytes", "diskTotalBytes", "isBattery"],
 		"spec",
 	);
 	if (line(s.host, HOST_LIMIT, "spec's host") !== host) fail("spec's host is not the upload's");

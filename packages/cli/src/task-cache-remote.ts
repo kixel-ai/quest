@@ -3,6 +3,10 @@
 import { join } from "node:path";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
+	parseTaskLookup,
+	parseTaskLookupAnswer,
+	parseTaskPass,
+	parseTaskUpload,
 	TASK_LOOKUP_LIMIT,
 	TASK_STORAGE,
 	TASK_UPLOAD_LIMIT,
@@ -12,10 +16,6 @@ import {
 	type TaskScope,
 	type TaskUnit,
 	type TaskVisibility,
-	parseTaskLookup,
-	parseTaskLookupAnswer,
-	parseTaskPass,
-	parseTaskUpload,
 	taskCacheTrusted,
 	taskNamesFit,
 	taskObjectPath,
@@ -242,9 +242,15 @@ async function actions(io: RemoteIO, send: Send): Promise<(() => Promise<Actions
 	let refreshing: Promise<ActionsToken> | undefined;
 	return async () => {
 		if (token.expires - io.now() > 60_000) return token;
-		return (refreshing ??= ask()
-			.then((next) => (token = next))
-			.finally(() => (refreshing = undefined)));
+		refreshing ??= ask()
+			.then((next) => {
+				token = next;
+				return next;
+			})
+			.finally(() => {
+				refreshing = undefined;
+			});
+		return refreshing;
 	};
 }
 
@@ -341,11 +347,7 @@ async function download(
 	const url = new URL(hit.url);
 	const object = taskObjectPath(visibility, key, key);
 	const own = server.base !== ORIGIN && url.origin === server.url.origin && url.href.startsWith(`${server.base}/`);
-	if (
-		(!own && (url.origin !== TASK_STORAGE || url.pathname !== object)) ||
-		url.username !== "" ||
-		url.password !== ""
-	)
+	if ((!own && (url.origin !== TASK_STORAGE || url.pathname !== object)) || url.username !== "" || url.password !== "")
 		throw new Error(`${server.label} returned a download URL outside its task storage`);
 	const headers: Record<string, string> =
 		own && auth !== null ? { Authorization: `Bearer ${await auth.bearer()}` } : {};
@@ -471,9 +473,7 @@ async function server(
 					const body = JSON.stringify(payload);
 					if (Buffer.byteLength(body) > TASK_UPLOAD_LIMIT) {
 						const name = unit.crate === null ? unit.task : `${unit.task}/${unit.crate}`;
-						io.stderr(
-							`quest: ${name} is not uploaded, since its pass exceeds ${TASK_UPLOAD_LIMIT} bytes\n`,
-						);
+						io.stderr(`quest: ${name} is not uploaded, since its pass exceeds ${TASK_UPLOAD_LIMIT} bytes\n`);
 						return;
 					}
 					let text: string | null;
@@ -541,7 +541,9 @@ export async function remoteTaskCache(
 		const missed = units.flatMap((_, index) => (hits[index] === null ? [index] : []));
 		if (missed.length === 0) return hits;
 		const found = await fallback.lookup(missed.map((index) => units[index]!));
-		missed.forEach((index, position) => (hits[index] = found[position] ?? null));
+		missed.forEach((index, position) => {
+			hits[index] = found[position] ?? null;
+		});
 		return hits;
 	};
 	return { lookup, upload: main?.upload };

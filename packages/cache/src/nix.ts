@@ -22,11 +22,11 @@
 // and private or internal repositories write their owner's bucket.
 
 import type { AwsClient } from "aws4fetch";
-import { client, endpoint, resend, retrying } from "./r2";
-import { amzDate, answer, discard, each, errorCode } from "./s3";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
+import { client, endpoint, resend, retrying } from "./r2";
 import { json, logError } from "./response";
+import { amzDate, answer, discard, each, errorCode } from "./s3";
 
 type BucketKeys<Prefix extends string> = Record<
 	"NIX_R2_ENDPOINT" | `${Prefix}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`,
@@ -132,11 +132,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 	}
 	const key = (isPrivate ? path.slice("/private".length) : path).replace(/^\//, "");
 	const cacheControl = (immutable: boolean, maxAge: number) =>
-		isPrivate
-			? "private, no-store"
-			: immutable
-				? "public, max-age=31536000, immutable"
-				: `public, max-age=${maxAge}`;
+		isPrivate ? "private, no-store" : immutable ? "public, max-age=31536000, immutable" : `public, max-age=${maxAge}`;
 
 	if (key === "") {
 		return new Response(USAGE, {
@@ -474,10 +470,7 @@ async function push(
 			workflow.slice(0, repository.length).toLowerCase() !== repository ||
 			workflow.slice(repository.length) !== `/${PUBLISHER}@${claims.ref}`
 		) {
-			return json(
-				{ error: `Only ${claims.repository}/${PUBLISHER} at ${claims.ref} may push to the Nix cache.` },
-				403,
-			);
+			return json({ error: `Only ${claims.repository}/${PUBLISHER} at ${claims.ref} may push to the Nix cache.` }, 403);
 		}
 	}
 	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
@@ -504,9 +497,7 @@ async function push(
 	});
 	const pushBuckets: PublicBuckets = [retried(publicBuckets[0]), retried(publicBuckets[1])];
 	const target =
-		claims.visibility === "public"
-			? pushBuckets[tag ? 0 : 1]
-			: allowed.privateBucket && retried(allowed.privateBucket);
+		claims.visibility === "public" ? pushBuckets[tag ? 0 : 1] : allowed.privateBucket && retried(allowed.privateBucket);
 	if (target === undefined) return json({ error: "This GitHub owner has no private Nix bucket." }, 403);
 	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
 	const declared = request.headers.get("Content-Length");
@@ -653,9 +644,7 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 						headers: { "x-amz-checksum-mode": "ENABLED", Range: "bytes=0-0" },
 					})
 					.then(answer, (err) => `failed (${err})`);
-				throw new Error(
-					`${cache.name} answered ${res.status} to HEAD ${info.url}, then ${again} to a ranged GET`,
-				);
+				throw new Error(`${cache.name} answered ${res.status} to HEAD ${info.url}, then ${again} to a ranged GET`);
 			}
 			// The checksum R2 verified on upload, which a copy keeps: the bytes are the ones the key names.
 			const whole =
@@ -716,8 +705,7 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 			headers: { "Content-Type": "text/x-nix-narinfo" },
 			body: await signNarInfo(info, cache.signingKey, kept.get(info.hash)),
 		});
-		if (res.status !== 200)
-			throw new Error(`${cache.name} answered ${await answer(res)} to PUT ${info.hash}.narinfo`);
+		if (res.status !== 200) throw new Error(`${cache.name} answered ${await answer(res)} to PUT ${info.hash}.narinfo`);
 		await discard(res);
 	});
 	return json({ written: infos.map((info) => info.storePath) });
@@ -738,9 +726,7 @@ async function touch(r2: AwsClient, cache: Bucket, key: string): Promise<boolean
 	// S3 may report a failed copy in a 200's body.
 	if (res.status !== 200 || !text.includes("<CopyObjectResult")) {
 		const code = errorCode(text);
-		throw new Error(
-			`${cache.name} answered ${res.status}${code ? ` (${code})` : ""} to copying ${key} onto itself`,
-		);
+		throw new Error(`${cache.name} answered ${res.status}${code ? ` (${code})` : ""} to copying ${key} onto itself`);
 	}
 	return true;
 }
@@ -755,10 +741,7 @@ async function touch(r2: AwsClient, cache: Bucket, key: string): Promise<boolean
 async function refresh(pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
 	const [release, ci] = pusher.publicBuckets;
 	if (pusher.target !== ci) {
-		return json(
-			{ error: `${pusher.repository} may push only to ${pusher.target.name}, which keeps every path.` },
-			403,
-		);
+		return json({ error: `${pusher.repository} may push only to ${pusher.target.name}, which keeps every path.` }, 403);
 	}
 	const hashes = storeHashes(body);
 	if (hashes instanceof Response) return hashes;
@@ -810,10 +793,7 @@ const fresh = (res: Response, now: number) => now - Date.parse(res.headers.get("
 /** The distinct store path hashes `body.hashes` names, at most {@link HASH_LIMIT}, else the refusal. */
 function storeHashes(body: Record<string, unknown>): string[] | Response {
 	const hashes = body.hashes;
-	if (
-		!Array.isArray(hashes) ||
-		!hashes.every((hash) => typeof hash === "string" && NARINFO.test(`${hash}.narinfo`))
-	) {
+	if (!Array.isArray(hashes) || !hashes.every((hash) => typeof hash === "string" && NARINFO.test(`${hash}.narinfo`))) {
 		return json({ error: 'Expected "hashes": a list of store path hashes.' }, 400);
 	}
 	if (hashes.length > HASH_LIMIT) {

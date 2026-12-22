@@ -1,4 +1,4 @@
-import { collaborator } from "./collaborator";
+import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -12,13 +12,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import { afterEach, describe, expect, test } from "bun:test";
-
 import { diskResponseCache } from "../packages/cli/src/response-cache";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "../packages/github/src/client";
 import { history } from "../packages/github/src/history";
 import { canPush } from "../packages/github/src/signals";
+import { collaborator } from "./collaborator";
 
 const repo = "/repos/example/project";
 const directories: string[] = [];
@@ -320,8 +318,7 @@ describe("disk cache", () => {
 				),
 			),
 		);
-		for (let n = 0; n < 3; n++)
-			expect((await diskResponseCache(path).get(key(n)))?.body).toMatch(/^\d+:\d+:x{5000}$/);
+		for (let n = 0; n < 3; n++) expect((await diskResponseCache(path).get(key(n)))?.body).toMatch(/^\d+:\d+:x{5000}$/);
 		expect(readdirSync(path).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 	});
 
@@ -378,17 +375,12 @@ describe("sensitive reads", () => {
 		full_name: name,
 		private: visibility.private,
 		fork: visibility.parent !== undefined,
-		...(visibility.parent === undefined
-			? {}
-			: { parent: { full_name: "public/project", private: visibility.parent } }),
+		...(visibility.parent === undefined ? {} : { parent: { full_name: "public/project", private: visibility.parent } }),
 	});
 
 	test("a security advisory read is never kept", async () => {
 		const path = directory();
-		const { github, sent } = client(diskResponseCache(path), [
-			json([], { etag: '"a"' }),
-			json([], { etag: '"a"' }),
-		]);
+		const { github, sent } = client(diskResponseCache(path), [json([], { etag: '"a"' }), json([], { etag: '"a"' })]);
 		await github.request("/repos/public/advised/security-advisories?state=draft");
 		await github.request("/repos/public/advised/security-advisories?state=draft");
 		expect(sent).toEqual([null, null]);

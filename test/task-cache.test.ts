@@ -1,4 +1,6 @@
 // The task cache's inputs: the files Git would store, and each Cargo crate's closure.
+
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
@@ -14,18 +16,15 @@ import {
 } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { expect, test } from "bun:test";
-
 import {
+	applyShellEnvironmentDelta,
 	type CargoCrate,
 	type CargoWorkspace,
-	DEV_SHELL_ENV_SCHEMA_VERSION,
-	DIRTY,
-	type WorkspaceUnit,
-	applyShellEnvironmentDelta,
 	cachedDevShell,
 	cargoConfigs,
 	cargoWorkspace,
+	DEV_SHELL_ENV_SCHEMA_VERSION,
+	DIRTY,
 	devShellEnvCache,
 	devShellEnvKey,
 	diffShellEnvironment,
@@ -37,18 +36,19 @@ import {
 	sanitizeShellBase,
 	treeFiles,
 	unitSelected,
+	type WorkspaceUnit,
 } from "../packages/cli/src/task-cache";
 import { taskCacheHttpAllowed } from "../packages/cli/src/task-cache-remote";
 import {
 	type ManifestTask,
-	WORKSPACE_LOCKS,
-	WORKSPACE_SHARED,
 	matches,
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskUpload,
 	readJunit,
 	splitJunit,
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
 	workspaceRoot,
 } from "../packages/core/src";
 import { initRepository, tempDir } from "./fixture";
@@ -103,14 +103,7 @@ test("the task cache wire carries Cargo and npm unit names in crate on lookup an
 		digest,
 		result: { task: "check", crate, seconds: 0, reports: [] },
 	});
-	for (const name of [
-		null,
-		"_Cargo_Crate-1",
-		"one.js",
-		"@moq/lite",
-		"@kixel-ai/quest-core",
-		`@a/${"b".repeat(197)}`,
-	]) {
+	for (const name of [null, "_Cargo_Crate-1", "one.js", "@moq/lite", "@kixel-ai/quest-core", `@a/${"b".repeat(197)}`]) {
 		expect(parseTaskLookup(lookup(name))).toEqual(lookup(name));
 		expect(parseTaskUpload(upload(name))).toEqual(upload(name));
 	}
@@ -224,14 +217,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 	});
 	const workspace = cargoWorkspace(output, top);
 	expect(workspace.manifests).toEqual(["Cargo.toml", "app/Cargo.toml", "lib/Cargo.toml", "lib/fixtures/Cargo.toml"]);
-	expect(workspace.dirs).toEqual([
-		"app",
-		"app/benches",
-		"lib",
-		"lib/benches",
-		"lib/fixtures",
-		"lib/fixtures/benches",
-	]);
+	expect(workspace.dirs).toEqual(["app", "app/benches", "lib", "lib/benches", "lib/fixtures", "lib/fixtures/benches"]);
 	expect(workspace.crates).toEqual([
 		// lib's dev-dependency builds only lib's tests.
 		{
@@ -403,9 +389,7 @@ test("a target outside its crate's directory belongs to it, and only the crate's
 		mode: "100644",
 		oid: path,
 	}));
-	expect(inputFiles(task, files, [], cargoUnit(app!, workspace)).map(({ path }) => path)).toEqual([
-		"rs/base/src/x.rs",
-	]);
+	expect(inputFiles(task, files, [], cargoUnit(app!, workspace)).map(({ path }) => path)).toEqual(["rs/base/src/x.rs"]);
 
 	const outside = output.replace("/repo/test/interop", "/elsewhere/interop");
 	expect(() => cargoWorkspace(outside, top)).toThrow(
@@ -557,10 +541,7 @@ test.if(posix)("a submodule with uncommitted changes has no id, and an untracked
 	writeFileSync(join(outer, "sub", "file"), "2");
 	initRepository(join(outer, "agent"));
 	writeFileSync(join(outer, "agent", "file"), "");
-	expect(treeFiles(outer).files.map(({ path, oid }) => (path === "sub" ? oid : path))).toEqual([
-		".gitmodules",
-		DIRTY,
-	]);
+	expect(treeFiles(outer).files.map(({ path, oid }) => (path === "sub" ? oid : path))).toEqual([".gitmodules", DIRTY]);
 });
 
 test("a run reads each Cargo home's configuration once, and a check without its memo reads it again", () => {
@@ -627,7 +608,7 @@ test.if(posix)("dev-shell lookup follows tracked membership, working bytes, and 
 	let generation = 0;
 	const lookup = async (miss: boolean, path: string) => {
 		// A live evaluation returns a distinct store path. A hit must still return the previous one.
-		const drv = join(bin, ++generation + ".drv");
+		const drv = join(bin, `${++generation}.drv`);
 		writeFileSync(drv, "");
 		const env = { XDG_CACHE_HOME: bin, DRV: drv };
 		expect(await cachedDevShell({ top, nix, name: "default", env, patterns, useCache: true }), path).toBe(
@@ -718,7 +699,7 @@ echo "$DRV"
 	let generation = 0;
 	return async (top: string, extra: NodeJS.ProcessEnv = {}) => {
 		for (const path of [calls, copied]) rmSync(path, { force: true });
-		const drv = join(bin, ++generation + ".drv");
+		const drv = join(bin, `${++generation}.drv`);
 		writeFileSync(drv, "");
 		const env = { PATH: process.env.PATH, XDG_CACHE_HOME: bin, DRV: drv, ...extra };
 		const result = await cachedDevShell({
@@ -731,8 +712,7 @@ echo "$DRV"
 		});
 		const count = existsSync(calls) ? readFileSync(calls, "utf8").length / 2 : 0;
 		const copy = existsSync(copied) ? readFileSync(copied, "utf8").split("\n").filter(Boolean) : null;
-		const outcome =
-			result !== drv ? "hit" : count === 1 ? "live" : count === 2 && copy ? "checked" : `${count} calls`;
+		const outcome = result !== drv ? "hit" : count === 1 ? "live" : count === 2 && copy ? "checked" : `${count} calls`;
 		return { outcome, copy };
 	};
 }
@@ -741,8 +721,7 @@ test.if(posix)("dev-shell lookup reuses an in-tree submodule path input while th
 	const { top, git } = submoduleCheckout();
 	const sub = join(top, "sub");
 	const lookup = fakeNix();
-	const expectOutcome = async (outcome: string, why: string) =>
-		expect((await lookup(top)).outcome, why).toBe(outcome);
+	const expectOutcome = async (outcome: string, why: string) => expect((await lookup(top)).outcome, why).toBe(outcome);
 	// A clean checkout makes Nix fetch the gitlink's commit, and its own evaluation cache serves the lookup.
 	await expectOutcome("live", "clean");
 	writeFileSync(join(sub, "data"), "dirty");
@@ -801,6 +780,7 @@ test.if(posix)("dev-shell lookup reuses a path input whose probes stay inside it
 	for (const source of [
 		'builtins.pathExists (self + "/go.mod")',
 		"builtins.pathExists ../toolchain.nix",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: Nix interpolation
 		"builtins.pathExists ./${name}.nix",
 		"builtins.tryEval 1",
 	])
@@ -846,13 +826,9 @@ test.if(posix)("worktrees of one clone share a verified dev shell, and other clo
 	const nix = join(bin, "nix");
 	const log = join(bin, "log");
 	// CHECKOUT stands in for a shell that captures its checkout, which the filtered copy cannot reproduce.
-	writeFileSync(
-		nix,
-		'#!/bin/sh\necho >> "$LOG"\nif [ -n "$CHECKOUT" ]; then echo "$PWD.drv"; else echo "$DRV"; fi\n',
-		{
-			mode: 0o755,
-		},
-	);
+	writeFileSync(nix, '#!/bin/sh\necho >> "$LOG"\nif [ -n "$CHECKOUT" ]; then echo "$PWD.drv"; else echo "$DRV"; fi\n', {
+		mode: 0o755,
+	});
 	const drv = join(bin, "shell.drv");
 	writeFileSync(drv, "");
 	const patterns = ["flake.nix", "flake.lock"];
@@ -1080,14 +1056,11 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 /** `reads` as it was before memoizing the task's patterns, which the memoized one must agree with everywhere. */
 function readsReference(task: ManifestTask, invalidateAll: string[], unit: WorkspaceUnit | null) {
 	const inputs =
-		unit === null
-			? task.inputs
-			: [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
+		unit === null ? task.inputs : [...task.inputs, ...unit.member.units.flatMap((name) => task.unitInputs[name] ?? [])];
 	const owner = (path: string): string | undefined => {
 		let found: string | undefined;
 		for (const dir of unit!.dirs)
-			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
-				found = dir;
+			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length)) found = dir;
 		return found;
 	};
 	const own = (path: string, mode: string): boolean => {
@@ -1095,10 +1068,7 @@ function readsReference(task: ManifestTask, invalidateAll: string[], unit: Works
 		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
 		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
 		const { dirs, local, reads } = unit.member;
-		if (
-			mode === "160000" &&
-			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
-		)
+		if (mode === "160000" && [...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`)))
 			return true;
 		const dir = owner(path);
 		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
@@ -1129,32 +1099,11 @@ test("every unit reads exactly the files it read before the task's patterns were
 		...new Set(Array.from({ length: from.length === 0 ? 0 : next(most + 1) }, () => pick(from))),
 	];
 	const DIRS = ["", "a", "a/b", "ab", "js/x", "js/x/bench", "js/y", "vendor", "lib"];
-	const NAMES = [
-		"index.ts",
-		"util.js",
-		"README.md",
-		"package.json",
-		"bun.lock",
-		"Cargo.toml",
-		"fixture",
-		"x.test.ts",
-	];
-	const PATTERNS = [
-		"*.md",
-		"a/",
-		"**/*.ts",
-		"js/**",
-		"lib/util*",
-		"bun.lock",
-		"package.json",
-		"js/x/bench/",
-		"vendor",
-	];
+	const NAMES = ["index.ts", "util.js", "README.md", "package.json", "bun.lock", "Cargo.toml", "fixture", "x.test.ts"];
+	const PATTERNS = ["*.md", "a/", "**/*.ts", "js/**", "lib/util*", "bun.lock", "package.json", "js/x/bench/", "vendor"];
 	const READS = ["lib/util", "lib", "a/b/fixture", "js/y/index.ts", "vendor/deep", "ab"];
 	for (let round = 0; round < 200; round++) {
-		const files = [
-			...new Set(Array.from({ length: 40 }, () => [pick(DIRS), pick(NAMES)].filter(Boolean).join("/"))),
-		]
+		const files = [...new Set(Array.from({ length: 40 }, () => [pick(DIRS), pick(NAMES)].filter(Boolean).join("/")))]
 			.sort()
 			.map((path) => ({
 				path,
@@ -1165,9 +1114,7 @@ test("every unit reads exactly the files it read before the task's patterns were
 		const task = {
 			paths: next(3) === 0 ? null : some(PATTERNS, 3),
 			inputs: some(PATTERNS, 2),
-			unitInputs: Object.fromEntries(
-				unitNames.filter(() => next(3) === 0).map((name) => [name, some(PATTERNS, 2)]),
-			),
+			unitInputs: Object.fromEntries(unitNames.filter(() => next(3) === 0).map((name) => [name, some(PATTERNS, 2)])),
 			exclude: some(PATTERNS, 2),
 		} as unknown as ManifestTask;
 		const all = some(DIRS, 6);

@@ -1,8 +1,8 @@
 // GitHub supplies no timestamp or previous tip on delete events. Serialize each ref's observations before assigning
 // its next version, and consult GitHub whenever the stored and incoming transitions cannot be linked.
-import { array, object, string, type ObjectValue } from "@kixel-ai/quest-github/client";
-import { exec, insert, type Connection } from "./shared/clickhouse";
-import { identity, type Identity } from "./shared/repositories";
+import { array, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import { type Connection, exec, insert } from "./shared/clickhouse";
+import { type Identity, identity } from "./shared/repositories";
 
 const ZERO = "0".repeat(40);
 type ReadTip = (repository: number, branch: string, installation: number) => Promise<string | null>;
@@ -33,8 +33,7 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 					? (JSON.parse(result) as { head_sha: string; deleted: boolean; sequence: string })
 					: null;
 				const linked =
-					!deletion &&
-					(prior ? !prior.deleted && prior.head_sha === payload.before : payload.before === ZERO);
+					!deletion && (prior ? !prior.deleted && prior.head_sha === payload.before : payload.before === ZERO);
 				const next = linked ? string(payload.after) : await readTip(self.id, branch, installation);
 				const deleted = next === null || next === ZERO;
 				await insert(db, "claim_branches", [
@@ -63,9 +62,7 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 			[c.added, c.modified, c.removed].some(
 				(paths) =>
 					Array.isArray(paths) &&
-					paths.some(
-						(path) => typeof path === "string" && (path === "flake.lock" || path.startsWith("quest/")),
-					),
+					paths.some((path) => typeof path === "string" && (path === "flake.lock" || path.startsWith("quest/"))),
 			),
 		);
 		if (!touched && commits.length < 20 && !(Number(payload.size) > commits.length) && !payload.forced) {

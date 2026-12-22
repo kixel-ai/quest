@@ -1,10 +1,7 @@
-import { dialog, t3State } from "./t3";
+import { describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-
-import { describe, expect, test } from "bun:test";
-
 import {
 	claudeSkill,
 	claudeText,
@@ -15,6 +12,7 @@ import {
 	repositories,
 } from "../packages/cli/src/transcript-parse";
 import { configure, initRepository, tempDir } from "./fixture";
+import { dialog, t3State } from "./t3";
 
 const SESSION = "0d8d9084-40a0-48e2-921b-8ba0d67baa2f";
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
@@ -70,9 +68,7 @@ describe("claudeText", () => {
 				"<command-message>quest-start</command-message>\n<command-name>/quest-start</command-name>\n<command-args>quest/m0/a.md</command-args>",
 			),
 		).toBe("/quest-start quest/m0/a.md");
-		expect(claudeText("<command-message>merge</command-message>\n<command-name>/merge</command-name>")).toBe(
-			"/merge",
-		);
+		expect(claudeText("<command-message>merge</command-message>\n<command-name>/merge</command-name>")).toBe("/merge");
 		expect(claudeText([{ type: "text", text: "look" }, { type: "image" }, { type: "text", text: "here" }])).toBe(
 			"look\nhere",
 		);
@@ -190,9 +186,7 @@ describe("readCodexMessages from Codex 0.162's TUI", () => {
 				]),
 				kindTurn("2026-11-06T10:01:00Z", [["fix it", "user.text"]]),
 				kindTurn("2026-11-06T10:02:00Z", [["replayed", "unknown"]]),
-				kindTurn("2026-11-06T10:03:00Z", [
-					["<user_shell_command>ls</user_shell_command>", "shell.user_command"],
-				]),
+				kindTurn("2026-11-06T10:03:00Z", [["<user_shell_command>ls</user_shell_command>", "shell.user_command"]]),
 			),
 		);
 		expect(readCodexMessages(path, SINCE, plain).map((m) => m.kind === "message" && m.text)).toEqual(["fix it"]);
@@ -230,9 +224,7 @@ describe("readCodexMessages from Codex 0.146's TUI", () => {
 					"<environment_context>\n  <cwd>/work/proj</cwd>",
 				]),
 				bareTurn("2026-11-06T10:00:30Z", ["<environment_context>\n  <current_date>2026-11-06</current_date>"]),
-				bareTurn("2026-11-06T10:00:40Z", [
-					"<user_shell_command>\n<command>ls</command>\n</user_shell_command>",
-				]),
+				bareTurn("2026-11-06T10:00:40Z", ["<user_shell_command>\n<command>ls</command>\n</user_shell_command>"]),
 				bareTurn("2026-11-06T10:01:00Z", ["fix it"]),
 			),
 		);
@@ -243,9 +235,7 @@ describe("readCodexMessages from Codex 0.146's TUI", () => {
 		for (const head of [meta("0.146.0-alpha.1"), meta("0.146.0+build.5")]) {
 			const path = join(tempDir(), "rollout.jsonl");
 			writeFileSync(path, lines(head, bareTurn("2026-11-06T10:01:00Z", ["fix it"])));
-			expect(readCodexMessages(path, SINCE, plain).map((m) => m.kind === "message" && m.text)).toEqual([
-				"fix it",
-			]);
+			expect(readCodexMessages(path, SINCE, plain).map((m) => m.kind === "message" && m.text)).toEqual(["fix it"]);
 		}
 	});
 
@@ -425,12 +415,8 @@ describe("readCodexMessages answers", () => {
 				path,
 				lines(
 					codexMeta({ originator }),
-					codexTurn("2026-11-06T10:00:00Z", [
-						["<skill>\n<name>quest-start</name>\n<path>/s</path>", "skills"],
-					]),
-					call("request_user_input_async", "call_a", [
-						{ title: "Ship it?", options: ["Yes (Recommended)", "No"] },
-					]),
+					codexTurn("2026-11-06T10:00:00Z", [["<skill>\n<name>quest-start</name>\n<path>/s</path>", "skills"]]),
+					call("request_user_input_async", "call_a", [{ title: "Ship it?", options: ["Yes (Recommended)", "No"] }]),
 					{
 						type: "response_item",
 						timestamp: "2026-11-06T10:01:01Z",
@@ -509,9 +495,7 @@ describe("readCodexMessages answers", () => {
 				session: THREAD,
 				text: "also rename it",
 			};
-			expect(readCodexMessages(path, SINCE, plain)).toEqual(
-				originator === "T3 Code" ? answers : [...answers, typed],
-			);
+			expect(readCodexMessages(path, SINCE, plain)).toEqual(originator === "T3 Code" ? answers : [...answers, typed]);
 		}
 	});
 
@@ -527,9 +511,7 @@ describe("readCodexMessages answers", () => {
 					payload: { role: "user", content: [{ text: "old" }] },
 				},
 				{ ...call("request_user_input", "call_old", [{ bogus: 1 }]), timestamp: "2026-10-30T10:00:00Z" },
-				call("request_user_input", "call_b", [
-					{ id: "q1", question: "Which mode?", options: [{ label: "Fast" }] },
-				]),
+				call("request_user_input", "call_b", [{ id: "q1", question: "Which mode?", options: [{ label: "Fast" }] }]),
 				{
 					type: "response_item",
 					timestamp: "2026-11-06T10:02:00Z",
@@ -568,15 +550,7 @@ describe("readT3Messages", () => {
 		dialog(state, "d");
 		expect(
 			messages({ since: "2026-11-01", repository: null }, { home, env: {} }).map(
-				(a) =>
-					a.kind === "answer" && [
-						a.harness,
-						a.dialogId,
-						a.questionIndex,
-						a.question,
-						a.recommended,
-						a.picked,
-					],
+				(a) => a.kind === "answer" && [a.harness, a.dialogId, a.questionIndex, a.question, a.recommended, a.picked],
 			),
 		).toEqual([
 			["agy", "d", 0, "Private a", ["Green (Recommended)"], ["Green (Recommended)"]],
@@ -712,9 +686,7 @@ describe("messages", () => {
 				text: "and test",
 			},
 		]);
-		expect(messages({ since: "2026-11-01", repository: "Acme/Proj" }, { env: {}, home })).toEqual(
-			found.slice(0, 2),
-		);
+		expect(messages({ since: "2026-11-01", repository: "Acme/Proj" }, { env: {}, home })).toEqual(found.slice(0, 2));
 		expect(messages({ since: "2026-11-01", repository: "/gone" }, { env: {}, home })).toEqual([found[2]]);
 	});
 
@@ -829,10 +801,7 @@ describe("messages", () => {
 		db.close();
 		const notes: string[] = [];
 		const read = () =>
-			messages(
-				{ since: "2026-11-01", repository: "acme/proj" },
-				{ env: {}, home, warn: (line) => notes.push(line) },
-			);
+			messages({ since: "2026-11-01", repository: "acme/proj" }, { env: {}, home, warn: (line) => notes.push(line) });
 		const mine = read();
 		expect(mine.map((m) => [m.kind, m.harness, m.repository, m.kind === "answer" ? m.skill : m.text])).toEqual([
 			["answer", "claude", "acme/proj", "quest-plan"],
@@ -896,7 +865,7 @@ describe("messages", () => {
 });
 
 for (const driver of ["claudeAgent", "codex"])
-	test(driver + " keeps a native second answer and recovers only the missing first", () => {
+	test(`${driver} keeps a native second answer and recovers only the missing first`, () => {
 		const home = tempDir();
 		const state = join(home, ".t3", "userdata", "statev2.sqlite");
 		mkdirSync(dirname(state), { recursive: true });
@@ -905,8 +874,8 @@ for (const driver of ["claudeAgent", "codex"])
 		t3State(state, "/work/proj", [], undefined, driver, id);
 		dialog(state, "t");
 		const path = claude
-			? join(home, ".claude", "projects", "p", id + ".jsonl")
-			: join(home, ".codex", "sessions", "rollout-" + id + ".jsonl");
+			? join(home, ".claude", "projects", "p", `${id}.jsonl`)
+			: join(home, ".codex", "sessions", `rollout-${id}.jsonl`);
 		mkdirSync(dirname(path), { recursive: true });
 		const at = "2026-11-06T10:02:00Z";
 		writeFileSync(

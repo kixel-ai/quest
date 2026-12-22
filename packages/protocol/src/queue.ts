@@ -39,7 +39,8 @@ export interface QueueSnapshot {
 	/** Observation time, ISO 8601 UTC, including when the queue is empty. */
 	at: string;
 	entries: ({ number: number; enqueuedAt: string } & (
-		{ state: "queued" } | { state: "testing"; testingSince: string }
+		| { state: "queued" }
+		| { state: "testing"; testingSince: string }
 	))[];
 }
 

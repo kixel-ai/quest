@@ -3,10 +3,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Repository } from "@kixel-ai/quest-core";
 import {
-	GitHubReader,
-	type ObjectValue,
 	array,
+	GitHubReader,
 	link,
+	type ObjectValue,
 	object,
 	repositoryPath,
 	string,
@@ -77,7 +77,7 @@ async function errorMessage(response: Response): Promise<string | null> {
 /** Every page of `path`, or how GitHub refused it. */
 async function pages(github: GitHubReader, path: string): Promise<ObjectValue[] | Refused> {
 	const rows: ObjectValue[] = [];
-	for (let next: string | undefined = path; next;) {
+	for (let next: string | undefined = path; next; ) {
 		const response = await github.request(next, { allow: [403, 404] });
 		if (response.status === 403 || response.status === 404)
 			return { http: response.status, message: await errorMessage(response) };
@@ -100,10 +100,7 @@ function optional(value: unknown): string | null {
 export async function advisories(github: GitHubReader, repository: Repository): Promise<Advisory[]> {
 	const found: Advisory[] = [];
 	for (const state of ["triage", "draft"] as const) {
-		const rows = await pages(
-			github,
-			`${repositoryPath(repository)}/security-advisories?state=${state}&per_page=100`,
-		);
+		const rows = await pages(github, `${repositoryPath(repository)}/security-advisories?state=${state}&per_page=100`);
 		if (!Array.isArray(rows)) throw new AdvisoriesUnavailable(repository, rows);
 		for (const row of rows) {
 			const fork = row.private_fork == null ? null : object(row.private_fork);
@@ -170,9 +167,7 @@ export function advisoryLines(repository: Repository, found: Advisory[], now: nu
 		const count = fork.pulls.pulls.length;
 		lines.push(`  fork ${fork.repository} ${fork.url} ${count} open PR${count === 1 ? "" : "s"}`);
 		for (const pull of fork.pulls.pulls)
-			lines.push(
-				`    pr #${pull.number} ${pull.draft ? "draft" : "ready"} updated ${pull.updatedAt} ${pull.url}`,
-			);
+			lines.push(`    pr #${pull.number} ${pull.draft ? "draft" : "ready"} updated ${pull.updatedAt} ${pull.url}`);
 	}
 	return lines;
 }
@@ -180,7 +175,6 @@ export function advisoryLines(repository: Repository, found: Advisory[], now: nu
 /** The REST path of a fork named `owner/repo`. */
 function forkPath(fullName: string): string {
 	const [owner, repo, ...rest] = fullName.split("/");
-	if (!owner || !repo || rest.length > 0)
-		throw new Error("invalid GitHub response: expected an owner/repo fork name");
+	if (!owner || !repo || rest.length > 0) throw new Error("invalid GitHub response: expected an owner/repo fork name");
 	return repositoryPath({ owner, repo });
 }

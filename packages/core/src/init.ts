@@ -210,9 +210,7 @@ function isStub(repo: Checkout, path: string, installed: string): boolean {
 	const content = repo.read(path).replaceAll("\r\n", "\n");
 	return STUBS.some((shape) => {
 		const match = shape.exec(content);
-		return (
-			match !== null && match[1] === installed && match.slice(2).every((name) => `${PREFIX}${name}` === installed)
-		);
+		return match !== null && match[1] === installed && match.slice(2).every((name) => `${PREFIX}${name}` === installed);
 	});
 }
 

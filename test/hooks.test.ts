@@ -1,42 +1,39 @@
 // `quest setup`'s user-level Claude Code settings, and `quest hook`, which handles its hooks.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-
 import { expect, test } from "bun:test";
-
-import { REFERENCE_LINE } from "../packages/core/src";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { CONTEXT_PACKS, contextPacks } from "../packages/cli/src/context";
+import { cacheRunawaySessions } from "../packages/cli/src/health";
 import {
-	AGY_HOOKS,
 	AGY_HOOK_COMMAND,
 	AGY_HOOK_NAME,
+	AGY_HOOKS,
+	agyHook,
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_ENV,
 	CLAUDE_HOOKS,
-	CODEX_HOOKS,
 	CODEX_HOOK_COMMAND,
+	CODEX_HOOKS,
 	CODEX_POLL_RULE,
 	CONTEXT_LIMIT,
 	HOOK_COMMAND,
+	hook,
+	hookState,
 	PACKS_HOOK_COMMAND,
 	RUNAWAY_ROTATION_NOTICE,
-	type Target,
-	hookState,
-	agyHook,
-	hook,
 	settingsPath,
 	setup,
+	type Target,
 	targets,
 } from "../packages/cli/src/hooks";
-import { cacheRunawaySessions } from "../packages/cli/src/health";
+import { noteClaim, readRouting, readStarted, saveStarted } from "../packages/cli/src/routing";
 import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../packages/cli/src/rules";
 import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
-import { CONTEXT_PACKS, contextPacks } from "../packages/cli/src/context";
-import { readRouting } from "../packages/cli/src/routing";
+import { REFERENCE_LINE } from "../packages/core/src";
 import { initRepository, run, tempDir } from "./fixture";
-import { noteClaim, readStarted, saveStarted } from "../packages/cli/src/routing";
 
 const EM_DASH = String.fromCharCode(0x2014);
 const ours = { type: "command", command: HOOK_COMMAND };
@@ -61,11 +58,13 @@ test("setup creates the settings file with the timeout and every hook, then chan
 	const settings = read(path);
 	expect(settings.env).toEqual(CLAUDE_ENV);
 	const groups: Record<string, unknown[]> = {};
-	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of CLAUDE_HOOKS)
-		(groups[event] ??= []).push({
+	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of CLAUDE_HOOKS) {
+		groups[event] ??= [];
+		groups[event]!.push({
 			...(matcher ? { matcher } : {}),
 			hooks: [{ type: "command", command, ...extra }],
 		});
+	}
 	expect(settings.hooks).toEqual(groups);
 	expect(settings.hooks.SubagentStart).toEqual([
 		{ hooks: [ours] },
@@ -517,8 +516,8 @@ test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # insid
 		expect(hook({ ...call, agent_id: "child", tool_input: { command: "quest records flush" } }, deps)).toBe("");
 		for (const wrapped of [`cd repo && ${command}`, `bash -c "${command}"`])
 			expect(
-				JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: wrapped } }, deps))
-					.hookSpecificOutput.permissionDecision,
+				JSON.parse(hook({ ...call, agent_id: "child", tool_input: { command: wrapped } }, deps)).hookSpecificOutput
+					.permissionDecision,
 			).toBe("deny");
 		for (const agent of [undefined, "child"]) {
 			for (const suffix of ["", ";", " # record routing", "; # record routing", "\n# record routing\n"]) {
@@ -544,8 +543,8 @@ test("Claude's Bash hook names each concurrent child to quest implementer and qu
 	for (const command of ["quest implementer", "quest review --base origin/main", "quest --root . review"])
 		for (const agent of ["a1", "a2"])
 			expect(
-				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput
-					.updatedInput.command,
+				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput.updatedInput
+					.command,
 			).toBe(`${command} --claude-session '${agent}'`);
 	expect(hook({ ...call, tool_input: { command: "quest status 7" } }, deps)).not.toContain("updatedInput");
 	// A review of a checkout run from a directory outside any, as for a contributor's PR, is named too.
@@ -1180,10 +1179,7 @@ test("Stop hook emits a rotation notice when the session is cached as runaway an
 	});
 	expect(hook({ ...pre, session_id: "sess-other" }, { env, codex: true })).toBe("");
 	const resumed = JSON.parse(
-		hook(
-			{ hook_event_name: "SessionStart", cwd, session_id: "sess-runaway", source: "resume" },
-			{ env, codex: true },
-		),
+		hook({ hook_event_name: "SessionStart", cwd, session_id: "sess-runaway", source: "resume" }, { env, codex: true }),
 	) as { hookSpecificOutput: { additionalContext: string } };
 	expect(resumed.hookSpecificOutput.additionalContext).toContain(RUNAWAY_ROTATION_NOTICE);
 

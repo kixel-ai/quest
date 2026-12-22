@@ -2,10 +2,10 @@
 // from a commit, such as the upstream default branch's tip.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { type Doc, type Source, comparePaths, isQuest, parse } from "@kixel-ai/quest-core";
+import { comparePaths, type Doc, isQuest, parse, type Source } from "@kixel-ai/quest-core";
 import { discoveryEnv } from "./git";
 
 /**
@@ -193,7 +193,10 @@ function onDisk(root: string, note: Note, prefix = ""): (path: string) => boolea
 			const rest = path.slice(module.length + 1);
 			if (existsSync(join(root, module, ".git"))) {
 				let within = inner.get(module);
-				if (!within) inner.set(module, (within = onDisk(join(root, module), note, `${prefix}${module}/`)));
+				if (!within) {
+					within = onDisk(join(root, module), note, `${prefix}${module}/`);
+					inner.set(module, within);
+				}
 				return within(rest);
 			}
 			const oid = gitlink(root, module);
@@ -223,7 +226,7 @@ function committed(repo: Repo, commit: string, note: Note | null, prefix: string
 	const modules = new Map<string, string>();
 	for (const { type, oid, path } of entries) {
 		paths.add(path);
-		for (let dir = path; dir.includes("/");) {
+		for (let dir = path; dir.includes("/"); ) {
 			dir = dir.slice(0, dir.lastIndexOf("/"));
 			paths.add(dir);
 		}

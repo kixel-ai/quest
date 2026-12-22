@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 
 import {
-	type Doc,
 	blockers,
 	check,
+	type Doc,
 	owner,
 	parse,
 	ready,
@@ -17,7 +17,7 @@ import { TODAY } from "./fixture";
 function graph(spec: Record<string, string[]>, milestones = ["m0"]): Doc[] {
 	const epics = new Set(["quest/README.md", ...milestones.map((name) => `quest/${name}/README.md`)]);
 	for (const name of Object.keys(spec)) {
-		for (let path = `quest/${name}`; path !== "quest/README.md";) {
+		for (let path = `quest/${name}`; path !== "quest/README.md"; ) {
 			path = `${owner(path)}/README.md`;
 			epics.add(path);
 		}
@@ -28,9 +28,7 @@ function graph(spec: Record<string, string[]>, milestones = ["m0"]): Doc[] {
 		return parse(
 			path,
 			`# ${epics.has(path) ? "Epic" : "[S] Work"}\n\n## Goal\n\nWork.\n` +
-				(dependencies.length
-					? `\n## Required\n\n${dependencies.map((dep) => `- [Work](/${dep})`).join("\n")}\n`
-					: ""),
+				(dependencies.length ? `\n## Required\n\n${dependencies.map((dep) => `- [Work](/${dep})`).join("\n")}\n` : ""),
 		);
 	});
 }

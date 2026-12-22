@@ -1,22 +1,22 @@
 // Which session holds a PR, as this host records it. The posts and lookups run against the real server in
 // packages/server/test/e2e.test.ts.
+
+import { afterEach, expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterEach, expect, test } from "bun:test";
-
 import {
-	type Kept,
 	callingSession,
 	flushHolds,
 	forgetHold,
 	gone,
 	holdEnds,
+	type Kept,
 	recordHold,
-	sessionProcess,
 	resumeHolds,
+	sessionProcess,
 } from "../packages/cli/src/hold-owners";
 import { tempDir } from "./fixture";
 
@@ -98,9 +98,7 @@ function host(answer: () => Response, repositories = ["acme/proj"]) {
 	};
 	const dir = join(env.XDG_STATE_HOME, "quest", "records", "holds");
 	const kept = () =>
-		existsSync(dir)
-			? readdirSync(dir).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as Kept)
-			: [];
+		existsSync(dir) ? readdirSync(dir).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as Kept) : [];
 	const session = { harness: "claude", session: "s", pid: running().pid! };
 	const hold = (key: string) =>
 		recordHold({ repository: "acme/proj", repositoryId: 1, number: 7, key }, deps, { session });

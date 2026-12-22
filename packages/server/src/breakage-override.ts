@@ -23,8 +23,7 @@ function key(repository: number, incident: string, culprit = 0, fixRepository = 
 }
 
 function fields(value: unknown, allowed: string[], name: string): Record<string, unknown> {
-	if (typeof value !== "object" || value === null || Array.isArray(value))
-		throw new Error(`${name} must be an object`);
+	if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${name} must be an object`);
 	for (const field of Object.keys(value))
 		if (!allowed.includes(field)) throw new Error(`unknown ${name} field ${field}`);
 	return value as Record<string, unknown>;
@@ -48,11 +47,7 @@ function pull(value: unknown, name: string) {
 }
 
 function target(value: unknown): Key {
-	const { repository, incident, culprit, fix } = fields(
-		value,
-		["repository", "incident", "culprit", "fix"],
-		"target",
-	);
+	const { repository, incident, culprit, fix } = fields(value, ["repository", "incident", "culprit", "fix"], "target");
 	const id = positive(repository, "target repository ID");
 	if (incident !== undefined) {
 		const name = optionalText(incident, "target incident");
@@ -85,8 +80,7 @@ async function replacement(db: Connection, value: unknown, reported: Reported) {
 	);
 	const repository =
 		patch.repository === undefined ? reported.repository_id : positive(patch.repository, "repository ID");
-	const incident =
-		patch.incident === undefined ? reported.incident : (optionalText(patch.incident, "incident") ?? "");
+	const incident = patch.incident === undefined ? reported.incident : (optionalText(patch.incident, "incident") ?? "");
 	const culprit =
 		patch.culprit === undefined
 			? reported.culprit
@@ -173,9 +167,7 @@ export async function override(db: Connection, input: string): Promise<void> {
 	});
 	if (had.length !== 0) return;
 
-	const params = Object.fromEntries(
-		Object.entries(source).map(([field, value]) => [`param_${field}`, String(value)]),
-	);
+	const params = Object.fromEntries(Object.entries(source).map(([field, value]) => [`param_${field}`, String(value)]));
 	const [previous] = await rows<Reported & { source_pair: Key; removed: boolean }>(
 		db,
 		`SELECT * FROM v_latest_breakage_overrides WHERE source = ${sourceKey} ${unquoted}`,

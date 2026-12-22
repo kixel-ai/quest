@@ -1,14 +1,15 @@
 import { collaborator } from "./collaborator";
+
 // Helpers the review test files share; test/review.test.ts and review-*.test.ts are one suite split so
 // `bun test --parallel` runs its files in separate workers.
 
+import { expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { expect } from "bun:test";
 
-import { type ReviewUpload, parseReviews } from "../packages/core/src";
+import { parseReviews, type ReviewUpload } from "../packages/core/src";
 import { gitRoutes } from "./git-history";
-import { KIXEL, git } from "./review-fakes";
+import { git, KIXEL } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
 
 // Codex prints its reset in the local time zone, which this process shares.
@@ -114,9 +115,7 @@ export function onGitHub(
 		default_branch: "main",
 		clone_url: `https://github.com/${login}/widget.git`,
 		ssh_url: `git@github.com:${login}/widget.git`,
-		...(`${login}/widget` in writes.pushAccess
-			? { permissions: { push: writes.pushAccess[`${login}/widget`] } }
-			: {}),
+		...(`${login}/widget` in writes.pushAccess ? { permissions: { push: writes.pushAccess[`${login}/widget`] } } : {}),
 	});
 	stubEnv("GH_TOKEN", "token");
 	const objects = gitRoutes(repo, "acme/widget");
@@ -181,7 +180,7 @@ export function onGitHub(
 			if (query.includes("query ReviewPull(")) {
 				const pr = pulls.find((p) => p.number === number);
 				return result({
-					nameWithOwner: at + "/widget",
+					nameWithOwner: `${at}/widget`,
 					pullRequest: {
 						number,
 						state: pr ? "OPEN" : "CLOSED",
@@ -309,7 +308,7 @@ export function onGitHub(
 			}
 			if (query.includes("query ReviewStatuses(")) {
 				const newest = new Map<string, Record<string, unknown>>();
-				writes.statuses.forEach((status, i) =>
+				writes.statuses.forEach((status, i) => {
 					newest.set(status.sha, {
 						commit: {
 							oid: status.sha,
@@ -324,8 +323,8 @@ export function onGitHub(
 								},
 							},
 						},
-					}),
-				);
+					});
+				});
 				const nodes = [...newest.values()];
 				const page = { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes };
 				return json({ data: { repository: { pullRequest: { commits: page } } } });
@@ -335,8 +334,7 @@ export function onGitHub(
 		if (mergeBase && !fork)
 			return json({ merge_base_commit: { sha: git(repo, "merge-base", "origin/main", mergeBase[1]!) } });
 		// The gate's walk of the head's merges of the base reads its commits from the checkout.
-		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname))
-			return (await objects(url, init))!;
+		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname)) return (await objects(url, init))!;
 		throw new Error(`unexpected ${init?.method ?? "GET"} ${url.pathname}`);
 	});
 	return writes;

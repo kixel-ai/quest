@@ -13,12 +13,12 @@ export function installation(entry: string[]) {
 }
 
 async function latest(releases: string) {
-	const response = await fetch(releases + "/latest", { redirect: "manual" });
+	const response = await fetch(`${releases}/latest`, { redirect: "manual" });
 	await response.body?.cancel();
 	const location = response.headers.get("location");
 	if (response.status >= 300 && response.status < 400 && location) {
-		const url = new URL(location, releases + "/");
-		if (url.href.startsWith(releases + "/tag/")) return url.href.slice(releases.length + 5);
+		const url = new URL(location, `${releases}/`);
+		if (url.href.startsWith(`${releases}/tag/`)) return url.href.slice(releases.length + 5);
 	}
 	throw new Error(`Expected a release tag redirect from ${releases}/latest (HTTP ${response.status})`);
 }
@@ -57,7 +57,7 @@ export async function upgrade(
 	if (/[\\/]mise[\\/]installs[\\/]/i.test(path))
 		throw new Error("mise manages Quest. Run mise upgrade github:kixel-ai/quest");
 	if (!compiled || current === "dev") throw new Error("This is a checkout build. Update and rebuild it from source.");
-	const prefix = basename(path) + ".quest-upgrade-";
+	const prefix = `${basename(path)}.quest-upgrade-`;
 	if (windows) {
 		for (const file of readdirSync(dirname(path))) {
 			if (
@@ -69,7 +69,7 @@ export async function upgrade(
 	}
 	const tag = options.version ?? (await latest(releases));
 	if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(`Expected a release tag like v1.2.3, got ${tag}`);
-	if (tag === "v" + current) return `Quest ${tag} is already up to date`;
+	if (tag === `v${current}`) return `Quest ${tag} is already up to date`;
 
 	const arch = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x86_64" : null;
 	const target = windows
@@ -82,8 +82,8 @@ export async function upgrade(
 	if (!arch || !target) throw new Error(`No release for ${process.platform} ${process.arch}`);
 	const asset = `quest-${arch}-${target}`;
 	const base = `${releases}/download/${tag}/`;
-	const sums = await (await download(base + "SHA256SUMS")).text();
-	const matches = sums.split(/\r?\n/).filter((line) => line.slice(64) === "  " + asset);
+	const sums = await (await download(`${base}SHA256SUMS`)).text();
+	const matches = sums.split(/\r?\n/).filter((line) => line.slice(64) === `  ${asset}`);
 	const expected = matches[0]?.slice(0, 64);
 	if (matches.length !== 1 || !/^[a-f0-9]{64}$/.test(expected))
 		throw new Error(`Missing or ambiguous SHA-256 for ${asset}`);
@@ -117,7 +117,7 @@ export async function upgrade(
 			return result;
 		}
 		// A running Windows image can be renamed but may stay locked until exit.
-		const aside = join(dirname(path), prefix + randomUUID() + ".old");
+		const aside = join(dirname(path), `${prefix + randomUUID()}.old`);
 		renameSync(path, aside);
 		try {
 			renameSync(binary, path);

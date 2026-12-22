@@ -5,21 +5,20 @@
 // hook runs the same command and the handler dispatches on the event, so a new
 // hook is one more row in an agent's hooks and one more case in `hook`.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Repository, programName, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
-
-import { version } from "./version";
-import { type StopInput, attended, broken, checkoutRoot, questRoot, runningTasks, standaloneCommand } from "./rules";
-import { stubFindings } from "./setup";
-import { isCachedRunawaySession } from "./health";
-import { CONTEXT } from "./skills";
+import { programName, questCommand, type Repository, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 import { languageContext } from "./context";
-import { queue } from "./send";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
+import { isCachedRunawaySession } from "./health";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
+import { attended, broken, checkoutRoot, questRoot, runningTasks, type StopInput, standaloneCommand } from "./rules";
+import { queue } from "./send";
+import { stubFindings } from "./setup";
+import { CONTEXT } from "./skills";
+import { version } from "./version";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -511,11 +510,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			});
 		}
 		case "PreToolUse": {
-			if (
-				typeof value.tool_name !== "string" ||
-				typeof value.tool_input !== "object" ||
-				value.tool_input === null
-			)
+			if (typeof value.tool_name !== "string" || typeof value.tool_input !== "object" || value.tool_input === null)
 				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
 			const deny = (permissionDecisionReason: string) =>
 				JSON.stringify({
@@ -527,9 +522,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				const harness = deps.codex ? "codex" : "claude";
 				if (typeof value.session_id === "string" && isCachedRunawaySession(deps.env, harness, value.session_id))
 					result = { ...result, additionalContext: RUNAWAY_ROTATION_NOTICE };
-				return result === undefined
-					? ""
-					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+				return result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
 			};
 			if (questRoot(value.cwd) !== null) {
 				const rules = broken({ tool: value.tool_name, input: value.tool_input });
@@ -549,10 +542,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		case "Stop":
 		case "SubagentStop": {
 			// Codex's stop hooks close the turn, but supply no background command state.
-			if (
-				deps.codex ||
-				(typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))
-			) {
+			if (deps.codex || (typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))) {
 				const reached = reachHead(value, deps.env);
 				const queued = stopped(value, "codex", deps);
 				if (reached === null) return queued;
@@ -633,9 +623,7 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 			);
 		const call = value.toolCall;
 		if (typeof call?.name !== "string" || !isObject(call.args))
-			throw new Error(
-				"expected an Antigravity PreToolUse hook's JSON input with toolCall.name and toolCall.args",
-			);
+			throw new Error("expected an Antigravity PreToolUse hook's JSON input with toolCall.name and toolCall.args");
 		const args = call.args;
 		const missing = (AGY_ARGUMENTS[call.name] ?? []).filter((key) => !key.split("|").some((k) => k in args));
 		if (missing.length > 0)
@@ -777,8 +765,7 @@ function unnamedCalls(line: string): string[] {
 		const [group, action] = questCommand(argv.slice(1));
 		const name = group === "records" ? `records ${action}` : group;
 		// An acceptance, an --exclude-model round, and offline range/readiness modes never read the session.
-		if (name === "review" && options.some((arg) => /^--(accept|exclude-model|head|reviewers)(=|$)/.test(arg)))
-			continue;
+		if (name === "review" && options.some((arg) => /^--(accept|exclude-model|head|reviewers)(=|$)/.test(arg))) continue;
 		if (name === "records route" || name === "implementer" || name === "review") found.push(name);
 	}
 	return found;
@@ -852,9 +839,7 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 		if (queued.queued) deps.flush?.();
 	} catch (error) {
 		if (quiet) throw error;
-		notices = [
-			`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
-		];
+		notices = [`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`];
 	}
 	if (value.hook_event_name === "Stop" && isCachedRunawaySession(deps.env, harness, session))
 		notices = [...notices, RUNAWAY_ROTATION_NOTICE];

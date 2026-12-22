@@ -3,11 +3,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
-	type TranscriptSession,
 	implementerLine,
 	invokingSession,
 	latestModel,
 	sessionWriter,
+	type TranscriptSession,
 } from "../packages/cli/src/implementer";
 import { saveRouting } from "../packages/cli/src/routing";
 import type { Session, Spent } from "../packages/cli/src/sessions";
@@ -218,9 +218,7 @@ describe("sessionWriter", () => {
 		const home = tempDir();
 		const path = claudeLog(home, "c1", claudeReply(1, "claude-opus-5-5", "high"));
 		const fails = (claude: string | undefined, sessions: Session[] | null, error: RegExp, env = {}) =>
-			expect(() => sessionWriter(invokingSession(env, claude), { env, home, sessions: () => sessions })).toThrow(
-				error,
-			);
+			expect(() => sessionWriter(invokingSession(env, claude), { env, home, sessions: () => sessions })).toThrow(error);
 		fails(undefined, [], /not in an agent session/);
 		fails(undefined, [], /no routing recorded on this host for agy conversation conv-missing/, {
 			ANTIGRAVITY_CONVERSATION_ID: "conv-missing",

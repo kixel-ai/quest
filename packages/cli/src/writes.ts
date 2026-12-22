@@ -3,24 +3,24 @@
 import {
 	type ForgeWrites,
 	type Hold,
+	handedBack,
 	type LandingReceipt,
-	type OpenPull,
 	type Opening,
+	type OpenPull,
 	type Pick,
 	type PullRequest,
 	Refusal,
-	handedBack,
 } from "@kixel-ai/quest-core";
 import {
-	updatePull,
-	WRITE,
 	GitHub,
 	type GitHubDependencies,
 	object,
 	repositoryPath,
 	string,
+	updatePull,
+	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { type LandRequest, type TakeOptions, finish, land, release, take } from "./hold";
+import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
 import type { LandingCheck } from "./landed";
 
 /** The review thread a node ID names, with the PR it belongs to. */
@@ -43,9 +43,7 @@ export class GitHubWrites implements ForgeWrites {
 	async open({ repository, head, branch, base, title, body, draft }: Opening): Promise<OpenPull> {
 		const fork = head.owner !== repository.owner || head.repo !== repository.repo;
 		// GitHub needs `head_repo` to tell apart two repositories of one owner, such as an organization's fork.
-		const from = fork
-			? { head: `${head.owner}:${branch}`, head_repo: `${head.owner}/${head.repo}` }
-			: { head: branch };
+		const from = fork ? { head: `${head.owner}:${branch}`, head_repo: `${head.owner}/${head.repo}` } : { head: branch };
 		const response = await this.#github.request(`${repositoryPath(repository)}/pulls`, {
 			body: { title, ...from, base, draft, body },
 		});

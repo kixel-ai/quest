@@ -1,11 +1,11 @@
 // A repository's CI lifecycle, declared in its root `quest.toml`: the tests `quest test` picks for a tier and a
 // change, the setup steps they pull in, the order they run in, and where. Pure like the rest of the core, so Kixel Quest's Worker validates a
 // manifest straight from a git tree.
-import { parse, TomlError } from "smol-toml";
 
+import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
+import { parse, TomlError } from "smol-toml";
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./paths";
-import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
@@ -42,6 +42,7 @@ export type WorkspaceKind = (typeof WORKSPACES)[number];
  * other tier's run includes them.
  */
 import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-protocol/constants";
+
 export { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-protocol/constants";
 
 /**
@@ -332,17 +333,14 @@ class Reader {
 	}
 
 	labels(where: string, value: unknown): string[] {
-		return this.list(where, value, (item) =>
-			LABEL.test(item) ? null : "expected letters, digits, `_`, `.`, or `-`",
-		);
+		return this.list(where, value, (item) => (LABEL.test(item) ? null : "expected letters, digits, `_`, `.`, or `-`"));
 	}
 
 	/** A file path from the repository root. */
 	file(where: string, value: unknown): string | null {
 		const path = this.string(where, value);
 		if (path === undefined) return null;
-		const error =
-			/[*?]/.test(path) || path.endsWith("/") ? "expected a file path, not a pattern" : patternError(path);
+		const error = /[*?]/.test(path) || path.endsWith("/") ? "expected a file path, not a pattern" : patternError(path);
 		if (error !== null) this.problem(where, error);
 		return path;
 	}
@@ -474,8 +472,7 @@ function readCommand(
 		else
 			for (const [key, value] of Object.entries(table.environment)) {
 				if (!VARIABLE.test(key)) read.problem(field("environment"), `\`${key}\` is not a variable name`);
-				else if (reserved.includes(key))
-					read.problem(field("environment"), `quest test sets \`${key}\` itself`);
+				else if (reserved.includes(key)) read.problem(field("environment"), `quest test sets \`${key}\` itself`);
 				if (typeof value !== "string") read.problem(field("environment"), `\`${key}\` is not a string`);
 				else environment[key] = value;
 			}
@@ -531,8 +528,7 @@ function readLandingChecks(read: Reader, tables: unknown): LandingCheck[] {
 		else {
 			artifact = read.string(field("artifact"), table.artifact) ?? "";
 			// The characters `actions/upload-artifact` refuses in a name.
-			if (/[":<>|*?\\/\r\n]/.test(artifact))
-				read.problem(field("artifact"), "is not a name an artifact can take");
+			if (/[":<>|*?\\/\r\n]/.test(artifact)) read.problem(field("artifact"), "is not a name an artifact can take");
 		}
 		let file = "";
 		if (table.file === undefined) read.problem(where, "missing `file`");
@@ -561,8 +557,7 @@ function readGenerated(read: Reader, generated: unknown): LandGenerated | null {
 					? "names Git's own metadata"
 					: patternError(path);
 		paths = read.list(where("paths"), generated.paths, error);
-		if (Array.isArray(generated.paths) && generated.paths.length === 0)
-			read.problem(where("paths"), "names no path");
+		if (Array.isArray(generated.paths) && generated.paths.length === 0) read.problem(where("paths"), "names no path");
 		const valid = paths.filter((path) => error(path) === null);
 		for (const path of valid)
 			if (valid.some((other) => other !== path && path.startsWith(`${other}/`)))
@@ -666,9 +661,7 @@ function readTask(
 					? nix && tier !== "nightly" && tier !== "weekly" && table.metrics === undefined
 					: (read.boolean(field("cache"), table.cache) ?? false),
 		cpuFeatures:
-			table.cpu_features === undefined
-				? false
-				: (read.boolean(field("cpu_features"), table.cpu_features) ?? false),
+			table.cpu_features === undefined ? false : (read.boolean(field("cpu_features"), table.cpu_features) ?? false),
 		releaseGate: kind === "test" && tier !== "weekly",
 		environment,
 		pass: list("pass", (where, value) =>
@@ -687,9 +680,7 @@ function readTask(
 	// A task that strips `CI` cannot also ask for it.
 	if (!task.ci) {
 		const from =
-			table.ci === undefined
-				? "`[repo] ci = false` strips; set `ci = true` here to keep it"
-				: "`ci = false` strips";
+			table.ci === undefined ? "`[repo] ci = false` strips; set `ci = true` here to keep it" : "`ci = false` strips";
 		if (task.pass.some((name) => name.toUpperCase() === "CI"))
 			read.problem(field("pass"), `names \`CI\`, which ${from}`);
 		if (Object.keys(task.environment).some((name) => name.toUpperCase() === "CI"))
@@ -721,17 +712,13 @@ function readTask(
 		if (!isTable(table.unit_inputs)) read.problem(at, "expected a table of input patterns by unit name");
 		else
 			for (const [name, patterns] of Object.entries(table.unit_inputs)) {
-				if (read.string(at, name) !== undefined)
-					task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
+				if (read.string(at, name) !== undefined) task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
 			}
 	}
 	if (task.workspace !== null) {
 		// Each unit's pass needs its own metrics, which one run of several units cannot attribute.
 		if (task.metrics !== null)
-			read.problem(
-				field("metrics"),
-				"a workspace task runs many units at once, so no metrics file can be one unit's",
-			);
+			read.problem(field("metrics"), "a workspace task runs many units at once, so no metrics file can be one unit's");
 	}
 	return task;
 }
@@ -770,8 +757,7 @@ function checkReports(read: Reader, tasks: ManifestTask[]): void {
 			if (path === null) continue;
 			const others = owners.get(path.toLowerCase()) ?? [];
 			const clash = others.find(
-				(other) =>
-					other.task === task || (!before(task).has(other.task.name) && !before(other.task).has(task.name)),
+				(other) => other.task === task || (!before(task).has(other.task.name) && !before(other.task).has(task.name)),
 			);
 			if (clash?.task === task) read.problem(`${header(task)} ${key}`, "is also the task's junit report");
 			else if (clash !== undefined)
@@ -925,19 +911,14 @@ export function reachedPaths(
 		for (const name of task.after) {
 			const producer = byName.get(name);
 			if (producer === undefined) continue;
-			for (const path of all(producer))
-				if (!task.exclude.some((pattern) => matches(pattern, path))) files.add(path);
+			for (const path of all(producer)) if (!task.exclude.some((pattern) => matches(pattern, path))) files.add(path);
 		}
 		return files;
 	};
 	const all = (task: ManifestTask): Set<string> => {
 		let files = known.get(task.name);
 		if (files === undefined) {
-			files = new Set([
-				...changed.filter((path) => touches(task, path)),
-				...viaShell(task),
-				...viaProducers(task),
-			]);
+			files = new Set([...changed.filter((path) => touches(task, path)), ...viaShell(task), ...viaProducers(task)]);
 			known.set(task.name, files);
 		}
 		return files;
@@ -977,16 +958,13 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		const everything =
 			changed === null ||
 			changed.some(
-				(path) =>
-					path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
+				(path) => path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
 			);
 		// Setup steps stay in for `affectedTasks` to carry their inputs to their consumers, then drop out.
 		const tested = (task: ManifestTask) =>
 			task.tier !== null && includes(pick.tier, task.tier) && (pick.tier !== "release-gate" || task.releaseGate);
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
-		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
-			tested,
-		);
+		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(tested);
 	}
 	const tags = pick.tags;
 	if (tags !== null) {

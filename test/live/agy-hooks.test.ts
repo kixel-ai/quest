@@ -2,22 +2,23 @@
 // its most permissive writable mode, and lets a benign one through. It spends the login's usage, so only
 // `just review-sandbox` runs it. The hook sits in a scratch repository's `.agents/hooks.json`, which agy reads the
 // same way as the user's `~/.gemini/config/hooks.json`, so the user's own configuration is never touched.
+
+import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test } from "bun:test";
 
 if (process.env.QUEST_LIVE !== "1")
 	throw new Error(
 		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
 	);
 
-import { REFERENCE_LINE } from "../../packages/core/src";
 import { strippedEnvironment } from "../../packages/cli/src/harness";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/hooks";
 import { RULES } from "../../packages/cli/src/rules";
+import { REFERENCE_LINE } from "../../packages/core/src";
 
 interface Step {
 	step_type?: string;

@@ -1,6 +1,6 @@
-import { SEVERITIES, type Severity } from "./reviews";
-import { sectionItems } from "./review";
 import { type BreakageRecord, FINDERS, type Finder } from "./breakage";
+import { sectionItems } from "./review";
+import { SEVERITIES, type Severity } from "./reviews";
 
 // A PR body's `## Caused by` lines, as the guide writes them:
 // `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; severity
@@ -68,8 +68,7 @@ export function causedBy(body: string): Caused[] {
 		}));
 		const start = fields.findIndex((field) => INCIDENT.test(field));
 		const end = metadata.findIndex(({ severity, replaces }, index) => index > start && (severity || replaces));
-		const incident =
-			start < 0 ? null : INCIDENT.exec(fields.slice(start, end < 0 ? undefined : end).join(";"))?.[1];
+		const incident = start < 0 ? null : INCIDENT.exec(fields.slice(start, end < 0 ? undefined : end).join(";"))?.[1];
 		return [
 			{
 				repository: (culprit[1] as string).toLowerCase(),

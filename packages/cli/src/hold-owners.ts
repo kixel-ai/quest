@@ -10,7 +10,7 @@ import { alive, processStart } from "./gate";
 import { type QueryDependencies, query, queryConfigured } from "./query";
 import { refusal, stateDirectory } from "./send";
 import { coverage, ingestTarget } from "./tokens";
-import { type Target, digest, writeObject } from "./user-config";
+import { digest, type Target, writeObject } from "./user-config";
 import { type EnvSession, envSessions } from "./waits";
 
 /** A session's own process, identified so that neither a reused process ID nor a reboot passes for it. */
@@ -271,10 +271,7 @@ async function post(due: File[], target: Target, deps: OwnerDependencies): Promi
 		const refused = [400, 413, 422].includes(response.status);
 		if (response.ok || refused) for (const file of group) settle(file, refused);
 		if (response.ok) lines.push(`sent ${group.length} PR holds of ${repository} to ${endpoint}`);
-		else
-			failures.push(
-				`${endpoint} answered ${response.status}${refused ? "; dropped" : ""}: ${text.slice(0, 500)}`,
-			);
+		else failures.push(`${endpoint} answered ${response.status}${refused ? "; dropped" : ""}: ${text.slice(0, 500)}`);
 	}
 	if (failures.length > 0) throw new Error(failures.join("\n"));
 	return lines;
@@ -324,14 +321,11 @@ FROM v_hold_owners WHERE (repository_id, number, key) IN (${refs.join(", ")})`,
 				holds.map(async ({ repositoryId, number, key, login }: HeldPull): Promise<HoldEnd> => {
 					const row = owners.get(id(repositoryId, number, key));
 					if (row === undefined) return { unknown: "no session is recorded as holding it" };
-					const [harness, session, host] = [row.harness, row.session, row.host].map(String) as [
-						string,
-						string,
-						string,
-					];
+					const [harness, session, host] = [row.harness, row.session, row.host].map(String) as [string, string, string];
 					const who = `${harness} session ${session} on host ${host}`;
 					if (row.gone === null) return { unknown: `${who} has not been found gone` };
-					const reader = (await (me ??= viewer())).toLowerCase();
+					me ??= viewer();
+					const reader = (await me).toLowerCase();
 					const mine = (name: unknown) => String(name).toLowerCase() === reader;
 					if (!mine(row.person)) return { unknown: `${who} is ${row.person}'s, not yours` };
 					if (login === null || !mine(login))
@@ -340,9 +334,7 @@ FROM v_hold_owners WHERE (repository_id, number, key) IN (${refs.join(", ")})`,
 				}),
 			);
 		} catch (error) {
-			return all(
-				`cannot read whether its session ended (${error instanceof Error ? error.message : String(error)})`,
-			);
+			return all(`cannot read whether its session ended (${error instanceof Error ? error.message : String(error)})`);
 		}
 	};
 }

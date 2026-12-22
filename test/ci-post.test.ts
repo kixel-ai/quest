@@ -1,9 +1,9 @@
 // quest ci post: a job's run attempt and the reports `quest test --report` wrote, posted to `/ingest/ci` against a fake
 // server and a fake GitHub token service.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import {
 	CI_MESSAGE_LIMIT,
@@ -14,7 +14,7 @@ import {
 	unitNameSegment,
 } from "@kixel-ai/quest-core";
 
-import { type CiPostOptions, batches, ciPost, readReports } from "../packages/cli/src/ci-post";
+import { batches, type CiPostOptions, ciPost, readReports } from "../packages/cli/src/ci-post";
 import { tempDir } from "./fixture";
 
 const HEAD = "9".repeat(40);

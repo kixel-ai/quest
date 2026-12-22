@@ -1,9 +1,9 @@
-import { collaborator } from "./collaborator";
 // A fake of the GitHub endpoints the land tests call, answering from an
 // in-memory world. It never holds or forwards real credentials, and it refuses
 // anything it does not model. Like GitHub, it scopes each installation token
 // to the repositories and permissions it was minted for.
 import { createHash } from "node:crypto";
+import { collaborator } from "./collaborator";
 
 export type User = { id: number; login: string; name: string; email: string };
 /** A comment or review thread reply; a null author is a deleted account. */
@@ -158,6 +158,7 @@ export type Repo = {
 	/** Another branch's ruleset rules, as `GET /rules/branches/<branch>` lists them; none when absent. */
 	branchRules?: Record<string, Record<string, unknown>[]>;
 	/** The default branch's classic protection, as `GET /branches/<default>/protection` returns it; none when absent. */
+	// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 	protection?: Record<string, any>;
 	/** Rulesets by ID, as `GET /rulesets/<id>` returns them; any other ID is one the App can always bypass. */
 	rulesets?: Record<number, { name: string; current_user_can_bypass: string }>;
@@ -380,9 +381,7 @@ function graphql(repo: Repo, query: string, variables: Record<string, unknown>) 
 			const pull = repo.pulls.find(
 				(p) => headOf(repo, p) === oid || p.autoMerge?.commitBody === `Quest-Land-Head: ${oid}`,
 			);
-			entries[alias] = pull
-				? { statusCheckRollup: pull.checks && { contexts: contextPage(repo, pull, null) } }
-				: null;
+			entries[alias] = pull ? { statusCheckRollup: pull.checks && { contexts: contextPage(repo, pull, null) } } : null;
 		}
 		return { data: { repository: entries } };
 	}
@@ -414,10 +413,7 @@ function graphql(repo: Repo, query: string, variables: Record<string, unknown>) 
 		return {
 			data: {
 				repository: {
-					ref:
-						variables.qualified === `refs/heads/${defaultOf(repo)}`
-							? { target: { oid: tipOf(repo) } }
-							: null,
+					ref: variables.qualified === `refs/heads/${defaultOf(repo)}` ? { target: { oid: tipOf(repo) } } : null,
 					queue: page(queued.map((pull) => queueTarget(repo, pull))),
 				},
 			},
@@ -628,14 +624,14 @@ export function fakeGitHub(world: World) {
 		// Called like fetch, with the runtime's checks: workerd's fetch throws when
 		// called as another object's method, and building the Request validates
 		// RequestInit as the real fetch does, refusing `redirect: "error"`.
-		if (this !== undefined && this !== globalThis)
-			throw new TypeError("Illegal invocation: fetch called as a method");
+		if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation: fetch called as a method");
 		const request = new Request(input, init);
 		const url = new URL(request.url);
 		const method = request.method;
 		const path = url.pathname;
 		if (url.origin !== "https://api.github.com") return missing(method, request.url);
 		const text = await request.text();
+		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 		const body = text ? (JSON.parse(text) as Record<string, any>) : {};
 
 		const token = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
@@ -679,9 +675,9 @@ export function fakeGitHub(world: World) {
 		const forbidden = () => json({ message: "Resource not accessible by integration" }, 403);
 
 		if (path === "/graphql") {
+			// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 			const { query, variables } = body as { query: string; variables: Record<string, any> };
-			if (query.includes("viewer { login }"))
-				return json({ data: { viewer: { login: `${world.app.slug}[bot]` } } });
+			if (query.includes("viewer { login }")) return json({ data: { viewer: { login: `${world.app.slug}[bot]` } } });
 			if (query.includes("markPullRequestReadyForReview")) {
 				for (const repo of world.repos)
 					for (const pull of repo.pulls)
@@ -714,9 +710,7 @@ export function fakeGitHub(world: World) {
 											author: pull.author
 												? {
 														login: pull.author,
-														databaseId: world.users.find(
-															(user) => user.login === pull.author,
-														)?.id,
+														databaseId: world.users.find((user) => user.login === pull.author)?.id,
 													}
 												: null,
 											repository: { nameWithOwner: `${repo.owner}/${repo.name}` },
@@ -729,17 +723,13 @@ export function fakeGitHub(world: World) {
 											reviewDecision: pull.review,
 											mergeQueueEntry: pull.queued ? { enqueuedAt: updatedAt } : null,
 											labels: { nodes: (pull.labels ?? []).map((name) => ({ name })) },
-											headRepository: pull.headDeleted
-												? null
-												: { nameWithOwner: holderOf(repo, pull) },
+											headRepository: pull.headDeleted ? null : { nameWithOwner: holderOf(repo, pull) },
 											autoMergeRequest: autoMergeRequest(pull),
 											closingIssuesReferences: {
 												totalCount: (pull.closes ?? []).length,
 												nodes: (pull.closes ?? []).map((number) => ({
 													number,
-													state: repo.issues.find((issue) => issue.number === number)?.closed
-														? "CLOSED"
-														: "OPEN",
+													state: repo.issues.find((issue) => issue.number === number)?.closed ? "CLOSED" : "OPEN",
 													repository: { nameWithOwner: `${repo.owner}/${repo.name}` },
 												})),
 											},
@@ -799,8 +789,7 @@ export function fakeGitHub(world: World) {
 								pull.closed = pull.merged = true;
 							} else {
 								// A merge queue takes a ready pull request only through enqueueing it.
-								if (repo.queue && ready)
-									return json({ errors: [{ message: "Pull request is in clean status" }] });
+								if (repo.queue && ready) return json({ errors: [{ message: "Pull request is in clean status" }] });
 								pull.landing = true;
 								pull.autoMerge = {
 									enabledAt: new Date().toISOString(),
@@ -826,8 +815,7 @@ export function fakeGitHub(world: World) {
 			);
 			if (!repo || !scope.repositories.has(`${repo.owner}/${repo.name}`))
 				return json({ errors: [{ type: "NOT_FOUND", message: "Not Found" }] });
-			if (query.includes("collaborators("))
-				return collaborator(variables.login, roleOf(repo, variables.login) ?? 404);
+			if (query.includes("collaborators(")) return collaborator(variables.login, roleOf(repo, variables.login) ?? 404);
 			if (query.includes("query ClosedPulls(")) {
 				const nodes = repo.pulls
 					.filter((p) => p.closed && p.branch === variables.branch)
@@ -921,7 +909,8 @@ export function fakeGitHub(world: World) {
 				(repo.commits[body.head_sha] || repo.pulls.some((pull) => headOf(repo, pull) === body.head_sha));
 			if (!statuses.includes(body.status) || (body.status === "completed") !== !!body.conclusion || !known)
 				return json({ message: "Validation Failed" }, 422);
-			(repo.checkRuns ??= []).push({
+			repo.checkRuns ??= [];
+			repo.checkRuns.push({
 				name: body.name,
 				head_sha: body.head_sha,
 				conclusion: body.conclusion,
@@ -976,9 +965,7 @@ export function fakeGitHub(world: World) {
 		const jobLog = tail.match(/^\/actions\/jobs\/(\d+)\/logs$/);
 		if (jobLog && method === "GET") {
 			if (!scope.permissions.actions) return forbidden();
-			const job = (repo.actionRuns ?? [])
-				.flatMap((run) => run.jobs)
-				.find((item) => item.id === Number(jobLog[1]));
+			const job = (repo.actionRuns ?? []).flatMap((run) => run.jobs).find((item) => item.id === Number(jobLog[1]));
 			return job?.log === undefined ? notFound() : new Response(job.log);
 		}
 		const conditionalJson = (payload: unknown) => {
@@ -1007,9 +994,7 @@ export function fakeGitHub(world: World) {
 			});
 			const commitFound = (repo.commitRuns?.[runs[1]] ?? []).filter((run) => !run.context).map(toRest);
 			const found = repo.pulls.flatMap((pull) =>
-				(pull.runs ?? [])
-					.filter((run) => !run.context && (run.commit ?? headOf(repo, pull)) === runs[1])
-					.map(toRest),
+				(pull.runs ?? []).filter((run) => !run.context && (run.commit ?? headOf(repo, pull)) === runs[1]).map(toRest),
 			);
 			// The App's own runs, newest first as `filter=latest` keeps one per name.
 			const written = (repo.checkRuns ?? [])
@@ -1087,10 +1072,7 @@ export function fakeGitHub(world: World) {
 			const state = url.searchParams.get("state") ?? "open";
 			const found = repo.pulls.filter((pull) => {
 				const owner = headRepo(repo, pull).owner.login;
-				return (
-					(state === "all" || state === (pull.closed ? "closed" : "open")) &&
-					`${owner}:${pull.branch}` === head
-				);
+				return (state === "all" || state === (pull.closed ? "closed" : "open")) && `${owner}:${pull.branch}` === head;
 			});
 			// Newest first, as GitHub lists them.
 			return json(found.reverse().map((pull) => restPull(repo, pull)));
@@ -1265,13 +1247,7 @@ export function fakeGitHub(world: World) {
 			};
 			const reaches = (sha: string, target: string) => ancestors(sha).has(target);
 			const status =
-				from === base
-					? "identical"
-					: reaches(base, from)
-						? "ahead"
-						: reaches(from, base)
-							? "behind"
-							: "diverged";
+				from === base ? "identical" : reaches(base, from) ? "ahead" : reaches(from, base) ? "behind" : "diverged";
 			// The nearest common ancestor: one no other common ancestor descends from.
 			const common = [...ancestors(from)].filter((sha) => ancestors(base).has(sha));
 			const nearest = common.find((sha) => !common.some((other) => other !== sha && reaches(other, sha)));

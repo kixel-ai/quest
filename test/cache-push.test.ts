@@ -1,21 +1,21 @@
 // quest cache push: building quest.toml's cache outputs, or taking the store paths given, and publishing the paths Kixel Quest's Nix cache lacks
 // through its push exchange, against a fake Kixel Quest and R2 and a fake Nix.
+
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 
-import { expect, test } from "bun:test";
-
 import {
 	type Cache,
-	type Nix,
-	type PushIO,
-	RESEND_DELAYS,
 	flakeAttribute,
+	type Nix,
 	nix32,
+	type PushIO,
 	parsePathInfo,
 	push,
+	RESEND_DELAYS,
 	targetCache,
 } from "../packages/cli/src/cache-push";
 import { initRepository, tempDir } from "./fixture";
@@ -270,8 +270,7 @@ function setup(options: { manifest?: string; claims?: Record<string, unknown>; c
 				const early = (fields.References ?? "")
 					.split(" ")
 					.filter((ref) => ref !== "" && ref.slice(0, 32) !== self && !before.has(ref.slice(0, 32)));
-				if (early.length > 0)
-					throw new Error(`${fields.StorePath} stored before its references ${early.join(" ")}`);
+				if (early.length > 0) throw new Error(`${fields.StorePath} stored before its references ${early.join(" ")}`);
 				fake.narinfos.set(fields.StorePath ?? "", fields);
 				fake.held[cache].add(hashOf(fields.StorePath ?? ""));
 			}
@@ -300,7 +299,9 @@ function setup(options: { manifest?: string; claims?: Record<string, unknown>; c
 			ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
 			RUNNER_TEMP: tempDir(),
 		},
-		stderr: (text) => void (stderr += text),
+		stderr: (text) => {
+			stderr += text;
+		},
 		fetch,
 		sleep: async (ms) => void fake.sleeps.push(ms),
 		now: () => 1_000_000,
@@ -484,7 +485,9 @@ test("a refresh batch Kixel Quest refuses aborts its sibling in flight or waitin
 			many.map((path) => ({ path, narHash: nar, narSize: 0, references: [], deriver: null, ca: null }));
 		const first = many.slice(0, 100).map(hashOf);
 		let refusal: () => void = () => {};
-		const refused = new Promise<void>((done) => void (refusal = done));
+		const refused = new Promise<void>((done) => {
+			refusal = done;
+		});
 		const aborted: string[] = [];
 		// A clock that never reaches a resend's delay, so only an abort ends the wait.
 		io.sleep = (ms, signal) => {

@@ -7,12 +7,12 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	readFileSync,
 	readdirSync,
+	readFileSync,
 	readlinkSync,
 	realpathSync,
-	rmSync,
 	rmdirSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -21,14 +21,14 @@ import { dirname, join, resolve } from "node:path";
 import {
 	ATTRIBUTES_LINE,
 	type Checkout,
-	type Kind,
-	isReference,
-	SKILL_DIRS,
+	InitRefused,
 	installedStubs,
+	isReference,
+	type Kind,
 	lines,
 	newline,
-	InitRefused,
 	planInit,
+	SKILL_DIRS,
 } from "@kixel-ai/quest-core";
 import { git } from "./git";
 import { DRIVER } from "./resolve";
@@ -137,11 +137,7 @@ export function uninstall(root: string): string[] {
 	for (const skills of SKILL_DIRS) {
 		const link = join(root, skills);
 		const other = SKILL_DIRS.find((dir) => dir !== skills)!;
-		if (
-			isSymlink(link) &&
-			!existsSync(link) &&
-			resolve(dirname(link), readlinkSync(link)) === resolve(root, other)
-		) {
+		if (isSymlink(link) && !existsSync(link) && resolve(dirname(link), readlinkSync(link)) === resolve(root, other)) {
 			rmSync(link);
 			changes.push(skills);
 		}
@@ -244,9 +240,7 @@ export function stubFindings(root: string): string[] {
 	} catch (error) {
 		// Refusals elsewhere, such as on `quest/README.md`, are not about stubs.
 		if (error instanceof InitRefused)
-			return SKILL_DIRS.some((dir) => error.path === dir || error.path.startsWith(`${dir}/`))
-				? [error.message]
-				: [];
+			return SKILL_DIRS.some((dir) => error.path === dir || error.path.startsWith(`${dir}/`)) ? [error.message] : [];
 		throw error;
 	}
 	// planInit validates existing stubs. A planned deletion may be a newer release's skill.

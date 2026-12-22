@@ -5,7 +5,6 @@
 import {
 	INGEST,
 	type IngestKind,
-	TASK_CACHE_EVENTS_PATH,
 	parseCi,
 	parseDecisions,
 	parseHeartbeat,
@@ -18,6 +17,7 @@ import {
 	parseSubscriptionQuota,
 	parseTaskCacheEvent,
 	parseUpload,
+	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core";
 
 /** Each endpoint's body parser, by the kind of post it takes; `now` is the receipt time, epoch ms. */
@@ -45,9 +45,6 @@ export type Body<K extends Endpoint> = ReturnType<(typeof PARSERS)[K]>;
 
 /** The path each endpoint is served at, which its senders post to. */
 export const PATHS: Record<Endpoint, string> = {
-	...(Object.fromEntries(Object.entries(INGEST).map(([kind, { path }]) => [kind, path])) as Record<
-		IngestKind,
-		string
-	>),
+	...(Object.fromEntries(Object.entries(INGEST).map(([kind, { path }]) => [kind, path])) as Record<IngestKind, string>),
 	"task-cache": TASK_CACHE_EVENTS_PATH,
 };

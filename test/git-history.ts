@@ -148,9 +148,7 @@ function walker(dir: string) {
 		const { oid, parents } = await commit(name);
 		let found = lineages.get(oid);
 		if (found === undefined) {
-			found = Promise.all(parents.map(ancestors)).then(
-				(sets) => new Set([oid, ...sets.flatMap((set) => [...set])]),
-			);
+			found = Promise.all(parents.map(ancestors)).then((sets) => new Set([oid, ...sets.flatMap((set) => [...set])]));
 			lineages.set(oid, found);
 		}
 		return found;
@@ -164,7 +162,7 @@ function walker(dir: string) {
 			const { oid: id, body } = await objects(dir).read(oid, "tree");
 			const width = id.length / 2;
 			const entries = new Map<string, TreeEntry>();
-			for (let at = 0; at < body.length;) {
+			for (let at = 0; at < body.length; ) {
 				const space = body.indexOf(32, at);
 				const nul = body.indexOf(0, space);
 				const mode = body.toString("latin1", at, space).padStart(6, "0");

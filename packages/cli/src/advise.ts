@@ -5,25 +5,25 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { type Size, branchQuest } from "@kixel-ai/quest-core";
-import type { HarnessName } from "./harness";
+import { branchQuest, type Size } from "@kixel-ai/quest-core";
 import { git } from "./git";
+import type { HarnessName } from "./harness";
 import { lockFile } from "./lock";
 import { ADVICE, type Model } from "./models";
 import { recorded } from "./models-record";
 import {
 	type Answer,
-	ReviewInputError,
 	ask,
-	type Skip,
 	baseInstructions,
+	emptyTree,
 	fetchBase,
+	floorPlanned,
 	parseBase,
+	ReviewInputError,
 	recordedSize,
 	requireAttrSource,
 	reviewSize,
-	emptyTree,
-	floorPlanned,
+	type Skip,
 	savedReview,
 	sessionBranch,
 	skipLine,
@@ -32,7 +32,7 @@ import type { Fork, Session, Spent } from "./sessions";
 import { save } from "./state-io";
 import { type Approach, VERDICTS, type Verdict } from "./tiebreak";
 
-export { VERDICTS, type Approach, type Verdict };
+export { type Approach, VERDICTS, type Verdict };
 
 /** An advisor's reply. */
 export interface Advice {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { QUOTA_AGE, type QuotaUpload, parseQuota } from "../packages/core/src";
+import { parseQuota, QUOTA_AGE, type QuotaUpload } from "../packages/core/src";
 
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const AT = NOW / 1000;
@@ -40,9 +40,9 @@ describe("parseQuota", () => {
 		expect(parseQuota(upload({ at: oldest, samples: [sample("core", 1, { reset: oldest - 300 })] }), NOW).at).toBe(
 			oldest,
 		);
-		expect(
-			parseQuota(upload({ at: AT + 300, samples: [sample("core", 1, { reset: AT + 300 + 3900 })] }), NOW).at,
-		).toBe(AT + 300);
+		expect(parseQuota(upload({ at: AT + 300, samples: [sample("core", 1, { reset: AT + 300 + 3900 })] }), NOW).at).toBe(
+			AT + 300,
+		);
 	});
 
 	test.each([

@@ -61,6 +61,7 @@ function resolved(path: string): string {
 /** `path` as an SBPL string. */
 function quote(path: string): string {
 	// SBPL strings take Scheme escapes, so a control character, which no real path in these needs, is refused.
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: matches control characters to refuse or strip them
 	if (/[\u0000-\u001f\u007f]/.test(path))
 		throw new Error(`cannot confine agy: ${JSON.stringify(path)} holds a control character`);
 	return `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;

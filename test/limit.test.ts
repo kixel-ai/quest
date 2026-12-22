@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 
 import {
 	AGY_LIMIT,
+	agyReset,
+	agyRetry,
 	CAPACITY,
+	codexReset,
 	EXHAUSTED,
 	LIMIT,
 	RATE_LIMITED,
-	agyReset,
-	agyRetry,
-	codexReset,
 	retryAfter,
 } from "../packages/cli/src/limit";
 
@@ -66,10 +66,7 @@ test("Codex's reset is read in the local time zone, today's by time alone", () =
 test("a given-up 429's reset is read as the UTC time Codex names", () => {
 	const now = new Date(2026, 11, 18, 9, 0);
 	expect(
-		codexReset(
-			"exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-18 11:17:51 UTC.",
-			now,
-		),
+		codexReset("exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-18 11:17:51 UTC.", now),
 	).toBe(Date.UTC(2026, 11, 18, 11, 17, 51));
 	expect(codexReset("Try again at 2026-12-18 11:17 UTC.", now)).toBe(Date.UTC(2026, 11, 18, 11, 17));
 	expect(codexReset("exceeded retry limit, last status: 429 Too Many Requests", now)).toBeNull();

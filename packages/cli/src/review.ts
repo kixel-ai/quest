@@ -29,104 +29,78 @@ import {
 	writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-
-import { TomlError, parse as parseToml } from "smol-toml";
-
 import {
+	branchQuest,
 	CLAUDE_ASK,
+	type Doc,
 	drawExperiment,
-	SIZES,
-	type Size,
-	type SeatRole,
-	storedSize,
 	type FindingOutcome,
 	type FindingRef,
+	isQuest,
+	matches,
+	type PassedReason,
 	type PostedCheckpoint,
 	type PostedDispute,
-	protectedReason,
-	matches,
-	type Doc,
-	isQuest,
-	permanent,
-	type PassedReason,
-	type Routing,
-	branchQuest,
 	parse,
 	parseWorkerReviews,
+	permanent,
+	protectedReason,
 	size as questSize,
+	type Routing,
+	type SeatRole,
+	SIZES,
+	type Size,
+	storedSize,
 } from "@kixel-ai/quest-core";
+import { type Security, securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
+import { parse as parseToml, TomlError } from "smol-toml";
+import type { Captured, Untracked } from "./advise";
+import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
+import { REVIEW } from "./context";
+import { discoveryEnv, GitError, git } from "./git";
 import {
-	LINE_LIMIT,
-	LOGINS,
-	type HarnessName,
-	type ReviewHarness,
 	agentDirectory,
 	boundedLines,
+	type HarnessName,
+	LINE_LIMIT,
+	LOGINS,
 	privateDirectory,
+	type ReviewHarness,
 	strippedEnvironment,
 } from "./harness";
-import { REVIEW } from "./context";
-import { GitError, discoveryEnv, git } from "./git";
 import {
 	AGY_LIMIT,
+	agyReset,
+	agyRetry,
 	CAPACITY,
+	codexReset,
 	LIMIT,
 	RATE_LIMITED,
 	RETRIED_429,
-	agyReset,
-	agyRetry,
-	codexReset,
 	retryAfter,
 } from "./limit";
-import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
 	ADVICE,
 	DEFAULT_SIZE,
-	type Ladder,
-	type Model,
-	REVIEWS,
-	type ReviewModel,
 	fill,
 	higher,
+	type Ladder,
+	type Model,
 	outrankable,
+	REVIEWS,
+	type ReviewModel,
 	unfit,
 	weaker,
 } from "./models";
+import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { localQuotaLimit, recordObservedLimit } from "./provider-quota";
-import { canonicalModel, type recorded, sameModel } from "./models-record";
-import { SANDBOX_EXEC, agyHome, agyProfile, agyPrograms, agyToken, confined } from "./seatbelt";
-import { save, saveText } from "./state-io";
-import type { Captured, Untracked } from "./advise";
 import {
-	CROSS_SCHEMA,
-	type AdviceTrigger,
-	type CrossRuling,
-	DISPUTE_SCHEMA,
-	THIRD_SCHEMA,
-	TIEBREAK_SCHEMA,
-	type Tiebreak,
-	crossPrompt,
-	disputePrompt,
-	disputed,
-	findingId,
-	needsDecision,
-	openIndexed,
-	parseCross,
-	parseDispute,
-	parseTiebreak,
-	revises,
-	ruled,
-	ruledDisputes,
-	tiebreakPrompt,
-} from "./tiebreak";
-import { type Security, type WriterComment, securityFinding } from "@kixel-ai/quest-github/review-trust";
-import {
-	advance,
 	type Attempt,
+	advance,
 	type Checkpoint,
 	findingKey,
 	type PastFinding,
@@ -136,6 +110,30 @@ import {
 	thirdFailure,
 	unlock,
 } from "./review-progress";
+import { agyHome, agyProfile, agyPrograms, agyToken, confined, SANDBOX_EXEC } from "./seatbelt";
+import { save, saveText } from "./state-io";
+import {
+	type AdviceTrigger,
+	CROSS_SCHEMA,
+	type CrossRuling,
+	crossPrompt,
+	DISPUTE_SCHEMA,
+	disputed,
+	disputePrompt,
+	findingId,
+	needsDecision,
+	openIndexed,
+	parseCross,
+	parseDispute,
+	parseTiebreak,
+	revises,
+	ruled,
+	ruledDisputes,
+	THIRD_SCHEMA,
+	TIEBREAK_SCHEMA,
+	type Tiebreak,
+	tiebreakPrompt,
+} from "./tiebreak";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -651,18 +649,11 @@ const PLANS = "quest/";
 export function plannedSize(root: string, change: Pick<Change, "mergeBase" | "head" | "empty">): Sized | null {
 	const { mergeBase, head, empty } = change;
 	// Renames found, so a moved quest compares with its old path, as `quest mv` moves it, rather than reading as new.
-	const fields = modelDiff(root, empty, [
-		"--name-status",
-		"--find-renames",
-		"-z",
-		`${mergeBase}..${head}`,
-		"--",
-		PLANS,
-	])
+	const fields = modelDiff(root, empty, ["--name-status", "--find-renames", "-z", `${mergeBase}..${head}`, "--", PLANS])
 		.split("\0")
 		.filter(Boolean);
 	const counted: { path: string; size: Size }[] = [];
-	for (let i = 0; i + 1 < fields.length;) {
+	for (let i = 0; i + 1 < fields.length; ) {
 		const status = fields[i]!;
 		const renamed = status.startsWith("R");
 		const from = fields[i + 1]!;
@@ -1001,8 +992,7 @@ export async function savedReview(
 	const onHead = state.sessions.some((session) => session.rounds.some((round) => descends(root, round.head, head)));
 	// Rounds a merged PR left on this branch name belong to no later PR, whatever the ancestry.
 	const landed = await landedFor(state.floor, pull, onHead || descends(root, state.floor.head, head), merged);
-	const level =
-		pull !== undefined && holds(root, state.floor, head, baseSha, pull, landed) ? state.floor.level : null;
+	const level = pull !== undefined && holds(root, state.floor, head, baseSha, pull, landed) ? state.floor.level : null;
 	// A later PR that reuses the branch's name, as a quest's remainder does, keeps none of an earlier PR's rounds.
 	if (landed || !onHead) return { level, rounds: null };
 	const finding = (f: Finding) => `- ${f.severity} ${located(f)}: ${f.title}\n  ${f.body.replace(/\n/g, "\n  ")}`;
@@ -1227,7 +1217,7 @@ interface Reply {
 
 interface Reader {
 	/** Read one line of stdout, returning `"end"` once it settles the turn, so the CLI is stopped rather than waited on. */
-	line(line: string): "end" | void;
+	line(line: string): "end" | undefined;
 	/** The turn's reply once the CLI exited with `code`, given the tail of its stderr. */
 	reply(code: number, stderr: string): Reply;
 }
@@ -1328,9 +1318,7 @@ const claudeProviders = (env: NodeJS.ProcessEnv) =>
 const authorizes = (headers: string | undefined) =>
 	(headers ?? "").split(/\r?\n/).some((line) => {
 		const colon = line.indexOf(":");
-		return (
-			colon > 0 && line.slice(0, colon).trim().toLowerCase() === "authorization" && line.slice(colon + 1).trim()
-		);
+		return colon > 0 && line.slice(0, colon).trim().toLowerCase() === "authorization" && line.slice(colon + 1).trim();
 	});
 
 /**
@@ -1441,8 +1429,7 @@ const claude: Reviewer = {
 					LIMIT.test(`${error ?? ""}\n${stderr}`)
 				)
 					limited = { until: null, outranksLogin: false };
-				if (result === undefined)
-					return { session, error: "claude printed no result", noResult: true, limited };
+				if (result === undefined) return { session, error: "claude printed no result", noResult: true, limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
 				input += count(usage.cache_creation_input_tokens);
@@ -1566,8 +1553,7 @@ const codex: Reviewer = {
 			line(line) {
 				const event = json(line);
 				if (event === undefined) return;
-				if (event.type === "error" && /^Reconnecting\.\.\. \d+\/\d+/.test(text(event.message) ?? ""))
-					retried = true;
+				if (event.type === "error" && /^Reconnecting\.\.\. \d+\/\d+/.test(text(event.message) ?? "")) retried = true;
 				const item = record(event.item);
 				if (event.type === "thread.started") session = text(event.thread_id) ?? session;
 				// A turn may narrate before its last message, which holds the answer.
@@ -1732,9 +1718,7 @@ export function codexFlags(context: Context): string[] {
 		"-c",
 		`model_reasoning_effort=${JSON.stringify(context.effort)}`,
 		// Codex ignores the user's config here and no longer reads OPENAI_BASE_URL itself.
-		...(context.codexRoute?.gateway
-			? ["-c", `openai_base_url=${JSON.stringify(context.codexRoute.gateway.url)}`]
-			: []),
+		...(context.codexRoute?.gateway ? ["-c", `openai_base_url=${JSON.stringify(context.codexRoute.gateway.url)}`] : []),
 		...(context.codexRoute?.provider?.flags ?? []),
 	];
 }
@@ -1746,11 +1730,7 @@ const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 function inlineToml(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.map(inlineToml).join(",")}]`;
 	// A parsed table has no prototype; a date has Date's, so it falls through.
-	if (
-		typeof value === "object" &&
-		value !== null &&
-		[null, Object.prototype].includes(Object.getPrototypeOf(value))
-	) {
+	if (typeof value === "object" && value !== null && [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
 		const entries = Object.entries(value).map(
 			([key, item]) => `${BARE_KEY.test(key) ? key : JSON.stringify(key)}=${inlineToml(item)}`,
 		);
@@ -1802,11 +1782,7 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 		throw error;
 	}
 	const unsupported = (why: string) =>
-		new ReviewerUnavailableError(
-			"codex",
-			"not supported",
-			`quest review cannot carry routing from ${file}: ${why}`,
-		);
+		new ReviewerUnavailableError("codex", "not supported", `quest review cannot carry routing from ${file}: ${why}`);
 	let selection: CodexSelection;
 	try {
 		selection = codexSelection(parseToml(source));
@@ -1867,11 +1843,7 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 				throw unsupported(`${at}.auth.command is not on PATH`);
 			}
 		const args = Array.isArray(auth.args) ? auth.args : [];
-		for (const path of [
-			cwd,
-			program,
-			...args.map((arg) => (typeof arg === "string" ? resolve(cwd, arg) : undefined)),
-		])
+		for (const path of [cwd, program, ...args.map((arg) => (typeof arg === "string" ? resolve(cwd, arg) : undefined))])
 			if (path !== undefined && inside(path, root))
 				throw unsupported(`${at}.auth runs or reads ${path}, inside the checkout under review`);
 	}
@@ -2121,10 +2093,9 @@ function agySettings(dir: string, env: NodeJS.ProcessEnv): string {
 				"execute_url(*)",
 				"download_url(*)",
 				"mcp(*)",
-				...[
-					join(dir, AGY_SETTINGS),
-					...beside(dir, home ? HOME_CREDENTIALS.map((name) => join(home, name)) : []),
-				].map((path) => `read_file(${path})`),
+				...[join(dir, AGY_SETTINGS), ...beside(dir, home ? HOME_CREDENTIALS.map((name) => join(home, name)) : [])].map(
+					(path) => `read_file(${path})`,
+				),
 			],
 		},
 	});
@@ -2366,7 +2337,7 @@ function needsEscape(file: string): boolean {
 	try {
 		const chunk = Buffer.alloc(1 << 20);
 		const decoder = new TextDecoder("utf-8", { fatal: true });
-		for (let read; (read = readSync(input, chunk)) > 0;) {
+		for (let read = readSync(input, chunk); read > 0; read = readSync(input, chunk)) {
 			const slice = chunk.subarray(0, read);
 			if (slice.includes(0)) return true;
 			try {
@@ -2398,7 +2369,7 @@ function escapeFile(from: string, to: string): { size: number; endsWithNewline: 
 		const output = openSync(to, "wx", 0o600);
 		try {
 			const chunk = Buffer.alloc(1 << 20);
-			for (let read; (read = readSync(input, chunk)) > 0;) {
+			for (let read = readSync(input, chunk); read > 0; read = readSync(input, chunk)) {
 				const out = escaped(chunk.subarray(0, read));
 				if (out.length > 0) {
 					writeSync(output, out);
@@ -2616,11 +2587,7 @@ const agy: Reviewer = {
 				const usage = record(step?.usage);
 				if (usage !== undefined) steps.set(step!.step_index, usage);
 				const path = text(record(record(step?.tool_info)?.parameters)?.Path);
-				if (
-					step?.tool_name === "read_file" &&
-					path !== undefined &&
-					(step.state === "DONE" || step.state === "ERROR")
-				)
+				if (step?.tool_name === "read_file" && path !== undefined && (step.state === "DONE" || step.state === "ERROR"))
 					reads.push({ path, read: step.state === "DONE" });
 			},
 			reply(code, stderr) {
@@ -2886,9 +2853,7 @@ const names = (list: string[]) => list.join(" and ");
 function profile(reviewer: Asker, env: NodeJS.ProcessEnv): string {
 	if (reviewer.profile === undefined) return "";
 	const dir = env[reviewer.profile];
-	return dir
-		? ` to the profile ${reviewer.profile}=${dir}`
-		: ` to its default profile (${reviewer.profile} is unset)`;
+	return dir ? ` to the profile ${reviewer.profile}=${dir}` : ` to its default profile (${reviewer.profile} is unset)`;
 }
 
 /** The variables among `names` that `env` sets, with their values. */
@@ -3116,9 +3081,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: str
 	const deadline = new AbortController();
 	const signal = cli.signal ? AbortSignal.any([cli.signal, deadline.signal]) : deadline.signal;
 	const expire = (reason: string) =>
-		deadline.abort(
-			new ReviewerUnavailableError(cli.harness, reason, `${cli.harness} ${reason} in the ${phase} phase`),
-		);
+		deadline.abort(new ReviewerUnavailableError(cli.harness, reason, `${cli.harness} ${reason} in the ${phase} phase`));
 	const idle = setTimeout(() => expire("idle timeout after 10 minutes"), 10 * 60_000);
 	const limit = setTimeout(() => expire("turn timeout after 20 minutes"), 20 * 60_000);
 	try {
@@ -3267,8 +3230,7 @@ export class UnreviewedError extends Error {
 		rationale: unknown,
 	) {
 		const said = typeof rationale === "string" ? flat(rationale) : "";
-		const quoted =
-			said.length > UNREVIEWED_RATIONALE ? `${said.slice(0, UNREVIEWED_RATIONALE - 1).trimEnd()}…` : said;
+		const quoted = said.length > UNREVIEWED_RATIONALE ? `${said.slice(0, UNREVIEWED_RATIONALE - 1).trimEnd()}…` : said;
 		super(`no completed verdict (${reason})${quoted ? `: ${quoted}` : ""}`);
 		this.rationale = quoted;
 	}
@@ -3660,9 +3622,7 @@ function earlierList(earlier: Finding[], first: number): string {
 function pastParts(past: Past[]): string[] {
 	if (past.length === 0) return [];
 	const label = (f: Past) =>
-		f.disposition === "accepted"
-			? `accepted (${f.by === "advisor" ? "by advisor" : "by maintainer"})`
-			: f.disposition;
+		f.disposition === "accepted" ? `accepted (${f.by === "advisor" ? "by advisor" : "by maintainer"})` : f.disposition;
 	const list = past.map((f) => `- ${label(f)} ${located(f)} ${f.title}: ${flat(f.reason)}`).join("\n");
 	return [
 		"Earlier rounds on this branch, from any reviewer, settled the findings below without a fix: the author refuted " +
@@ -3913,7 +3873,7 @@ export function reportPrompt(head: string, earlier: Finding[] = [], first = 1): 
 export function repairPrompt(error: string, schema: object, earlier: number, first = 1): string {
 	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
 	return [
-		"Your last reply does not match the response schema:\n\n" + `<validation-error>\n${error}\n</validation-error>`,
+		`Your last reply does not match the response schema:\n\n<validation-error>\n${error}\n</validation-error>`,
 		CONFIRM_PRIOR,
 		"Read no files, run no commands, and do not review again. Preserve any refusal or inability to review. Report as JSON " +
 			"matching exactly this schema, with its field names as given:\n\n" +
@@ -4100,7 +4060,7 @@ export async function fetchPull(root: string, pull: NonNullable<ReviewOptions["s
 	const { remote, branch } = parseBase(root, pull.ref);
 	git(root, ["check-ref-format", `refs/heads/${branch}`]);
 	const pin = `refs/quest/fetch/${process.pid}-${randomUUID()}`;
-	const flags = Object.entries(NO_HOOKS).flatMap(([key, value]) => ["-c", key + "=" + value]);
+	const flags = Object.entries(NO_HOOKS).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
 	const local = (...args: string[]) => git(root, [...flags, ...args]);
 	try {
 		await remoteGit(
@@ -4214,7 +4174,7 @@ const pullKey = (pull: PostedOn) => `pr:${pull.repository}#${pull.number}`;
 /** The most recent checkout review on a branch, even after its PR opened. */
 export function sessionFile(common: string, branch: string, own = false) {
 	const path = sessionPath(common, branch, own);
-	const last = load(path + ".last");
+	const last = load(`${path}.last`);
 	return typeof last === "string" ? sessionPath(common, last, own) : path;
 }
 
@@ -4248,9 +4208,9 @@ function reviewState(
 			save(owner ? sessionPath(common, pullKey(owner), own) : local, state);
 			if (isolated) return;
 			if (owner) {
-				save(local + ".last", pullKey(owner));
+				save(`${local}.last`, pullKey(owner));
 				if (last === local && saved && saved !== exact) rmSync(local, { force: true });
-			} else rmSync(local + ".last", { force: true });
+			} else rmSync(`${local}.last`, { force: true });
 		},
 	};
 }
@@ -4260,8 +4220,7 @@ function load(path: string): unknown {
 		return JSON.parse(readFileSync(path, "utf8"));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		if (error instanceof SyntaxError)
-			throw new ReviewInputError("the saved review sessions are not JSON; pass --new");
+		if (error instanceof SyntaxError) throw new ReviewInputError("the saved review sessions are not JSON; pass --new");
 		throw error;
 	}
 }
@@ -4329,8 +4288,7 @@ export function parseState(value: unknown): State {
 				typeof tally.fixed === "number" &&
 				typeof tally.refuted === "number" &&
 				SEVERITIES.every((severity) => typeof tally.findings?.[severity] === "number") &&
-				(tally.first === undefined ||
-					SEVERITIES.every((severity) => typeof tally.first?.[severity] === "number")),
+				(tally.first === undefined || SEVERITIES.every((severity) => typeof tally.first?.[severity] === "number")),
 		) &&
 		state.sessions.every(
 			(session) =>
@@ -4347,8 +4305,7 @@ export function parseState(value: unknown): State {
 				session.rounds.length > 0 &&
 				session.rounds.every(
 					(round) =>
-						Array.isArray(round?.findings) &&
-						(round.accepted === undefined || typeof round.accepted === "string"),
+						Array.isArray(round?.findings) && (round.accepted === undefined || typeof round.accepted === "string"),
 				) &&
 				typeof session.last === "object" &&
 				session.last !== null &&
@@ -4401,8 +4358,7 @@ export function parseState(value: unknown): State {
 				state.checkpoint.afkTurns.every((id) => typeof id === "string") &&
 				Array.isArray(state.checkpoint.lockedTurns) &&
 				state.checkpoint.lockedTurns.every((id) => typeof id === "string") &&
-				(state.checkpoint.unlockedUntilRound === null ||
-					Number.isInteger(state.checkpoint.unlockedUntilRound)) &&
+				(state.checkpoint.unlockedUntilRound === null || Number.isInteger(state.checkpoint.unlockedUntilRound)) &&
 				Array.isArray(state.checkpoint.seen) &&
 				state.checkpoint.seen.every((id) => typeof id === "string") &&
 				state.checkpoint.scores != null &&
@@ -4703,8 +4659,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: options.fetched
 			? { ref: options.base, sha: trackedBase(root, options.base) }
 			: await fetchBase(root, options.base);
-	const run = (worktreeRoot: string, env = deps.env) =>
-		reviewHead(options, { ...deps, env }, root, worktreeRoot, base);
+	const run = (worktreeRoot: string, env = deps.env) => reviewHead(options, { ...deps, env }, root, worktreeRoot, base);
 	return target && options.accept === undefined ? detachedReview(root, target.head, deps.env, run) : run(root);
 }
 
@@ -4739,10 +4694,7 @@ async function reviewHead(
 	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
 	// Writers only avoid a model that some writer outranks, so a run whose candidates (the size's lists and a named
 	// --model) hold none skips the transcript and Kixel Quest reads.
-	const candidates = [
-		...Object.values(REVIEWS).flatMap((ladder) => ladder.models.map((e) => e.model)),
-		options.model,
-	];
+	const candidates = [...Object.values(REVIEWS).flatMap((ladder) => ladder.models.map((e) => e.model)), options.model];
 	const writers =
 		(options.exclude ?? []).length > 0 ||
 		options.accept !== undefined ||
@@ -4967,14 +4919,9 @@ async function reviewHead(
 		let original: Reviewed["moved"];
 		if (moved) {
 			if (!author) throw new ReviewInputError(`cannot verify writer access for the PR author; ${retry}`);
-			if (!author.writer)
-				throw new ReviewInputError(`a contributor's new head needs its own security pass; ${retry}`);
-			if (
-				accepting.some(({ given: old }) => old.instructions !== given.instructions || old.rules !== given.rules)
-			)
-				throw new ReviewInputError(
-					`the review rules, diff settings, base instructions or REVIEW.md changed; ${retry}`,
-				);
+			if (!author.writer) throw new ReviewInputError(`a contributor's new head needs its own security pass; ${retry}`);
+			if (accepting.some(({ given: old }) => old.instructions !== given.instructions || old.rules !== given.rules))
+				throw new ReviewInputError(`the review rules, diff settings, base instructions or REVIEW.md changed; ${retry}`);
 			if (
 				!present(root, reviewedHead) ||
 				!present(root, from) ||
@@ -5102,9 +5049,7 @@ async function reviewHead(
 			recorded: (at, reviewed) => {
 				flagged = reviewed.decisions ?? [];
 				const stored =
-					at === null
-						? sessions
-						: sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
+					at === null ? sessions : sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
 				for (const each of handBacks) each.accepted = options.accept!;
 				saveState(
@@ -5244,9 +5189,7 @@ async function reviewHead(
 					const seated = seat();
 					const reviewer = seated.find(
 						(each) =>
-							!planned.seats.some(
-								(current) => current !== failedSeat && sameModel(current.reviewer.model, each.model),
-							),
+							!planned.seats.some((current) => current !== failedSeat && sameModel(current.reviewer.model, each.model)),
 					);
 					if (reviewer === undefined) throw new ReviewOutageError(level, skipped, messages);
 					const failedRound = failedSeat.session?.rounds.at(-1);
@@ -5476,8 +5419,7 @@ async function reviewHead(
 				afkTurns: [...new Set([...gate.afkTurns, ...gate.lockedTurns])],
 				hardTurns: gate.lockedTurns,
 			};
-		if (committed !== undefined)
-			return { ...(gate.lockedTurns.length > 0 ? unlock(gate, false) : gate), scores: {} };
+		if (committed !== undefined) return { ...(gate.lockedTurns.length > 0 ? unlock(gate, false) : gate), scores: {} };
 		if (trigger === "stall" && (tiebreak?.verdict === "keep" || tiebreak?.verdict === "revise"))
 			return { ...gate, lockedTurns: [], unlockedUntilRound: round + 2 };
 		return gate;
@@ -5703,9 +5645,7 @@ function closeRuled(seated: Seated, tiebreak: Tiebreak, r: number): Seated {
 	const round: Round = { ...seated.round, closed: [...(seated.round.closed ?? []), ...closing] };
 	const saved = seated.session.rounds;
 	// A replay displays accepted findings, but its response list is already empty. Never rebuild it from the post.
-	const rounds = round.unchanged
-		? saved
-		: [...saved.slice(0, -1), { ...saved.at(-1)!, findings: openFindings(round) }];
+	const rounds = round.unchanged ? saved : [...saved.slice(0, -1), { ...saved.at(-1)!, findings: openFindings(round) }];
 	return { round, session: { ...seated.session, rounds, last: round } };
 }
 
@@ -5968,12 +5908,7 @@ async function crossCheck(
 			schema: third ? THIRD_SCHEMA : TIEBREAK_SCHEMA,
 			prompt: tiebreakPrompt({
 				context,
-				commits: git(root, [
-					"log",
-					"--reverse",
-					`--format=${commitFormat}`,
-					`${change.mergeBase}..${change.head}`,
-				]),
+				commits: git(root, ["log", "--reverse", `--format=${commitFormat}`, `${change.mergeBase}..${change.head}`]),
 				quest: questOf(root, shared.base.sha, shared.branch),
 				disputes,
 				agreed,
@@ -6064,9 +5999,7 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 	// session settles the open findings of the reviewer it replaces, by their numbers, so they are never dropped
 	// unanswered.
 	const replaced =
-		auto && seats[0]!.session === undefined
-			? unsettled(unseated()).find((each) => each.seat === undefined)
-			: undefined;
+		auto && seats[0]!.session === undefined ? unsettled(unseated()).find((each) => each.seat === undefined) : undefined;
 	if (replaced !== undefined) seats[0] = { ...seats[0]!, ...seated(replaced) };
 	// Each other seat continues its session, which a new model in it starts over, settling the earlier one's findings.
 	for (const [i, reviewer] of extra.entries()) {
@@ -6101,7 +6034,10 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 			"--responses answers a previous round, and each reviewer of this run has none to resume",
 		);
 	}
-	const settling = seats.reduce((sum, seat) => sum + (seat.session?.rounds.at(-1)!.findings.length ?? 0), 0);
+	const settling = seats.reduce(
+		(sum, seat) => sum + (seat.session ? seat.session.rounds.at(-1)!.findings.length : 0),
+		0,
+	);
 	if (settling > 0 && responses === undefined) {
 		throw new ReviewInputError(
 			`the last round reported ${settling} finding(s); pass --responses with a fix or refutation for each`,
@@ -6152,8 +6088,7 @@ async function runSeats(
 		const [first] = (await runSeats(shared, [pick], responses, stop, replace)) as [Seated];
 		// Codex can decline mid-turn to Neon, and a finding needs Claude's cross-check, so either runs Claude too.
 		const { reviewer, findings, unchanged } = first.round;
-		if (reviewer === "codex" && findings.length === 0 && !(unchanged && alone))
-			return [first, carry(second.session!)];
+		if (reviewer === "codex" && findings.length === 0 && !(unchanged && alone)) return [first, carry(second.session!)];
 		return [first, ...(await runSeats(shared, [second], responses, stop, replace))];
 	}
 
@@ -6187,7 +6122,8 @@ async function runSeats(
 				for (;;) {
 					try {
 						return await reviewWith({ ...shared, signal, ready }, current, responses, retryBudget);
-					} catch (error: unknown) {
+					} catch (caught: unknown) {
+						let error = caught;
 						// The seats it stops may reject with this same error, which must keep naming the seat that failed.
 						if (controller.signal.aborted) throw error;
 						if (error instanceof UnreviewedError && error.reason === "reviewed=false")
@@ -6472,8 +6408,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 				const retry = error instanceof ReviewLimitError ? error.retry : null;
 				if (retry === null) throw error;
 				retryBudget.limitedAt ??= Date.now();
-				if (retryBudget.retries >= SHORT_RETRIES || retry - retryBudget.limitedAt > SHORT_RETRY_BUDGET_MS)
-					throw error;
+				if (retryBudget.retries >= SHORT_RETRIES || retry - retryBudget.limitedAt > SHORT_RETRY_BUDGET_MS) throw error;
 				retryBudget.retries++;
 				// The failed attempt may have spent tokens, which the retry's own session would otherwise drop.
 				// `turn` sets these, which the narrowing from clearing them above misses.
@@ -6516,9 +6451,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		} else prompt = reviewPrompt(opening.full, "schema");
 		const reply = await step(
 			() =>
-				session === undefined
-					? reviewer.ask(context, randomUUID(), prompt)
-					: reviewer.resume(context, session, prompt),
+				session === undefined ? reviewer.ask(context, randomUUID(), prompt) : reviewer.resume(context, session, prompt),
 			"findings",
 		);
 		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
@@ -6546,8 +6479,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		}
 	} catch (error) {
 		failedLimited = error instanceof ReviewLimitError;
-		if (error instanceof UnreviewedError)
-			error.message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
+		if (error instanceof UnreviewedError) error.message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
 		throw error;
 	} finally {
 		if (context.isolatedDir?.path !== undefined) rmSync(context.isolatedDir.path, { recursive: true, force: true });
@@ -6874,7 +6806,8 @@ export function nextStep(
 	if (tiebreak && revises(tiebreak.verdict) && tiebreak.body === undefined && !checkpoint) {
 		const ruling = {
 			revise: "recommends revising this PR",
-			split: "ruled `split`: land the settled part here, rewrite the quest to what remains (or file an issue for it on a branch without a quest), and post the ruling in the PR's `Design change:` comment",
+			split:
+				"ruled `split`: land the settled part here, rewrite the quest to what remains (or file an issue for it on a branch without a quest), and post the ruling in the PR's `Design change:` comment",
 			redesign: "ruled `redesign`",
 		}[tiebreak.verdict as "revise" | "split" | "redesign"];
 		return `next revise: the advisor ${ruling} (${tiebreak.recommendation}): ${flat(tiebreak.rationale ?? "")} — apply its recommendation and steps directly (record \`Advisor:\` in PR \`## Decisions\`), commit, rerun affected checks, push, and run the next review round (\`--new\` if changing approach, or \`--responses\` for open findings)`;

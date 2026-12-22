@@ -2,11 +2,10 @@
 // the queue moved on landing still reads as reviewed.
 
 import { beforeAll, expect, test } from "bun:test";
-
+import { merges } from "../dashboards/outcomes";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { merges } from "../dashboards/outcomes";
-import { DAY, breakage, admit, iso, pull, repositoryId, reviewRun, sha } from "./seed";
+import { admit, breakage, DAY, iso, pull, repositoryId, reviewRun, sha } from "./seed";
 
 const repository = "example/coverage";
 let db: Connection;

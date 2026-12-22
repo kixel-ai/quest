@@ -1,5 +1,5 @@
-import type { Seat } from "./breakage";
 import { parser } from "@kixel-ai/quest-protocol/parse";
+import type { Seat } from "./breakage";
 import { ROLES, type Role } from "./record";
 import { sectionItems } from "./review";
 

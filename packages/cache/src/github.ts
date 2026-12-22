@@ -35,7 +35,7 @@ export async function rulesets(env: Env, { owner, claims }: Job): Promise<Rulese
 		},
 		async all<T>(path: string): Promise<{ items: T[] }> {
 			const items: T[] = [];
-			for (let next: string | null = path; next !== null;) {
+			for (let next: string | null = path; next !== null; ) {
 				const res: Response = await request(next);
 				const page = await res.json<T[]>();
 				if (!Array.isArray(page)) throw new Error("GitHub returned no ruleset list");

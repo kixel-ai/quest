@@ -9,7 +9,7 @@ import { Unreadable, unzip } from "@kixel-ai/quest-github/artifact";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import { tryGit } from "../../cli/src/land";
 import { save } from "./land-daemon";
-import { fetched, type Filing, fileCommit, firstMilestone, mergeBranch, type RedContext } from "./land-watch-red";
+import { type Filing, fetched, fileCommit, firstMilestone, mergeBranch, type RedContext } from "./land-watch-red";
 
 /** What a landing check's artifact says of the landing it ran on. */
 export const LANDING_OUTCOMES = ["pass", "accepted", "regression", "measurement_failure"] as const;
@@ -217,17 +217,7 @@ export async function scanLanding(
 			for (const run of runs) {
 				const key = `${check.name}:${Number(run.id)}:${Number(run.run_attempt ?? 1)}`;
 				if (key in landing.handled) continue;
-				const line = await readRun(
-					github,
-					repository,
-					base,
-					context.root,
-					landing,
-					milestone,
-					check,
-					run,
-					open,
-				);
+				const line = await readRun(github, repository, base, context.root, landing, milestone, check, run, open);
 				if (line) output.push(line);
 				landing.handled[key] = string(run.created_at);
 				saveLanding(state, landing);

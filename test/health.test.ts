@@ -27,9 +27,6 @@ test("runawaySessionSignal fails open for missing or malformed telemetry configu
 		throw new Error("offline");
 	}) as typeof fetch;
 	expect(
-		await runawaySessionSignal(
-			{ QUEST_INGEST_URL: "https://health.example", QUEST_QUERY_TOKEN: "secret" },
-			fetcher,
-		),
+		await runawaySessionSignal({ QUEST_INGEST_URL: "https://health.example", QUEST_QUERY_TOKEN: "secret" }, fetcher),
 	).toBeNull();
 });

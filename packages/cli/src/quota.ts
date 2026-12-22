@@ -4,11 +4,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel-ai/quest-core";
+import { parseQuota, QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload } from "@kixel-ai/quest-core";
 import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { gitHubRequests, REQUEST_HOUR } from "./github-requests";
 import { refusal, refuse, stateDirectory, writeFailure } from "./send";
-import { ingestTarget, telemetryToken, telemetryRecovery } from "./tokens";
+import { ingestTarget, telemetryRecovery, telemetryToken } from "./tokens";
 
 /** What sampling and posting need. */
 export interface QuotaDependencies {
@@ -62,7 +62,7 @@ function expire(deps: QuotaDependencies): string[] {
 		const queue = join(root, destination, "pending");
 		if (!existsSync(queue)) continue;
 		for (const name of readdirSync(queue)) {
-			const at = Number.parseInt(name);
+			const at = Number.parseInt(name, 10);
 			if (at * 1000 >= deps.now() - QUOTA_AGE) continue;
 			rmSync(join(queue, name), { force: true });
 			lines.push(`dropped the quota sample ${name}, older than a week`);
@@ -80,7 +80,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const target = ingestTarget(env);
 	if (!target) return [];
 	const { token } = target;
-	const url = target.url + "/ingest";
+	const url = `${target.url}/ingest`;
 	const lines = expire(deps);
 	if (existsSync(refusal(env, url, token))) return lines;
 	const queue = join(directory(env, url), "pending");
@@ -105,9 +105,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 				writeFileSync(join(queue, `${dated}.requests.json`), JSON.stringify(upload));
 			}
 		} catch (error) {
-			lines.push(
-				`could not queue GitHub request count: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			lines.push(`could not queue GitHub request count: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		// A quota probe failure skips the headroom sample for this hour.
 		writeFileSync(lastPath(env, url), String(now));
@@ -121,7 +119,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	if (deps.now() < (readInstant(nextPath(env, url)) ?? 0)) return lines;
 	const files = readdirSync(queue)
 		.filter((name) => name.endsWith(".json"))
-		.sort((a, b) => Number.parseInt(a) - Number.parseInt(b) || a.localeCompare(b));
+		.sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10) || a.localeCompare(b));
 	for (const name of files) {
 		const path = join(queue, name);
 		let upload: QuotaUpload;
@@ -129,9 +127,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			upload = parseQuota(JSON.parse(readFileSync(path, "utf8")), deps.now());
 		} catch (error) {
 			rmSync(path, { force: true });
-			lines.push(
-				`dropped the queued quota sample ${name}: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			lines.push(`dropped the queued quota sample ${name}: ${error instanceof Error ? error.message : String(error)}`);
 			continue;
 		}
 		let response: Response;
@@ -173,8 +169,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			);
 		} else {
 			const after = Number(response.headers.get("retry-after"));
-			if (Number.isFinite(after) && after > 0)
-				writeFileSync(nextPath(env, url), String(deps.now() + after * 1000));
+			if (Number.isFinite(after) && after > 0) writeFileSync(nextPath(env, url), String(deps.now() + after * 1000));
 			lines.push(`${url}/quota answered ${response.status}, so quota samples stay queued`);
 			break;
 		}

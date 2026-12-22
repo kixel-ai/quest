@@ -1,22 +1,21 @@
 // Repository identity end to end: signed merges, App membership and rename deliveries through /webhooks/github, host
 // reports through /ingest/records, and the views reading them.
 
-import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash, createHmac } from "node:crypto";
 
 import { INGEST } from "@kixel-ai/quest-core";
-
+import type { ObjectValue } from "@kixel-ai/quest-github/client";
+import { parameters, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { override } from "../src/breakage-override";
 import { lookups } from "../src/culprits";
-import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
-import type { ObjectValue } from "@kixel-ai/quest-github/client";
 import { refEvents } from "../src/refs";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
-import { parameters, queries } from "../dashboards/queries";
 import { sharedClickHouse } from "./clickhouse";
-import { DAY, breakage, finding, iso, pull, round, session, sha, snapshot } from "./seed";
+import { breakage, DAY, finding, iso, pull, round, session, sha, snapshot } from "./seed";
 
 let db: Connection;
 let reader: Connection;
@@ -95,7 +94,7 @@ async function deliver(event: string, payload: object, id = `d${++deliveries}`, 
 		headers: {
 			"x-github-delivery": id,
 			"x-github-event": event,
-			"x-hub-signature-256": "sha256=" + createHmac("sha256", "secret").update(bytes).digest("hex"),
+			"x-hub-signature-256": `sha256=${createHmac("sha256", "secret").update(bytes).digest("hex")}`,
 		},
 	});
 	expect(response.status).toBe(status);
@@ -510,15 +509,13 @@ test("a PR, quest branch, tree and landing keep one row by ID across a rename, a
 			at: iso(now - 4 * DAY),
 		},
 	]);
-	expect(await rows(db, "SELECT number FROM pulls FINAL WHERE repository_id = " + ID.a + " AND number = 41")).toEqual(
-		[{ number: 41 }],
-	);
+	expect(await rows(db, `SELECT number FROM pulls FINAL WHERE repository_id = ${ID.a} AND number = 41`)).toEqual([
+		{ number: 41 },
+	]);
 	expect(
-		await rows(
-			db,
-			"SELECT repository, repository_id, number FROM v_landed WHERE number IN (41, 42) ORDER BY number",
-			{ output_format_json_quote_64bit_integers: "0" },
-		),
+		await rows(db, "SELECT repository, repository_id, number FROM v_landed WHERE number IN (41, 42) ORDER BY number", {
+			output_format_json_quote_64bit_integers: "0",
+		}),
 	).toEqual([
 		{ repository: "kq/renamed", repository_id: ID.a, number: 41 },
 		{ repository: "kq/renamed", repository_id: ID.a, number: 42 },
@@ -563,13 +560,9 @@ test("a PR, quest branch, tree and landing keep one row by ID across a rename, a
 	);
 	expect(tips).toBe(1);
 	expect(
-		await rows(
-			db,
-			"SELECT repository, deleted, version FROM claim_branches FINAL WHERE head_ref = 'quest/survives'",
-			{
-				output_format_json_quote_64bit_integers: "0",
-			},
-		),
+		await rows(db, "SELECT repository, deleted, version FROM claim_branches FINAL WHERE head_ref = 'quest/survives'", {
+			output_format_json_quote_64bit_integers: "0",
+		}),
 	).toEqual([{ repository: "kq/renamed", deleted: true, version: 3 }]);
 
 	// A quest branch observed under kq/a, which the queue landed there, while its closed PR's row is under kq/renamed.
@@ -609,9 +602,9 @@ test("a PR, quest branch, tree and landing keep one row by ID across a rename, a
 			updated_at: iso(now - DAY),
 		}),
 	]);
-	expect(
-		await rows(db, "SELECT quest FROM v_claims WHERE quest IN ('quest/branchy.md', 'quest/survives.md')"),
-	).toEqual([]);
+	expect(await rows(db, "SELECT quest FROM v_claims WHERE quest IN ('quest/branchy.md', 'quest/survives.md')")).toEqual(
+		[],
+	);
 
 	// ID.a's last tree was pushed under kq/a before the rename; a PR opened since under kq/renamed claims its quest.
 	// ID.reuser then pushes its own tree under kq/a, whose same-path quest ID.a's PR 44 must not claim.
@@ -736,10 +729,7 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 		),
 	);
 	const references = () =>
-		rows(
-			db,
-			"SELECT repository, repository_id, state FROM v_breakage_references WHERE fix = 21 ORDER BY repository",
-		);
+		rows(db, "SELECT repository, repository_id, state FROM v_breakage_references WHERE fix = 21 ORDER BY repository");
 	const listed = () =>
 		rows(
 			db,
@@ -1146,9 +1136,7 @@ test("a transfer records its former name only while GitHub still serves it as th
 
 test("a transfer whose former-name lookup fails still records its current name and admission, then fails for a redelivery", async () => {
 	const transferred = now - DAY;
-	installations
-		.get(1)!
-		.repositories.set(ID.unlooked, { id: ID.unlooked, full_name: "kq/unlooked", created_at: null });
+	installations.get(1)!.repositories.set(ID.unlooked, { id: ID.unlooked, full_name: "kq/unlooked", created_at: null });
 	unavailable.add("outside/unlooked");
 	try {
 		await deliver(
@@ -1191,9 +1179,9 @@ test("a session imported before named_at existed reads it at its entry's own tim
 			ingested_at: "1926-03-05T00:00:00.000Z",
 		}),
 	]);
-	expect(
-		await rows(db, "SELECT toString(named_at) AS named_at FROM sessions FINAL WHERE session = 'century'"),
-	).toEqual([{ named_at: "2026-03-05 00:00:00.000" }]);
+	expect(await rows(db, "SELECT toString(named_at) AS named_at FROM sessions FINAL WHERE session = 'century'")).toEqual(
+		[{ named_at: "2026-03-05 00:00:00.000" }],
+	);
 });
 
 /**
@@ -1241,11 +1229,7 @@ test("a repository whose last name another took shows apart, and a reposted roun
 		pull({ repository: "kq/gone", repository_id: ID.taker, number: 61 }),
 	]);
 	expect(
-		await rows(
-			db,
-			"SELECT repository, repository_id FROM v_pulls WHERE number = 61 ORDER BY repository_id",
-			numbers,
-		),
+		await rows(db, "SELECT repository, repository_id FROM v_pulls WHERE number = 61 ORDER BY repository_id", numbers),
 	).toEqual([
 		{ repository: `kq/gone (id ${ID.gone})`, repository_id: ID.gone },
 		{ repository: "kq/gone", repository_id: ID.taker },
@@ -1344,7 +1328,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		"sessions",
 		[ID.hop, ID.hopper, 0].map((id, i) =>
 			session({
-				session: "spend-" + i,
+				session: `spend-${i}`,
 				repository: "kq/hop",
 				repository_id: id,
 				named_at: iso(now - 4 * DAY),
@@ -1712,10 +1696,7 @@ test("replacing an incident suppresses the bare attribution it previously absorb
 		}),
 	]);
 	const listed = () =>
-		rows(
-			db,
-			`SELECT incident, culprit, fix FROM v_escaped_bugs WHERE culprit_repository_id = 1712 ORDER BY incident`,
-		);
+		rows(db, `SELECT incident, culprit, fix FROM v_escaped_bugs WHERE culprit_repository_id = 1712 ORDER BY incident`);
 	const costs = () =>
 		rows(db, `SELECT number, fix_cost FROM v_pr_cost WHERE repository_id = 1712 AND fix_cost > 0 ORDER BY number`);
 	const source = { incident: "source", culprit: 1, fix: 9 };

@@ -1,17 +1,17 @@
-import { test, expect, setSystemTime } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync, writeFileSync, unlinkSync, chmodSync, mkdirSync, renameSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Snapshot } from "@moq/json";
 import { type Origin, Path } from "@moq/net";
-import { parseHostSnapshot, type HostSnapshot } from "../packages/protocol/src/host";
-import golden from "../packages/protocol/test/host.json";
 import { hostConfig, readGrant } from "../packages/cli/src/host/config";
-import { sampler } from "../packages/cli/src/host/sample";
 import { Metrics } from "../packages/cli/src/host/exporter";
-import { psi, workload, mount } from "../packages/cli/src/host/native";
+import { mount, psi, workload } from "../packages/cli/src/host/native";
+import { sampler } from "../packages/cli/src/host/sample";
+import { type HostSnapshot, parseHostSnapshot } from "../packages/protocol/src/host";
+import golden from "../packages/protocol/test/host.json";
 import { endpoint } from "./host-relay";
 import { onTestEnd, tempDir } from "./teardown";
 
@@ -48,11 +48,11 @@ test("strict config and single-project grant", () => {
 	const input = { host: "build", relay: "https://example.org/project", grant: path };
 	const config = hostConfig(input);
 	expect(() => readGrant(config)).toThrow();
-	for (const publication of ["hosts/other", "hosts/**", scope + "/**/**", ""]) {
+	for (const publication of ["hosts/other", "hosts/**", `${scope}/**/**`, ""]) {
 		grant(path, 2000000000, publication);
 		expect(() => readGrant(config)).toThrow();
 	}
-	for (const publication of [scope, scope + "/**"]) {
+	for (const publication of [scope, `${scope}/**`]) {
 		grant(path, 2000000000, publication);
 		expect(readGrant(config).expires).toBe(2000000000000);
 	}
@@ -63,7 +63,7 @@ test("strict config and single-project grant", () => {
 	for (const patch of [
 		{ other: true },
 		{ host: "a/b" },
-		{ relay: input.relay + "?jwt=test" },
+		{ relay: `${input.relay}?jwt=test` },
 		{ services: [{ id: "test", unit: "a", extra: true }] },
 	])
 		expect(() => hostConfig({ ...input, ...patch })).toThrow();

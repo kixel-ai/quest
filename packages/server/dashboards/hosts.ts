@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import { hostCredential } from "@kixel-ai/quest-core/host-grant";
 import { hostAlias, hostScope } from "@kixel-ai/quest-protocol/host";
 import { parser } from "@kixel-ai/quest-protocol/parse";
-import { SignJWT, importJWK } from "jose";
+import { importJWK, SignJWT } from "jose";
 import { hostRelay } from "../src/host-subscription";
 
 const p = parser("dashboard hosts");

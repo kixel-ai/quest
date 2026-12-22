@@ -1,5 +1,5 @@
-import { generateKeyPairSync } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { landedComment, landedHeads } from "@kixel-ai/quest-github/claims";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
@@ -107,8 +107,7 @@ test("review push grants follow immutable IDs, expire after 15 minutes and never
 		return answer instanceof Response ? answer : Response.json(answer);
 	}) as typeof fetch);
 	const gh = await github(1, privateKey);
-	const check = (now: number, repository = 7, sender = 42) =>
-		gh.canPush({ installation: 5, repository, sender, now });
+	const check = (now: number, repository = 7, sender = 42) => gh.canPush({ installation: 5, repository, sender, now });
 	expect(await check(0)).toBe(true);
 	expect(await check(899_999)).toBe(true);
 	expect(requests).toEqual(["/user/42", "/repositories/7/collaborators/renamed/permission"]);
@@ -142,7 +141,7 @@ test("native membership requires a complete GraphQL result for the same head and
 	});
 	const pulls = [1, 2, 3, 4].map((number) => ({
 		number,
-		node_id: "p" + number,
+		node_id: `p${number}`,
 		state: "open",
 		head: { sha: "head" },
 		base: { ref: "main" },

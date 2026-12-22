@@ -1,13 +1,13 @@
 import { mergedPull } from "@kixel-ai/quest-github/claims";
 import { GitHubReader, object, string } from "@kixel-ai/quest-github/client";
-import { type Connection, exec, rows, insert } from "./clickhouse";
+import { DATABASE } from "../migrate";
+import { type Connection, exec, insert, rows } from "./clickhouse";
 import { fetchTree, github } from "./github";
-import { writeTree } from "./tree";
-import { type Identity, id, identity, observation } from "./repositories";
 import { seedIssues } from "./issues";
 import { releaseEvent, writePins } from "./releases";
+import { type Identity, id, identity, observation } from "./repositories";
+import { writeTree } from "./tree";
 import { pullRow } from "./webhook";
-import { DATABASE } from "../migrate";
 
 /** Snapshot a pushed SHA, preserving the first delivery unless a seed refreshes the tree. */
 export async function snapshot(
@@ -115,12 +115,7 @@ export async function syncTree(repository: string) {
 
 if (import.meta.main) {
 	const [repository] = process.argv.slice(2);
-	if (
-		process.argv.length !== 3 ||
-		repository === undefined ||
-		repository === "--help" ||
-		repository.startsWith("-")
-	) {
+	if (process.argv.length !== 3 || repository === undefined || repository === "--help" || repository.startsWith("-")) {
 		console.error("Usage: kixel-quest-sync-tree <owner/repo>");
 		process.exitCode = 1;
 	} else await syncTree(repository);

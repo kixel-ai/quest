@@ -90,8 +90,7 @@ export class Skill {
 		const fields = new Map<string, string>();
 		for (const line of match[1].split("\n")) {
 			const field = /^(description|guide|skills): (.+)$/.exec(line);
-			if (!field || fields.has(field[1]))
-				throw new Error(`skill ${name} has an unknown frontmatter line: ${line}`);
+			if (!field || fields.has(field[1])) throw new Error(`skill ${name} has an unknown frontmatter line: ${line}`);
 			fields.set(field[1], field[2]);
 		}
 		const list = (key: string) =>

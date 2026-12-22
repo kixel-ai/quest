@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { ReviewOutageError, exportDiff, review, unreadDiffs } from "../packages/cli/src/review";
+import { exportDiff, ReviewOutageError, review, unreadDiffs } from "../packages/cli/src/review";
 import { agyFakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -176,9 +176,7 @@ test("unreadDiffs flags failed diff reads (including file:// URIs), ignores head
 			env: {},
 			workspace: { dir, cwd, diffs: ["diff-1.diff", join("diff-1", "1.diff")] },
 		};
-		expect(unreadDiffs(call, { reads: [{ path: pathToFileURL(diff1).href, read: false }] })).toEqual([
-			"diff-1.diff",
-		]);
+		expect(unreadDiffs(call, { reads: [{ path: pathToFileURL(diff1).href, read: false }] })).toEqual(["diff-1.diff"]);
 		expect(
 			unreadDiffs(call, {
 				reads: [

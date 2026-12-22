@@ -22,7 +22,7 @@ body {
 	margin: 0;
 	background: var(--bg);
 	color: var(--ink);
-	font: 14px/1.42 var(--ui);
+	font: 14px / 1.42 var(--ui);
 	-webkit-font-smoothing: antialiased;
 	font-variant-numeric: tabular-nums;
 }
@@ -814,6 +814,7 @@ details {
 .incident .repo {
 	white-space: normal;
 }
+/* biome-ignore lint/style/noDescendingSpecificity: sets no property the more specific selector above sets */
 .compact td {
 	padding-block: 8px;
 }
@@ -822,6 +823,7 @@ details {
 	grid-template-columns: repeat(3, minmax(0, 1fr));
 	gap: 16px;
 }
+/* biome-ignore lint/style/noDescendingSpecificity: sets no property the more specific selector above sets */
 .sheet,
 .title {
 	overflow-wrap: anywhere;
@@ -831,7 +833,7 @@ details {
 		grid-template-columns: 82px minmax(0, 1fr);
 	}
 	.incident > :last-child {
-		grid-column: 1/-1;
+		grid-column: 1 / -1;
 	}
 	.trends {
 		grid-template-columns: 1fr;
@@ -867,7 +869,7 @@ details {
 	border-inline-end: 0;
 }
 .kpi b {
-	font: 650 24px/1.1 var(--fig);
+	font: 650 24px / 1.1 var(--fig);
 	letter-spacing: -0.03em;
 }
 .trend-card .card-link {
@@ -880,5 +882,5 @@ details {
 	background: color-mix(in srgb, var(--hov) 55%, transparent);
 }
 .trend-card .focusnum {
-	font: 650 22px/1.15 var(--fig);
+	font: 650 22px / 1.15 var(--fig);
 }

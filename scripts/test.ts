@@ -66,18 +66,19 @@ async function liveRun(): Promise<number> {
 }
 
 const teardowns = [...(live ? [] : [await scopes()]), temp()];
+// One failure must not skip the teardowns after it, nor hide another.
+const failed: unknown[] = [];
 let code = 1;
 try {
 	code = !live ? await bunTest(UNIT) : filter ? await bunTest([...LIVE, ...given]) : await liveRun();
-} finally {
-	// One teardown that fails must not skip the rest.
-	const failed: unknown[] = [];
-	for (const teardown of teardowns)
-		try {
-			await teardown?.();
-		} catch (error) {
-			failed.push(error);
-		}
-	if (failed.length) throw new AggregateError(failed, `${failed.length} test teardowns failed`);
+} catch (error) {
+	failed.push(error);
 }
+for (const teardown of teardowns)
+	try {
+		await teardown?.();
+	} catch (error) {
+		failed.push(error);
+	}
+if (failed.length) throw new AggregateError(failed, "the test run or its teardowns failed");
 process.exit(code);

@@ -1,14 +1,12 @@
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
+import { describe, expect, test } from "bun:test";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { describe, expect, test } from "bun:test";
-
-import { REPOSITORY, git, queued, report, queueSetup, questOnPath } from "./land-shared";
-import { GitHub } from "../../github/src/client";
 import { landedComment, mergedPulls } from "../../github/src/claims";
+import { GitHub } from "../../github/src/client";
 import { readRemoval } from "../src/land-recovery";
+import { git, questOnPath, queued, queueSetup, REPOSITORY, report } from "./land-shared";
 
 questOnPath();
 
@@ -71,7 +69,10 @@ describe("the watcher's own queue", () => {
 		await pass();
 		report(forge, "SUCCESS");
 		// The base moves after the queue checked it, as its push token is minted.
-		hooks.token = () => void ((hooks.token = undefined), forge.advance({ "race.txt": "new\n" }));
+		hooks.token = () => {
+			hooks.token = undefined;
+			forge.advance({ "race.txt": "new\n" });
+		};
 		expect(await pass()).toEqual(["rebuilding 1"]);
 		expect(one.merged).toBeFalsy();
 		expect(one.comments).toBeUndefined();
@@ -245,8 +246,7 @@ describe("the watcher's own queue", () => {
 		// GitHub has not caught up on the branch's move when the queue first reads the PR after it.
 		let lagged = false;
 		intercept.push((url) => {
-			if (lagged || !url.endsWith("/graphql") || forge.ref("upstream/project", "refs/heads/topic-1") !== tested)
-				return;
+			if (lagged || !url.endsWith("/graphql") || forge.ref("upstream/project", "refs/heads/topic-1") !== tested) return;
 			lagged = true;
 			forge.lag = 1;
 		});

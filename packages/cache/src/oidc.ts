@@ -31,7 +31,7 @@ function claims(payload: Record<string, unknown>): Claims {
 	if (
 		typeof repository !== "string" ||
 		!/^[a-z0-9-]+\/[a-z0-9._-]+$/i.test(repository) ||
-		/[\/]\.\.?$/.test(repository) ||
+		/[/]\.\.?$/.test(repository) ||
 		!id(repository_id) ||
 		!id(repository_owner_id) ||
 		(repository_visibility !== "public" &&
@@ -65,8 +65,7 @@ const token = oidc.verifier({ audience: oidc.OIDC_AUDIENCE, claims });
  */
 export async function verify(authorization: string | undefined): Promise<Claims | Response> {
 	const bearer = /^Bearer (\S+)$/.exec(authorization ?? "")?.[1];
-	if (bearer === undefined)
-		return json({ error: "expected `Authorization: Bearer <GitHub Actions OIDC token>`" }, 401);
+	if (bearer === undefined) return json({ error: "expected `Authorization: Bearer <GitHub Actions OIDC token>`" }, 401);
 	try {
 		return await token(bearer);
 	} catch (err) {

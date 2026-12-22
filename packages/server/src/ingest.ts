@@ -9,27 +9,25 @@
 // reviews, merges and holds. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
-	INGEST,
-	INGEST_REPOSITORIES,
-	REVIEW_DECISIONS,
-	REVIEW_DECISION_STATUSES,
-	TASK_CACHE_EVENTS_PATH,
 	type FindingOutcome,
 	type HoldUpload,
+	INGEST,
+	INGEST_REPOSITORIES,
 	type IngestKind,
 	type MergeUpload,
 	type OutcomesRefused,
+	REVIEW_DECISION_STATUSES,
+	REVIEW_DECISIONS,
 	type RecordUpload,
 	type ReviewUpload,
+	TASK_CACHE_EVENTS_PATH,
 } from "@kixel-ai/quest-core";
-
-import { type IngestToken, type Sender, bearer, match } from "./auth";
-import { type Connection, insert, rows as query } from "./shared/clickhouse";
-
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
+import { bearer, type IngestToken, match, type Sender } from "./auth";
 import { hostMetrics } from "./host-metrics";
-import { type Claims, Refused, isJwt } from "./oidc";
+import { type Claims, isJwt, Refused } from "./oidc";
 import * as rows from "./rows";
+import { type Connection, insert, rows as query } from "./shared/clickhouse";
 import type { PushCheck } from "./shared/github";
 import { taskCacheEvent } from "./task-cache";
 import { PARSERS } from "./wire";
@@ -102,8 +100,7 @@ const ENDPOINTS: {
 		const upload = PARSERS.reviews(body);
 		const ids = Object.fromEntries(upload.runs.map((run) => [run.repository, upload.repositoryId]));
 		return {
-			rows: (writers) =>
-				rows.reviews(upload, sender, new Date(now).toISOString(), { repositories: ids, writers }),
+			rows: (writers) => rows.reviews(upload, sender, new Date(now).toISOString(), { repositories: ids, writers }),
 			admit: upload,
 		};
 	},
@@ -183,8 +180,7 @@ async function authorize(
 			"Retry-After": "60",
 		});
 	}
-	if (!config.oidc.owners.includes(claims.owner))
-		return refuse(403, `${claims.owner}'s repositories do not post here`);
+	if (!config.oidc.owners.includes(claims.owner)) return refuse(403, `${claims.owner}'s repositories do not post here`);
 	return { kind: "oidc", claims };
 }
 
@@ -374,11 +370,7 @@ export async function handleIngest(request: Request, path: string, config: Inges
 	if (kind === "repositories") {
 		try {
 			if (path === REVIEW_DECISIONS) return await reviewDecisions(request, poster, config);
-			return json(
-				200,
-				{ repositories: [...(await repositories(config.db)).keys()] },
-				{ "Cache-Control": "no-store" },
-			);
+			return json(200, { repositories: [...(await repositories(config.db)).keys()] }, { "Cache-Control": "no-store" });
 		} catch (error) {
 			return unavailable(path, error);
 		}

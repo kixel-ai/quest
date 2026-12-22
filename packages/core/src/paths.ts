@@ -37,8 +37,7 @@ export function protectedReason(paths: readonly string[]): string | null {
 export function patternError(pattern: string): string | null {
 	if (pattern.trim() === "") return "it is empty";
 	if (pattern.startsWith("/")) return "it starts with /, but a pattern is a path from the repository root";
-	if (/[[\]{}\\!\s]/.test(pattern))
-		return "it holds whitespace or one of [ ] { } \\ !, which patterns do not support";
+	if (/[[\]{}\\!\s]/.test(pattern)) return "it holds whitespace or one of [ ] { } \\ !, which patterns do not support";
 	const segments = (pattern.endsWith("/") ? pattern.slice(0, -1) : pattern).split("/");
 	if (segments.some((segment) => segment === "" || segment === "." || segment === ".."))
 		return "it has an empty, `.`, or `..` segment";
@@ -46,8 +45,8 @@ export function patternError(pattern: string): string | null {
 	return null;
 }
 
-const escape = (text: string) => text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-const segmentSource = (segment: string) => escape(segment).replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
+const escapeRegex = (text: string) => text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+const segmentSource = (segment: string) => escapeRegex(segment).replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
 
 /** Each pattern's compiled expressions, by what it is matched as, since callers match one pattern against many paths. */
 const compiled = { matches: new Map<string, RegExp>(), names: new Map<string, RegExp>() };

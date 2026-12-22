@@ -20,7 +20,3 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ reorganize `packages/cli/src
   - `sys/`: `git`, `program`, `lock`, `shell`, `shell-exits`, `interrupt`, `supervise`, `liveness`, `disk-cache`, `response-cache`, `user-config`, `theme`, `version`, `service`, `service-windows`.
 - Move `assets/` into `packages/cli/assets/` so `skills.ts` and `context.ts` import `../../assets/...` within `packages/cli/`. Update `nix/package.nix`, `quest.toml`, `AGENTS.md`, `.claude/rules/prompting.md` (`assets/**` -> `packages/cli/assets/**`), `scripts/release-plan.sh` (or `scripts/release/release-plan.ts`: `assets/` -> `packages/cli/assets/`), `scripts/nix-rebuild-bench.sh` (or `scripts/bench/nix-rebuild-bench.sh`), `test/rules.test.ts`, and `test/skills.test.ts`.
 - Verification: `just check`, `just test`, `nix build --no-link .#quest`, and both lifecycle checks (`dist/quest.js` and `dist/quest`) pass.
-
-## Required
-
-- [Replace Prettier with root Biome formatter and linter](/quest/m1/restructure/biome.md) - avoids double-formatting massive file moves

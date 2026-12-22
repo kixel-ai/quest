@@ -3,12 +3,11 @@ import { createPrivateKey, createSign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-github/client";
 import type { Repository } from "@kixel-ai/quest-core";
+import { type GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-github/client";
 import { git } from "../../cli/src/land";
-import { BOT } from "./land";
-
 import { lockFile } from "../../cli/src/lock";
+import { BOT } from "./land";
 
 /** A request to GitHub's API as the App itself, signed with its key. */
 function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "fetch" | "now">) {
@@ -86,8 +85,7 @@ const baseKey = (base: string) => encodeURIComponent(base);
  */
 export function defaultState(repository: Repository, base: string): string {
 	const home =
-		process.env.STATE_DIRECTORY ??
-		join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest-land");
+		process.env.STATE_DIRECTORY ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest-land");
 	return join(home, `${repository.owner}-${repository.repo}@${baseKey(base)}`);
 }
 
@@ -160,8 +158,7 @@ export function activePollDelay(limits: Iterable<RateLimit>, now: number): numbe
 		ratio = Math.min(ratio, Math.max(0, entry.remaining) / entry.limit);
 	}
 	if (ratio >= 0.5) return ACTIVE_MIN_DELAY;
-	if (ratio >= 0.2)
-		return ACTIVE_MIN_DELAY + Math.round(((0.5 - ratio) / 0.3) * (ACTIVE_MAX_DELAY - ACTIVE_MIN_DELAY));
+	if (ratio >= 0.2) return ACTIVE_MIN_DELAY + Math.round(((0.5 - ratio) / 0.3) * (ACTIVE_MAX_DELAY - ACTIVE_MIN_DELAY));
 	if (ratio <= 0.05) return IDLE_DELAY;
 	return ACTIVE_MAX_DELAY + Math.round(((0.2 - ratio) / 0.15) * (IDLE_DELAY - ACTIVE_MAX_DELAY));
 }
@@ -186,8 +183,7 @@ export function apiDependencies(
 				return response;
 			}
 			const request = async () => {
-				if (!cached || base.now() >= cached.until)
-					cached = { token: await mint(), until: base.now() + 50 * 60_000 };
+				if (!cached || base.now() >= cached.until) cached = { token: await mint(), until: base.now() + 50 * 60_000 };
 				const headers = new Headers(init?.headers);
 				headers.set("Authorization", `Bearer ${cached.token}`);
 				return base.fetch(input, { ...init, headers });
@@ -222,10 +218,7 @@ export async function lockCheckout(path: string): Promise<() => void> {
 /** Every linked worktree resolves to the same lock per base in the common git directory. */
 export function lockRepository(root: string, base: string): Promise<() => void> {
 	return lockCheckout(
-		join(
-			git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-			`quest-land-${baseKey(base)}.lock`,
-		),
+		join(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), `quest-land-${baseKey(base)}.lock`),
 	);
 }
 
@@ -244,7 +237,8 @@ export async function startDaemon(
 ): Promise<() => void> {
 	// These are startup configuration failures; transient network failures in the loop are recoverable.
 	createPrivateKey(readFileSync(keyPath()));
-	const base = (options.base ||= await defaultBase());
+	options.base ||= await defaultBase();
+	const base = options.base;
 	options.state = resolve(root, options.state || defaultState(repository, base));
 	mkdirSync(options.state, { recursive: true, mode: 0o700 });
 	const unlockRepository = await lockRepository(root, base);

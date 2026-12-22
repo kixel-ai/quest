@@ -78,8 +78,7 @@ export function parseQuota(value: unknown, now: number): QuotaUpload {
 		const used = whole(s.used, "a sample's used");
 		const reset = whole(s.reset, "a sample's reset");
 		if (limit === 0 || used > limit) fail("a sample uses more than its limit");
-		if (reset < sampled - SKEW || reset > sampled + HOUR + SKEW)
-			fail("a sample's reset is not within an hour of at");
+		if (reset < sampled - SKEW || reset > sampled + HOUR + SKEW) fail("a sample's reset is not within an hour of at");
 		return { resource, limit, used, reset };
 	});
 	if (new Set(samples.map((s) => s.resource)).size !== samples.length) fail("a resource is sampled twice");

@@ -6,8 +6,8 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	readFileSync,
 	readdirSync,
+	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -75,10 +75,7 @@ try {
 		assert.equal(run(root, "init"), "");
 		// The merge driver probes for `resolve` with `quest help resolve`, which fails for an unknown command.
 		assertFile(root, ".gitattributes", "quest/**/*.md merge=quest\n");
-		assert.match(
-			execFileSync("git", ["-C", root, "config", "merge.quest.driver"], { encoding: "utf8" }),
-			/resolve/,
-		);
+		assert.match(execFileSync("git", ["-C", root, "config", "merge.quest.driver"], { encoding: "utf8" }), /resolve/);
 		run(root, "help", "resolve");
 		assert.equal(spawnSync(command, [...prefix, "help", "unknown"]).status, 2);
 		for (const dir of destinations) {

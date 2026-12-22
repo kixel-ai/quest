@@ -1,12 +1,12 @@
+import { afterEach, expect, test, vi } from "bun:test";
 import { rejects } from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test, vi } from "bun:test";
 import { parse as parseToml } from "smol-toml";
 
-import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
+import { codexRoute, ReviewerUnavailableError, review, sessionFile } from "../packages/cli/src/review";
 import { onTestEnd, pipeReceipt, tempDir } from "./fixture";
-import { CLAUDE_LOGGED_OUT, at, effortOf, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -251,7 +251,7 @@ test("a Codex config selecting a built-in provider, or none, leaves the review o
 	expect(codexRoute({ CODEX_HOME: tempDir() }, CHECKOUT)).toBeUndefined();
 	expect(routeOf('model = "gpt-user"\n')).toBeUndefined();
 	expect(routeOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"'))).toBeUndefined();
-	expect(routeOf(BASE_URL_CONFIG + 'model_provider = "ollama"\n')).toBeUndefined();
+	expect(routeOf(`${BASE_URL_CONFIG}model_provider = "ollama"\n`)).toBeUndefined();
 	expect(
 		routeOf(
 			`profile = "work"\nmodel_provider = "openai"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "lmstudio"\n`,
@@ -319,9 +319,7 @@ test.each([
 	],
 	[
 		"an auth directory in the checkout",
-		table(
-			`auth = { command = ${JSON.stringify(process.execPath)}, cwd = ${JSON.stringify(join(CHECKOUT, "sub"))} }`,
-		),
+		table(`auth = { command = ${JSON.stringify(process.execPath)}, cwd = ${JSON.stringify(join(CHECKOUT, "sub"))} }`),
 		"inside the checkout",
 	],
 ])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {

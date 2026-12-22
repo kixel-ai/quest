@@ -6,7 +6,7 @@
 // Only a terminal sees any of this. Piped output is the plain contract agents
 // and scripts read, and `main.ts` prints it unchanged.
 
-import { type Blocker, type Doc, type Size } from "@kixel-ai/quest-core";
+import type { Blocker, Doc, Size } from "@kixel-ai/quest-core";
 
 /** stdout is a terminal. Without `colour` (NO_COLOR) the layout stays and the escape codes go. */
 export interface Terminal {
@@ -32,6 +32,7 @@ const MARKER_COLOURS = { ready: "33", blocked: "90" } as const;
 type Marker = keyof typeof MARKER_COLOURS;
 
 /** C0 and C1 control characters, which a title could use to send escape sequences. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matches control characters to refuse or strip them
 const CONTROL = /[\x00-\x1f\x7f-\x9f]/g;
 
 /** A quest title split into its size label and name, as `quest check` requires it. */

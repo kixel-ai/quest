@@ -2,13 +2,14 @@
 // failed, filed as one quest per suite in the base's first milestone through the watcher's own pull request.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
-import { comparePaths, isMilestone, type Manifest, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
+import { comparePaths, isMilestone, MANIFEST_FILE, type Manifest, parseQuestManifest } from "@kixel-ai/quest-core";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
-import { git, tryGit } from "../../cli/src/land";
 import { parse as parseToml, TomlError } from "smol-toml";
+import { git, tryGit } from "../../cli/src/land";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
 import { save } from "./land-daemon";
+
 const signature = (failure: string) => failure.replace(/[`'"]/g, "").replace(/\s+/g, " ").trim();
 
 /** A test runner's failure patterns, each capturing the failing test's name. */
@@ -63,10 +64,7 @@ export function repoBranches(root: string, commit: string): RepoBranches | null 
 		if (error instanceof TomlError) return null;
 		throw error;
 	}
-	const { merge = DEFAULT_BRANCHES.merge, stable = DEFAULT_BRANCHES.stable } = (repo ?? {}) as Record<
-		string,
-		unknown
-	>;
+	const { merge = DEFAULT_BRANCHES.merge, stable = DEFAULT_BRANCHES.stable } = (repo ?? {}) as Record<string, unknown>;
 	const named = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 	return named(merge) && named(stable) ? { merge, stable } : null;
 }
@@ -141,9 +139,7 @@ export function redSuites(
 ): { suites: Map<string, string[]>; units: number; unknown: string[] } {
 	const taskOf = (unit: string) =>
 		manifest.tasks.find((task) => task.name === unit) ??
-		(unit.includes(":")
-			? manifest.tasks.find((task) => task.name === unit.slice(0, unit.indexOf(":")))
-			: undefined);
+		(unit.includes(":") ? manifest.tasks.find((task) => task.name === unit.slice(0, unit.indexOf(":"))) : undefined);
 	const failed = new Map<string, Set<string>>();
 	const tests = new Map<string, Set<string>>();
 	const add = (map: Map<string, Set<string>>, unit: string, item: string) => {
@@ -306,8 +302,7 @@ export async function scanRed(
 		if (!newest.has(workflow)) newest.set(workflow, run);
 	}
 	const unread = [...newest.values()].filter(
-		(run) =>
-			typeof run.conclusion === "string" && FAILED.includes(run.conclusion) && !(attempt(run) in red.handled),
+		(run) => typeof run.conclusion === "string" && FAILED.includes(run.conclusion) && !(attempt(run) in red.handled),
 	);
 	const kept = new Date(now - REMEMBER).toISOString();
 	const forgotten = Object.entries(red.handled).filter(([, at]) => at < kept);
@@ -326,8 +321,7 @@ export async function scanRed(
 		try {
 			const failing = await failingSuites(github, repository, context, run);
 			if (failing.unknown.length) output.push(`red unattributed ${url}: ${failing.unknown.join(", ")}`);
-			if (milestone === null && failing.suites.size > 0)
-				throw new Unfiled("the base keeps no milestone under quest/");
+			if (milestone === null && failing.suites.size > 0) throw new Unfiled("the base keeps no milestone under quest/");
 			for (const [suite, { failures, seen }] of failing.suites) {
 				try {
 					const line = await fileSuite(red, base, context.root, milestone!, suite, failures, seen, open);
@@ -355,13 +349,7 @@ const attempt = (run: ObjectValue) => `${Number(run.id)}:${Number(run.run_attemp
 /** Fetch `sha` into the watcher's repository unless it holds it. */
 export async function fetched(context: RedContext, repository: string, sha: string): Promise<void> {
 	if (tryGit(context.root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
-		await context.read(context.root, [
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			`https://github.com/${repository}.git`,
-			sha,
-		]);
+		await context.read(context.root, ["fetch", "--quiet", "--no-tags", `https://github.com/${repository}.git`, sha]);
 }
 
 /**
@@ -467,8 +455,7 @@ async function fileSuite(
 		const shown = tryGit(root, ["show", `${commit}:${quest}`]);
 		if (shown.status !== 0) return null;
 		const lists = parseRedQuest(shown.stdout);
-		if (lists === null)
-			throw new Unfiled(`${quest} no longer lists its failures and runs as quest-land writes them`);
+		if (lists === null) throw new Unfiled(`${quest} no longer lists its failures and runs as quest-land writes them`);
 		return { text: shown.stdout, ...lists };
 	};
 	const landed = read(base.sha);

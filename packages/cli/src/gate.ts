@@ -8,16 +8,16 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	createReadStream,
+	type FSWatcher,
 	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	readlinkSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	rmSync,
 	statSync,
-	type FSWatcher,
 	watch,
 	writeFileSync,
 } from "node:fs";
@@ -25,6 +25,11 @@ import { availableParallelism, constants, cpus, hostname, tmpdir, totalmem, user
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { argvName, type CommandMetrics, type GateWaited, unwrap, type WaitReason } from "@kixel-ai/quest-core";
+import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
+import { type Charge, charge, deadline, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
+import { privateTmpfs, TMPFS_ENV, type Tmpfs } from "./gate-tmpfs";
+import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
 import {
 	type Cancellation,
 	cancelled,
@@ -37,11 +42,7 @@ import {
 	signalGroup,
 } from "./interrupt";
 import { stubbed } from "./job";
-import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
-import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
-import { type CommandMetrics, type GateWaited, type WaitReason, argvName, unwrap } from "@kixel-ai/quest-core";
 import { runs } from "./program";
-import { envSessions, logWait } from "./waits";
 import {
 	cgroupMetrics,
 	ciSlice,
@@ -53,9 +54,8 @@ import {
 	userManagerGroup,
 	weighCiSlice,
 } from "./supervise";
-import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
-import { type Charge, charge, deadline, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
-import { privateTmpfs, type Tmpfs, TMPFS_ENV } from "./gate-tmpfs";
+import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
+import { envSessions, logWait } from "./waits";
 
 /** Which callers go first among those waiting in the queue: `finish` (open PR work) before `start` (everything else). */
 export type Tier = "finish" | "start";
@@ -256,10 +256,9 @@ function showSlice(uid: number): string {
 		encoding: "utf8",
 	});
 	if (show.error || show.status !== 0)
-		throw new Error(
-			`gate cannot read ${BACKGROUND_SLICE}'s memory cap: ${show.error?.message ?? show.stderr.trim()}`,
-		);
-	return (shownSlice = show.stdout);
+		throw new Error(`gate cannot read ${BACKGROUND_SLICE}'s memory cap: ${show.error?.message ?? show.stderr.trim()}`);
+	shownSlice = show.stdout;
+	return shownSlice;
 }
 
 let shownSlice: string | undefined;
@@ -318,8 +317,7 @@ export function linuxMemory({
 						continue;
 					}
 					const current = Number(readFileSync(join(group, "memory.current"), "utf8").trim());
-					if (!Number.isFinite(current) || current < 0)
-						throw new Error("gate cannot read Linux cgroup memory usage");
+					if (!Number.isFinite(current) || current < 0) throw new Error("gate cannot read Linux cgroup memory usage");
 					// Usage includes inactive file cache, which the kernel reclaims without
 					// swapping; subtract it, as container runtimes do for their working set.
 					const used = Math.max(0, current - cgroupStat(group, "inactive_file"));
@@ -460,8 +458,7 @@ function passwdHome(uid: number, offset: number): string | null {
 			if (code === ERANGE && size < 1 << 20) continue;
 			// libuv, behind Bun's `userInfo()`, reads a missing entry as ENOENT, as some NSS modules report it.
 			if ((code === 0 && found[0] === 0n) || code === ENOENT) return null;
-			if (code !== 0)
-				throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
+			if (code !== 0) throw new Error(`gate cannot look up the account's home: getpwuid_r failed with errno ${code}`);
 			return passwdDir(entry, offset);
 		}
 	} finally {
@@ -698,8 +695,7 @@ function ledgerHost<T extends Entry>(
 		idleFloor: process.platform !== "darwin",
 		cpuPressure: () => (process.platform === "linux" ? cpuPressure({ uid }) : null),
 		pressure: () => (process.platform === "linux" ? memoryPressure({ uid }) : 0),
-		tmpfsUsed: (group) =>
-			uid === undefined ? 0 : cgroupStat(join("/sys/fs/cgroup", slicePath(uid), group), "shmem"),
+		tmpfsUsed: (group) => (uid === undefined ? 0 : cgroupStat(join("/sys/fs/cgroup", slicePath(uid), group), "shmem")),
 		now,
 		running(entry) {
 			const { pid, start } = entry;
@@ -734,8 +730,7 @@ function ledgerHost<T extends Entry>(
 			const added = admissions.filter((admission) => !base.admissions.some(({ id }) => id === admission.id));
 			const kept =
 				newest.version === version ||
-				(added.length > 0 &&
-					added.every((admission) => newest.admissions.some(({ id }) => id === admission.id)));
+				(added.length > 0 && added.every((admission) => newest.admissions.some(({ id }) => id === admission.id)));
 			if (!kept) {
 				remove(path(version));
 				return false;
@@ -922,10 +917,7 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
 	// A light caller also backfills what the head of the queue could not use even once the light commands running end.
 	const first = ahead[0];
 	return (
-		first !== undefined &&
-		heavy.length > 0 &&
-		!fits(limits, [...heavy, first]) &&
-		fits(limits, [...admitted, charge])
+		first !== undefined && heavy.length > 0 && !fits(limits, [...heavy, first]) && fits(limits, [...admitted, charge])
 	);
 }
 
@@ -1046,8 +1038,7 @@ export async function admit(
 			return true;
 		}
 		const others = present.filter((entry) => entry !== mine);
-		const refresh =
-			mine !== undefined && mine.start === undefined && (mine.seen ?? mine.at) <= now - REFRESH_MS / 2;
+		const refresh = mine !== undefined && mine.start === undefined && (mine.seen ?? mine.at) <= now - REFRESH_MS / 2;
 		if (lane !== "priority" && (mine === undefined || refresh)) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const place: Admission = mine ? { ...mine, seen: now } : { id, at: now, ...self, queued: tier };
@@ -1073,16 +1064,13 @@ export async function admit(
 				.filter((entry) => entry.tmpfs !== undefined && !ramping(entry))
 				.reduce(
 					(total, entry) =>
-						total +
-						Math.max(0, entry.tmpfs! - (entry.group === undefined ? 0 : host.tmpfsUsed(entry.group))),
+						total + Math.max(0, entry.tmpfs! - (entry.group === undefined ? 0 : host.tmpfsUsed(entry.group))),
 					0,
 				);
 			// So does a priority caller, which no admission timeout ends, whatever its recorded peak. A tmpfs cap is a
 			// hard claim, so it is never cut.
 			const need =
-				head || lane === "priority"
-					? Math.min(charge.memory, commandMemory(limits.memory)) + (tmpfs ?? 0)
-					: reserve;
+				head || lane === "priority" ? Math.min(charge.memory, commandMemory(limits.memory)) + (tmpfs ?? 0) : reserve;
 			const available = host.memory();
 			read = host.now();
 			if (available - ramp - unfilled < need) reason = "memory";
@@ -1374,6 +1362,7 @@ export const GROUP_TREE = "QUEST_GATE_GROUP_TREE";
 // registrations, so a concurrently starting group either appears in the tree or never runs user code.
 const REGISTER_GROUP =
 	'dir=$QUEST_GATE_GROUP_TREE; mkdir "$dir/$$" || exit 125; ' +
+	// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
 	'while [ -f "$dir/open" ]; do case ${dir##*/} in group-*) dir=${dir%/*};; *) exec "$@";; esac; done; exit 125';
 
 function stopGroups(tree: string, pid: number): void {

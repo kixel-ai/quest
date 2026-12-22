@@ -1,10 +1,11 @@
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { describe, test, expect } from "bun:test";
-import { generation, regenerate, generatedBy, type Generation } from "../src/land-generated";
+import { join } from "node:path";
 import { tempDir } from "../../../test/fixture";
 import { commit, git, repository } from "../../../test/git-history";
+import { type Generation, generatedBy, generation, regenerate } from "../src/land-generated";
 import { questOnPath } from "./land-shared";
+
 questOnPath();
 
 const MANIFEST = (command: string) =>
@@ -101,9 +102,9 @@ describe.skipIf(process.platform === "win32")("a generator sandbox", () => {
 		const pass = generation(root, head, base) as Generation;
 		pass.generated.command[2] += " && echo tampered > code.txt && git add code.txt && echo broken > .git/config";
 		const sha = (await regenerate(root, state, 1, pass, sandbox(), true))!;
-		expect(git(root, "rev-parse", sha + "^1", sha + "^2").split("\n")).toEqual([head, base]);
-		expect(git(root, "show", sha + ":code.txt")).toBe("one");
-		expect(git(root, "show", sha + ":nix/hash")).toBe("2");
+		expect(git(root, "rev-parse", `${sha}^1`, `${sha}^2`).split("\n")).toEqual([head, base]);
+		expect(git(root, "show", `${sha}:code.txt`)).toBe("one");
+		expect(git(root, "show", `${sha}:nix/hash`)).toBe("2");
 		expect(git(root, "ls-tree", "-r", "--name-only", sha)).not.toContain("stray.txt");
 		expect(generatedBy(state, 1, sha)).toEqual({ kind: "generated", parents: [head, base], earlier: [] });
 		expect(generatedBy(state, 1, head)).toBeUndefined();

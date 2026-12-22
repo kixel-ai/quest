@@ -1,8 +1,8 @@
 // The CLI's side of the GitHub client: PR arguments, git remotes, and the token, which need a checkout or Node.
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { InputError, type PullRequest, type Repository } from "@kixel-ai/quest-core";
+import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { GitError, git } from "./git";
 import { countGitHubRequests } from "./github-requests";
 import { diskResponseCache, responseCacheDirectory } from "./response-cache";

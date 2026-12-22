@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-import { type ManifestTask, isNpmPackageName, matches } from "@kixel-ai/quest-core";
+import { isNpmPackageName, type ManifestTask, matches } from "@kixel-ai/quest-core";
 import type { WorkspaceMember } from "./task-cache";
 
 /** One package of a JS workspace and everything its tests read. */
@@ -179,8 +179,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		const where = dir === "" ? "the root package" : `workspace ${dir}`;
 		if (locked === undefined) throw new Error(`bun.lock lacks ${where}; run bun install`);
 		for (const field of DEPENDENCIES) {
-			const sorted = (deps: Record<string, string> | undefined) =>
-				JSON.stringify(Object.entries(deps ?? {}).sort());
+			const sorted = (deps: Record<string, string> | undefined) => JSON.stringify(Object.entries(deps ?? {}).sort());
 			if (sorted(manifest[field]) !== sorted(locked[field]))
 				throw new Error(`bun.lock's ${field} of ${where} differ from its package.json; run bun install`);
 		}
@@ -252,8 +251,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 				if (lock.packages[candidate] !== undefined) key = candidate;
 			}
 			if (key === undefined) {
-				if (required)
-					throw new Error(`bun.lock has no package ${dep}, which ${owner} depends on; run bun install`);
+				if (required) throw new Error(`bun.lock has no package ${dep}, which ${owner} depends on; run bun install`);
 				continue;
 			}
 			const entry = lock.packages[key]!;
@@ -316,10 +314,15 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 	const literals = new Map<RegExp, Map<string, string[]>>();
 	const literalsOf = (file: string, pattern: RegExp): string[] => {
 		let byFile = literals.get(pattern);
-		if (byFile === undefined) literals.set(pattern, (byFile = new Map()));
+		if (byFile === undefined) {
+			byFile = new Map();
+			literals.set(pattern, byFile);
+		}
 		let found = byFile.get(file);
-		if (found === undefined)
-			byFile.set(file, (found = [...read(file).matchAll(pattern)].map(([, literal]) => literal!)));
+		if (found === undefined) {
+			found = [...read(file).matchAll(pattern)].map(([, literal]) => literal!);
+			byFile.set(file, found);
+		}
 		return found;
 	};
 
@@ -455,11 +458,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 export function bunLockBase(top: string, listed: readonly string[], base: string | null): JsWorkspace | null {
 	if (base === null) return null;
 	const rest = (text: string): string => {
-		const {
-			packages: _packages,
-			workspaces: _workspaces,
-			...others
-		} = parseBunLock(text) as Record<string, unknown>;
+		const { packages: _packages, workspaces: _workspaces, ...others } = parseBunLock(text) as Record<string, unknown>;
 		return JSON.stringify(others);
 	};
 	try {

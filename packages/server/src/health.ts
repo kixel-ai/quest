@@ -2,12 +2,11 @@
 // - `GET /healthz`, unauthenticated: whether ClickHouse answers the read-only user, with no details.
 // - `GET /api/health`, with a query token: structured freshness checks, HTTP 503 while any is degraded.
 
+import { json, text } from "@kixel-ai/quest-protocol/http";
 import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";
 import type { RedeliveryState } from "./redelivery";
 import { type Connection, send } from "./shared/clickhouse";
-
-import { json, text } from "@kixel-ai/quest-protocol/http";
 
 /** How long the health queries may take together. */
 const TIMEOUT = 5_000;
@@ -502,11 +501,7 @@ async function streams(readonly: Connection, policy: StreamPolicy, signal: Abort
 	const at = (ms: string | null) => (ms === null ? null : new Date(Number(ms)).toISOString());
 	return rows.map((row) => ({
 		stream: row.stream,
-		...classify(
-			row.stream,
-			{ ...row, observedAt: row.observed_at === null ? null : Number(row.observed_at) },
-			policy,
-		),
+		...classify(row.stream, { ...row, observedAt: row.observed_at === null ? null : Number(row.observed_at) }, policy),
 		latestAt: at(row.latest_at),
 		observedAt: at(row.observed_at),
 		events: Number(row.events),
@@ -652,9 +647,7 @@ export async function spendAnomaly(readonly: Connection, at: number, signal: Abo
 	const recent24hUsd = Number(totals?.recent_24h_usd ?? 0);
 	const baselineDays = Number(totals?.baseline_days ?? 0);
 	const baselineDailyUsd =
-		baselineDays >= SPEND_BASELINE_MIN_DAYS
-			? Math.round((Number(totals?.baseline_usd ?? 0) / 7) * 100) / 100
-			: null;
+		baselineDays >= SPEND_BASELINE_MIN_DAYS ? Math.round((Number(totals?.baseline_usd ?? 0) / 7) * 100) / 100 : null;
 	const ratio =
 		baselineDailyUsd !== null && baselineDailyUsd > 0
 			? Math.round((recent24hUsd / baselineDailyUsd) * 100) / 100

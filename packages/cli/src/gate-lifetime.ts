@@ -103,9 +103,7 @@ function watchParent(): { alive(): boolean; close(): void } {
 	function sshServer(): number | undefined {
 		const snapshot = kernel.CreateToolhelp32Snapshot(2, 0); // TH32CS_SNAPPROCESS
 		if (snapshot === 0xffff_ffff_ffff_ffffn)
-			throw new Error(
-				`quest gate: cannot read the Windows process list (Windows error ${kernel.GetLastError()})`,
-			);
+			throw new Error(`quest gate: cannot read the Windows process list (Windows error ${kernel.GetLastError()})`);
 		const entry = Buffer.alloc(568); // PROCESSENTRY32W, 64-bit Windows
 		entry.writeUInt32LE(entry.length);
 		const address = ptr(entry);
@@ -125,7 +123,7 @@ function watchParent(): { alive(): boolean; close(): void } {
 		} finally {
 			kernel.CloseHandle(snapshot);
 		}
-		for (let next = pid; processes.has(next);) {
+		for (let next = pid; processes.has(next); ) {
 			const process = processes.get(next)!;
 			if (process.sshd) return next;
 			processes.delete(next); // A reused PID can create a cycle.

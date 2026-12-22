@@ -1,30 +1,29 @@
 import { describe, expect, test } from "bun:test";
-
-import { type HoldEnds, REVIEW_MARK } from "../packages/core/src";
-import { GitHubReader } from "../packages/github/src/client";
 import { main } from "../packages/cli/src/main";
-import { runawayRotationLine, runawayStatusLine, statusLines } from "../packages/cli/src/status";
 import type { Round } from "../packages/cli/src/review";
 import { securityOf } from "../packages/cli/src/review-record";
-import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/github/src/status";
+import { runawayRotationLine, runawayStatusLine, statusLines } from "../packages/cli/src/status";
+import { type HoldEnds, REVIEW_MARK } from "../packages/core/src";
+import { GitHubReader } from "../packages/github/src/client";
 import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "../packages/github/src/review-trust";
+import { classifyCheck, pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/github/src/status";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
 	A,
 	B,
-	pr,
-	URL_,
+	CI,
+	MERGE_BASE,
 	type Node,
 	page,
-	CI,
+	pr,
 	pull,
-	run,
-	review,
-	thread,
-	setup,
-	reviewStatus,
-	MERGE_BASE,
 	RISK_ID,
+	review,
+	reviewStatus,
+	run,
+	setup,
+	thread,
+	URL_,
 } from "./status-fakes";
 
 test("classifies a contradictory completed CheckRun by its conclusion", () => {
@@ -259,10 +258,7 @@ describe("the head auto-merge was enabled on", () => {
 	test("counts a merge into the head branch as moving its head", async () => {
 		const result = await enabled({}, [
 			{
-				rows: [
-					push(B, "2026-10-07T12:05:00Z", "pr_merge"),
-					push(A, "2026-10-07T11:59:00Z", "merge_queue_merge"),
-				],
+				rows: [push(B, "2026-10-07T12:05:00Z", "pr_merge"), push(A, "2026-10-07T11:59:00Z", "merge_queue_merge")],
 			},
 		]);
 		expect(result.line).toBe(`auto-merge merge kixelated ${ENABLED} ${A}`);
@@ -399,6 +395,7 @@ test("drops a cancelled check a newer run of its workflow replaced, as on kixela
 		{ id: 2, workflow_id: 7, check_suite_id: 20, run_started_at: started },
 	];
 	const checks = () =>
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		page([job("Tests (${{ matrix.os }})", "CANCELLED", 1, 10), job("Tests (macos-15)", "SUCCESS", 2, 20)]);
 	const fixture = setup([pull({ checks: checks(), reviews: page([]), threads: page([]) })], {
 		runs: runs("2026-11-12T23:42:56Z"),
@@ -542,6 +539,7 @@ test("a required check from another app than its requirement names stays expecte
 
 test("a replacing run that has not started yet stands in by its creation time", async () => {
 	const job = {
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
 		...run("Tests (${{ matrix.os }})", "COMPLETED", "CANCELLED", false),
 		databaseId: 1,
 		checkSuite: {
@@ -856,9 +854,7 @@ describe("batched statuses", () => {
 		deps.fetch = (async (url, init) => {
 			if (new URL(String(url)).pathname === "/graphql") {
 				const { query } = JSON.parse(String(init?.body)) as { query: string };
-				operations.push(
-					/query (\w+)/.exec(query)?.[1] ?? (query.includes("$moreChecks") ? "STATUS" : "unnamed"),
-				);
+				operations.push(/query (\w+)/.exec(query)?.[1] ?? (query.includes("$moreChecks") ? "STATUS" : "unnamed"));
 			}
 			return fetch(url, init);
 		}) as typeof fetch;
@@ -935,9 +931,7 @@ describe("batched statuses", () => {
 			expect(await pullRequestStatuses([pr], batched.deps)).toEqual([expected]);
 			expect(each).toContain("HoldOwnership");
 			expect(each).toContain("ReviewStatuses");
-			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewStatuses")).toEqual(
-				[],
-			);
+			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewStatuses")).toEqual([]);
 			expect(sent.filter((operation) => operation === "STATUS")).toEqual([]);
 			expect(sent).toContain("PullStates");
 			expect(sent).toContain("HoldOwnerships");
@@ -1029,9 +1023,7 @@ describe("the review record", () => {
 		const found = await read({ statuses: { [B]: passed(B) }, diffs: { [A]: 403 } });
 		expect(found.record).toBe(`review-record unknown ${B} local-review`);
 		expect(found.warnings).toHaveLength(1);
-		expect(found.warnings[0]).toContain(
-			`a quest review status does not count: GitHub cannot compare ${A} with main`,
-		);
+		expect(found.warnings[0]).toContain(`a quest review status does not count: GitHub cannot compare ${A} with main`);
 		expect(found.status.head).toBe(A);
 	});
 
@@ -1231,7 +1223,7 @@ describe("the review record", () => {
 
 	function held(sha: string) {
 		return {
-			node_id: "SC_" + sha,
+			node_id: `SC_${sha}`,
 			context: "quest review",
 			description: "Review: passed, decisions",
 			creator: { type: "User", login: "writer" },
@@ -1304,7 +1296,7 @@ describe("the review record", () => {
 		const reviewed = commit(dir, { "a.txt": text({ 5: "ours" }) });
 		const merge = () => {
 			git(dir, "switch", "-q", "main");
-			commit(dir, { "a.txt": git(dir, "show", "HEAD:a.txt").replace(/^(\d+)$/m, "$1 theirs") + "\n" });
+			commit(dir, { "a.txt": `${git(dir, "show", "HEAD:a.txt").replace(/^(\d+)$/m, "$1 theirs")}\n` });
 			git(dir, "switch", "-q", "pr");
 			git(dir, "merge", "-q", "--no-edit", "main");
 			return git(dir, "rev-parse", "HEAD");
@@ -1318,10 +1310,7 @@ describe("the review record", () => {
 					statuses,
 					git: async (url, init) => {
 						// A diff too large for GitHub to send, or a commit GitHub fails to read.
-						if (
-							refuse === "diff" &&
-							new Headers(init?.headers).get("Accept") === "application/vnd.github.diff"
-						)
+						if (refuse === "diff" && new Headers(init?.headers).get("Accept") === "application/vnd.github.diff")
 							return Response.json({ message: "too large" }, { status: 406 });
 						if (refuse === "commit" && url.pathname.includes("/git/commits/"))
 							return Response.json({ message: "Not Found" }, { status: 404 });
@@ -1472,19 +1461,17 @@ describe("author", () => {
 		expect(await read(member, { writer: "read" })).toEqual({ line: "author writer read", asked: ["writer"] });
 		expect(await read(member, {})).toEqual({ line: "author writer read", asked: ["writer"] });
 		// Repo-scoped App tokens without org `members: read` report org owners/members as CONTRIBUTOR or NONE.
-		expect(
-			await read({ author: user("kixelated"), authorAssociation: "CONTRIBUTOR" }, { kixelated: "admin" }),
-		).toEqual({
-			line: "author kixelated write",
-			asked: ["kixelated"],
-		});
+		expect(await read({ author: user("kixelated"), authorAssociation: "CONTRIBUTOR" }, { kixelated: "admin" })).toEqual(
+			{
+				line: "author kixelated write",
+				asked: ["kixelated"],
+			},
+		);
 		expect(await read({ author: user("kixelated"), authorAssociation: "NONE" }, { kixelated: "write" })).toEqual({
 			line: "author kixelated write",
 			asked: ["kixelated"],
 		});
-		expect(
-			await read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: "read" }),
-		).toEqual({
+		expect(await read({ author: user("stranger"), authorAssociation: "CONTRIBUTOR" }, { stranger: "read" })).toEqual({
 			line: "author stranger read",
 			asked: ["stranger"],
 		});

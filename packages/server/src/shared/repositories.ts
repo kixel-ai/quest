@@ -3,7 +3,7 @@
 // dates. Membership deliveries carry no date, so a redelivered one could be stale: each instead triggers a seed from
 // the App's own listing, which also runs at boot and hourly.
 
-import { array, object, string, type ObjectValue } from "@kixel-ai/quest-github/client";
+import { array, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { type Connection, insert, rows } from "./clickhouse";
 
 /** A GitHub ID from a signed payload or the App's listing. */

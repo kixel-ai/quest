@@ -1,13 +1,12 @@
 // Review attestation is independent of retries by the records queue.
 
+import { afterEach, expect } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect } from "bun:test";
-
+import { flushReviews } from "../packages/cli/src/review-queue";
 import { parseReviews } from "../packages/core/src";
 import { landedComment } from "../packages/github/src/claims";
-import { flushReviews } from "../packages/cli/src/review-queue";
-import { FINDING, KIXEL, fakes, git, write, quest, questFrom, setup } from "./review-fakes";
+import { FINDING, fakes, git, KIXEL, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -67,8 +66,7 @@ fakes(
 		await flush();
 		expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
 		expect(posts).toHaveLength(2);
-		for (const post of posts)
-			expect(post).toMatchObject({ repositoryId: 3001, runs: [{ status: "SC_1", order: 1 }] });
+		for (const post of posts) expect(post).toMatchObject({ repositoryId: 3001, runs: [{ status: "SC_1", order: 1 }] });
 		expect(writes.statuses.map((row) => row.description)).toEqual(["Review: passed"]);
 		expect(writes.posts).toHaveLength(0);
 	},
@@ -92,8 +90,7 @@ fakes(
 		const ingested: string[] = [];
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			if (new URL(input).origin !== "https://visibility.example") return worker(input, init);
-			if (new URL(input).pathname === "/ingest/repositories")
-				return Response.json({ repositories: writes.served });
+			if (new URL(input).pathname === "/ingest/repositories") return Response.json({ repositories: writes.served });
 			ingested.push(String(input));
 			return Response.json({ rows: {} });
 		});
@@ -214,8 +211,7 @@ fakes("--accept retries a 502 despite a recent failing status on the same head",
 	const github = globalThis.fetch;
 	let attempts = 0;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname.includes("/statuses/") && init?.method === "POST" && ++attempts === 1)
-			return busy(502);
+		if (new URL(input).pathname.includes("/statuses/") && init?.method === "POST" && ++attempts === 1) return busy(502);
 		return github(input, init);
 	});
 	stubEnv("QUEST_USER_ASKED", "1");
@@ -464,8 +460,7 @@ fakes("a maintainer can release only named missing uploads with an attested reas
 	);
 	expect((await run()).code).toBe(0);
 	const status = writes.posts.at(-1)!.runs[0]!.status!;
-	const release = (...args: string[]) =>
-		run("--accept", "release reason", "--release-missing-upload", status, ...args);
+	const release = (...args: string[]) => run("--accept", "release reason", "--release-missing-upload", status, ...args);
 	const forget = () => rmSync(join(repo, ".git", "quest", "review"), { recursive: true, force: true });
 	expect((await release()).stderr).toContain("--accept needs the user's explicit pick");
 	stubEnv("QUEST_USER_ASKED", "1");
@@ -574,9 +569,7 @@ async function reusedBranch() {
 				writes.posts
 					.flatMap((post) => post.runs)
 					.filter(
-						(r) =>
-							r.status &&
-							(r.number === Number(url.searchParams.get("number")) || statuses.includes(r.status)),
+						(r) => r.status && (r.number === Number(url.searchParams.get("number")) || statuses.includes(r.status)),
 					)
 					.map(({ number, head, status, decisions, coveredStatuses }) =>
 						lookup.row({

@@ -54,7 +54,7 @@ function observationAge(at) {
 	return at == null ? "—" : `<span data-observed="${at}">${duration((Date.now() - at) / 1000)}</span>`;
 }
 function hostLabel(h) {
-	return e(h.label) + (h.latest?.at != null ? " · " + observationAge(h.latest.at) + " ago" : "");
+	return e(h.label) + (h.latest?.at != null ? ` · ${observationAge(h.latest.at)} ago` : "");
 }
 function gaps(points, key) {
 	return points.flatMap((point, i) => {
@@ -70,7 +70,7 @@ function updateFleet() {
 		const entry = fleet.get(h.h);
 		if (!entry) {
 			const record = hardware(h);
-			h.label = record ? "Hourly · " + age(record.x) + " ago" : "Heartbeat only";
+			h.label = record ? `Hourly · ${age(record.x)} ago` : "Heartbeat only";
 			continue;
 		}
 		if (!live) {
@@ -98,8 +98,7 @@ function updateFleet() {
 					const elapsed = last.observed[k] - prior.observed[k];
 					if (!(elapsed > 0 && elapsed <= 3 * prior.frame.cadence_ms)) continue;
 					const jump = last[k] - prior[k];
-					if (Math.abs(jump) >= 30)
-						h.alerts.push((k === "c" ? "CPU" : "RAM") + " " + (jump > 0 ? "+" : "") + num(jump) + " pp");
+					if (Math.abs(jump) >= 30) h.alerts.push(`${k === "c" ? "CPU" : "RAM"} ${jump > 0 ? "+" : ""}${num(jump)} pp`);
 				}
 		}
 		if (["Missing", "Disconnected", "Unsupported", "Stale"].includes(h.state)) h.alerts.push(h.state);
@@ -128,7 +127,7 @@ function repaint() {
 	const cards = $("cards");
 	if (cards) cards.innerHTML = liveHostCards();
 	if (focus && !document.activeElement?.dataset.do)
-		document.querySelector('[data-do="' + CSS.escape(focus) + '"]')?.focus({ preventScroll: true });
+		document.querySelector(`[data-do="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 	if ($("hostDetails")) $("hostDetails").innerHTML = details(hosts[+$("hostDetails").dataset.index]);
 }
 function stopFleet() {
@@ -195,12 +194,10 @@ function projectLink(r) {
 	const known = D.repoSummary ?? D.repositories ?? [];
 	return known.some((x) => x.r === r) ? navLink(projectHash(r), repo(r)) : link(github(r), repo(r));
 }
-const prLink = (r, n, label = "#" + n) => link(github(r) + "/pull/" + n, label);
+const prLink = (r, n, label = `#${n}`) => link(`${github(r)}/pull/${n}`, label);
 function actionsLink(x) {
 	const label = e([x.w, x.j].filter(Boolean).join(" / ") || "Actions");
-	return linkable(x.r)
-		? link(github(x.r) + "/actions?query=" + encodeURIComponent(`workflow:"${x.w}"`), label)
-		: label;
+	return linkable(x.r) ? link(`${github(x.r)}/actions?query=${encodeURIComponent(`workflow:"${x.w}"`)}`, label) : label;
 }
 const search = (id, ph, v) =>
 	`<label class="input">${icon("search", 14)}<input type="search" id="${id}" aria-label="${ph}" placeholder="${ph}" value="${e(v)}"></label>`;
@@ -262,7 +259,7 @@ const failRate = (x) => {
 	return rate >= 50 ? pill(pct(rate), "red") : pct(rate);
 };
 function sampleAge(x) {
-	return fresh(x, 120) ? age(x) : pill("Stale · " + age(x), "gold");
+	return fresh(x, 120) ? age(x) : pill(`Stale · ${age(x)}`, "gold");
 }
 
 function windowSlice(rows, n = range) {
@@ -309,8 +306,7 @@ function alertsPanel() {
 
 	// 2. Runaway sessions (from shared /api/health runawaySessions check)
 	const rw = anomalies.runawaySessions;
-	if (rw?.error)
-		alert("gold", "Runaway", navLink("#models/spend", "Unavailable"), "Runaway session check unavailable");
+	if (rw?.error) alert("gold", "Runaway", navLink("#models/spend", "Unavailable"), "Runaway session check unavailable");
 	else if (rw?.sessions?.length) {
 		const top = rw.sessions[0];
 		alert(
@@ -378,9 +374,7 @@ function alertsPanel() {
 			ch.remote && !ch.remote.ok
 				? `remote ${pct(ch.remote.recent.rate * 100)} vs ${pct(ch.remote.baseline.rate * 100)}`
 				: "",
-			ch.host && !ch.host.ok
-				? `host ${pct(ch.host.recent.rate * 100)} vs ${pct(ch.host.baseline.rate * 100)}`
-				: "",
+			ch.host && !ch.host.ok ? `host ${pct(ch.host.recent.rate * 100)} vs ${pct(ch.host.baseline.rate * 100)}` : "",
 		].filter(Boolean);
 		alert(
 			"gold",
@@ -398,9 +392,7 @@ function alertsPanel() {
 		const dropped = qRows.filter((x) => x.n);
 		const droppedNames = dropped
 			.slice(0, 3)
-			.map(
-				(x) => `${prLink(x.r, x.n, `${e(x.r.split("/").pop())}#${x.n}`)}${x.reason ? ` (${e(x.reason)})` : ""}`,
-			)
+			.map((x) => `${prLink(x.r, x.n, `${e(x.r.split("/").pop())}#${x.n}`)}${x.reason ? ` (${e(x.reason)})` : ""}`)
 			.join(", ");
 		const parts = [
 			stale.length ? `${num(stale.length)} stale queue${stale.length === 1 ? "" : "s"}` : "",
@@ -430,8 +422,8 @@ function alertsPanel() {
 		if (!expectedSet.has(h.h)) continue;
 		const alerts = [...(h.alerts ?? [])];
 		if (h.s === "missing" || h.s === "stale" || h.s === "no heartbeat")
-			alerts.unshift(h.x ? "Last heartbeat " + age(h.x) + " ago" : "Missing heartbeat");
-		if (alerts.length) alert("red", "Host", button("host:" + i, e(h.h), "blue"), e(alerts.join(" · ")));
+			alerts.unshift(h.x ? `Last heartbeat ${age(h.x)} ago` : "Missing heartbeat");
+		if (alerts.length) alert("red", "Host", button(`host:${i}`, e(h.h), "blue"), e(alerts.join(" · ")));
 	}
 
 	// 8. Telemetry gaps
@@ -446,7 +438,7 @@ function alertsPanel() {
 
 	if (!items.length)
 		return `<div class="surface alert-ok"><span class="green line">${icon("check", 16)}<b>All systems nominal</b></span><small>No active spend spikes, escape regressions, model slowdowns, or host outages.</small></div>`;
-	return panel(icon("warning") + "Active regressions & alerts " + count(items.length), items.join(""));
+	return panel(`${icon("warning")}Active regressions & alerts ${count(items.length)}`, items.join(""));
 }
 
 const actionable = (x) =>
@@ -496,33 +488,31 @@ function repoBacklogTable(rows) {
 					navLink(projectHash(x.r), repo(x.r) + (x.archived ? " <small>Archived</small>" : "")),
 					x.imports
 						? link(
-								github(x.r) + "/issues?q=is%3Aopen+is%3Aissue+-label%3Aquest",
+								`${github(x.r)}/issues?q=is%3Aopen+is%3Aissue+-label%3Aquest`,
 								`<span class="gold">${num(x.imports)}</span>`,
 							)
 						: '<span class="muted">0</span>',
 					ntr(x.maintainer_waiting, "red"),
 					x.ready
 						? link(
-								github(x.r) + "/pulls?q=is%3Apr+is%3Aopen+draft%3Afalse",
+								`${github(x.r)}/pulls?q=is%3Apr+is%3Aopen+draft%3Afalse`,
 								`<span class="blue">${num(x.ready)}</span>`,
 							)
 						: '<span class="muted">0</span>',
 					x.draft
-						? link(github(x.r) + "/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue", num(x.draft))
+						? link(`${github(x.r)}/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue`, num(x.draft))
 						: '<span class="muted">0</span>',
 					ntr(x.merging, "green"),
 					num(x.merged),
 					esc7 == null
 						? '<span class="muted">—</span>'
-						: (regressed ? pill(pct(esc7), "red") : pct(esc7)) + " " + ppDelta(esc7, escPrior, true),
+						: `${regressed ? pill(pct(esc7), "red") : pct(esc7)} ${ppDelta(esc7, escPrior, true)}`,
 					`${money(x[spendKey()])} ${trend(x[spendKey()], x[priorSpendKey()], true)}`,
 				];
 			}),
 			"compact",
 		) +
-		(hasUnseeded
-			? note("Untriaged counts for unseeded repositories reflect webhook-touched open issues only.")
-			: "")
+		(hasUnseeded ? note("Untriaged counts for unseeded repositories reflect webhook-touched open issues only.") : "")
 	);
 }
 
@@ -669,7 +659,7 @@ function attention() {
 			overviewTrendGrid(D.pulse ?? [], D.ciTrend ?? [], D.cacheTrend ?? []) +
 			backlogStrip(activeRepos) +
 			panel(
-				navLink("#projects", `Actionable backlog ${count(backlogRepos.length)} ` + icon("right")),
+				navLink("#projects", `Actionable backlog ${count(backlogRepos.length)} ${icon("right")}`),
 				backlogRepos.length ? repoBacklogTable(backlogRepos) : empty("No untriaged issues or open PRs."),
 				`<small>Repos with untriaged issues or open PRs · click a repo for trends</small>`,
 			),
@@ -708,12 +698,12 @@ function repositoryTable() {
 }
 function releasesPanel(list) {
 	return panel(
-		"Lagging upstream releases " + count(list.length),
+		`Lagging upstream releases ${count(list.length)}`,
 		table(
 			["Upstream", "Latest stable", "Consumer", "Input", "Lag"],
 			list.map((r) => [
 				e(r.upstream_repository),
-				link(github(r.upstream_repository) + "/releases/tag/" + encodeURIComponent(r.tag), e(r.tag)),
+				link(`${github(r.upstream_repository)}/releases/tag/${encodeURIComponent(r.tag)}`, e(r.tag)),
 				e(r.repository),
 				e(r.input_name),
 				pill(duration(Number(r.lag_seconds)), "gold"),
@@ -1038,16 +1028,7 @@ function qualityTab() {
 			panel(
 				"Escapes by repository · 7d vs prior 7d",
 				table(
-					[
-						"Repository",
-						"7d escapes",
-						"7d merges",
-						"7d escape %",
-						"vs prior 7d",
-						"People",
-						"Checks",
-						"Reviewers",
-					],
+					["Repository", "7d escapes", "7d merges", "7d escape %", "vs prior 7d", "People", "Checks", "Reviewers"],
 					byRepo.map((x) => {
 						const rate7 = ratio(x.e7, x.m7);
 						const ratePrior = ratio(x.e_prior, x.m_prior);
@@ -1070,10 +1051,7 @@ function qualityTab() {
 function modelHealthTab() {
 	const sparkline = (x) => {
 		const values = new Map(
-			(x.trend ?? []).map(([at, value]) => [
-				Math.floor(utc(at) / (day / 24)),
-				value == null ? null : Number(value),
-			]),
+			(x.trend ?? []).map(([at, value]) => [Math.floor(utc(at) / (day / 24)), value == null ? null : Number(value)]),
 		);
 		const end = Math.floor(now / (day / 24));
 		return chart(
@@ -1151,16 +1129,7 @@ function modelHealthTab() {
 		? panel(
 				"A/B experiments",
 				table(
-					[
-						"Experiment",
-						"Surface",
-						"Arm",
-						"Merged / target",
-						"ETA",
-						"7d escape %",
-						"API / PR",
-						"Δ vs control",
-					],
+					["Experiment", "Surface", "Arm", "Merged / target", "ETA", "7d escape %", "API / PR", "Δ vs control"],
 					expRows,
 				),
 			)
@@ -1231,23 +1200,15 @@ function ciTab() {
 			</div>` +
 			(D.queueBacklogs?.length
 				? panel(
-						"Queue stalls, backlogs & dropped PRs " + count(D.queueBacklogs.length),
+						`Queue stalls, backlogs & dropped PRs ${count(D.queueBacklogs.length)}`,
 						table(
 							["Repository", "Branch", "Item", "Reason / depth", "When"],
 							D.queueBacklogs.map((x) => [
 								projectLink(x.r),
 								e(x.base || "—"),
-								x.n
-									? prLink(x.r, x.n)
-									: x.stale
-										? pill("Stale queue", "red")
-										: pill("Deep backlog", "gold"),
-								x.n
-									? e(x.reason || "Dropped")
-									: x.stale
-										? "No fresh snapshot"
-										: `${num(x.depth)} queued`,
-								x.x ? age(x.x) + " ago" : "—",
+								x.n ? prLink(x.r, x.n) : x.stale ? pill("Stale queue", "red") : pill("Deep backlog", "gold"),
+								x.n ? e(x.reason || "Dropped") : x.stale ? "No fresh snapshot" : `${num(x.depth)} queued`,
+								x.x ? `${age(x.x)} ago` : "—",
 							]),
 						),
 					)
@@ -1256,16 +1217,7 @@ function ciTab() {
 				"Failing & perf-regressed CI jobs · 7d",
 				D.ci?.length
 					? table(
-							[
-								"Repository",
-								"Workflow / job",
-								"Runs",
-								"Failures",
-								"Fail %",
-								"Regressed",
-								"p95 wall",
-								"CPU h",
-							],
+							["Repository", "Workflow / job", "Runs", "Failures", "Fail %", "Regressed", "p95 wall", "CPU h"],
 							D.ci.map((x) => [
 								projectLink(x.r),
 								actionsLink(x),
@@ -1296,7 +1248,7 @@ function ciTab() {
 										projectLink(x.r),
 										`<span class="smooth block" data-tip="${e(x.t)}">${e(x.t)}</span>`,
 										e(x.m),
-										num(x.v) + " " + e(x.u),
+										`${num(x.v)} ${e(x.u)}`,
 										pill((x.b > 0 ? "+" : "") + pct(x.b), tone),
 									];
 								}),
@@ -1341,7 +1293,7 @@ function cachesTab() {
 					xs.map((x) => x.x.slice(0, 16)),
 					pct,
 				)}</div><div class="axis"><span>${fmt(ds[0])}</span><span>${fmt(ds.at(-1))}</span></div></div>`,
-				"<small>Last bucket · " + sampleAge(xs.at(-1)?.x) + "</small>",
+				`<small>Last bucket · ${sampleAge(xs.at(-1)?.x)}</small>`,
 			);
 		})}</div>` +
 			panel(
@@ -1378,9 +1330,9 @@ function liveHostCards() {
 					["d", "Disk free", "green"],
 				],
 				([k, t, c]) =>
-					`<div class="row"><small>${t}</small>${meter(k === "d" ? last?.f : last?.[k], c)}<span class="mono right">${k !== "d" ? pct(last?.[k]) : last?.d == null ? "—" : Math.round(last.d) + " GiB"}</span></div>`,
+					`<div class="row"><small>${t}</small>${meter(k === "d" ? last?.f : last?.[k], c)}<span class="mono right">${k !== "d" ? pct(last?.[k]) : last?.d == null ? "—" : `${Math.round(last.d)} GiB`}</span></div>`,
 			)}
-			<div class="split"><div class="tinyplot">${chart(h.series?.map((p) => p?.c) ?? history.map((a) => a.c), "blue")}</div>${button("host:" + i, "History " + icon("right", 13), "small blue")}</div></div>`;
+			<div class="split"><div class="tinyplot">${chart(h.series?.map((p) => p?.c) ?? history.map((a) => a.c), "blue")}</div>${button(`host:${i}`, `History ${icon("right", 13)}`, "small blue")}</div></div>`;
 	});
 }
 
@@ -1406,10 +1358,10 @@ function fleetTab() {
 						const q = quotaByHost.get(h.h);
 						const isFresh = fresh(h.x, D.stale);
 						return [
-							button("host:" + i, e(h.h), "blue"),
+							button(`host:${i}`, e(h.h), "blue"),
 							isFresh
 								? pill(age(h.x), "green")
-								: pill(h.x ? "Stale · " + age(h.x) : "Missing", expectedSet.has(h.h) ? "red" : "muted"),
+								: pill(h.x ? `Stale · ${age(h.x)}` : "Missing", expectedSet.has(h.h) ? "red" : "muted"),
 							num(h.n ?? 0),
 							num(h.r ?? 0),
 							q?.core != null ? pct(q.core) : "—",
@@ -1431,15 +1383,7 @@ function fleetTab() {
 						"Top CPU commands · 7d",
 						table(
 							["Host", "Repository", "Command", "Runs", "CPU h", "Peak GiB", "Fail %"],
-							D.cpu.map((x) => [
-								e(x.h),
-								projectLink(x.r),
-								e(x.c),
-								num(x.n),
-								num(x.t),
-								num(x.m),
-								failRate(x),
-							]),
+							D.cpu.map((x) => [e(x.h), projectLink(x.r), e(x.c), num(x.n), num(x.t), num(x.m), failRate(x)]),
 						),
 					)
 				: "") +
@@ -1471,19 +1415,13 @@ function sourcesTab() {
 				(D.events ?? [])
 					.map((x) => [
 						e(x.s),
-						`<div class="line flow">${streamStatus(x)}${x.why ? "<small>" + e(x.why) + "</small>" : ""}</div>`,
-						num(x.n) + (x.z == null ? "" : " · " + num(x.c) + "/" + num(x.z) + " staged"),
+						`<div class="line flow">${streamStatus(x)}${x.why ? `<small>${e(x.why)}</small>` : ""}</div>`,
+						num(x.n) + (x.z == null ? "" : ` · ${num(x.c)}/${num(x.z)} staged`),
 						x.o ? age(x.o) : "—",
 						x.t ? age(x.t) : pill("No rows", "gold"),
 					])
 					.concat(
-						(D.counts ?? []).map((x) => [
-							e(x.k),
-							"",
-							num(x.n) + " *",
-							"—",
-							x.x ? age(x.x) : pill("No rows", "gold"),
-						]),
+						(D.counts ?? []).map((x) => [e(x.k), "", `${num(x.n)} *`, "—", x.x ? age(x.x) : pill("No rows", "gold")]),
 					),
 			) + note("Gaps appear first. Observed is when the source produced the record; Arrived is ingest time."),
 		),
@@ -1494,7 +1432,7 @@ function details(h) {
 	const last = h.latest;
 	if (!last) return note(hostLabel(h));
 	return (
-		note(hostLabel(h) + " · " + e(last.frame.incarnation) + " · sample " + num(last.frame.sample)) +
+		note(`${hostLabel(h)} · ${e(last.frame.incarnation)} · sample ${num(last.frame.sample)}`) +
 		join(
 			[
 				["c", "CPU", "blue"],
@@ -1524,7 +1462,7 @@ function hostSheet(i) {
 	const a = (D.work ?? []).filter((x) => x.h === h.h),
 		last = a.at(-1);
 	openSheet(
-		"<b>" + e(h.h) + "</b>",
+		`<b>${e(h.h)}</b>`,
 		`<div id="hostDetails" data-index="${i}">${details(h)}</div>` +
 			(last
 				? `<div class="split"><small>${last.k} cores · last sample ${age(last.x)} ago</small>${pill("Hourly record", "muted")}</div>` +
@@ -1545,12 +1483,12 @@ function hostSheet(i) {
 									a.map((x) => x.x.slice(0, 16)),
 									f,
 								)}</div></div>`,
-								"<b>" + f(last[k]) + "</b>",
+								`<b>${f(last[k])}</b>`,
 							);
 						},
 					)
 				: note(
-						(h.x ? "Heartbeat " + age(h.x) + " ago" : "No heartbeat") +
+						(h.x ? `Heartbeat ${age(h.x)} ago` : "No heartbeat") +
 							" · " +
 							num(h.n ?? 0) +
 							" sessions · " +
@@ -1572,8 +1510,8 @@ function subnav(view) {
 }
 function reads({ page, repo, tab }) {
 	if (page === "attention") return ["attention"];
-	if (page === "projects") return repo ? ["projects", "project?repo=" + encodeURIComponent(repo)] : ["projects"];
-	return [page + "/" + tab];
+	if (page === "projects") return repo ? ["projects", `project?repo=${encodeURIComponent(repo)}`] : ["projects"];
+	return [`${page}/${tab}`];
 }
 function viewBody(view) {
 	const { page, repo, tab } = view;
@@ -1593,7 +1531,7 @@ function viewBody(view) {
 				: tab === "quality"
 					? qualityTab()
 					: modelHealthTab();
-	return stack(`<div class="split flow">${subnav(view)}</div>` + body);
+	return stack(`<div class="split flow">${subnav(view)}</div>${body}`);
 }
 
 let asOf, request, timer;
@@ -1607,7 +1545,7 @@ async function fetchData(url, signal) {
 		signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
 	});
 	if (response.status === 404 && url.startsWith("/dashboard/project?")) throw new UnknownProject();
-	if (!response.ok) throw new Error("HTTP " + response.status);
+	if (!response.ok) throw new Error(`HTTP ${response.status}`);
 	return response.json();
 }
 function schedule() {
@@ -1666,12 +1604,14 @@ async function refresh(navigate = false) {
 		$("app").setAttribute("aria-busy", "true");
 		const loadHosts = view.page === "attention" || view.tab === "fleet";
 		const [results, recorded] = await Promise.all([
-			Promise.all(keys.map((key) => fetchData("/dashboard/" + key, controller.signal))),
+			Promise.all(keys.map((key) => fetchData(`/dashboard/${key}`, controller.signal))),
 			loadHosts ? fetchData("/dashboard/hosts", controller.signal).catch(() => null) : undefined,
 		]);
 		if (controller.signal.aborted || location.hash !== hash || $("drawer").classList.contains("open")) return;
 		display(results, recorded);
-		keys.forEach((key, i) => cache.set(key, results[i]));
+		keys.forEach((key, i) => {
+			cache.set(key, results[i]);
+		});
 	} catch (error) {
 		if (controller.signal.aborted || location.hash !== hash) return;
 		if (error instanceof UnknownProject) {
@@ -1684,7 +1624,7 @@ async function refresh(navigate = false) {
 		if ($("loadingView")) $("loadingView").textContent = "Data unavailable.";
 		$("status").innerHTML = notice(
 			"Update failed. " +
-				(asOf ? "Last successful read " + new Date(asOf).toLocaleString() + ". " : "") +
+				(asOf ? `Last successful read ${new Date(asOf).toLocaleString()}. ` : "") +
 				button("refresh", "Retry", "chip") +
 				" " +
 				link("/", "Sign in again"),
@@ -1722,16 +1662,16 @@ function render(unavailable) {
 		focus = active?.id,
 		caret = active?.selectionStart;
 	const links = join(Object.entries(navPages), ([key, [label, glyph]]) =>
-		navLink("#" + key, icon(glyph) + label, "", key === page),
+		navLink(`#${key}`, icon(glyph) + label, "", key === page),
 	);
 	const clock = asOf ? new Date(asOf).toISOString().slice(11, 16) : "--:--";
 	const body =
 		unavailable ??
-		(D ? viewBody(view) : stack((view.tab ? subnav(view) : "") + '<p class="muted" id="loadingView">Loading…</p>'));
+		(D ? viewBody(view) : stack(`${view.tab ? subnav(view) : ""}<p class="muted" id="loadingView">Loading…</p>`));
 	$("app").innerHTML =
-		`<header class="topline"><div class="top">${navLink("#attention", mark + "Quest", "logo")}<nav>${links}</nav>${button("refresh", icon("clock", 14) + " " + clock + " UTC", "clock muted small", "Refresh now · refreshes every minute")}</div></header>
+		`<header class="topline"><div class="top">${navLink("#attention", `${mark}Quest`, "logo")}<nav>${links}</nav>${button("refresh", `${icon("clock", 14)} ${clock} UTC`, "clock muted small", "Refresh now · refreshes every minute")}</div></header>
 	<main class="shell"><div class="mast">${art}<h1>${navPages[page][0]}</h1></div>${body}
-	<footer><span>${asOf ? "Updated " + new Date(asOf).toISOString().slice(0, 16).replace("T", " ") + " UTC" : ""}</span>${navLink("#system/sources", "Telemetry " + icon("right", 13))}</footer></main>`;
+	<footer><span>${asOf ? `Updated ${new Date(asOf).toISOString().slice(0, 16).replace("T", " ")} UTC` : ""}</span>${navLink("#system/sources", `Telemetry ${icon("right", 13)}`)}</footer></main>`;
 	if (focus && $(focus)) {
 		$(focus).focus({ preventScroll: true });
 		if (caret != null) $(focus).setSelectionRange(caret, caret);
@@ -1792,10 +1732,8 @@ document.addEventListener("pointermove", (ev) => {
 	}
 	tip.textContent = el.dataset.tip;
 	tip.hidden = false;
-	tip.style.left = Math.max(4, Math.min(ev.clientX + 13, innerWidth - tip.offsetWidth - 10)) + "px";
-	tip.style.top =
-		(ev.clientY + tip.offsetHeight + 18 > innerHeight ? ev.clientY - tip.offsetHeight - 10 : ev.clientY + 14) +
-		"px";
+	tip.style.left = `${Math.max(4, Math.min(ev.clientX + 13, innerWidth - tip.offsetWidth - 10))}px`;
+	tip.style.top = `${ev.clientY + tip.offsetHeight + 18 > innerHeight ? ev.clientY - tip.offsetHeight - 10 : ev.clientY + 14}px`;
 });
 document.addEventListener(
 	"scroll",

@@ -98,7 +98,7 @@ export function measurements(history: Frame[], live: Frame[], interval: number, 
 		const at = times.length ? Math.min(...times) : null;
 		const alerts = sources.flatMap(([kind, id, status, , , state]) =>
 			status === "error" || state === "failed" || state === "low" || state === "missing"
-				? [kind + " " + id + " " + (status === "error" ? "error" : state)]
+				? [`${kind} ${id} ${status === "error" ? "error" : state}`]
 				: [],
 		);
 		const stale = at !== null && (now - at > interval * 3 || Math.max(...times) > now + interval);
@@ -143,7 +143,7 @@ async function read(origin: Origin.Producer, host: string, interval: number, upd
 				while (!signal.aborted) {
 					const frame = await consumer.latest();
 					if (!frame || signal.aborted) break;
-					let sample;
+					let sample: Frame;
 					try {
 						sample = decode(host, frame.value, interval);
 					} catch {
@@ -199,7 +199,7 @@ export async function subscribe(hosts: string[], interval: number, update: Updat
 			{ once: true },
 		);
 		try {
-			const response = await fetch("/dashboard/grant?" + query, { signal, redirect: "error", cache: "no-store" });
+			const response = await fetch(`/dashboard/grant?${query}`, { signal, redirect: "error", cache: "no-store" });
 			if (!response.ok) throw new Error();
 			const { relay, token, expires } = (await response.json()) as {
 				relay: string;

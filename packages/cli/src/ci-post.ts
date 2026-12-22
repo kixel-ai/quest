@@ -1,8 +1,6 @@
 // A job can post itself or hand its reports and measurements to a trusted job in the same run attempt.
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
-
-import { CI_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
 	CI_BENCHMARK_LIMIT,
 	CI_TEST_LIMIT,
@@ -11,13 +9,14 @@ import {
 	type CiStatus,
 	type CiTest,
 	type CiUpload,
-	INGEST,
 	ciMeasurements,
+	INGEST,
 	parseCi,
 	readJunit,
 	readMetrics,
 	reportDirs,
 } from "@kixel-ai/quest-core";
+import { CI_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 
 import { actionsToken, tokenRequest } from "./actions-token";
 import { serverUrl } from "./query";

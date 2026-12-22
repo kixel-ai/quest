@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { discoveryEnv } from "../packages/cli/src/git";
-import { type Output, main } from "../packages/cli/src/main";
+import { main, type Output } from "../packages/cli/src/main";
 import { configure, initRepository, tempDir } from "./fixture";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -78,7 +78,14 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 	configure(work, { "remote.origin.url": "git@github.com:acme/widget.git" });
 	let stdout = "";
 	let stderr = "";
-	const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+	const out: Output = {
+		stdout: (text) => {
+			stdout += text;
+		},
+		stderr: (text) => {
+			stderr += text;
+		},
+	};
 	const code = await main(["--root", work, "advisories", ...args], out);
 	return { code, stdout, stderr };
 }

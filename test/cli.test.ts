@@ -1,13 +1,12 @@
 // The command line's own contract: output streams, exit codes, and arguments.
 
+import { expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, setSystemTime, test } from "bun:test";
-
 import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
-import { ADVICE, WRITER_MODELS, REVIEWS, WRITERS } from "../packages/cli/src/models";
-import { ONE, Tree, run, tempDir } from "./fixture";
+import { ADVICE, REVIEWS, WRITER_MODELS, WRITERS } from "../packages/cli/src/models";
+import { ONE, run, Tree, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
 	expect(Tree.baseline().run("check")).toEqual({ code: 0, stdout: "quest: 5 documents ok\n", stderr: "" });
@@ -240,10 +239,9 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 		stderr: expect.stringContaining("quest start --cleared"),
 	});
 
-	tree.write("quest/m0/epic/one.md", ONE).append(
-		"quest/m0/epic/README.md",
-		"\n## Waiting\n\n- Maintainer: pick a name.\n",
-	);
+	tree
+		.write("quest/m0/epic/one.md", ONE)
+		.append("quest/m0/epic/README.md", "\n## Waiting\n\n- Maintainer: pick a name.\n");
 	expect(paths(tree)).toEqual([]);
 	const explained = tree.run("unblocked", "quest/m0/epic/one.md");
 	expect(explained.stdout).toBe("quest/m0/epic/README.md\n  Waiting: Maintainer: pick a name.\n");

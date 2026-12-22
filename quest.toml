@@ -8,22 +8,21 @@
 # The root package.json and bun.lock are each root-level task's inputs, so test-packages caches each package
 # against only the locked packages it resolves to.
 invalidate_all = ["bunfig.toml"]
-# The Nix the flake imports and the lock it reads for Prettier. These and flake.nix and flake.lock select every
-# Nix test. Its digest names the derivation, so an edit that leaves the shell alone reuses its passes.
-shell = ["nix/", "bun.lock"]
+# The Nix the flake imports. This and flake.nix and flake.lock select every Nix test. Its digest names the derivation,
+# so an edit that leaves the shell alone reuses its passes.
+shell = ["nix/"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest after each main push.
 cache = ["devShells.default", "devShells.js", "devShells.lint", "devShells.format", "devShells.test", "devShells.server", "packages.default"]
 
-# Read-only checks, never treefmt, whose Prettier writes: a test must not rewrite the files the tests beside it read.
+# Read-only checks, never treefmt, which writes: a test must not rewrite the files the tests beside it read.
 [tests.format]
 tags = ["check"]
 dev_shell = "format"
 tier = "gate"
 phase = "fast"
-paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
-inputs = ["package.json", "bun.lock"]
+paths = ["**/*.ts", "**/*.mjs", "**/*.js", "**/*.css", "**/*.json", "**/*.jsonc", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", "**/.gitignore"]
 run = """
-bun run prettier --cache --check .
+biome check --error-on-warnings .
 # The working tree's files, as the test's cache hashes them: tracked and untracked, unignored, less those deleted unstaged.
 listed() {
 	git ls-files -z --cached --others --exclude-standard -- "$@" | while IFS= read -r -d '' file; do

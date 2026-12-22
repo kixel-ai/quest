@@ -6,7 +6,7 @@
 // body it read counts for whoever first posted it, wherever that ran, with no body history or time window to read.
 import { basename } from "node:path";
 
-import { type SimpleCommand, questCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
+import { questCommand, type SimpleCommand, shellScript, simpleCommands, unwrap } from "@kixel-ai/quest-core";
 import { eachLine, parseLine } from "./transcript-parse";
 
 /** One post of a PR body by the session, and the `Agent:` entries it introduced, in the order it wrote them. */
@@ -84,7 +84,7 @@ function claim(steps: Step[], repository: string): Posted[] {
 	const posted: Posted[] = [];
 	for (const step of steps) {
 		if (step.kind === "given") {
-			for (const entry of agentItems(unescape(step.text).replace(LINE_NUMBER, ""))) known.push(seen(entry));
+			for (const entry of agentItems(unescaped(step.text).replace(LINE_NUMBER, ""))) known.push(seen(entry));
 			continue;
 		}
 		const { call } = step;
@@ -112,8 +112,7 @@ function claim(steps: Step[], repository: string): Posted[] {
 		for (const entry of call.dropped) remove(entry);
 		if (call.whole !== null) {
 			const { path, entries } = call.whole;
-			for (const [entry, by] of [...wrote])
-				if (!entries.includes(entry) && writes(by, basename(path))) remove(entry);
+			for (const [entry, by] of [...wrote]) if (!entries.includes(entry) && writes(by, basename(path))) remove(entry);
 		}
 		if (post === null || call.failed) continue;
 		const file = post.file === null ? null : basename(post.file);
@@ -391,7 +390,7 @@ export const PULL_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
 function target(output: string): { repository: string; number: number } | null {
 	const url = PULL_URL.exec(output);
 	if (url) return { repository: url[1]!, number: Number(url[2]) };
-	const answer = /"repository"\s*:\s*"([\w.-]+\/[\w.-]+)"\s*,\s*"number"\s*:\s*(\d+)/.exec(unescape(output));
+	const answer = /"repository"\s*:\s*"([\w.-]+\/[\w.-]+)"\s*,\s*"number"\s*:\s*(\d+)/.exec(unescaped(output));
 	return answer ? { repository: answer[1]!, number: Number(answer[2]) } : null;
 }
 
@@ -417,7 +416,7 @@ export function agentItems(text: string): string[] {
  */
 function quotedItems(text: string): string[] {
 	const literals = text.matchAll(/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/g);
-	return [...new Set([...literals].flatMap((match) => writtenItems(unescape(match[1] ?? match[2]!))))];
+	return [...new Set([...literals].flatMap((match) => writtenItems(unescaped(match[1] ?? match[2]!))))];
 }
 
 /** The `Agent:` list items `text` writes, an `apply_patch` envelope's in its `+` lines, whose marks would hide them. */
@@ -439,7 +438,7 @@ const patchPaths = (patch: string) =>
 	[...patch.matchAll(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/gm)].map((match) => match[1]!.trim());
 
 /** `text` with JSON and JavaScript string escapes decoded, as `gh --json` prints a body and a script quotes its strings. */
-function unescape(text: string): string {
+function unescaped(text: string): string {
 	if (!text.includes("\\")) return text;
 	return text.replace(/\\(u[0-9a-fA-F]{4}|[nrt"'`\\/])/g, (_, c: string) =>
 		c[0] === "u"
@@ -480,11 +479,7 @@ function forgeOf(name: string, input: unknown): Forge | null {
 	const { number, repository } = input as Record<string, unknown>;
 	return {
 		number:
-			typeof number === "number"
-				? number
-				: typeof number === "string" && /^\d+$/.test(number)
-					? Number(number)
-					: null,
+			typeof number === "number" ? number : typeof number === "string" && /^\d+$/.test(number) ? Number(number) : null,
 		repository: typeof repository === "string" ? repository : null,
 	};
 }
@@ -609,7 +604,7 @@ function codexCommand(name: string, input: unknown): string[] {
 
 /** The command lines a Codex `exec` script passes as `cmd` string literals, decoded. */
 function scriptCommands(script: string): string[] {
-	return [...script.matchAll(/\bcmd\s*:\s*(["'`])((?:[^\\]|\\.)*?)\1/gs)].map((match) => unescape(match[2]!));
+	return [...script.matchAll(/\bcmd\s*:\s*(["'`])((?:[^\\]|\\.)*?)\1/gs)].map((match) => unescaped(match[2]!));
 }
 
 /** Decode a Codex call without running any of its JavaScript. */

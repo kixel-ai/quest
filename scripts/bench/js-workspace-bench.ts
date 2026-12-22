@@ -48,9 +48,7 @@ let run = 0;
 for (; run < runs; run++) {
 	const { manifest, tasks } = load();
 	const tree = time("treeFiles", () => treeFiles(top));
-	const listed = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-		.split("\0")
-		.filter(Boolean);
+	const listed = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean);
 	const js = time("jsWorkspace", () => jsWorkspace(top, listed));
 	const material: unknown[] = [];
 	let units = 0;

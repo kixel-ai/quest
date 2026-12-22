@@ -1,10 +1,10 @@
 // Offline regressions for install-check.sh's tag selection, native targets, and fresh installations, run by a real
 // bash against mocked installers.
+
+import { beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { beforeEach, describe, expect, test } from "bun:test";
 
 import { scratchDir } from "../../test/state";
 import { mock, run } from "../shell";

@@ -1,7 +1,6 @@
+import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-
-import { expect, test } from "bun:test";
 
 import { removeSender } from "../packages/cli/src/service";
 import { tempDir } from "./fixture";

@@ -5,25 +5,26 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, un
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { InputError } from "@kixel-ai/quest-core";
+import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import {
 	DIGEST,
-	TASK_LOOKUP_BODY_LIMIT,
-	TASK_UPLOAD_LIMIT,
-	type TaskResult,
-	type TaskScope,
-	type TaskUnit,
-	type TaskVisibility,
 	parseTaskLookup,
 	parseTaskResult,
 	parseTaskUpload,
+	TASK_LOOKUP_BODY_LIMIT,
+	TASK_UPLOAD_LIMIT,
+	type TaskLookup,
+	type TaskResult,
+	type TaskScope,
+	type TaskUnit,
+	type TaskUpload,
+	type TaskVisibility,
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
-import { InputError } from "@kixel-ai/quest-core";
-
-import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import { interrupts } from "./interrupt";
-import { bearerToken } from "./task-cache-remote";
 import { acquire, unlock } from "./state-io";
+import { bearerToken } from "./task-cache-remote";
 
 // As in program.ts, importing all Bun globals would change the type of every fetch mock in the CLI.
 declare const Bun: {
@@ -231,7 +232,7 @@ export async function serveCache(options: CacheOptions, print: (line: string) =>
 					return role === "read" ? json(403, { error: "Read-only token." }) : unauthorized();
 				const bytes = await boundedBytes(request, upload ? TASK_UPLOAD_LIMIT : TASK_LOOKUP_BODY_LIMIT);
 				if (bytes === null) return json(413, { error: "Request too large." });
-				let body;
+				let body: TaskLookup | TaskUpload;
 				try {
 					const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 					body = upload ? parseTaskUpload(value) : parseTaskLookup(value);
@@ -247,9 +248,7 @@ export async function serveCache(options: CacheOptions, print: (line: string) =>
 				const results = body.units.map((unit) => {
 					const id = key(visibility, body, unit);
 					const entry = passes.touch(join(dir, `${visibility}-${id}`));
-					return entry
-						? { seconds: entry.seconds, url: `${url.origin}/tasks/pass/${visibility}/${id}` }
-						: null;
+					return entry ? { seconds: entry.seconds, url: `${url.origin}/tasks/pass/${visibility}/${id}` } : null;
 				});
 				return json(200, { results });
 			},

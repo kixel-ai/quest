@@ -1,7 +1,6 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+
 import {
 	type History,
 	type HoldEnds,
@@ -10,6 +9,8 @@ import {
 	Refusal,
 	type Repository,
 } from "@kixel-ai/quest-core";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
@@ -73,7 +74,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 }
 
 /** A comment, block string, string, or name, possibly a variable's, at the start of a GraphQL document's rest. */
-const TOKEN = /^(?:#[^\n\r]*|"""(?:\\"""|[^])*?"""|"(?:\\.|[^"\\\n\r])*"|\$?[_A-Za-z][_0-9A-Za-z]*)/;
+const TOKEN = /^(?:#[^\n\r]*|"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\\n\r])*"|\$?[_A-Za-z][_0-9A-Za-z]*)/;
 
 /**
  * Whether a GraphQL document may define a mutation: whether `mutation` is a name outside every brace and parenthesis,
@@ -83,7 +84,7 @@ const TOKEN = /^(?:#[^\n\r]*|"""(?:\\"""|[^])*?"""|"(?:\\.|[^"\\\n\r])*"|\$?[_A-
  */
 export function mutates(query: string): boolean {
 	let depth = 0;
-	for (let i = 0; i < query.length;) {
+	for (let i = 0; i < query.length; ) {
 		const token = TOKEN.exec(query.slice(i));
 		if (token) {
 			if (depth === 0 && token[0] === "mutation") return true;
@@ -464,9 +465,7 @@ export class GitHubReader {
 		}
 		const persistent =
 			!named ||
-			(named.metadata
-				? !digest && this.isolation.get(named.key) !== true
-				: this.isolation.get(named.key) === false);
+			(named.metadata ? !digest && this.isolation.get(named.key) !== true : this.isolation.get(named.key) === false);
 		const cache = !get || advisory ? undefined : persistent && this.cache ? this.cache : this.polling;
 		const memoryOnly = cache?.memoryOnly;
 		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
@@ -525,7 +524,9 @@ export class GitHubReader {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
 					if (named?.metadata) sensitive(url, this.isolation, cached.body);
 					const headers = new Headers(cached.headers);
-					response.headers.forEach((value, name) => headers.set(name, value));
+					response.headers.forEach((value, name) => {
+						headers.set(name, value);
+					});
 					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves
 					// unasked spares the disk write.
 					if (options.ttl !== undefined)
@@ -587,9 +588,7 @@ export class GitHubReader {
 						throw new Error(
 							`GitHub HTTP ${response.status} for ${url.pathname}; ${reason ?? "check repository access and token permissions"}`,
 						);
-					failure = new Error(
-						`GitHub HTTP ${response.status} for ${url.pathname}; ${reason ?? "GitHub server error"}`,
-					);
+					failure = new Error(`GitHub HTTP ${response.status} for ${url.pathname}; ${reason ?? "GitHub server error"}`);
 					retry = seconds(response.headers.get("retry-after"));
 				}
 			}
@@ -629,8 +628,7 @@ export class GitHubReader {
 	private async waitOut(headers: Headers, limits: number, persisted: string): Promise<void> {
 		if (limits >= 6) throw new Error(persisted);
 		const retry = seconds(headers.get("retry-after"));
-		const reset =
-			headers.get("x-ratelimit-remaining") === "0" ? seconds(headers.get("x-ratelimit-reset")) : undefined;
+		const reset = headers.get("x-ratelimit-remaining") === "0" ? seconds(headers.get("x-ratelimit-reset")) : undefined;
 		if (retry === undefined && reset !== undefined && this.deps.quota === "fail") {
 			const minutes = Math.max(1, Math.ceil((reset - this.deps.now()) / 60_000));
 			const resource = headers.get("x-ratelimit-resource") ?? "API";
@@ -672,9 +670,7 @@ export class GitHubReader {
 		if (issue?.[1] === "comments" && typeof body.body === "string") {
 			const since = new Date(started - CLOCK_SKEW).toISOString();
 			const identical = async () =>
-				(await this.all(`${url.pathname}?since=${since}&per_page=100`)).filter(
-					(comment) => comment.body === body.body,
-				);
+				(await this.all(`${url.pathname}?since=${since}&per_page=100`)).filter((comment) => comment.body === body.body);
 			// An identical comment already there, such as one from a requeued PR's earlier ejection, is not this one.
 			const earlier = new Set((await identical()).map((comment) => comment.id));
 			return async () => {
@@ -686,12 +682,9 @@ export class GitHubReader {
 		if (pulls && typeof body.head === "string") {
 			const head = body.head.includes(":") ? body.head : `${pulls[1]}:${body.head}`;
 			return async (started) => {
-				const open = await this.list(
-					`${url.pathname}?state=open&head=${encodeURIComponent(head)}&per_page=100`,
-				);
+				const open = await this.list(`${url.pathname}?state=open&head=${encodeURIComponent(head)}&per_page=100`);
 				const found = open.rows.find(
-					(pull) =>
-						typeof pull.created_at === "string" && Date.parse(pull.created_at) >= started - CLOCK_SKEW,
+					(pull) => typeof pull.created_at === "string" && Date.parse(pull.created_at) >= started - CLOCK_SKEW,
 				);
 				return found && Response.json(found, { status: 201 });
 			};
@@ -708,7 +701,7 @@ export class GitHubReader {
 	/** Every page of a REST listing. */
 	async all(path: string): Promise<ObjectValue[]> {
 		const rows: ObjectValue[] = [];
-		for (let next: string | undefined = path; next;) {
+		for (let next: string | undefined = path; next; ) {
 			const page = await this.list(next);
 			rows.push(...page.rows);
 			next = link(page.response, "next");
@@ -777,8 +770,7 @@ export class GitHub extends GitHubReader {
 			const armed = await enabledHead(this, pull, (warning) => this.deps.warn(warning));
 			const hint = "disarm auto-merge and land it again";
 			if (armed === null) throw new Refusal(`cannot verify which head has auto-merge enabled; ${hint}`);
-			if (armed !== head)
-				throw new Refusal(`auto-merge was enabled on ${armed}, but the pick is for ${head}; ${hint}`);
+			if (armed !== head) throw new Refusal(`auto-merge was enabled on ${armed}, but the pick is for ${head}; ${hint}`);
 			const commitBody = object(pull.autoMergeRequest).commitBody;
 			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
 				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
@@ -852,17 +844,13 @@ export class GitHub extends GitHubReader {
 		}
 		if (query === WRITE.addLabelsToLabelable || query === WRITE.removeLabelsFromLabelable) {
 			const label = string(variables.label);
-			return this.confirmPull(
-				string(variables.id),
-				"labels(first:100){nodes{id} pageInfo{hasNextPage}}",
-				(pull) => {
-					const labels = object(pull.labels);
-					const present = array(labels.nodes).some((node) => node.id === label);
-					if (!present && object(labels.pageInfo).hasNextPage !== false)
-						throw new Error("cannot confirm label change from a partial label list");
-					return present === (query === WRITE.addLabelsToLabelable);
-				},
-			);
+			return this.confirmPull(string(variables.id), "labels(first:100){nodes{id} pageInfo{hasNextPage}}", (pull) => {
+				const labels = object(pull.labels);
+				const present = array(labels.nodes).some((node) => node.id === label);
+				if (!present && object(labels.pageInfo).hasNextPage !== false)
+					throw new Error("cannot confirm label change from a partial label list");
+				return present === (query === WRITE.addLabelsToLabelable);
+			});
 		}
 		if (query === WRITE.updatePullRequest) {
 			return this.confirmPull(
@@ -925,7 +913,9 @@ export async function updatePull(
 
 /** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
 type LandingMutation = { id: string; head: string } & (
-	{ action: "enqueue" } | { action: "arm"; method: Method; body?: string } | { action: "merge"; method: Method }
+	| { action: "enqueue" }
+	| { action: "arm"; method: Method; body?: string }
+	| { action: "merge"; method: Method }
 );
 
 const QUEUE_ENTRY = "mergeQueueEntry { id }";
@@ -1146,8 +1136,7 @@ export async function requirements(
 	];
 	return {
 		checks: checks.filter(
-			(check, index) =>
-				checks.findIndex((other) => other.name === check.name && other.app === check.app) === index,
+			(check, index) => checks.findIndex((other) => other.name === check.name && other.app === check.app) === index,
 		),
 		workflows: await requiredWorkflows(github, rules),
 		rules,

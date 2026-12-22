@@ -18,11 +18,12 @@
 // Linux logs `memory.peak`, which counts file cache the gate's own working-set samples leave out, so a run's memory is
 // its logged `peakWorkingSetBytes` where present and its `memory.peak` otherwise; `--working-set` replays only runs
 // carrying one.
-import { availableParallelism, cpus } from "node:os";
+
 import { readFileSync } from "node:fs";
+import { availableParallelism, cpus } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-
+import type { LoggedGateRun } from "@kixel-ai/quest-core";
 import {
 	coldCharge,
 	type Held,
@@ -34,7 +35,7 @@ import {
 	sliceUser,
 	usableMemory,
 } from "../packages/cli/src/gate";
-import { charge, light, LIGHT_MS, RECENT_RUNS, RUN_AGE_MS, type Usage } from "../packages/cli/src/gate-runs";
+import { charge, LIGHT_MS, light, RECENT_RUNS, RUN_AGE_MS, type Usage } from "../packages/cli/src/gate-runs";
 import { logDays, logDirectory } from "../packages/cli/src/waits";
 
 interface Run {
@@ -73,11 +74,22 @@ const limits: Limits = {
 };
 const directory = positionals[0] ?? logDirectory("host-runs");
 
+/** What this reads of a gate log line, whose kind it checks before the rest. */
+type Entry = Pick<
+	LoggedGateRun,
+	"start" | "end" | "cpuMs" | "repository" | "command" | "recipe" | "task" | "crate" | "context" | "exit" | "cancelled"
+> & {
+	kind: string;
+	admitted: string | null;
+	peakWorkingSetBytes?: number | null;
+	peakMemBytes: number | null;
+};
+
 const runs: Run[] = [];
 for (const day of logDays(directory))
 	for (const line of readFileSync(join(directory, `${day}.jsonl`), "utf8").split("\n")) {
 		if (line === "") continue;
-		let entry;
+		let entry: Entry;
 		try {
 			entry = JSON.parse(line);
 		} catch {
@@ -153,7 +165,7 @@ function replay() {
 	const charged = { cpu: 0, memory: 0 };
 	// Start each waiting run, in order, that has room beside the runs running and the queued runs ahead of it.
 	const drain = (now: number) => {
-		for (let i = 0; i < queue.length;) {
+		for (let i = 0; i < queue.length; ) {
 			const { run, lane, held } = queue[i]!;
 			const ahead = queue.slice(0, i).map(({ held }) => held);
 			if (
@@ -186,9 +198,7 @@ function replay() {
 			if (run.teaches && run.use !== undefined)
 				history.set(
 					run.key,
-					[...(history.get(run.key) ?? []), { at: end, ms: run.ms, ok: run.ok, ...run.use }].slice(
-						-RECENT_RUNS,
-					),
+					[...(history.get(run.key) ?? []), { at: end, ms: run.ms, ok: run.ok, ...run.use }].slice(-RECENT_RUNS),
 				);
 			drain(end);
 			continue;
