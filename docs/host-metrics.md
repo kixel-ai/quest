@@ -5,7 +5,37 @@ host. Stop with Ctrl-C. Only this command starts the publisher. It needs no
 checkout or Quest login. It has no role in gate admission, CI or the durable
 records configured by `quest setup`.
 
-Use a private MoQ project. Only `host`, `relay` and `grant` are required.
+## Create the project and grants
+
+Create an account token with **Manage all projects** in
+[API tokens](https://kixel.ai/settings/tokens). On a trusted machine with
+Bash, curl and jq, create a project, a signing key and two one-day grants.
+
+```bash
+umask 077
+read -rsp 'API token: ' KIXEL_TOKEN
+api() {
+  curl -sS --fail-with-body "https://api.kixel.ai/v1/$1" --json "$2" \
+    -H @<(printf 'Authorization: Bearer %s' "$KIXEL_TOKEN")
+}
+mint() { api "projects/$PID/keys/$KID/token" "$1" | jq -er .token; }
+
+PID=$(api projects '{"name":"quest-hosts"}' | jq -er .id)
+KID=$(api "projects/$PID/keys" '{"algorithm":"ES384","label":"Quest hosts"}' | jq -er .id)
+mint '{"publish":["hosts/build"],"expiresIn":86400}' > publish.jwt
+mint '{"subscribe":["hosts/build"],"expiresIn":86400}' > read.jwt
+echo "PID=$PID KID=$KID relay=https://cdn.kixel.ai/$PID"
+```
+
+Use the printed relay URL wherever this guide shows
+`https://cdn.kixel.ai/example`. A new project is private, so leave its public
+access off. Copy only `publish.jwt` to the publishing host and only
+`read.jwt` to the reader. The API token stays off both. To rotate, mint again
+with the same `PID` and `KID`.
+
+## Configure the publisher
+
+Only `host`, `relay` and `grant` are required.
 Use absolute paths, HTTPS (loopback HTTP works for local services), and
 public-safe aliases for the host and each resource. The command rejects
 unknown fields. Here is a complete example.
@@ -13,7 +43,7 @@ unknown fields. Here is a complete example.
 ```json
 {
   "host": "build",
-  "relay": "https://cdn.moq.pro/example",
+  "relay": "https://cdn.kixel.ai/example",
   "grant": "/run/quest/publish.jwt",
   "intervalMs": 5000,
   "node": "http://127.0.0.1:9100/metrics",
@@ -27,10 +57,10 @@ unknown fields. Here is a complete example.
 ```
 
 The grant file contains a raw signed JWT. On Unix it must belong to the
-service user with mode 0400 or 0600. For the example, set `root` to
-`example`, `publish` to only `["hosts/build"]` (signers may spell it
-`hosts/build/**`, which means the same) and `exp` to Unix seconds. The publisher checks these claims locally and
-the relay verifies the signature. Replace the file atomically to rotate.
+service user with mode 0400 or 0600. If you sign it yourself, set `root` to
+the project ID, `publish` to only `["hosts/build"]` (signers may spell it
+`hosts/build/**`, which means the same) and `exp` to Unix seconds. The
+publisher checks these claims locally and the relay verifies the signature. Replace the file atomically to rotate.
 The publisher checks every second and at expiry, disconnects on loss and
 waits for a valid grant. Change other settings by restarting.
 
@@ -56,14 +86,14 @@ Set `QUEST_HOST_DASHBOARD` on the Access-protected server to JSON like this.
 
 ```json
 {
-  "relay": "https://cdn.moq.pro/example",
+  "relay": "https://cdn.kixel.ai/example",
   "key": "/run/quest/viewers.jwk",
   "viewers": { "viewer@example.org": ["build"] },
   "intervalMs": 5000
 }
 ```
 
-Use an owner-only moq.pro HS256 signing JWK with a key ID, limited to
+Use an owner-only project HS256 signing JWK with a key ID, limited to
 subscriptions on the listed host paths. Keep it separate from publisher and
 `QUEST_HOST_HISTORY` grants. Match the publisher interval. The verified Access
 email selects the permitted hosts, including for recorded snapshots. The page
@@ -78,7 +108,7 @@ between adjacent readings. Hourly records and sender heartbeats are separate.
 
 ## Read one snapshot
 
-Give a separate reader a subscribe-only JWT for the same project and path.
+Give a separate reader the subscribe-only `read.jwt` minted above.
 Run this as a Bun script at the checkout root with dependencies installed.
 The publisher serves complete state on the timed `snapshot` track over
 MoQ Lite 07 on WebSocket. Each reader can skip directly to the newest frame.
@@ -90,10 +120,12 @@ import { Connection, Origin, Path } from "@moq/net";
 import { Snapshot } from "@moq/json";
 import { parseHostSnapshot } from "./packages/protocol/src/host";
 
+console.debug = console.error; // Bun prints debug lines to stdout.
+
 const scope = Path.from("hosts/build");
 const origin = new Origin.Producer();
 const session = await Connection.connect({
-  url: new URL("https://cdn.moq.pro/example"),
+  url: new URL("https://cdn.kixel.ai/example"),
   versions: ["moq-lite-07"],
   tokens: [readFileSync("/run/quest/read.jwt", "utf8").trim()],
   consume: origin,
