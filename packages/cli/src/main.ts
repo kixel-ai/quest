@@ -1036,7 +1036,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"keeps it from landing, in one call. It reports facts and does not decide whether the PR is ready. " +
 				"Pass several PRs at once: they share reads and cost less quota than a call each.\n\n" +
 				"Prints a record per line, its type first and any free text last, with - for a missing value; each " +
-				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints one object per PR, one per line.\n\n" +
+				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints one object per PR, one per line. " +
+				"After the PRs, plain output may add fleet-runaway-sessions, how many recent sessions of any agent reached " +
+				"both their role's 28-day and the shared 7-day p98 cost, and this-session-runaway rotate, which asks this one to hand off to a fresh session.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for any PR state, 2 for invalid arguments, " +
 				"and 1 for other failures.\n\n" +
 				`${DOCS}/pull-requests.md#read-a-pull-requests-state`,

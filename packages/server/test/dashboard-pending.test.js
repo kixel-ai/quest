@@ -168,7 +168,7 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 				runawaySessions: {
 					ok: true,
 					windowHours: 1,
-					thresholds: { costUsd: 35 },
+					thresholds: { costUsd: 35, roles: { planning: { costUsd: 20, sampleCount: 60 } } },
 					sessions: [
 						{
 							harness: "agy",
@@ -178,6 +178,7 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 							model: "gemini-4-neon",
 							role: "planning",
 							costUsd: 42.5,
+							thresholdUsd: 35,
 							durationMs: 120000,
 							cacheReadTokens: 1000,
 							endedAt: new Date().toISOString(),
@@ -192,6 +193,7 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 	expect(html).toContain("5.0× baseline");
 	expect(html).toContain("Runaway");
 	expect(html).toContain("$42.50");
+	expect(html).toContain("planning threshold $35.00");
 	expect(html).toContain("Escape spike");
 	expect(html).toContain("21d baseline");
 	expect(html).toContain("Cache drop");
@@ -329,4 +331,20 @@ test("Model Health renders model throughput, sparse status, and unavailable stat
 	expect(html).toContain("<svg");
 	const unavailable = await render("#models/health", { "models/health": { throughput: null } });
 	expect(unavailable.html).toContain("Model throughput unavailable");
+});
+
+test("Spend shows the threshold each runaway session reached", async () => {
+	const session = { harness: "claude", repository: "org/hot", host: "h", model: "m", durationMs: 1000 };
+	const { html } = await render("#models/spend", {
+		"models/spend": {
+			runaways: {
+				sessions: [
+					{ ...session, role: "coordinating", costUsd: 90, thresholdUsd: 81 },
+					{ ...session, role: "implementing", costUsd: 52, thresholdUsd: 42 },
+				],
+			},
+		},
+	});
+	expect(html).toContain("Threshold");
+	expect(html).toMatch(/coordinating.*\$81\.00.*\$90\.00.*implementing.*\$42\.00.*\$52\.00/s);
 });

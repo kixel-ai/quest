@@ -236,7 +236,7 @@ export interface Health {
 		streams: { ok: true; streams: StreamReport[] } | { ok: true; error: string };
 		/** Informational per-model throughput degradation. */
 		modelThroughput: { ok: true; models: ModelThroughput[] } | { ok: true; error: string };
-		/** Informational: top-level target-role sessions crossing the measured seven-day cost p98. */
+		/** Informational: top-level target-role sessions reaching both their role's 28-day and the shared 7-day cost p98. */
 		runawaySessions: RunawaySessions;
 	};
 }
@@ -288,6 +288,8 @@ export interface RunawaySession {
 	model: string | null;
 	role: string;
 	costUsd: number;
+	/** The higher of the role and shared p98 costs, which `costUsd` reached. */
+	thresholdUsd: number;
 	durationMs: number;
 	cacheReadTokens: number;
 	endedAt: string;
@@ -297,7 +299,12 @@ export type RunawaySessions =
 	| {
 			ok: true;
 			windowHours: number;
-			thresholds: { costUsd: number | null };
+			thresholds: {
+				/** The shared 7-day p98 cost across roles, null below 50 samples, when nothing is flagged. */
+				costUsd: number | null;
+				/** Each role's 28-day p98 cost, null below 50 samples. A role with no samples is absent. */
+				roles: Record<string, { costUsd: number | null; sampleCount: number }>;
+			};
 			sessions: RunawaySession[];
 	  }
 	| { ok: true; error: string };
@@ -754,6 +761,11 @@ export async function escapeRate(readonly: Connection, at: number, signal: Abort
 	};
 }
 
+/**
+ * Sessions of the last hour whose cost reached both their role's p98 over the prior 28 days and the p98 across roles
+ * over the prior 7. A role needs 28 days for enough samples; the shared p98 stays at 7 so no role is flagged more
+ * than under that p98 alone.
+ */
 export async function runawaySessions(readonly: Connection, signal: AbortSignal, at: number): Promise<RunawaySessions> {
 	type Row = {
 		harness: string;
@@ -767,24 +779,44 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 		cache_read_tokens: string | number;
 		ended_at: string | number;
 	};
-	type Threshold = { sample_count: string | number; cost: string | number | null };
+	type Baseline = {
+		role: string;
+		sample_count: string | number;
+		p98: string | number | null;
+		week_count: string | number;
+		week_p98: string | number | null;
+	};
 	const cutoff = new Date(at).toISOString();
-	const thresholds = (
-		await select<Threshold>(
-			readonly,
-			`SELECT count() AS sample_count, quantileExactInclusiveOrNull(0.98)(cost) AS cost
-		FROM (SELECT harness, host, repository, role, start, end, cost, duration_ms, cache_read_tokens, session FROM v_sessions
+	// The rollup's total row has an empty role.
+	const baselines = await select<Baseline>(
+		readonly,
+		`SELECT role, count() AS sample_count, quantileExactInclusiveOrNull(0.98)(cost) AS p98,
+			countIf(week) AS week_count, quantileExactInclusiveOrNullIf(0.98)(cost, week) AS week_p98
+		FROM (SELECT harness, host, repository, role, start, end, cost, session,
+			end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 7 DAY - INTERVAL 1 HOUR AS week FROM v_sessions
 			WHERE parent IS NULL AND role IN ('coordinating','planning','implementing','interactive')
-			AND end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 7 DAY - INTERVAL 1 HOUR
+			AND end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 28 DAY - INTERVAL 1 HOUR
 			AND end < parseDateTime64BestEffort({cutoff:String}) - INTERVAL 1 HOUR
-			QUALIFY row_number() OVER (PARTITION BY harness, host, repository, role, start ORDER BY end DESC, cost DESC, session DESC) = 1)`,
-			{ param_cutoff: cutoff },
-			signal,
-		)
-	)[0]!;
-	const count = Number(thresholds.sample_count);
-	const cost = Number(thresholds.cost ?? 0);
-	if (count < 50 || cost <= 0) return { ok: true, windowHours: 1, thresholds: { costUsd: null }, sessions: [] };
+			QUALIFY row_number() OVER (PARTITION BY harness, host, repository, role, start ORDER BY end DESC, cost DESC, session DESC) = 1)
+		GROUP BY ROLLUP(role) ORDER BY role`,
+		{ param_cutoff: cutoff },
+		signal,
+	);
+	const baseline = (count: string | number, cost: string | number | null) =>
+		Number(count) >= 50 && Number(cost) > 0 ? Number(cost) : null;
+	const total = baselines.find((row) => row.role === "");
+	const shared = total ? baseline(total.week_count, total.week_p98) : null;
+	const roles: Record<string, { costUsd: number | null; sampleCount: number }> = {};
+	/** What a session of each role must reach: the higher of the two p98s. */
+	const applied = new Map<string, number>();
+	for (const row of baselines) {
+		if (row.role === "") continue;
+		const costUsd = baseline(row.sample_count, row.p98);
+		roles[row.role] = { costUsd, sampleCount: Number(row.sample_count) };
+		if (shared !== null && costUsd !== null) applied.set(row.role, Math.max(shared, costUsd));
+	}
+	const thresholds = { costUsd: shared, roles };
+	if (applied.size === 0) return { ok: true, windowHours: 1, thresholds, sessions: [] };
 	const rows = await select<Row>(
 		readonly,
 		`SELECT harness,session,repository,host,model,role,cost,duration_ms,cache_read_tokens,toUnixTimestamp64Milli(end) AS ended_at
@@ -792,14 +824,19 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 			WHERE parent IS NULL AND role IN ('coordinating','planning','implementing','interactive')
 			AND end >= parseDateTime64BestEffort({cutoff:String}) - INTERVAL 1 HOUR
 			QUALIFY row_number() OVER (PARTITION BY harness, host, repository, role, start ORDER BY end DESC, cost DESC, session DESC) = 1)
-		WHERE cost >= {cost:Float64} ORDER BY cost DESC,ended_at DESC LIMIT 50`,
-		{ param_cutoff: cutoff, param_cost: String(cost) },
+		WHERE cost >= transform(role, {roles:Array(String)}, {costs:Array(Float64)}, inf)
+		ORDER BY cost DESC,ended_at DESC LIMIT 50`,
+		{
+			param_cutoff: cutoff,
+			param_roles: `[${[...applied.keys()].map((role) => `'${role}'`).join(",")}]`,
+			param_costs: `[${[...applied.values()].join(",")}]`,
+		},
 		signal,
 	);
 	return {
 		ok: true,
 		windowHours: 1,
-		thresholds: { costUsd: cost },
+		thresholds,
 		sessions: rows.map((row) => ({
 			harness: row.harness,
 			session: row.session,
@@ -808,6 +845,7 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 			model: row.model,
 			role: row.role,
 			costUsd: Number(row.cost),
+			thresholdUsd: applied.get(row.role)!,
 			durationMs: Number(row.duration_ms),
 			cacheReadTokens: Number(row.cache_read_tokens),
 			endedAt: new Date(Number(row.ended_at)).toISOString(),

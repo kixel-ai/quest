@@ -9,14 +9,14 @@ export function statusLines(status: Status): string[] {
 	return statusRecords(status).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
 }
 
-/** Print a coordinator rotation warning when health found recent runaway sessions. */
+/** How many recent sessions across the fleet reached both p98 cost baselines, whichever session asks. */
 export function runawayStatusLine(count: number): string {
-	return `runaway-sessions ${count}`;
+	return `fleet-runaway-sessions ${count}`;
 }
 
-/** Print a rotation action only when the current agent session is among the flagged rows. */
+/** Tells the invoking session to rotate, printed only when it is itself flagged. */
 export function runawayRotationLine(): string {
-	return "runaway-sessions rotate";
+	return "this-session-runaway rotate";
 }
 
 function statusRecords(status: Status): string[] {

@@ -186,7 +186,8 @@ comes last, and a missing value prints as `-`:
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](merge-queue.md#signals-that-hold-a-head) holding the head. |
-| `runaway-sessions` | Plain output only, after the PR records. `runaway-sessions N` reports recent cost-p98 crossings, and `runaway-sessions rotate` asks the invoking flagged session to rotate. |
+| `fleet-runaway-sessions` | Plain output only, after the PR records: how many sessions of any agent, ended or updated in the last hour, cost at least both the p98 of their own role (coordinating, planning, implementing, or interactive) over the prior 28 days and the p98 across those roles over the prior 7. A baseline with fewer than 50 sessions flags none. Only printed when nonzero. |
+| `this-session-runaway` | Plain output only, after `fleet-runaway-sessions`: `rotate` when the invoking session is one of them, asking it to hand off to a fresh session. |
 | `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (outside code fences), which `quest merge --land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `idle` | Only on an open PR: what it waits on, when work last happened, and how long ago, as [`quest pr list`](#work-on-pull-requests-with-quest-pr) gives them. |

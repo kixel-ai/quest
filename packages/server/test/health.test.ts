@@ -154,7 +154,7 @@ test("runaway sessions reports recent p98 crossings without degrading health", a
 		const body = (await response.json()) as Health;
 		const check = body.checks.runawaySessions;
 		if (!check.ok || "error" in check) throw new Error("runaway session query failed");
-		expect(check.thresholds.costUsd).toBeGreaterThan(0);
+		expect(check.thresholds).toEqual({ costUsd: 1, roles: { coordinating: { costUsd: 1, sampleCount: 99 } } });
 		expect(check.sessions).toEqual([
 			{
 				harness: "test",
@@ -164,10 +164,62 @@ test("runaway sessions reports recent p98 crossings without degrading health", a
 				model: "runaway-model",
 				role: "coordinating",
 				costUsd: 100,
+				thresholdUsd: 1,
 				durationMs: 60_000,
 				cacheReadTokens: 100_000_000,
 				endedAt: expect.any(String),
 			},
+		]);
+	} finally {
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});
+
+test("runaway sessions must reach both their role's 28-day p98 and the shared 7-day p98", async () => {
+	// Coordinating's baseline all predates the 7-day window, so the shared p98 is interactive's $20, not $50.
+	// Planning has a 50th session, but on day 29.
+	const insert = (role: string, sessions: number, cost: number, end: string) =>
+		exec(
+			db,
+			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
+		 SELECT 'test', concat('${role}-${cost}-', toString(number)), 'kixel-ai/quest', '${role}', 'm', [], 0, 0, 1, 1, ${cost}, true,
+			${end} - INTERVAL 1 MINUTE, ${end}, [], 'host', '{}', (1000, 0, 0, NULL, map())
+		 FROM numbers(${sessions})`,
+		);
+	const spread = (day: number, minutes: number) =>
+		`now64(3) - INTERVAL ${day} DAY - toIntervalMinute(number * ${minutes})`;
+	const read = async () => {
+		const check = ((await (await get(app(), "/api/health")).json()) as Health).checks.runawaySessions;
+		if ("error" in check) throw new Error("runaway session query failed");
+		return check;
+	};
+	try {
+		await insert("coordinating", 60, 50, spread(8, 400));
+		await insert("implementing", 60, 2, spread(1, 600));
+		await insert("planning", 49, 1, spread(8, 400));
+		await insert("planning", 1, 3, "now64(3) - INTERVAL 29 DAY");
+		await insert("coordinating", 1, 70, "now64(3) - INTERVAL 5 MINUTE");
+		// Under 50 sessions of any role in the last 7 days: no shared p98, so nothing is flagged.
+		expect(await read()).toMatchObject({ thresholds: { costUsd: null }, sessions: [] });
+
+		await insert("interactive", 60, 20, spread(1, 100));
+		await insert("coordinating", 1, 40, "now64(3)"); // Above the shared p98, below its own.
+		await insert("implementing", 1, 10, "now64(3)"); // Above its own p98, below the shared one.
+		await insert("implementing", 1, 25, "now64(3) - INTERVAL 5 MINUTE");
+		await insert("planning", 1, 500, "now64(3)");
+		const check = await read();
+		expect(check.thresholds).toEqual({
+			costUsd: 20,
+			roles: {
+				coordinating: { costUsd: 50, sampleCount: 60 },
+				implementing: { costUsd: 2, sampleCount: 60 },
+				interactive: { costUsd: 20, sampleCount: 60 },
+				planning: { costUsd: null, sampleCount: 49 },
+			},
+		});
+		expect(check.sessions.map((x) => [x.role, x.costUsd, x.thresholdUsd])).toEqual([
+			["coordinating", 70, 50],
+			["implementing", 25, 20],
 		]);
 	} finally {
 		await exec(db, "TRUNCATE TABLE sessions");

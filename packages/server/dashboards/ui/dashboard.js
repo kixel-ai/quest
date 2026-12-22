@@ -317,7 +317,7 @@ function alertsPanel() {
 			"red",
 			"Runaway",
 			navLink("#models/spend", `${num(rw.sessions.length)} session${rw.sessions.length === 1 ? "" : "s"}`),
-			`Top: ${money(top.costUsd)} on ${e((top.repository || "").split("/").pop() || top.host)} (${e(top.model || top.harness)} · ${e(top.host)}, p98 ≥ ${money(rw.thresholds?.costUsd)})`,
+			`Top: ${money(top.costUsd)} on ${e((top.repository || "").split("/").pop() || top.host)} (${e(top.model || top.harness)} · ${e(top.host)}, ${e(top.role)} threshold ${money(top.thresholdUsd)})`,
 		);
 	}
 
@@ -930,15 +930,16 @@ function spendTab() {
 			) +
 			(D.runaways?.sessions?.length
 				? panel(
-						`Runaway sessions · last 1h (≥ ${money(D.runaways.thresholds?.costUsd)} p98)`,
+						"Runaway sessions · last 1h (≥ role's 28-day and shared 7-day p98)",
 						table(
-							["Repository", "Host", "Harness / Model", "Role", "Duration", "API spend"],
+							["Repository", "Host", "Harness / Model", "Role", "Duration", "Threshold", "API spend"],
 							D.runaways.sessions.map((x) => [
 								projectLink(x.repository),
 								e(x.host),
 								e(x.model ? `${x.harness} · ${x.model}` : x.harness),
 								e(x.role),
 								duration(x.durationMs / 1000),
+								money(x.thresholdUsd),
 								pill(money(x.costUsd), "red"),
 							]),
 						),

@@ -4,7 +4,11 @@ import { runawaySessionSignal } from "../packages/cli/src/health";
 import { tempDir } from "./fixture";
 
 const body = (sessions: unknown[]) =>
-	JSON.stringify({ checks: { runawaySessions: { ok: true, sessions, thresholds: { costUsd: 1 } } } });
+	JSON.stringify({
+		checks: {
+			runawaySessions: { ok: true, sessions, thresholds: { costUsd: 1, roles: {} } },
+		},
+	});
 
 test("runawaySessionSignal reads 200 and 503 health bodies and keeps only identified sessions", async () => {
 	const env = { QUEST_INGEST_URL: "https://health.example", QUEST_QUERY_TOKEN: "secret" };

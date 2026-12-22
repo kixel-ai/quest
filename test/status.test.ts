@@ -728,8 +728,8 @@ test("an invalid PR argument is a usage error before authentication", () => {
 });
 
 test("formats runaway fleet and rotation status lines", () => {
-	expect(runawayStatusLine(3)).toBe("runaway-sessions 3");
-	expect(runawayRotationLine()).toBe("runaway-sessions rotate");
+	expect(runawayStatusLine(3)).toBe("fleet-runaway-sessions 3");
+	expect(runawayRotationLine()).toBe("this-session-runaway rotate");
 });
 
 const holdEvent = (id: string, label: string, at = "2026-10-07T11:00:00Z") => ({
