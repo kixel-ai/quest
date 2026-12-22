@@ -226,7 +226,8 @@ function parseCounts(text: string): Counts | null {
 
 /**
  * Whether a run passed its head: no finding open, including a reviewer's the run left out, past those the tiebreaker
- * closed, and no tiebreaker hand-back or revising verdict; or the findings were accepted.
+ * closed, and no tiebreaker hand-back or revising verdict; or the findings were accepted. A carried round alone never
+ * passes, nor does it stand in for one an acceptance needs.
  */
 export const passed = ({
 	rounds,
@@ -236,8 +237,8 @@ export const passed = ({
 	partial,
 }: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted" | "tiebreak">) =>
 	!partial &&
-	rounds.length > 0 &&
-	(accepted !== undefined ||
+	rounds.some((round) => !round.carried) &&
+	((accepted !== undefined && rounds.every((round) => !round.carried)) ||
 		(tiebreak?.decide !== true &&
 			!(revises(tiebreak?.verdict) && tiebreak?.body === undefined) &&
 			rounds.every((round) => openFindings(round).length === 0) &&
@@ -1092,8 +1093,9 @@ function reviewRun(
 	reviewed: Reviewed,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
 ): ReviewedRun {
+	// Posting a carried round would move its stored copy off the head it read.
 	// Ingest keys a run by its first turn. Leave the CLI's finding order alone.
-	const rounds = [...reviewed.rounds];
+	const rounds = reviewed.rounds.filter((round) => !round.carried);
 	const index = rounds.findIndex((round) => round.seat === reviewed.runSeat);
 	if (index > 0) rounds.unshift(...rounds.splice(index, 1));
 	return {

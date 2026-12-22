@@ -434,7 +434,9 @@ fakes("decision recovery distinguishes historical pre-upload reviews from missin
 		`historical pre-upload review(s) without recorded decisions: ${legacyHead} (${legacyStatus})`,
 	);
 	expect(historicalRun.stdout).not.toContain("missing verified upload");
-	expect(historicalRun.stdout).toContain("pick,second src/lib.ts:1 Current");
+	// Only Codex read the later head. Both seats flagged the earlier decision.
+	expect(historicalRun.stdout).toContain("pick,second src/lib.ts:1 Legacy");
+	expect(historicalRun.stdout).toContain("- pick src/lib.ts:1 Current");
 	expect(writes.statuses.at(-1)?.description).toBe("Review: passed, decisions");
 	// Both a historical pre-upload hold and a missing/unflushed hold in the same pass.
 	forget();

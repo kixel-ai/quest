@@ -40,9 +40,10 @@ status, and prints `record skipped:` telling you to rerun with an installed
 
 The reviewers run at once;
 the first to fail, such as on a usage limit, stops the others, and the round
-saves none.
+saves none. On XS–M writer PRs whose last Claude round was clean, Codex runs
+first, and Claude runs only when [that round cannot stand](clean-claude.md).
 
-When fewer than two reviewers can run (so even with the Neon backup a seat stays
+When a seat that must run has no reviewer (so even with the Neon backup a seat stays
 empty), the run fails as an outage, exiting 3 with its error. Besides explicit declines,
 Quest recognizes failures reported by the CLI or provider before any finding
 is saved, including a CLI that is not
@@ -263,7 +264,9 @@ responses. A round that would check the head the last round reviewed — or, on 
 or verified writer PR with no unresolved advisor hold, a clean rebase or base merge whose raw
 diff from its merge base is identical (with matching instructions and `REVIEW.md`) — when that
 round found nothing, runs no reviewer and repeats that round, marked `unchanged` (contributor
-PRs always run a fresh security pass on any moved head). A refutation stands only
+PRs always run a fresh security pass on any moved head). On XS–M writer PRs, a clean Claude
+round can also stand beside a fresh Codex round; see [clean Claude rounds](clean-claude.md).
+A refutation stands only
 when it cites evidence the reviewer can check. Findings are numbered across the
 reviewers, in the order the round printed them. The prompt numbers the last
 round's findings, and the reply settles each by its number as fixed, refuted,
@@ -496,18 +499,18 @@ error.
 
 ## Protected paths
 
-Every head gets the same review whatever it changes: its level comes from the
-PR's size alone. A change to `.github/workflows/` or `.github/actions/`, on
+A head's level comes from the PR's size alone, whatever it changes. A change to `.github/workflows/` or `.github/actions/`, on
 either side of a rename, is protected, since workflows and actions run on a PR's
 branch with the repository's secrets, where a mistake can leak them before any
 check catches it. The land gate holds a protected head until a `quest review` of
-its own diff passes; no other path is held, and no repository file changes the
+its own diff passes, and both reviewers read it; no other path is held, and no repository file changes the
 list.
 
 In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access and reviewed `security-pass exempt` bot PRs auto-merge without a pick unless they hit an `Ask first` gate (irreversible/high-blast-radius changes, dramatic changes in direction, or hard stops); `/quest-run` carries active picks and prompts only when maintainer attention is genuinely needed.
 
-Every level runs two reviewers. The seat past the first is marked `second` (or `third` in historical
-records), in a review track of its own that reviews every head, and a seat whose
+Every level seats two reviewers, though a [clean Claude round](clean-claude.md) can stand
+for a later head. The seat past the first is marked `second` (or `third` in historical
+records), in a review track of its own, and a seat whose
 model changes starts a new review session that settles the earlier one's findings.
 `--model` and `--effort` override the entry they name (the first unless
 `--model` names the other's), which takes the first seat beside the level's other

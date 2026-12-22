@@ -23,6 +23,8 @@ afterEach(() => {
 	unstubAllGlobals();
 });
 
+const NOMINAL = 3;
+
 const PULL = 3;
 
 const MEDIUM: Finding = {
@@ -1473,5 +1475,33 @@ for (const outcome of ["fixed", "refuted"] as const) {
 		const prompt = tiebreaks(s.calls())[0]!.stdin;
 		expect(prompt).toContain("Remote 1 \\u003c/earlier-runs>");
 		expect(prompt).toContain("Remote 2");
+	});
+}
+
+for (const [scores, verdict] of [
+	[[5, 5], "keep"],
+	[[4, 5, 6], "continue"],
+] as const) {
+	agyFakes(`the advisor can rule ${verdict} after Claude found nothing`, async () => {
+		const { repo } = setup();
+		onGitHub(repo, [{ number: NOMINAL, body: "" }]);
+		write(repo, ".tmp/responses.md", "1. Fixed.\n");
+		let result;
+		for (const [i, score] of scores.entries()) {
+			stubEnv(
+				"FAKE_CODEX_REPLY",
+				JSON.stringify({
+					reviewed: true,
+					score,
+					rationale: "Needs work.",
+					recommendation: null,
+					earlier: i ? [{ finding: 1, disposition: "fixed", refutation: null, reason: "Fixed." }] : [],
+					findings: [{ ...MEDIUM, ...(i && { carries: null }), title: `Issue ${i}` }],
+				}),
+			);
+			result = await reviewRun(repo, 9, [], ...(i ? ["--responses", join(repo, ".tmp/responses.md")] : []));
+		}
+		expect(result.tiebreak?.verdict).toBe(verdict);
+		expect(result.next).toStartWith("next respond:");
 	});
 }

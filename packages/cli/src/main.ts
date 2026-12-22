@@ -1804,11 +1804,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
 			"Review the committed, pushed branch, or --pr, against its base, read-only, and set the result as " +
-				"the head's quest review commit status. Two reviewers of different families run at the PR's size; " +
+				"the head's quest review commit status. Two reviewers of different families sit at the PR's size; " +
 				"`quest models <size> --role review` prints them. Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
 				"Round 1 reads the whole change. A later round takes --responses with your fix or refutation for " +
-				"each finding, then checks those and what changed. High and medium findings hold the head; notes do " +
+				"each finding, then checks those and what changed, and on XS-M PRs can reuse Claude's last clean round. High and medium findings hold the head; notes do " +
 				"not. An advisor rules when the reviewers dispute a finding, scores stall, or a third run ends with " +
 				"open findings.\n\n" +
 				"The last line names your next step:\n" +

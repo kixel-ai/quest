@@ -46,6 +46,7 @@ import {
 	type FindingRef,
 	type PostedCheckpoint,
 	type PostedDispute,
+	protectedReason,
 	matches,
 	type Doc,
 	isQuest,
@@ -388,6 +389,8 @@ export interface Round {
 	earlier: { head: string; findings: Settled[] } | null;
 	/** No reviewer ran. A same-head replay can still display findings the advisor already accepted. */
 	unchanged: boolean;
+	/** Claude's clean round of an earlier `head`, standing beside a clean Codex round. Never saved or posted. */
+	carried?: true;
 	/**
 	 * The findings the tiebreaker closed as refuted, each by its place in `findings` from 1, which stay listed for
 	 * calibration but no longer hold the head; absent when none.
@@ -3458,7 +3461,7 @@ export function baseRules(
 	base: string,
 	mergeBase: string,
 	head: string,
-): { files: { path: string; text: string }[]; rules: Rules | null } {
+): { files: { path: string; text: string }[]; rules: Rules | null; protectedPaths: boolean } {
 	// Both sides of a rename, so moving a file out of an instructed directory counts, and every submodule update,
 	// whatever the local config hides.
 	const changed = git(root, [
@@ -3473,6 +3476,7 @@ export function baseRules(
 		.filter(Boolean);
 	return {
 		files: baseInstructions(root, base, changed),
+		protectedPaths: protectedReason(changed) !== null,
 		rules: exists(root, base, "REVIEW.md") ? { sha: base, text: show(root, base, "REVIEW.md") } : null,
 	};
 }
@@ -4816,7 +4820,7 @@ async function reviewHead(
 	if (options.accept === undefined)
 		plan(fill(seating(levelAt(sized.size), options, avoided).ladder, (entry) => !avoided(entry)));
 
-	const { files, rules } = baseRules(root, baseSha, mergeBase, head);
+	const { files, rules, protectedPaths } = baseRules(root, baseSha, mergeBase, head);
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
 		instructions: digest(JSON.stringify(files)),
@@ -4978,7 +4982,7 @@ async function reviewHead(
 		);
 		if (missing !== undefined)
 			throw new ReviewInputError(
-				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
+				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
 			);
 		if (
 			REVIEWS[needed].seats > 1 &&
@@ -5129,9 +5133,37 @@ async function reviewHead(
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
 		}),
 	});
+	// The only decision on whether a seat's clean Claude round may stand beside a clean two-seat Codex round.
+	const carries = (seat: Seat): boolean => {
+		const { reviewer, session } = seat;
+		const previous = session?.rounds.at(-1);
+		return (
+			auto &&
+			writerPR &&
+			prior?.floor.pull !== undefined &&
+			samePull(prior.floor.pull, pull) &&
+			["XS", "S", "M"].includes(level) &&
+			!protectedPaths &&
+			!asked &&
+			earlier.lockedTurns.length === 0 &&
+			!tiebreaks.some((each) => holdsDiff(each)) &&
+			reviewer.harness === "claude" &&
+			seat.seat === "second" &&
+			session !== undefined &&
+			previous !== undefined &&
+			previous.head !== head &&
+			!previous.alone &&
+			previous.accepted === undefined &&
+			// Not `openFindings`: a round whose findings the tiebreaker closed was not clean.
+			session.last.findings.length === 0 &&
+			session.given.body === given.body &&
+			matchesSeat(shared, seat) &&
+			covers(root, previous.mergeBase, mergeBase)
+		);
+	};
 	let planned = plan(seat());
 	let done: Seated[];
-	// A carry has one source diff. Never mix rounds read on different heads in one upload.
+	// A replay has one source diff, which every seat but a carried one read.
 	const source = planned.seats[0]?.session?.rounds.at(-1);
 	if (
 		source &&
@@ -5142,8 +5174,9 @@ async function reviewHead(
 		!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
 		planned.seats.every((seat) => {
 			const previous = seat.session?.rounds.at(-1);
+			if (previous?.head !== source.head)
+				return planned.seats[0]!.reviewer.harness === "codex" && !source.alone && carries(seat);
 			return (
-				previous?.head === source.head &&
 				previous.mergeBase === source.mergeBase &&
 				previous.findings.length === 0 &&
 				previous.accepted === undefined &&
@@ -5156,16 +5189,20 @@ async function reviewHead(
 		rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
 	) {
 		replay = { head: source.head, mergeBase: source.mergeBase };
-		done = planned.seats.map(({ session }) => ({
-			session: session!,
-			round: {
-				...session!.last,
-				size: sized.size,
-				sizeFrom: sized.from,
-				usage: [],
-				unchanged: true,
-			},
-		}));
+		done = planned.seats.map(({ session }) =>
+			session!.last.head === source.head
+				? {
+						session: session!,
+						round: {
+							...session!.last,
+							size: sized.size,
+							sizeFrom: sized.from,
+							usage: [],
+							unchanged: true,
+						},
+					}
+				: carry(session!),
+		);
 	} else {
 		try {
 			done = await runSeats(
@@ -5212,6 +5249,7 @@ async function reviewHead(
 					};
 					return replacement;
 				},
+				planned.seats.length === 2 && carries(planned.seats[1]!),
 			);
 		} catch (error) {
 			if (error instanceof SeatFailure) {
@@ -5244,13 +5282,15 @@ async function reviewHead(
 	};
 	const attempt = (rounds: Round[]): Omit<Attempt, "handBack"> => ({
 		level,
-		seats: rounds.map((r) => ({
-			id: turnOf(r),
-			seat: r.seat ?? "pick",
-			score: r.score,
-			open: openFindings(r).length > 0,
-			findings: pastFindings(r),
-		})),
+		seats: rounds
+			.filter((r) => !r.carried)
+			.map((r) => ({
+				id: turnOf(r),
+				seat: r.seat ?? "pick",
+				score: r.score,
+				open: openFindings(r).length > 0,
+				findings: pastFindings(r),
+			})),
 	});
 	// A stall takes precedence, whether the advisor answers it or it locks the branch. Only a stall can authorize deferral
 	// or unlock more rounds.
@@ -5453,6 +5493,7 @@ async function reviewHead(
 		// Clear only the outstanding response list (`rounds.at(-1).findings`) and stamp `accepted` so follow-up commits
 		// need no `--responses` while keeping `last` intact for accurate same-head replays.
 		const savedSessions = done.map(({ session, round }) => {
+			if (round.carried) return session;
 			const updated =
 				committedAccept !== undefined && !round.unchanged
 					? {
@@ -6052,9 +6093,16 @@ class SeatFailure extends Error {
 	}
 }
 
+/** `session`'s clean round as it stands beside a round of a later head, still naming the head it read. */
+const carry = (session: Session): Seated => ({
+	session,
+	round: { ...session.last, earlier: null, usage: [], unchanged: true, carried: true },
+});
+
 /**
  * Every seat's round at once, none spending a turn until every seat's CLI is ready. Recoverable seat outages replace
- * only their own seat, while failures that invalidate the run stop every in-flight reviewer.
+ * only their own seat, while failures that invalidate the run stop every in-flight reviewer. With `carrySecond`, the
+ * second seat runs only when the pick's round cannot stand beside its carried one.
  */
 async function runSeats(
 	shared: Omit<Shared, "signal" | "ready">,
@@ -6062,7 +6110,20 @@ async function runSeats(
 	responses: string | undefined,
 	stop: AbortSignal | undefined,
 	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
+	carrySecond = false,
 ): Promise<Seated[]> {
+	if (carrySecond) {
+		const [pick, second] = seats as [Seat, Seat];
+		// Read before the replay clears it: a Codex round run alone never had Claude beside it.
+		const alone = pick.session?.rounds.at(-1)?.alone === true;
+		const [first] = (await runSeats(shared, [pick], responses, stop, replace)) as [Seated];
+		// Codex can decline mid-turn to Neon, and a finding needs Claude's cross-check, so either runs Claude too.
+		const { reviewer, findings, unchanged } = first.round;
+		if (reviewer === "codex" && findings.length === 0 && !(unchanged && alone))
+			return [first, carry(second.session!)];
+		return [first, ...(await runSeats(shared, [second], responses, stop, replace))];
+	}
+
 	const controller = new AbortController();
 	const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
 	let waiting = seats.length;
