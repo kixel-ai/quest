@@ -2075,11 +2075,26 @@ COMMENT 'Dashboard: findings closed by tiebreaker dismissal, each joined to the 
 CREATE OR REPLACE VIEW v_escaped_bugs AS
 WITH
 	(SELECT aliases FROM v_alias_lookup) AS aliases,
+	-- Each writing session's writer is the model it spent most on, else its routing's pick. A helper model it also ran
+	-- wrote nothing of its own, nor did an unrouted sub-agent of another session writing the same PR.
 	writers AS (
-		SELECT repository_id, number, groupUniqArray(CAST((harness, assumeNotNull(model), assumeNotNull(effort)), 'Tuple(harness String, model String, effort String)')) AS writers
-		FROM v_session_pulls
-		WHERE role = 'implementing' AND model IS NOT NULL AND repository_id != 0
-		GROUP BY repository_id, number
+		SELECT id, number, groupUniqArray(CAST((harness, assumeNotNull(tupleElement(writer, 1)), ifNull(tupleElement(writer, 2), 'unknown')), 'Tuple(harness String, model String, effort String)')) AS writers
+		FROM (
+			SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+				number, harness, model,
+				arraySort(m -> (-tupleElement(m, 'cost'), tupleElement(m, 'model'), tupleElement(m, 'effort')),
+					arrayFilter(m -> tupleElement(m, 'model') IS NOT NULL, models)) AS ran,
+				if(empty(ran), (model, effort), (tupleElement(ran[1], 'model'), tupleElement(ran[1], 'effort'))) AS writer,
+				has(groupArray((harness, session)) OVER (PARTITION BY id, number), (harness, ifNull(parent, ''))) AS nested
+			FROM v_sessions ARRAY JOIN pulls AS number
+			WHERE role IN ('implementing', 'iterating')
+		)
+		WHERE id != 0 AND tupleElement(writer, 1) IS NOT NULL AND NOT (nested AND model IS NULL)
+		GROUP BY id, number
+	),
+	-- The queue closes some PRs it lands, which GitHub gives no merge time.
+	landings AS (
+		SELECT repository_id, number, toNullable(landed_at) AS landed_at FROM v_landed WHERE repository_id != 0
 	),
 	reviewers AS (
 		SELECT id, number,
@@ -2100,13 +2115,14 @@ SELECT
 	nullIf(b.incident, '') AS incident, b.found AS found, b.reviewer AS finder_reviewer, b.severity AS severity,
 	b.replaces_repository AS replaces_repository, b.replaces_repository_id AS replaces_repository_id,
 	b.replaces AS replaces, b.at AS found_at,
-	if(b.culprit_merged IS NULL, NULL, dateDiff('second', b.culprit_merged, b.at) / 86400) AS days_to_find,
+	dateDiff('second', coalesce(b.culprit_merged, l.landed_at), b.at) / 86400 AS days_to_find,
 	if(b.fix = 0, NULL, s.cost) AS fix_cost,
 	toBool(b.fix != 0 AND b.fix_repository_id != b.repository_id) AS cross_repository
 FROM v_breakages AS b
 LEFT JOIN v_pulls AS c ON c.repository_id = b.repository_id AND c.number = b.culprit
-LEFT JOIN writers AS w ON w.repository_id = b.repository_id AND w.number = b.culprit
+LEFT JOIN writers AS w ON w.id = b.repository_id AND w.number = b.culprit
 LEFT JOIN reviewers AS r ON r.id = b.repository_id AND r.number = b.culprit
+LEFT JOIN landings AS l ON l.repository_id = b.repository_id AND l.number = b.culprit
 LEFT JOIN fix_spend AS s ON s.repository_id = b.fix_repository_id AND s.number = b.fix
 COMMENT 'Breakages joined to culprit writers/reviewers (recorded and observed), finder, and fix, by repository ID';
 
