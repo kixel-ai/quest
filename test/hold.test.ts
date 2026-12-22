@@ -14,7 +14,7 @@ import { withoutHandBack } from "../packages/core/src";
 import { attestation, bodyDigest, reviewTarget } from "../packages/github/src/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import { type Output, main } from "../packages/cli/src/main";
-import { Refusal } from "../packages/core/src";
+import { type HeldPull, type HoldEnds, Refusal } from "../packages/core/src";
 import * as landedModule from "../packages/cli/src/landed";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -42,6 +42,7 @@ interface Event {
 	id: string;
 	createdAt: string;
 	label?: { name: string };
+	actor?: { login: string };
 }
 
 /** One PR on GitHub: its labels, timeline, and landing state. */
@@ -90,6 +91,10 @@ class FakePull {
 	queueEntry: ObjectValue | null = null;
 	labelId: string | null = "L";
 	labels: string[] = [];
+	/** The account that adds each label. */
+	labeler = "maintainer";
+	/** The PR's first commit, as a claim's. */
+	claim = "c".repeat(40);
 	events: Event[] = [];
 	/** Mutations and label writes, in order. */
 	readonly writes: string[] = [];
@@ -130,7 +135,7 @@ class FakePull {
 	label(name: string): string | undefined {
 		if (this.labels.includes(name)) return undefined;
 		this.labels.push(name);
-		return this.event("LabeledEvent", { label: { name } });
+		return this.event("LabeledEvent", { label: { name }, actor: { login: this.labeler } });
 	}
 
 	event(type: Event["__typename"], extra: Partial<Event> = {}): string {
@@ -379,9 +384,14 @@ class FakePull {
 			data: {
 				repository: {
 					id: "R",
+					databaseId: 123,
 					label: this.labelId ? { id: this.labelId } : null,
 					pullRequest: {
 						id: "PR_7",
+						number: 7,
+						author: { __typename: "User", login: this.author.login },
+						baseRepository: { databaseId: 123 },
+						claim: { nodes: [{ commit: { oid: this.claim } }] },
 						url: URL_,
 						state: this.state,
 						isDraft: this.draft,
@@ -533,6 +543,59 @@ describe("taking a PR", () => {
 		expect((await take(PR, null, handed.deps()))?.label).toBe("quest:active");
 	});
 
+	const session = { harness: "claude", session: "s1", host: "laptop", at: "2026-10-21T11:00:00Z" };
+
+	test("takes over an ended session's label hold, voiding its token and naming where its work may be", async () => {
+		const pull = new FakePull();
+		// A label over a starter's draft, as a worker that took one over leaves it.
+		pull.draft = true;
+		const first = await take(PR, null, pull.deps(), { takeover: true });
+		const asked: HeldPull[] = [];
+		const warnings: string[] = [];
+		const taken: number[] = [];
+		const second = await take(PR, null, pull.deps(warnings), {
+			ended: async (holds) => {
+				asked.push(...holds);
+				return holds.map(() => ({ ended: session }));
+			},
+			taken: (id) => void taken.push(id),
+		});
+		expect(asked).toEqual([{ repositoryId: 123, number: 7, key: first!.token, login: "maintainer" }]);
+		expect(second!.token).not.toBe(first!.token);
+		expect(taken).toEqual([123]);
+		expect(warnings.join("")).toContain("claude session s1 on host laptop");
+		expect(await refused(take(PR, first!.token, pull.deps()))).toContain("another session holds it");
+		expect(await take(PR, second!.token, pull.deps())).toEqual(second);
+	});
+
+	test("takes over an ended starter's draft by its claim commit", async () => {
+		const pull = new FakePull();
+		pull.draft = true;
+		const hold = await take(PR, null, pull.deps(), {
+			ended: async ([held]) => [held!.key === pull.claim ? { ended: session } : { unknown: "wrong key" }],
+		});
+		expect(hold).toEqual({ label: "quest:active", token: "LabeledEvent_1" });
+		expect(pull.writes).toEqual(["add quest:active"]);
+	});
+
+	test("refuses a takeover it cannot prove, one of no hold, and one another session just made", async () => {
+		const pull = new FakePull();
+		const ends: HoldEnds = async (holds) => holds.map(() => ({ ended: session }));
+		expect(await refused(take(PR, null, pull.deps(), { ended: ends }))).toContain("no hold");
+		pull.label("quest:active");
+		expect(
+			await refused(take(PR, null, pull.deps(), { ended: async () => [{ unknown: "nobody knows" }] })),
+		).toContain("not taken over: nobody knows");
+		// Another coordinator proves the same end first and takes it.
+		const raced: HoldEnds = async (holds) => {
+			pull.labels = [];
+			pull.label("quest:active");
+			return ends(holds);
+		};
+		expect(await refused(take(PR, null, pull.deps(), { ended: raced }))).toContain("changed hands");
+		expect(pull.writes).toEqual([]);
+	});
+
 	test("refuses a merged or closed PR", async () => {
 		for (const state of ["MERGED", "CLOSED"]) {
 			const pull = new FakePull();
@@ -578,6 +641,55 @@ describe("taking a PR", () => {
 		expect(await refused(take(PR, "LabeledEvent_99", pull.deps()))).toContain("is not an event");
 		expect(pull.labels).toEqual(["quest:active"]);
 		expect(current?.token).toBe("LabeledEvent_2");
+	});
+
+	test.each([404, 500])(
+		"CLI takes, hands off, and releases a hold whose owner the server answers %d for",
+		async (status) => {
+			const pull = new FakePull();
+			const github = pull.deps().fetch;
+			const posts: unknown[] = [];
+			stubEnv("GH_TOKEN", "token");
+			stubEnv("QUEST_INGEST_URL", "https://kixel.example");
+			stubEnv("QUEST_INGEST_TOKEN", "secret");
+			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+			stubGlobal("fetch", (async (input: string | URL | Request, init?: RequestInit) => {
+				const url = String(input);
+				if (!url.startsWith("https://kixel.example")) return github(input, init);
+				if (url.endsWith("/ingest/repositories")) return Response.json({ repositories: ["example/project"] });
+				posts.push(JSON.parse(String(init!.body)));
+				return new Response("no", { status });
+			}) as typeof fetch);
+			try {
+				let stdout = "";
+				let stderr = "";
+				const out: Output = {
+					stdout: (text) => void (stdout += text),
+					stderr: (text) => void (stderr += text),
+				};
+				expect(await main(["iterate", URL_], out)).toBe(0);
+				expect(await main(["iterate", URL_, "LabeledEvent_1", "--hand-off"], out)).toBe(0);
+				expect(stdout).toBe("LabeledEvent_1\nLabeledEvent_1\n");
+				const owner = { number: 7, key: "LabeledEvent_1", harness: "claude", session: "s1", goneAt: null };
+				const post = { repositoryId: 123, holds: [expect.objectContaining(owner)] };
+				expect(posts).toEqual([post, post]);
+				// Without a query token here nothing is proven, so the hold stays.
+				expect(await main(["iterate", URL_, "--takeover-ended"], out)).toBe(3);
+				expect(stderr).toContain("this host has no query token");
+				expect(await main(["release", URL_, "LabeledEvent_1"], out)).toBe(0);
+				expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
+			} finally {
+				unstubAllEnvs();
+				unstubAllGlobals();
+			}
+		},
+	);
+
+	test("CLI rejects --takeover-ended with a token or --takeover, and --hand-off without a token", async () => {
+		const out: Output = { stdout: () => {}, stderr: () => {} };
+		expect(await main(["iterate", "--takeover-ended", URL_, "LabeledEvent_1"], out)).toBe(2);
+		expect(await main(["iterate", "--takeover-ended", "--takeover", URL_], out)).toBe(2);
+		expect(await main(["iterate", "--hand-off", URL_], out)).toBe(2);
 	});
 
 	test("CLI rejects --takeover combined with a hold token", () => {

@@ -1,6 +1,7 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
 import {
+	type HoldEnds,
 	type PullFiles,
 	type PullTriage,
 	type Repository,
@@ -13,6 +14,7 @@ import {
 import { appOf, contextOutcome, latestContexts } from "./checks";
 import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { history, recursiveTree } from "./history";
+import { HOLD_FIELDS, abandoned, heldPull } from "./hold";
 import { IDLE_FIELDS, idleSince } from "./idle";
 import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
@@ -21,12 +23,8 @@ import { REVIEW_CONTEXT, attestsLock } from "./review-trust";
 /** The most files GitHub's REST API lists for a PR. */
 const REST_LIMIT = 3000;
 
-const FIELDS = `number url changedFiles isDraft baseRefName baseRefOid headRefName headRefOid updatedAt mergeable body
-author { __typename login }
-labels(first: 100) { nodes { name } }
-timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
-	nodes { ... on LabeledEvent { createdAt label { name } } }
-}
+const FIELDS = `${HOLD_FIELDS}
+url changedFiles baseRefName baseRefOid headRefName headRefOid updatedAt mergeable
 autoMergeRequest { enabledAt }
 mergeQueueEntry { id }
 commits(last: 1) {
@@ -106,8 +104,8 @@ function requiredOutcomes(node: ObjectValue, commit: ObjectValue): ReturnType<ty
 	return counted.map(contextOutcome);
 }
 
-/** The triage state of one `OPEN` node. */
-function triage(node: ObjectValue): PullTriage {
+/** The triage state of one `OPEN` node, whose hold is {@link abandoned} or not. */
+function triage(node: ObjectValue, ended: boolean): PullTriage {
 	const headSha = string(node.headRefOid);
 	const hold =
 		array(object(node.labels).nodes)
@@ -141,6 +139,7 @@ function triage(node: ObjectValue): PullTriage {
 		idleSince: idleSince(node),
 		idleReason: idleReason({
 			held: hold !== null || (draft && !back),
+			abandoned: ended,
 			queued: inMergeQueue,
 			autoMerge,
 			stuck: mergeable === "conflicting" || outcomes.includes("failing"),
@@ -233,10 +232,12 @@ async function pullFiles(
 	repository: Repository,
 	node: ObjectValue,
 	number: number,
+	ended: boolean,
+	ends: HoldEnds | undefined,
 ): Promise<PullFiles> {
 	for (let attempt = 0; ; attempt++) {
 		const files = object(node.files);
-		const state = triage(node);
+		const state = triage(node, ended);
 		const pull = { number, url: string(node.url), ...state };
 		const capped = Number(node.changedFiles) >= REST_LIMIT;
 		if (!capped && object(files.pageInfo).hasNextPage !== true)
@@ -252,23 +253,30 @@ async function pullFiles(
 				: rest.map((row) => string(row.filename));
 		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
 		node = object(object(live.repository).pullRequest);
+		[ended] = (await abandoned([heldPull(node)], ends)) as [boolean];
 		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, files: changed };
 		if (attempt > 0) throw new Error("changed while listing files");
 	}
 }
 
 /** Every open PR in `repository` with its triage state and changed files. */
-export async function openPullFiles(github: GitHubReader, repository: Repository): Promise<PullFiles[]> {
+export async function openPullFiles(
+	github: GitHubReader,
+	repository: Repository,
+	ends?: HoldEnds,
+): Promise<PullFiles[]> {
 	const pulls: PullFiles[] = [];
 	for (let after: string | null = null, more = true; more;) {
 		const data = await github.graphql(OPEN, { owner: repository.owner, repo: repository.repo, after });
 		if (data.repository === null)
 			throw new Error(`cannot read ${repository.owner}/${repository.repo}; check the repository and token`);
 		const list = object(object(data.repository).pullRequests);
-		for (const node of array(list.nodes)) {
+		const nodes = array(list.nodes);
+		const ended = await abandoned(nodes.map(heldPull), ends);
+		for (const [index, node] of nodes.entries()) {
 			const number = Number(node.number);
 			try {
-				pulls.push(await pullFiles(github, repository, node, number));
+				pulls.push(await pullFiles(github, repository, node, number, ended[index]!, ends));
 			} catch (cause) {
 				throw new Error(`PR #${number} ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
 			}

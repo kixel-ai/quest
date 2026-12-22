@@ -20,7 +20,7 @@ import {
 	repositoryPath,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { type LandRequest, finish, land, release, take } from "./hold";
+import { type LandRequest, type TakeOptions, finish, land, release, take } from "./hold";
 import type { LandingCheck } from "./landed";
 
 /** The review thread a node ID names, with the PR it belongs to. */
@@ -98,7 +98,7 @@ export class GitHubWrites implements ForgeWrites {
 		);
 	}
 
-	hold(pull: PullRequest, token: string | null, options?: { takeover?: boolean }): Promise<Hold | null> {
+	hold(pull: PullRequest, token: string | null, options?: TakeOptions): Promise<Hold | null> {
 		return take(pull, token, this.deps, options);
 	}
 

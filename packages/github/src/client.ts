@@ -2,7 +2,14 @@
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { type History, type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core";
+import {
+	type History,
+	type HoldEnds,
+	type LandingReceipt,
+	type Method,
+	Refusal,
+	type Repository,
+} from "@kixel-ai/quest-core";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
@@ -33,6 +40,8 @@ export interface GitHubReadDependencies {
 	isolation?: Isolation;
 	/** Optional checkout reads, with GitHub as the authority on misses. */
 	localHistory?: (remote: History, base: string, baseSha?: string) => History;
+	/** Whether holds' sessions have ended; without it every hold reads as held. */
+	holdEnds?: HoldEnds;
 }
 
 /**
@@ -57,6 +66,7 @@ export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 		readToken: deps.token,
 		isolation: deps.isolation,
 		localHistory: deps.localHistory,
+		holdEnds: deps.holdEnds,
 		quota: deps.quota,
 		...(deps.cache === undefined ? {} : { cache: deps.cache }),
 	};

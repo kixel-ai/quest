@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { REVIEW_MARK } from "../packages/core/src";
+import { type HoldEnds, REVIEW_MARK } from "../packages/core/src";
 import { GitHubReader } from "../packages/github/src/client";
 import { main } from "../packages/cli/src/main";
 import { runawayRotationLine, runawayStatusLine, statusLines } from "../packages/cli/src/status";
@@ -764,6 +764,37 @@ test("reports the latest acquisition, age, and verified paged event URL for each
 	expect(statusLines(status)).toContain(`hold ${label} new 2026-10-07T11:00:00.000Z ${eventUrl} 1 hour ago`);
 	expect(fixture.eventRequests).toHaveLength(2);
 	expect(status.starterHold).toBeNull();
+});
+
+test("a status and a batch of them call a hold abandoned only once its session ended", async () => {
+	const holdEnds: HoldEnds = async (holds) =>
+		holds.map(({ key }) =>
+			key === "ended"
+				? { ended: { harness: "claude", session: "s", host: "h", at: "2026-10-07T11:30:00Z" } }
+				: { unknown: "not found gone" },
+		);
+	for (const [key, reason] of [
+		["ended", "abandoned"],
+		["live", "held"],
+	] as const) {
+		const read = () =>
+			setup(
+				[
+					pull({
+						checks: null,
+						reviews: page([]),
+						threads: page([]),
+						labels: { nodes: [{ name: "quest:active" }] },
+					}),
+				],
+				{
+					holdFields: { timelineItems: { nodes: [holdEvent(key, "quest:active")] } },
+					eventPages: [{ rows: [] }],
+				},
+			).deps;
+		expect((await pullRequestStatus(pr, { ...read(), holdEnds })).idleReason).toBe(reason);
+		expect((await pullRequestStatuses([pr], { ...read(), holdEnds })).map((s) => s.idleReason)).toEqual([reason]);
+	}
 });
 
 test("retains a hold fact when its acquisition is outside the available timeline", async () => {

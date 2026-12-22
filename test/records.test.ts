@@ -1145,6 +1145,8 @@ describe("buildRecords", () => {
 	test.each([
 		["quest ready 21 && quest iterate 21", "iterating", [21]],
 		["quest iterate --takeover 21", "iterating", [21]],
+		["quest iterate --takeover-ended 21", "iterating", [21]],
+		["quest iterate 21 token --hand-off", "interactive", []],
 		["quest iterate 21; quest ready 99", "iterating", []],
 		["quest review --size 5 --pr=https://github.com/Acme/Proj/pull/21", "reviewing", [21]],
 		["quest ready 21", "reviewing", [21]],

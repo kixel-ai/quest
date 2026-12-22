@@ -11,6 +11,7 @@ const facts = (fields: Partial<Omit<IdleFacts, "waits">> & { items?: string[] } 
 	const { items = [], ...rest } = fields;
 	return {
 		held: false,
+		abandoned: false,
 		queued: false,
 		autoMerge: false,
 		stuck: false,
@@ -21,6 +22,12 @@ const facts = (fields: Partial<Omit<IdleFacts, "waits">> & { items?: string[] } 
 	};
 };
 const all = { held: true, queued: true, locked: true, checking: true };
+
+test("a hold is abandoned only once its session is proven ended", () => {
+	expect(idleReason(facts({ ...all, abandoned: true }))).toBe("abandoned");
+	expect(idleReason(facts({ abandoned: true }))).toBe("actionable");
+	expect(IDLE_REASONS).toContain("abandoned");
+});
 
 // Each reason alone, then with every later one also true.
 test.each([

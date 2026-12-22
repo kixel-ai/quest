@@ -45,8 +45,7 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-// quest does not send hold owners yet.
-type Unposted = "holds";
+type Unposted = never;
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -516,7 +515,15 @@ export const CANONICAL = {
 		},
 	],
 	heartbeats: [{ ended: [{ repository: REPOSITORY, harness: "claude", session: "s1" }] }],
-	holds: [],
+	holds: [
+		{
+			repositoryId: REPOSITORY_ID,
+			holds: [
+				{ number: 7, key: "LE_1", harness: "claude", session: "s1", at: iso(NOW), goneAt: null },
+				{ number: 8, key: "a".repeat(40), harness: "codex", session: "s2", at: iso(NOW), goneAt: iso(NOW) },
+			],
+		},
+	],
 	ci: [
 		{
 			...legacyCi,

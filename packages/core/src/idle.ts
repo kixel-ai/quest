@@ -3,6 +3,7 @@ import { type Wait, onMaintainer } from "./waiting";
 
 /** Why an open PR is idle, in the order they apply: a PR gives the first that fits it. */
 export const IDLE_REASONS = [
+	"abandoned",
 	"held",
 	"queued",
 	"maintainer",
@@ -18,6 +19,8 @@ export type IdleReason = (typeof IDLE_REASONS)[number];
 export interface IdleFacts {
 	/** A session holds it: a hold label, or a draft its starter has not handed back. */
 	held: boolean;
+	/** The session behind that hold is proven ended, and was the reader's own. */
+	abandoned: boolean;
 	/** It is in a merge queue. */
 	queued: boolean;
 	/** Auto-merge is on, which queues it unless it is `stuck`. */
@@ -43,8 +46,17 @@ export function reviewerOutage(wait: Wait): boolean {
 }
 
 /** The first of {@link IDLE_REASONS} that applies. A wait recording a reviewer outage counts only as `outage`. */
-export function idleReason({ held, queued, autoMerge, stuck, waits, locked, checking }: IdleFacts): IdleReason {
-	if (held) return "held";
+export function idleReason({
+	held,
+	abandoned,
+	queued,
+	autoMerge,
+	stuck,
+	waits,
+	locked,
+	checking,
+}: IdleFacts): IdleReason {
+	if (held) return abandoned ? "abandoned" : "held";
 	if (queued || (autoMerge && !stuck)) return "queued";
 	const others = waits.filter((wait) => !reviewerOutage(wait));
 	if (others.some(onMaintainer)) return "maintainer";

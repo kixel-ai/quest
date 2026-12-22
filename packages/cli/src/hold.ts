@@ -11,7 +11,9 @@ import {
 	heldToken,
 	issueReferences,
 	latestHold,
+	type EndedHold,
 	type Hold,
+	type HoldEnds,
 	type LandingReceipt,
 	type Method,
 	type PullRequest,
@@ -42,18 +44,48 @@ import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { type Snapshot, ago, readSnapshot, starterHeld } from "@kixel-ai/quest-github/hold";
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 
+/** How {@link take} takes a PR it holds no token for. */
+export interface TakeOptions {
+	/** Take a draft its starter still holds. */
+	takeover?: boolean;
+	/** Take only a hold whose session these prove ended. */
+	ended?: HoldEnds;
+	/** Called with the PR's repository ID once it is held, or kept. */
+	taken?(repositoryId: number): void;
+}
+
 /** Take `pr`, keep the hold `token` names, or skip the label for a fork author who cannot set it. */
 export async function take(
 	pr: PullRequest,
 	token: string | null,
 	deps: GitHubDependencies,
-	options?: { takeover?: boolean },
+	{ takeover, ended, taken }: TakeOptions = {},
 ): Promise<Hold | null> {
 	const labels = new Labels(pr, deps);
-	const snapshot = await labels.read();
+	let snapshot = await labels.read();
 	open(snapshot);
-	if (token !== null) return keep(snapshot, token, deps.now());
-	unheld(snapshot, undefined, deps.now(), options?.takeover);
+	if (token !== null) {
+		const hold = keep(snapshot, token, deps.now());
+		taken?.(snapshot.repositoryId);
+		return hold;
+	}
+	if (ended) {
+		const previous = await endedHold(snapshot, ended);
+		// Reread, since the lookup took time in which another session may have taken it.
+		const key = snapshot.held?.key;
+		snapshot = await labels.read();
+		open(snapshot);
+		if (snapshot.held?.key !== key) throw new Refusal(`${snapshot.url} changed hands just now; stop and report it`);
+		if (snapshot.labels.length > 0) {
+			await labels.remove(snapshot);
+			snapshot = await labels.read();
+		}
+		deps.warn(
+			`took ${snapshot.url} over from ${previous.harness} session ${previous.session} on host ${previous.host}, found gone at ${previous.at}; ` +
+				"its checkout there may hold unpushed work, so report it and leave it untouched",
+		);
+	}
+	unheld(snapshot, undefined, deps.now(), takeover || ended !== undefined);
 	if (snapshot.forkAuthorWithoutLabels) {
 		deps.warn(`${snapshot.url}: you cannot label your fork PR upstream, so you are continuing without a hold`);
 		return null;
@@ -63,7 +95,18 @@ export async function take(
 	const after = await labels.read();
 	const ours = latestHold(after.events, ACTIVE_LABEL);
 	if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${after.url}, but its timeline does not show it`);
+	taken?.(after.repositoryId);
 	return { label: ACTIVE_LABEL, token: ours.id };
+}
+
+/** The ended session behind the hold on `snapshot`, or a refusal saying why it cannot be proven ended. */
+async function endedHold(snapshot: Snapshot, ends: HoldEnds): Promise<EndedHold> {
+	const refuse = (why: string) =>
+		new Refusal(`${snapshot.url} was not taken over: ${why}, so taking over its hold is the user's choice`);
+	if (snapshot.held === null) throw refuse("no hold whose taking GitHub still lists is on it");
+	const [end] = await ends([snapshot.held]);
+	if (!("ended" in end!)) throw refuse(end!.unknown);
+	return end.ended;
 }
 
 function landingHead(pr: PullRequest, snapshot: Snapshot, token: string): LandingHead {
@@ -590,7 +633,7 @@ class Labels {
 		let label = snapshot.labelId;
 		if (label === null) {
 			const data = await this.github.graphql(WRITE.createLabel, {
-				repository: snapshot.repositoryId,
+				repository: snapshot.repositoryNode,
 				name: ACTIVE_LABEL,
 			});
 			label = string(object(object(data.createLabel).label).id);

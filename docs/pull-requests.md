@@ -288,7 +288,8 @@ a rename. It fails if it cannot establish the complete list.
 
 `idleSince` is when work last happened: the PR's opening, latest push (by commit
 date), hold change, `quest review` status, or comment by a person with a role in
-the repository. `idleReason` is the first that applies: `held`, `queued` (or
+the repository. `idleReason` is the first that applies: `abandoned` (your own hold, whose session is
+proven ended), `held`, `queued` (or
 auto-merge on, unless it conflicts or a required check failed), `maintainer` or `outside` (`## Waiting`), `locked` (a review
 checkpoint), `outage` (`## Waiting` records only a reviewer outage), `checks`
 (a required check is running), or `actionable`. `quest status` prints both, and
@@ -334,6 +335,8 @@ the PR and usually take a hold:
 ```sh
 quest iterate 128            # add quest:active, printing a hold token
 quest iterate --takeover 128 # take a starter-held draft without editing its body
+quest iterate --takeover-ended 128 # take your own hold once its session is proven ended
+quest iterate 128 <token> --hand-off # before giving the token to another session
 quest ready 128 <token>      # drop "Waiting" and mark it ready
 quest release 128 <token>    # hand it back
 quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
@@ -366,6 +369,15 @@ for whoever the user asks to release a stale hold. When two
 sessions add the label at once, the first added keeps the PR; GitHub records no
 event for adding a label already on the PR, so two takes in the same moment
 are not told apart.
+
+With ingest configured, `quest start` and `quest iterate` record which session
+holds the PR and post it to Kixel Quest. Once that session's process is gone,
+`quest records flush` on its host says so, until the session is resumed. `quest iterate --takeover-ended`
+then takes the hold, voiding the old token and naming the previous session and
+host, whose checkout may hold unpushed work. It refuses, with the reason, a hold
+that is not yours both on GitHub and by its ingest token, and any end it cannot
+prove: a shared Codex app server, Antigravity, Windows, a sandbox, a server
+without the data, or a host without a query token.
 
 On GitHub, an author who cannot label their own fork PR can run `quest iterate`
 without a token. It still checks whether the PR is open and unheld, then

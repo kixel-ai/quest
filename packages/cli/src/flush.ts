@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { runawaySessionSignal } from "./health";
+import { flushHolds } from "./hold-owners";
 import { hostLogsPass } from "./host-logs";
 import { questExecutable } from "./program";
 import { type QuotaDependencies, quotaPass } from "./quota";
@@ -166,6 +167,7 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, backfi
 	// Leave queued stops visible throughout a potentially long backfill, even if its caller is killed.
 	writeFileSync(passedPath(deps.env), String(deps.now()));
 	rmSync(flushRequest(deps.env), { force: true });
+	await step(() => flushHolds(deps));
 	await step(() => flushReviews(deps));
 	await step(async () =>
 		(await sendPass(deps)).map((each) =>

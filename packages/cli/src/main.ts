@@ -130,6 +130,7 @@ import { removeSender } from "./service";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
 import { heal, init, stubFindings, uninstall } from "./setup";
+import { type TakenHold, callingSession, forgetHold, holdEnds, recordHold, resumeHolds } from "./hold-owners";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { setupTelemetry } from "./telemetry-config";
 import { INGEST_TOKEN } from "./tokens";
@@ -229,7 +230,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	});
 	const postingDeps = { env: process.env, fetch: globalThis.fetch, now: Date.now };
 	const forge = (quota?: GitHubDependencies["quota"], signal?: AbortSignal) =>
-		new GitHubForge(reading({ ...cancellable(github(quota), signal), localHistory: localHistory(root()) }));
+		new GitHubForge(
+			reading({ ...cancellable(github(quota), signal), localHistory: localHistory(root()), holdEnds: ends }),
+		);
+	const ends = holdEnds(postingDeps, () => forge().viewer());
+	/** Record this session as the hold's owner. The hold stands whatever goes wrong. */
+	const record = async (hold: TakenHold, options?: { handOff: boolean }): Promise<void> => {
+		try {
+			await recordHold(hold, postingDeps, options);
+		} catch (error) {
+			warn(`cannot record who holds the PR: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	};
 	/** `deps` with its waits and requests ended by `signal`, so an interrupt stops a lookup backing off at once. */
 	const cancellable = <D extends { fetch: typeof fetch; sleep(milliseconds: number): Promise<unknown> }>(
 		deps: D,
@@ -675,9 +687,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 
 	/** A claim command's outcome: 0 when done, 3 when refused, and 1 for any other failure. */
-	const settle = <T>(work: Promise<T>, done: (result: T) => number | void) => {
+	const settle = <T>(work: Promise<T>, done: (result: T) => number | void | Promise<number | void>) => {
 		pending = work.then(
-			(result) => done(result) ?? 0,
+			async (result) => (await done(result)) ?? 0,
 			(error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return error instanceof Refusal ? 3 : error instanceof InputError ? 2 : 1;
@@ -927,7 +939,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					}
 					return startQuest(root(), at, doc.path, doc.title?.text ?? doc.path, deps);
 				})(),
-				(started) => {
+				async (started) => {
 					if (typeof started === "number") return started;
 					try {
 						noteClaim(process.env, started.branch);
@@ -939,6 +951,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					}
 					print(started.url ?? started.branch);
 					if (started.worktree !== null) print(started.worktree);
+					if (started.repositoryId !== null && started.url !== null) {
+						const { owner, repo, number } = pullRequest(started.url, root());
+						await record({
+							repository: `${owner}/${repo}`,
+							repositoryId: started.repositoryId,
+							number,
+							key: started.sha,
+						});
+					}
 				},
 			);
 		});
@@ -1071,19 +1092,50 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Take a PR before pushing to it, such as to settle its decisions or fix CI and review findings, and " +
 				"print a hold token to pass to quest ready and quest release. Given the token of a hold this session " +
-				"has, it keeps that hold. The author of a fork PR who cannot set labels proceeds without a token, as " +
-				"a notice on stderr says.\n\n" +
+				"has, it keeps that hold. --takeover-ended prints the previous session and host, or refuses with why " +
+				"it cannot prove that session ended. The author of a fork PR who cannot set labels proceeds without " +
+				"a token, as a notice on stderr says.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("[token]", "Hold token this session already has")
 		.option("--takeover", "Take a starter-held draft (no ## Waiting) without editing its body")
-		.action((value: string, token: string | undefined, options: { takeover?: boolean }) => {
-			if (options.takeover && token !== undefined)
-				throw new InputError("--takeover cannot be combined with a hold token");
-			const { pull, writes } = located(value);
-			printToken(writes.hold(pull, token ?? null, { takeover: options.takeover }));
-		});
+		.option("--takeover-ended", "Take a hold of yours only if its session is proven to have ended")
+		.option("--hand-off", "Keep the hold for the session you are about to give its token to")
+		.action(
+			(
+				value: string,
+				token: string | undefined,
+				options: { takeover?: boolean; takeoverEnded?: boolean; handOff?: boolean },
+			) => {
+				if ((options.takeover || options.takeoverEnded) && token !== undefined)
+					throw new InputError("--takeover cannot be combined with a hold token");
+				if (options.takeover && options.takeoverEnded)
+					throw new InputError("--takeover cannot be combined with --takeover-ended");
+				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
+				const { pull, writes } = located(value);
+				let repositoryId: number | null = null;
+				const work = writes.hold(pull, token ?? null, {
+					takeover: options.takeover,
+					ended: options.takeoverEnded ? ends : undefined,
+					taken: (id) => (repositoryId = id),
+				});
+				settle(work, async (hold) => {
+					if (hold === null) return;
+					print(hold.token);
+					if (repositoryId !== null)
+						await record(
+							{
+								repository: `${pull.owner}/${pull.repo}`,
+								repositoryId,
+								number: pull.number,
+								key: hold.token,
+							},
+							{ handOff: options.handOff ?? false },
+						);
+				});
+			},
+		);
 
 	program
 		.command("ready")
@@ -1173,7 +1225,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<token>", "Hold token printed when the label was taken")
 		.action((value: string, token: string) => {
 			const { pull, writes } = located(value);
-			settle(writes.release(pull, token), (hold) => print(`released ${hold.label}`));
+			settle(writes.release(pull, token), (hold) => {
+				print(`released ${hold.label}`);
+				try {
+					forgetHold(process.env, token);
+				} catch (error) {
+					warn(`cannot forget who held the PR: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			});
 		});
 
 	program
@@ -2428,13 +2487,27 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
 			}
+			const input = JSON.parse(readFileSync(0, "utf8"));
 			out.stdout(
-				handleHook(JSON.parse(readFileSync(0, "utf8")), {
+				handleHook(input, {
 					env: process.env,
 					codex: options.codex === true,
 					packs: options.packs === true,
 					flush: flushRecords,
 				}),
+			);
+			if (input.hook_event_name !== "SessionStart" || options.packs || typeof input.session_id !== "string")
+				return;
+			const variable = options.codex ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID";
+			const { pid } = callingSession({ CLAUDE_PID: process.env.CLAUDE_PID, [variable]: input.session_id });
+			const resumed = { harness: options.codex ? "codex" : "claude", session: input.session_id, pid };
+			settle(
+				resumeHolds(resumed, postingDeps).catch((error: unknown) =>
+					warn(
+						`cannot renew this session's holds: ${error instanceof Error ? error.message : String(error)}`,
+					),
+				),
+				() => 0,
 			);
 		});
 

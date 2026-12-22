@@ -159,7 +159,17 @@ export { BaseMerges, type History, type TreeEntry } from "./base-merge";
 export { parser } from "@kixel-ai/quest-protocol/parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";
 
-export { HOLD_PREFIX, ACTIVE_LABEL, isHoldLabel, latestHold, heldToken } from "./hold";
+export {
+	HOLD_PREFIX,
+	ACTIVE_LABEL,
+	type EndedHold,
+	type HeldPull,
+	type HoldEnd,
+	type HoldEnds,
+	isHoldLabel,
+	latestHold,
+	heldToken,
+} from "./hold";
 export {
 	type BreakageRecord,
 	type Culprit,

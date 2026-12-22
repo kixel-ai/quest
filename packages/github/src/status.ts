@@ -27,7 +27,7 @@ import {
 	type Status,
 	type Thread,
 } from "@kixel-ai/quest-core";
-import { ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
+import { abandoned, ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
 import { IDLE_FIELDS, idleSince } from "./idle";
 import { eachPull } from "./batch";
 import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
@@ -127,6 +127,8 @@ export interface Known {
 	reviews?: ReviewStatus[];
 	/** The PR's signals and the head they were read on, read again when the head has moved since. */
 	signals?: { head: string; signals: Signal[] };
+	/** Whether `snapshot`'s hold is {@link abandoned}. */
+	abandoned?: boolean;
 }
 
 /** Read the paged PR state, then the state commands’ ownership snapshot, reusing what `known` holds. */
@@ -269,10 +271,15 @@ export async function pullRequestStatus(
 		);
 	}
 	if (status.state === "open") {
+		const [ended] =
+			fresh && known.abandoned !== undefined
+				? [known.abandoned]
+				: await abandoned([ownership.held], deps.holdEnds);
 		status.idleSince = idleSince(first!);
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
 		status.idleReason = idleReason({
 			held: ownership.holds.length > 0 || ownership.starter !== null,
+			abandoned: ended!,
 			queued: status.mergeQueue !== null,
 			autoMerge: status.autoMerge !== null,
 			stuck: status.mergeable === "conflicting" || status.checks.failing.some((check) => check.required),
@@ -297,6 +304,10 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 		chunk: STATE_CHUNK,
 	});
 	const snapshots = await readSnapshots(github, pulls);
+	const ended = await abandoned(
+		snapshots.map(({ state, held }) => (state === "OPEN" ? held : null)),
+		deps.holdEnds,
+	);
 	const reviews = await reviewStatusesOf(github, pulls);
 	// Signals batch per repository too, sharing the reads of who can push.
 	const signals = new Map<string, Map<number, { head: string; signals: Signal[] }>>();
@@ -320,6 +331,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 			access,
 			required,
 			snapshot: snapshots[index]!,
+			abandoned: ended[index]!,
 			reviews: reviews[index]!,
 			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,
 		};

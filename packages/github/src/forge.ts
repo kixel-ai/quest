@@ -61,7 +61,7 @@ export class GitHubForge implements Forge {
 	}
 
 	async files(repository: Repository): Promise<Answer<PullFiles[]>> {
-		return live(await openPullFiles(new GitHubReader(this.deps), repository));
+		return live(await openPullFiles(new GitHubReader(this.deps), repository, this.deps.holdEnds));
 	}
 
 	async held(sources: ClaimSources, branches: string[]): Promise<Answer<Holdings>> {

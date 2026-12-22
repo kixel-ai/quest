@@ -9,7 +9,12 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { queueReporter } from "../../land/src/land-events";
+import { flushHolds, holdEnds, recordHold, resumeHolds } from "../../cli/src/hold-owners";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
 import { sendReviews } from "../../cli/src/review-queue";
 import { postIngest } from "../../cli/src/send";
@@ -23,6 +28,8 @@ import { admit, repositoryId, pricingCodes } from "./seed";
 import { NOW, CANONICAL, REPOSITORY_ID } from "./wire";
 
 const INGEST_SECRET = "laptop-token";
+const DESKTOP_SECRET = "desktop-token";
+const MALLORY_SECRET = "mallory-token";
 const QUERY_SECRET = "query-token";
 const CACHE_SECRET = "cache-token";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -50,7 +57,9 @@ beforeAll(async () => {
 			},
 			ingest: {
 				db,
-				tokens: ingestTokens(`kixelated:1@laptop=${digest(INGEST_SECRET)}`),
+				tokens: ingestTokens(
+					`kixelated:1@laptop=${digest(INGEST_SECRET)}, kixelated:1@desktop=${digest(DESKTOP_SECRET)}, mallory:2@elsewhere=${digest(MALLORY_SECRET)}`,
+				),
 				taskCacheTokens: tokenDigests(digest(CACHE_SECRET)),
 				queueSenders: queueSenders("kixelated@laptop"),
 				canPush: async () => true,
@@ -126,7 +135,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		body: { rows: { queue_events: 1, queue_landings: 1 } },
 	});
 	// The rest, whose senders post from a pass over host state, as their canonical bodies.
-	const direct = ["decisions", "quota", "heartbeats", "ci", "queue", "host-metrics"] as const;
+	const direct = ["decisions", "quota", "heartbeats", "holds", "ci", "queue", "host-metrics"] as const;
 	for (const endpoint of direct)
 		for (const body of CANONICAL[endpoint]) {
 			const response = await post(endpoint, body, INGEST_SECRET);
@@ -452,4 +461,118 @@ test("Codex empty polls distinguish unmeasured records from measured zero", asyn
 		{ turns: 1, tokens: 2, extra: true },
 	])
 		expect((await upload([{ ...base, session: "bad-poll", emptyPolls }])).status).toBe(400);
+});
+
+test("a hold can be taken over only once its own session's host has found that session gone", async () => {
+	const state = mkdtempSync(join(tmpdir(), "quest-holds-"));
+	const children: ReturnType<typeof Bun.spawn>[] = [];
+	let clock = NOW;
+	/** One person's host: its records, ingest token, and running sessions. */
+	const host = (name: string, token: string) => {
+		const env = { XDG_STATE_HOME: join(state, name), [INGEST_URL]: origin, [INGEST_TOKEN]: token };
+		const deps = { env, fetch, now: () => (clock += 1000) };
+		return {
+			/** Start a session whose process lives until `end`. */
+			session(id: string) {
+				const child = Bun.spawn(["sleep", "600"]);
+				children.push(child);
+				return {
+					hold: (key: string, options: { handOff?: boolean; shared?: boolean } = {}) =>
+						recordHold(
+							{ repository: "Kixel-AI/quest", repositoryId: REPOSITORY_ID, number: 70, key },
+							deps,
+							{
+								handOff: options.handOff,
+								session: { harness: "claude", session: id, pid: options.shared ? null : child.pid },
+							},
+						),
+					resume: () => resumeHolds({ harness: "claude", session: id, pid: child.pid }, deps),
+					async end() {
+						child.kill();
+						await child.exited;
+					},
+				};
+			},
+			flush: () => flushHolds(deps),
+		};
+	};
+	const env = { [SERVER_URL]: origin, [QUERY_TOKEN]: QUERY_SECRET };
+	const end = async (key: string, login: string | null = "Kixelated", viewer = "kixelated") => {
+		const [found] = await holdEnds(
+			{ env, fetch },
+			async () => viewer,
+		)([{ repositoryId: REPOSITORY_ID, number: 70, key, login }]);
+		return "ended" in found! ? `${found.ended.session}@${found.ended.host}` : found!.unknown;
+	};
+	try {
+		const laptop = host("laptop", INGEST_SECRET);
+		const desktop = host("desktop", DESKTOP_SECRET);
+		const unproven = expect.stringContaining("has not been found gone");
+
+		expect(await end("LE_none")).toContain("no session is recorded");
+
+		// Live, then exited. A starter hold differs only in its key.
+		const starter = "5".repeat(40);
+		const one = laptop.session("one");
+		await one.hold("LE_a");
+		await one.hold(starter);
+		await laptop.flush();
+		expect(await end("LE_a")).toEqual(unproven);
+		await one.end();
+		expect(await end("LE_a")).toEqual(unproven);
+		await laptop.flush();
+		expect(await end("LE_a")).toBe("one@laptop");
+		expect(await end(starter)).toBe("one@laptop");
+		// Taken again under a new event, only the old hold is known to have ended.
+		await desktop.session("two").hold("LE_b");
+		expect(await end("LE_b")).toEqual(unproven);
+
+		// Resumed in a new process, it is at work again until that one ends too.
+		const again = laptop.session("one");
+		await again.resume();
+		await laptop.flush();
+		expect(await end("LE_a")).toEqual(unproven);
+		expect(await end(starter)).toEqual(unproven);
+		await again.end();
+		await laptop.flush();
+		expect(await end("LE_a")).toBe("one@laptop");
+
+		// Neither another person's session nor a hold GitHub says another account took, whatever a host posted.
+		expect(await end("LE_a", "mallory", "mallory")).toContain("is kixelated's, not yours");
+		expect(await end("LE_a", "victim")).toContain("GitHub says victim took it, not you");
+		expect(await end("LE_a", null)).toContain("a deleted account");
+		const mallory = host("elsewhere", MALLORY_SECRET);
+		const forged = mallory.session("one");
+		await forged.hold("LE_b");
+		await forged.end();
+		await mallory.flush();
+		expect(await end("LE_b", "kixelated", "mallory")).toContain("GitHub says kixelated took it, not you");
+		expect(await end("LE_b")).toContain("is mallory's, not yours");
+
+		// A coordinator hands its token over and exits before its worker starts, then the worker outlives it.
+		const coordinator = laptop.session("coordinator");
+		const worker = desktop.session("worker");
+		await coordinator.hold("LE_c");
+		await coordinator.hold("LE_c", { handOff: true });
+		await coordinator.end();
+		await laptop.flush();
+		expect(await end("LE_c")).toEqual(unproven);
+		await worker.hold("LE_c");
+		await laptop.flush();
+		await desktop.flush();
+		expect(await end("LE_c")).toEqual(unproven);
+		await worker.end();
+		await desktop.flush();
+		expect(await end("LE_c")).toBe("worker@desktop");
+
+		// A process serving several sessions says nothing of one's end.
+		const shared = laptop.session("shared");
+		await shared.hold("LE_d", { shared: true });
+		await shared.end();
+		await laptop.flush();
+		expect(await end("LE_d")).toEqual(unproven);
+	} finally {
+		for (const child of children) child.kill();
+		rmSync(state, { recursive: true, force: true });
+	}
 });

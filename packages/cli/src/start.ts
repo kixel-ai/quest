@@ -30,8 +30,9 @@ export interface Started {
 	branch: string;
 	/** The claim commit, also the local branch's tip when that branch was free. */
 	sha: string;
-	/** The draft PR; `null` off GitHub. */
+	/** The draft PR; `null` off GitHub, as is `repositoryId`, the GitHub ID of the repository it is in. */
 	url: string | null;
+	repositoryId: number | null;
 	/**
 	 * The directory in a worktree on `branch` that matches the one `quest start` ran in, to work in, when that
 	 * checkout stayed on the default branch, or another worktree already had the branch checked out; `null` when
@@ -141,7 +142,7 @@ export async function startQuest(
 			`claimed ${path}${url === null ? "" : ` at ${url}`}, but no checkout is on ${branch}: ${message}`,
 		);
 	}
-	return { branch, sha, url, worktree };
+	return { branch, sha, url, repositoryId: up.github?.repositoryId ?? null, worktree };
 }
 
 /** A tip landed on either the default or selected branch can restart. Squash merges need forge evidence. */

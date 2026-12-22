@@ -386,6 +386,7 @@ describe("start on GitHub", () => {
 
 		expect(started).toEqual({
 			branch: BRANCH,
+			repositoryId: 1,
 			sha: tip(bare),
 			url: "https://github.com/example/project/pull/1",
 			worktree: worktreeOf(work),

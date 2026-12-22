@@ -15,6 +15,31 @@ export interface HoldSnapshot {
 	events: readonly HoldEvent[];
 }
 
+/** One hold on a PR, as {@link HoldEnds} looks up the session behind it. */
+export interface HeldPull {
+	repositoryId: number;
+	number: number;
+	/** The label's timeline event ID, or the claim commit's SHA for a starter hold. */
+	key: string;
+	/** The account the forge says took it: who added the label, or who opened the starter's draft. */
+	login: string | null;
+}
+
+/** The session that last held a PR, once its own host found its process gone. */
+export interface EndedHold {
+	harness: string;
+	session: string;
+	host: string;
+	/** When its host found it gone. */
+	at: string;
+}
+
+/** Whether a hold's session is proven ended, or why that is unknown. Unknown never means alive. */
+export type HoldEnd = { ended: EndedHold } | { unknown: string };
+
+/** Look up whether the session behind each hold has ended, in order. A failed lookup is an unknown, never an error. */
+export type HoldEnds = (holds: HeldPull[]) => Promise<HoldEnd[]>;
+
 export function isHoldLabel(label: string): boolean {
 	return label === ACTIVE_LABEL;
 }

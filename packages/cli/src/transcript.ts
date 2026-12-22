@@ -70,7 +70,9 @@ function addQuestCommand(facts: TranscriptFacts, [action, ...args]: string[]) {
 		const flag = args.indexOf("--pr");
 		ref = flag < 0 ? args.find((a) => a.startsWith("--pr="))?.slice(5) : args[flag + 1];
 	} else if (action === "iterate") {
-		ref = args.find((a) => a !== "--takeover");
+		// Another session continues the PR.
+		if (args.includes("--hand-off")) return;
+		ref = args.find((a) => !a.startsWith("--"));
 	} else if (action !== "ready") return;
 	if (!ref || !/^(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/)?[1-9]\d*$/i.test(ref)) return;
 	facts.prRefs.push(ref.toLowerCase());

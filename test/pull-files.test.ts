@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
-import { type PullFiles } from "../packages/core/src";
+import type { HeldPull, PullFiles } from "../packages/core/src";
 import { discoveryEnv } from "../packages/cli/src/git";
 import { type Output, main } from "../packages/cli/src/main";
 import type { GitHub } from "../packages/github/src/client";
@@ -107,6 +107,7 @@ describe("quest pr list in a fork on GitHub", () => {
 									mergeable: "MERGEABLE",
 									body: "",
 									author: { login: "agent" },
+									baseRepository: { databaseId: 1 },
 									labels: { nodes: [] },
 									timelineItems: { nodes: [] },
 									autoMergeRequest: null,
@@ -204,6 +205,8 @@ describe("GitHub's files", () => {
 		mergeable: "MERGEABLE",
 		body: "",
 		author: { login: "agent" },
+		baseRepository: { databaseId: 1 },
+		claim: { nodes: [{ commit: { oid: `claim${number}` } }] },
 		labels: { nodes: [] },
 		timelineItems: { nodes: [] },
 		autoMergeRequest: null,
@@ -284,8 +287,60 @@ describe("GitHub's files", () => {
 		]);
 	});
 
+	test("asks once a page which holds ended, by the label's latest event or the starter's claim", async () => {
+		const active = { labels: { nodes: [{ name: "quest:active" }] } };
+		const added = (id: string, login: string) => ({
+			id,
+			createdAt: OPENED,
+			label: { name: "quest:active" },
+			actor: { login },
+		});
+		const asked: HeldPull[][] = [];
+		const pulls = await openPullFiles(
+			one(
+				node(1, [], false, {
+					...active,
+					timelineItems: { nodes: [added("old", "someone"), added("ended", "agent")] },
+				}),
+				node(2, [], false, { ...active, timelineItems: { nodes: [added("live", "agent")] } }),
+				node(3, [], false, { isDraft: true }),
+				// The event that took it is past the window read.
+				node(4, [], false, active),
+				node(5, [], false),
+			),
+			{ owner: "acme", repo: "proj" },
+			async (holds) => {
+				asked.push(holds);
+				return holds.map(({ key }) =>
+					key === "live"
+						? { unknown: "not found gone" }
+						: { ended: { harness: "claude", session: "s", host: "h", at: OPENED } },
+				);
+			},
+		);
+		expect(asked).toEqual([
+			[
+				{ repositoryId: 1, number: 1, key: "ended", login: "agent" },
+				{ repositoryId: 1, number: 2, key: "live", login: "agent" },
+				{ repositoryId: 1, number: 3, key: "claim3", login: "agent" },
+			],
+		]);
+		expect(pulls.map(({ idleReason }) => idleReason)).toEqual([
+			"abandoned",
+			"held",
+			"abandoned",
+			"held",
+			"actionable",
+		]);
+	});
+
 	test("reads each PR's triage state from the same sweep", async () => {
-		const labeled = (name: string, createdAt: string) => ({ createdAt, label: { name } });
+		const labeled = (name: string, createdAt: string) => ({
+			id: `${name}@${createdAt}`,
+			createdAt,
+			label: { name },
+			actor: { login: "agent" },
+		});
 		const status = (oid: string, state: string, description: string | null) =>
 			head({ status: { context: { state, description, createdAt: OPENED } } }, oid);
 		const pulls = await openPullFiles(

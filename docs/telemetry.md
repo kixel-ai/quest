@@ -138,7 +138,8 @@ The watcher refreshes unchanged and empty queues on its minute cadence so a
 stalled queue can be distinguished from a missing watcher.
 
 The server also takes the session behind each PR hold at `POST /ingest/holds`,
-which no `quest` command posts yet. `v_hold_owners` reads each hold's newest
+which `quest start`, `quest iterate`, the session-start hook, and
+`quest records flush` post, for repositories it serves. `v_hold_owners` reads each hold's newest
 owner. Its `gone_at` is when that session's own host found its process gone;
 null means unknown, not alive.
 

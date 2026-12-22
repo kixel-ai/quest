@@ -2,6 +2,8 @@
 // Taking and releasing holds stays in the CLI.
 import {
 	ACTIVE_LABEL,
+	type HeldPull,
+	type HoldEnds,
 	type HoldFact,
 	type PullRequest,
 	type StarterHold,
@@ -21,18 +23,23 @@ import {
 import { eachPull } from "./batch";
 import { lacksApproval } from "./merge";
 
+/** What {@link heldPull} reads of a `PullRequest`; a query may select the same fields again. */
+export const HOLD_FIELDS = `number isDraft body author { __typename login } baseRepository { databaseId }
+labels(first: 100) { nodes { name } }
+timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
+	nodes { __typename ... on LabeledEvent { id createdAt label { name } actor { login } } }
+}
+claim: commits(first: 1) { nodes { commit { oid } } }`;
+
 /** The PR, its `quest:*` labels, and the timeline events that add a label. */
 const FIELDS = `{
-	id url state isDraft body updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
+	${HOLD_FIELDS}
+	id url state updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
 	isCrossRepository viewerDidAuthor viewerCanLabel
-	labels(first: 100) { nodes { name } }
-	timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
-		nodes { __typename ... on LabeledEvent { id createdAt label { name } } }
-	}
 }`;
 
 const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!) {
-	repository(owner: $owner, name: $repo) { id label(name: "${ACTIVE_LABEL}") { id } pullRequest(number: $number) ${FIELDS} }
+	repository(owner: $owner, name: $repo) { id databaseId label(name: "${ACTIVE_LABEL}") { id } pullRequest(number: $number) ${FIELDS} }
 }`;
 
 /** A timeline event on a PR, as the hold reader reads it: when, and the label it added. */
@@ -72,6 +79,8 @@ export interface Snapshot {
 	labels: string[];
 	/** Oldest first. */
 	events: LabelEvent[];
+	/** The hold on it, or null when it has none whose taking was read. */
+	held: HeldPull | null;
 }
 
 /** The PR head a hold read saw, its holds, and its starter's hold on a draft not handed back. */
@@ -79,13 +88,15 @@ export interface HoldReport {
 	head: string;
 	holds: HoldFact[];
 	starter: StarterHold | null;
+	/** The hold itself, for {@link abandoned}. */
+	held: HeldPull | null;
 }
 
 /** Read `pr` and its hold labels. */
 export async function readSnapshot(
 	github: GitHubReader,
 	pr: PullRequest,
-): Promise<Snapshot & { repositoryId: string; labelId: string | null }> {
+): Promise<Snapshot & { repositoryId: number; repositoryNode: string; labelId: string | null }> {
 	const data = await github.graphql(READ, {
 		owner: pr.owner,
 		repo: pr.repo,
@@ -97,10 +108,11 @@ export async function readSnapshot(
 	}
 	const pull = object(repository).pullRequest;
 	if (pull === null) throw new Error(`${pr.owner}/${pr.repo}#${pr.number} is not a pull request`);
-	const { id, label } = object(repository);
+	const { id, databaseId, label } = object(repository);
 	return {
 		...snapshotOf(object(pull)),
-		repositoryId: string(id),
+		repositoryId: Number(databaseId),
+		repositoryNode: string(id),
 		labelId: label === null ? null : string(object(label).id),
 	};
 }
@@ -132,7 +144,37 @@ function snapshotOf(row: ObjectValue): Snapshot {
 			.map((label) => string(label.name))
 			.filter(isHoldLabel),
 		events: array(object(row.timelineItems).nodes).map(event),
+		held: heldPull(row),
 	};
+}
+
+/** The hold on a PR node selected with {@link HOLD_FIELDS}: its label's latest addition, else its starter's claim. */
+export function heldPull(row: ObjectValue): HeldPull | null {
+	const pull = { repositoryId: Number(object(row.baseRepository).databaseId), number: Number(row.number) };
+	const label = array(object(row.labels).nodes)
+		.map(({ name }) => string(name))
+		.find(isHoldLabel);
+	if (label !== undefined) {
+		const added = array(object(row.timelineItems).nodes)
+			.filter((each) => each.label != null && object(each.label).name === label)
+			.at(-1);
+		if (added === undefined) return null;
+		return { ...pull, key: string(added.id), login: login(added.actor) };
+	}
+	if (row.isDraft !== true || handedBack(typeof row.body === "string" ? row.body : "")) return null;
+	const [first] = array(object(row.claim).nodes);
+	if (first === undefined) return null;
+	return { ...pull, key: string(object(first.commit).oid), login: login(row.author) };
+}
+
+const login = (actor: unknown) => (actor == null ? null : string(object(actor).login));
+
+/** Whether each hold's session has ended, in order; a PR without a hold is not abandoned. */
+export async function abandoned(holds: (HeldPull | null)[], ends: HoldEnds | undefined): Promise<boolean[]> {
+	const held = holds.filter((hold) => hold !== null);
+	if (ends === undefined || held.length === 0) return holds.map(() => false);
+	const found = await ends(held);
+	return holds.map((hold) => hold !== null && "ended" in found[held.indexOf(hold)]!);
 }
 
 /** Read `pr`'s holds without changing its labels, from `snapshot` when the caller already read it. */
@@ -174,6 +216,7 @@ export async function readHoldStatus(
 					url: snapshot.url,
 				}
 			: null,
+		held: snapshot.held,
 	};
 }
 
