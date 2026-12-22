@@ -55,6 +55,5 @@ Remaining step: once cross-checks have been recorded as `advising` for a full se
 
 ## Related
 
-- [Deduplicate resumed sessions](/quest/m0/dedup-resumed-sessions.md) - removes multi-resume inflation from long-session counts
 - [Read out Claude review pilots](/quest/m1/experiments/claude-review-readout.md) - tracks the 4.5× cheaper single-turn Claude review pilot (`$0.37` vs `$1.65`)
 - [Model check](/quest/m1/model-check.md) - owns model ladders

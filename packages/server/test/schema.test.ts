@@ -349,7 +349,7 @@ async function schemaSnapshot(connection: Connection, legacy = false) {
 			connection,
 			`SELECT table, name, type, default_kind, default_expression, comment
 			FROM system.columns WHERE database = currentDatabase() AND table NOT IN ${excluded}
-			AND NOT startsWith(table, '.inner_id.') AND (${legacy ? "name != 'accounting'" : "1"}) ORDER BY table, name`,
+			AND NOT startsWith(table, '.inner_id.') ORDER BY table, name`,
 		),
 		tables: await rows<{ name: string; create_table_query: string }>(
 			connection,
@@ -379,12 +379,6 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 			"g.* EXCEPT repository,",
 			"g.* EXCEPT (repository, ingested_at),",
 		);
-		for (const tables of [actual.tables, expected.tables])
-			for (const table of tables)
-				table.create_table_query = table.create_table_query.replace(
-					/, `accounting` Nullable\(String\) COMMENT '[^']*'/g,
-					"",
-				);
 		const comparable = (tables: typeof actual.tables) =>
 			tables.filter(
 				(table) =>

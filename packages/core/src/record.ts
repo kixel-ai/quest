@@ -165,8 +165,6 @@ export interface SessionRecord {
 	session: string | null;
 	/** The session that spawned it, or null. */
 	parent: string | null;
-	/** Session totals contain only requests incremental to this transcript. */
-	accounting?: "incremental";
 	/** The base repository as lowercase `owner/repo`. */
 	repository: string;
 	/** Its PR's head branch, else the branch it last named, so a session before its PR opens joins it later. */
@@ -252,7 +250,6 @@ export function parseRecord(value: unknown): SessionRecord {
 		"harness",
 		"session",
 		"parent",
-		"accounting",
 		"repository",
 		"branch",
 		"quest",
@@ -281,8 +278,6 @@ export function parseRecord(value: unknown): SessionRecord {
 	const gated = value.gated === null ? null : Array.isArray(value.gated) ? value.gated : fail("gated");
 	const shell = value.shell === null ? null : Array.isArray(value.shell) ? value.shell : fail("shell");
 	const repository = ownerRepo(value.repository, "repository");
-	const accounting = value.accounting;
-	if (accounting !== undefined && accounting !== "incremental") return fail("accounting");
 	const quest = maybe(value.quest, "quest");
 	if (quest !== null && !/^quest\/.+\.md$/.test(quest)) fail("quest is not a quest path");
 	const revision = value.catalogRevision;
@@ -293,7 +288,6 @@ export function parseRecord(value: unknown): SessionRecord {
 		harness: text(value.harness, "harness"),
 		session: maybe(value.session, "session"),
 		parent: maybe(value.parent, "parent"),
-		...(accounting === undefined ? {} : { accounting }),
 		repository,
 		branch: maybe(value.branch, "branch"),
 		quest,

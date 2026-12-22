@@ -78,7 +78,6 @@ export function session(
 		harness: r.harness,
 		session: r.session,
 		parent: r.parent,
-		accounting: r.accounting ?? null,
 		repository: r.repository,
 		repository_id: u64(repositoryId, "the repository ID"),
 		named_at: namedAt,

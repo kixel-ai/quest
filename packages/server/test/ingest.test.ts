@@ -1699,27 +1699,26 @@ test("parallel agy advisors starting in the same second retain each PR's spend",
 	]);
 });
 
-test("legacy cumulative Claude resumes collapse, while incremental resumes add", async () => {
-	const start = iso(NOW - 8 * 60 * 60_000);
-	const row = (session: string, pull: number, cost: number, hours: number, accounting?: "incremental") =>
+test("Claude resumes that rewrite a transcript collapse, while forks with their own start add", async () => {
+	const hour = 60 * 60_000;
+	const row = (session: string, pull: number, cost: number, started: number, ended: number) =>
 		record({
 			harness: "claude",
 			session,
 			pulls: [pull],
-			start,
-			end: iso(NOW - hours * 60 * 60_000),
+			start: iso(NOW - started * hour),
+			end: iso(NOW - ended * hour),
 			cost,
-			accounting,
 			models: [{ ...record().models[0], cost }],
 		});
 	await postTwice(INGEST.records.path, {
 		repositoryId: QUEST_ID,
 		breakages: [],
 		records: [
-			row("legacy-a", 94, 2, 7),
-			row("legacy-b", 94, 5, 6),
-			row("increment-a", 95, 2, 5, "incremental"),
-			row("increment-b", 95, 3, 4, "incremental"),
+			row("rewrite-a", 94, 2, 8, 7),
+			row("rewrite-b", 94, 5, 8, 6),
+			row("source", 95, 2, 9, 5),
+			row("fork", 95, 3, 5, 4),
 		],
 	});
 	expect(await select("SELECT number, cost FROM v_pr_cost WHERE number IN (94, 95) ORDER BY number")).toEqual([
