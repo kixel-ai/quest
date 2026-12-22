@@ -246,11 +246,9 @@ describe("quest merge's landing check", () => {
 	/** Check `branch`'s tip in `tree` as `quest merge` would, fetching from `tree` into `root`. */
 	function inspect(tree: Tree, branch: string, root = tempDir(), closing = new Set<string>()) {
 		const sha = git(tree, "rev-parse", branch).trim();
-		const baseSha = git(tree, "rev-parse", "main").trim();
 		return landingCheck(root)({
 			remote: tree.path,
 			base: "main",
-			baseSha,
 			branch,
 			sha,
 			token: "token",
@@ -270,7 +268,6 @@ describe("quest merge's landing check", () => {
 		const findings = await landingCheck(tempDir())({
 			remote: tree.path,
 			base: "main",
-			baseSha: sha,
 			branch: "quest/m0/epic/one",
 			sha,
 			token: "token",
@@ -712,7 +709,6 @@ describe("quest merge's landing check", () => {
 			const check = landingCheck(state)({
 				remote: tree.path,
 				base: "main",
-				baseSha: git(tree, "rev-parse", "main").trim(),
 				branch: "quest/m0/epic/one",
 				sha: "c".repeat(40),
 				token: "token",

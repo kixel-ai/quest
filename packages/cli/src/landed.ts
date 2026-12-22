@@ -164,9 +164,8 @@ function lines(root: string, args: string[]): string[] {
 export interface LandingHead {
 	/** The base repository's Git URL, which serves the head's commits even from a fork. */
 	remote: string;
-	/** The base branch's name, and the commit it points at. */
+	/** The base branch's name; the check reads its tip from `remote`, since GitHub's `base.sha` for a PR can lag it. */
 	base: string;
-	baseSha: string;
 	branch: string;
 	sha: string;
 	token: string;
@@ -198,7 +197,7 @@ export function landingCheck(root: string): LandingCheck {
 		const [common, shallow] = local.stdout.trim().split("\n");
 		const borrowed = local.status === 0 && shallow === "false" && writable(common);
 		const dir = borrowed ? common : mkdtempSync(join(tmpdir(), "quest-merge-"));
-		const { baseSha: base, sha: tip } = head;
+		const { sha: tip } = head;
 		const run = (args: string[], env: Record<string, string> = {}) => {
 			const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-C", dir, ...args], {
 				encoding: "utf8",
@@ -209,22 +208,30 @@ export function landingCheck(root: string): LandingCheck {
 			if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.trim()}`);
 			return result.stdout.trim();
 		};
-		// Findings and errors name the scratch directory and the base's SHA, which the refusal need not show.
-		const tidy = (text: string) => text.replaceAll(`${dir}/`, "").replaceAll(base, `origin/${head.base}`);
-		const tidied = (finding: Finding): Finding => ({ ...finding, message: tidy(finding.message) });
 		try {
 			if (!borrowed) run(["init", "--quiet", "--bare"]);
 			// The token rides in the environment, after any configuration the user's environment already passes.
 			const count = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
 			const basic = Buffer.from(`x-access-token:${head.token}`).toString("base64");
-			run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", head.remote, base, tip], {
+			const auth = {
 				GIT_CONFIG_COUNT: String(count + 2),
 				// An empty value drops any header the checkout already sends, such as actions/checkout's, which GitHub would reject as a duplicate.
 				[`GIT_CONFIG_KEY_${count}`]: "http.https://github.com/.extraheader",
 				[`GIT_CONFIG_VALUE_${count}`]: "",
 				[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
 				[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
-			});
+			};
+			// `ls-remote` also matches a longer ref ending in this one.
+			const ref = `refs/heads/${head.base}`;
+			const base = run(["ls-remote", head.remote, ref], auth)
+				.split("\n")
+				.find((line) => line.endsWith(`\t${ref}`))
+				?.split("\t")[0];
+			if (base === undefined) throw new Error(`base branch ${head.base} no longer exists`);
+			run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", head.remote, base, tip], auth);
+			// Findings and errors name the scratch directory and the base's SHA, which the refusal need not show.
+			const tidy = (text: string) => text.replaceAll(`${dir}/`, "").replaceAll(base, `origin/${head.base}`);
+			const tidied = (finding: Finding): Finding => ({ ...finding, message: tidy(finding.message) });
 			if (head.retire !== undefined) {
 				const path = branchQuest(head.branch);
 				const prefix = head.retire.slice(0, -path.length);

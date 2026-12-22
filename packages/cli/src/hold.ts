@@ -71,7 +71,6 @@ function landingHead(pr: PullRequest, snapshot: Snapshot, token: string): Landin
 	return {
 		remote: `https://github.com/${repository}.git`,
 		base: snapshot.base,
-		baseSha: snapshot.baseSha,
 		branch: snapshot.branch,
 		sha: snapshot.head,
 		token,
@@ -118,7 +117,7 @@ export async function finish(
 			fresh.head !== head.sha ||
 			fresh.branch !== head.branch ||
 			fresh.base !== head.base ||
-			fresh.baseSha !== head.baseSha ||
+			fresh.baseSha !== snapshot.baseSha ||
 			changedClosures(head, fresh)
 		)
 			throw new Refusal(
@@ -305,7 +304,6 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 				...head,
 				branch,
 				base: trunk,
-				baseSha: tip,
 				sha: tip,
 				closing: new Set(),
 				retire: path,

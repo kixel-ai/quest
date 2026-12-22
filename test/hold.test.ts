@@ -600,6 +600,7 @@ describe("ready", () => {
 		pull.baseRef = "stack";
 		git(dir, "switch", "-c", pull.baseRef);
 		pull.base = commit(dir, { [path]: quest });
+		git(dir, "switch", "-c", pull.branch);
 		pull.head = commit(dir, {});
 		git(dir, "rm", path);
 		const check = realCheck(dir);
@@ -626,6 +627,36 @@ describe("ready", () => {
 		pull.draft = true;
 		await writes.ready(PR, token);
 		expect(pull.draft).toBe(false);
+	});
+
+	test("ready and merge check against the live base tip when GitHub's recorded base lags it", async () => {
+		const dir = repository();
+		const pull = new FakePull();
+		const path = `${pull.branch}.md`;
+		const quest = "# [S] Example\n\n## Goal\n\nWork.\n";
+		pull.base = commit(dir, {
+			"quest/README.md": "# Project\n\n## Goal\n\nWork.\n",
+			"quest/m0/README.md": "# First\n\n## Goal\n\nWork.\n",
+			[path]: quest,
+		});
+		// Unlike the deleted quest, so Git pairs neither with it as a rename.
+		const added = (name: string) => `# [L] ${name}\n\n## Goal\n\n${`Something else for ${name}.\n`.repeat(20)}`;
+		// A longer ref that `git ls-remote` also matches.
+		git(dir, "branch", "a/refs/heads/main");
+		commit(dir, { "quest/m0/landed.md": added("landed") });
+		git(dir, "switch", "-q", "-c", pull.branch);
+		pull.head = commit(dir, { [path]: null });
+		pull.draft = true;
+		const check = (head: landedModule.LandingHead) => realCheck(dir)({ ...head, remote: dir });
+		await finish(PR, null, pull.deps(), check);
+		expect(pull.draft).toBe(false);
+		await land(PR, { sha: pull.head, check }, pull.deps());
+		// A quest the head itself adds is still refused.
+		pull.autoMerge = null;
+		pull.head = commit(dir, { "quest/m0/new.md": added("new") });
+		const reason = await refused(land(PR, { sha: pull.head, check }, pull.deps()));
+		expect(reason).toContain("quest/m0/new.md: branch");
+		expect(reason).not.toContain("quest/m0/landed.md");
 	});
 
 	test.each(["feature", "quest-plan/x", "quest-import/x", "quest/m0/absent"])(

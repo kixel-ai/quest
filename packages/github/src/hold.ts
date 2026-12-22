@@ -52,7 +52,7 @@ export interface Snapshot {
 	body: string;
 	updatedAt: string;
 	base: string;
-	/** The commit the base branch points at. */
+	/** The base commit GitHub last recorded for the PR, which can lag the branch's tip. */
 	baseSha: string;
 	/** The head branch's name. */
 	branch: string;
