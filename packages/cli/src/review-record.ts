@@ -1036,19 +1036,23 @@ export async function recordRounds(
 
 /**
  * A contributor PR's security pass as a run left it, bound to the PR body it read; none for a writer's PR. It is clear
- * only when a reviewer ran and left no `Security pass:` finding open, whatever else stays open, so a maintainer's
- * acceptance never clears one: it must be fixed and reviewed again.
+ * only when every reviewer reported it clear on this very head and none left a `Security pass:` finding open, whatever
+ * else stays open, so a round of another head never clears this one, nor does a maintainer's acceptance: it must be
+ * fixed and reviewed again.
  */
 export async function securityOf(
-	reviewed: Pick<Reviewed, "partial" | "body" | "rounds">,
+	reviewed: Pick<Reviewed, "partial" | "body" | "head" | "rounds">,
 ): Promise<Security | undefined> {
 	if (reviewed.body === undefined) return undefined;
-	const failed = reviewed.rounds.some((round) =>
-		openFindings(round).some((finding) => securityFinding(finding.title)),
+	const clear = reviewed.rounds.every(
+		(round) =>
+			round.head === reviewed.head &&
+			round.securityPass === "clear" &&
+			!openFindings(round).some((finding) => securityFinding(finding.title)),
 	);
 	return {
 		body: await bodyDigest(reviewed.body),
-		pass: !reviewed.partial && reviewed.rounds.length > 0 && !failed ? "clear" : "failed",
+		pass: !reviewed.partial && reviewed.rounds.length > 0 && clear ? "clear" : "failed",
 	};
 }
 

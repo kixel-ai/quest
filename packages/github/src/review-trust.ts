@@ -39,7 +39,7 @@ export type Outcome = "passed" | "passed with no local reviewer" | "findings acc
 export interface Security {
 	/** The {@link bodyDigest} of the PR body the review read. */
 	body: string;
-	/** `clear` when the run left no `Security pass:` finding open, accepted or not. */
+	/** `clear` when every reviewer reported the pass clear and no `Security pass:` finding is open, accepted or not. */
 	pass: "clear" | "failed";
 }
 

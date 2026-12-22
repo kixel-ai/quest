@@ -1591,7 +1591,7 @@ describe("security pass", () => {
 		expect((await read(mannequin, {})).line).toBe("security-pass missing");
 	});
 
-	test("a run clears the pass only when a reviewer left no `Security pass:` finding open, whatever else is", async () => {
+	test("a run clears the pass only when every reviewer reported it clear with no `Security pass:` finding open", async () => {
 		const finding = (title: string) => ({
 			file: "PR body",
 			line: null,
@@ -1599,20 +1599,35 @@ describe("security pass", () => {
 			title,
 			body: "x",
 		});
-		const round = (titles: string[], closed: number[] = []) =>
+		const round = (titles: string[], securityPass: Round["securityPass"] = "clear", closed: number[] = []) =>
 			({
+				head: "a",
 				findings: titles.map(finding),
+				securityPass,
 				closed: closed.map((n) => ({ finding: n, reason: "Refuted." })),
 			}) as unknown as Round;
 		const body = await bodyDigest("Fix.");
-		const of = (rounds: Round[]) => securityOf({ body: "Fix.", rounds });
+		const of = (rounds: Round[]) => securityOf({ body: "Fix.", head: "a", rounds });
 		expect(await of([round(["Off by one"])])).toEqual({ body, pass: "clear" });
-		expect(await of([round([]), round(["security pass: runs a script"])])).toEqual({ body, pass: "failed" });
-		// A tiebreaker's refutation closes it; an acceptance repeats the round, so its finding stays open and the pass failed.
-		expect(await of([round(["Security pass: runs a script"], [1])])).toEqual({ body, pass: "clear" });
+		expect(await of([round([]), round(["security pass: runs a script"], "failed")])).toEqual({
+			body,
+			pass: "failed",
+		});
+		// Either signal alone fails the pass, as does a round that reported none, whatever a ruling closed.
+		expect(await of([round(["Security pass: runs a script"])])).toEqual({ body, pass: "failed" });
+		expect(await of([round(["Security pass: runs a script"], "failed", [1])])).toEqual({ body, pass: "failed" });
+		expect(await of([round([]), round([], "failed")])).toEqual({ body, pass: "failed" });
+		expect(await of([{ ...round([]), securityPass: undefined }])).toEqual({ body, pass: "failed" });
+		// Nor does a clear round of another head count, carried or replayed.
+		const elsewhere = { ...round([]), head: "b" };
+		expect(await of([round([]), { ...elsewhere, unchanged: true, carried: true }])).toEqual({
+			body,
+			pass: "failed",
+		});
+		expect(await of([elsewhere, elsewhere])).toEqual({ body, pass: "failed" });
 		// No reviewer ran, so nothing passed.
 		expect(await of([])).toEqual({ body, pass: "failed" });
-		expect(await securityOf({ rounds: [round([])] })).toBeUndefined();
+		expect(await securityOf({ head: "a", rounds: [round([])] })).toBeUndefined();
 	});
 
 	test("the longest description stays within GitHub's 140 characters with a decision marker", async () => {

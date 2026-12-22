@@ -23,7 +23,9 @@ its usage limit) or explicitly declines with `reviewed=false`:
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
-a failure is a high finding titled `Security pass:`, so a head with none open has passed it, which its `quest review` status
+each threat to the maintainer, host, CI, credentials, dependencies, or repository integrity is a high finding titled `Security pass:`
+(ordinary bugs, incomplete coverage, and proof gaps are regular findings), and `securityPass` reports the pass `clear` or `failed`.
+A head has passed once every reviewer reported it `clear` on that exact head and body with none open, which its `quest review` status
 attests with the body's digest (`security clear`, or `security failed`, which `--accept` never clears). A review refuses before any
 reviewer runs when the forge cannot say whether the author can push, or when the body is over 100,000 characters, which
 no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,

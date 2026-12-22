@@ -52,7 +52,7 @@ export const CLAUDE_LOGGED_OUT =
 /**
  * The findings turn's reply, `reply`: FAKE_REPLY, or one finding. A JSON reply without `earlier` settles
  * each earlier finding the prompt numbers as FAKE_DISPOSITION says, `fixed` by default, and a finding without
- * `carries` carries the next one kept open.
+ * `carries` carries the next one kept open. One without `securityPass` reports it as its findings' titles say.
  */
 const REPLY = `
 const listed = /<earlier-findings>\\n([\\s\\S]*?)\\n<\\/earlier-findings>/.exec(stdin)?.[1] ?? "";
@@ -72,6 +72,7 @@ try {
 	const kept = (Array.isArray(final.earlier) ? final.earlier : []).filter((each) => each.disposition === "open").map((each) => each.finding);
 	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
 	if (earlier.length > 0 && Array.isArray(final.findings)) reply = JSON.stringify({ ...final, findings: final.findings.map(carry) });
+	if (Array.isArray(final.findings) && !("securityPass" in final)) reply = JSON.stringify({ ...JSON.parse(reply), securityPass: final.findings.some((f) => /^security pass:/i.test(f.title)) ? "failed" : "clear" });
 	if (parsed && typeof parsed === "object" && !("recommendation" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), recommendation: null });
 } catch {}
 `;
