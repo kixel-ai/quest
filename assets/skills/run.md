@@ -10,7 +10,7 @@ Orchestrate the repo in a loop until only user decisions remain: start ready que
 
 Each round verify draft waits, dispatch decision-free PR work, then ready starts per Coordination. Briefs give task, context, settled decisions vs recommendations, and expected result (never restate rules).
 
-- Batch questions per Questions. Prefer `request_user_input_async`; continue independent work with answers pending. Dispatch ready work before blocking prompts.
+- Batch questions per Questions. Prefer `request_user_input_async`; continue independent work with answers pending.
 - Never run `quest review` or repo checks in the foreground: dispatch code PRs' `/quest-review` (with fix rounds) as background tasks; run own `quest-run/*` wait answers and read-only contributor passes as background shell tasks.
 - Never delegate `/quest-merge` or PR watching. Run independent approved `quest merge <pr> --land <sha>` in parallel background tasks, handling refusals on completion.
 - Prefer Claude for coordinators (never override `quest models`'s worker routing); compact/rotate after many rounds rather than polling at 200K+ context.
@@ -39,6 +39,6 @@ Never triage or list GitHub issues; that is `/quest-import`'s job.
 
 ## Loop
 
-- Each round, fast-forward the default branch to fetched upstream (skip dirty/diverged; report once); if rules/tooling/skills changed, reload. Refresh `quest unblocked --unclaimed --json` and open PRs. On waking harnesses, end turn when only pending answers/tasks remain; never poll (`t3_thread_wait`, `wait_agent`, `write_stdin`, `sleep`), and keep looping after merges while open PRs or ready quests remain actionable. When idle with all questions asked, run one `quest wait --land <pr...>` for queued/armed PRs without another hold (active picks and queued PRs unblocking/adding quests) and `quest wait` on ready PRs awaiting required PR checks, handling `landing-stopped` handbacks per Merge picks before exiting. Wait out rate/usage limits per Quests.
+- Each round, fast-forward the default branch to fetched upstream (skip dirty/diverged; report once); if rules/tooling/skills changed, reload. Refresh `quest unblocked --unclaimed --json` and open PRs. On waking harnesses, end turn when only pending answers/tasks remain; never poll (`t3_thread_wait`, `wait_agent`, `write_stdin`, `sleep`), and keep looping after merges while open PRs or ready quests remain actionable. When idle except for held or unanswered questions, run one `quest wait --land <pr...>` for queued/armed PRs without another hold (active picks and queued PRs unblocking/adding quests) and `quest wait` on ready PRs awaiting required PR checks, handling `landing-stopped` handbacks per Merge picks before exiting. Wait out rate/usage limits per Quests.
 - Stop only when idle with no tracked queued/armed PRs still landing and every other open PR and wait settled, skipped, held by another session, or externally waiting. Summarize own `quest-run/*` PRs and settled/remaining waits with options/recommendations.
 - Controls: `"decisions"` (batch-ask pending questions, continue), `"finish up"` (run `/quest-finish`), `"afk"` / `"afk soon"` (run `/quest-afk`), and `"back"` (run `/quest-back`).

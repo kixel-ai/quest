@@ -69,7 +69,7 @@ Current decisions or implementation guidance.
 
 ## Summaries
 
-End every quest skill with a sectioned plain-English summary so a returning user sees what needs them: user-facing changes first, then PRs/states, open decisions (decidable from reply: impact, evidence, risk, recommendation), and filed issues; omit hashes, paths, and counts they needn't act on.
+End every quest skill with a sectioned plain-English summary so a returning user sees what needs them: user-facing changes first, then PRs/states and filed issues; omit hashes, paths, and counts they needn't act on. Ask open decisions per Questions instead of listing them; list them, each with a recommendation, only when you cannot prompt (a delegated worker, `/quest-afk`, or no question tool).
 
 ## Creation
 
@@ -149,9 +149,9 @@ Any PR by an author lacking base write access (not `author <login> write` in `qu
 
 ## Questions
 
-- Give each issue, PR, wait, or independent decision its own self-contained question (never confirm-all over a wall/table), and batch pending independent questions together into one multi-question dialog call (up to tool cap).
+- Give each issue, PR, wait, or independent decision its own self-contained question (impact, evidence, risk, recommendation; never confirm-all over a wall/table), and batch pending independent questions together into one multi-question dialog call (up to tool cap).
 - Ask about decisions, not routine choices: never prompt over a milestone alone.
-- Outside `/quest-run`/`/quest-yolo` loops, ask synchronously with a blocking tool (else list numbered choices and end turn). Silence, timeouts, and defaults never approve; `"whatever you recommend"` picks recommendations.
+- Ask with the harness's question tool, in `/quest-run`/`/quest-yolo` loops too, never in a reply's prose. When you cannot prompt (a delegated worker or `/quest-afk`), report them instead; where there is no such tool, list numbered choices and end the turn. Dispatch work that needs no answer before a blocking prompt; in a loop whose only question tool blocks, also hold questions until no worker or landing is in flight or the user says `"decisions"`; until then end each turn with only their count and that word. Silence, timeouts, and defaults never approve; `"whatever you recommend"` picks recommendations.
 - Decision/plan dialogs offer `"Explain it first"` (walk through trade-offs, re-ask without it). To settle a PR decision, also offer `/quest-advice` (run inline on PR head, re-ask with advisor's take). Keep decision choices selectable; name helpers past cap as typed answers.
 - `Maintainer (action):`/`Maintainer (PC):` dialogs (even after agent prep) offer valid options in order: agent takes it (if plausible), `"Done"` (verify check), `"Do it now"` (first if no agent can), `"Skip"`, `"Explain"`, `"Drop"`. Past cap, cut `"Explain"`, `"Drop"`, then from the end, naming cut ones as typed answers.
 - **Pick prompt** (ready/reviewed PRs): give full PR URL, review level, rounds, each reviewer's score, brief summary, verification/review gaps, API/schema impact, and exact rule edits. Omit minor `Agent:` entries; ask unresolved consequential choices first, including reviewer-flagged ones (only unsettled choices hold auto-merge; settled `decisions pending` does not). Offer the recommended action (`/quest-merge`, `/quest-advice`, skip, or delete); when recommending `/quest-merge` offer skip, else also `/quest-merge` and `/quest-advice`. Offer `"Explain it first"` (typed past cap). Free-text fixes run `/quest-iterate` (never bare). `/quest-advice` runs inline on head, then re-ask noting differences.
