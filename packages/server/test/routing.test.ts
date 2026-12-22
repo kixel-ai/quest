@@ -4,14 +4,14 @@
 
 import { beforeAll, expect, test } from "bun:test";
 
-import { ENDED_EXPERIMENTS, WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
+import { ENDED_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { progressSql } from "../../cli/src/review-progress";
 import { pages } from "../dashboards/pages";
 import { parameters, type QueryId, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { sharedClickHouse } from "./clickhouse";
-import { syntheticWriter } from "./fixture";
+import { ENDED_WRITER, syntheticWriter } from "./fixture";
 import { admit, breakage, DAY, finding, iso, pull, repositoryId, reviewRun, round, session, sha } from "./seed";
 
 const ended = (id: string) => ENDED_EXPERIMENTS.find((x) => x.id === id)!;
@@ -125,7 +125,7 @@ beforeAll(async () => {
 		}),
 		writer("w2", 2, 4),
 		writer("w3", 3, 2, { raw: routed({ planAdvice: true }) }),
-		writer("w4", 4, 2, { experiments: { [WRITER_COHORT]: "A", [WRITER_EXPERIMENTS[1]!.id]: "B" } }),
+		writer("w4", 4, 2, { experiments: { [WRITER_COHORT]: "A", [ENDED_WRITER]: "B" } }),
 		// PR 4's iterate fell back past a routed entry after its first writer ran normally.
 		writer("w4i", 4, 0, {
 			role: "iterating",
@@ -405,7 +405,7 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 
 test("A/B arms count PRs by their assigned arm, unknown apart, with one design's targets and an ETA", async () => {
 	const before = Date.now();
-	const seeded = experimentQueries([syntheticWriter, ...WRITER_EXPERIMENTS]);
+	const seeded = experimentQueries([syntheticWriter, ended(ENDED_WRITER)]);
 	const arms = await rows<Record<string, unknown>>(reader, seeded.experiments("true"), {
 		output_format_json_quote_64bit_integers: "0",
 	});
@@ -417,7 +417,7 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 	// The writer also pays for PR 2's fix. Reviews without model breakdowns leave the estimate partial.
 	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 66.07 + 2 / 19.42) / 2, 9);
 	expect(arm(WRITER_COHORT, "A")!.sub_usd_complete).toBeFalsy();
-	expect((await data("cellPulls", { cell: `arm:${WRITER_EXPERIMENTS[1]!.id}:B` })).map((x) => x.number)).toEqual([4]);
+	expect((await data("cellPulls", { cell: `arm:${ENDED_WRITER}:B` })).map((x) => x.number)).toEqual([4]);
 	// Its rate counts the landings in its recent window, the last 14 days or since the cohort started if later, as at
 	// least a day; the rest come at that rate, then mature for 7 days.
 	const eta = arm(WRITER_COHORT, "A")!.eta_at;
@@ -469,7 +469,7 @@ test("one design per A/B sizes each arm by its share, matching the readout's ~68
 		up: high.up,
 		nominal: Math.max(low.nominal!, high.nominal!),
 	});
-	for (const experiment of WRITER_EXPERIMENTS) {
+	for (const experiment of ENDED_EXPERIMENTS.filter((each) => each.surface === "writer")) {
 		const goal = targets(experiment);
 		const { control } = experiment;
 		const treated = experiment.arms.find((a) => a.arm !== control)!;

@@ -69,11 +69,12 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 		expect(names).toContain(experiment.control);
 		expect(experiment.arms.reduce((n, a) => n + a.share, 0)).toBe(256);
 		for (const { share } of experiment.arms) expect(Number.isInteger(share) && share > 0).toBe(true);
-		if (experiment.surface !== "writer") continue;
-		const models = WRITER_MODELS[experiment.id as keyof typeof WRITER_MODELS];
-		expect(Object.keys(models).sort()).toEqual(names.sort());
+	}
+	for (const experiment of WRITER_EXPERIMENTS) {
+		const models = WRITER_MODELS[experiment.id]!;
+		expect(Object.keys(models).sort()).toEqual(experiment.arms.map((a) => a.arm).sort());
 		for (const { arm } of experiment.arms) {
-			const entry = models[arm as keyof typeof models];
+			const entry = models[arm];
 			expect(HARNESSES).toContain(entry.harness);
 			expect(entry.model).toMatch(/.+/);
 			expect(entry.effort).toMatch(/.+/);

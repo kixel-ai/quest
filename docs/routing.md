@@ -21,12 +21,10 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-`M`, `L`, and `XL` code quests run a 75/25 A/B split by path hash between
-Opus 5.6 (arm A) and Astra (arm B): `m-opus-astra` (Astra medium),
-`l-opus-astra` (Astra high), and `xl-opus-astra` (Astra xhigh).
-PRs in ended cohorts, including `xs-astra-effort`, `l-astra-medium-75`,
-`xl-astra-high-75`, `s-neon-astra`, and `m-neon-writer`, retain their recorded
-arms for attribution. Iterates on those PRs use the current size's ladder.
+No writer A/B is running, so every code quest starts on Opus 5.6. PRs in ended
+cohorts, such as `m-opus-astra`, `l-opus-astra`, and `xl-opus-astra`, retain
+their recorded arms for attribution. Iterates on those PRs use the current
+size's ladder.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than

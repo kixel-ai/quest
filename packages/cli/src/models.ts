@@ -40,8 +40,7 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 /**
  * Opus 5.6 leads every code size: it beats GPT-6.3 Astra on FrontierCode 2.0 and Terminal-Bench 4.1 at half the list
  * token price ($4/$20 vs $8/$40) and higher subscription leverage, with strong low/medium efforts on smaller tasks.
- * Astra and then Neon cover outages and usage limits; M, L, and XL keep a 25% Astra control cohort to measure real PR
- * rounds and escapes.
+ * Astra and then Neon cover outages and usage limits.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
 	XS: [opus("low"), astra("medium"), neon("medium")],
@@ -125,14 +124,8 @@ export const ADVICE: Record<Size, Ladder> = {
 	XL: LARGE,
 };
 
-type Writer = (typeof WRITER_EXPERIMENTS)[number];
-
 /** The CLI entries for each enrolled arm, independent of the current iterate size. */
-export const WRITER_MODELS = {
-	"m-opus-astra": { A: WRITERS.M[0]!, B: astra("medium") },
-	"l-opus-astra": { A: WRITERS.L[0]!, B: astra("high") },
-	"xl-opus-astra": { A: WRITERS.XL[0]!, B: astra("xhigh") },
-} satisfies { [E in Writer as E["id"]]: Record<E["arms"][number]["arm"], Model> };
+export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {};
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
@@ -140,7 +133,7 @@ export const WRITER_MODELS = {
  */
 export function armEntry(arm: Arm, cohort: string): Model | string {
 	const found = WRITER_EXPERIMENTS.find((each) => each.id === cohort);
-	if (found) return WRITER_MODELS[found.id][arm];
+	if (found) return WRITER_MODELS[found.id]![arm];
 	const running =
 		WRITER_EXPERIMENTS.length === 0
 			? "no writer A/B is running"
@@ -171,7 +164,7 @@ export function questWriters(doc: Doc): {
 	const cohort = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === sized);
 	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
 	const arm = drawExperiment(cohort, doc.path);
-	const entry = WRITER_MODELS[cohort.id][arm];
+	const entry = WRITER_MODELS[cohort.id]![arm];
 	return {
 		role,
 		arm,

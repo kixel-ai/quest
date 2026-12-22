@@ -40,12 +40,8 @@ const writer = <const Id extends string>(
 		],
 	}) as const satisfies Experiment;
 
-/** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. */
-export const WRITER_EXPERIMENTS = [
-	writer("m-opus-astra", "opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),
-	writer("l-opus-astra", "opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"),
-	writer("xl-opus-astra", "opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"),
-];
+/** Each writer pilot enrolls one size, retaining that assignment on smaller iterates. None runs now. */
+export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [];
 
 const reviewer = <const Id extends string>(
 	id: Id,
@@ -75,8 +71,14 @@ export const CLAUDE_ASK = reviewer("claude-ask", SIZES, "direct ask", "/code-rev
 /** All active draws, at most one question per surface. */
 export const EXPERIMENTS = [...WRITER_EXPERIMENTS, CLAUDE_ASK] as const;
 
-/** Reviewer pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
+/** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{
+		...writer("m-opus-astra", "opus-astra", "M", "Opus 5.6 medium", "Astra medium", "2026-12-21"),
+		end: "2026-12-22",
+	},
+	{ ...writer("l-opus-astra", "opus-astra", "L", "Opus 5.6 high", "Astra high", "2026-12-21"), end: "2026-12-22" },
+	{ ...writer("xl-opus-astra", "opus-astra", "XL", "Opus 5.6 xhigh", "Astra xhigh", "2026-12-21"), end: "2026-12-22" },
 	{
 		id: "review-shift-down",
 		question: "review-shift-down",

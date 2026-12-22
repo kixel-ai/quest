@@ -6,14 +6,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 
-import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
-
 import { QUERY_TOKEN, query, SERVER_URL } from "../../cli/src/query";
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { insert } from "../src/shared/clickhouse";
 import { type Endpoint, PATHS } from "../src/wire";
 import { sharedClickHouse } from "./clickhouse";
+import { ENDED_WRITER } from "./fixture";
 import { DAY, iso, sha } from "./seed";
 import { CANONICAL, REPOSITORY_ID } from "./wire";
 
@@ -22,7 +21,7 @@ const REPOSITORY = "kixel-ai/quest";
 const OPUS = { harness: "claude", model: "claude-opus-5-6", effort: "medium" } as const;
 const ASTRA = { harness: "codex", model: "gpt-6.3-astra", effort: "medium" } as const;
 const SONNET = { harness: "claude", model: "claude-sonnet-5-6", effort: "high" } as const;
-const EXPERIMENT = WRITER_EXPERIMENTS[0].id;
+const EXPERIMENT = ENDED_WRITER;
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: ReturnType<typeof Bun.serve>;

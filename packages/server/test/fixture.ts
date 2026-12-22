@@ -1,9 +1,11 @@
 // A populated store for measuring the dashboards: about 90 days of telemetry across four repositories and four hosts,
 // generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
 
-import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { type Connection, exec } from "../src/shared/clickhouse";
 import { admit, repositoryId } from "./seed";
+
+/** An ended writer cohort the dashboard still reads out. */
+export const ENDED_WRITER = "m-opus-astra";
 
 /** A writer experiment available only to seeded dashboard queries. */
 export const syntheticWriter = {
@@ -63,7 +65,7 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			if((q + t) % 5 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, ${questsPerTree}) AS t, number % ${questsPerTree} AS q FROM numbers(${4 * treesPerRepoDay * days * questsPerTree}))
 		WHERE q < ${questsPerTree} - intDiv(t, 16)`,
-		// Every tenth session, an iterate on a PR, runs a synthetic ended writer arm or an active cohort arm, and every
+		// Every tenth session, an iterate on a PR, runs a synthetic writer arm or an ended cohort's arm, and every
 		// thirteenth fell past a routed entry.
 		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, arm, cohort, rules_version, models, cost, complete, start, end, waits, host, raw, shell_groups)
 		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")}, ${pick(ids, "number")},
@@ -73,7 +75,7 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
 			${pick("['low', 'medium', 'high']", "number")},
 			multiIf(number % 10 = 2, if(number % 20 = 2, 'A', 'B'), number % 10 = 7, if(number % 20 = 7, 'A', 'B'), NULL),
-			multiIf(number % 10 = 2, '${syntheticWriter.id}', number % 10 = 7, '${WRITER_EXPERIMENTS[0]!.id}', NULL),
+			multiIf(number % 10 = 2, '${syntheticWriter.id}', number % 10 = 7, '${ENDED_WRITER}', NULL),
 			${pick(BUILDS, "intDiv(number, 7)")},
 			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
 			(number % 97) / 10, number % 11 != 0,

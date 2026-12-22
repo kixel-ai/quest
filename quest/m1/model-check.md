@@ -8,11 +8,11 @@ Each milestone, audit `quest`'s built-in model tables (`packages/cli/src/models.
 
 Pruned 2026-12-10 (`/quest-plan` backlog audit; earlier November/early-December frozen trials and baselines stay in git history and the [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)).
 
-Current ladders in `packages/cli/src/models.ts` (2026-12-21):
+Current ladders in `packages/cli/src/models.ts` (2026-12-22):
 
-- **Writers** start with Opus 5.6 (`XS` low, `S`/`M` medium, `L` high, `XL` xhigh). Astra 6.3 and Neon cover outages and quota limits. M/L/XL run 75/25 Opus 5.6 vs Astra control cohorts (`m-opus-astra`, `l-opus-astra`, `xl-opus-astra`); XS and S run 100% Opus 5.6.
-- **Reviews** draw one rung down on 25% of PRs. Astra runs low for XS/S, medium for M/L and high for XL, with 25% of S/L/XL retaining the next higher effort. Opus 5.6 runs medium for XS/S and high for M–XL. Neon backs up either seat at medium.
-- **Advice** runs Neon then Opus 5.6 at medium for XS/S and high for M–XL. Ruling-only disputes use medium effort on 75% of M–XL PRs.
+- **Writers** start with Opus 5.6 (`XS` low, `S`/`M` medium, `L` high, `XL` xhigh). Astra 6.3 and Neon cover outages and quota limits. No writer A/B runs: every size starts 100% of its code on Opus 5.6.
+- **Reviews** run Astra low for XS/S, medium for M/L and high for XL. Opus 5.6 runs medium for XS/S and high for M–XL. Neon backs up either seat at medium.
+- **Advice** runs Neon then Opus 5.6 at medium for XS/S and high for M–XL. Ruling-only disputes run at medium.
 
 What to check each milestone:
 

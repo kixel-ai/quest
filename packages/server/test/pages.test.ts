@@ -1,12 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { WRITER_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { pages } from "../dashboards/pages";
 import { queries } from "../dashboards/queries";
 import { dashboard } from "../dashboards/server";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
 import { issueEvent, seedIssues } from "../src/shared/issues";
 import { concurrent, sharedClickHouse } from "./clickhouse";
-import { populate, syntheticWriter } from "./fixture";
+import { ENDED_WRITER, populate, syntheticWriter } from "./fixture";
 import { admit, breakage, DAY, iso, pull, repositoryId, reviewRun, round, session, snapshot } from "./seed";
 
 let db: Connection;
@@ -72,7 +71,7 @@ test("every tab reads a populated store as the restricted reader", async () => {
 		if (name === "system/fleet") expect(data.expected).toEqual(["absent"]);
 		if (name === "models/health") {
 			const arms = new Set((data.experiments as { cell: string }[]).map((row) => row.cell));
-			expect(arms.has(`arm:${WRITER_EXPERIMENTS[0]!.id}:A`)).toBe(true);
+			expect(arms.has(`arm:${ENDED_WRITER}:A`)).toBe(true);
 			for (const arm of ["A", "B"]) expect(arms.has(`arm:${syntheticWriter.id}:${arm}`)).toBe(false);
 		}
 		if (name === "projects") {
