@@ -1,6 +1,9 @@
 // Recover a dropped pick only from deterministic evidence. Persist the chosen head before a leased push.
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
+import { contains, enqueue, type RemoteRead, tryGit } from "@kixel-ai/quest-cli/pr/land";
+import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { DANGLING, type LandingReceipt, Refusal, UNSIZED } from "@kixel-ai/quest-core";
 import {
 	GitHub,
@@ -14,9 +17,6 @@ import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
-import { UNREFUSED } from "../../cli/src/pr/hold";
-import { contains, enqueue, type RemoteRead, tryGit } from "../../cli/src/pr/land";
-import { treeCheck } from "../../cli/src/pr/landed";
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, readPull } from "./land";
 import { type Alert, type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, save } from "./land-daemon";

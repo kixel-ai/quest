@@ -95,7 +95,18 @@ tier = "gate"
 paths = ["scripts/nightly/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "packages/land/src/land-checks.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 exclude = ["packages/*/test/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
-run = "bun test --timeout 300000 ./scripts/"
+run = "bun test --timeout 300000 --path-ignore-patterns scripts/boundaries.test.ts ./scripts/"
+
+# Packages import each other by name, never by a relative path out of their own directory. Its own task, so a package's
+# test edit does not run the release scripts' tests.
+[tests.boundaries]
+tags = ["check"]
+dev_shell = "js"
+tier = "gate"
+phase = "fast"
+paths = ["packages/", "tests/", "scripts/boundaries.test.ts"]
+inputs = ["package.json", "bun.lock"]
+run = "bun test --timeout 300000 ./scripts/boundaries.test.ts"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tests.lifecycle-js]

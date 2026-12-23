@@ -4,10 +4,10 @@
 // evidence keep batch counters able to identify it after the quest is deleted.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { tryGit } from "@kixel-ai/quest-cli/pr/land";
 import { type LandingCheck, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
 import { Unreadable, unzip } from "@kixel-ai/quest-github/artifact";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
-import { tryGit } from "../../cli/src/pr/land";
 import { save } from "./land-daemon";
 import { type Filing, fetched, fileCommit, firstMilestone, mergeBranch, type RedContext } from "./land-watch-red";
 

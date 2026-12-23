@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
+import { remoteRepository, requireRemote } from "@kixel-ai/quest-cli/pr/github";
 import { Command, InvalidArgumentError, Option } from "commander";
-import { remoteRepository, requireRemote } from "../../cli/src/pr/github";
 import { type CandidateCheck, parseCandidateCheck } from "./land";
 import { type WatchOptions, watch } from "./land-watch";
 

@@ -1,3 +1,4 @@
+import { ingestTarget } from "@kixel-ai/quest-cli/telemetry/tokens";
 import {
 	INGEST,
 	QUEUE_FAILURE_LIMIT,
@@ -8,7 +9,6 @@ import {
 	type QueueSnapshot,
 	type QueueUpload,
 } from "@kixel-ai/quest-core";
-import { ingestTarget } from "../../cli/src/telemetry/tokens";
 import type { FailedJob } from "./land-watch";
 
 const cut = (name: string) => name.slice(0, QUEUE_NAME_LIMIT);

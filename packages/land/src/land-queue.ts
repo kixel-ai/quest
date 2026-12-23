@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { contains, git, tryGit } from "@kixel-ai/quest-cli/pr/land";
 import { holds, isQuest, type Repository } from "@kixel-ai/quest-core";
 import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
@@ -20,7 +21,6 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
-import { contains, git, tryGit } from "../../cli/src/pr/land";
 import {
 	BACK_SYNC,
 	BOT,

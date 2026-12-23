@@ -32,6 +32,34 @@ commit-pinned token-max used by `quest records flush`.
 `nix build` builds the package; `nix run -- --help` runs it. `nix flake check`
 builds the Nix package and validates the repository's quest tree.
 
+## Layout
+
+Each package owns its `src/`, `test/` and `tsconfig.json`, and imports others
+only by name (`@kixel-ai/quest-<name>`), from the packages its manifest lists:
+
+| Package | Holds | Sources import |
+| --- | --- | --- |
+| `packages/protocol` | Wire types and codecs shared with the Worker and server | |
+| `packages/core` | Quest tree, manifest, and policy logic | `protocol` |
+| `packages/github` | GitHub API and PR state | `core` |
+| `packages/cli` | The `quest` command, and in `assets/` the context, skills, and prices it ships | `core`, `github`, `protocol` |
+| `packages/land` | `quest-land`, the merge queue | `cli`, `core`, `github` |
+| `packages/server` | The kixel.quest server and dashboards | `core`, `github`, `protocol` |
+| `packages/cache` | The Cloudflare cache Worker | `protocol` |
+| `packages/test-support` | Test preload and fakes, for tests only | |
+| `tests/e2e` | Suites that run the CLI against the server | |
+
+`scripts/` and `test/live` (real agent CLIs, `just review-sandbox`) are not
+packages and import sources by path, so workflows can run a script without
+installing.
+
+`tsc -b` type-checks every project, one Biome config at the root formats and
+lints, and `quest.toml` declares each check. `quest test --only test-packages`
+runs the suites of the packages a change reaches, `--unit @kixel-ai/quest-core`
+exactly one, and `quest test --tier gate --tag check` the checks alone.
+
+## Pull requests
+
 Use conventional commit subjects. Keep PR descriptions concise: explain the
 problem, resulting behavior, validation, and any limitations.
 
