@@ -113,9 +113,9 @@ test("an authenticated delivery of an ignored event type answers 204 with no out
 	}
 });
 
-test("a repository created, transferred or deleted reseeds, since an all-repositories installation hears of it no other way", async () => {
+test("a repository created, transferred, deleted, archived or unarchived reseeds, since an all-repositories installation hears of it no other way", async () => {
 	const before = seeds;
-	for (const action of ["created", "edited", "transferred", "renamed", "deleted"]) {
+	for (const action of ["created", "edited", "transferred", "renamed", "deleted", "archived", "unarchived"]) {
 		const changes =
 			action === "renamed"
 				? { repository: { name: { from: "old" } } }
@@ -130,7 +130,7 @@ test("a repository created, transferred or deleted reseeds, since an all-reposit
 		};
 		expect((await deliver("repository", Buffer.from(JSON.stringify(payload)), `repo-${action}`)).status).toBe(204);
 	}
-	expect(seeds - before).toBe(3);
+	expect(seeds - before).toBe(5);
 });
 
 test.each(["installation", "installation_repositories"])(

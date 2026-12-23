@@ -33,7 +33,6 @@ const BUILDS = "['0.39.13', '0.40.0', 'unknown']";
 export async function populate(db: Connection, scale = 1, days = 90): Promise<void> {
 	const treesPerRepoDay = Math.max(1, Math.round(4 * scale));
 	const questsPerTree = Math.max(15, Math.round(150 * scale));
-	const junitPerRun = Math.max(10, Math.round(200 * scale));
 	const taskDays = Math.min(31, days);
 	const taskHoursPerDay = Math.max(1, Math.round(24 * scale));
 	const quotaPerHour = Math.max(1, Math.round(12 * scale));
@@ -145,11 +144,6 @@ export async function populate(db: Connection, scale = 1, days = 90): Promise<vo
 		FROM numbers(${pulls})`,
 		`INSERT INTO ci_stages (repository, run_id, attempt, workflow, job, started_at, stage, status, wall_ms, cpu_ms)
 		SELECT repository, run_id, attempt, workflow, job, started_at, 'test', status, 30000, 45000 FROM ci_runs`,
-		`INSERT INTO junit_results (repository, run_id, attempt, started_at, branch, commit, task, suite, test, status)
-		SELECT ${pick(repos, `intDiv(number, ${junitPerRun})`)}, intDiv(number, ${junitPerRun}), 1, ${ago(`intDiv(number, ${junitPerRun}) * ${Math.floor((days * day) / (20 * days * scale))}`)},
-			'main', leftPad('0', 40, '0'), 'ci', 'unit', concat('test', toString(number % ${junitPerRun})),
-			if(number % 97 = 0, 'flaky', if(number % 50 = 0, 'skipped', 'passed'))
-		FROM numbers(${junitPerRun * 20 * days * scale})`,
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT ${pick(repos, "intDiv(number, 10)")}, 'main', leftPad('0', 40, '0'), intDiv(number, 10), 1,
 			${ago(`intDiv(number, 10) * ${Math.floor((days * day) / (20 * days * scale))}`)}, concat('bench', toString(number % 10)),

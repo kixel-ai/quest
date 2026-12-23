@@ -18,7 +18,6 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readReports } from "../packages/cli/src/ci-post";
 import { group, scope } from "../packages/cli/src/gate";
 import { gateLifetime } from "../packages/cli/src/gate-lifetime";
 import { hostLogsPass } from "../packages/cli/src/host-logs";
@@ -1604,8 +1603,8 @@ test.if(posix)(
 		const env = { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file };
 		const go = (report?: string) => runIn(dir, { all: true, cache: true, report }, env);
 		const reportOf = (report: string, crate: string) =>
-			readJunit(readFileSync(join(report, "test", crate, "junit.xml"), "utf8"), "", "").tests.map(
-				({ suite, test }) => `${suite} ${test}`,
+			readJunit(readFileSync(join(report, "test", crate, "junit.xml"), "utf8")).map(
+				({ suite, name }) => `${suite} ${name}`,
 			);
 
 		// A report naming a crate the batch did not run fails every crate of it and caches none.
@@ -1690,12 +1689,12 @@ test.if(posix)(
 		const run = (env: NodeJS.ProcessEnv, report?: string) => runIn(dir, { all: true, cache: true, report }, env);
 		const freshEnv = () => ({ XDG_CACHE_HOME: tempDir(), STUB_METADATA: file });
 		const reportOf = (report: string, ...segments: string[]) =>
-			readJunit(readFileSync(join(report, "test", ...segments, "junit.xml"), "utf8"), "", "").tests.map(
-				({ suite, test, status }) => `${suite} ${test} ${status}`,
+			readJunit(readFileSync(join(report, "test", ...segments, "junit.xml"), "utf8")).map(
+				({ suite, name, status }) => `${suite} ${name} ${status}`,
 			);
 
 		// Passing setup scripts (including an id containing `::`) pass the batch, go to <dir>/<task>/junit.xml,
-		// stay out of per-crate reports and caches, and are readable by quest ci post alongside crate reports.
+		// and stay out of per-crate reports and caches.
 		write(dir, {
 			"extra.xml":
 				'<testsuite name="@setup-script:emitter-replay"><testcase name="setup"/></testsuite>' +
@@ -1710,15 +1709,6 @@ test.if(posix)(
 		expect(reportOf(passReport)).toEqual([
 			"@setup-script:emitter-replay setup passed",
 			"@setup-script:prep::v1 prep passed",
-		]);
-		expect(
-			readReports(passReport, "0".repeat(40))
-				.tests.map(({ task, crate, suite, test, status }) => `${task}|${crate}|${suite}|${test}|${status}`)
-				.sort(),
-		).toEqual([
-			"test|a|a::it|t|passed",
-			"test||@setup-script:emitter-replay|setup|passed",
-			"test||@setup-script:prep::v1|prep|passed",
 		]);
 		const cached = cachedPasses(passEnv);
 		expect(cached.map((pass) => pass.crate).sort()).toEqual(["a", "c"]);
@@ -3562,9 +3552,7 @@ test.if(posix)(
 		const env = { XDG_CACHE_HOME: tempDir() };
 		const go = (report?: string) => runIn(dir, { all: true, cache: true, report }, env);
 		const reportOf = (report: string, segment: string) =>
-			readJunit(readFileSync(join(report, "test", segment, "junit.xml"), "utf8"), "", "").tests.map(
-				({ suite }) => suite,
-			);
+			readJunit(readFileSync(join(report, "test", segment, "junit.xml"), "utf8")).map(({ suite }) => suite);
 
 		// A testsuite outside the batch's packages fails every package and caches none.
 		write(dir, { "extra.xml": '<testsuite name="shared/y.test.ts"><testcase name="t"/></testsuite>' });

@@ -377,22 +377,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	);
 	await insert(
 		db,
-		"junit_results",
-		["passed", "flaky", "skipped"].map((status, i) => ({
-			repository,
-			run_id: i + 1,
-			attempt: 1,
-			started_at: at,
-			branch: "main",
-			commit: sha(i),
-			task: "ci",
-			suite: "unit",
-			test: "read",
-			status,
-		})),
-	);
-	await insert(
-		db,
 		"benchmarks",
 		[10, 12].map((value, i) => ({
 			repository,
@@ -526,7 +510,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	]);
 	expect((await data("drops", filter)).rows[0]?.reason).toBe("failed");
 	expect((await data("benchmarks", filter)).rows[0]?.change_pct).toBe(20);
-	expect((await data("flakes", filter)).rows[0]?.flaky_pct).toBe(50);
 	expect((await data("hosts", "?host=build")).rows).toEqual([expect.objectContaining({ cpu_pct: 50 })]);
 	expect((await data("hostQueueWaits", "?host=build")).rows).toEqual([
 		expect.objectContaining({ gate_queue_ms_per_run: 200 }),

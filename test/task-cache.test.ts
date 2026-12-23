@@ -437,10 +437,12 @@ test("a batch's JUnit report splits into each crate's testsuites", () => {
 </testsuites>`;
 	const groups = splitJunit(report, (suite) => suite.split("::")[0]!);
 	expect([...groups.keys()]).toEqual(["a", "b"]);
-	expect(readJunit(groups.get("a")!, "", "").tests.map(({ test }) => test)).toEqual(["t"]);
-	const b = readJunit(groups.get("b")!, "", "");
-	expect(b.tests.map(({ suite, test }) => `${suite} ${test}`)).toEqual(["b::it u & v", "b w"]);
-	expect(b.failures.map(({ name }) => name)).toEqual(["w"]);
+	expect(readJunit(groups.get("a")!).map(({ name }) => name)).toEqual(["t"]);
+	const b = readJunit(groups.get("b")!);
+	expect(b).toEqual([
+		{ suite: "b::it", name: "u & v", status: "passed" },
+		{ suite: "b", name: "w", status: "failed" },
+	]);
 	expect(groups.get("b")).toContain("&lt;out&gt;");
 	expect(() => splitJunit("<testsuites><testsuite>", () => "")).toThrow();
 });

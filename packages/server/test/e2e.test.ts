@@ -218,7 +218,6 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 		{ host: "laptop", ended: CANONICAL.heartbeats[0].ended },
 	]);
 	expect(await read("SELECT run_id, status FROM ci_runs")).toEqual([{ run_id: 1, status: "success" }]);
-	expect(await read("SELECT test, status FROM junit_results")).toEqual([{ test: "x", status: "failed" }]);
 	expect(await read("SELECT base, length(entries) AS depth FROM queue_snapshots")).toEqual([
 		{ base: "main", depth: 1 },
 	]);

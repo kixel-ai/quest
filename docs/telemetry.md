@@ -452,7 +452,8 @@ $ quest query "SELECT * FROM v_review_scores"
 
 The curated views join and deduplicate the raw tables: `v_quests` (each
 repository's latest quest tree), `v_claims` (each quest's live claim),
-`v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
+`v_milestones` and `v_burndown`, `v_open_prs` (these three and `v_quests` leave out
+archived repositories), `v_landed` (PRs merged on
 GitHub or landed by the trusted merge queue, with the head the queue tested),
 `v_pr_review_coverage` (which landed head a passing review names),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),

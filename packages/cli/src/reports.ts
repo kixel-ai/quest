@@ -1,5 +1,5 @@
-// The checks `quest test` makes of a task's JUnit XML and metrics, by the readers `quest ci post` sends them with, so no
-// report the ingest server would refuse leaves a run unnoticed.
+// The checks `quest test` makes of a task's JUnit XML and metrics, by the reader `quest ci post` sends metrics with, so
+// no report the ingest server would refuse leaves a run unnoticed.
 import { readJunit, readMetrics } from "@kixel-ai/quest-core";
 
 /** Why a report named `name`, `junit.xml` or `metrics.json`, would be refused, or null. */
@@ -30,8 +30,8 @@ export function junitReport(bytes: Uint8Array): { problem: null; failedTests: st
 	const text = decode(bytes);
 	if (text === null) return { problem: "it is not UTF-8" };
 	try {
-		const { failures } = readJunit(text, "", "");
-		return { problem: null, failedTests: failures.filter((f) => f.status === "failed").map((f) => f.name) };
+		const failed = readJunit(text).filter((test) => test.status === "failed");
+		return { problem: null, failedTests: failed.map((test) => test.name) };
 	} catch (error) {
 		return { problem: (error as Error).message };
 	}

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import {
 	CI_BENCHMARK_LIMIT,
-	CI_TEST_LIMIT,
 	parseCi,
 	parseQueue,
 	QUEUE_EVENT_LIMIT,
@@ -74,14 +73,13 @@ const run = (fields: Record<string, unknown> = {}) => ({
 });
 
 const benchmark = { benchmark: "b", measure: "m", unit: "ns", value: -1.5, lower: null, upper: 2 };
-const result = { task: "t", crate: "", suite: "s", test: "x", status: "failed", durationMs: 0, message: "" };
 
 test("parseCi keeps a post exactly and refuses one past its bounds or out of order", () => {
-	const post = { run: run(), tests: [result], benchmarks: [benchmark] };
+	const post = { run: run(), tests: [], benchmarks: [benchmark] };
 	expect(parseCi(JSON.parse(JSON.stringify(post)))).toEqual(post);
-	expect(() => parseCi({ ...post, tests: Array.from({ length: CI_TEST_LIMIT + 1 }, () => result) })).toThrow(
-		/more than/,
-	);
+	// An older sender's per-test results are ignored, and a later sender may leave the list out.
+	expect(parseCi({ ...post, tests: [{ task: "t", test: "x", status: "failed" }] })).toEqual(post);
+	expect(parseCi({ run: post.run, benchmarks: post.benchmarks })).toEqual(post);
 	expect(() =>
 		parseCi({ ...post, benchmarks: Array.from({ length: CI_BENCHMARK_LIMIT + 1 }, () => benchmark) }),
 	).toThrow(/more than/);
@@ -89,11 +87,7 @@ test("parseCi keeps a post exactly and refuses one past its bounds or out of ord
 	expect(() => parseCi({ ...post, run: run({ attempt: 65536 }) })).toThrow(/attempt/);
 	expect(() => parseCi({ ...post, run: run({ job: "x".repeat(1025) }) })).toThrow(/job/);
 	expect(() => parseCi({ ...post, benchmarks: [{ ...benchmark, value: Number.NaN }] })).toThrow(/value/);
-	expect(() => parseCi({ ...post, tests: [{ ...result, test: "x".repeat(1025) }] })).toThrow(/longer/);
-	expect(() => parseCi({ ...post, tests: [{ ...result, suite: "x".repeat(1025) }] })).toThrow(/suite/);
-	// A report may name no suite, but one test or measure twice would collapse to one row.
-	expect(parseCi({ ...post, tests: [{ ...result, suite: "" }] }).tests[0]!.suite).toBe("");
-	expect(() => parseCi({ ...post, tests: [result, { ...result, status: "passed" }] })).toThrow(/test twice/);
-	expect(parseCi({ ...post, tests: [result, { ...result, crate: "c" }] }).tests).toHaveLength(2);
+	expect(() => parseCi({ ...post, benchmarks: [{ ...benchmark, benchmark: "x".repeat(1025) }] })).toThrow(/longer/);
+	// One measure twice would collapse to one row.
 	expect(() => parseCi({ ...post, benchmarks: [benchmark, { ...benchmark, value: 1 }] })).toThrow(/twice/);
 });

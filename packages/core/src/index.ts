@@ -7,19 +7,15 @@
 
 export {
 	CI_BENCHMARK_LIMIT,
-	CI_MESSAGE_LIMIT,
 	CI_NAME_LIMIT,
 	CI_STATUSES,
-	CI_TEST_LIMIT,
 	type CiBenchmark,
 	type CiRun,
 	type CiStage,
 	type CiStatus,
-	type CiTest,
 	type CiUpload,
 	ciMeasurements,
 	parseCi,
-	type TestStatus,
 } from "@kixel-ai/quest-protocol/ci";
 export {
 	type HoldOwner,
@@ -102,14 +98,13 @@ export {
 } from "./breakage";
 export { breakagesOf, type Caused, causedBy, type Fix, refused } from "./caused";
 export {
-	type Failure,
 	type MetricsPoint,
 	type ReportDir,
 	readJunit,
 	readMetrics,
 	reportDirs,
 	splitJunit,
-	TEST_RANK,
+	type Testcase,
 } from "./ci-reports";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export {

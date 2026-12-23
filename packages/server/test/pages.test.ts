@@ -121,6 +121,23 @@ test("an empty listing, issue edits, late webhooks and PRs remain distinct acros
 	expect(await imports()).toBe(0);
 });
 
+test("an archived repository stays listed with no untriaged issues or open PRs", async () => {
+	const repository = "archived/pages";
+	const id = repositoryId(repository);
+	await admit(db, repository);
+	await seedIssues(db, id, iso(at), [{ title: "one", number: 1, labels: [], state: "open", updated_at: iso(at) }]);
+	await insert(db, "pulls", [pull({ repository, number: 1 })]);
+	const summary = async () => {
+		at += 60_000;
+		return (await get("/dashboard/projects")).data.repoSummary.find((x) => x.r === repository);
+	};
+	expect(await summary()).toMatchObject({ archived: false, imports: 1, ready: 1 });
+	await insert(db, "app_repositories", [
+		{ repository_id: id, installation: 1, admitted: true, archived: true, at: iso(at) },
+	]);
+	expect(await summary()).toMatchObject({ archived: true, imports: 0, ready: 0 });
+});
+
 test("PR detail merges overlapping seats and pages only this PR's events across a rename", async () => {
 	const repository = "timeline/old";
 	const repo = "timeline/current";

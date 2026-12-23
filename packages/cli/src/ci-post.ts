@@ -3,16 +3,13 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import {
 	CI_BENCHMARK_LIMIT,
-	CI_TEST_LIMIT,
 	type CiBenchmark,
 	type CiRun,
 	type CiStatus,
-	type CiTest,
 	type CiUpload,
 	ciMeasurements,
 	INGEST,
 	parseCi,
-	readJunit,
 	readMetrics,
 	reportDirs,
 } from "@kixel-ai/quest-core";
@@ -87,17 +84,16 @@ function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number)
 }
 
 /**
- * The tests and the benchmark points measured at `head` in a `quest test --report` directory: each `<task>/` and
- * `<task>/<unit>/` holding a `junit.xml`, a `metrics.json`, or both, a measure sampled twice keeping the
- * later point in file and path order. Fails on a report it cannot read or one at the root.
+ * The benchmark points measured at `head` in a `quest test --report` directory: each `<task>/metrics.json` and
+ * `<task>/<unit>/metrics.json`, a measure sampled twice keeping the later point in file and path order. Fails on
+ * metrics it cannot read or a report at the root.
  */
-export function readReports(dir: string, head: string): { tests: CiTest[]; benchmarks: CiBenchmark[] } {
+export function readBenchmarks(dir: string, head: string): CiBenchmark[] {
 	if (!statSync(dir).isDirectory()) throw new Error(`--report ${dir} is not a directory`);
 	// In path order, so which of two reports giving one measure wins never depends on the filesystem's.
 	const names = readdirSync(dir, { recursive: true, encoding: "utf8" })
 		.map((name) => name.split(sep).join("/"))
 		.sort();
-	const tests: CiTest[] = [];
 	const benchmarks = new Map<string, CiBenchmark>();
 	const text = (name: string): string => {
 		const read = decode(readFileSync(join(dir, name)));
@@ -106,22 +102,19 @@ export function readReports(dir: string, head: string): { tests: CiTest[]; bench
 	};
 	for (const report of reportDirs(names, "")) {
 		if (report.dir === "") throw new Error(`${dir} holds a report at its root, which names no task`);
+		if (report.metrics === null) continue;
 		try {
-			// One at a time: a large report's tests would pass the engine's argument limit spread into one call.
-			if (report.junit !== null)
-				for (const test of readJunit(text(report.junit), report.task, report.crate).tests) tests.push(test);
-			if (report.metrics !== null)
-				for (const { commit, ...point } of readMetrics(text(report.metrics), head)) {
-					// Another commit's sample, such as a paired comparison's base, describes that commit, not this run.
-					if (commit !== head) continue;
-					// A measure sampled twice, in one file or two, keeps the later point in path order, as the Worker kept it.
-					benchmarks.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
-				}
+			for (const { commit, ...point } of readMetrics(text(report.metrics), head)) {
+				// Another commit's sample, such as a paired comparison's base, describes that commit, not this run.
+				if (commit !== head) continue;
+				// A measure sampled twice, in one file or two, keeps the later point in path order, as the Worker kept it.
+				benchmarks.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
+			}
 		} catch (error) {
 			throw new Error(`${report.dir}: ${(error as Error).message}`, { cause: error });
 		}
 	}
-	return { tests, benchmarks: [...benchmarks.values()] };
+	return [...benchmarks.values()];
 }
 
 /** Accept a JSON array, one JSON object per line, or a tab-separated table with column names. */
@@ -153,12 +146,12 @@ export function readStages(path: string) {
 	);
 }
 
-/** The bytes a post leaves for its run and brackets beyond its tests and benchmarks. */
+/** The bytes a post leaves for its run and brackets beyond its benchmarks. */
 const OVERHEAD = 64 * 1024;
 
 /**
  * `upload` split into posts within the server's body and list limits, each with the run, so a large run lands whole
- * across several. One without tests or benchmarks is one post of its run.
+ * across several. One without benchmarks is one post of its run.
  */
 export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUpload[] {
 	const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
@@ -171,19 +164,17 @@ export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUp
 		size = bytes(upload.stages);
 		if (size > room) throw new Error("stage table exceeds a CI post");
 	}
-	const add = <K extends "tests" | "benchmarks">(list: K, item: CiUpload[K][number], max: number) => {
-		const n = bytes(item);
-		if (n > room) throw new Error(`a ${list === "tests" ? "test" : "benchmark"} takes ${n} bytes, past a post's`);
-		if (size + n > room || current[list].length === max) {
+	for (const point of upload.benchmarks) {
+		const n = bytes(point);
+		if (n > room) throw new Error(`a benchmark takes ${n} bytes, past a post's`);
+		if (size + n > room || current.benchmarks.length === CI_BENCHMARK_LIMIT) {
 			out.push(current);
 			current = { run: upload.run, tests: [], benchmarks: [] };
 			size = 0;
 		}
-		(current[list] as CiUpload[K][number][]).push(item);
+		current.benchmarks.push(point);
 		size += n;
-	};
-	for (const test of upload.tests) add("tests", test, CI_TEST_LIMIT);
-	for (const point of upload.benchmarks) add("benchmarks", point, CI_BENCHMARK_LIMIT);
+	}
 	out.push(current);
 	return out;
 }
@@ -205,12 +196,15 @@ async function credential(deps: CiPostDependencies): Promise<{ url: string; toke
 /** Post the job and its reports, returning a line saying what landed. */
 export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): Promise<string> {
 	const run = actionsRun(deps.env, options, deps.now());
-	const read = options.report === null ? { tests: [], benchmarks: [] } : readReports(options.report, run.commit);
+	const benchmarks = options.report === null ? [] : readBenchmarks(options.report, run.commit);
 	// Checked whole before anything is sent, as the server will, so a post never lands in part.
 	const measured = options.stages === undefined ? undefined : readStages(options.stages);
-	const posts = batches({ run: { ...run, ...measured?.totals }, ...read, stages: measured?.stages }).map((post) =>
-		parseCi(post),
-	);
+	const posts = batches({
+		run: { ...run, ...measured?.totals },
+		tests: [],
+		benchmarks,
+		stages: measured?.stages,
+	}).map((post) => parseCi(post));
 	const { url, token } = await credential(deps);
 	for (const post of posts) {
 		const response = await deps.fetch(url + INGEST.ci.path, {
@@ -232,6 +226,6 @@ export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): 
 	const many = posts.length === 1 ? "" : ` in ${posts.length} posts`;
 	return (
 		`posted ${run.repository} run ${run.runId} attempt ${run.attempt} job ${run.job} (${run.status}): ` +
-		`${read.tests.length} tests and ${read.benchmarks.length} benchmark points${many}`
+		`${benchmarks.length} benchmark points${many}`
 	);
 }

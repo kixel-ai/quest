@@ -458,13 +458,6 @@ export const queries = {
 			GROUP BY at, repository, branch, job, benchmark, measure, unit
 			ORDER BY at, repository, branch, job, benchmark, measure, unit`,
 	},
-	flakes: {
-		title: "JUnit flake rates",
-		description: "Flaky executions divided by non-skipped executions of the same test.",
-		sql: `SELECT repository, task, crate, suite, test, executions, flaky,
-			100 * flaky / nullIf(executions, 0) AS flaky_pct FROM ui_flakes WHERE ${WINDOW} AND ${REPO}
-			ORDER BY flaky_pct DESC NULLS LAST, executions DESC, repository, task, crate, suite, test`,
-	},
 	hosts: {
 		title: "Host utilization",
 		description: "Hourly CPU and memory utilization, or daily totals over 30 days.",

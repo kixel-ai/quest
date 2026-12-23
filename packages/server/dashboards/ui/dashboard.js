@@ -1313,15 +1313,6 @@ function ciTab() {
 						),
 					)
 				: "") +
-			(D.flakes?.length
-				? panel(
-						"Flaky tests · 7d",
-						table(
-							["Repo", "Test", "Flaky / runs"],
-							D.flakes.map((x) => [projectLink(x.r), e(x.t), `${num(x.f)} / ${num(x.n)}`]),
-						),
-					)
-				: "") +
 			(D.releases?.length ? releasesPanel(D.releases) : ""),
 	);
 }

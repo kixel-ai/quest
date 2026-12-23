@@ -3,7 +3,7 @@ name: Platform
 # Runs a repository's tests from its quest.toml on
 # GitHub-hosted runners, one job per operating system, uploading each job's
 # reports as `kixel-metrics-<os>-<arch>`. A small `post` job per operating
-# system then posts that job's result, JUnit results, and benchmark points to
+# system then posts that job's result and benchmark points to
 # Kixel Quest's /ingest/ci with its own OIDC token. Only `post` holds
 # `id-token: write`, except for Linux batches or when a caller opts macOS into the
 # remote task cache (`no-cache: false`) on a protected `main`, `nightly`, or

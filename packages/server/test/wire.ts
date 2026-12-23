@@ -170,7 +170,7 @@ export const legacyCi = {
 		startedAt: iso(NOW - 10 * MINUTE),
 		endedAt: iso(NOW - MINUTE),
 	},
-	tests: [{ task: "test", crate: "", suite: "s", test: "x", status: "failed", durationMs: 5, message: "boom" }],
+	tests: [],
 	benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
 } satisfies Body<"ci">;
 
@@ -922,7 +922,6 @@ const ENUMS = {
 	ci: {
 		"stages.status": { cancelled: null, failure: null, skipped: null, success: null },
 		"run.status": { cancelled: null, failure: null, skipped: null, success: null },
-		"tests.status": { failed: null, flaky: null, passed: null, skipped: null },
 	},
 	queue: {
 		"snapshot.entries.state": {

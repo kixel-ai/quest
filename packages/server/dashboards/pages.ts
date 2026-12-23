@@ -8,10 +8,10 @@ const releases = `SELECT upstream_repository, tag, repository, input_name, curre
     FROM ui_release_propagation
     WHERE NOT current
     ORDER BY lag_seconds DESC, upstream_repository, repository, input_name`;
-const repositories = `SELECT r.shown AS r, a.archived AS archived, s.began AS seeded
+const repositories = `SELECT r.shown AS r, r.archived::Bool AS archived, s.began AS seeded
     FROM v_repositories r
-    INNER JOIN (SELECT repository_id, argMax(archived,at) archived FROM app_repositories FINAL WHERE admitted GROUP BY repository_id) a USING (repository_id)
     LEFT JOIN (SELECT repository_id,toNullable(began) began FROM issue_seeds FINAL) s USING (repository_id)
+    WHERE r.admitted
     ORDER BY r.shown`;
 const untriagedIssues = `SELECT r.shown AS r, countIf(NOT has(i.labels,'quest')) AS imports
     FROM (
@@ -23,7 +23,7 @@ const untriagedIssues = `SELECT r.shown AS r, countIf(NOT has(i.labels,'quest'))
         WHERE u.open
     ) AS i
     INNER JOIN v_repositories AS r USING (repository_id)
-    WHERE r.admitted
+    WHERE r.admitted AND NOT r.archived
     GROUP BY r.shown`;
 const polls = `SELECT if(r.shown='',q.repository,r.shown) r, base,at x,entries.number members, arrayMap(i -> isNotNull(i.testing_since),entries) testing
     FROM ui_queue_backlog q LEFT JOIN v_repositories r USING(repository_id)`;
@@ -320,10 +320,6 @@ export const pages = {
     FROM ui_benchmarks
     WHERE days=7 AND change_pct IS NOT NULL
     ORDER BY abs(change_pct) DESC LIMIT 12`,
-		flakes: `SELECT repository r,task k,test t,flaky f,executions n
-    FROM ui_flakes
-    WHERE days=7 AND flaky>0
-    ORDER BY flaky DESC LIMIT 12`,
 		releases,
 		repositories: projectNames,
 	},

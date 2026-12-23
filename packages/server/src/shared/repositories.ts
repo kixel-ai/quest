@@ -124,9 +124,9 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 		}
 	}
 	const held = new Set(members.map((m) => `${m.repository_id}/${m.installation}`));
-	const admitted = await rows<{ repository_id: number; installation: number }>(
+	const admitted = await rows<{ repository_id: number; installation: number; archived: boolean }>(
 		db,
-		"SELECT repository_id, installation FROM app_repositories FINAL WHERE admitted AND at < {at:DateTime64(3, 'UTC')}",
+		"SELECT repository_id, installation, archived FROM app_repositories FINAL WHERE admitted AND at < {at:DateTime64(3, 'UTC')}",
 		{
 			param_at: began.replace("T", " ").replace("Z", ""),
 			output_format_json_quote_64bit_integers: "0",
@@ -139,6 +139,8 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 				repository_id: row.repository_id,
 				installation: row.installation,
 				admitted: false,
+				// The listing no longer says, so its backlog stays hidden if it was.
+				archived: row.archived,
 				at: withdrawn,
 			});
 	if (names.length > 0) await insert(db, "repository_names", names);

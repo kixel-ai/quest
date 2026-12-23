@@ -1,15 +1,9 @@
-// The reports `quest test --report <dir>` writes, read as `POST /ingest/ci` takes a run's results: each task's (or Cargo
+// The reports `quest test --report <dir>` writes: each task's (or Cargo
 // crate's or npm package's) `junit.xml` and `metrics.json` (Bencher Metric Format samples), under `<task>/` or
 // `<task>/<unit>/`. The rules are the legacy Worker's (the legacy artifact collectors), so `quest test`
 // refuses what it would.
 
-import {
-	CI_MESSAGE_LIMIT,
-	CI_NAME_LIMIT,
-	type CiBenchmark,
-	type CiTest,
-	type TestStatus,
-} from "@kixel-ai/quest-protocol/ci";
+import type { CiBenchmark } from "@kixel-ai/quest-protocol/ci";
 import { isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { SaxesParser } from "saxes";
 
@@ -143,52 +137,24 @@ export function readMetrics(text: string, head: string): MetricsPoint[] {
 const FAILED = new Set(["failure", "error", "rerunFailure", "rerunError"]);
 const FLAKY = new Set(["flakyFailure", "flakyError"]);
 
-/** How bad a status is, so a test reported twice keeps its worst. */
-export const TEST_RANK: Record<TestStatus, number> = { skipped: 0, passed: 1, flaky: 2, failed: 3 };
-
-/** FNV-1a's 64-bit hash of `value`'s UTF-16 code units, as 16 hex digits. */
-function fnv(value: string): string {
-	let hash = 0xcbf29ce484222325n;
-	for (let i = 0; i < value.length; i++)
-		hash = ((hash ^ BigInt(value.charCodeAt(i))) * 0x100000001b3n) & 0xffffffffffffffffn;
-	return hash.toString(16).padStart(16, "0");
-}
-
-/**
- * A name cut to the UTF-16 code units a CI post keeps, its control characters spaces. A longer one keeps its start and
- * a hash of the whole, so two names that differ only past the cut stay two tests.
- */
-const cut = (value: string): string => {
-	const name = value.replace(/\p{Cc}/gu, " ");
-	if (name.length <= CI_NAME_LIMIT) return name;
-	const hash = `#${fnv(name)}`;
-	let end = CI_NAME_LIMIT - hash.length;
-	// Never split a surrogate pair.
-	if (/[\uD800-\uDBFF]/.test(name[end - 1]!)) end--;
-	return name.slice(0, end) + hash;
-};
-
-/** One testcase that failed or flaked, as the report named it, before repeats merged. */
-export interface Failure {
+/** One testcase, as its report named it. */
+export interface Testcase {
 	/** Its `classname`, or its suite's name where it names none. */
-	classname: string;
+	suite: string;
 	name: string;
-	status: "failed" | "flaky";
+	/** `flaky` failed, then passed on retry. */
+	status: "passed" | "failed" | "flaky" | "skipped";
 }
 
 /**
- * Each test of a JUnit report, by its class (or its suite's name where it names none) and its name, a test reported
- * twice merged to its worst status, its failure message cut to `CI_MESSAGE_LIMIT`; and each testcase that failed or
- * flaked, before merging. Throws why on XML that is not well formed, a DTD, a root other than `testsuites` or
- * `testsuite`, a testcase outside a testsuite, or a testcase with no name.
+ * Each testcase of a JUnit report, in order. Throws why on XML that is not well formed, a DTD, a root other than
+ * `testsuites` or `testsuite`, a testcase outside a testsuite, or a testcase with no name.
  */
-export function readJunit(text: string, task: string, crate: string): { tests: CiTest[]; failures: Failure[] } {
+export function readJunit(text: string): Testcase[] {
 	const parser = new SaxesParser();
 	const suites: string[] = [];
-	const found = new Map<string, CiTest>();
-	const failures: Failure[] = [];
-	let test: (CiTest & { classname: string; name: string; failed: boolean; flaky: boolean; skipped: boolean }) | null =
-		null;
+	const found: Testcase[] = [];
+	let test: { suite: string; name: string; failed: boolean; flaky: boolean; skipped: boolean } | null = null;
 	const stack: string[] = [];
 	const fail = (why: string): never => {
 		throw new Error(why);
@@ -207,28 +173,17 @@ export function readJunit(text: string, task: string, crate: string): { tests: C
 		else if (tag.name === "testcase") {
 			if (test !== null || suites.length === 0) fail("a testcase is outside a testsuite");
 			if (attr("name") === "") fail("a testcase has no name");
-			const time = Number.parseFloat(attr("time"));
-			const classname = attr("classname") || (suites.at(-1) ?? "");
 			test = {
-				task,
-				crate,
-				suite: cut(classname),
-				test: cut(attr("name")),
-				classname,
+				suite: attr("classname") || (suites.at(-1) ?? ""),
 				name: attr("name"),
-				status: "passed",
-				durationMs: Number.isFinite(time) && time >= 0 ? Math.round(time * 1000) : null,
-				message: "",
 				failed: false,
 				flaky: false,
 				skipped: false,
 			};
 		} else if (test !== null && parent === "testcase") {
 			// Only the testcase's own children say how it ended, not, say, a `<failure>` inside its `<system-out>`.
-			if (FAILED.has(tag.name)) {
-				test.failed = true;
-				if (test.message === "") test.message = attr("message").slice(0, CI_MESSAGE_LIMIT);
-			} else if (FLAKY.has(tag.name)) test.flaky = true;
+			if (FAILED.has(tag.name)) test.failed = true;
+			else if (FLAKY.has(tag.name)) test.flaky = true;
 			else if (tag.name === "skipped") test.skipped = true;
 		}
 	});
@@ -236,17 +191,13 @@ export function readJunit(text: string, task: string, crate: string): { tests: C
 		stack.pop();
 		if (tag.name === "testsuite") suites.pop();
 		if (tag.name !== "testcase" || test === null) return;
-		const { failed, flaky, skipped, classname, name, ...row } = test;
+		const { suite, name, failed, flaky, skipped } = test;
 		test = null;
-		row.status = failed ? "failed" : flaky ? "flaky" : skipped ? "skipped" : "passed";
-		if (failed || flaky) failures.push({ classname, name, status: failed ? "failed" : "flaky" });
-		const key = JSON.stringify([row.suite, row.test]);
-		const had = found.get(key);
-		if (had === undefined || TEST_RANK[row.status] > TEST_RANK[had.status]) found.set(key, row);
+		found.push({ suite, name, status: failed ? "failed" : flaky ? "flaky" : skipped ? "skipped" : "passed" });
 	});
 	// A handler's refusal and saxes' own, for XML that is not well formed, both throw out of here.
 	parser.write(text).close();
-	return { tests: [...found.values()], failures };
+	return found;
 }
 
 /** Text escaped for an XML attribute value or character data. */

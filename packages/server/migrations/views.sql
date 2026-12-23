@@ -105,14 +105,6 @@ WHERE started_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, hour, repository, workflow, job
 COMMENT 'CI trend by job, hourly or daily over 30 days, with wall times over successes';
 
-CREATE OR REPLACE VIEW ui_flakes AS
-SELECT days, repository, task, crate, suite, test, countIf(status != 'skipped') AS executions,
-	countIf(status = 'flaky') AS flaky
-FROM junit_results FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE started_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
-GROUP BY days, repository, task, crate, suite, test
-COMMENT 'Dashboard: non-skipped and flaky executions per window and test';
-
 CREATE OR REPLACE VIEW ui_host_cache_counts AS
 SELECT days, host, cache, detail, counter,
 	sumOrNull(counter_value) AS count, sumOrNullIf(bytes, cache = 'nix-substitute') AS downloaded_bytes
@@ -782,11 +774,14 @@ CREATE OR REPLACE VIEW v_repositories AS
 WITH (SELECT mapFromArrays(groupArray(name), groupArray(repository_id)) FROM v_name_holders) AS holders
 SELECT n.repository_id AS repository_id, n.name AS name,
 	if(holders[n.name] IN (0, n.repository_id), n.name, concat(n.name, ' (id ', toString(n.repository_id), ')')) AS shown,
-	n.repository_id IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted) AS admitted
+	n.repository_id IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted) AS admitted,
+	n.repository_id IN (
+		SELECT repository_id FROM app_repositories FINAL GROUP BY repository_id HAVING argMax(archived, (admitted, at))
+	) AS archived
 FROM (
 	SELECT repository_id, argMax(name, at) AS name FROM repository_names FINAL GROUP BY repository_id
 ) AS n
-COMMENT 'Each known repository ID, its latest name, how views show it (marked with its ID once that name resolves to another repository), and whether the App holds it under an internal owner';
+COMMENT 'Each known repository ID, its latest name, how views show it (marked with its ID once that name resolves to another repository), whether the App holds it under an internal owner, and whether GitHub had it archived when last listed';
 
 -- Review rounds once each by resolved repository ID, PR, seat session and round: `quest review --accept` reposts a
 -- round under its repository's name then, which keys apart in review_rounds once the repository is renamed.
@@ -1136,6 +1131,7 @@ daily AS (
 	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen,
 		toDate(pushed_at) AS day, argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
 	FROM quest_trees FINAL
+	WHERE repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
 	GROUP BY repository_id, unresolved, day
 ),
 counts AS (
@@ -1170,7 +1166,7 @@ SELECT multiIf(repository_id = 0, seen, mapContains(names, repository_id), names
 	milestone, day, quests, ready, claimed,
 	toInt64(quests) - lagInFrame(toInt64(quests), 1, toInt64(quests)) OVER (PARTITION BY repository_id, unresolved, milestone ORDER BY day ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS delta
 FROM filled
-COMMENT 'Daily quest counts per milestone (days with a main push since its first), delta vs the previous such day';
+COMMENT 'Daily quest counts per milestone of unarchived repositories (days with a main push since its first), delta vs the previous such day';
 
 -- Expand `v_claims` (from 0052) so trusted queue landings free surviving claim branches whether the PR head stayed at
 -- `candidate` or moved to the recorded landed `commit`. Keep exact SHA matching here (never the telemetry time window).
@@ -1517,10 +1513,11 @@ LEFT JOIN (
 ) AS r ON r.id = p.repository_id AND r.unresolved = if(p.repository_id = 0, p.repository, '')
 	AND r.number = p.number AND r.head = p.head_sha
 WHERE p.state = 'open'
+	AND p.repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
 	AND (p.repository_id, if(p.repository_id = 0, p.repository, ''), p.base, p.number, p.head_sha) NOT IN (
 		SELECT repository_id, if(repository_id = 0, repository, ''), base, number, candidate FROM queue_landings FINAL
 	)
-COMMENT 'Open PRs: age, quest, waits, and review status at the current head';
+COMMENT 'Open PRs of unarchived repositories: age, quest, waits, and review status at the current head';
 
 CREATE OR REPLACE VIEW v_pr_benchmark AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
@@ -1597,7 +1594,8 @@ INNER JOIN latest AS l ON q.repository_id = l.repository_id AND if(q.repository_
 	AND q.commit = l.commit AND q.pushed_at = l.at
 LEFT JOIN v_claims AS c ON c.repository_id = q.repository_id
 	AND c.unresolved = if(q.repository_id = 0, q.repository, '') AND c.quest = q.path
-COMMENT 'Current quests per repository (latest main snapshot), by repository ID under its current name';
+WHERE q.repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
+COMMENT 'Current quests per unarchived repository (latest main snapshot), by repository ID under its current name';
 
 -- Each priced session with its size for spend: its coordinator-routed size where `quest records route` recorded one
 -- (a reviewer's is its review level), else its quest's size in the latest default-branch tree at or before the session
@@ -1831,6 +1829,7 @@ past AS (
 		argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
 	FROM quest_trees FINAL
 	WHERE pushed_at <= now64(3) - INTERVAL 7 DAY
+		AND repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
 	GROUP BY repository_id, unresolved
 ),
 before AS (
@@ -1872,7 +1871,7 @@ SELECT k.shown AS repository, k.milestone AS milestone, n.quests AS quests, n.re
 FROM keys AS k
 LEFT JOIN now AS n ON n.repository_id = k.repository_id AND n.unresolved = k.unresolved AND n.milestone = k.milestone
 LEFT JOIN before AS b ON b.repository_id = k.repository_id AND b.unresolved = k.unresolved AND b.milestone = k.milestone
-COMMENT 'Current quest counts per milestone by state and size, with net 7-day burn';
+COMMENT 'Current quest counts per milestone of unarchived repositories by state and size, with net 7-day burn';
 
 -- Each landed PR's review coverage: the head its passing or accepted review names, preferring the tested head.
 CREATE OR REPLACE VIEW v_pr_review_coverage AS

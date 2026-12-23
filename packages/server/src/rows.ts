@@ -593,7 +593,7 @@ export function queue(upload: QueueUpload, sender: Sender, trusted: boolean): Ro
 	return rows;
 }
 
-/** A CI post's job, stages, tests, and benchmark points, posted from `host`. */
+/** A CI post's job, stages, and benchmark points, posted from `host`. */
 export function ci(upload: CiUpload, host: string): Rows {
 	const { run } = upload;
 	const key = {
@@ -628,19 +628,6 @@ export function ci(upload: CiUpload, host: string): Rows {
 				host,
 			},
 		],
-		junit_results: upload.tests.map((t) => ({
-			...key,
-			started_at: startedAt,
-			branch: run.branch,
-			commit: run.commit,
-			task: t.task,
-			crate: t.crate,
-			suite: t.suite,
-			test: t.test,
-			status: t.status,
-			duration_ms: t.durationMs,
-			message: t.message,
-		})),
 		benchmarks: upload.benchmarks.map((b) => ({
 			...key,
 			branch: run.branch,

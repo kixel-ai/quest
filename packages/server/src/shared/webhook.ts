@@ -230,12 +230,13 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 	} else if (event === "repository") {
 		const payload = object(JSON.parse(new TextDecoder().decode(bytes)));
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
-		// delivery when it is created, transferred or deleted. Seed even when recording names fails (such as a
+		// delivery when it is created, transferred or deleted, and only the listing records archiving. Seed even when recording names fails (such as a
 		// transfer's former-name lookup), which still fails the delivery so GitHub redelivers it.
 		try {
 			await repositoryEvent(config.db, payload, config.resolve);
 		} finally {
-			if (["created", "transferred", "deleted"].includes(String(payload.action))) await config.seed();
+			if (["created", "transferred", "deleted", "archived", "unarchived"].includes(String(payload.action)))
+				await config.seed();
 		}
 		config.culprits();
 	} else if (event === "installation" || event === "installation_repositories") {

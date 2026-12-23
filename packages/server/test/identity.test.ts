@@ -1023,6 +1023,31 @@ test("the App's seed admits its internal repositories and withdraws what it no l
 	]);
 });
 
+test("a repository archived before the App stops listing it stays archived", async () => {
+	const id = 987_654;
+	const held = await rows<{ id: number; full_name: string }>(
+		db,
+		"SELECT repository_id AS id, name AS full_name FROM v_repositories WHERE admitted",
+		{ output_format_json_quote_64bit_integers: "0" },
+	);
+	const state = async (at: number, listed: object[]) => {
+		await seed(
+			db,
+			{
+				installations: async () => [{ id: 1, account: { login: "kq" }, suspended_at: null }],
+				repositories: async () => [{ at, rows: [...held, ...listed] }],
+			},
+			["kq"],
+			() => at,
+		);
+		return (await rows(db, `SELECT admitted, archived FROM v_repositories WHERE repository_id = ${id}`))[0];
+	};
+	const repository = { id, full_name: "kq/shelved", archived: true };
+	expect(await state(now + DAY + 1000, [repository])).toEqual({ admitted: 1, archived: 1 });
+	expect(await state(now + DAY + 2000, [])).toEqual({ admitted: 0, archived: 1 });
+	expect(await state(now + DAY + 3000, [{ ...repository, archived: false }])).toEqual({ admitted: 1, archived: 0 });
+});
+
 test("a PR delivery is dated by its repository's update, and ties with a signed rename start the name at the rename", async () => {
 	const renamed = now - 2 * DAY;
 	// The PR was last updated before the rename, but its delivery shows the repository as the rename left it. It

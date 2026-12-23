@@ -1239,6 +1239,7 @@ const ciRun = (fields: Record<string, unknown> = {}) => ({
 
 const ciPost = (run = ciRun()) => ({
 	run,
+	// An older sender's per-test results, which the server ignores.
 	tests: [
 		{
 			task: "test",
@@ -1277,37 +1278,23 @@ async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.priv
 
 test("a CI post lands with an ingest token or its own job's OIDC token", async () => {
 	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ runId: 1 })))).toEqual({
-		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+		rows: { ci_runs: 1, benchmarks: 1 },
 	});
 	expect(await postTwice(INGEST.ci.path, ciPost(), await jwt({}))).toEqual({
-		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+		rows: { ci_runs: 1, benchmarks: 1 },
 	});
 	// Another job of the same attempt, starting the same millisecond, keeps its own rows.
 	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ runId: 1, job: "macos", status: "success" })))).toEqual({
-		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+		rows: { ci_runs: 1, benchmarks: 1 },
 	});
 	expect(await select("SELECT run_id, attempt, job, status, host FROM ci_runs FINAL ORDER BY run_id, job")).toEqual([
 		{ run_id: 1, attempt: 2, job: "linux", status: "failure", host: "laptop" },
 		{ run_id: 1, attempt: 2, job: "macos", status: "success", host: "laptop" },
 		{ run_id: 123456789, attempt: 2, job: "linux", status: "failure", host: ACTIONS_HOST },
 	]);
-	expect(
-		await select("SELECT job, count() AS n FROM junit_results FINAL WHERE run_id = 1 GROUP BY job ORDER BY job"),
-	).toEqual([
-		{ job: "linux", n: 2 },
-		{ job: "macos", n: 2 },
-	]);
 	expect(await select("SELECT job FROM benchmarks FINAL WHERE run_id = 1 ORDER BY job")).toEqual([
 		{ job: "linux" },
 		{ job: "macos" },
-	]);
-	expect(
-		await select(
-			"SELECT crate, test, status, duration_ms FROM junit_results FINAL WHERE run_id = 123456789 ORDER BY test",
-		),
-	).toEqual([
-		{ crate: "", test: "retries", status: "flaky", duration_ms: 1200 },
-		{ crate: "moq", test: "t", status: "passed", duration_ms: null },
 	]);
 	expect(
 		await select("SELECT benchmark, value, lower, upper, at FROM benchmarks FINAL WHERE run_id = 123456789"),
@@ -1406,12 +1393,6 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 		}),
 	).toBe(400);
 	expect(await status(INGEST.ci.path, ciPost(ciRun({ attempt: 0 })))).toBe(400);
-	expect(
-		await status(INGEST.ci.path, {
-			...ciPost(),
-			tests: [{ ...ciPost().tests[0], message: "x".repeat(16 * 1024 + 1) }],
-		}),
-	).toBe(400);
 });
 
 test("ingest token lists name each holder by GitHub login, user ID, and host", () => {
@@ -1502,7 +1483,7 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 				fetch: githubToken,
 				now: () => NOW,
 			}),
-		).toBe("posted kixel-ai/quest run 555 attempt 1 job windows-X64 (failure): 3 tests and 1 benchmark points");
+		).toBe("posted kixel-ai/quest run 555 attempt 1 job windows-X64 (failure): 1 benchmark points");
 		// A second attempt, posted by the queue runner's static token.
 		await questCiPost(
 			{ ...options, status: "success" },
@@ -1519,39 +1500,6 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 		).toEqual([
 			{ attempt: 1, workflow: "Platform", job: "windows-X64", status: "failure", host: ACTIONS_HOST },
 			{ attempt: 2, workflow: "Platform", job: "windows-X64", status: "success", host: "land" },
-		]);
-		expect(
-			await select(
-				"SELECT task, crate, suite, test, status, duration_ms, message FROM junit_results FINAL WHERE run_id = 555 AND attempt = 1 ORDER BY test",
-			),
-		).toEqual([
-			{
-				task: "test",
-				crate: "moq",
-				suite: "send",
-				test: "breaks",
-				status: "failed",
-				duration_ms: null,
-				message: "boom",
-			},
-			{
-				task: "test",
-				crate: "moq",
-				suite: "send",
-				test: "later",
-				status: "skipped",
-				duration_ms: null,
-				message: "",
-			},
-			{
-				task: "test",
-				crate: "moq",
-				suite: "send",
-				test: "retries",
-				status: "flaky",
-				duration_ms: 1200,
-				message: "",
-			},
 		]);
 		expect(
 			await select("SELECT attempt, benchmark, value, upper FROM benchmarks FINAL WHERE run_id = 555 ORDER BY attempt"),

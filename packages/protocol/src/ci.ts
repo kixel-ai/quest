@@ -1,25 +1,15 @@
 import { parser } from "@kixel-ai/quest-protocol/parse";
 
-// A CI post, `POST /ingest/ci`: one job's outcome, measurements, JUnit results and benchmark points.
+// A CI post, `POST /ingest/ci`: one job's outcome, measurements and benchmark points.
 
 /** How a run attempt ended. */
 export const CI_STATUSES = ["success", "failure", "cancelled", "skipped"] as const;
 export type CiStatus = (typeof CI_STATUSES)[number];
 
-/** How a test ended: `flaky` failed, then passed on retry. */
-export const TEST_STATUSES = ["passed", "failed", "flaky", "skipped"] as const;
-export type TestStatus = (typeof TEST_STATUSES)[number];
-
-/** The most tests one post carries. */
-export const CI_TEST_LIMIT = 100_000;
-
 /** The most benchmark points one post carries. */
 export const CI_BENCHMARK_LIMIT = 10_000;
 
-/** The longest failure message a test keeps, in characters; the sender truncates. */
-export const CI_MESSAGE_LIMIT = 16 * 1024;
-
-/** The longest name (workflow, branch, task, suite, test, benchmark, ...) a post keeps, in characters. */
+/** The longest name (workflow, branch, stage, benchmark, ...) a post keeps, in characters. */
 export const CI_NAME_LIMIT = 1024;
 
 const STAGE_METRICS = ["cpuMs", "peakMemoryBytes", "nixBuiltPaths"] as const;
@@ -70,21 +60,6 @@ export interface CiRun extends Partial<Record<(typeof JOB_METRICS)[number], numb
 	endedAt: string;
 }
 
-/** One test's result, as its JUnit report gave it. */
-export interface CiTest {
-	/** The `quest.toml` task that ran it. */
-	task: string;
-	/** The package unit (Cargo crate or npm package) it is in, or `""`. */
-	crate: string;
-	/** Its JUnit `classname` or `testsuite` name, or `""` where the report names none. */
-	suite: string;
-	test: string;
-	status: TestStatus;
-	durationMs: number | null;
-	/** Its failure's message, or `""`. */
-	message: string;
-}
-
 /** One benchmark sample, as a Bencher-style series point. */
 export interface CiBenchmark {
 	benchmark: string;
@@ -99,7 +74,8 @@ export interface CiBenchmark {
 export interface CiUpload {
 	run: CiRun;
 	stages?: CiStage[];
-	tests: CiTest[];
+	/** Always empty: servers that stored per-test results refuse a post without it. Drop once none run. */
+	tests: [];
 	benchmarks: CiBenchmark[];
 }
 
@@ -193,20 +169,6 @@ function run(value: unknown): CiRun {
 	};
 }
 
-function test(value: unknown): CiTest {
-	if (!isObject(value)) return fail("a test");
-	exact(value, ["task", "crate", "suite", "test", "status", "durationMs", "message"], "a test");
-	return {
-		task: name(value.task, "a test's task"),
-		crate: bounded(value.crate, "a test's crate", CI_NAME_LIMIT),
-		suite: bounded(value.suite, "a test's suite", CI_NAME_LIMIT),
-		test: name(value.test, "a test's name"),
-		status: oneOf(value.status, TEST_STATUSES, "a test's status"),
-		durationMs: value.durationMs === null ? null : whole(value.durationMs, "a test's duration"),
-		message: bounded(value.message, `a test's message of at most ${CI_MESSAGE_LIMIT} characters`, CI_MESSAGE_LIMIT),
-	};
-}
-
 function benchmark(value: unknown): CiBenchmark {
 	if (!isObject(value)) return fail("a benchmark");
 	exact(value, ["benchmark", "measure", "unit", "value", "lower", "upper"], "a benchmark");
@@ -220,24 +182,22 @@ function benchmark(value: unknown): CiBenchmark {
 	};
 }
 
-/** A CI post's body, failing whole on any malformed field or a list past its limit. */
+/**
+ * A CI post's body, failing whole on any malformed field or a list past its limit. Per-test results an older sender
+ * still posts are ignored.
+ */
 export function parseCi(value: unknown): CiUpload {
 	if (!isObject(value)) return fail("not an object");
 	exact(value, ["run", "tests", "benchmarks", "stages"], "the post");
-	if (!Array.isArray(value.tests)) return fail("the post has no test list");
 	if (!Array.isArray(value.benchmarks)) return fail("the post has no benchmark list");
-	if (value.tests.length > CI_TEST_LIMIT) fail(`the post holds more than ${CI_TEST_LIMIT} tests`);
 	if (value.benchmarks.length > CI_BENCHMARK_LIMIT) fail(`the post holds more than ${CI_BENCHMARK_LIMIT} benchmarks`);
 	const parsed = run(value.run);
 	if (Date.parse(parsed.endedAt) < Date.parse(parsed.startedAt)) fail("the run ends before it starts");
-	const tests = value.tests.map(test);
 	const benchmarks = value.benchmarks.map(benchmark);
 	// Each is one row of a table keyed by it, where a second would silently replace the first.
-	if (new Set(tests.map((t) => JSON.stringify([t.task, t.crate, t.suite, t.test]))).size !== tests.length)
-		fail("the post holds a test twice; merge repeats, keeping the worst status");
 	if (new Set(benchmarks.map((b) => JSON.stringify([b.benchmark, b.measure, b.unit]))).size !== benchmarks.length)
 		fail("the post holds a benchmark measure twice");
-	const upload: CiUpload = { run: parsed, tests, benchmarks };
+	const upload: CiUpload = { run: parsed, tests: [], benchmarks };
 	if ("stages" in value) {
 		if (!Array.isArray(value.stages)) return fail("the post's stage list");
 		upload.stages = value.stages.map(stage);

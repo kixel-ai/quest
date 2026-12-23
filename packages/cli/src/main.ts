@@ -1576,9 +1576,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(ciRun(options.stage, command, process.env), (status) => status);
 		});
 	ci.command("post")
-		.summary("Post this GitHub Actions job's status, JUnit results, and benchmark points")
+		.summary("Post this GitHub Actions job's status, stages, and benchmark points")
 		.description(
-			`Post this GitHub Actions job to the server ${SERVER_URL} names, with the test results and benchmark ` +
+			`Post this GitHub Actions job to the server ${SERVER_URL} names, with the benchmark ` +
 				"points in --report and the stages in --stages. A post replaces an earlier one of the same --job in " +
 				"the run attempt.\n\n" +
 				`Authenticates with the host's ingest token in ${INGEST_TOKEN} or ingest.json, else with the job's ` +

@@ -339,7 +339,7 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 });
 
 async function schemaSnapshot(connection: Connection, legacy = false) {
-	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark', 'v_alert_funnel', 'ui_alert_health'" : ""})`;
+	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts', 'junit_results'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark', 'v_alert_funnel', 'ui_alert_health', 'v_repositories'" : ""})`;
 	return {
 		columns: await rows(
 			connection,
@@ -389,6 +389,10 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 						"v_subscription_multipliers",
 						"ui_prompt_cache",
 						"v_escaped_bugs",
+						"v_quests",
+						"v_milestones",
+						"v_burndown",
+						"v_open_prs",
 						"v_decision_convergence",
 						"v_merge_outcomes",
 						"review_runs",
@@ -667,6 +671,42 @@ test("v_milestones counts current quests by state and size and its 7-day burn; v
 		{ milestone: "m2", quests: 1, delta: 0 },
 		{ milestone: "m2", quests: 0, delta: -1 },
 	]);
+});
+
+test("an archived repository leaves the quest, open PR and backlog views until unarchived, and keeps its landed PRs", async () => {
+	const repository = "archived/a";
+	const now = Date.now();
+	await admit(db, repository);
+	await snapshots([
+		snapshot(repository, 1, now - 9 * DAY, [{ path: "quest/m0/1.md" }]),
+		snapshot(repository, 2, now - DAY, [{ path: "quest/m0/2.md" }]),
+	]);
+	await insert(db, "pulls", [
+		pull({ repository, number: 1 }),
+		pull({ repository, number: 2, state: "merged", merged_at: iso(now - DAY) }),
+	]);
+	const present = async () => {
+		const out: Record<string, boolean> = {};
+		for (const view of ["v_quests", "v_milestones", "v_burndown", "v_open_prs", "v_landed"])
+			out[view] = (await read(`SELECT 1 FROM ${view} WHERE repository = '${repository}' LIMIT 1`)).length > 0;
+		return out;
+	};
+	const live = { v_quests: true, v_milestones: true, v_burndown: true, v_open_prs: true, v_landed: true };
+	expect(await present()).toEqual(live);
+	const archive = (archived: boolean, at: number) =>
+		insert(db, "app_repositories", [
+			{ repository_id: repositoryId(repository), installation: 1, admitted: true, archived, at: iso(at) },
+		]);
+	await archive(true, now - 2000);
+	expect(await present()).toEqual({
+		v_quests: false,
+		v_milestones: false,
+		v_burndown: false,
+		v_open_prs: false,
+		v_landed: true,
+	});
+	await archive(false, now - 1000);
+	expect(await present()).toEqual(live);
 });
 
 test("v_open_prs keeps each open PR's newest state and the review on its current head, an imported one's included", async () => {
