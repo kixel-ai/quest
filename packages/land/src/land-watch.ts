@@ -21,6 +21,7 @@ import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import { Alerts, alertTarget } from "./land-alerts";
 import { jobLog } from "./land-checks";
 import {
 	activePollDelay,
@@ -55,6 +56,7 @@ import {
 	requeuedHeads,
 } from "./land-recovery";
 import { type RunnerFailure, runnerFailure } from "./land-watch-flaky";
+import { failedUnits } from "./land-watch-red";
 
 export interface WatchOptions {
 	base?: string;
@@ -72,6 +74,8 @@ export interface WatchOptions {
 	batchSize: number;
 	/** On the own queue, required check contexts produced only on the candidate branch, omitted from PR-head admission. */
 	candidateChecks?: readonly CandidateCheck[];
+	/** Where to post an alert for each drop and each red or regressed landing's quest. */
+	alertUrl?: string;
 }
 
 /**
@@ -92,6 +96,8 @@ export interface FailedJob {
 	conclusion: string;
 	/** The first step that failed, if one did. */
 	step?: string;
+	/** The units its log reports failed, as `quest: <unit> failed` lines name them, if any. */
+	units?: string[];
 }
 
 /** A writer's enqueue, which starts a pick, and its time, which keys the pick's retry history. */
@@ -519,6 +525,7 @@ async function dequeueSignaled(
 	now: () => number,
 	cache?: WatchCache,
 	rules?: string,
+	alerts?: Alerts,
 ): Promise<string[]> {
 	const picked = pulls.filter((pull) => pull.mergeQueueEntry != null || pull.autoMergeRequest != null);
 	const output: string[] = [];
@@ -608,7 +615,7 @@ async function dequeueSignaled(
 			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${signals.length > 0 ? `${signals.length} signals` : "afk-unsure"}`,
 		);
 	}
-	output.push(...(await sayUnsaid(github, repository, progress, saveProgress, now)));
+	output.push(...(await sayUnsaid(github, repository, base, progress, saveProgress, now, alerts)));
 	return output;
 }
 
@@ -620,10 +627,13 @@ async function dequeueSignaled(
 async function sayUnsaid(
 	github: GitHub,
 	repository: Repository,
+	base: string,
 	progress: Progress,
 	saveProgress: () => void,
 	now: () => number,
+	alerts?: Alerts,
 ): Promise<string[]> {
+	const name = `${repository.owner}/${repository.repo}`;
 	const output: string[] = [];
 	for (const [key, entry] of Object.entries(progress.unsaid ?? {})) {
 		const current = now();
@@ -641,10 +651,15 @@ async function sayUnsaid(
 			continue;
 		}
 		if (pick !== null) continue;
+		alerts?.drop(
+			{ repository: name, base, number, url: `https://github.com/${name}/pull/${number}`, head: entry.head },
+			entry.reason,
+			entry.text,
+		);
 		try {
 			await post(
 				github,
-				{ repository: `${repository.owner}/${repository.repo}` },
+				{ repository: name },
 				{ number, enabledAt: entry.pick },
 				entry.text,
 				`signaled ${entry.head}`,
@@ -744,6 +759,8 @@ export async function failingJobs(
 		const step =
 			steps.find((item) => typeof item.conclusion === "string" && FAILED.includes(item.conclusion)) ??
 			steps.find((item) => item.conclusion === "cancelled");
+		const log = job.status !== "completed" ? "" : await jobLog(github, repository, Number(job.id));
+		const units = failedUnits(log);
 		jobs.push({
 			workflow: string(run.name),
 			...(typeof run.workflow_id === "number" ? { workflowId: run.workflow_id } : {}),
@@ -751,7 +768,8 @@ export async function failingJobs(
 			url: string(job.html_url),
 			conclusion: conclusion ?? string(job.status),
 			...(step ? { step: string(step.name) } : {}),
-			log: job.status !== "completed" ? "" : await jobLog(github, repository, Number(job.id)),
+			...(units.length ? { units } : {}),
+			log,
 		});
 	}
 	return jobs;
@@ -839,6 +857,7 @@ async function handle(
 	event: ObjectValue,
 	note: (text: string) => void,
 	now: number,
+	alerts?: Alerts,
 ): Promise<string | undefined | null> {
 	const reason = string(event.reason).toLowerCase();
 	const actor = login(event.actor);
@@ -945,6 +964,14 @@ async function handle(
 		text: `quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current)}${missing}`,
 		blocks,
 	};
+	// Recovery never takes a head it cannot tell, so nothing later alerts for this failure.
+	if (verdict === "unknown")
+		alerts?.drop(
+			{ repository, base: base.ref, number, url: entry.url, head },
+			reason,
+			removal.notice.text,
+			readFileSync(log, "utf8"),
+		);
 	await announceDrop(github, repository, latest ? state : undefined, removal, now, note);
 	return `removed ${number} ${reason} ${verdict}`;
 }
@@ -1022,6 +1049,7 @@ export async function watchPass(
 				event,
 				(text) => output.push(text),
 				deps.now(),
+				recovery?.alerts,
 			);
 			// Not handled yet: a later pass within SETTLE reads it again.
 			if (line === null) continue;
@@ -1042,6 +1070,7 @@ export async function watchPass(
 			() => deps.now(),
 			cache,
 			rules,
+			recovery?.alerts,
 		)),
 	);
 	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
@@ -1213,6 +1242,7 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 			return "active";
 		pendingBuild = undefined;
 		pruneLogs(ctx.state, now, ctx.deps.warn);
+		ctx.queue.alerts?.flush();
 		const api = new GitHub(ctx.probe);
 		const { isOwn, rules } = await branchRulesSnapshot(api, ctx.repository, ctx.base);
 		let passState: PassState;
@@ -1257,6 +1287,7 @@ export async function watch(
 		options.generator = resolve(options.generator);
 		accessSync(options.generator, constants.X_OK);
 	}
+	const target = options.alertUrl === undefined ? undefined : alertTarget(options.alertUrl, process.env);
 	const now = { fetch, now: Date.now };
 	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
 	// The daemon outlasts a spent quota rather than exit, since nothing would restart its pass sooner.
@@ -1305,6 +1336,7 @@ export async function watch(
 			timeout: options.timeout,
 			refuseForks: options.refuseForks === true,
 			...(options.candidateChecks?.length ? { candidateChecks: options.candidateChecks } : {}),
+			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn }) } : {}),
 			token,
 			read,
 		};

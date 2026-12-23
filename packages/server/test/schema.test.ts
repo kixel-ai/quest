@@ -366,6 +366,9 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 		// All legacy refreshable views are later dropped. Skip their initial refresh on the empty database.
 		const ddl = sql.replace(/^(REFRESH EVERY .*\nENGINE = .*)\nAS /gm, "$1\nEMPTY AS ");
 		for (const statement of statements(ddl)) await exec(legacyDb, statement);
+		// A deployed legacy schema takes the migrations since the cutover too.
+		for (const { sql, version } of migrations())
+			if (version > 5) for (const statement of statements(sql)) await exec(legacyDb, statement);
 		const expected = await schemaSnapshot(legacyDb, true);
 		const actual = await schemaSnapshot(db, true);
 		expect(actual.columns).toEqual(expected.columns);

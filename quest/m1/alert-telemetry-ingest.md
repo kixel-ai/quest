@@ -21,5 +21,5 @@ Implementation:
 
 ## Related
 
-- [Add quest-land preflight checks, failure attribution, and drop/red-quest alert webhooks](/quest/m0/land-preflight-and-webhooks.md) - produces queue-drop and red-quest alerts
+- [Post failing jobs and units with quest-land's queue drops](/quest/m0/land-preflight-and-webhooks.md) - says why the queue builds behind queue-drop alerts failed
 - [Ship a reusable CI alert workflow targeting webhook receivers](/quest/m0/ci/reusable-ci-alert.md) - produces CI failure alerts

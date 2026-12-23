@@ -539,6 +539,7 @@ export function queue(upload: QueueUpload, sender: Sender, trusted: boolean): Ro
 		at: instant(e.at, "an event's time"),
 		duration_ms: e.durationMs === null ? null : u64(e.durationMs, "an event's duration"),
 		reason: e.reason,
+		failures: e.failures ?? [],
 		host: sender.host,
 	}));
 	const rows: Rows = { queue_events: events };

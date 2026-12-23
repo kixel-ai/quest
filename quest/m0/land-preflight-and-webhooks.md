@@ -1,35 +1,21 @@
-# [M] Add quest-land preflight checks, failure attribution, and drop/red-quest alert webhooks
+# [XS] Post failing jobs and units with quest-land's queue drops
 
 ## Goal
 
-Cut merge-queue drop recovery time (median 2.2–2.5h, p90 14–17h across 938 drops in 14d), make `failed_checks` drops diagnosable in ClickHouse, and close the autonomous recovery loop in `quest-land` by adding fast pre-batch conflict and `## Caused by` preflight checks, recording failing job/unit names on `failed_checks` drops, and emitting structured webhook alerts on PR drops and newly landed `red/` or `landing/` quests.
-
-Non-goals: building or hosting the alert receiver itself (owned by host configuration), changing GitHub ruleset requirements, or touching the collaborator permission lookup already fixed in `#2133` and `#2136`.
+A PR `quest-land` drops for `failed_checks` or `checks_timed_out`, from its own queue or GitHub's, posts its failing jobs, their first failed steps, and their failed units as `failures` on the `dropped` event, so `queue_events` on kixel.quest shows why queue builds fail across repositories.
 
 ## Plan
 
-Decided 2026-12-22 (maintainer, `/quest-plan` factory audit): ✅ unify queue-drop and red/landing-quest recovery onto one webhook trigger contract (`--alert-url`), add fast preflight checks, and record structured failing-job/unit attribution on `failed_checks` drops (rejected: keeping drop alerts draft-only; duplicating the `#2133`/`#2136` permission fix).
+Senders and the server deploy separately, so the server landed first: `parseQueue` takes `failures`, and `queue_events.failures` stores it. `Removal.jobs` already holds each job's workflow, name, step, and units.
 
-Observed 14-day baseline (`queue_events`, 2026-12-08 to 2026-12-22):
-- 938 queue drops across active repos; ~96% of conflict/failed-check drops eventually landed later, after a **median of 2.2–2.5h and p90 of 14–17h** waiting for an interactive `/quest-run` coordinator to notice and re-iterate them.
-- 157 of 433 `moq-dev/moq` queue builds failed since Dec 17, but `queue_events.reason` records only opaque `failed_checks` with no failing job or `quest: <unit> failed` attribution.
+- Pass the removal's jobs to `queueReporter` (`packages/land/src/land-events.ts`), cut to `QUEUE_FAILURE_LIMIT` and `QUEUE_NAME_LIMIT`. The own queue reports the drop in `finishDrop`. GitHub's queue reports it in `observeQueue` before `handle` reads the logs, so post the same event again, its `at` unchanged, with its failures once they are read and the first post settles: `queue_events` keeps the newest row for a key.
+- Remove `failures` from `Unsent` in `packages/server/test/wire.ts` and add it to the canonical queue payload.
+- Verify in ClickHouse that a failed queue build's row names its units.
 
-Implementation:
-1. **Fast pre-batch preflight (`packages/land/src/land-queue.ts`):**
-   - Validate `## Caused by` lines and test-merge each newly armed pick against the current base locally *before* adding it to a candidate batch, ejecting hopeless conflicts or malformed `## Caused by` lines immediately instead of waiting behind an in-flight batch.
-   - Keep deterministic base-merge + `[land.generated]` + `prune_empty_epics` recovery intact when configured.
-2. **Structured failure attribution on `failed_checks` drops (`packages/land/src/land-events.ts`, `packages/core/`, `packages/server/`):**
-   - Include the failing job name(s), failed step, and parsed `quest: <unit> failed` unit(s) (already extracted for the PR drop comment) in the `queue_events` ingest payload so ClickHouse can aggregate *why* queue builds fail across repositories.
-3. **Optional webhook emission (`--alert-url`, `QUEST_ALERT_TOKEN`):**
-   - Add an optional `--alert-url <url>` flag (reading bearer auth from `QUEST_ALERT_TOKEN` / credential file) to `quest-land`.
-   - Emit structured JSON alerts (matching the alert receiver contract: `source`, `key`, `title`, `repo`, `body`, `url`, `ref`, `event`) asynchronously and non-blockingly when:
-     - a PR is dropped from the queue (`merge_conflict`, `failed_checks`, `checks_timed_out`, `caused_by`, `unanswered_signal`) after deterministic watcher recovery does not resolve it;
-     - `land-watch-red.ts` or `land-watch-landing.ts` opens or lands a `red/` suite or `landing/` regression quest.
-   - Key a `red/` quest's alert `ci:<owner/repo, lowercase>:<workflow name>:<ref>` from the scheduled run that filed it, matching [the CI alert workflow](/quest/m0/ci/reusable-ci-alert.md), so the receiver puts both in one thread. `land-watch-red.ts` keeps only the run's `workflow_id` today, so carry its name too.
-   - Deduplicate per `(repo, pr, head_sha, reason)` or `(repo, quest_path, commit)` in daemon state so polling restarts never re-fire the same alert; log and continue on webhook delivery failure so queue progress never stalls.
-4. **Verification:** Add unit/integration tests in `packages/land/test/`, `packages/server/test/`, and `test/` covering preflight ejection, structured failure attribution, and webhook payload/dedupe/non-blocking delivery. Run `just check` and `just test`.
+## Waiting
+
+- kixel.quest: the deployed server accepts `failures`. Check that `quest query "SELECT failures FROM queue_events LIMIT 1"` succeeds; until then it answers an unknown column.
 
 ## Related
 
-- [Ship a reusable CI alert workflow targeting webhook receivers](/quest/m0/ci/reusable-ci-alert.md) - routes scheduled/push CI failures to the same webhook receiver
 - [Add /ingest/alerts telemetry and remediation funnel visibility on kixel.quest](/quest/m1/alert-telemetry-ingest.md) - tracks outcomes and MTTR of emitted alerts

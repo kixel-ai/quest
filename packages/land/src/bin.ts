@@ -33,6 +33,10 @@ const program = new Command("quest-land")
 	)
 	.requiredOption("--app-id <id>", "GitHub App id")
 	.option("--generator <path>", "Credential-free sandbox executable for the base’s [land.generated] command")
+	.option(
+		"--alert-url <url>",
+		"Post a JSON alert here for each PR dropped unrepaired and each red or regressed landing's quest filed, with the bearer token in $QUEST_ALERT_TOKEN or the alert-token systemd credential",
+	)
 	.option("--refuse-forks", "Eject forks before sending builds to a private runner")
 	.option(
 		"--candidate-check <context>",

@@ -16,7 +16,8 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
-	queue: "commit";
+	// quest-land posts no failures until the deployed server accepts them.
+	queue: "commit" | "failures";
 	reviews: "risk";
 };
 

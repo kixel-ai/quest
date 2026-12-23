@@ -10,6 +10,7 @@ import {
 	object,
 	string,
 } from "@kixel-ai/quest-github/client";
+import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
@@ -17,6 +18,7 @@ import { UNREFUSED } from "../../cli/src/hold";
 import { contains, enqueue, type RemoteRead, tryGit } from "../../cli/src/land";
 import { treeCheck } from "../../cli/src/landed";
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, readPull } from "./land";
+import { type Alert, type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, save } from "./land-daemon";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
 import { push, remoteHead } from "./land-head";
@@ -52,6 +54,8 @@ export interface Recovery {
 	read: RemoteRead;
 	token: (workflows: boolean) => Promise<string>;
 	generator?: string;
+	/** Where drops and filed quests are posted, when configured. */
+	alerts?: Alerts;
 	/** One host sandbox per watcher. Only a later pass can publish its result. */
 	running?: Running;
 }
@@ -374,11 +378,11 @@ export async function advanceRemovals(
 			if (exhausted && !removal.taken) {
 				// Recovery itself kept failing: hand back, giving the comment attempts of its own.
 				endPick(state, number, entry.enabledAt);
-				removal.taken = "handback";
-				removal.announcement = {
-					text: `quest-land: handed back to the author after ${attempts} failed recovery attempts. ${quoted(String(error))}. Resolve it with /quest-iterate before requesting another merge.`,
-					reason: removal.failure.reason,
-				};
+				handBack(
+					removal,
+					removal.failure,
+					`quest-land: handed back to the author after ${attempts} failed recovery attempts. ${quoted(String(error))}. Resolve it with /quest-iterate before requesting another merge.`,
+				);
 				delete removal.failed;
 			} else if (exhausted) delete removal.announcement;
 			save(path, removal);
@@ -389,6 +393,28 @@ export async function advanceRemovals(
 	}
 	lines.push(...(await advanceFiled(github, repository, current, state, context, deps, queue)));
 	return lines;
+
+	/** Hand `removal` back for `reason`, the drop's own by default, and alert that no repair resolved it. */
+	function handBack(
+		removal: Removal,
+		failure: NonNullable<Removal["failure"]>,
+		text: string,
+		reason: Reason = failure.reason,
+	) {
+		removal.taken = "handback";
+		removal.announcement = { text, reason };
+		if (!context.alerts) return;
+		const jobs = removal.jobs.map(
+			({ workflow, name, step, units, url }) =>
+				`- ${workflow} / ${name}${step ? ` at step ${step}` : ""}${units ? `, failing ${units.join(", ")}` : ""}: ${url}`,
+		);
+		context.alerts.drop(
+			{ repository, base: current.ref, number: removal.number, url: removal.url, head: removal.head },
+			reason === failure.reason ? removal.reason : reason,
+			[text, ...(jobs.length ? [`Failing jobs:\n${jobs.join("\n")}`] : [])].join("\n\n"),
+			existsSync(removal.log) ? readFileSync(removal.log, "utf8") : "",
+		);
+	}
 
 	async function recover(removal: Removal, failure: NonNullable<Removal["failure"]>, path: string) {
 		const { number } = removal;
@@ -489,11 +515,12 @@ export async function advanceRemovals(
 						? "unanswered_signal"
 						: failure.reason;
 			const action = reason === "unreviewed" ? "/quest-review" : "/quest-iterate";
-			removal.taken = "handback";
-			removal.announcement = {
-				text: `quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with ${action} before requesting another merge.`,
+			handBack(
+				removal,
+				failure,
+				`quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with ${action} before requesting another merge.`,
 				reason,
-			};
+			);
 			lines.push(`handback ${number}`);
 		}
 	}
@@ -620,6 +647,14 @@ async function advanceFiled(
 					body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${name}\`. See \`${filing.quest}\` for the failing units, tests and runs. quest-land updates this PR when a later run finds a new failure.\n\n(written by quest-land)`,
 				};
 			},
+			// CI's own alert for the run has the same key, so the receiver puts both in one thread.
+			alert: ({ run, base }: RedFiling) =>
+				run && {
+					source: "red_suite",
+					key: `ci:${repository.toLowerCase()}:${run.workflow}:${base.ref}`,
+					url: run.url,
+					event: "schedule",
+				},
 		})),
 	);
 	try {
@@ -641,6 +676,15 @@ async function advanceFiled(
 					body: `The push landing check \`${filing.check}\` found that landing \`${filing.sha}\` on \`${filing.base.ref}\` ${outcome} in ${filing.run.url}. See \`${filing.quest}\` for its evidence.\n\n(written by quest-land)`,
 				};
 			},
+			alert: ({ check, sha, outcome, run }: LandingFiling) =>
+				outcome === "regression"
+					? {
+							source: "landing_check",
+							key: `landing:${repository.toLowerCase()}:${check}:${sha}`,
+							url: run.url,
+							event: "push",
+						}
+					: undefined,
 		})),
 	);
 	return output;
@@ -654,6 +698,8 @@ interface Filed<F extends Filing, S extends { filings: F[] }> {
 	save(state: string, value: S): void;
 	/** The filing's name in output lines, and its pull request's title and body. */
 	pull(filing: F): { name: string; title: string; body: string };
+	/** What tells the filing's alert apart, or nothing for one that raises none. */
+	alert(filing: F): Pick<Alert, "source" | "key" | "url" | "event"> | undefined;
 }
 
 /**
@@ -674,12 +720,29 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 	const output: string[] = [];
 	const stored = kind.read(state);
 	const ended = new Set<F>();
+	/** Alert that `filing`'s quest was filed: once for each version of it, as opened or, if that was missed, landed. */
+	const alert = (filing: F) => {
+		const details = context.alerts && kind.alert(filing);
+		if (!details) return;
+		const { title, body } = kind.pull(filing);
+		const quest = tryGit(context.root, ["show", `${filing.head}:${filing.quest}`]).stdout;
+		const pull = `https://github.com/${repository}/pull/${filing.number}`;
+		context.alerts!.raise([repository, filing.quest, filing.head], {
+			...details,
+			title: `${repository}: ${title.replace(/^quest land: /, "")}`,
+			repo: repository,
+			body: alertBody(`${pull}\n\n${body}\n\n${quest}`),
+			ref: filing.base.ref,
+		});
+	};
 	for (const filing of stored.filings) {
 		try {
 			if (filing.done !== undefined) {
 				const landed = tryGit(context.root, ["show", `${base.sha}:${filing.quest}`]);
 				const filed = tryGit(context.root, ["show", `${filing.head}:${filing.quest}`]);
-				if ((landed.status === 0 && landed.stdout === filed.stdout) || !(await isOpen(filing))) ended.add(filing);
+				const merged = landed.status === 0 && landed.stdout === filed.stdout;
+				if (merged) alert(filing);
+				if (merged || !(await isOpen(filing))) ended.add(filing);
 				continue;
 			}
 			const { name, title, body } = kind.pull(filing);
@@ -722,6 +785,7 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 				filing.id = string(pull.node_id);
 				kind.save(state, stored);
 			}
+			alert(filing);
 			const entry = { id: filing.id, number: filing.number!, enabledAt: head };
 			try {
 				filing.done = await requeue(github, entry, head, filing.base.ref, "", queue, state, context.root);

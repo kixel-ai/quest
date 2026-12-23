@@ -107,7 +107,7 @@ export interface OwnQueue extends Recovery {
 	candidateChecks?: readonly CandidateCheck[];
 	/** Whether this process has pruned the queue branches an earlier one left behind. */
 	pruned?: boolean;
-	/** Each waiting pick's `head base` this process last checked against the base, so it checks and logs once per pair. */
+	/** Each unbuilt pick's `arming head base` this process last checked, so it checks and logs once for each. */
 	triaged?: Map<number, string>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
@@ -686,22 +686,56 @@ class Queue {
 		return { base: plan.base.sha, members, tip, started: "" };
 	}
 
+	/** Eject `item` from the queue, alerting when its author has something to fix. */
+	async disarm(plan: Plan, item: Ejection): Promise<void> {
+		// An ejection ends a paused pick, which any arm would otherwise continue.
+		const paused = requeuedHeads(this.queue.state, item.number);
+		if (paused?.paused) endPick(this.queue.state, item.number, paused.pick);
+		if (!(await eject(this.github, plan, item))) return;
+		this.lines.push(`ejected ${item.number} ${item.reason}`);
+		const { number, url, head } = item;
+		this.queue.alerts?.drop({ repository: this.name, base: this.base, number, url, head }, item.reason, item.detail);
+	}
+
+	/** Eject `entry` for `reason` and show `summary` on its queue check. */
+	async refuse(plan: Plan, entry: Entry, reason: Reason, detail: string, summary = detail): Promise<void> {
+		await this.disarm(plan, ejection(entry, reason, detail));
+		this.ended.add(entry.number);
+		await this.show(entry.number, entry.head, {
+			status: "completed",
+			conclusion: "failure",
+			title: "Removed from the queue",
+			summary,
+		});
+	}
+
 	/**
-	 * Check each pick waiting on required checks against the base, once per head and base. GitHub runs no PR workflow
-	 * on a head that conflicts with its base, so its checks never report and it would wait unseen: a conflict drops it
-	 * for the watcher, as {@link assemble} does, and a clean merge logs what it waits on and leaves it unbuilt.
+	 * Check each pick no candidate holds, once for each arming, head, and base, so a hopeless one ends now rather than
+	 * once the builds ahead of it finish: malformed `## Caused by` lines eject it, and a conflict with the base drops it
+	 * for the watcher, as {@link assemble} does. GitHub runs no PR workflow on a conflicting head, so one waiting on its
+	 * checks would otherwise wait unseen. A clean pick keeps its place, logging the checks it still waits on.
 	 */
-	async triage(plan: Plan, waits: Waiting[]): Promise<void> {
+	async preflight(plan: Plan, waits: Waiting[]): Promise<void> {
 		const { root, read } = this.queue;
 		this.queue.triaged ??= new Map();
 		const triaged = this.queue.triaged;
-		const key = (entry: Entry) => `${entry.head} ${plan.base.sha}`;
+		const key = (entry: Entry) => `${entry.enabledAt} ${entry.head} ${plan.base.sha}`;
 		const live = new Set(waits.map(({ entry }) => entry.number));
 		for (const number of triaged.keys()) if (!live.has(number)) triaged.delete(number);
 		const fresh: Waiting[] = [];
 		for (const wait of waits) {
-			if (wait.pending.length === 0 || triaged.get(wait.entry.number) === key(wait.entry)) continue;
-			if (await this.stands(wait.entry)) fresh.push(wait);
+			const { entry } = wait;
+			if (triaged.get(entry.number) === key(entry)) continue;
+			const pull = await this.livePick(entry);
+			if (pull === null) continue;
+			const caused = causedByRefusal(pull);
+			if (caused !== null) {
+				await this.refuse(plan, entry, "caused_by", caused);
+				continue;
+			}
+			// A fork's or uncleared contributor's waiting head is its author's; a queued one passed both checks this pass.
+			const waiting = wait.pending.length > 0 || wait.approval;
+			if (!waiting || (!isFork(pull, this.name) && (await this.uncleared(entry)) === null)) fresh.push(wait);
 		}
 		if (fresh.length === 0) return;
 		await read(root, [
@@ -719,7 +753,7 @@ class Queue {
 				if ("reason" in merged) {
 					const { pick } = await this.pickOf(entry);
 					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
-				} else {
+				} else if (pending.length > 0) {
 					this.lines.push(`waiting ${entry.number} ${entry.head} on ${pending.join(", ")}`);
 				}
 				triaged.set(entry.number, key(entry));
@@ -730,22 +764,19 @@ class Queue {
 	}
 
 	/**
-	 * Whether `entry` is still the live pick, so {@link triage} may drop it: open, at its pinned head, armed by the same
-	 * request, and unheld (another session holding it may be fixing it). A fork or uncleared contributor's head is left
-	 * alone, since the watcher would refuse it.
+	 * The live pull request of `entry` while it is still the pick the pass read, so {@link preflight} may end it: open, at
+	 * its pinned head, armed by the same request, and unheld (another session holding it may be fixing it). Null otherwise.
 	 */
-	private async stands(entry: Entry): Promise<boolean> {
+	private async livePick(entry: Entry): Promise<ObjectValue | null> {
 		const pull = await readPull(this.github, entry.id);
 		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
-		return (
-			pull.state === "OPEN" &&
+		return pull.state === "OPEN" &&
 			string(pull.headRefOid) === entry.approved &&
 			request !== null &&
 			string(request.enabledAt) === entry.enabledAt &&
-			!isHeld(pull) &&
-			!isFork(pull, this.name) &&
-			(await this.uncleared(entry)) === null
-		);
+			!isHeld(pull)
+			? pull
+			: null;
 	}
 
 	/** `candidate` committed again with a fresh date, the same trees on the same base, so its push fires a new run. */
@@ -1315,13 +1346,7 @@ export async function ownPass(
 		throw new Error(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
-	const disarm = async (item: Ejection) => {
-		// An ejection ends a paused pick, which any arm would otherwise continue.
-		const paused = requeuedHeads(state, item.number);
-		if (paused?.paused) endPick(state, item.number, paused.pick);
-		if (await eject(github, plan, item)) own.lines.push(`ejected ${item.number} ${item.reason}`);
-	};
-	for (const item of plan.eject) await disarm(item);
+	for (const item of plan.eject) await own.disarm(plan, item);
 	const held = new Set<number>();
 	for (const entry of plan.queue) {
 		if (own.ended.has(entry.number)) continue;
@@ -1343,14 +1368,7 @@ export async function ownPass(
 			reason = "merge_refused";
 			detail = `it syncs release branches, so it lands only as a merge commit, but ${sync}`;
 		}
-		await disarm(ejection(entry, reason, detail));
-		own.ended.add(entry.number);
-		await own.show(entry.number, entry.head, {
-			status: "completed",
-			conclusion: "failure",
-			title: "Removed from the queue",
-			summary: fork ? "Fork pull requests cannot use the private runner." : detail,
-		});
+		await own.refuse(plan, entry, reason, detail, fork ? "Fork pull requests cannot use the private runner." : detail);
 	}
 	/** The live pick `member` was tested as, unless it ended or is held. */
 	const standing = ({ entry }: Member) =>
@@ -1483,7 +1501,17 @@ export async function ownPass(
 		}
 	}
 
-	await own.triage(plan, plan.waiting ?? []);
+	// A landing moved the base, so the next pass checks the rest against the one it reads.
+	if (!own.settled) {
+		const building = new Set(own.data.active?.members.map(({ entry }) => entry.number));
+		const unbuilt = plan.queue.filter(
+			({ number }) => !building.has(number) && !held.has(number) && !own.ended.has(number),
+		);
+		await own.preflight(plan, [
+			...unbuilt.map((entry) => ({ entry, pending: [], approval: false })),
+			...(plan.waiting ?? []),
+		]);
+	}
 
 	const open = new Set<number>();
 	const current = own.data.active;

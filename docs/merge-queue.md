@@ -74,6 +74,44 @@ the pass loudly; a revision whose `quest.toml` does not parse, a job log
 GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
 
+## Alerts
+
+`--alert-url <url>` posts a JSON alert for each failure an agent should pick
+up, with the bearer token in `QUEST_ALERT_TOKEN` or the `alert-token` systemd
+credential:
+
+- A PR left the queue and no repair resolved it: `merge_conflict`,
+  `failed_checks`, `checks_timed_out`, `caused_by` or `unanswered_signal`. A
+  requeue, a person's removal, a hold or a missing review sends none.
+- The watcher opened a quest for a red suite or a landing `regression`, or
+  found one landed that it had not alerted on. New failures on it alert again.
+
+```json
+{
+  "source": "queue",
+  "key": "queue:owner/repo:12",
+  "title": "owner/repo#12 dropped from the merge queue: failed_checks",
+  "repo": "owner/repo",
+  "body": "why, the failing jobs, steps and units, and the end of the log",
+  "url": "https://github.com/owner/repo/pull/12",
+  "ref": "main",
+  "event": "failed_checks"
+}
+```
+
+| `source` | `key` | `event` |
+| --- | --- | --- |
+| `queue` | `queue:<owner/repo>:<pr>` | the drop's reason |
+| `red_suite` | `ci:<owner/repo>:<workflow name>:<ref>`, as for that run's own CI alert | `schedule` |
+| `landing_check` | `landing:<owner/repo>:<check>:<sha>` | `push` |
+
+Keys lowercase the repository; `ref` is the base branch. `body` can quote logs
+and PR text, so treat it as untrusted. The receiver acknowledges with `200` or
+`201` and a JSON `{action, threadId}`. The queue never waits for it: anything
+else is logged and retried for about an hour, then dropped. `alerts.json` in
+the state directory remembers each alert for two weeks, so a restart repeats
+none.
+
 ## Regenerated files
 
 A repository whose files a command derives from the rest of its tree, such as
@@ -250,6 +288,11 @@ nothing and keeps affected picks waiting. On the candidate tip itself, every
 required check other than `quest land` — candidate-only and PR-head alike —
 still must conclude `success` from its pinned App on that exact tip before the
 base advances.
+
+Each pass checks picks waiting behind a build or on their own checks, once per
+arming, head and base, so a hopeless one leaves the queue without waiting its
+turn: one that conflicts with the base is dropped, and one with a malformed
+`## Caused by` line is ejected.
 
 Before building an unheld pick, the watcher checks its `## Caused by` lines.
 A line that names a culprit needs a recognized finder. After `found by reviewer`,

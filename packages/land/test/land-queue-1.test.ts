@@ -13,6 +13,7 @@ import { GitHub, memoryResponseCache } from "../../github/src/client";
 import { gitAuthentication } from "../../github/src/git-auth";
 import { pin, QUEUE_CHECK } from "../../github/src/land";
 import { MergeWorktree } from "../src/land";
+import { type Alert, Alerts } from "../src/land-alerts";
 import { queueReporter } from "../src/land-events";
 import { authenticatedRead } from "../src/land-git";
 import { activeBuildChanged, LOST_PUSH_GRACE, LOST_PUSH_RETRIES, ownPass } from "../src/land-queue";
@@ -690,6 +691,81 @@ describe("the watcher's own queue", () => {
 		pick.autoMerge = { enabledAt: "2026-10-26T00:01:00Z", commitBody: pin(again) };
 		expect(await pass()).toEqual(["waiting 1"]);
 		expect(pick.merged).toBeFalsy();
+	});
+
+	test("a pick armed behind a build is dropped for a conflict with the base, or ejected for its culprit line, before that build ends", async () => {
+		const { forge, queue, pass } = setup();
+		forge.pull("Building", { "one.txt": "1\n" });
+		forge.pull("Clash", { "code.txt": "one\nII\nthree\n" });
+		forge.pull(
+			"Malformed",
+			{ "three.txt": "3\n" },
+			{ pull: { runs: [], body: "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by check)" } },
+		);
+		forge.pull("Unapproved", { "code.txt": "one\nIV\nthree\n" }, { pull: { review: "REVIEW_REQUIRED" } });
+		forge.pull("Clean", { "five.txt": "5\n" });
+		forge.advance({ "code.txt": "one\n2\nthree\n" });
+		const lines = await pass();
+		expect(lines.slice(0, 4)).toEqual(["building 1", "ejected 3", "removed 2", "removed 4"]);
+		// Recovery reads its records in directory order.
+		expect(lines.slice(4).sort()).toEqual(["handback 2", "handback 4"]);
+		expect(readRemoval(queue.state, 2)!.reason).toBe("merge_conflict");
+		expect(forge.comment(3)).toContain("<!-- quest land: caused_by -->");
+		expect(members(forge)).toEqual([1]);
+		expect(shown(forge)[5]).toBe("queued Position 1 of 1");
+		// Nothing is checked again on the same base.
+		expect(await pass()).toEqual([]);
+		// The landing moves the base under the clean pick, which builds next.
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(await pass()).toEqual(["building 5"]);
+	});
+
+	test("alerts once for each drop no repair resolves, never holding up the queue", async () => {
+		const posts: { headers: Headers; alert: Alert }[] = [];
+		const { forge, queue, pass } = setup();
+		const alerts = (fetch: (init?: RequestInit) => Promise<Response>) =>
+			new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, queue.state, {
+				fetch: ((_: unknown, init?: RequestInit) => fetch(init)) as typeof globalThis.fetch,
+				now: () => 0,
+				warn: () => {},
+			});
+		// A receiver that never answers holds nothing up.
+		let answer = () => {};
+		queue.alerts = alerts(async (init) => {
+			posts.push({ headers: new Headers(init?.headers), alert: JSON.parse(String(init?.body)) });
+			await new Promise<void>((resolve) => {
+				answer = resolve;
+			});
+			return Response.json({ action: "started", threadId: "t" }, { status: 201 });
+		});
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		forge.pull(
+			"Two",
+			{ "two.txt": "2\n" },
+			{ pull: { body: "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by check)" } },
+		);
+		forge.pull("Three", { "three.txt": "3\n" });
+		expect(await pass()).toEqual(["ejected 2", "building 1"]);
+		report(forge, "FAILURE", "quest: test:packages/land failed\n");
+		expect(await pass()).toEqual(["removed 1", "building 3", "handback 1"]);
+		expect(posts.map(({ alert }) => [alert.key, alert.event])).toEqual([
+			["queue:upstream/project:2", "caused_by"],
+			["queue:upstream/project:1", "failed_checks"],
+		]);
+		const [, { headers, alert }] = posts as [unknown, (typeof posts)[0]];
+		expect(headers.get("authorization")).toBe("Bearer secret");
+		expect(Object.keys(alert).sort()).toEqual(["body", "event", "key", "ref", "repo", "source", "title", "url"]);
+		expect(alert).toMatchObject({ source: "queue", repo: "upstream/project", ref: "main" });
+		expect(alert.url).toEndWith("/pull/1");
+		expect(alert.body).toContain(one.head!);
+		expect(alert.body).toContain("- Queue / Build at step Test, failing test:packages/land: https://");
+		answer();
+		// A person's withdrawal is no failure to fix.
+		forge.repo.pulls[2]!.landing = false;
+		delete forge.repo.pulls[2]!.autoMerge;
+		expect(await pass()).toEqual(["left 3"]);
+		expect(posts).toHaveLength(2);
 	});
 
 	test("a waiting pick that conflicts only with a pick ahead of it, not the base, keeps waiting", async () => {

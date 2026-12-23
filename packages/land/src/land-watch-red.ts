@@ -92,6 +92,8 @@ export interface Filing {
 export interface RedFiling extends Filing {
 	/** The `quest.toml` test. */
 	suite: string;
+	/** The scheduled run that last filed it; absent on a filing an older watcher left open. */
+	run?: { workflow: string; url: string };
 }
 
 /** The watcher's red-suite state, in `red.json`. */
@@ -123,6 +125,18 @@ export function saveRed(state: string, red: RedState): void {
 	save(redPath(state), red);
 }
 
+/** The unit a log line reports failed, `quest: <unit> failed`, and what the line says after it. */
+function failedUnit(line: string): { unit: string; rest: string } | undefined {
+	const match = /^quest:\s+(?:ran\s+)?([a-zA-Z0-9._:@/-]+)\s+(?:failed\b|\([^)]*,\s*failed\)$)(.*)$/.exec(line);
+	// `quest: 2 failed, 1 passed` is the run's summary, not a unit.
+	return match && !/^\d+$/.test(match[1]!) ? { unit: match[1]!, rest: match[2]! } : undefined;
+}
+
+/** Each unit `log`, one job's, reports failed, once each in order. */
+export const failedUnits = (log: string): string[] => [
+	...new Set(log.split("\n").flatMap((line) => failedUnit(line.trimEnd())?.unit ?? [])),
+];
+
 /** A run whose failure means it cannot be filed: logged once, and the attempt is not read again. */
 class Unfiled extends Error {}
 
@@ -148,12 +162,11 @@ export function redSuites(
 	};
 	for (const raw of log.split("\n")) {
 		const line = raw.trimEnd();
-		const quest = /^quest:\s+(?:ran\s+)?([a-zA-Z0-9._:@/-]+)\s+(?:failed\b|\([^)]*,\s*failed\)$)(.*)$/.exec(line);
-		// `quest: 2 failed, 1 passed` is the run's summary, not a unit.
-		if (quest && !/^\d+$/.test(quest[1]!)) {
-			const unit = quest[1]!;
+		const reported = failedUnit(line);
+		if (reported) {
+			const { unit, rest } = reported;
 			add(failed, unit, unit);
-			const junit = /records failed testcases:\s*(.+)$/.exec(quest[2]!);
+			const junit = /records failed testcases:\s*(.+)$/.exec(rest);
 			for (const name of junit ? junit[1]!.matchAll(/"((?:[^"\\]|\\.)*)"/g) : [])
 				add(tests, unit, signature(JSON.parse(`"${name[1]}"`) as string));
 			continue;
@@ -322,10 +335,18 @@ export async function scanRed(
 			const failing = await failingSuites(github, repository, context, run);
 			if (failing.unknown.length) output.push(`red unattributed ${url}: ${failing.unknown.join(", ")}`);
 			if (milestone === null && failing.suites.size > 0) throw new Unfiled("the base keeps no milestone under quest/");
+			// The run's own `name` is its expanded `run-name`, which can differ from run to run. A deleted workflow has none.
+			const named =
+				failing.suites.size > 0
+					? await github.request(`/repos/${repository}/actions/workflows/${Number(run.workflow_id)}`, { allow: [404] })
+					: undefined;
+			const workflow = named?.ok ? string(((await named.json()) as ObjectValue).name) : string(run.name);
 			for (const [suite, { failures, seen }] of failing.suites) {
 				try {
 					const line = await fileSuite(red, base, context.root, milestone!, suite, failures, seen, open);
-					if (line) output.push(line);
+					if (line === undefined) continue;
+					red.filings.find((filing) => filing.suite === suite)!.run = { workflow, url };
+					output.push(line);
 				} catch (error) {
 					if (!(error instanceof Unfiled)) throw error;
 					output.push(`red unfiled ${url}: ${error.message}`);

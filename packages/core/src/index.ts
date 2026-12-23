@@ -38,8 +38,11 @@ export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel
 export {
 	parseQueue,
 	QUEUE_EVENT_LIMIT,
+	QUEUE_FAILURE_LIMIT,
+	QUEUE_NAME_LIMIT,
 	QUEUE_REASON_LIMIT,
 	type QueueEvent,
+	type QueueFailure,
 	type QueueSnapshot,
 	type QueueUpload,
 } from "@kixel-ai/quest-protocol/queue";

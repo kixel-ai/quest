@@ -4,9 +4,10 @@ import { check as checkDocs, parse as parseDoc } from "../../core/src";
 import { parseQuestManifest } from "../../core/src/manifest";
 import { EJECTED } from "../../github/src/land";
 import { bodyDigest, reviewTarget } from "../../github/src/review-trust";
+import { type Alert, Alerts } from "../src/land-alerts";
 import { carriedBy, jobsSection } from "../src/land-publish";
 import { parseLandingReport, readLanding } from "../src/land-watch-landing";
-import { parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
+import { failedUnits, parseRedQuest, readRed, redQuest, redSuites, updateRedQuest } from "../src/land-watch-red";
 
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
@@ -35,6 +36,20 @@ import { clip, runnerFailure } from "../src/land-watch-flaky";
 import { REPOSITORY as FORGE_REPOSITORY, queued, queueSetup, report } from "./land-shared";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
+
+/** The watcher's alerts kept in `state`, and each one a receiver acknowledged. */
+function recordAlerts(state: string): { alerts: Alerts; posted: Alert[] } {
+	const posted: Alert[] = [];
+	const alerts = new Alerts({ url: "https://alerts.example/alerts", token: "secret" }, state, {
+		now: () => 0,
+		warn: () => {},
+		fetch: (async (_input, init) => {
+			posted.push(JSON.parse(String(init?.body)));
+			return Response.json({ action: "started", threadId: "t" });
+		}) as typeof fetch,
+	});
+	return { alerts, posted };
+}
 
 const BASE = "b".repeat(40);
 /** The base the merge group was built on, which its branch names. */
@@ -522,6 +537,7 @@ function deps(world: World): GitHubDependencies {
 				}
 				throw new Error(`unexpected query: ${query}`);
 			}
+			if (path === "/repos/upstream/project/actions/workflows/1") return Response.json({ name: "Nightly" });
 			if (path === "/repos/upstream/project/actions/runs") {
 				if (world.runsStatus !== undefined) return new Response("unavailable", { status: world.runsStatus });
 				const event = url.searchParams.get("event");
@@ -878,7 +894,13 @@ test("a removal whose enqueued head GitHub has not listed waits, then ends the p
 	expect(github.comments[6]).toBeUndefined();
 	expect(readRemoval(state, 6)).toBeUndefined();
 	github.now = Date.parse(at(14));
-	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 6 failed_checks unknown"]);
+	const { alerts, posted } = recordAlerts(state);
+	const context: Recovery = { root: state, read: readRemote, token: async () => "token", alerts };
+	// The context's repository-less root fails the later quest scans alone.
+	expect((await watchPass(REPOSITORY, { state }, deps(github), context))[0]).toBe("removed 6 failed_checks unknown");
+	// No repair is tried, so it alerts at once.
+	expect(posted.map(({ key, event }) => [key, event])).toEqual([["queue:upstream/project:6", "failed_checks"]]);
+	expect(posted[0]!.body).toContain("FAIL queue.test.ts");
 	expect(github.comments[6][0].body).toContain("cannot tell which head entered the queue");
 	expect(readRemoval(state, 6)!.failure).toBeUndefined();
 });
@@ -1141,9 +1163,16 @@ test("a queued or armed pick that draws a required reviewer's finding leaves the
 		},
 	]);
 	github.now = Date.parse(at(4));
-	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([
+	const { alerts, posted } = recordAlerts(state);
+	const context: Recovery = { root: state, read: readRemote, token: async () => "token", alerts };
+	// The context's repository-less root fails the later quest scans alone.
+	expect((await watchPass(REPOSITORY, { state }, deps(github), context)).slice(0, 2)).toEqual([
 		`dequeued 30 ${HEAD} 1 signals`,
 		`disarmed 31 ${HEAD} 1 signals`,
+	]);
+	expect(posted.map(({ key, event }) => [key, event])).toEqual([
+		["queue:upstream/project:30", "unanswered_signal"],
+		["queue:upstream/project:31", "unanswered_signal"],
 	]);
 	// The dequeue disarmed #30 already, which still gets its comment.
 	expect(github.mutations).toEqual(["dequeuePullRequest 30", "disablePullRequestAutoMerge 31"]);
@@ -2577,6 +2606,7 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 		"quest: ran unit:packages/cache (miss, failed)",
 		"quest: 1 failed",
 	].join("\n");
+	expect(failedUnits(log)).toEqual(["unit:packages/core", "bench", "soak", "gone", "unit:packages/cache"]);
 	expect(redSuites(log, parsed.manifest)).toEqual({
 		suites: new Map([
 			["unit", ["queue > drops a stale head", "queue > keeps order", "unit:packages/cache", "unit:packages/core"]],
@@ -2655,6 +2685,8 @@ describe("the watcher's red suites", () => {
 			}),
 			{ ...scheduled(11, base, {}), conclusion: "cancelled" },
 		);
+		const { alerts, posted } = recordAlerts(state);
+		context.alerts = alerts;
 		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
 		github.runs.pop();
 		const pull = github.pulls.find((item) => item.number === 2)!;
@@ -2684,10 +2716,24 @@ describe("the watcher's red suites", () => {
 		github.runs[github.runs.length - 1] = scheduled(11, base, { "windows / arm64": red("render") }, 2);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		expect(github.pulls).toHaveLength(2);
+		// The run's own CI alert has this key.
+		expect(posted).toEqual([
+			{
+				source: "red_suite",
+				key: "ci:upstream/project:Nightly:main",
+				title: "upstream/project: file the red suite unit",
+				repo: "upstream/project",
+				body: expect.stringContaining("- `render`\n- `unit:packages/core`"),
+				url: "https://github.com/upstream/project/actions/runs/10",
+				ref: "main",
+				event: "schedule",
+			},
+		]);
 
 		// A new failing test updates the open filing's pull request in place, which a push takes out of the queue.
 		pull.queued = undefined;
-		github.runs.push(scheduled(12, base, { "windows / x64": red("render", "resize") }));
+		// A run's name is its expanded `run-name`, not its workflow's.
+		github.runs.push({ ...scheduled(12, base, { "windows / x64": red("render", "resize") }), name: "Nightly #12" });
 		const updated = await watchPass(REPOSITORY, { state }, deps(github), context);
 		const next = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);
 		expect(updated).toEqual([`red update unit ${next}: resize`, "red filed unit 2"]);
@@ -2697,6 +2743,16 @@ describe("the watcher's red suites", () => {
 		);
 		expect(github.pulls).toHaveLength(2);
 		expect(github.mutations).toEqual([`enqueuePullRequest 2 ${head}`, `enqueuePullRequest 2 ${next}`]);
+		expect(posted.slice(1).map(({ key, url, body }) => [key, url, body.includes("`resize`")])).toEqual([
+			["ci:upstream/project:Nightly:main", "https://github.com/upstream/project/actions/runs/12", true],
+		]);
+		// It lands, after a restart: its opening was already said.
+		git(repo.origin, "update-ref", "refs/heads/main", next);
+		const restarted = recordAlerts(state);
+		context.alerts = restarted.alerts;
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(readRed(state).filings).toEqual([]);
+		expect(restarted.posted).toEqual([]);
 	});
 
 	test("a landed red quest is updated by a new filing, a green run deletes nothing, and a deleted one is not refiled from a handled attempt", async () => {
@@ -2903,7 +2959,18 @@ describe("the watcher's landing checks", () => {
 			// Another workflow's push run is not the check's.
 			{ ...pushed(15, sha("f"), report(sha("f"), "regression")), path: ".github/workflows/other.yml" },
 		);
+		const { alerts, posted } = recordAlerts(state);
+		context.alerts = alerts;
 		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
+		// Only a regression alerts: a landing nothing measured may be fine.
+		expect(posted.map(({ source, key, url, event }) => [source, key, url, event])).toEqual([
+			[
+				"landing_check",
+				`landing:upstream/project:kuic:${sha("b")}`,
+				"https://github.com/upstream/project/actions/runs/11",
+				"push",
+			],
+		]);
 		const regression = github.pulls.find((item) => item.number === 2)!;
 		const failure = github.pulls.find((item) => item.number === 3)!;
 		expect(regression.branch).toMatch(/^quest-land\/landing-kuic-[0-9a-f]{12}$/);

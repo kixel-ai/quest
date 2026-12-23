@@ -118,6 +118,7 @@ export interface Ejection {
 	id: string;
 	number: number;
 	url: string;
+	head: string;
 	enabledAt: string;
 	reason: Reason;
 	/** Why, for the PR's comment. */
@@ -831,7 +832,8 @@ export const BOT = {
 
 /** Remove `entry` from the queue for `reason`. */
 export function ejection(entry: Entry, reason: Reason, detail: string): Ejection {
-	return { id: entry.id, number: entry.number, url: entry.url, enabledAt: entry.enabledAt, reason, detail };
+	const { id, number, url, head, enabledAt } = entry;
+	return { id, number, url, head, enabledAt, reason, detail };
 }
 
 /**

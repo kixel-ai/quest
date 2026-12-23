@@ -6,6 +6,8 @@ import {
 	parseCi,
 	parseQueue,
 	QUEUE_EVENT_LIMIT,
+	QUEUE_FAILURE_LIMIT,
+	QUEUE_NAME_LIMIT,
 	QUEUE_REASON_LIMIT,
 } from "../packages/core/src";
 
@@ -39,6 +41,20 @@ test("parseQueue keeps a post exactly and refuses one past its bounds, with an u
 	expect(queue([event(), event({ reason: "again" })])).toThrow(/twice/);
 	expect(queue([event(), event({ repository: "kixel-ai/other", number: 8 })])).toThrow(/more than one repository/);
 	expect(() => parseQueue({ events: [event()] })).toThrow(/repository ID/);
+});
+
+test("parseQueue keeps a dropped event's failing jobs and refuses them on another state or past their bounds", () => {
+	const job = { workflow: "Queue", job: "Build", step: "just gate", units: ["test:packages/land"] };
+	const dropped = (failures: unknown) => () =>
+		parseQueue({ repositoryId: 7, events: [event({ state: "dropped", failures })] });
+	const failures = [job, { ...job, step: null, units: [] }, { ...job, job: "x".repeat(QUEUE_NAME_LIMIT) }];
+	expect(dropped(failures)().events[0]!.failures).toEqual(failures);
+	expect(() => parseQueue({ repositoryId: 7, events: [event({ failures })] })).toThrow(/without state dropped/);
+	expect(dropped(Array(QUEUE_FAILURE_LIMIT + 1).fill(job))).toThrow(/more than/);
+	expect(dropped([{ ...job, units: Array(QUEUE_FAILURE_LIMIT + 1).fill("a") }])).toThrow(/more than/);
+	expect(dropped([{ ...job, units: ["x".repeat(QUEUE_NAME_LIMIT + 1)] }])).toThrow(/longer than/);
+	expect(dropped([{ ...job, log: "x" }])).toThrow(/unknown field log/);
+	expect(dropped("Build")).toThrow(/failing jobs/);
 });
 
 const run = (fields: Record<string, unknown> = {}) => ({
