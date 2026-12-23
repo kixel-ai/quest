@@ -993,7 +993,8 @@ export function gateSnapshot(limits: Limits, host: Host) {
  * LIGHT_MS, and a light caller needs only its own memory, so it never waits behind a head waiting for memory and holds
  * back a head waiting for memory at most LIGHT_MS. The head of the queue with nothing heavy running, and a priority
  * caller, need at most one command's memory; with nothing gated running at all, that head needs none where
- * `host.idleFloor` is false. Every other caller also waits on memory pressure or sustained CPU stalls.
+ * `host.idleFloor` is false. Every other caller also waits on memory pressure, and all but a light one on sustained CPU
+ * stalls: holding a command of at most LIGHT_CPU for under LIGHT_MS costs it more than it frees.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
@@ -1104,7 +1105,7 @@ export async function admit(
 			if (available - ramp - unfilled < need) reason = "memory";
 			else if (lane !== "priority" && !head) {
 				if (host.pressure() >= PRESSURE) reason = "memory";
-				else if (cpuStarved(host.cpuPressure())) reason = "load";
+				else if (lane !== "light" && cpuStarved(host.cpuPressure())) reason = "load";
 			}
 		}
 		if (reason === null) {

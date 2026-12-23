@@ -2987,14 +2987,20 @@ test("gate admit waits for coordinator admission without launching a process", a
 	}
 });
 
-test("CPU pressure delays queue and light lanes until a poll, preserving priority and idle progress", async () => {
+test("CPU pressure delays only the queue lane until a poll, preserving light, priority and idle progress", async () => {
 	const state = { now: 0, memory: Infinity };
 	const host = testHost(tempDir(), state);
 	const limits = { cpu: 128, memory: 64 * GiB };
 	host.cpuPressure = () => (state.now === 0 ? { avg10: 42.9, avg60: 16.5 } : null);
 	expect(await atOnce(limits, host, { charge: { ...unit, cpu: 38.63 } })).toBe("started");
 	expect(await atOnce(limits, host, { lane: "priority" })).toBe("started");
-	expect(await atOnce(limits, host, { lane: "light", charge: unit })).toBe("load");
+	// Another heavy caller waits, while a light one passes it but still heeds memory pressure and headroom.
+	expect(await atOnce(limits, host, { charge: unit })).toBe("load");
+	const light = { lane: "light" as const, charge: unit };
+	const pressed = { ...host, pressure: () => PRESSURE };
+	expect(await atOnce(limits, pressed, light)).toBe("memory");
+	expect(await atOnce(limits, { ...host, memory: () => 0 }, light)).toBe("memory");
+	expect(await atOnce(limits, host, light)).toBe("started");
 	const events: string[] = [];
 	host.sleep = async (ms, _, version) => {
 		expect(version).toBeUndefined();

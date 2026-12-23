@@ -94,8 +94,8 @@ running, that head starts whatever memory `vm_stat` reports, since macOS compres
 processes, and a busy Mac's reading would otherwise stall it. On Linux, every other
 command also waits while memory pressure, the PSI `some avg10` of the host or of
 the `background.slice`, is 10% or more, since charges are estimates.
-Those commands and new agents also wait when Linux CPU PSI `some avg10` and
-`avg60` are both at least 15%. Each window uses the higher of the host and
+Those commands, except light ones (see below), and new agents also wait when
+Linux CPU PSI `some avg10` and `avg60` are both at least 15%. Each window uses the higher of the host and
 background slice readings. This catches contention outside the gate, ignores
 short spikes that leave the minute average low, and resumes as soon as either
 average drops below 15%. Without PSI the gate skips this check. A command
@@ -145,7 +145,8 @@ the CPU budget beside every running command's, and the head of the queue must no
 beside the running commands that are not light.
 A head that would fit the CPU budget waits at most for the light commands
 already running, which end within 10 seconds, and no new one starts ahead of
-it. A light command still waits for available memory of its own working set,
+it. Once a light command has room in the CPU budget, CPU pressure does not hold
+it, since waiting would cost it more than it frees. It still waits on memory pressure and for available memory of its own working set,
 though not for those of commands ranked ahead of it, so a head waiting for
 memory may see light commands start ahead of it, each holding back its memory
 for 10 seconds. A light command's charge counts against everyone else's while
