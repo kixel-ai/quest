@@ -281,3 +281,17 @@ test("coordinators own open writer PRs and avoid shared-worktree/narrow-runtimeM
 	expect(run).toContain("Never skip `starter-hold` on a draft your own delegate finished");
 	expect(skill("iterate")!.body).toContain("--takeover");
 });
+
+test("afk settles reversible engineering choices via quest advise without holding for quest-back", () => {
+	const afk = skill("afk")!.body;
+	expect(afk).toMatch(
+		/run `quest advise` on close reversible choices[^\n]*outside the named `AFK \(unsure\)` classes[^\n]*- AFK: Advisor: <verdict>/,
+	);
+	expect(afk).toMatch(
+		/unsettled drafted `quest-plan\/\*` \/ `quest-import\/\*` PRs[^\n]*run `quest advise` once[^\n]*holding unsettled `quest-plan\/\*` \/ `quest-import\/\*` PRs[^\n]*per Merge picks/,
+	);
+	const advice = skill("advice")!.body;
+	expect(advice).toContain("`/quest-afk` stress-testing unsettled drafted `quest-plan/*` / `quest-import/*` PRs");
+	expect(advice).toContain("hold unsettled `quest-plan/*` / `quest-import/*` PRs");
+	expect(advice).toContain("interactive `quest-plan/*`, `quest-import/*` PRs");
+});
