@@ -233,6 +233,22 @@ function cgroupStat(group: string, key: string): number {
 	}
 }
 
+/**
+ * Clean file-backed page cache in cgroup `group`, reclaimable without swapping:
+ * active and inactive file pages less dirty and writeback pages. Excludes
+ * `shmem`/tmpfs, which Linux cgroup v2 omits from `active_file` and `inactive_file`.
+ */
+function reclaimableFileCache(group: string): number {
+	try {
+		const stat = readFileSync(join(group, "memory.stat"), "utf8");
+		const read = (key: string) => Number(stat.match(new RegExp(`^${key} (\\d+)$`, "m"))?.[1] ?? 0);
+		return Math.max(0, read("active_file") + read("inactive_file") - read("file_dirty") - read("file_writeback"));
+	} catch (error) {
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return 0;
+		throw error;
+	}
+}
+
 /** The user manager's slice that gate scopes run in (see `background`). */
 const BACKGROUND_SLICE = "background.slice";
 
@@ -318,9 +334,11 @@ export function linuxMemory({
 					}
 					const current = Number(readFileSync(join(group, "memory.current"), "utf8").trim());
 					if (!Number.isFinite(current) || current < 0) throw new Error("gate cannot read Linux cgroup memory usage");
-					// Usage includes inactive file cache, which the kernel reclaims without
-					// swapping; subtract it, as container runtimes do for their working set.
-					const used = Math.max(0, current - cgroupStat(group, "inactive_file"));
+					// Usage includes clean file-backed page cache (active and inactive),
+					// which the kernel reclaims without swapping; subtract it (less dirty/
+					// writeback pages, and leaving shmem/tmpfs charged) so cold or active
+					// build reads do not falsely block admission while PSI guards thrashing.
+					const used = Math.max(0, current - reclaimableFileCache(group));
 					total = Math.min(total, limit);
 					available = Math.min(available, Math.max(0, limit - used));
 					own ||= group === start;
@@ -1283,8 +1301,10 @@ function background(unit: string, enclosing: string | null, tmpfs: number | unde
 const SAMPLE_MS = 500;
 
 /**
- * The working set of the cgroup `group`: its memory less inactive file cache, which the kernel reclaims without
- * swapping, as container runtimes count it. Undefined once the cgroup is gone or without a memory controller.
+ * The working set of the cgroup `group`: its memory less clean file-backed page cache
+ * (`active_file + inactive_file - file_dirty - file_writeback`), which the kernel reclaims
+ * without swapping while keeping `anon`, `shmem`/tmpfs, kernel/slab, and dirty pages charged.
+ * Undefined once the cgroup is gone or without a memory controller.
  */
 export function workingSet(group: string): number | undefined {
 	let current: number;
@@ -1295,7 +1315,7 @@ export function workingSet(group: string): number | undefined {
 		throw error;
 	}
 	if (!Number.isFinite(current) || current < 0) throw new Error(`gate cannot read ${group}'s memory usage`);
-	return Math.max(0, current - cgroupStat(group, "inactive_file"));
+	return Math.max(0, current - reclaimableFileCache(group));
 }
 
 /**

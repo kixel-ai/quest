@@ -123,7 +123,8 @@ its command starts, its gate is cancelled, or its gate process exits.
 Each outermost gate records what its command used when it succeeded or ran at
 least 10 seconds however it ended: how long it ran from admission to exit, the
 CPUs it kept busy on average, and its peak working set. On Linux in a systemd
-scope that is the scope's memory less its inactive file cache, sampled every
+scope that is the scope's memory less its clean file-backed page cache
+(`active_file + inactive_file - file_dirty - file_writeback`), sampled every
 half second, or its `memory.peak` for a run too short to sample; elsewhere the
 peak the command's owner reports: the Job Object's peak on Windows and the
 largest resident set otherwise. Runs are kept per host, as the ledger is, under

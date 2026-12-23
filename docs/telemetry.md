@@ -275,7 +275,8 @@ without a lookup, and passes with malformed reports or changed inputs carry
 no key. `quest records flush` samples no OS or cache-server metrics.
 Run [`quest host-metrics`](host-metrics.md) separately for live snapshots. A gate run's line also keeps
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
-inactive file cache (null for a run shorter than one sample or without a
+clean file-backed page cache (`active_file + inactive_file - file_dirty - file_writeback`;
+null for a run shorter than one sample or without a
 scope), which stays on this host. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are

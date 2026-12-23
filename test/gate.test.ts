@@ -1043,13 +1043,17 @@ test("Linux memory pressure is the higher of the host's and the background slice
 	expect(() => memoryPressure({ proc, cgroups })).toThrow(/cannot read memory pressure/);
 });
 
-test("a cgroup's working set leaves out its inactive file cache", () => {
+test("a cgroup's working set leaves out its clean file cache while keeping dirty pages and shmem", () => {
 	const group = tempDir();
 	expect(workingSet(join(group, "gone"))).toBeUndefined();
-	writeFileSync(join(group, "memory.current"), `${3 * GiB}\n`);
-	expect(workingSet(group)).toBe(3 * GiB);
-	writeFileSync(join(group, "memory.stat"), `anon ${GiB}\ninactive_file ${2 * GiB}\n`);
-	expect(workingSet(group)).toBe(GiB);
+	writeFileSync(join(group, "memory.current"), `${4 * GiB}\n`);
+	expect(workingSet(group)).toBe(4 * GiB);
+	writeFileSync(
+		join(group, "memory.stat"),
+		`anon ${GiB}\nshmem ${GiB / 2}\nactive_file ${GiB}\ninactive_file ${2 * GiB}\nfile_dirty ${GiB / 2}\nfile_writeback ${GiB / 4}\n`,
+	);
+	// Clean file cache is 3 GiB - 0.75 GiB = 2.25 GiB, leaving 1.75 GiB charged (anon + shmem + dirty/writeback).
+	expect(workingSet(group)).toBe(4 * GiB - (2 * GiB + GiB / 4));
 	writeFileSync(join(group, "memory.current"), "max\n");
 	expect(() => workingSet(group)).toThrow(/memory usage/);
 });
@@ -1098,10 +1102,13 @@ test("Linux memory counts reclaimable cache and bounds container headroom", () =
 	writeFileSync(join(container, limit), String(8 * GiB));
 	writeFileSync(join(container, usage), String(8 * GiB - GiB / 4));
 	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 8 * GiB, available: GiB / 4 });
-	// Inactive file cache inside the budget is reclaimable, so it counts as available.
-	writeFileSync(join(container, "memory.stat"), `active_file 1\n${cache} ${6 * GiB}\nanon 2\n`);
-	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 8 * GiB, available: 6 * GiB + GiB / 4 });
-	writeFileSync(join(container, "memory.stat"), `${cache} 0\n`);
+	// Clean active and inactive file cache inside the budget is reclaimable, while dirty/writeback stays charged.
+	writeFileSync(
+		join(container, "memory.stat"),
+		`active_file ${2 * GiB}\n${cache} ${4 * GiB}\nfile_dirty ${GiB / 2}\nfile_writeback ${GiB / 4}\nshmem ${GiB}\nanon 2\n`,
+	);
+	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 8 * GiB, available: 5 * GiB + GiB / 2 });
+	writeFileSync(join(container, "memory.stat"), `${cache} 0\nactive_file 0\n`);
 	writeFileSync(join(container, usage), String(9 * GiB));
 	expect(linuxMemory({ proc, cgroups }).available).toBe(0);
 });
@@ -1153,10 +1160,10 @@ test("Linux memory counts the background slice's headroom wherever the caller ru
 	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice })).toEqual({ total: 32 * GiB, available: 2 * GiB });
 	// A command that runs outside the slice, as on the process-group fallback, is not held by it.
 	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 64 * GiB, available: 24 * GiB });
-	// Its inactive file cache is reclaimable, so it counts as free.
-	writeFileSync(join(slice, "memory.stat"), `inactive_file ${10 * GiB}\n`);
+	// Its clean active and inactive file cache is reclaimable, so it counts as free.
+	writeFileSync(join(slice, "memory.stat"), `active_file ${4 * GiB}\ninactive_file ${6 * GiB}\n`);
 	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available).toBe(12 * GiB);
-	writeFileSync(join(slice, "memory.stat"), "inactive_file 0\n");
+	writeFileSync(join(slice, "memory.stat"), "active_file 0\ninactive_file 0\n");
 	writeFileSync(join(slice, "memory.max"), String(30 * GiB));
 	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available).toBe(0);
 	// Another user's slice, or none yet, is not this caller's.
