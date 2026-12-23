@@ -27,7 +27,7 @@ What to check each milestone:
    - Verify Claude pins map cleanly to Bedrock, Vertex, and Foundry `provider_ids` (file a follow-up issue if any provider lacks the new ID).
    - Refresh external benchmark rows (only suites with stated effort and cost/task) if comparing a new model generation against the PR frontier.
 3. **Sandbox check:**
-   - `just review-sandbox` is ready for weekly and CLI-upgrade host timers, whose deployment is tracked in [host configuration](https://github.com/kixel-ai/dotfiles/issues/758). It does not cover Claude until [its checks pass](/quest/m1/review-sandbox-schedule.md). Run `just review-sandbox` through `quest gate` here whenever bumping a pinned model ID or checking a new CLI (rechecking [openai/codex#49333](https://github.com/openai/codex/issues/49333), print-mode `statusLine`, and Codex worktree hooks).
+   - `just review-sandbox` is ready for weekly and CLI-upgrade host timers, whose deployment is tracked in [host configuration](https://github.com/kixel-ai/dotfiles/issues/758). It covers Claude, Codex, and Antigravity on Linux and macOS. Run `just review-sandbox` through `quest gate` here whenever bumping a pinned model ID or checking a new CLI (rechecking [openai/codex#49333](https://github.com/openai/codex/issues/49333), print-mode `statusLine`, and Codex worktree hooks).
 4. **Recurrence:**
    - The PR that finishes this run creates the next milestone's run carrying forward updated pins, tallies, and check-first notes.
 
@@ -42,4 +42,3 @@ What to check each milestone:
 ## Related
 
 - [Read out M backup writer pilot](/quest/m1/m-backup-writer-readout.md) - M writer A/B readout
-- [Pass review-sandbox's Claude checks](/quest/m1/review-sandbox-schedule.md) - Claude's sandbox checks cannot run yet
