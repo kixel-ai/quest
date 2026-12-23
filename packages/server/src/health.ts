@@ -61,7 +61,11 @@ export interface HealthConfig {
 	/** Streams this deployment never receives, reported as disabled and never degrading. */
 	disabledStreams?: Stream[];
 	redelivery: () => RedeliveryState;
+	/** The deadline each request's queries share, by default {@link TIMEOUT} from its start. */
+	signal?: () => AbortSignal;
 }
+
+const deadline = (config: HealthConfig): AbortSignal => config.signal?.() ?? AbortSignal.timeout(TIMEOUT);
 
 /** Parse `QUEST_EXPECTED_HOSTS`: comma-separated host names. */
 export function expectedHosts(list: string): string[] {
@@ -342,11 +346,11 @@ async function select<T>(
 }
 
 /** Serve `GET /healthz`: 200 while ClickHouse answers the read-only user, else 503, with no details either way. */
-export async function handleHealthz(request: Request, readonly: Connection): Promise<Response> {
+export async function handleHealthz(request: Request, readonly: Connection, config: HealthConfig): Promise<Response> {
 	if (request.method !== "GET" && request.method !== "HEAD") return text(405, "use GET", { Allow: "GET, HEAD" });
 	const headers = { "Cache-Control": "no-store" };
 	try {
-		await select(readonly, "SELECT 1", {}, AbortSignal.timeout(TIMEOUT));
+		await select(readonly, "SELECT 1", {}, deadline(config));
 		return text(200, "ok", headers);
 	} catch {
 		return text(503, "unavailable", headers);
@@ -930,7 +934,7 @@ export async function handleHealth(
 	const param = new URL(request.url).searchParams.get("stale");
 	const threshold = param === null ? config.staleMinutes : staleMinutes(param);
 	if (threshold === null) return text(400, `stale is whole minutes from 1 to ${MAX_STALE_MINUTES}`, headers);
-	const signal = AbortSignal.timeout(TIMEOUT);
+	const signal = deadline(config);
 	const at = now();
 	const failed = (error: unknown) => ({
 		ok: false as const,

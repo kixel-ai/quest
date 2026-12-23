@@ -33,6 +33,13 @@ beforeAll(async () => {
 		port: 0,
 		...routes({
 			query: { readonly: clickhouse.reader, tokens: tokenDigests(digest("read")) },
+			// The signal never expires, so a busy host cannot fail a check by outlasting the real deadline.
+			health: {
+				expectedHosts: [],
+				staleMinutes: 120,
+				redelivery: () => ({ status: "unconfigured" }),
+				signal: () => new AbortController().signal,
+			},
 			ingest: {
 				db: clickhouse.db,
 				tokens: ingestTokens(["one", "two", "other"].map((host) => `dev:1@${host}=${digest(host)}`).join(",")),

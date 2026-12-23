@@ -52,7 +52,14 @@ async function reported(config: Partial<HealthConfig> = {}) {
 async function health(config: Partial<HealthConfig> = {}) {
 	const handler = routes({
 		query: { readonly: reader, tokens },
-		health: { expectedHosts: [], staleMinutes: 120, redelivery: () => ({ status: "unconfigured" }), ...config },
+		// The signal never expires, so a busy host cannot fail a check by outlasting the real deadline.
+		health: {
+			expectedHosts: [],
+			staleMinutes: 120,
+			redelivery: () => ({ status: "unconfigured" }),
+			signal: () => new AbortController().signal,
+			...config,
+		},
 		ingest: { db, tokens: [], oidc: null, now: Date.now },
 	});
 	const response = await handler.fetch(

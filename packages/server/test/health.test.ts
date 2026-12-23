@@ -34,6 +34,8 @@ beforeAll(async () => {
 });
 
 const unconfigured = () => ({ status: "unconfigured" }) as const;
+// Never expires, so a busy host cannot fail a check by outlasting the real deadline.
+const signal = () => new AbortController().signal;
 
 const app = (health: Partial<HealthConfig> = {}, connection = readonly) =>
 	routes({
@@ -42,6 +44,7 @@ const app = (health: Partial<HealthConfig> = {}, connection = readonly) =>
 			expectedHosts: [],
 			staleMinutes: 120,
 			redelivery: unconfigured,
+			signal,
 			...health,
 		},
 		ingest: { db, tokens: [], oidc: null, now: Date.now },
@@ -64,6 +67,31 @@ test("/healthz answers ok without authentication, and unavailable with no detail
 	expect(await down.text()).toBe("unavailable\n");
 	// A wrong read-only password is an outage too.
 	expect((await get(app({}, { ...readonly, password: "wrong" }), "/healthz", null)).status).toBe(503);
+});
+
+test("/healthz is unavailable once its deadline expires", async () => {
+	expect((await get(app({ signal: () => AbortSignal.abort() }), "/healthz", null)).status).toBe(503);
+});
+
+test("/api/health reports a query still pending at the deadline, degrading only the checks that alert", async () => {
+	const controller = new AbortController();
+	using hung = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: () => {
+			controller.abort(new Error("deadline reached"));
+			return new Promise<Response>(() => {});
+		},
+	});
+	const connection = { ...readonly, url: `http://127.0.0.1:${hung.port}` };
+	const response = await get(app({ signal: () => controller.signal }, connection), "/api/health");
+	expect(response.status).toBe(503);
+	const { ok, checks } = (await response.json()) as Health;
+	expect(ok).toBe(false);
+	const error = expect.stringContaining("deadline reached");
+	expect(checks.clickhouse).toEqual({ ok: false, error });
+	expect(checks.spendAnomaly).toEqual({ ok: true, error });
+	expect(checks.escapeRate).toEqual({ ok: true, error });
 });
 
 test("/api/health needs a query token", async () => {
@@ -392,7 +420,7 @@ test("the queue threshold applies to time in state, independently of the heartbe
 				headers: { Authorization: `Bearer ${TOKEN}` },
 			}),
 			{ readonly, tokens },
-			{ expectedHosts: [], staleMinutes: 120, queueStallMinutes: 15, redelivery: unconfigured },
+			{ expectedHosts: [], staleMinutes: 120, queueStallMinutes: 15, redelivery: unconfigured, signal },
 			() => at,
 		);
 	expect((await check(now)).status).toBe(200);
@@ -624,6 +652,7 @@ test("spendAnomaly detects 24h spend spikes against the 7d baseline and surfaces
 					staleMinutes: 120,
 					disabledStreams: ["queue_snapshots"],
 					redelivery: unconfigured,
+					signal,
 				},
 				() => at,
 			);

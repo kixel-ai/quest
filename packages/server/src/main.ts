@@ -89,7 +89,7 @@ export function routes(config: Config) {
 	return {
 		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
-			if (path === "/healthz") return handleHealthz(request, config.query.readonly);
+			if (path === "/healthz") return handleHealthz(request, config.query.readonly, health);
 			if (path === "/api/health") return handleHealth(request, config.query, health);
 			if (path === "/webhooks/github") return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
