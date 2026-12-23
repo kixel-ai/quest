@@ -53,7 +53,17 @@ import {
 import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
-import { type Charge, charge, deadline, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
+import {
+	type Charge,
+	charge,
+	deadline,
+	fileRuns,
+	LIGHT_MS,
+	light,
+	type Runs,
+	type Usage,
+	type Work,
+} from "./gate-runs";
 import { privateTmpfs, TMPFS_ENV, type Tmpfs } from "./gate-tmpfs";
 import { stubbed } from "./job";
 
@@ -1758,6 +1768,7 @@ async function gated(
 	});
 	let admitted: { host: Host; id: string; admission: Admission; expires: boolean; at: number } | undefined;
 	let learned: number | undefined;
+	let usable: number | undefined;
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
@@ -1776,6 +1787,7 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
+			usable = limits.memory;
 			// A cache that cannot be read charges the command as cold, and it waits in the queue.
 			const recent = advisory(() => history.read(work)) ?? [];
 			observed.waited = { load: 0, queue: 0, memory: 0 };
@@ -1865,27 +1877,79 @@ async function gated(
 		}
 	}
 	const failed = await held;
-	// A run that succeeded, or took at least LIGHT_MS however it ended, shows what the command uses; a short failure or
-	// cancellation may have stopped before the command's real work.
-	if (history !== undefined && ran !== undefined && ((result === 0 && !cancel.signal.aborted) || ran >= LIGHT_MS)) {
+	if (history !== undefined && ran !== undefined && usable !== undefined) {
 		const cpuMs = observed.resources?.cpuMs ?? observed.cpu ?? null;
 		// A background scope samples its working set, as `memory.peak` counts file cache too, and falls back to that peak for
 		// a run too short to sample; other owners report peaks.
 		const memory = ("peak" in run ? run.peak() : null) ?? observed.resources?.peakMemBytes ?? null;
 		// A run whose use could not be read teaches nothing, so the command keeps the charge it had.
-		if (cpuMs !== null && memory !== null)
-			advisory(() =>
-				history.record(work, {
-					ms: ran!,
-					cpu: ran! > 0 ? cpuMs / ran! : 0,
-					memory,
-					ok: result === 0 && !cancel.signal.aborted,
-				}),
-			);
+		if (cpuMs !== null && memory !== null) {
+			const usage = recordedUsage({
+				result,
+				ran,
+				aborted: cancel.signal.aborted,
+				reason: cancel.signal.reason,
+				cpuMs,
+				memory,
+				usable,
+				oomKills: observed.resources?.oomKills,
+			});
+			if (usage !== null) advisory(() => history.record(work, usage));
+		}
 	}
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;
 	return result;
+}
+
+/**
+ * The share of usable memory a runaway-terminated run (OOM, POSIX SIGKILL, or
+ * gate deadline expiry) may teach as a future memory charge: high enough for
+ * honest heavy retries to learn past coldCharge, while low enough that one
+ * runaway peak cannot head-of-line block the host's gate queue for days.
+ */
+export const RUNAWAY_MEMORY_SHARE = 4;
+
+/**
+ * The usage a finished run records into gate history, or null when it should
+ * not be recorded. Succeeded runs, runs of at least LIGHT_MS, and OOM/SIGKILL
+ * runs all record so light status is revoked and honest retries keep their
+ * measured CPU, while runaway-terminated runs (kernel cgroup OOM, POSIX
+ * SIGKILL such as systemd-oomd, or gate deadline expiry) cap recorded memory
+ * at usable / RUNAWAY_MEMORY_SHARE and never mark ok: true.
+ */
+export function recordedUsage({
+	result,
+	ran,
+	aborted,
+	reason,
+	cpuMs,
+	memory,
+	usable,
+	oomKills,
+	platform = process.platform,
+}: {
+	result: number;
+	ran: number;
+	aborted: boolean;
+	reason: unknown;
+	cpuMs: number;
+	memory: number;
+	usable: number;
+	oomKills?: number | null;
+	platform?: NodeJS.Platform;
+}): Usage | null {
+	const ok = result === 0 && !aborted;
+	const killed = (oomKills ?? 0) > 0 || (platform !== "win32" && result === 128 + constants.signals.SIGKILL);
+	const expired = aborted && reason === EXPIRED;
+	if (!ok && !killed && ran < LIGHT_MS) return null;
+	const cap = Math.floor(usable / RUNAWAY_MEMORY_SHARE);
+	return {
+		ms: ran,
+		cpu: ran > 0 ? cpuMs / ran : 0,
+		memory: killed || expired ? Math.min(memory, cap) : memory,
+		ok: ok && !killed,
+	};
 }
 
 /** What the run cache's `use` returns, or undefined after warning where the cache fails, as on a full disk. */

@@ -120,9 +120,14 @@ command that has waited 10 minutes ranks with `finish` work that arrived then,
 so new work still starts while PR work keeps arriving. A place is freed once
 its command starts, its gate is cancelled, or its gate process exits.
 
-Each outermost gate records what its command used when it succeeded or ran at
-least 10 seconds however it ended: how long it ran from admission to exit, the
-CPUs it kept busy on average, and its peak working set. On Linux in a systemd
+Each outermost gate records what its command used when it succeeded, ran at
+least 10 seconds, or was killed by a kernel cgroup OOM or POSIX `SIGKILL`: how
+long it ran from admission to exit, the CPUs it kept busy on average, and its
+peak working set. Runs that ended as a runaway (a kernel cgroup OOM kill, POSIX
+`SIGKILL` such as `systemd-oomd`, or gate deadline expiry) record `ok: false`
+and cap their recorded working set at a quarter of usable memory so they still
+revoke light status and keep measured CPU without letting one runaway peak
+head-of-line block the host for days. On Linux in a systemd
 scope that is the scope's memory less its clean file-backed page cache
 (`active_file + inactive_file - file_dirty - file_writeback`), sampled every
 half second, or its `memory.peak` for a run too short to sample; elsewhere the

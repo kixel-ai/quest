@@ -60,6 +60,8 @@ import {
 	processStart,
 	RAMP_MS,
 	REFRESH_MS,
+	RUNAWAY_MEMORY_SHARE,
+	recordedUsage,
 	release,
 	STARVE_MS,
 	scope,
@@ -71,7 +73,16 @@ import {
 	workingSet,
 } from "../src/ci/gate";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "../src/ci/gate-lifetime";
-import { deadline, fileRuns, LIGHT_CPU, LIGHT_MEMORY, LIGHT_MS, RECENT_RUNS, type Runs } from "../src/ci/gate-runs";
+import {
+	deadline,
+	fileRuns,
+	LIGHT_CPU,
+	LIGHT_MEMORY,
+	LIGHT_MS,
+	light,
+	RECENT_RUNS,
+	type Runs,
+} from "../src/ci/gate-runs";
 import { withPeak } from "../src/ci/job";
 import { argumentBoundary } from "../src/commands/arguments";
 import { main } from "../src/main";
@@ -910,6 +921,101 @@ test("a long failure still charges its use but never lengthens the default deadl
 	const recent = runs.read({ command: failing, cwd: process.cwd(), units: process.env.QUEST_UNITS });
 	expect(recent).toEqual([{ ms: expect.any(Number), cpu: expect.any(Number), memory: expect.any(Number), ok: false }]);
 	expect(deadline(recent)).toBe(DEFAULT_TIMEOUT);
+});
+
+test("runaway OOM, SIGKILL, and expired runs record capped memory while revoking light status and keeping CPU", async () => {
+	const usable = 128 * GiB;
+	const cap = Math.floor(usable / RUNAWAY_MEMORY_SHARE);
+	const base = { ran: LIGHT_MS, aborted: false, reason: undefined, cpuMs: 12 * LIGHT_MS, memory: 120 * GiB, usable };
+
+	// Quick normal pass records uncapped; quick normal failure records nothing.
+	expect(recordedUsage({ ...base, result: 0, ran: 50, cpuMs: 25, memory: 64 * 2 ** 20, oomKills: 0 })).toEqual({
+		ms: 50,
+		cpu: 0.5,
+		memory: 64 * 2 ** 20,
+		ok: true,
+	});
+	expect(recordedUsage({ ...base, result: 3, ran: 50, oomKills: 0 })).toBeNull();
+	// Long normal failure records uncapped with ok: false.
+	expect(recordedUsage({ ...base, result: 3, oomKills: 0 })).toEqual({
+		ms: LIGHT_MS,
+		cpu: 12,
+		memory: 120 * GiB,
+		ok: false,
+	});
+	// Kernel cgroup OOM caps memory and forces ok: false even if an outer wrapper caught the child's SIGKILL and exited 0,
+	// and records even when shorter than LIGHT_MS so light status is revoked.
+	expect(recordedUsage({ ...base, result: 0, ran: 2000, cpuMs: 2000, oomKills: 1 })).toEqual({
+		ms: 2000,
+		cpu: 1,
+		memory: cap,
+		ok: false,
+	});
+	// An honest heavy retry below the cap keeps its measured working set.
+	expect(recordedUsage({ ...base, result: 1, memory: 20 * GiB, oomKills: 1 })).toEqual({
+		ms: LIGHT_MS,
+		cpu: 12,
+		memory: 20 * GiB,
+		ok: false,
+	});
+	// POSIX SIGKILL (such as systemd-oomd) caps memory, while Windows exit code 137 is treated as an ordinary exit.
+	expect(recordedUsage({ ...base, result: 137, oomKills: 0, platform: "linux" })).toEqual({
+		ms: LIGHT_MS,
+		cpu: 12,
+		memory: cap,
+		ok: false,
+	});
+	expect(recordedUsage({ ...base, result: 137, oomKills: 0, platform: "win32" })).toEqual({
+		ms: LIGHT_MS,
+		cpu: 12,
+		memory: 120 * GiB,
+		ok: false,
+	});
+	// Gate deadline expiry caps runaway memory while preserving measured average CPU; short expiry is ignored; non-expiry cancellation keeps memory uncapped.
+	expect(recordedUsage({ ...base, result: 143, aborted: true, reason: EXPIRED, oomKills: 0 })).toEqual({
+		ms: LIGHT_MS,
+		cpu: 12,
+		memory: cap,
+		ok: false,
+	});
+	expect(recordedUsage({ ...base, result: 143, ran: 100, aborted: true, reason: EXPIRED, oomKills: 0 })).toBeNull();
+	expect(recordedUsage({ ...base, result: 130, aborted: true, reason: "SIGINT", oomKills: 0 })).toEqual({
+		ms: LIGHT_MS,
+		cpu: 12,
+		memory: 120 * GiB,
+		ok: false,
+	});
+
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	const host: Host = unlimitedHost();
+	const runs = fileRuns(join(tempDir(), "runs"));
+	const short = { ms: 500, cpu: 0.5, memory: 64 * 2 ** 20, ok: true };
+	let clock = 0;
+	const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += LIGHT_MS));
+	try {
+		if (process.platform !== "win32") {
+			const killed = [process.execPath, "-e", 'process.kill(process.pid, "SIGKILL")'];
+			const work = { command: killed, cwd: process.cwd(), units: process.env.QUEST_UNITS };
+			for (let i = 0; i < RECENT_RUNS; i++) runs.record(work, short);
+			expect(await gate(killed, { host, runs })).toBe(137);
+			const recent = runs.read(work);
+			expect(light(recent)).toBe(false);
+			expect(recent.at(-1)?.ok).toBe(false);
+			expect(recent.at(-1)!.memory).toBeLessThanOrEqual(Math.floor(hostLimits().memory / RUNAWAY_MEMORY_SHARE));
+		}
+		const timedOut = [process.execPath, "-e", "setTimeout(() => {}, 60_000)"];
+		const work = { command: timedOut, cwd: process.cwd(), units: process.env.QUEST_UNITS };
+		for (let i = 0; i < RECENT_RUNS; i++) runs.record(work, short);
+		expect(await gate(timedOut, { host, runs, timeout: 100 })).toBe(124);
+		const recent = runs.read(work);
+		expect(light(recent)).toBe(false);
+		expect(recent.at(-1)?.ok).toBe(false);
+		expect(recent.at(-1)!.ms).toBeGreaterThanOrEqual(LIGHT_MS);
+		expect(recent.at(-1)!.memory).toBeLessThanOrEqual(Math.floor(hostLimits().memory / RUNAWAY_MEMORY_SHARE));
+	} finally {
+		now.mockRestore();
+	}
 });
 
 test("an outermost gate takes its learned deadline unless given --timeout", async () => {
