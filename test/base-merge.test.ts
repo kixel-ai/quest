@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { localHistory } from "../packages/cli/src/local-history";
+import { localHistory } from "../packages/cli/src/pr/local-history";
 import { BaseMerges, merge, render } from "../packages/core/src";
 import { GitHubReader } from "../packages/github/src/client";
 import { history } from "../packages/github/src/history";

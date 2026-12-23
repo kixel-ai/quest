@@ -7,8 +7,8 @@ import {
 	sessionAnswers,
 	sessionDecisions,
 	sessionPosts,
-} from "../packages/cli/src/decisions";
-import type { Pull, Session } from "../packages/cli/src/sessions";
+} from "../packages/cli/src/telemetry/decisions";
+import type { Pull, Session } from "../packages/cli/src/telemetry/sessions";
 
 import { afkUnsure, type DecisionRecord, parseDecisions, type Role, type SessionRecord } from "../packages/core/src";
 import { configure, initRepository, tempDir } from "./fixture";

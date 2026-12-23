@@ -20,7 +20,7 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
-import { contains, git, tryGit } from "../../cli/src/land";
+import { contains, git, tryGit } from "../../cli/src/pr/land";
 import {
 	BACK_SYNC,
 	BOT,

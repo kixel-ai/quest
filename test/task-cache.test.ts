@@ -37,8 +37,8 @@ import {
 	treeFiles,
 	unitSelected,
 	type WorkspaceUnit,
-} from "../packages/cli/src/task-cache";
-import { taskCacheHttpAllowed } from "../packages/cli/src/task-cache-remote";
+} from "../packages/cli/src/ci/task-cache";
+import { taskCacheHttpAllowed } from "../packages/cli/src/ci/task-cache-remote";
 import {
 	type ManifestTask,
 	matches,

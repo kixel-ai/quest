@@ -1,10 +1,10 @@
 import { describe, expect, test, vi } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildRecords } from "../packages/cli/src/records";
-import { type Pull, type Session, sessionRecords } from "../packages/cli/src/sessions";
-import { transcriptFacts } from "../packages/cli/src/transcript";
-import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
+import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/pr/waits";
+import { buildRecords } from "../packages/cli/src/telemetry/records";
+import { type Pull, type Session, sessionRecords } from "../packages/cli/src/telemetry/sessions";
+import { transcriptFacts } from "../packages/cli/src/telemetry/transcript";
 import {
 	type BreakageRecord,
 	parseBreakage,

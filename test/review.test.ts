@@ -2,9 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-
-import { fill, higher, type Model, outrankable, REVIEWS, weaker } from "../packages/cli/src/models";
-import { authored, pickReviewer, ReviewOutageError, review } from "../packages/cli/src/review";
+import { ReviewOutageError } from "../packages/cli/src/review/errors";
+import { authored, pickReviewer } from "../packages/cli/src/review/lineup";
+import { fill, higher, type Model, outrankable, REVIEWS, weaker } from "../packages/cli/src/review/models";
+import { review } from "../packages/cli/src/review/review";
 import { parseReviews, REFERENCE_LINE, type ReviewUpload, SIZES, type Size } from "../packages/core/src";
 import {
 	agyFakes,

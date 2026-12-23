@@ -1,15 +1,16 @@
-import { flushReviews } from "../packages/cli/src/review-queue";
+import { flushReviews } from "../packages/cli/src/review/queue";
 import { parseMerges } from "../packages/core/src";
 import { collaborator, collaboratorPermission } from "./collaborator";
 import { tempDir } from "./fixture";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, test } from "bun:test";
-import { finish, land, release, take } from "../packages/cli/src/hold";
-import * as landedModule from "../packages/cli/src/landed";
-import { main, type Output } from "../packages/cli/src/main";
-import { retirementBody } from "../packages/cli/src/retire";
-import { GitHubWrites } from "../packages/cli/src/writes";
+import type { Output } from "../packages/cli/src/commands/cli";
+import { main } from "../packages/cli/src/main";
+import { finish, land, release, take } from "../packages/cli/src/pr/hold";
+import * as landedModule from "../packages/cli/src/pr/landed";
+import { retirementBody } from "../packages/cli/src/pr/retire";
+import { GitHubWrites } from "../packages/cli/src/pr/writes";
 import { type HeldPull, type HoldEnds, Refusal, withoutHandBack } from "../packages/core/src";
 import type { GitHubDependencies, ObjectValue } from "../packages/github/src/client";
 import { object } from "../packages/github/src/client";
@@ -19,7 +20,7 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
 const realCheck = landedModule.landingCheck;
 // `quest merge` and `quest ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.
-mock.module("../packages/cli/src/landed", () => ({
+mock.module("../packages/cli/src/pr/landed", () => ({
 	...landedModule,
 	landingCheck: () => async () => [],
 }));

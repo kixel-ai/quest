@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../packages/cli/src/main";
-import { upgrade } from "../packages/cli/src/upgrade";
+import { upgrade } from "../packages/cli/src/sys/upgrade";
 
 test("upgrade --version belongs to upgrade and never replaces the checkout's Bun", async () => {
 	let output = "";

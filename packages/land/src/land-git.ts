@@ -1,6 +1,6 @@
 // Credentials belong only to trusted Git subprocesses, never repository configuration or child trees.
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
-import { type RemoteRead, tryGit } from "../../cli/src/land";
+import { type RemoteRead, tryGit } from "../../cli/src/pr/land";
 
 /** Refresh before expiry, and retry an authentication refusal once with a newly minted token. */
 export function authenticatedRead(mint: () => Promise<string>, now = Date.now): RemoteRead {

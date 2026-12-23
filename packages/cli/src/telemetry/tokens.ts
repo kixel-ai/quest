@@ -1,0 +1,87 @@
+import { join } from "node:path";
+import { INGEST_REPOSITORIES } from "@kixel-ai/quest-core";
+import { configDirectory, httpsOrigin, readTarget, type Target } from "../sys/user-config";
+import { SERVER_URL } from "./query";
+
+/** The variable naming the visibility server, which ingest posts and `quest query` share. */
+export const INGEST_URL = SERVER_URL;
+/** The variable holding this host's static ingest bearer token. */
+export const INGEST_TOKEN = "QUEST_INGEST_TOKEN";
+
+/** Where this host's ingest server and token live when the environment names neither. */
+export function ingestPath(env: NodeJS.ProcessEnv): string {
+	return join(configDirectory(env), "ingest.json");
+}
+
+/**
+ * The ingest server's origin with this host's static bearer token for it, or null, as on a host that only queries or a
+ * CI job posting with its OIDC token. A token in `env` needs the URL there too; a URL alone in `env` means no ingest
+ * token, never one from `ingest.json`, which is read only when `env` names neither. Invalid settings throw.
+ */
+export function ingestTarget(env: NodeJS.ProcessEnv): Target | null {
+	const named = env[INGEST_URL]?.trim() ?? "";
+	const token = env[INGEST_TOKEN]?.trim() ?? "";
+	if (token !== "") {
+		if (named === "") throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
+		return { url: httpsOrigin(INGEST_URL, named), token };
+	}
+	return named === "" ? readTarget(ingestPath(env)) : null;
+}
+
+/** Require a configured destination before starting work that must be recorded. */
+export function requireIngest(env: NodeJS.ProcessEnv): Target {
+	const target = ingestTarget(env);
+	if (!target) throw new Error("set QUEST_INGEST_URL and QUEST_INGEST_TOKEN or write ingest.json");
+	return target;
+}
+
+/** Check that the destination and credential still match before discarding a refused queue. */
+export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {
+	const target = ingestTarget(env);
+	return target && `${target.url}/ingest` === url ? target.token : null;
+}
+
+/** How to resume uploads after a token refusal. */
+export const telemetryRecovery = "the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes";
+
+/** A repository lookup refused this host's credential. */
+export class Refused extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message);
+	}
+}
+
+/** Read from the configured ingest origin without forwarding the host token on redirects. */
+export async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout?: number) {
+	const endpoint = target.url + path;
+	const response = await fetch(endpoint, {
+		method: "GET",
+		headers: { authorization: `Bearer ${target.token}` },
+		redirect: "error",
+		signal: timeout === undefined ? undefined : AbortSignal.timeout(timeout),
+	});
+	if (!response.ok) {
+		const message = `${endpoint} answered HTTP ${response.status}`;
+		await response.body?.cancel();
+		if (response.status === 401 || response.status === 403) throw new Refused(message, response.status);
+		throw new Error(message);
+	}
+	return response;
+}
+
+/** Lazily read coverage once per pass, including a failed lookup. */
+export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout?: number) {
+	let cached: Promise<Set<string>> | undefined;
+	async function read() {
+		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, timeout);
+		const body = (await response.json()) as { repositories?: unknown } | null;
+		const names = body?.repositories;
+		if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name)))
+			throw new Error(`${target.url + INGEST_REPOSITORIES} returned invalid repositories`);
+		return new Set(names.map((name: string) => name.toLowerCase()));
+	}
+	return () => (cached ??= read());
+}

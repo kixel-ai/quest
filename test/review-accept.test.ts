@@ -2,29 +2,17 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
-
-import {
-	baseInstructions,
-	claudeFlags,
-	codexFlags,
-	type Finding,
-	flaggedUnion,
-	nextStep,
-	parseState,
-	type Round,
-	repairPrompt,
-	reportPrompt,
-	reviewPrompt,
-	type Settled,
-	savedReview,
-	schema,
-	sessionFile,
-	type Tally,
-	tallied,
-	verdict,
-} from "../packages/cli/src/review";
-import { flushReviews } from "../packages/cli/src/review-queue";
+import { runsFromCheckout, runsFromHead } from "../packages/cli/src/ci/own-build";
+import { claudeFlags } from "../packages/cli/src/review/harnesses/claude";
+import { codexFlags } from "../packages/cli/src/review/harnesses/codex";
+import { baseInstructions } from "../packages/cli/src/review/instructions";
+import { tallied } from "../packages/cli/src/review/outcomes";
+import { repairPrompt, reportPrompt, reviewPrompt } from "../packages/cli/src/review/prompt";
+import { flushReviews } from "../packages/cli/src/review/queue";
+import { nextStep } from "../packages/cli/src/review/report";
+import { parseState, savedReview, sessionFile } from "../packages/cli/src/review/state";
+import type { Finding, Round, Settled, Tally } from "../packages/cli/src/review/types";
+import { flaggedUnion, schema, verdict } from "../packages/cli/src/review/verdict";
 import { parseRouting } from "../packages/core/src";
 import { tempDir } from "./fixture";
 import { asked, FINDING, fakes, git, quest, questFrom, setup, write } from "./review-fakes";

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Delete the temporary `quest records install` self-teardown subcommand and the remaining 3-OS unit/Task Scheduler teardown code (`packages/cli/src/service.ts`, `packages/cli/src/service-windows.ts`, and `test/service.test.ts`) once managed Linux, macOS, and Windows hosts have upgraded past the transition release and stopped calling `quest records install`.
+Delete the temporary `quest records install` self-teardown subcommand and the remaining 3-OS unit/Task Scheduler teardown code (`packages/cli/src/sys/service.ts` and `test/service.test.ts`) once managed Linux, macOS, and Windows hosts have upgraded past the transition release and stopped calling `quest records install`.
 
 Non-goals: removing `quest records flush` or removing `quest setup --host-metrics` / `--no-host-metrics` consent for retained `host_gate_runs` and `cache_savings` telemetry.
 
@@ -11,7 +11,7 @@ Non-goals: removing `quest records flush` or removing `quest setup --host-metric
 Decided 2026-12-11 (maintainer, `/quest-import` of [#1826](https://github.com/kixel-ai/quest/issues/1826), aligned with [kixel-ai/dotfiles#921](https://github.com/kixel-ai/dotfiles/pull/921)):
 
 - ✅ Remove the transition self-teardown shim only once rollout evidence confirms Linux, macOS, and Windows hosts have upgraded, stopped their legacy resident sender units (`quest-records.service`, `dev.moq.quest.records`, `\Quest Records <SID>`), drained queued records, and migrated callers off `quest records install` (an offline host or latest-version updater can skip a single release tag, so removal waits on rollout rather than release count).
-- Delete the deprecated `quest records install` subcommand from `packages/cli/src/main.ts`, delete `packages/cli/src/service.ts`, `packages/cli/src/service-windows.ts`, and `test/service.test.ts`, and remove any remaining `quest records install` mentions in docs.
+- Delete the deprecated `quest records install` subcommand from `packages/cli/src/commands/telemetry.ts`, delete `packages/cli/src/sys/service.ts` and `test/service.test.ts`, and remove any remaining `quest records install` mentions in docs.
 - Keep `quest records flush` and `quest setup --host-metrics` / `--no-host-metrics` intact.
 - Verification: `just check`, `just test`, and the Windows nightly suite pass.
 

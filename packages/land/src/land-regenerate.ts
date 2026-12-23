@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 // Land's runner leaves out hooks and global and system configuration, so checking out the parent runs none of its code.
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
-import { git } from "../../cli/src/land";
+import { git } from "../../cli/src/pr/land";
 
-import { fixQuests } from "../../cli/src/move";
+import { fixQuests } from "../../cli/src/quest/move";
 
 /** The regeneration the watcher can prove by replay. */
 const REGENERATIONS = "`quest check --fix`";

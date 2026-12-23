@@ -4,8 +4,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { jsWorkspace, parseBunLock } from "../packages/cli/src/js-workspace";
-import { inputFiles, unitSelected, type WorkspaceUnit } from "../packages/cli/src/task-cache";
+import { jsWorkspace, parseBunLock } from "../packages/cli/src/ci/js-workspace";
+import { inputFiles, unitSelected, type WorkspaceUnit } from "../packages/cli/src/ci/task-cache";
 import type { ManifestTask } from "../packages/core/src";
 import { tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";

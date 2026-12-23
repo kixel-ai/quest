@@ -1,5 +1,6 @@
 {
 	"name": "@kixel-ai/quest-cli",
+	"description": "Versioned Markdown quests: validate plans, find ready work, and name the branches a quest lands on.",
 	"private": true,
 	"type": "module",
 	"dependencies": {
@@ -16,8 +17,8 @@
 	},
 	"scripts": {
 		"build": "bun run bundle && bun ../../scripts/release/executable.ts ../../dist/quest.js",
-		"bundle": "mkdir -p ../../dist && bun --config=../../bunfig.toml build src/bin.ts --target=bun --banner \"#!/usr/bin/env -S bun --no-env-file\" --outfile ../../dist/quest.js",
-		"compile": "mkdir -p ../../dist && cd ../../dist && bun --config=../bunfig.toml build ../packages/cli/src/bin.ts --compile --no-compile-autoload-dotenv --outfile quest",
-		"quest": "bun --config=../../bunfig.toml src/bin.ts"
+		"bundle": "mkdir -p ../../dist && bun --config=bunfig.toml build src/bin.ts --target=bun --banner \"#!/usr/bin/env -S bun --no-env-file\" --outfile ../../dist/quest.js",
+		"compile": "mkdir -p ../../dist && cd ../../dist && bun --config=../packages/cli/bunfig.toml build ../packages/cli/src/bin.ts --compile --no-compile-autoload-dotenv --outfile quest",
+		"quest": "bun --config=bunfig.toml src/bin.ts"
 	}
 }

@@ -4,7 +4,7 @@ import { chmodSync, createReadStream, mkdtempSync, rmSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { fetchBase } from "../packages/cli/src/review";
+import { fetchBase } from "../packages/cli/src/review/base";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => unstubAllEnvs());

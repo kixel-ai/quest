@@ -3,7 +3,7 @@ paths:
   - "**/AGENTS.md"
   - "**/REVIEW.md"
   - "CONTRIBUTING.md"
-  - "assets/**"
+  - "packages/cli/assets/**"
   - ".claude/skills/**"
   - ".agents/skills/**"
   - "skills/**"

@@ -9,10 +9,10 @@
 import { cpuUsage } from "node:process";
 
 import { unitMatches } from "@kixel-ai/quest-core";
-import { git } from "../../packages/cli/src/git";
-import { jsWorkspace } from "../../packages/cli/src/js-workspace";
-import { digest, inputFiles, treeFiles } from "../../packages/cli/src/task-cache";
-import { rootManifest } from "../../packages/cli/src/test";
+import { jsWorkspace } from "../../packages/cli/src/ci/js-workspace";
+import { digest, inputFiles, treeFiles } from "../../packages/cli/src/ci/task-cache";
+import { rootManifest } from "../../packages/cli/src/ci/test";
+import { git } from "../../packages/cli/src/sys/git";
 
 const top = process.argv[2];
 const runs = Number(process.argv[3] ?? 5);

@@ -1,5 +1,5 @@
 import { zip } from "../../../test/zip";
-import { committedSources } from "../../cli/src/tree";
+import { committedSources } from "../../cli/src/quest/tree";
 import { check as checkDocs, parse as parseDoc, parseQueue, type QueueEvent } from "../../core/src";
 import { parseQuestManifest } from "../../core/src/manifest";
 import { EJECTED } from "../../github/src/land";

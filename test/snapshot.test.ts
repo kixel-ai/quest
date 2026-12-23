@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { checkout, snapshot } from "../packages/cli/src/tree";
+import { checkout, snapshot } from "../packages/cli/src/quest/tree";
 import { check, formatFinding } from "../packages/core/src";
 import { configure, GIT_SETTINGS, initRepository, run, Tree, tempDir, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";

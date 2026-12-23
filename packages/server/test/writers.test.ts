@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
-import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/writers";
+import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/pr/writers";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { insert } from "../src/shared/clickhouse";

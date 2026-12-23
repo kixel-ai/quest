@@ -3,10 +3,10 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONTEXT_PACKS, contextPack, contextPacks } from "../packages/cli/src/context";
-import { CONTEXT_LIMIT } from "../packages/cli/src/hooks";
-import { ACTIONS } from "../packages/cli/src/next";
-import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill } from "../packages/cli/src/skills";
+import { ACTIONS } from "../packages/cli/src/pr/next";
+import { CONTEXT_PACKS, contextPack, contextPacks } from "../packages/cli/src/quest/context";
+import { CONTEXT_LIMIT } from "../packages/cli/src/quest/hooks";
+import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill } from "../packages/cli/src/quest/skills";
 import { SKILL_DIRS } from "../packages/core/src";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {

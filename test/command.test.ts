@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { runs } from "../packages/cli/src/program";
+import { runs } from "../packages/cli/src/sys/program";
 import { argvName, COMMAND_LIMIT, commandName, isCommandName, SHIM_FIRST } from "../packages/core/src";
 import { tempDir } from "./fixture";
 

@@ -5,8 +5,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Repository } from "@kixel-ai/quest-core";
 import { type GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-github/client";
-import { git } from "../../cli/src/land";
-import { lockFile } from "../../cli/src/lock";
+import { git } from "../../cli/src/pr/land";
+import { lockFile } from "../../cli/src/sys/lock";
 import { BOT } from "./land";
 
 /** A request to GitHub's API as the App itself, signed with its key. */

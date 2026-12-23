@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure per-scope CPU fair sharing for `quest gate` scopes (see `measuredRun` in packages/cli/src/supervise.ts).
+# Measure per-scope CPU fair sharing for `quest gate` scopes (see `measuredRun` in packages/cli/src/sys/supervise.ts).
 # Run inside `nix develop` on Linux with a systemd user manager:
 #
 #   scripts/bench/gate-cpu-fair-bench.sh [cpu] [threads] [seconds]

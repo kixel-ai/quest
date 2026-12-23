@@ -7,7 +7,7 @@ import { gunzipSync } from "node:zlib";
 
 import { type PostedRuling, parseReviews, QUERY_LIMIT } from "@kixel-ai/quest-core";
 
-import { query, SCHEMA_SQL } from "../../cli/src/query";
+import { query, SCHEMA_SQL } from "../../cli/src/telemetry/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { DATABASE, migrate, migrations, READONLY_USER, statements } from "../src/migrate";

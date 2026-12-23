@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { landingCheck } from "../packages/cli/src/landed";
+import { landingCheck } from "../packages/cli/src/pr/landed";
 import { initRepository, Tree, TWO, tempDir } from "./fixture";
 
 const FINDING = "neither deletes nor edits its quest since main";

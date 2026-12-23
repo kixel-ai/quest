@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { destination } from "../packages/cli/src/claims";
-import { skipped } from "../packages/cli/src/start";
+import { destination } from "../packages/cli/src/pr/claims";
+import { skipped } from "../packages/cli/src/pr/start";
 import { type Claim, type OpenPull, retirement } from "../packages/core/src";
 import { GitHub, type GitHubDependencies, held } from "../packages/github/src";
 import { landedComment, landedHeads, landedMarker, QUEUE_APP } from "../packages/github/src/claims";

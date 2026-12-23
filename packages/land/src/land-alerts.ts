@@ -2,7 +2,7 @@
 // once to the receiver `--alert-url` names, without queue progress ever waiting on it.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { httpsOrigin, isObject } from "../../cli/src/user-config";
+import { httpsOrigin, isObject } from "../../cli/src/sys/user-config";
 import { redactTokens } from "./land-checks";
 import { IDLE_DELAY, save } from "./land-daemon";
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { Upstream } from "../packages/cli/src/claims";
-import { gather, type NextFacts, nextLine, type PullState, plan, reporter } from "../packages/cli/src/next";
+import type { Upstream } from "../packages/cli/src/pr/claims";
+import { gather, type NextFacts, nextLine, type PullState, plan, reporter } from "../packages/cli/src/pr/next";
 import {
 	type CheckedWait,
 	type Doc,

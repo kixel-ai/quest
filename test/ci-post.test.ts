@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 
 import { type CiUpload, parseCi, readJunit, reportDirs, unitNameSegment } from "@kixel-ai/quest-core";
 
-import { batches, type CiPostOptions, ciPost, readBenchmarks } from "../packages/cli/src/ci-post";
+import { batches, type CiPostOptions, ciPost, readBenchmarks } from "../packages/cli/src/ci/ci-post";
 import { tempDir } from "./fixture";
 
 const HEAD = "9".repeat(40);

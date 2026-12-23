@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-
-import { implementer } from "../packages/cli/src/models-record";
-import { catalogDigest, catalogFile } from "../packages/cli/src/prices";
-import type { Round, Tally } from "../packages/cli/src/review";
-import { parseReview, reviewSessions } from "../packages/cli/src/review-record";
-import { fold, type Pull, parseSessions, pricingKey, runTokenMax, unheaded } from "../packages/cli/src/sessions";
+import { parseReview, reviewSessions } from "../packages/cli/src/review/record";
+import type { Round, Tally } from "../packages/cli/src/review/types";
+import { implementer } from "../packages/cli/src/telemetry/models-record";
+import { catalogDigest, catalogFile } from "../packages/cli/src/telemetry/prices";
+import {
+	fold,
+	type Pull,
+	parseSessions,
+	pricingKey,
+	runTokenMax,
+	unheaded,
+} from "../packages/cli/src/telemetry/sessions";
 import { tempDir } from "./fixture";
 import { reviewRecord } from "./review-body";
 import { stubEnv, unstubAllEnvs } from "./stubs";

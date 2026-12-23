@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tempDir } from "../../../test/fixture";
 import { ACTIONS_APP, type Pull } from "../../../test/github";
 import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
-import { commandEnvironment } from "../../cli/src/land";
+import { commandEnvironment } from "../../cli/src/pr/land";
 import { GitHub, GitHubReader, reading, requirements } from "../../github/src/client";
 import { pin } from "../../github/src/land";
 import { admissionChecks, mergeBase, parseCandidateCheck, resolveQueue, UPHELD } from "../src/land";

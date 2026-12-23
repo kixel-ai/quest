@@ -33,7 +33,6 @@ stdenvNoCC.mkDerivation {
       ../packages/github
       ../packages/protocol/src
       ../packages/protocol/package.json
-      ../assets
     ];
   };
   nativeBuildInputs = [

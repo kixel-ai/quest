@@ -23,4 +23,4 @@ Retargeted 2026-12-12 (maintainer) from `m-writer-effort` (Opus `high` vs `mediu
 ## Related
 
 - [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L245-L310) - earlier audit and primary metrics
-- [Model check](/quest/m1/model-check.md) - owns `packages/cli/src/models.ts` tables
+- [Model check](/quest/m1/model-check.md) - owns `packages/cli/src/review/models.ts` tables

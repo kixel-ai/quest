@@ -6,10 +6,10 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import { join, resolve } from "node:path";
 import { Snapshot } from "@moq/json";
 import { type Origin, Path } from "@moq/net";
-import { hostConfig, readGrant } from "../packages/cli/src/host/config";
-import { Metrics } from "../packages/cli/src/host/exporter";
-import { mount, psi, workload } from "../packages/cli/src/host/native";
-import { sampler } from "../packages/cli/src/host/sample";
+import { hostConfig, readGrant } from "../packages/cli/src/telemetry/host/config";
+import { Metrics } from "../packages/cli/src/telemetry/host/exporter";
+import { mount, psi, workload } from "../packages/cli/src/telemetry/host/native";
+import { sampler } from "../packages/cli/src/telemetry/host/sample";
 import { type HostSnapshot, parseHostSnapshot } from "../packages/protocol/src/host";
 import golden from "../packages/protocol/test/host.json";
 import { endpoint } from "./host-relay";

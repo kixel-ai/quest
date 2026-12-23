@@ -5,7 +5,7 @@ import { join, posix, resolve } from "node:path";
 import { comparePaths, isMilestone, MANIFEST_FILE, type Manifest, parseQuestManifest } from "@kixel-ai/quest-core";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import { parse as parseToml, TomlError } from "smol-toml";
-import { git, tryGit } from "../../cli/src/land";
+import { git, tryGit } from "../../cli/src/pr/land";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
 import { save } from "./land-daemon";

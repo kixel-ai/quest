@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { runawaySessionSignal } from "../packages/cli/src/health";
+import { runawaySessionSignal } from "../packages/cli/src/telemetry/health";
 import { tempDir } from "./fixture";
 
 const body = (sessions: unknown[]) =>

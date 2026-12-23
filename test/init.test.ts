@@ -16,9 +16,9 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
-import { CONTEXT_LIMIT, hook } from "../packages/cli/src/hooks";
-import { init, REFERENCE_LINE, stubFindings, uninstall } from "../packages/cli/src/setup";
-import { CONTEXT, SKILLS } from "../packages/cli/src/skills";
+import { CONTEXT_LIMIT, hook } from "../packages/cli/src/quest/hooks";
+import { init, REFERENCE_LINE, stubFindings, uninstall } from "../packages/cli/src/quest/setup";
+import { CONTEXT, SKILLS } from "../packages/cli/src/quest/skills";
 import { tempDir } from "./fixture";
 
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");

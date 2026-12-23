@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../../../test/teardown";
-import { ciPost } from "../../cli/src/ci-post";
+import { ciPost } from "../../cli/src/ci/ci-post";
 
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
 import type { Health } from "../src/health";

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { tempDir } from "../../../test/fixture";
 import { databaseId, type Pull } from "../../../test/github";
 import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
-import { enqueue } from "../../cli/src/land";
+import { enqueue } from "../../cli/src/pr/land";
 import { parseQueue, type QueueEvent } from "../../core/src";
 import { GitHub, memoryResponseCache } from "../../github/src/client";
 import { gitAuthentication } from "../../github/src/git-auth";

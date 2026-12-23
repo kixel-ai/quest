@@ -3,7 +3,7 @@
 import { afterEach, expect } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { flushReviews } from "../packages/cli/src/review-queue";
+import { flushReviews } from "../packages/cli/src/review/queue";
 import { parseReviews } from "../packages/core/src";
 import { landedComment } from "../packages/github/src/claims";
 import { FINDING, fakes, git, KIXEL, quest, questFrom, setup, write } from "./review-fakes";

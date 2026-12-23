@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { lockFile } from "../packages/cli/src/lock";
-import { pathExecutable } from "../packages/cli/src/program";
+import { lockFile } from "../packages/cli/src/sys/lock";
+import { pathExecutable } from "../packages/cli/src/sys/program";
 import { stubEnv, waitFor } from "./stubs";
 import { tempDir } from "./teardown";
 
@@ -26,7 +26,7 @@ test("a lock refuses a second holder until released, and a killed holder leaves 
 			process.execPath,
 			[
 				"-e",
-				`const { lockFile } = await import(${JSON.stringify(join(import.meta.dirname, "../packages/cli/src/lock.ts"))}); await lockFile(${JSON.stringify(path)}); console.log("held"); setInterval(() => {}, 1e6);`,
+				`const { lockFile } = await import(${JSON.stringify(join(import.meta.dirname, "../packages/cli/src/sys/lock.ts"))}); await lockFile(${JSON.stringify(path)}); console.log("held"); setInterval(() => {}, 1e6);`,
 			],
 			{ stdio: ["ignore", "pipe", "inherit"] },
 		);

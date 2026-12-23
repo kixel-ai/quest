@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
-import { commandEnvironment, contains, git, tryGit } from "../../cli/src/land";
-import { spawnPiped } from "../../cli/src/program";
+import { commandEnvironment, contains, git, tryGit } from "../../cli/src/pr/land";
+import { spawnPiped } from "../../cli/src/sys/program";
 import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";
 

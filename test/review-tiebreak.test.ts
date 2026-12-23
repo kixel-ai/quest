@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { type Finding, review, type Started, sessionFile } from "../packages/cli/src/review";
-import type { Attempt } from "../packages/cli/src/review-progress";
-import { passed } from "../packages/cli/src/review-record";
+import type { Attempt } from "../packages/cli/src/review/progress";
+import { passed } from "../packages/cli/src/review/record";
+import { review } from "../packages/cli/src/review/review";
+import { sessionFile } from "../packages/cli/src/review/state";
 import {
 	parseDispute,
 	parseJudgments,
@@ -13,7 +13,8 @@ import {
 	ruledDisputes,
 	THIRD_VERDICTS,
 	verdictsFor,
-} from "../packages/cli/src/tiebreak";
+} from "../packages/cli/src/review/tiebreak";
+import type { Finding, Started } from "../packages/cli/src/review/types";
 import { parseReviews } from "../packages/core/src";
 import { agyFakes, type Call, fakes, git, judges, quest, setup, write } from "./review-fakes";
 import { type FakePull, moveBase, onGitHub } from "./review-shared";

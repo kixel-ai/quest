@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { ingestPath } from "../packages/cli/src/tokens";
+import { ingestPath } from "../packages/cli/src/telemetry/tokens";
 
 export const KIXEL = "http://localhost:8787";
 export const REPOSITORY = { owner: "example", repo: "project" };

@@ -24,7 +24,7 @@ Every week, group recurring agent mistakes in the quest repositories by the beha
 
   ```ts
   import { homedir } from "node:os";
-  import { messages } from "../packages/cli/src/transcript-parse";
+  import { messages } from "../packages/cli/src/telemetry/transcript-parse";
   const since = process.argv[2];
   if (!since || !/^\d{4}-\d{2}-\d{2}$/.test(since)) throw Error("Expected YYYY-MM-DD");
   console.log(JSON.stringify(messages({ since, repository: null }, { env: process.env, home: homedir(), warn: console.error })));

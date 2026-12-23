@@ -14,8 +14,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { main, type Output } from "../packages/cli/src/main";
-import { flushReviews } from "../packages/cli/src/review-queue";
+import type { Output } from "../packages/cli/src/commands/cli";
+import { main } from "../packages/cli/src/main";
+import { flushReviews } from "../packages/cli/src/review/queue";
 import { tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 import { stubEnv } from "./stubs";

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { discoveryEnv } from "../packages/cli/src/git";
-import { main, type Output } from "../packages/cli/src/main";
+import type { Output } from "../packages/cli/src/commands/cli";
+import { main } from "../packages/cli/src/main";
+import { discoveryEnv } from "../packages/cli/src/sys/git";
 import type { HeldPull, PullFiles } from "../packages/core/src";
 import type { GitHub } from "../packages/github/src/client";
 import { openPullFiles } from "../packages/github/src/files";

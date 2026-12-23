@@ -4,7 +4,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ADVICE, REVIEWS, WRITER_MODELS, WRITERS } from "../packages/cli/src/models";
+import { ADVICE, REVIEWS, WRITER_MODELS, WRITERS } from "../packages/cli/src/review/models";
 import { ONE, run, Tree, tempDir } from "./fixture";
 
 test("check reports the document count", () => {

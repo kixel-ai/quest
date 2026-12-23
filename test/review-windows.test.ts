@@ -4,8 +4,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 
-import { advise } from "../packages/cli/src/advise";
-import { alive, signalProcess } from "../packages/cli/src/program";
+import { advise } from "../packages/cli/src/review/advise";
+import { alive, signalProcess } from "../packages/cli/src/sys/program";
 import { onTestEnd } from "./fixture";
 import { FAKES, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";

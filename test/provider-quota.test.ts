@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-
+import { ReviewLimitError, ReviewOutageError } from "../packages/cli/src/review/errors";
+import { review } from "../packages/cli/src/review/review";
 import {
 	localQuotaLimit,
 	observedQuotaPath,
@@ -11,8 +12,7 @@ import {
 	readProviderQuota,
 	recordObservedLimit,
 	SNAPSHOT_TTL_MS,
-} from "../packages/cli/src/provider-quota";
-import { ReviewLimitError, ReviewOutageError, review } from "../packages/cli/src/review";
+} from "../packages/cli/src/telemetry/provider-quota";
 import { tempDir } from "./fixture";
 import { agyFakes, fakes, setup } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";

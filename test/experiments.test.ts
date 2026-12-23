@@ -11,8 +11,8 @@ import {
 	SIZES,
 	WRITER_EXPERIMENTS,
 } from "@kixel-ai/quest-core";
-import { HARNESSES } from "../packages/cli/src/harness";
-import { questWriters, WRITER_MODELS } from "../packages/cli/src/models";
+import { HARNESSES } from "../packages/cli/src/review/harness";
+import { questWriters, WRITER_MODELS } from "../packages/cli/src/review/models";
 
 test("routing accepts independent assignments and rejects malformed maps", () => {
 	const routing = {

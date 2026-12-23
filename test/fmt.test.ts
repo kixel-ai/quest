@@ -5,10 +5,10 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { fmt } from "../packages/cli/src/fmt";
-import { argumentBoundary } from "../packages/cli/src/main";
-import { nixSystem } from "../packages/cli/src/task-cache";
-import { nativeOs } from "../packages/cli/src/test";
+import { fmt } from "../packages/cli/src/ci/fmt";
+import { nixSystem } from "../packages/cli/src/ci/task-cache";
+import { nativeOs } from "../packages/cli/src/ci/test";
+import { argumentBoundary } from "../packages/cli/src/commands/arguments";
 import { initRepository, tempDir } from "./fixture";
 
 // The stubs are shell scripts.

@@ -17,7 +17,7 @@ import {
 	push,
 	RESEND_DELAYS,
 	targetCache,
-} from "../packages/cli/src/cache-push";
+} from "../packages/cli/src/ci/cache-push";
 import { initRepository, tempDir } from "./fixture";
 
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest();

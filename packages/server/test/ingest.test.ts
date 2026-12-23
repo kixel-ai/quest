@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { INGEST, parseReviews } from "@kixel-ai/quest-core";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
-import { ciPost as questCiPost } from "../../cli/src/ci-post";
-import { postedProgress, progressSql } from "../../cli/src/review-progress";
-import { heartbeat } from "../../cli/src/send";
+import { ciPost as questCiPost } from "../../cli/src/ci/ci-post";
+import { postedProgress, progressSql } from "../../cli/src/review/progress";
+import { heartbeat } from "../../cli/src/telemetry/send";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { ACTIONS_HOST } from "../src/ingest";

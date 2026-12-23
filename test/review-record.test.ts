@@ -1,4 +1,5 @@
 import { afterEach, expect } from "bun:test";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { FINDING, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
@@ -34,6 +35,19 @@ fakes("nested Claude settings count as changed instructions", async () => {
 	write(repo, "src/.claude/settings.local.json", "{}");
 	git(repo, "add", ".");
 	git(repo, "commit", "-qm", "change settings");
+	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
+	const result = await quest("--root", repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	expect(posts[0]?.runs[0]?.changedRules).toBe(true);
+});
+
+fakes("the rules Quest ships count as changed instructions", async () => {
+	const { repo } = setup();
+	const shipped = "packages/cli/assets/CONTEXT.md";
+	expect(existsSync(join(import.meta.dirname, "..", shipped))).toBe(true);
+	write(repo, shipped, "# Context");
+	git(repo, "add", ".");
+	git(repo, "commit", "-qm", "change the shipped context");
 	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
 	const result = await quest("--root", repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);

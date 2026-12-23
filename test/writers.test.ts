@@ -10,7 +10,7 @@ import {
 	readPullWriters,
 	type WriterRow,
 	writerSql,
-} from "../packages/cli/src/writers";
+} from "../packages/cli/src/pr/writers";
 import { Tree } from "./fixture";
 
 const row = (fields: Partial<WriterRow>): WriterRow => ({

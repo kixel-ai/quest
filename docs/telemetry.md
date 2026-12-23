@@ -414,8 +414,8 @@ store reads them from GitHub itself.
 ## Prices
 
 Quest carries its own [models.dev](https://models.dev) catalog in
-`assets/prices/` and passes it to every `token-max` run as `--prices-file`, from
-`$XDG_CACHE_HOME/quest/prices/` (else `~/.cache`). A new model needs only a Quest
+`packages/cli/assets/prices/` and passes it to every `token-max` run as
+`--prices-file`, from `$XDG_CACHE_HOME/quest/prices/` (else `~/.cache`). A new model needs only a Quest
 change:
 
 - `just prices` refreshes `models.json`. A model the fetch drops keeps its last

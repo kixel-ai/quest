@@ -8,8 +8,8 @@ import {
 	PENDING_MS,
 	probe,
 	processAdmission,
-} from "../packages/cli/src/admission";
-import { type Admission, type Entry, entryHost, fileHost, type Host, room } from "../packages/cli/src/gate";
+} from "../packages/cli/src/ci/admission";
+import { type Admission, type Entry, entryHost, fileHost, type Host, room } from "../packages/cli/src/ci/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;

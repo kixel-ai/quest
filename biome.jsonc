@@ -7,7 +7,7 @@
 		"includes": [
 			"**",
 			"!!test/fixtures/mk-flake",
-			"!assets/prices/{models,retired,accepted}.json",
+			"!packages/cli/assets/prices/{models,retired,accepted}.json",
 			"!test/fixtures/prices"
 		]
 	},

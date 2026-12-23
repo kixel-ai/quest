@@ -14,7 +14,8 @@ test("ships what a release builds, checks, or publishes", () => {
 	for (const path of [
 		"packages/cli/src/main.ts",
 		"packages/core/package.json",
-		"assets/skills/x/SKILL.md",
+		"packages/cli/assets/skills/x/SKILL.md",
+		"packages/cli/bunfig.toml",
 		"nix/package.nix",
 		"scripts/release/installer.sh",
 		"package.json",
@@ -87,7 +88,7 @@ describe("next", () => {
 		// A `!` subject is informational: only an explicit bump leaves patch.
 		commit("README.md", "feat(docs)!: only docs");
 		expect(plan("v0.1.0", "HEAD")).toBe("0.1.1 false");
-		commit("assets/x.md", "fix(skills): ship a skill");
+		commit("packages/cli/assets/x.md", "fix(skills): ship a skill");
 		expect(plan("v0.1.0", "HEAD")).toBe("0.1.1 true");
 		expect(plan("v0.1.0", "HEAD", "minor")).toBe("0.2.0 true");
 		expect(plan("v0.1.0", "HEAD", "major")).toBe("1.0.0 true");

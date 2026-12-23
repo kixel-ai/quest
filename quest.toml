@@ -134,12 +134,12 @@ run = "bun test --timeout 300000 ./scripts/"
 
 # test/rules.test.ts reads docs/context.md, test/skills.test.ts the installed skill stubs, test/server-migrations.test.ts
 # the server's migrations, and test/node-modules-hook.test.ts the dev shell's hook; the rest of the suite runs the CLI
-# from the workspace packages and assets/.
+# from the workspace packages.
 [tests.test]
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["packages/server/src/migrate.ts", "packages/server/src/shared/clickhouse.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/land/", "packages/core/", "packages/github/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json", "nix/node-modules-hook.sh", "justfile"]
+paths = ["packages/server/src/migrate.ts", "packages/server/src/shared/clickhouse.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/land/", "packages/core/", "packages/github/", "test/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json", "nix/node-modules-hook.sh", "justfile"]
 inputs = ["package.json", "bun.lock", "quest.toml"]
 run = "bun run test"
 
@@ -148,7 +148,7 @@ run = "bun run test"
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "assets/", "scripts/release/executable.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/executable.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run build
@@ -161,7 +161,7 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest.js" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "assets/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 inputs = ["package.json", "bun.lock"]
 run = """
 bun run compile
@@ -174,7 +174,7 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 [tests.package]
 tags = ["test"]
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "assets/", "tsconfig.json"]
+paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "tsconfig.json"]
 inputs = ["package.json", "bun.lock", "flake.nix", "flake.lock", "nix/mk-flake.nix", "nix/land.nix", "nix/package.nix", "nix/lock.nix"]
 run = "nix build --no-link --print-build-logs .#quest .#quest-land"
 

@@ -17,7 +17,7 @@ import {
 	recordHold,
 	resumeHolds,
 	sessionProcess,
-} from "../packages/cli/src/hold-owners";
+} from "../packages/cli/src/pr/hold-owners";
 import { tempDir } from "./fixture";
 
 const children: ChildProcess[] = [];

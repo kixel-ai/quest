@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
-
-import { authored, type Round, schema, sessionFile, verdict } from "../packages/cli/src/review";
-import { flushReviews } from "../packages/cli/src/review-queue";
+import { authored } from "../packages/cli/src/review/lineup";
+import { flushReviews } from "../packages/cli/src/review/queue";
+import { sessionFile } from "../packages/cli/src/review/state";
+import type { Round } from "../packages/cli/src/review/types";
+import { schema, verdict } from "../packages/cli/src/review/verdict";
+import { implementer, recorded, sameModel } from "../packages/cli/src/telemetry/models-record";
 import { boundComments, WRITER_COMMENT_BUDGET } from "../packages/github/src/review-trust";
 import { configureIngest } from "./kixel-fakes";
 import { asked, at, FINDING, fakes, git, KIXEL, quest, questFrom, setup, write } from "./review-fakes";

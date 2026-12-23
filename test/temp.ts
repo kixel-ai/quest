@@ -61,7 +61,7 @@ export function remove(dirs: string[], remover: Remover = REMOVER): void {
 
 /**
  * Whether no process `pid` exists. A reused PID reads as live, which only spares a stale parent until it exits.
- * Self-contained rather than importing packages/cli/src/supervise.ts, since a preload's imports key no cached pass.
+ * Self-contained rather than importing packages/cli/src/sys/supervise.ts, since a preload's imports key no cached pass.
  */
 function exited(pid: number): boolean {
 	try {

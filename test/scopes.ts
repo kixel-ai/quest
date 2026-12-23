@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { alive, kill, members, startTime, systemdScopes } from "../packages/cli/src/supervise";
+import { alive, kill, members, startTime, systemdScopes } from "../packages/cli/src/sys/supervise";
 
 /** Names the test run a process belongs to, as its main process's `<pid>:<start time>`. */
 export const RUN = "QUEST_TEST_RUN";

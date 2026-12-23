@@ -18,16 +18,16 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { group, scope } from "../packages/cli/src/gate";
-import { gateLifetime } from "../packages/cli/src/gate-lifetime";
-import { hostLogsPass } from "../packages/cli/src/host-logs";
-import { interrupts } from "../packages/cli/src/interrupt";
+import { group, scope } from "../packages/cli/src/ci/gate";
+import { gateLifetime } from "../packages/cli/src/ci/gate-lifetime";
+import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../packages/cli/src/ci/task-cache";
+import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../packages/cli/src/ci/test";
 import { main } from "../packages/cli/src/main";
-import { pathExecutable } from "../packages/cli/src/program";
-import { reportProblem } from "../packages/cli/src/reports";
-import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../packages/cli/src/task-cache";
-import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../packages/cli/src/test";
-import { writeObject } from "../packages/cli/src/user-config";
+import { interrupts } from "../packages/cli/src/sys/interrupt";
+import { pathExecutable } from "../packages/cli/src/sys/program";
+import { writeObject } from "../packages/cli/src/sys/user-config";
+import { hostLogsPass } from "../packages/cli/src/telemetry/host-logs";
+import { reportProblem } from "../packages/cli/src/telemetry/reports";
 import {
 	argvName,
 	HOST_METRICS_LIMITS,
@@ -449,8 +449,8 @@ for (const [via, shell] of [
 		const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
 		writeFileSync(
 			owner,
-			`import { scope } from ${source("../packages/cli/src/gate.ts")};
-			import { interrupts } from ${source("../packages/cli/src/interrupt.ts")};
+			`import { scope } from ${source("../packages/cli/src/ci/gate.ts")};
+			import { interrupts } from ${source("../packages/cli/src/sys/interrupt.ts")};
 			const [unit, ...command] = process.argv.slice(2);
 			process.exit(await scope(unit)(command, process.env, interrupts()));`,
 		);

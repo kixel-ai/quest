@@ -20,7 +20,7 @@ import { constants, hostname } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { admission } from "../packages/cli/src/admission";
+import { admission } from "../packages/cli/src/ci/admission";
 import {
 	type Admission,
 	type AdmitOptions,
@@ -67,8 +67,8 @@ import {
 	type Wait,
 	waitNotice,
 	workingSet,
-} from "../packages/cli/src/gate";
-import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
+} from "../packages/cli/src/ci/gate";
+import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "../packages/cli/src/ci/gate-lifetime";
 import {
 	deadline,
 	fileRuns,
@@ -77,7 +77,11 @@ import {
 	LIGHT_MS,
 	RECENT_RUNS,
 	type Runs,
-} from "../packages/cli/src/gate-runs";
+} from "../packages/cli/src/ci/gate-runs";
+import { withPeak } from "../packages/cli/src/ci/job";
+import { argumentBoundary } from "../packages/cli/src/commands/arguments";
+import { main } from "../packages/cli/src/main";
+import { readWaits } from "../packages/cli/src/pr/waits";
 import {
 	foregroundStat,
 	forwards,
@@ -85,10 +89,8 @@ import {
 	interrupts,
 	signalGroup,
 	statProcess,
-} from "../packages/cli/src/interrupt";
-import { withPeak } from "../packages/cli/src/job";
-import { argumentBoundary, main } from "../packages/cli/src/main";
-import { requireProgram } from "../packages/cli/src/program";
+} from "../packages/cli/src/sys/interrupt";
+import { requireProgram } from "../packages/cli/src/sys/program";
 import {
 	cgroupUsage,
 	ciSlice,
@@ -98,8 +100,7 @@ import {
 	questScope,
 	START_LIMIT,
 	scopeGroup,
-} from "../packages/cli/src/supervise";
-import { readWaits } from "../packages/cli/src/waits";
+} from "../packages/cli/src/sys/supervise";
 import { parseHostLogEntry, SHIM_FIRST } from "../packages/core/src";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { waitForScopeRemoval } from "./scope-removal";
@@ -256,8 +257,8 @@ test.skipIf(process.platform === "win32")(
 		// A command charged past any host's CPU budget runs as this test, so the gate below waits behind it.
 		const blocker = { id: "blocker", at: Date.now(), ...recorded, cpu: 1e6, memory: 0 };
 		expect(fileHost(ledger).publish(fileHost(ledger).ledger(), [blocker])).toBe(true);
-		const gateModule = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
-		const runsModule = fileURLToPath(new URL("../packages/cli/src/gate-runs.ts", import.meta.url));
+		const gateModule = fileURLToPath(new URL("../packages/cli/src/ci/gate.ts", import.meta.url));
+		const runsModule = fileURLToPath(new URL("../packages/cli/src/ci/gate-runs.ts", import.meta.url));
 		const script = `
 			const { fileHost, gate } = await import(${quote(gateModule)});
 			const { fileRuns } = await import(${quote(runsModule)});
@@ -769,7 +770,7 @@ test("concurrent processes never overcommit the budgets, and admit every caller"
 	const directory = tempDir();
 	const ledger = join(directory, "ledger");
 	const go = join(directory, "go");
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/ci/gate.ts", import.meta.url));
 	// Each caller waits for the others, then races for one of 3 CPUs, holds it briefly, and releases it. Each reports
 	// when it held the CPU, by the clock read after admission and before release, and its admission's ID.
 	const script = `
@@ -1249,7 +1250,7 @@ test("every caller on this host shares one ledger, whatever its environment or s
 	expect(claimDirectory("/home/u", "a", 1, "/tmp", "7")).toBe(join("/home/u", ".cache", "quest", ledger, "a-pid7"));
 	// A login session's runtime directory comes and goes; an overridden HOME is still this
 	// account. Runtimes may read both once at startup, so each caller is a new process.
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/ci/gate.ts", import.meta.url));
 	const script = `const { claimDirectory } = await import(${JSON.stringify(gate)}); console.log(claimDirectory());`;
 	const directory = (env: NodeJS.ProcessEnv) =>
 		spawnSync(process.execPath, ["-e", script], {
@@ -1633,8 +1634,8 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 function outermostUnderJust(dir: string, command: string[]) {
 	const script = join(dir, "outermost.ts");
 	const pid = join(dir, "gate");
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
-	const interrupt = fileURLToPath(new URL("../packages/cli/src/interrupt.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/ci/gate.ts", import.meta.url));
+	const interrupt = fileURLToPath(new URL("../packages/cli/src/sys/interrupt.ts", import.meta.url));
 	writeFileSync(
 		script,
 		`import { writeFileSync, writeSync } from "node:fs";
@@ -1928,7 +1929,7 @@ async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) =
 	const script = join(dir, "inside.ts");
 	const result = join(dir, "result.json");
 	const removal = fileURLToPath(new URL("./scope-removal.ts", import.meta.url));
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+	const gate = fileURLToPath(new URL("../packages/cli/src/ci/gate.ts", import.meta.url));
 	writeFileSync(
 		script,
 		`import { spawnSync } from "node:child_process";
@@ -2019,8 +2020,8 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 	 */
 	function nestedGate(dir: string, command: string[], abort?: string): string[] {
 		const script = join(dir, "nested.ts");
-		const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
-		const interrupt = fileURLToPath(new URL("../packages/cli/src/interrupt.ts", import.meta.url));
+		const gate = fileURLToPath(new URL("../packages/cli/src/ci/gate.ts", import.meta.url));
+		const interrupt = fileURLToPath(new URL("../packages/cli/src/sys/interrupt.ts", import.meta.url));
 		writeFileSync(
 			script,
 			`import { existsSync } from "node:fs";

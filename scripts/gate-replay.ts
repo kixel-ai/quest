@@ -34,9 +34,9 @@ import {
 	room,
 	sliceUser,
 	usableMemory,
-} from "../packages/cli/src/gate";
-import { charge, LIGHT_MS, light, RECENT_RUNS, RUN_AGE_MS, type Usage } from "../packages/cli/src/gate-runs";
-import { logDays, logDirectory } from "../packages/cli/src/waits";
+} from "../packages/cli/src/ci/gate";
+import { charge, LIGHT_MS, light, RECENT_RUNS, RUN_AGE_MS, type Usage } from "../packages/cli/src/ci/gate-runs";
+import { logDays, logDirectory } from "../packages/cli/src/pr/waits";
 
 interface Run {
 	start: number;

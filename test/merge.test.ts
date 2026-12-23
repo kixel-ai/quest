@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { spawnPiped } from "../packages/cli/src/program";
+import { spawnPiped } from "../packages/cli/src/sys/program";
 import { merge, render } from "../packages/core/src";
 import { type Change, diff } from "../packages/core/src/xdiff";
 import { tempDir } from "./fixture";

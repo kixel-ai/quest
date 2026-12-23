@@ -5,8 +5,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BinaryFile, DRIVER, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
-import { heal, init, uninstall } from "../packages/cli/src/setup";
+import { BinaryFile, DRIVER, type ResolveOptions, resolveFile } from "../packages/cli/src/quest/resolve";
+import { heal, init, uninstall } from "../packages/cli/src/quest/setup";
 import { check, parse, render } from "../packages/core/src";
 import { run, tempDir } from "./fixture";
 

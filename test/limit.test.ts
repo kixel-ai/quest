@@ -10,7 +10,7 @@ import {
 	LIMIT,
 	RATE_LIMITED,
 	retryAfter,
-} from "../packages/cli/src/limit";
+} from "../packages/cli/src/review/limit";
 
 test("usage limits and spent balances match, and other limits do not", () => {
 	for (const message of [

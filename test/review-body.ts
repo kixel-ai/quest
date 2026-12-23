@@ -1,8 +1,8 @@
 // The PR body's `## Review` record as `quest review` wrote it before it posted rounds to Kixel Quest, which the sender
 // still reads from merged PRs' bodies; tests build those bodies with it.
 
-import { located, type Reviewed, SEVERITIES, sameSeat, type Tally } from "../packages/cli/src/review";
-import { type Counts, findingsText, HARNESSES, passed } from "../packages/cli/src/review-record";
+import { type Counts, findingsText, HARNESSES, passed } from "../packages/cli/src/review/record";
+import { located, type Reviewed, SEVERITIES, sameSeat, type Tally } from "../packages/cli/src/review/types";
 import { REVIEW_MARK } from "../packages/core/src";
 
 /** One-line `text` as an inline code span that renders it whole, whatever backticks it holds. */

@@ -1,0 +1,13 @@
+# How the CLI's own sources run and bundle, whatever directory the command starts in. The root bunfig.toml configures
+# the repository's tests and scripts.
+
+# Quest never loads `.env` files: the commands it runs get the environment it was started with.
+env = false
+
+# The shipped skills and guide import as text.
+[loader]
+".md" = "text"
+
+# Fail on a missing `node_modules` instead of resolving packages at versions bun.lock never pinned.
+[install]
+auto = "disable"

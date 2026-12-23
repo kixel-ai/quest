@@ -31,10 +31,10 @@ import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
-import { ALLOWS, CONTEXTS, contexts, git, METHOD_NAMES, tryGit } from "../../cli/src/land";
-import { fixEdits } from "../../cli/src/move";
-import { isolated } from "../../cli/src/resolve";
-import { committedSources } from "../../cli/src/tree";
+import { ALLOWS, CONTEXTS, contexts, git, METHOD_NAMES, tryGit } from "../../cli/src/pr/land";
+import { fixEdits } from "../../cli/src/quest/move";
+import { isolated } from "../../cli/src/quest/resolve";
+import { committedSources } from "../../cli/src/quest/tree";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }

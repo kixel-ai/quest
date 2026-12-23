@@ -23,23 +23,27 @@ import {
 	parseAdvice,
 	priced,
 	untrackedSession,
-} from "../packages/cli/src/advise";
-import { lockFile } from "../packages/cli/src/lock";
-import { ADVICE as LADDER } from "../packages/cli/src/models";
-import { PROVIDER_QUOTA_PATH_ENV, readProviderQuota, recordObservedLimit } from "../packages/cli/src/provider-quota";
+} from "../packages/cli/src/review/advise";
 import {
-	ABORT_GRACE_MS,
-	agyEnvironment,
-	beside,
 	ReviewInputError,
 	ReviewLimitError,
-	review,
 	STATUS_TIMEOUT_MS,
 	UnansweredError,
 	UnrunError,
-} from "../packages/cli/src/review";
-import { agyToken } from "../packages/cli/src/seatbelt";
-import { type Pull, sessionRecords } from "../packages/cli/src/sessions";
+} from "../packages/cli/src/review/errors";
+import { agyEnvironment } from "../packages/cli/src/review/harnesses/agy";
+import { ADVICE as LADDER } from "../packages/cli/src/review/models";
+import { ABORT_GRACE_MS } from "../packages/cli/src/review/process";
+import { review } from "../packages/cli/src/review/review";
+import { beside } from "../packages/cli/src/review/sandbox";
+import { agyToken } from "../packages/cli/src/review/seatbelt";
+import { lockFile } from "../packages/cli/src/sys/lock";
+import {
+	PROVIDER_QUOTA_PATH_ENV,
+	readProviderQuota,
+	recordObservedLimit,
+} from "../packages/cli/src/telemetry/provider-quota";
+import { type Pull, sessionRecords } from "../packages/cli/src/telemetry/sessions";
 import { SIZES } from "../packages/core/src";
 import { tempDir } from "./fixture";
 import { agyFakes, caseInsensitive, fakes, git, quest, type Setup, setup, without, write } from "./review-fakes";

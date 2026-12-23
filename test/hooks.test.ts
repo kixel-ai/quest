@@ -4,8 +4,7 @@ import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CONTEXT_PACKS, contextPacks } from "../packages/cli/src/context";
-import { cacheRunawaySessions } from "../packages/cli/src/health";
+import { CONTEXT_PACKS, contextPacks } from "../packages/cli/src/quest/context";
 import {
 	AGY_HOOK_COMMAND,
 	AGY_HOOK_NAME,
@@ -27,11 +26,12 @@ import {
 	setup,
 	type Target,
 	targets,
-} from "../packages/cli/src/hooks";
-import { noteClaim, readRouting, readStarted, saveStarted } from "../packages/cli/src/routing";
-import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../packages/cli/src/rules";
-import { init } from "../packages/cli/src/setup";
-import { CONTEXT } from "../packages/cli/src/skills";
+} from "../packages/cli/src/quest/hooks";
+import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../packages/cli/src/quest/rules";
+import { init } from "../packages/cli/src/quest/setup";
+import { CONTEXT } from "../packages/cli/src/quest/skills";
+import { noteClaim, readRouting, readStarted, saveStarted } from "../packages/cli/src/review/routing";
+import { cacheRunawaySessions } from "../packages/cli/src/telemetry/health";
 import { REFERENCE_LINE } from "../packages/core/src";
 import { initRepository, run, tempDir } from "./fixture";
 

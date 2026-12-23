@@ -10,7 +10,7 @@ import {
 	readCodexMessages,
 	readT3Messages,
 	repositories,
-} from "../packages/cli/src/transcript-parse";
+} from "../packages/cli/src/telemetry/transcript-parse";
 import { configure, initRepository, tempDir } from "./fixture";
 import { dialog, t3State } from "./t3";
 

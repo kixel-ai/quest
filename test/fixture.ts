@@ -7,11 +7,12 @@ import { once } from "node:events";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { git, type RemoteRead } from "../packages/cli/src/land";
-import { main, type Output } from "../packages/cli/src/main";
-import { NIX_CACHE, NIX_CACHE_KEY } from "../packages/cli/src/test";
-import type { Terminal } from "../packages/cli/src/theme";
-import { checkout, load } from "../packages/cli/src/tree";
+import { NIX_CACHE, NIX_CACHE_KEY } from "../packages/cli/src/ci/test";
+import type { Output } from "../packages/cli/src/commands/cli";
+import { main } from "../packages/cli/src/main";
+import { git, type RemoteRead } from "../packages/cli/src/pr/land";
+import { checkout, load } from "../packages/cli/src/quest/tree";
+import type { Terminal } from "../packages/cli/src/sys/theme";
 import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src";
 import { onTestEnd, tempDir, template } from "./teardown";
 

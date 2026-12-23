@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { agentItems, postedEntries } from "../packages/cli/src/posted";
+import { agentItems, postedEntries } from "../packages/cli/src/telemetry/posted";
 import { tempDir } from "./fixture";
 
 /** A transcript of `records`, a string being a line as written, such as one a crash cut short. */

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { fileHost, POLL_MS } from "../../packages/cli/src/gate";
+import { fileHost, POLL_MS } from "../../packages/cli/src/ci/gate";
 
 const at = () => performance.timeOrigin + performance.now();
 const [mode, a, b, c] = process.argv.slice(2);

@@ -8,7 +8,7 @@
 # check), then for each of `runs` trials (default 5) and each ref in turn commits one edit per scenario and rebuilds:
 #
 #   docs   README.md, which no package reads but which changes the commit the CLI reports
-#   asset  a skill's prose, assets/skills/start.md, which the CLI bundles and the server never loads
+#   asset  a skill's prose, packages/cli/assets/skills/start.md, which the CLI bundles and the server never loads
 #   cli    packages/cli/src/main.ts, which the server never imports
 #
 # Each trial prints the derivations the rebuild ran, their build's wall time (without the flake's evaluation), and the
@@ -88,7 +88,7 @@ trial() {
     local side=$1 scenario=$2 repo=$work/$1 file
     case $scenario in
         docs) file=README.md ;;
-        asset) file=assets/skills/start.md ;;
+        asset) file=packages/cli/assets/skills/start.md ;;
         cli) file=packages/cli/src/main.ts ;;
     esac
     echo "// bench $EPOCHREALTIME" >>"$repo/$file"

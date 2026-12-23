@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commandMetrics, declaresRecipe, gateSource } from "../packages/cli/src/host-runs";
-import { cgroupMetrics } from "../packages/cli/src/supervise";
+import { cgroupMetrics } from "../packages/cli/src/sys/supervise";
+import { commandMetrics, declaresRecipe, gateSource } from "../packages/cli/src/telemetry/host-runs";
 import { initRepository, tempDir } from "./fixture";
 
 test("cgroup measurements use hierarchical totals and retain unavailable counters as null", () => {

@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { bunLockBase, jsWorkspace } from "../packages/cli/src/js-workspace";
+import { bunLockBase, jsWorkspace } from "../packages/cli/src/ci/js-workspace";
 import {
 	type CargoWorkspace,
 	cargoLockReach,
@@ -13,7 +13,7 @@ import {
 	type LockReach,
 	lockReach,
 	unitSelected,
-} from "../packages/cli/src/task-cache";
+} from "../packages/cli/src/ci/task-cache";
 import type { ManifestTask } from "../packages/core/src";
 import { tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";

@@ -3,9 +3,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-
-import { discoveryEnv } from "../packages/cli/src/git";
-import { main, type Output } from "../packages/cli/src/main";
+import type { Output } from "../packages/cli/src/commands/cli";
+import { main } from "../packages/cli/src/main";
+import { discoveryEnv } from "../packages/cli/src/sys/git";
 import { configure, initRepository, tempDir } from "./fixture";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 

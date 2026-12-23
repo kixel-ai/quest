@@ -1,0 +1,256 @@
+// Quest keeps separate files for each session's routing and where it started. The delegated session itself
+// or `quest review` writes its routing. The session-start and subagent-start hooks keep its start.
+import { createHash } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+import { InputError, parseRouting, type Routing } from "@kixel-ai/quest-core";
+import { envSessions, logDirectory } from "../pr/waits";
+import { writeObject } from "../sys/user-config";
+
+/** How long a session's routing is kept: longer than any record waits for its PR to open and be resent. */
+export const ROUTING_AGE = 90 * 24 * 3_600_000;
+
+/** A branch a session had checked out as `HEAD`, with when it first and last saw it, epoch ms. */
+export interface ReachedBranch {
+	name: string;
+	first: number;
+	last: number;
+}
+
+/**
+ * Where a session started: the GitHub repository its checkout's origin fetches from, or null when it fetches from off
+ * GitHub, as from a mirror; every one it fetches from or pushes to, as lowercase `owner/repo`; its branch, or null
+ * when detached; and the branches it reached since, which a Codex rollout never records, as Quest's Codex stop hooks
+ * and `quest start` saw them.
+ */
+export interface Started {
+	origin: string | null;
+	repositories: string[];
+	branch: string | null;
+	/** Absent when it reached none. */
+	branches?: ReachedBranch[];
+}
+
+/** A start as kept, with the transcript whose existence keeps it. */
+export interface KeptStart extends Started {
+	transcript: string;
+}
+
+/** How often a new start sweeps the starts whose transcripts are gone. */
+const SWEEP = 24 * 3_600_000;
+
+type Kind = "routing" | "started" | "private";
+
+const stateFile = (harness: string, session: string) =>
+	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
+
+const path = (env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string) =>
+	join(logDirectory(kind, env), stateFile(harness, session));
+
+/** The session's state of `kind` as parsed JSON, or undefined when none is kept. */
+function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string): unknown {
+	let text: string;
+	try {
+		text = readFileSync(path(env, kind, harness, session), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	return JSON.parse(text);
+}
+
+/** Keep `routing` for the session, replacing any earlier one, and drop every session's older than {@link ROUTING_AGE}. */
+export function saveRouting(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	routing: Routing,
+	now = Date.now(),
+): void {
+	// Checked here, so a routing the sender would refuse fails the command that made it, not a later upload.
+	try {
+		parseRouting(routing);
+	} catch (error) {
+		throw new InputError((error as Error).message);
+	}
+	const dir = logDirectory("routing", env);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	for (const name of readdirSync(dir)) {
+		const each = join(dir, name);
+		try {
+			if (now - statSync(each).mtimeMs > ROUTING_AGE) rmSync(each, { force: true });
+		} catch {
+			// Removed meanwhile by another writer's sweep.
+		}
+	}
+	writeObject(path(env, "routing", harness, session), routing);
+}
+
+/** The routing kept for the session, or null when `quest` kept none, as for a session a person opened. */
+export function readRouting(env: NodeJS.ProcessEnv, harness: string, session: string): Routing | null {
+	const value = read(env, "routing", harness, session);
+	return value === undefined ? null : parseRouting(value);
+}
+
+/**
+ * Keep where the session started, replacing any earlier start. At most daily, drops each start whose transcript is
+ * gone, since token-max can read a session only while its transcript remains, and one it cannot parse.
+ */
+export function saveStarted(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	started: KeptStart,
+	now = Date.now(),
+): void {
+	const value = parseStarted(started);
+	if (value === null) throw new Error(`malformed session start: ${JSON.stringify(started)}`);
+	const dir = logDirectory("started", env);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const marker = join(dir, ".swept");
+	let swept = 0;
+	try {
+		swept = statSync(marker).mtimeMs;
+	} catch {
+		// Never swept.
+	}
+	if (now - swept > SWEEP) {
+		writeFileSync(marker, "");
+		utimesSync(marker, now / 1000, now / 1000);
+		for (const name of readdirSync(dir)) {
+			if (!name.endsWith(".json")) continue;
+			const each = join(dir, name);
+			try {
+				const kept = parseStarted(JSON.parse(readFileSync(each, "utf8")));
+				if (kept === null || !transcriptStays(kept.transcript)) rmSync(each, { force: true });
+			} catch {
+				// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
+				rmSync(each, { force: true });
+			}
+		}
+	}
+	writeStart(env, harness, session, value);
+}
+
+function writeStart(env: NodeJS.ProcessEnv, harness: string, session: string, start: KeptStart): void {
+	const file = path(env, "started", harness, session);
+	// Absent when it reached none, so a start that never moved keeps its first form.
+	const { branches = [], ...rest } = start;
+	writeFileSync(`${file}.new`, JSON.stringify(branches.length > 0 ? { ...rest, branches } : rest), { mode: 0o600 });
+	renameSync(`${file}.new`, file);
+}
+
+/**
+ * Note that the session has `branch` checked out at `now`, so a session that moves off the branch it started on, as a
+ * Codex one does when it claims a quest, still names the PR it worked on. Returns false, keeping nothing, for a
+ * session with no kept start, which has no repository to name the branch in.
+ */
+export function reachBranch(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	branch: string,
+	now = Date.now(),
+): boolean {
+	if (branch === "") throw new Error("a reached branch needs a name");
+	let kept: KeptStart | null;
+	try {
+		kept = parseStarted(read(env, "started", harness, session));
+	} catch (error) {
+		if (error instanceof SyntaxError) return false;
+		throw error;
+	}
+	if (kept === null) return false;
+	const reached = kept.branches ?? [];
+	const seen = reached.find((each) => each.name === branch);
+	const branches = seen
+		? reached.map((each) => (each === seen ? { ...each, last: Math.max(each.last, now) } : each))
+		: [...reached, { name: branch, first: now, last: now }];
+	writeStart(env, harness, session, { ...kept, branches });
+	return true;
+}
+
+/**
+ * Where the session started, or null when no start hook kept it, as for one that started before Quest's hooks. A
+ * start it cannot parse is null too, since a start only stands in for what token-max cannot resolve.
+ */
+export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: string): Started | null {
+	try {
+		return startedFields(read(env, "started", harness, session));
+	} catch (error) {
+		if (error instanceof SyntaxError) return null;
+		throw error;
+	}
+}
+
+function startedFields(value: unknown): Started | null {
+	const kept = parseStarted(value);
+	if (kept === null) return null;
+	const { origin, repositories, branch, branches = [] } = kept;
+	return { origin, repositories, branch, ...(branches.length > 0 && { branches }) };
+}
+
+/** Whether `transcript` is still there, or, for a Codex rollout, archived to `archived_sessions`, which token-max reads too. */
+export function transcriptStays(transcript: string): boolean {
+	if (existsSync(transcript)) return true;
+	// Either separator, since a Windows Codex records its rollout path with backslashes.
+	const archived = /^(.*)[\\/]sessions[\\/](?:\d{4}[\\/]\d{2}[\\/]\d{2}[\\/])?(rollout-[^\\/]+)$/.exec(transcript);
+	return archived !== null && existsSync(join(archived[1]!, "archived_sessions", archived[2]!));
+}
+
+function parseStarted(value: unknown): KeptStart | null {
+	const { origin, repositories, branch, transcript, branches = [] } = (value ?? {}) as Partial<KeptStart>;
+	if (
+		(origin !== null && typeof origin !== "string") ||
+		!Array.isArray(repositories) ||
+		(origin !== null && !repositories.includes(origin)) ||
+		repositories.length === 0 ||
+		!repositories.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r) && r === r.toLowerCase()) ||
+		(branch !== null && (typeof branch !== "string" || branch === "")) ||
+		typeof transcript !== "string" ||
+		transcript === "" ||
+		!Array.isArray(branches) ||
+		!branches.every(
+			(b) =>
+				typeof b?.name === "string" &&
+				b.name !== "" &&
+				Number.isSafeInteger(b.first) &&
+				Number.isSafeInteger(b.last) &&
+				b.first <= b.last,
+		) ||
+		new Set(branches.map((b) => b.name)).size !== branches.length
+	)
+		return null;
+	return { origin, repositories, branch, transcript, branches };
+}
+
+/**
+ * Note a claimed branch for the Codex or Antigravity session running `quest start`, which neither transcript records
+ * once the session works in the claim's worktree while its own checkout stays on another branch. A Claude Code
+ * transcript names each branch itself, and where the environment names sessions of several harnesses, as when one
+ * started another, which one claimed is unknown, so only a lone Codex or Antigravity session is noted. Returns whether
+ * one was.
+ */
+export function noteClaim(env: NodeJS.ProcessEnv, branch: string, now = Date.now()): boolean {
+	const agy = env.ANTIGRAVITY_CONVERSATION_ID;
+	const named = [...envSessions(env), ...(agy ? [{ harness: "agy", session: agy }] : [])];
+	const [only] = named;
+	if (named.length !== 1 || only!.harness === "claude") return false;
+	return reachBranch(env, only!.harness, only!.session, branch, now);
+}
+
+/** Permanent across resends and login changes, including a later opt-in. */
+export function privateTranscript(env: NodeJS.ProcessEnv, harness: string, session: string): boolean {
+	return read(env, "private", harness, session) !== undefined;
+}

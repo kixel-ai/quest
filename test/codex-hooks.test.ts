@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import { main } from "../packages/cli/src/main";
 import {
 	codexHooks,
 	describe,
@@ -12,9 +12,8 @@ import {
 	observe,
 	probeOk,
 	unrouted,
-} from "../packages/cli/src/codex-hooks";
-import { CODEX_HOOK_COMMAND, CODEX_HOOKS, setup, type Target } from "../packages/cli/src/hooks";
-import { main } from "../packages/cli/src/main";
+} from "../packages/cli/src/quest/codex-hooks";
+import { CODEX_HOOK_COMMAND, CODEX_HOOKS, setup, type Target } from "../packages/cli/src/quest/hooks";
 import { tempDir } from "./fixture";
 
 const EVENTS: Record<string, string> = {

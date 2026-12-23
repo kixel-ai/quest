@@ -16,11 +16,11 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-
-import { claims, openDrafts, target } from "../packages/cli/src/claims";
-import { githubRepository, readRemote, remoteRepository } from "../packages/cli/src/github";
-import { main, type Output } from "../packages/cli/src/main";
-import { notUpstream, releaseQuest, startQuest } from "../packages/cli/src/start";
+import type { Output } from "../packages/cli/src/commands/cli";
+import { main } from "../packages/cli/src/main";
+import { claims, openDrafts, target } from "../packages/cli/src/pr/claims";
+import { githubRepository, readRemote, remoteRepository } from "../packages/cli/src/pr/github";
+import { notUpstream, releaseQuest, startQuest } from "../packages/cli/src/pr/start";
 import { Refusal } from "../packages/core/src";
 import { landedComment, QUEUE_APP } from "../packages/github/src/claims";
 import { type GitHubDependencies, type ObjectValue, reading } from "../packages/github/src/client";

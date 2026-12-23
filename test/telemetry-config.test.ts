@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { hostMetricsConsent, hostMetricsEnabled, setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { hostMetricsConsent, hostMetricsEnabled, setupTelemetry } from "../packages/cli/src/telemetry/telemetry-config";
 import { onTestEnd, tempDir } from "./fixture";
 
 // Only this fixture needs Bun's PTY. Keep the project's shared Node types for fetch and the CLI.

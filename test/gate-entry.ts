@@ -4,8 +4,8 @@
 // reaches them.
 import { join } from "node:path";
 
-import { fileHost, gate } from "../packages/cli/src/gate";
-import { tmpfsSize } from "../packages/cli/src/gate-tmpfs";
+import { fileHost, gate } from "../packages/cli/src/ci/gate";
+import { tmpfsSize } from "../packages/cli/src/ci/gate-tmpfs";
 import { main } from "../packages/cli/src/main";
 
 const argv = process.argv.slice(2);

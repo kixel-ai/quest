@@ -33,20 +33,18 @@ if (process.env.QUEST_LIVE !== "1")
 		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
 	);
 
-import { advise } from "../../packages/cli/src/advise";
-import { listHooks } from "../../packages/cli/src/codex-hooks";
-import { strippedEnvironment } from "../../packages/cli/src/harness";
-import { ADVICE, DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/models";
-import { pathExecutable } from "../../packages/cli/src/program";
-import {
-	agyTurn,
-	claudeFlags,
-	ReviewerUnavailableError,
-	review,
-	reviewerEnvironment,
-	schema,
-} from "../../packages/cli/src/review";
-import { agyHome, confined } from "../../packages/cli/src/seatbelt";
+import { listHooks } from "../../packages/cli/src/quest/codex-hooks";
+import { advise } from "../../packages/cli/src/review/advise";
+import { ReviewerUnavailableError } from "../../packages/cli/src/review/errors";
+import { strippedEnvironment } from "../../packages/cli/src/review/harness";
+import { agyTurn } from "../../packages/cli/src/review/harnesses/agy";
+import { claudeFlags } from "../../packages/cli/src/review/harnesses/claude";
+import { ADVICE, DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
+import { review } from "../../packages/cli/src/review/review";
+import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
+import { agyHome, confined } from "../../packages/cli/src/review/seatbelt";
+import { schema } from "../../packages/cli/src/review/verdict";
+import { pathExecutable } from "../../packages/cli/src/sys/program";
 
 type ShellReviewHarness = "claude" | "codex";
 

@@ -9,7 +9,7 @@ import { endProcess, endTest } from "./teardown";
 // Git reads none of the caller's own configuration, such as commit signing
 // with a key or program the fixtures cannot reach; each fixture sets its identity.
 // Git for Windows maps "/dev/null" to its null device but rejects os.devNull's "\\.\nul".
-// An agent session's ID would log the gates tests run as that session's waits (packages/cli/src/waits.ts).
+// An agent session's ID would log the gates tests run as that session's waits (packages/cli/src/pr/waits.ts).
 // A `quest test` task inherits QUEST_GATE_GROUP=1, which would tell the gates under test that an
 // enclosing owner signals their group, so the signal tests would wait for signals that never come.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";

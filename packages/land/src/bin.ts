@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { Command, InvalidArgumentError, Option } from "commander";
-import { remoteRepository, requireRemote } from "../../cli/src/github";
+import { remoteRepository, requireRemote } from "../../cli/src/pr/github";
 import { type CandidateCheck, parseCandidateCheck } from "./land";
 import { type WatchOptions, watch } from "./land-watch";
 

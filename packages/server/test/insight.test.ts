@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 
-import { QUERY_TOKEN, query, SERVER_URL } from "../../cli/src/query";
+import { QUERY_TOKEN, query, SERVER_URL } from "../../cli/src/telemetry/query";
 import { ingestTokens, queueSenders, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { insert } from "../src/shared/clickhouse";

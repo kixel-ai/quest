@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { advise } from "../packages/cli/src/advise";
-import { emptyTree, floorPlanned, plannedSize } from "../packages/cli/src/review";
+import { advise } from "../packages/cli/src/review/advise";
+import { emptyTree } from "../packages/cli/src/review/history";
+import { floorPlanned, plannedSize } from "../packages/cli/src/review/size";
 import { tempDir } from "./fixture";
 import { agyFakes, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";

@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-import { httpsOrigin } from "../packages/cli/src/user-config";
+import { httpsOrigin } from "../packages/cli/src/sys/user-config";
 import { redactTokens } from "../packages/land/src/land-checks";
 import { type Api, api } from "./nightly/github";
 

@@ -1,7 +1,7 @@
 // The GitHub read client: what it can never do, and how it takes its host's dependencies.
 import { describe, expect, test } from "bun:test";
 
-import { GitHubWrites } from "../packages/cli/src/writes";
+import { GitHubWrites } from "../packages/cli/src/pr/writes";
 import { GitHub, type GitHubDependencies, GitHubReader, mutates, reading } from "../packages/github/src/client";
 
 /** The person's dependencies, recording each GitHub request with its token. */

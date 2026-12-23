@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { detect } from "../packages/cli/src/theme";
+import { detect } from "../packages/cli/src/sys/theme";
 import { M0_README, ROOT_README, Tree } from "./fixture";
 
 const COLOUR = { colour: true };

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { query, serverUrl } from "../packages/cli/src/query";
+import { query, serverUrl } from "../packages/cli/src/telemetry/query";
 import { tempDir } from "./fixture";
 
 test("the server URL is required, and an HTTPS origin or HTTP only to this host", () => {

@@ -1,9 +1,11 @@
 import { afterEach, expect } from "bun:test";
 import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { review, type Started, savedReview } from "../packages/cli/src/review";
-import { flushReviews } from "../packages/cli/src/review-queue";
-import { pullMerged, selectPull } from "../packages/cli/src/review-record";
+import { flushReviews } from "../packages/cli/src/review/queue";
+import { pullMerged, selectPull } from "../packages/cli/src/review/record";
+import { review } from "../packages/cli/src/review/review";
+import { savedReview } from "../packages/cli/src/review/state";
+import type { Started } from "../packages/cli/src/review/types";
 import { bodyDigest } from "../packages/github/src/review-trust";
 import { asked, FINDING, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";

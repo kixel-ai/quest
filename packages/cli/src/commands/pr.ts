@@ -1,0 +1,491 @@
+// The commands that watch, hold, and land pull requests.
+
+import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { type Hold, InputError } from "@kixel-ai/quest-core";
+import { type Command, Option } from "commander";
+import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
+import { advisories, advisoryLines, advisoryReader } from "../pr/advisories";
+import { upstream } from "../pr/claims";
+import { gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote } from "../pr/github";
+import { forgetHold } from "../pr/hold-owners";
+import { currentBranch } from "../pr/landed";
+import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "../pr/status";
+import { WaitTimeout, waitForActivity, waitForLanding } from "../pr/wait";
+import { envSessions, logWait, pullWaitKind } from "../pr/waits";
+import { queueMerge } from "../review/queue";
+import { version } from "../sys/version";
+import { runawaySessionSignal } from "../telemetry/health";
+import { positiveSeconds } from "./arguments";
+import { type Cli, DOCS, FORGE_WRITES, PR_ARGUMENT, UsageError } from "./cli";
+
+const OWNERSHIP =
+	"One session works on a PR at a time, marked by its quest:active label and named by the hold token iterate prints, since sessions " +
+	"often share an account. A command refuses a PR another session holds, a merged or closed one, and a draft its starter still " +
+	"holds (no ## Waiting section). quest status shows the holder's token; releasing a stale hold is the user's choice.\n\n" +
+	FORGE_WRITES +
+	"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.\n\n" +
+	`${DOCS}/pull-requests.md#own-a-pull-request`;
+
+/** Register `quest wait`. */
+export function registerWait(cli: Cli): void {
+	const { forge, outcome, print, program, root, warn } = cli;
+	program
+		.command("wait")
+		.summary("Wait for pull request activity or landing on GitHub")
+		.description(
+			"Wait for a review, comment, reply, reaction, push, merge, close, label change, CI result, or " +
+				"stopped landing on a pull request, polling every 5 minutes with no timeout by default. Your own " +
+				"account's thread replies, reactions, comment edits, and labels do not count, but its new comments " +
+				"and reviews do. --land instead watches queued or " +
+				"auto-merging PRs, every 2 minutes, until one merges, closes, or stops landing.\n\n" +
+				"Prints a line per event: time or commit SHA, type, actor, and URL. The last line ends in a cursor " +
+				"to pass to --since on the next call, and a timeout prints only that cursor. --land prints no " +
+				"cursor, and nothing on timeout.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for activity, 3 on timeout, 2 for invalid " +
+				"arguments, and 1 for other failures.\n\n" +
+				`${DOCS}/pull-requests.md#wait-for-pull-request-activity`,
+		)
+		.argument("<pr...>", PR_ARGUMENT)
+		.option("--land", "Wait for queued or auto-merging PRs to merge, close, or stop landing (batched)")
+		.option("--since <point>", "ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)")
+		.option("--timeout <seconds>", "Maximum wait in seconds", positiveSeconds)
+		.action((values: string[], options: { land?: boolean; since?: string; timeout?: number }) => {
+			if (!options.land && values.length > 1) throw new UsageError("pass --land to wait on multiple pull requests");
+			if (options.land && options.since !== undefined) throw new UsageError("--since cannot be combined with --land");
+			const prs = values.map((value) => pullRequest(value, root()));
+			const started = new Date().toISOString();
+			// An agent session's wait is logged for its record, named by the first activity, or by none on timeout.
+			const logged = (until: string | null): boolean => {
+				try {
+					logWait({
+						kind: options.land ? "merge-queue" : pullWaitKind(until),
+						start: started,
+						end: new Date().toISOString(),
+						until,
+					});
+					return true;
+				} catch (error) {
+					warn(error instanceof Error ? error.message : String(error));
+					return false;
+				}
+			};
+			const choice = {
+				choose: async () => forge("wait"),
+			};
+			const work = options.land
+				? waitForLanding(prs, options, choice, { now: Date.now, sleep })
+				: waitForActivity(prs[0]!, options, choice, { now: Date.now, sleep });
+			outcome.pending = work.then(
+				(lines) => {
+					for (const line of lines) print(line);
+					return logged(lines[0]?.split(" ")[1] ?? null) ? 0 : 1;
+				},
+				(error: unknown) => {
+					if (error instanceof WaitTimeout && error.cursor) print(error.cursor);
+					warn(error instanceof Error ? error.message : String(error));
+					if (error instanceof WaitTimeout) return logged(null) ? 3 : 1;
+					return error instanceof InputError ? 2 : 1;
+				},
+			);
+		});
+}
+
+/** Register `quest status`. */
+export function registerStatus(cli: Cli): void {
+	const { forge, outcome, print, program, root, warn } = cli;
+	program
+		.command("status")
+		.summary("Print pull requests' current state on GitHub")
+		.description(
+			"Print a pull request's head, checks, merge state, reviews, unresolved threads, holds, and what " +
+				"keeps it from landing, in one call. It reports facts and does not decide whether the PR is ready. " +
+				"Pass several PRs at once: they share reads and cost less quota than a call each.\n\n" +
+				"Prints a record per line, its type first and any free text last, with - for a missing value; each " +
+				"PR starts at its url line, and an open one ends with how long and why it is idle. --json prints one object per PR, one per line. " +
+				"After the PRs, plain output may add fleet-runaway-sessions, how many recent sessions of any agent reached " +
+				"both their role's 28-day and the shared 7-day p98 cost, and this-session-runaway rotate, which asks this one to hand off to a fresh session.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for any PR state, 2 for invalid arguments, " +
+				"and 1 for other failures.\n\n" +
+				`${DOCS}/pull-requests.md#read-a-pull-requests-state`,
+		)
+		.argument("<pr...>", PR_ARGUMENT)
+		.option("--json", "Print a deterministic JSON object per PR")
+		.action((values: string[], options: { json?: boolean }) => {
+			const prs = values.map((value) => pullRequest(value, root()));
+			const current = [
+				...envSessions(process.env),
+				process.env.ANTIGRAVITY_CONVERSATION_ID
+					? { harness: "agy", session: process.env.ANTIGRAVITY_CONVERSATION_ID }
+					: null,
+			].filter((value): value is { harness: string; session: string } => value !== null);
+			outcome.pending = Promise.all([
+				forge().statuses(prs),
+				!options.json ? runawaySessionSignal(process.env) : Promise.resolve(null),
+			]).then(
+				([found, runaway]) => {
+					for (const { value: status } of found) {
+						if (options.json) print(JSON.stringify(status));
+						else for (const line of statusLines(status)) print(line);
+					}
+					if (!options.json && runaway !== null && runaway.count > 0) {
+						print(runawayStatusLine(runaway.count));
+						if (
+							current.length === 1 &&
+							runaway.sessions.some(
+								(item) => item.harness === current[0].harness && item.session === current[0].session,
+							)
+						)
+							print(runawayRotationLine());
+					}
+					return 0;
+				},
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
+		});
+}
+
+/** Register `quest iterate`. */
+export function registerIterate(cli: Cli): void {
+	const { ends, located, print, program, record, settle } = cli;
+	program
+		.command("iterate")
+		.summary("Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push")
+		.description(
+			"Take a PR before pushing to it, such as to settle its decisions or fix CI and review findings, and " +
+				"print a hold token to pass to quest ready and quest release. Given the token of a hold this session " +
+				"has, it keeps that hold. --takeover-ended prints the previous session and host, or refuses with why " +
+				"it cannot prove that session ended. The author of a fork PR who cannot set labels proceeds without " +
+				"a token, as a notice on stderr says.\n\n" +
+				`${OWNERSHIP}`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.argument("[token]", "Hold token this session already has")
+		.option("--takeover", "Take a starter-held draft (no ## Waiting) without editing its body")
+		.option("--takeover-ended", "Take a hold of yours only if its session is proven to have ended")
+		.option("--hand-off", "Keep the hold for the session you are about to give its token to")
+		.action(
+			(
+				value: string,
+				token: string | undefined,
+				options: { takeover?: boolean; takeoverEnded?: boolean; handOff?: boolean },
+			) => {
+				if ((options.takeover || options.takeoverEnded) && token !== undefined)
+					throw new InputError("--takeover cannot be combined with a hold token");
+				if (options.takeover && options.takeoverEnded)
+					throw new InputError("--takeover cannot be combined with --takeover-ended");
+				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
+				const { pull, writes } = located(value);
+				let repositoryId: number | null = null;
+				const work = writes.hold(pull, token ?? null, {
+					takeover: options.takeover,
+					ended: options.takeoverEnded ? ends : undefined,
+					taken: (id) => (repositoryId = id),
+				});
+				settle(work, async (hold) => {
+					if (hold === null) return;
+					print(hold.token);
+					if (repositoryId !== null)
+						await record(
+							{
+								repository: `${pull.owner}/${pull.repo}`,
+								repositoryId,
+								number: pull.number,
+								key: hold.token,
+							},
+							{ handOff: options.handOff ?? false },
+						);
+				});
+			},
+		);
+}
+
+/** Register `quest ready`. */
+export function registerReady(cli: Cli): void {
+	const { located, print, program, settle } = cli;
+	const printToken = (work: Promise<Hold | null>) => settle(work, (hold) => (hold ? print(hold.token) : undefined));
+
+	program
+		.command("ready")
+		.summary("Hand a PR this session holds to reviewers")
+		.description(
+			"Remove the PR body's Waiting section and mark a draft ready for review, keeping the hold and " +
+				"printing its token again. Without a token, only mark a draft ready that no session holds. Refuses a " +
+				"head whose quest/* branch leaves its quest untouched, and an incomplete ## Caused by line.\n\n" +
+				`${OWNERSHIP}`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.argument("[token]", "Hold token printed by iterate")
+		.action((value: string, token: string | undefined) => {
+			const { pull, writes } = located(value);
+			printToken(writes.ready(pull, token ?? null));
+		});
+}
+
+/** Register `quest merge`. */
+export function registerMerge(cli: Cli): void {
+	const { flushRecords, located, out, program, root, settle, warn } = cli;
+	program
+		.command("merge")
+		.summary("Land a PR's reviewed head")
+		.description(
+			"Land a PR's reviewed head: enable auto-merge bound to that SHA, enter the base's merge queue, or " +
+				"merge at once when nothing is left to wait for. Prints queued, armed, or merged, then the SHA.\n\n" +
+				"Refuses while a session holds the PR, once the head has moved, while a check on it failed, while a " +
+				"finding, maintainer decision, or AFK (unsure) item is unsettled, while a contributor's head lacks a " +
+				"security pass, and when quest check fails on the head. Release your own hold first. Pending checks " +
+				"do not block.\n\n" +
+				"Without --squash or --rebase it uses the only method the repository allows, else a merge commit; a " +
+				"merge queue applies its own. A quest PR into a branch other than the default first opens the PR " +
+				"that retires the quest there.\n\n" +
+				"Follow the repository's landing instructions, and never retry with --direct unless the user asks. " +
+				"GitHub keeps auto-merge across a push, so disable it before pushing. Run an installed quest: a PR's " +
+				"own build never lands it.\n\n" +
+				`${OWNERSHIP}`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.requiredOption("--land <sha>", "Land this full 40-character head SHA")
+		.addOption(new Option("--squash", "Squash and merge").conflicts("rebase"))
+		.option("--rebase", "Rebase and merge")
+		.option("--auto", "Record a coordinator auto-merge pick (default: manual). Does not change landing behavior")
+		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
+		.action(
+			(
+				value: string,
+				options: { land: string; auto?: boolean; squash?: boolean; rebase?: boolean; direct?: boolean },
+			) => {
+				if (!/^[\da-f]{40}$/i.test(options.land)) throw new UsageError("--land needs a full 40-character SHA");
+				// The URL names the PR whatever --root is, so the head it pins is checked as well.
+				if (runsFromCheckout(root(), out.entry) || runsFromHead(options.land, out.entry))
+					throw new UsageError(OWN_MERGE);
+				const { pull, writes } = located(value);
+				const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
+				settle(
+					writes.pick(
+						pull,
+						{ head: options.land, method, direct: options.direct ?? false },
+						(repositoryId, repository, head) => {
+							try {
+								const queued = queueMerge(process.env, repositoryId, {
+									repository,
+									number: pull.number,
+									head,
+									mode: options.auto ? "auto_merge" : "manual",
+									at: new Date().toISOString(),
+									rulesVersion: version,
+								});
+								if (queued) flushRecords();
+							} catch (error) {
+								warn(`cannot schedule merge pick upload: ${String(error)}`);
+							}
+						},
+					),
+					({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
+				);
+			},
+		);
+}
+
+/** Register `quest release`. */
+export function registerRelease(cli: Cli): void {
+	const { located, print, program, settle, warn } = cli;
+	program
+		.command("release")
+		.summary("Hand back a PR by removing the label a hold token holds")
+		.description(
+			"Hand back a PR by removing the label a hold token holds. Refuses when another session holds it now. " +
+				"Unlike the other ownership commands, it works on a merged or closed PR.\n\n" +
+				`${OWNERSHIP}`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.argument("<token>", "Hold token printed when the label was taken")
+		.action((value: string, token: string) => {
+			const { pull, writes } = located(value);
+			settle(writes.release(pull, token), (hold) => {
+				print(`released ${hold.label}`);
+				try {
+					forgetHold(process.env, token);
+				} catch (error) {
+					warn(`cannot forget who held the PR: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			});
+		});
+}
+
+/** Register `quest advisories`. */
+export function registerAdvisories(cli: Cli): void {
+	const { print, program, root, settle, warn } = cli;
+	program
+		.command("advisories")
+		.summary("List a repository's draft and triage security advisories and their private forks' open PRs")
+		.description(
+			"List the repository's draft and triage GitHub security advisories, with the open PRs of each " +
+				"temporary private fork. It only reads, stores and sends nothing, and leaves out summaries and " +
+				"descriptions. GitHub answers accounts without access with an empty list, so an empty result means " +
+				"none are visible to this token.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 " +
+				"for other failures, including a refused listing.\n\n" +
+				`${DOCS}/pull-requests.md#list-unpublished-security-advisories-with-quest-advisories`,
+		)
+		.option("--remote <name>", "Remote naming the GitHub repository", "origin")
+		.option("--json", "Print a deterministic JSON array")
+		.action((options: { remote: string; json?: boolean }) => {
+			settle(
+				(async () => {
+					const remote = readRemote(root(), options.remote);
+					if (remote === null) throw new InputError(`no ${options.remote} remote in ${root()}`);
+					const { repository } = remoteRepository(remote);
+					if (repository === null) throw new InputError(`${options.remote} does not name a github.com repository`);
+					return {
+						repository,
+						found: await advisories(advisoryReader(gitHubToken(), warn), repository),
+					};
+				})(),
+				({ repository, found }) => {
+					if (options.json) print(JSON.stringify(found));
+					else for (const line of advisoryLines(repository, found, Date.now())) print(line);
+				},
+			);
+		});
+}
+
+/** Register `quest pr`. */
+export function registerPr(cli: Cli): void {
+	const { claimDependencies, forge, located, print, program, root, settle } = cli;
+	const pr = program
+		.command("pr")
+		.summary("Read, open, edit, and comment on pull requests, and resolve their review threads")
+		.description(
+			"Read, open, edit, and comment on pull requests, and resolve their review threads, as gh pr " +
+				"does, with its flags.\n\n" +
+				FORGE_WRITES +
+				"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.",
+		);
+	pr.command("view")
+		.description(
+			"Print a PR's title, body, comments, reviews, and review threads, resolved ones included. Each post " +
+				"follows a -- line, as a header line and its text.",
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.option("--json", "Print a deterministic JSON object")
+		.action((value: string, options: { json?: boolean }) => {
+			const pull = pullRequest(value, root());
+			settle(forge().view(pull), ({ value: view }) => {
+				if (options.json) print(JSON.stringify(view));
+				else for (const line of viewLines(view)) print(line);
+			});
+		});
+	pr.command("list")
+		.description(
+			"List the upstream's open PRs with every path each changes, one `file <url> <path>` line per path, " +
+				"so a grep for a path names the PRs changing it. --json adds each PR's draft, merge, hold, and " +
+				"review state, and since when and why it is idle. Fails rather than list incompletely.",
+		)
+		.option("--json", "Print a deterministic JSON array")
+		.action((options: { json?: boolean }) => {
+			settle(
+				(async () => {
+					const up = await upstream(root(), requireRemote(root(), "origin"), claimDependencies());
+					if (up.github === null) throw new InputError("origin does not name a github.com repository");
+					// Verifies a search, so it reads GitHub itself, directly.
+					return (await up.github.forge()).files(up.github.repository);
+				})(),
+				({ value: pulls }) => {
+					if (options.json) print(JSON.stringify(pulls));
+					else for (const line of pullFileLines(pulls)) print(line);
+				},
+			);
+		});
+	const bodyOptions = (command: Command) =>
+		command
+			.addOption(new Option("-b, --body <text>", "Body text").conflicts("bodyFile"))
+			.option("-F, --body-file <file>", "Read the body from a file, or - for stdin");
+	/** The body the options give, `null` when they give none. */
+	const body = (options: { body?: string; bodyFile?: string }): string | null =>
+		options.body ??
+		(options.bodyFile === undefined ? null : readFileSync(options.bodyFile === "-" ? 0 : options.bodyFile, "utf8"));
+	bodyOptions(
+		pr
+			.command("create")
+			.description(
+				"Open a PR from a branch already pushed to the remote and print its URL. A fork's PR opens on its " +
+					"upstream, as quest start finds it.",
+			)
+			.requiredOption("-t, --title <title>", "Title")
+			.option("-B, --base <branch>", "Branch to merge into (default: the upstream's default branch)")
+			.option("-H, --head <branch>", "Branch to merge from (default: the current branch)")
+			.option("-d, --draft", "Open it as a draft")
+			.option("--remote <name>", "Remote the branch was pushed to", "origin"),
+	).action(
+		(options: {
+			title: string;
+			body?: string;
+			bodyFile?: string;
+			base?: string;
+			head?: string;
+			draft?: boolean;
+			remote: string;
+		}) => {
+			const text = body(options);
+			if (text === null) throw new UsageError("pass --body or --body-file");
+			const branch = options.head ?? currentBranch(root(), "--head");
+			settle(
+				(async () => {
+					const up = await upstream(root(), requireRemote(root(), options.remote), claimDependencies());
+					if (up.github === null) throw new Error(`${options.remote} is not on GitHub`);
+					const { repository, head, defaultBranch } = up.github;
+					return up.github.writes().open({
+						repository,
+						head,
+						branch,
+						base: options.base ?? defaultBranch,
+						title: options.title,
+						body: text,
+						draft: options.draft ?? false,
+					});
+				})(),
+				(opened) => print(opened.url),
+			);
+		},
+	);
+	bodyOptions(
+		pr
+			.command("edit")
+			.description("Replace a PR's title, body, or both.")
+			.argument("<pr>", PR_ARGUMENT)
+			.option("-t, --title <title>", "New title"),
+	).action((value: string, options: { title?: string; body?: string; bodyFile?: string }) => {
+		const change = { title: options.title ?? null, body: body(options) };
+		if (change.title === null && change.body === null) throw new UsageError("pass --title, --body, or --body-file");
+		const { pull, writes } = located(value);
+		settle(writes.edit(pull, change), () => undefined);
+	});
+	bodyOptions(
+		pr
+			.command("comment")
+			.description("Comment on a PR, or reply in a review thread, and print the comment's URL.")
+			.argument("<pr>", PR_ARGUMENT)
+			.option("--thread <id>", "Reply in this review thread"),
+	).action((value: string, options: { thread?: string; body?: string; bodyFile?: string }) => {
+		const text = body(options);
+		if (text === null) throw new UsageError("pass --body or --body-file");
+		const { pull, writes } = located(value);
+		settle(writes.comment(pull, { body: text, thread: options.thread ?? null }), (url) => print(url));
+	});
+	pr.command("resolve")
+		.description("Resolve review threads, each named by its ID as quest status prints it.")
+		.argument("<pr>", PR_ARGUMENT)
+		.argument("<threads...>", "Review thread IDs")
+		.action((value: string, threads: string[]) => {
+			const { pull, writes } = located(value);
+			settle(
+				(async () => {
+					for (const thread of threads) await writes.resolve(pull, thread);
+				})(),
+				() => undefined,
+			);
+		});
+}

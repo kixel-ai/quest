@@ -4,8 +4,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { broken, CHECKED_CONTEXT, RULES, standaloneCommand, USER_ASKED } from "../packages/cli/src/rules";
-import { CONTEXT } from "../packages/cli/src/skills";
+import { broken, CHECKED_CONTEXT, RULES, standaloneCommand, USER_ASKED } from "../packages/cli/src/quest/rules";
+import { CONTEXT } from "../packages/cli/src/quest/skills";
 
 const DENIED_REWRITE = `${RULES.rewrite} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
 const bash = (command: string) => broken({ tool: "Bash", input: { command } });

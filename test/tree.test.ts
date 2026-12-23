@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { basename } from "node:path";
 
-import { collect } from "../packages/cli/src/tree";
+import { collect } from "../packages/cli/src/quest/tree";
 import { ONE, Tree, TWO } from "./fixture";
 
 const tree = Tree.baseline;

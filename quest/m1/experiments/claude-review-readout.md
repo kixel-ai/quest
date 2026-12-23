@@ -27,4 +27,4 @@ Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/mod
 
 ## Related
 
-- [Model check](/quest/m1/model-check.md) - owns `packages/cli/src/models.ts` ladders
+- [Model check](/quest/m1/model-check.md) - owns `packages/cli/src/review/models.ts` ladders

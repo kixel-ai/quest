@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readStages } from "../packages/cli/src/ci-post";
-import { ciResources } from "../packages/cli/src/ci-run";
+import { readStages } from "../packages/cli/src/ci/ci-post";
+import { ciResources } from "../packages/cli/src/ci/ci-run";
 import { main } from "../packages/cli/src/main";
 import {
 	cgroupMetrics,
@@ -11,7 +11,7 @@ import {
 	cpuDelegated,
 	userManagerGroup,
 	weighCiSlice,
-} from "../packages/cli/src/supervise";
+} from "../packages/cli/src/sys/supervise";
 import { tempDir } from "./fixture";
 import { stubEnv } from "./stubs";
 

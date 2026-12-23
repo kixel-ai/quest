@@ -4,8 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-
-import { exportDiff, ReviewOutageError, review, unreadDiffs } from "../packages/cli/src/review";
+import { ReviewOutageError } from "../packages/cli/src/review/errors";
+import { exportDiff, unreadDiffs } from "../packages/cli/src/review/export";
+import { review } from "../packages/cli/src/review/review";
 import { agyFakes, git, judges, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 

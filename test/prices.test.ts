@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import dated from "../assets/prices/dated.json";
-import type { HarnessName } from "../packages/cli/src/harness";
-import { ADVICE, type Model, REVIEWS, WRITERS } from "../packages/cli/src/models";
-import { catalogDigest, catalogFile } from "../packages/cli/src/prices";
+import dated from "../packages/cli/assets/prices/dated.json";
+import type { HarnessName } from "../packages/cli/src/review/harness";
+import { ADVICE, type Model, REVIEWS, WRITERS } from "../packages/cli/src/review/models";
+import { catalogDigest, catalogFile } from "../packages/cli/src/telemetry/prices";
 import { tempDir } from "./fixture";
 
 /** The parts of the catalog that price a model, by provider and then model. */
@@ -21,7 +21,7 @@ const ROUTED: Model[] = [
 ];
 
 const read = (path: string): Catalog => JSON.parse(readFileSync(path, "utf8"));
-const shipped = () => read(join(import.meta.dirname, "../assets/prices/models.json"));
+const shipped = () => read(join(import.meta.dirname, "../packages/cli/assets/prices/models.json"));
 
 /** The routed models, as `provider/model`, that `catalog` lacks an input, output, or cache-read rate for. */
 function unpriced(catalog: Catalog): string[] {

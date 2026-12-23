@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { nixLog, substituterName } from "../packages/cli/src/nix-log";
+import { nixLog, substituterName } from "../packages/cli/src/ci/nix-log";
 import { parseTaskResult } from "../packages/core/src";
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)), "utf8");

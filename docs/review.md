@@ -155,8 +155,8 @@ base gained since, which a diff against its tip shows as reverted.
 The first round explores the change once. Each reviewer gets the range and a file
 of its diff, written with flags that keep the checkout's config and the head's
 `.gitmodules` and `.gitattributes` from hiding a change, Quest's shared
-review rules (`assets/REVIEW.md`), the base's `REVIEW.md`, if any (which adds to
-them and takes precedence), and any earlier findings and responses up front. It
+review rules (`packages/cli/assets/REVIEW.md`), the base's `REVIEW.md`, if any
+(which adds to them and takes precedence), and any earlier findings and responses up front. It
 also asks the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. `codex exec --output-schema`
 reads the change and reports the verdict in the same turn. Claude Code does

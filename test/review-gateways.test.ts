@@ -4,7 +4,10 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 
-import { codexRoute, ReviewerUnavailableError, review, sessionFile } from "../packages/cli/src/review";
+import { codexRoute } from "../packages/cli/src/review/codex-route";
+import { ReviewerUnavailableError } from "../packages/cli/src/review/errors";
+import { review } from "../packages/cli/src/review/review";
+import { sessionFile } from "../packages/cli/src/review/state";
 import { onTestEnd, pipeReceipt, tempDir } from "./fixture";
 import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";

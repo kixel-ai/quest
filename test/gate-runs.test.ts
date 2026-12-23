@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_TIMEOUT } from "../packages/cli/src/gate-lifetime";
+import { DEFAULT_TIMEOUT } from "../packages/cli/src/ci/gate-lifetime";
 import {
 	charge,
 	deadline,
@@ -15,7 +15,7 @@ import {
 	RUN_AGE_MS,
 	runsDirectory,
 	workContext,
-} from "../packages/cli/src/gate-runs";
+} from "../packages/cli/src/ci/gate-runs";
 import { tempDir } from "./fixture";
 
 const MiB = 2 ** 20;

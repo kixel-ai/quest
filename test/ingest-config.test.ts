@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { queryPath, queryTarget } from "../packages/cli/src/query";
-import { ingestPath, ingestTarget, telemetryToken } from "../packages/cli/src/tokens";
+import { queryPath, queryTarget } from "../packages/cli/src/telemetry/query";
+import { ingestPath, ingestTarget, telemetryToken } from "../packages/cli/src/telemetry/tokens";
 import { tempDir } from "./fixture";
 
 const INGEST = { url: "https://ingest.example", token: "ingest-secret" };

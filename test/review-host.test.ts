@@ -4,10 +4,9 @@ import { afterEach, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-
-import { REVIEW_HARNESSES } from "../packages/cli/src/harness";
-import { REVIEWS } from "../packages/cli/src/models";
-import { exportHead } from "../packages/cli/src/review";
+import { exportHead } from "../packages/cli/src/review/export";
+import { REVIEW_HARNESSES } from "../packages/cli/src/review/harness";
+import { REVIEWS } from "../packages/cli/src/review/models";
 import { SIZES } from "../packages/core/src";
 import { FINDING, fakes, git, only, quest, type Setup, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";

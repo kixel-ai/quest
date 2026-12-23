@@ -30,7 +30,6 @@ let
         ../packages/github
         ../packages/protocol/package.json
         ../packages/protocol/src
-        ../assets
       ];
     };
 
@@ -95,7 +94,7 @@ stdenvNoCC.mkDerivation {
   passthru = { inherit bundle; };
 
   meta = {
-    inherit (manifest) description;
+    inherit (lib.importJSON ../packages/cli/package.json) description;
     homepage = "https://github.com/kixel-ai/quest";
     license = with lib.licenses; [
       mit

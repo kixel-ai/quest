@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { verdict } from "../packages/cli/src/review";
 import {
 	type Attempt,
 	advance,
@@ -11,7 +10,8 @@ import {
 	snapshot,
 	thirdFailure,
 	unlock,
-} from "../packages/cli/src/review-progress";
+} from "../packages/cli/src/review/progress";
+import { verdict } from "../packages/cli/src/review/verdict";
 import { FINDING } from "./review-fakes";
 
 test("only notes may accompany a score of nine or higher", () => {

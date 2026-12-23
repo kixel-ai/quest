@@ -17,7 +17,3 @@ Decided 2026-12-11 (maintainer, `/quest-plan`): ✅ extract `packages/test-suppo
 - Consolidate TypeScript configuration into project references (`composite: true` in each package `tsconfig.json`, root `tsconfig.json` referencing all workspace packages, preserving `packages/protocol`'s Worker-safe `types: []` and `packages/cache`'s Cloudflare types), replacing the 5 separate `tsc` checks in `quest.toml` and `package.json` with `tsc -b`.
 - Enable `workspace = "js"` coverage for all packages in `quest.toml`'s `[tests.test-packages]` (removing `@kixel-ai/quest-cli` and `@kixel-ai/quest-core` from `exclude_units`) and retire the redundant manual `paths = [...]` sprawl in root `[tests.test]` and `[tests.tsc*]`.
 - Verification: `just check`, `just test`, and `nix flake check` pass.
-
-## Required
-
-- [Organize packages/cli into domain modules, split review.ts and main.ts, and move assets/](/quest/m1/restructure/cli-modules-and-assets.md) - settles `packages/cli` module layout before co-locating its tests and finalizing project references

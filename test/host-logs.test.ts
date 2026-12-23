@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { drainLog, type HostLogsDependencies, hostLogsPass, metricsDirectory } from "../packages/cli/src/host-logs";
+import {
+	drainLog,
+	type HostLogsDependencies,
+	hostLogsPass,
+	metricsDirectory,
+} from "../packages/cli/src/telemetry/host-logs";
 import {
 	type CacheSavingsSummary,
 	HOST_METRICS_AGE,

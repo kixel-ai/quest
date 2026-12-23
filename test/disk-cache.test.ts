@@ -6,7 +6,7 @@ import { readdirSync, statSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 
-import { diskCache } from "../packages/cli/src/disk-cache";
+import { diskCache } from "../packages/cli/src/sys/disk-cache";
 import { tempDir } from "./fixture";
 
 const key = (index: number) => createHash("sha256").update(String(index)).digest("hex");

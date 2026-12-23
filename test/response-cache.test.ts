@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { diskResponseCache } from "../packages/cli/src/response-cache";
+import { diskResponseCache } from "../packages/cli/src/sys/response-cache";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "../packages/github/src/client";
 import { history } from "../packages/github/src/history";
 import { canPush } from "../packages/github/src/signals";

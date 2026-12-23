@@ -5,7 +5,7 @@
 import { beforeAll, expect, test } from "bun:test";
 
 import { ENDED_EXPERIMENTS } from "@kixel-ai/quest-core";
-import { progressSql } from "../../cli/src/review-progress";
+import { progressSql } from "../../cli/src/review/progress";
 import { pages } from "../dashboards/pages";
 import { parameters, type QueryId, queries } from "../dashboards/queries";
 import { experimentQueries, targets } from "../dashboards/routing";

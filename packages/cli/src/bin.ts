@@ -1,7 +1,7 @@
 // The bundled executable: run the CLI against the process.
 
 import { main } from "./main";
-import { detect } from "./theme";
+import { detect } from "./sys/theme";
 
 // A reader that stops early, as in `quest unblocked | head -1`, closes the pipe.
 // The output is unwanted, so stop writing and keep the command's exit status;

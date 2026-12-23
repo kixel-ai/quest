@@ -1,16 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import { saveRouting } from "../packages/cli/src/review/routing";
 import {
 	implementerLine,
 	invokingSession,
 	latestModel,
 	sessionWriter,
 	type TranscriptSession,
-} from "../packages/cli/src/implementer";
-import { saveRouting } from "../packages/cli/src/routing";
-import type { Session, Spent } from "../packages/cli/src/sessions";
+} from "../packages/cli/src/telemetry/implementer";
+import type { Session, Spent } from "../packages/cli/src/telemetry/sessions";
 import { tempDir } from "./fixture";
 
 const line = (value: object) => `${JSON.stringify(value)}\n`;

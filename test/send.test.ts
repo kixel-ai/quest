@@ -12,13 +12,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { type FlushDependencies, flush, RECORDS_INTERVAL } from "../packages/cli/src/flush";
-import { agyHook, hook } from "../packages/cli/src/hooks";
-import { catalogDigest } from "../packages/cli/src/prices";
-import { repriceIncomplete } from "../packages/cli/src/reprice";
-import { resendLines, resendMissing } from "../packages/cli/src/resend";
-import { diskResponseCache } from "../packages/cli/src/response-cache";
-import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/routing";
+import { agyHook, hook } from "../packages/cli/src/quest/hooks";
+import { ROUTING_AGE, saveRouting, saveStarted } from "../packages/cli/src/review/routing";
+import { diskResponseCache } from "../packages/cli/src/sys/response-cache";
+import { type FlushDependencies, flush, RECORDS_INTERVAL } from "../packages/cli/src/telemetry/flush";
+import { catalogDigest } from "../packages/cli/src/telemetry/prices";
+import { repriceIncomplete } from "../packages/cli/src/telemetry/reprice";
+import { resendLines, resendMissing } from "../packages/cli/src/telemetry/resend";
 import {
 	flushRequest,
 	HEARTBEAT_INTERVAL,
@@ -31,10 +31,10 @@ import {
 	type SendDependencies,
 	sendPass,
 	writeFailure,
-} from "../packages/cli/src/send";
-import type { Session } from "../packages/cli/src/sessions";
-import { setupTelemetry } from "../packages/cli/src/telemetry-config";
-import { ingestPath } from "../packages/cli/src/tokens";
+} from "../packages/cli/src/telemetry/send";
+import type { Session } from "../packages/cli/src/telemetry/sessions";
+import { setupTelemetry } from "../packages/cli/src/telemetry/telemetry-config";
+import { ingestPath } from "../packages/cli/src/telemetry/tokens";
 import {
 	type Heartbeat,
 	INGEST,

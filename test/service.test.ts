@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { removeSender } from "../packages/cli/src/service";
+import { removeSender } from "../packages/cli/src/sys/service";
 import { tempDir } from "./fixture";
 
 /** Dependencies recording each command, where launchd lists the job while `loaded` holds and `fail` names a failing one. */

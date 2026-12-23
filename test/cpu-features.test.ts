@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { hostCpuFeatures, linuxCpuFeatures, macCpuFeatures } from "../packages/cli/src/cpu-features";
+import { hostCpuFeatures, linuxCpuFeatures, macCpuFeatures } from "../packages/cli/src/ci/cpu-features";
 
 test("x64 Linux keeps instruction-set flags and drops kernel, hypervisor, and mitigation bits", () => {
 	const cpuinfo = [

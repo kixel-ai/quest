@@ -2,10 +2,10 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { upstream } from "../packages/cli/src/claims";
-import { originRepository, pullRequest } from "../packages/cli/src/github";
 import { main } from "../packages/cli/src/main";
-import { GitHubWrites } from "../packages/cli/src/writes";
+import { upstream } from "../packages/cli/src/pr/claims";
+import { originRepository, pullRequest } from "../packages/cli/src/pr/github";
+import { GitHubWrites } from "../packages/cli/src/pr/writes";
 import { InputError } from "../packages/core/src";
 import type { GitHubDependencies } from "../packages/github/src/client";
 import { tempDir } from "./fixture";

@@ -1,0 +1,578 @@
+// The commands that read, claim, and edit the quest tree.
+
+import { resolve } from "node:path";
+import {
+	ancestors,
+	type Blocker,
+	blockers,
+	check,
+	type Doc,
+	formatFinding,
+	gating,
+	hosts,
+	label,
+	lookup,
+	onMaintainer,
+	questBranch,
+	type RankedQuest,
+	ready,
+	renderBlocker,
+	size,
+	standingWaits,
+	unblocked,
+	waiting,
+	waitLine,
+	waits,
+} from "@kixel-ai/quest-core";
+import { manifestProblems, workingTree } from "../ci/test";
+import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
+import { pullRequest } from "../pr/github";
+import { landed } from "../pr/landed";
+import { checkedWaiting, evidenceColumn } from "../pr/liveness";
+import { gather, nextLine, plan } from "../pr/next";
+import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
+import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
+import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
+import { checkoutRoot, questRoot } from "../quest/rules";
+import { referenceFindings, stubFindings } from "../quest/setup";
+import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
+import { questWriters } from "../review/models";
+import { noteClaim } from "../review/routing";
+import { positiveInteger, withinRoot } from "./arguments";
+import { type Cli, DOCS, UsageError } from "./cli";
+
+/** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
+const today = () => {
+	const now = new Date();
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+};
+
+/** `doc`'s own `## Waiting` items, then each epic above it holding some, nearest first, with its items under it. */
+const waitBlockers = (docs: Doc[], doc: Doc): Blocker[] => {
+	const items = (d: Doc): Blocker[] =>
+		waits(d).map((wait) => ({ path: null, text: `Waiting: ${waitLine(wait)}`, blockers: [] }));
+	const epics = ancestors(docs, doc.path)
+		.map((epic) => ({ path: epic.path, text: epic.path, blockers: items(epic) }))
+		.filter((epic) => epic.blockers.length > 0);
+	return [...items(doc), ...epics];
+};
+
+/** Changes on stdout; mentions and check findings on stderr, which fail the command. */
+const report =
+	({ print, warn }: Cli) =>
+	(result: Report): number => {
+		for (const line of result.changes) print(line);
+		for (const line of result.warnings) warn(line);
+		for (const line of result.findings) warn(line);
+		return result.findings.length > 0 ? 1 : 0;
+	};
+
+/** What the quest commands read of the tree. */
+function treeHelpers(cli: Cli) {
+	const { outcome, print, root, theme, warn } = cli;
+	/** The quest document `path` names, as the tree writes it, as the shell completes it, or as a filesystem path. */
+	const locate = (docs: Doc[], path: string): Doc | null => {
+		const inside = withinRoot(root(), path);
+		return lookup(docs, path) ?? (inside === null ? null : lookup(docs, inside));
+	};
+
+	/** Like `locate`, failing when `path` names no quest. */
+	const find = (docs: Doc[], path: string): Doc => {
+		const doc = locate(docs, path);
+		if (doc === null) throw new Error(`${path} is not a quest document under ${under(root(), "quest")}`);
+		return doc;
+	};
+
+	/** Whether the tree passes `quest check`; otherwise report its findings and fail. */
+	const valid = ({ docs, exists }: Snapshot): boolean => {
+		const findings = check(docs, exists);
+		for (const finding of findings) warn(formatFinding(finding));
+		if (findings.length > 0) outcome.code = 1;
+		return findings.length === 0;
+	};
+
+	/** Print what blocks `doc`, its `## Waiting` items and its epics' included: the themed log on a terminal, else the blocker list with advice on stderr. */
+	const explain = (docs: Doc[], doc: Doc, path: string) => {
+		const found = [...blockers(docs, doc, today()), ...waitBlockers(docs, doc)];
+		if (theme) {
+			// The themed log already names every blocker; stderr keeps only the advice.
+			for (const line of theme.blockers(new Map(docs.map((d) => [d.path, d])), doc, found)) print(line);
+		} else {
+			for (const blocker of found) {
+				for (const line of renderBlocker(blocker)) print(line);
+				warn(`blocked by ${label(blocker)}`);
+			}
+		}
+		if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
+			// Only waits remain: settling them, not splitting the plan, is what lets it start.
+			const outside = standingWaits(docs, doc).every((wait) => !onMaintainer(wait));
+			warn(
+				outside
+					? `${path} is waiting on outside parties; once you verify each wait has cleared, claim it with \`quest start --cleared\`, or delete the cleared items on the default branch`
+					: `${path} is waiting on the maintainer; settle each Maintainer item and delete it from '## Waiting' on the default branch before starting it`,
+			);
+		} else if (found.length > 0) {
+			// Blocked is not a verdict on the whole plan: the piece of it that
+			// does not need the blocker is split into its own quest.
+			warn(
+				`${path} is blocked; split any independently landable piece into its own quest (\`quest guide\`, Creation) rather than starting this one as it stands`,
+			);
+		}
+	};
+
+	return { locate, find, valid, explain };
+}
+
+/** Register `quest check`. */
+export function registerCheck(cli: Cli): void {
+	const { outcome, print, program, root, theme, warn } = cli;
+	program
+		.command("check")
+		.summary("Report every structural mistake in the tree; exit non-zero if any")
+		.description(
+			"Report every structural mistake in the tree, the skill stubs, and quest.toml; exit non-zero if " +
+				"any.\n\n" +
+				"--base also checks that a PR from a quest's branch deletes or edits that quest and adds none; fetch " +
+				"<ref> first, since a stale base misjudges both. --fix first drops links to finished quests, as " +
+				"after merging the base, and repairs misleveled section headings, printing M for each document it " +
+				"edits and leaving the edits unstaged.\n\n" +
+				`${DOCS}/quest-log.md#check-a-quests-pr`,
+		)
+		.option(
+			"--base <ref>",
+			"Also check that the quest branch deletes or edits its quest and adds none, against this ref",
+		)
+		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
+		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
+		.option(
+			"--fix",
+			"First drop links to finished quests and repair misleveled section headings, leaving the edits unstaged",
+		)
+		.action((options: { base?: string; branch?: string; fix?: boolean; stubs: boolean }) => {
+			if (options.branch !== undefined && options.base === undefined) {
+				throw new UsageError("--branch requires --base");
+			}
+			if (options.fix) {
+				for (const line of fixQuests(root())) print(line);
+			}
+			const tree = checkout(root(), warn);
+			const findings = check(tree.docs, tree.exists);
+			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
+			// A tree nested in another checkout, such as an example, has no stubs or quest.toml of its own.
+			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
+			// flake's source in the Nix store.
+			const own = questRoot(resolve(root())) === resolve(root());
+			const manifest = checkoutRoot(resolve(root())) === resolve(root());
+			const repository = [
+				...(options.stubs && own ? stubFindings(root()) : []),
+				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
+				...(options.stubs && manifest ? referenceFindings(root()) : []),
+			];
+			if (findings.length === 0 && repository.length === 0) {
+				const count = collect(root()).length;
+				print(theme ? theme.checked(count) : `quest: ${count} documents ok`);
+				return;
+			}
+			for (const finding of findings) warn(formatFinding(finding));
+			for (const problem of repository) warn(problem);
+			outcome.code = 1;
+		});
+}
+
+/** Register `quest unblocked`. */
+export function registerUnblocked(cli: Cli): void {
+	const { claimDependencies, print, program, root, settle, theme, warn } = cli;
+	const { explain, find, valid } = treeHelpers(cli);
+	program
+		.command("unblocked")
+		.summary("Rank ready quests, or print what blocks one quest")
+		.description(
+			"Rank ready quests by milestone, then by how many quests transitively depend on each, then by path. " +
+				"Quests with a ## Waiting item on them or their epics are left out; quest waiting lists those. Given " +
+				"a path, print what blocks that quest instead, or, piped, nothing when it is ready.\n\n" +
+				"Prints a count and path per line. --json prints {path, dependents, hosts, size, role, arm, cohort, " +
+				"models} objects, whose models rank the entries that run the quest. Stderr names the waits that " +
+				"stall blocked quests.\n\n" +
+				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
+				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
+				"Exits 0 whether or not a quest is blocked.\n\n" +
+				`${DOCS}/quest-log.md#prioritize-ready-work`,
+		)
+		.argument("[path]", "Quest to explain instead of ranking every ready quest")
+		.option("--json", "Print a deterministic JSON array")
+		.option("--limit <count>", "Maximum number of ready quests to print", positiveInteger("limit"))
+		.option("--unclaimed", "Skip quests with a claim branch or open PR, listing them on stderr")
+		.option("--remote <name>", "Remote whose upstream holds the claims", "origin")
+		.action(
+			(path: string | undefined, options: { json?: boolean; limit?: number; unclaimed?: boolean; remote: string }) => {
+				if (path !== undefined) {
+					if (options.json || options.limit !== undefined || options.unclaimed) {
+						throw new UsageError("--json, --limit, and --unclaimed apply to the ranking; omit the path");
+					}
+					const docs = load(root());
+					explain(docs, find(docs, path), path);
+					return;
+				}
+				const show = (quests: RankedQuest[], docs: Doc[]) => {
+					for (const gate of gating(docs, today()))
+						warn(
+							`${gate.path}: its waits stall ${gate.alone} blocked quest(s) alone and ${gate.jointly} jointly with other waits; settle them, or ask whether those quests' ## Required links should become ## Related`,
+						);
+					const shown = quests.slice(0, options.limit);
+					if (options.json) {
+						const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+						print(
+							JSON.stringify(
+								shown.map((quest) => {
+									const doc = byPath.get(quest.path)!;
+									return { ...quest, hosts: hosts(doc), size: size(doc), ...questWriters(doc) };
+								}),
+							),
+						);
+						return;
+					}
+					if (theme) print("Ready quests by milestone and downstream impact (other prerequisites may remain):");
+					for (const quest of shown) print(`${quest.dependents}\t${quest.path}`);
+				};
+				if (!options.unclaimed) {
+					const tree = checkout(root(), warn);
+					if (valid(tree)) show(unblocked(tree.docs, today()), tree.docs);
+					return;
+				}
+				// Readiness comes from the upstream default branch, so a stale checkout cannot offer
+				// a deleted quest or one whose prerequisite has since finished.
+				const deps = claimDependencies();
+				settle(
+					(async () => {
+						const up = await reach(root(), options.remote, deps);
+						const refs = up === null ? null : upstreamRefs(root(), up.git);
+						const tree = refs === null ? checkout(root(), warn) : snapshot(root(), refs.base, warn);
+						if (!valid(tree)) return null;
+						const ranked = unblocked(tree.docs, today());
+						// A `--cleared` claim leaves its waits on the base until it lands, so claims on ready
+						// waiting quests are read too, to offer a stale one for takeover.
+						const paths = ready(tree.docs, today());
+						const branches = paths.map(questBranch);
+						const holdings = up === null ? [] : (await held(root(), up, branches, refs?.branches)).claims;
+						return { ranked, paths, holdings, docs: tree.docs };
+					})(),
+					(result) => {
+						if (result === null) return 1;
+						const byBranch = new Map(result.holdings.map((claim) => [claim.branch, claim]));
+						for (const line of skipped(result.paths, result.holdings, Date.now())) warn(line);
+						show(
+							result.ranked.filter((quest) => !byBranch.has(questBranch(quest.path))),
+							result.docs,
+						);
+					},
+				);
+			},
+		);
+}
+
+/** Register `quest waiting`. */
+export function registerWaiting(cli: Cli): void {
+	const { claimDependencies, print, program, root, settle, theme, warn } = cli;
+	const { valid } = treeHelpers(cli);
+	program
+		.command("waiting")
+		.summary("List quests and draft PRs waiting on the maintainer or an outside party")
+		.description(
+			"List each ## Waiting item of the quests and of the open draft PRs handed back with one, the " +
+				"maintainer's first, then in quest unblocked's order. An item is a decision (a Maintainer: item with " +
+				"choices), an action (Maintainer (action): or (PC):), or prose.\n\n" +
+				"Prints a line per item: dependents, blocked quests its quest stalls alone and jointly, ready or " +
+				"blocked, the quest's path or the draft's URL, and the item. --json prints {path, pr, dependents, " +
+				"ready, gates, waits, problems} objects.\n\n" +
+				"--check adds evidence that a PR, issue, quest, or date an item names has gone stale, never that its " +
+				"whole condition cleared, and fails when GitHub cannot be read. Without it, unreadable drafts are " +
+				"skipped with a warning.\n\n" +
+				`${DOCS}/quest-log.md#find-what-waits-on-you`,
+		)
+		.option("--json", "Print a deterministic JSON array")
+		.option("--maintainer", "Only items waiting on the maintainer")
+		.option("--no-pc", "Skip the steps only the maintainer's computers can take, Maintainer (PC): actions")
+		.option("--limit <count>", "Maximum number of entries to print", positiveInteger("limit"))
+		.option("--remote <name>", "Remote whose upstream holds the draft PRs", "origin")
+		.option("--check", "Check referenced PRs, issues, quest paths, and dates, adding evidence to each item")
+		.action(
+			(options: {
+				json?: boolean;
+				maintainer?: boolean;
+				pc: boolean;
+				limit?: number;
+				remote: string;
+				check?: boolean;
+			}) => {
+				const tree = checkout(root(), warn);
+				if (!valid(tree)) return;
+				const deps = claimDependencies();
+				const kept = { maintainer: options.maintainer, pc: options.pc, limit: options.limit };
+				const listed = options.check
+					? checkedWaiting(root(), options.remote, tree.docs, today(), Date.now(), kept, deps)
+					: openDrafts(root(), options.remote, deps).then((drafts) => waiting(tree.docs, today(), { ...kept, drafts }));
+				settle(listed, (found) => {
+					for (const quest of found)
+						for (const problem of quest.problems)
+							warn(`${quest.pr}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
+					if (options.json) {
+						const byPath = new Map(tree.docs.map((doc) => [doc.path, doc]));
+						print(
+							JSON.stringify(
+								found.map((entry) => {
+									if (entry.pr !== null || entry.path === null) return entry;
+									const doc = byPath.get(entry.path);
+									return { ...entry, hosts: doc && hosts(doc) };
+								}),
+							),
+						);
+						return;
+					}
+					if (theme) print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
+					for (const quest of found) {
+						for (const wait of quest.waits) {
+							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";
+							print(
+								`${quest.dependents}\t${quest.gates.alone}\t${quest.gates.jointly}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
+							);
+						}
+					}
+				});
+			},
+		);
+}
+
+/** Register `quest next`. */
+export function registerNext(cli: Cli): void {
+	const { claimDependencies, print, program, root, settle } = cli;
+	const { valid } = treeHelpers(cli);
+	program
+		.command("next")
+		.summary("Sort every open PR, ready quest, and wait into ranked next actions")
+		.description(
+			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
+				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
+				"first. It reads live state and changes nothing.\n\n" +
+				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
+				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
+				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json prints an array of " +
+				"{action, pr, quest, head, idleSince, reasons, judge, waits, hosts} objects; ask_human adds afk and gates, " +
+				"and dispatch_start adds cleared, overlaps, dependents, size, role, arm, cohort, and models.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
+				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
+				"PRs alone, and exits 1.\n\n" +
+				`${DOCS}/pull-requests.md#plan-the-next-actions`,
+		)
+		.option("--json", "Print a deterministic JSON array")
+		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
+		.option("--remote <name>", "Remote whose upstream to read", "origin")
+		.action((options: { json?: boolean; afk?: boolean; remote: string }) => {
+			const deps = claimDependencies();
+			settle(
+				(async () => {
+					const at = await target(root(), options.remote, deps);
+					// An invalid tree starts nothing, but the PR that repairs it still has to land.
+					const sound = valid(at.tree);
+					const facts = await gather(
+						root(),
+						at.up,
+						{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
+						{ afk: options.afk ?? false, today: today(), now: Date.now() },
+						deps,
+					);
+					return { sound, actions: plan(facts) };
+				})(),
+				({ sound, actions }) => {
+					if (options.json) print(JSON.stringify(actions));
+					else for (const item of actions) print(nextLine(item));
+					return sound ? 0 : 1;
+				},
+			);
+		});
+}
+
+/** Register `quest start`. */
+export function registerStart(cli: Cli): void {
+	const { claimDependencies, print, program, record, root, settle, warn } = cli;
+	const { explain, find, locate, valid } = treeHelpers(cli);
+	program
+		.command("start")
+		.summary("Claim a ready quest with a draft PR, or release that claim")
+		.description(
+			"Claim a ready quest: push an empty commit on the upstream default branch to the quest's branch (its " +
+				"path without .md), open a draft PR from it, and print the PR's URL. Off GitHub it only pushes, and " +
+				"prints the branch.\n\n" +
+				"A checkout on the default branch stays there, and a second line prints the worktree to work in, new " +
+				"under .worktrees/ unless one has the branch. Any other checkout switches to the claim, keeping " +
+				"uncommitted changes and leaving unlanded commits in place; when another worktree has the branch, " +
+				"the second line prints that one.\n\n" +
+				"Readiness comes from the upstream default branch, not the checkout. It refuses a quest that is " +
+				"blocked, waiting, or held by a branch or open PR, and a branch name git cannot create beside " +
+				"another; the refusal names what is in the way. A fork claims on the project it forked when that " +
+				"keeps quests, pushing to itself and opening the PR upstream.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 3 when refused, 2 for invalid " +
+				"arguments, and 1 for other failures.\n\n" +
+				`${DOCS}/quest-log.md#claim-a-quest`,
+		)
+		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
+		.option("--release", "Release the claim instead: delete the branch and close its PR, only while no work is on it")
+		.option(
+			"--cleared",
+			"Claim a waiting quest once you verified every outside wait on it and its epics cleared; Maintainer items still refuse",
+		)
+		.option("--remote <name>", "Remote to push the claim to", "origin")
+		.option(
+			"--base <branch>",
+			"Upstream branch to build the claim on and open its PR against, instead of the default branch",
+		)
+		.action((path: string, options: { release?: boolean; cleared?: boolean; remote: string; base?: string }) => {
+			const onto = options.base ?? null;
+			const deps = claimDependencies();
+			if (options.release) {
+				settle(
+					(async () => {
+						// A backport quest may be missing from a checkout on the release branch; the default branch names it.
+						const at = await target(root(), options.remote, deps);
+						const doc = locate(at.tree.docs, path) ?? find(load(root()), path);
+						return releaseQuest(root(), doc.path, options.remote, deps, onto);
+					})(),
+					(released) => {
+						print(`deleted ${released.branch}`);
+						for (const url of released.closed) print(`closed ${url}`);
+					},
+				);
+				return;
+			}
+			settle(
+				(async () => {
+					// Readiness comes from the upstream default branch the claim builds on, not the checkout.
+					const at = await target(root(), options.remote, deps, onto);
+					const doc = locate(at.tree.docs, path);
+					if (doc === null) throw notUpstream(find(load(root()), path).path);
+					// A malformed tree can hide a blocker, as a misspelled `## Required` does.
+					if (!valid(at.tree)) return 1;
+					if (blockers(at.tree.docs, doc, today()).length > 0) {
+						explain(at.tree.docs, doc, path);
+						return 3;
+					}
+					// `--cleared` vouches only for outside parties' waits; a Maintainer item is settled on the default branch.
+					const held = standingWaits(at.tree.docs, doc);
+					if (held.length > 0 && !(options.cleared && held.every((wait) => !onMaintainer(wait)))) {
+						explain(at.tree.docs, doc, path);
+						return 3;
+					}
+					return startQuest(root(), at, doc.path, doc.title?.text ?? doc.path, deps);
+				})(),
+				async (started) => {
+					if (typeof started === "number") return started;
+					try {
+						noteClaim(process.env, started.branch);
+					} catch (error) {
+						// The claim stands; only its session's record may name no PR.
+						warn(
+							`cannot note ${started.branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
+					print(started.url ?? started.branch);
+					if (started.worktree !== null) print(started.worktree);
+					if (started.repositoryId !== null && started.url !== null) {
+						const { owner, repo, number } = pullRequest(started.url, root());
+						await record({
+							repository: `${owner}/${repo}`,
+							repositoryId: started.repositoryId,
+							number,
+							key: started.sha,
+						});
+					}
+				},
+			);
+		});
+}
+
+/** Register `quest mv`. */
+export function registerMv(cli: Cli): void {
+	const { claimDependencies, outcome, program, root, warn } = cli;
+	program
+		.command("mv")
+		.summary("Move quests or epics and rewrite the links to them")
+		.description(
+			"Move quests or epic directories with git mv and rewrite every link to them under quest/. The last " +
+				"path is the destination, as in git mv: an existing directory, or a single source's new name. It " +
+				"checks every move first and changes nothing if one is refused, such as a milestone or a quest with " +
+				"a claim branch or open PR.\n\n" +
+				"Prints R for each move and M for each edited document, reports other mentions of the old paths on " +
+				"stderr, and exits 1 if quest check fails on the staged result.\n\n" +
+				`${DOCS}/quest-log.md#move-and-delete-quests`,
+		)
+		.argument(
+			"<paths...>",
+			"Quest files or epic directories, then the destination, as /quest/..., quest/..., or filesystem paths",
+		)
+		.action((paths: string[]) => {
+			outcome.pending = moveQuests(root(), paths, claimDependencies()).then(report(cli), (error: unknown) => {
+				warn(error instanceof Error ? error.message : String(error));
+				return 1;
+			});
+		});
+}
+
+/** Register `quest rm`. */
+export function registerRm(cli: Cli): void {
+	const { claimDependencies, outcome, program, root, warn } = cli;
+	program
+		.command("rm")
+		.summary("Delete a quest or epic and drop the links to it")
+		.description(
+			"Delete a quest, or an epic with -r, with git rm, dropping the list entries that link to it and " +
+				"turning other links into plain text. A milestone goes only once it is empty and unclaimed. Files " +
+				"that are not tracked quests stay, named on stderr.\n\n" +
+				"Prints D for each deleted quest and M for each edited document, reports other mentions on stderr, " +
+				"and exits 1 if quest check fails on the staged result.\n\n" +
+				`${DOCS}/quest-log.md#move-and-delete-quests`,
+		)
+		.argument("<path>", "Quest file, or epic directory or README")
+		.option("-r, --recursive", "Remove an epic with the quests under it")
+		.action((path: string, options: { recursive?: boolean }) => {
+			outcome.pending = removeQuest(root(), path, options.recursive ?? false, claimDependencies()).then(
+				report(cli),
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
+		});
+}
+
+/** Register `quest resolve`. */
+export function registerResolve(cli: Cli): void {
+	const { outcome, program, warn } = cli;
+	program
+		.command("resolve")
+		.summary("Merge driver: resolve concurrent edits to a quest's link lists and links")
+		.description(
+			"Merge <theirs> into <ours> from <base> as git merge-file does, resolving conflicts that only edit " +
+				"entries of one Required, Related, or Closes list, or different links on one line. Other conflicts " +
+				"keep their markers. quest init registers it as the merge.quest driver for quest/**/*.md.\n\n" +
+				"Exits 1 when a conflict remains or the file is binary, and 2 on a failure, where the driver falls " +
+				"back to git merge-file.\n\n" +
+				`${DOCS}/quest-log.md#merge-quest-lists`,
+		)
+		.argument("<ours>", "Our version, overwritten with the result (git's %A)")
+		.argument("<base>", "The common ancestor (git's %O)")
+		.argument("<theirs>", "Their version (git's %B)")
+		.option("--marker-size <size>", "Conflict marker length (git's %L; default: 7)", positiveInteger("marker-size"))
+		.option("--ours-label <label>", "Our conflict label (git's %X; default: ours)")
+		.option("--base-label <label>", "Ancestor conflict label (git's %S; default: base)")
+		.option("--theirs-label <label>", "Their conflict label (git's %Y; default: theirs)")
+		.action((ours: string, base: string, theirs: string, options: ResolveOptions) => {
+			try {
+				if (resolveFile(ours, base, theirs, options) > 0) outcome.code = 1;
+			} catch (error) {
+				warn(error instanceof Error ? error.message : String(error));
+				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
+				// driver to git merge-file.
+				outcome.code = error instanceof BinaryFile ? 1 : 2;
+			}
+		});
+}

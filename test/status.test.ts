@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { main } from "../packages/cli/src/main";
-import type { Round } from "../packages/cli/src/review";
-import { securityOf } from "../packages/cli/src/review-record";
-import { runawayRotationLine, runawayStatusLine, statusLines } from "../packages/cli/src/status";
+import { runawayRotationLine, runawayStatusLine, statusLines } from "../packages/cli/src/pr/status";
+import { securityOf } from "../packages/cli/src/review/record";
+import type { Round } from "../packages/cli/src/review/types";
 import { type HoldEnds, REVIEW_MARK } from "../packages/core/src";
 import { GitHubReader } from "../packages/github/src/client";
 import { attestation, bodyDigest, flaggedDecisions, reviewTarget } from "../packages/github/src/review-trust";

@@ -18,7 +18,6 @@ on:
       - "bun.lock"
       - "bunfig.toml"
       - "tsconfig.json"
-      - "assets/**"
       - "packages/cli/**"
       - "packages/core/**"
       - "packages/github/**"

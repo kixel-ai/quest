@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { admit, alive, fileHost, type Host, RAMP_MS } from "../packages/cli/src/gate";
-import { fileRuns, runsDirectory } from "../packages/cli/src/gate-runs";
-import { privateTmpfs, tmpfsSize } from "../packages/cli/src/gate-tmpfs";
-import { argumentBoundary } from "../packages/cli/src/main";
+import { admit, alive, fileHost, type Host, RAMP_MS } from "../packages/cli/src/ci/gate";
+import { fileRuns, runsDirectory } from "../packages/cli/src/ci/gate-runs";
+import { privateTmpfs, tmpfsSize } from "../packages/cli/src/ci/gate-tmpfs";
+import { argumentBoundary } from "../packages/cli/src/commands/arguments";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;

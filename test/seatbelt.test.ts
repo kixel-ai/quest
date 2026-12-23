@@ -11,8 +11,15 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { which } from "../packages/cli/src/program";
-import { agyHome, agyProfile, agyPrograms, agyToken, confined, SANDBOX_EXEC } from "../packages/cli/src/seatbelt";
+import {
+	agyHome,
+	agyProfile,
+	agyPrograms,
+	agyToken,
+	confined,
+	SANDBOX_EXEC,
+} from "../packages/cli/src/review/seatbelt";
+import { which } from "../packages/cli/src/sys/program";
 import { tempDir } from "./fixture";
 
 /** The confined program in these tests: a shell whose builtins read, write, and connect without starting another. */
