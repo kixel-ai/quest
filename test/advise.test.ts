@@ -279,29 +279,35 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 });
 
 // agy 1.6.1 resolves a rule's path, so a rule naming Fedora's `/run/host`, a link to `/`, denied every read.
-agyFakes("agy's read rules leave out a link back to the turn's directory or its parents, and keep every other", () => {
-	const base = realpathSync(tempDir());
-	const root = join(base, "agent", "review");
-	mkdirSync(join(root, "head"), { recursive: true });
-	mkdirSync(join(base, "store"));
-	const links = {
-		parent: "..",
-		filesystem: "/",
-		self: "agent/review",
-		inside: "agent/review/head",
-		chain: "parent",
-		elsewhere: "store",
-		dangling: "missing",
-		loop: "loop",
-	};
-	for (const [name, target] of Object.entries(links)) symlinkSync(target, join(base, name));
-	const rules = beside(root).filter((path) => dirname(path) === base);
-	expect(rules).toEqual(["dangling", "elsewhere", "loop", "store"].map((name) => join(base, name)));
-	// A path that may appear later is judged alike.
-	const later = [join(base, "parent"), join(base, "login")];
-	expect(beside(root, later)).toContain(join(base, "login"));
-	expect(beside(root, later)).not.toContain(join(base, "parent"));
-});
+test.skipIf(process.platform === "win32")(
+	"agy's read rules leave out a link back to the turn's directory or its parents, and keep every other",
+	() => {
+		const base = realpathSync(tempDir());
+		const root = join(base, "agent", "review");
+		mkdirSync(join(root, "head"), { recursive: true });
+		mkdirSync(join(base, "store"));
+		// Resolved without opening it, since an open can block forever, as macOS's `/home` does under a LaunchAgent.
+		writeFileSync(join(root, "sealed"), "", { mode: 0 });
+		const links = {
+			parent: "..",
+			filesystem: "/",
+			self: "agent/review",
+			inside: "agent/review/head",
+			sealed: "agent/review/sealed",
+			chain: "parent",
+			elsewhere: "store",
+			dangling: "missing",
+			loop: "loop",
+		};
+		for (const [name, target] of Object.entries(links)) symlinkSync(target, join(base, name));
+		const rules = beside(root).filter((path) => dirname(path) === base);
+		expect(rules).toEqual(["dangling", "elsewhere", "loop", "store"].map((name) => join(base, name)));
+		// A path that may appear later is judged alike.
+		const later = [join(base, "parent"), join(base, "login")];
+		expect(beside(root, later)).toContain(join(base, "login"));
+		expect(beside(root, later)).not.toContain(join(base, "parent"));
+	},
+);
 
 agyFakes("the advisor reads the quest as the base assigned it, not as the branch rewrote it", async () => {
 	const s = setup();

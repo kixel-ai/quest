@@ -20,6 +20,7 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	readSync,
 	realpathSync,
 	renameSync,
@@ -1943,10 +1944,29 @@ export function beside(root: string, later: string[] = []): string[] {
 	return [...new Set([...listed, ...later].filter((path) => outside(path) && outside(linked(path))))].sort();
 }
 
-/** What the symlink `path` resolves to; `path` itself where it is no symlink or resolves to nothing. */
+/**
+ * What the symlink `path` resolves to; `path` itself where it is no symlink or resolves to nothing. It opens nothing,
+ * as Bun's `realpathSync` does on macOS, where opening `/home`, an automount, never returns under a LaunchAgent.
+ */
 function linked(path: string): string {
 	try {
-		return lstatSync(path).isSymbolicLink() ? realpathSync(path) : path;
+		if (!lstatSync(path).isSymbolicLink()) return path;
+		let at = "/";
+		let links = 0;
+		const rest = path.split("/");
+		while (rest.length > 0) {
+			const next = join(at, rest.shift()!);
+			if (!lstatSync(next).isSymbolicLink()) {
+				at = next;
+				continue;
+			}
+			// A loop, by the bound Linux sets.
+			if (++links > 40) return path;
+			const target = readlinkSync(next);
+			if (isAbsolute(target)) at = "/";
+			rest.unshift(...target.split("/"));
+		}
+		return at;
 	} catch {
 		return path;
 	}
