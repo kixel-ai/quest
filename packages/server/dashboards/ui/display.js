@@ -224,6 +224,7 @@ export const sections = {
 	},
 	system: {
 		ci: "CI & Queue",
+		alerts: "Alerts",
 		caches: "Caches",
 		fleet: "Fleet",
 		sources: "Telemetry",

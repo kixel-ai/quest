@@ -339,7 +339,7 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 });
 
 async function schemaSnapshot(connection: Connection, legacy = false) {
-	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark'" : ""})`;
+	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark', 'v_alert_funnel', 'ui_alert_health'" : ""})`;
 	return {
 		columns: await rows(
 			connection,
@@ -395,6 +395,7 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 						"v_finding_outcomes",
 						"v_review_runs",
 						"ui_reviewer_pulls",
+						"ui_ingestion_health",
 					].includes(table.name),
 			);
 		expect(comparable(actual.tables)).toEqual(comparable(expected.tables));

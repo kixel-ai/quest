@@ -78,6 +78,18 @@ export {
 	taskNamesFit,
 } from "@kixel-ai/quest-protocol/task-cache";
 export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
+export {
+	ALERT_ACTIONS,
+	ALERT_AGE,
+	ALERT_EVENT_LIMIT,
+	ALERT_SOURCES,
+	ALERT_TEXT_LIMITS,
+	type AlertAction,
+	type AlertEvent,
+	type AlertSource,
+	type AlertUpload,
+	parseAlertEvents,
+} from "./alerts";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
 export {
 	type BreakageRecord,

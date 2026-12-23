@@ -49,7 +49,7 @@ type Unemitted = {
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
  * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
  */
-type Unposted = never;
+type Unposted = "alerts";
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -811,6 +811,8 @@ export const CANONICAL = {
 			],
 		},
 	],
+	// The receiver that posts these is outside this repository.
+	alerts: [],
 } satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
 
 const [records, unfound] = CANONICAL.records;
@@ -967,6 +969,7 @@ const ENUMS = {
 		// Only a fable sample may carry a share, so the window variants start from a body that has none.
 		"samples.window": { five_hour: claude, seven_day: claude, fable: claude },
 	},
+	alerts: {},
 } satisfies { [K in Endpoint]: K extends Unposted ? Record<never, never> : Variants<K> };
 
 /** `body` with its `path` field set to `value` in every element holding one; fails when none does. */

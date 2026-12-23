@@ -329,6 +329,18 @@ function alertsPanel() {
 			`${num(x.sessions)} session${x.sessions === 1 ? "" : "s"} in 24h without a catalog price, counted as $0`,
 		);
 
+	// Alerts remediation gave up on (from shared /api/health alertEscalations check)
+	const al = anomalies.alertEscalations;
+	if (al?.error)
+		alert("gold", "Escalated", navLink("#system/alerts", "Unavailable"), "Alert escalation check unavailable");
+	else if (al?.active)
+		alert(
+			"red",
+			"Escalated",
+			navLink("#system/alerts", `${num(al.active)} alert${al.active === 1 ? "" : "s"}`),
+			`Latest ${age(al.escalations[0].escalatedAt)} ago: ${e(al.escalations[0].title)}`,
+		);
+
 	// 3. Escape rate regression (from shared /api/health escapeRate check: 7d vs prior 21d)
 	const er = anomalies.escapeRate;
 	if (er?.error) alert("gold", "Escapes", navLink("#models/quality", "Unavailable"), "Escape rate check unavailable");
@@ -1314,6 +1326,85 @@ function ciTab() {
 	);
 }
 
+const ALERT_SOURCES = {
+	host: "Host",
+	ci: "CI",
+	queue: "Queue drop",
+	red_suite: "Red suite",
+	landing_check: "Landing check",
+};
+let alertDays = 7;
+function alertsTab() {
+	const rows = D.alertHealth ?? [];
+	const escalated = D.escalations;
+	const heads = [
+		"Alerts",
+		"Deduped",
+		"PRs merged",
+		"Auto-resolved",
+		"Escalated",
+		"Discord only",
+		"MTTR p50",
+		"MTTR p95",
+	];
+	const cells = (x) => [
+		num(x.n),
+		x.dd == null ? "—" : `${pct(x.dd)} <small>${num(x.dp)}/${num(x.p)}</small>`,
+		`${num(x.pm)} <small>of ${num(x.po)}</small>`,
+		`${pct(x.ap)} <small>${num(x.a)}</small>`,
+		Number(x.x) ? `<span class="red">${pct(x.xp)}</span> <small>${num(x.x)}</small>` : pct(x.xp),
+		ntr(Number(x.f), "gold"),
+		duration(x.m == null ? NaN : x.m / 1000),
+		duration(x.m95 == null ? NaN : x.m95 / 1000),
+	];
+	const clip = (x) => `<span class="smooth block" data-tip="${e(x)}">${e(x)}</span>`;
+	return stack(
+		panel(
+			`Active escalations ${escalated?.active ? count(escalated.active) : ""}`,
+			!escalated
+				? empty("Escalations unavailable.")
+				: escalated.active
+					? table(
+							["Repository", "Source", "Alert", "Reason", "PR", "Escalated"],
+							escalated.escalations.map((x) => [
+								projectLink(x.repository),
+								e([ALERT_SOURCES[x.source], x.host].filter(Boolean).join(" · ")),
+								clip(x.title),
+								x.reason ? clip(x.reason) : "—",
+								x.pr ? prLink(x.repository, x.pr) : "—",
+								`${age(x.escalatedAt)} ago`,
+							]),
+						)
+					: `<div class="line green pad divider">${icon("check")} No alert is waiting on a person.</div>`,
+		) +
+			panel(
+				"Alert remediation",
+				rows.length
+					? table(
+							["Window", ...heads],
+							rows.filter((x) => !x.s).map((x) => [`${num(x.d)}d`, ...cells(x)]),
+						) + note("By when each alert opened. MTTR runs from its first post to its resolution.")
+					: empty("No alerts reported in the last 30 days."),
+			) +
+			(rows.length
+				? panel(
+						"By source and repository",
+						table(
+							["Source", "Repository", ...heads],
+							rows
+								.filter((x) => x.s && Number(x.d) === alertDays)
+								.map((x) => [ALERT_SOURCES[x.s], projectLink(x.r), ...cells(x)]),
+						),
+						tabs(
+							"alertDays",
+							[1, 7, 30].map((n) => [n, `${n}D`]),
+							alertDays,
+						),
+					)
+				: ""),
+	);
+}
+
 function cachesTab() {
 	return stack(
 		`<div class="pair">${join(["tasks", "mbx"], (k) => {
@@ -1567,11 +1658,13 @@ function viewBody(view) {
 		page === "system"
 			? tab === "ci"
 				? ciTab()
-				: tab === "caches"
-					? cachesTab()
-					: tab === "fleet"
-						? fleetTab()
-						: sourcesTab()
+				: tab === "alerts"
+					? alertsTab()
+					: tab === "caches"
+						? cachesTab()
+						: tab === "fleet"
+							? fleetTab()
+							: sourcesTab()
 			: tab === "spend"
 				? spendTab()
 				: tab === "quality"
@@ -1747,6 +1840,7 @@ function dispatch(command) {
 	if (key === "close") return closeSheet();
 	if (key === "host") return hostSheet(+a);
 	if (key === "range") range = +a;
+	else if (key === "alertDays") alertDays = +a;
 	else if (key === "price") price = a;
 	else if (key === "filter") filter = a;
 	else if (key === "hosts") showAllHosts = a === "all";

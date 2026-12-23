@@ -186,6 +186,13 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 					],
 				},
 				unpricedModels: { ok: true, models: [{ model: "claude-new", sessions: 12 }] },
+				alertEscalations: {
+					ok: true,
+					active: 2,
+					escalations: [
+						{ title: "<b>Nightly</b> failure", escalatedAt: new Date(Date.now() - 7_200_000).toISOString() },
+					],
+				},
 			},
 			modelThroughput: [{ m: "model-a", degraded: true, rt: 1, bt: 10, rp: 1000, since: null, hosts: [] }],
 		},
@@ -199,6 +206,8 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 	expect(html).toContain("21d baseline");
 	expect(html).toContain("Cache drop");
 	expect(html).toContain("claude-new");
+	expect(html).toContain("2 alerts");
+	expect(html).toContain("ago: &lt;b&gt;Nightly&lt;/b&gt; failure");
 	expect(html).toContain("12 sessions in 24h without a catalog price");
 	expect(html).toContain("Model slow");
 	expect(html).toContain("model-a");
@@ -374,4 +383,53 @@ test("Spend shows the threshold each runaway session reached", async () => {
 	});
 	expect(html).toContain("Threshold");
 	expect(html).toMatch(/coordinating.*\$81\.00.*\$90\.00.*implementing.*\$42\.00.*\$52\.00/s);
+});
+
+test("Alerts shows each window's totals, the chosen window's sources, and escaped escalations", async () => {
+	const row = { n: 4, p: 8, dp: 2, dd: 25, po: 3, pm: 2, a: 2, ap: 50, x: 1, xp: 25, f: 0, m: 600_000, m95: null };
+	const { html, reads, click } = await render("#system/alerts", {
+		"system/alerts": {
+			alertHealth: [
+				{ ...row, d: 7, s: "", r: "" },
+				{ ...row, d: 7, s: "queue", r: "org/app" },
+				{ ...row, d: 30, s: "", r: "" },
+				{ ...row, d: 30, s: "landing_check", r: "org/lib" },
+			],
+			escalations: {
+				ok: true,
+				active: 1,
+				escalations: [
+					{
+						repository: "org/app",
+						source: "host",
+						key: "host:runner:disk",
+						title: '<img src=x onerror="alert(1)">',
+						host: "runner",
+						threadId: null,
+						pr: 9,
+						reason: "Out of models",
+						escalatedAt: new Date().toISOString(),
+					},
+				],
+			},
+		},
+	});
+	expect(reads).toEqual(["/dashboard/system/alerts"]);
+	expect(html).not.toContain("<img src=x");
+	expect(html).toContain("&lt;img src=x");
+	expect(html).toContain("Host · runner");
+	expect(html).toContain("https://github.com/org/app/pull/9");
+	expect(html).toContain("25% <small>2/8</small>");
+	expect(html).toContain("<td>10m</td><td>—</td>");
+	expect(html).toContain("Queue drop");
+	expect(html).not.toContain("Landing check");
+	expect(click("alertDays:30")).toContain("Landing check");
+
+	const quiet = await render("#system/alerts", {
+		"system/alerts": { escalations: { ok: true, active: 0, escalations: [] } },
+	});
+	expect(quiet.html).toContain("No alert is waiting on a person");
+	expect(quiet.html).toContain("No alerts reported");
+	const failed = await render("#system/alerts", { "system/alerts": { escalations: null } });
+	expect(failed.html).toContain("Escalations unavailable");
 });

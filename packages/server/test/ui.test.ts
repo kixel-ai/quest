@@ -36,6 +36,7 @@ import {
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived: never-seen
  * streams by name, then the admitted repositories. */
 const STREAMS = [
+	"alerts",
 	"breakage_reports",
 	"cache_savings",
 	"ci_runs",

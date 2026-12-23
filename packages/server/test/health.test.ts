@@ -94,6 +94,7 @@ test("/api/health reports a query still pending at the deadline, degrading only 
 	expect(checks.spendAnomaly).toEqual({ ok: true, error });
 	expect(checks.escapeRate).toEqual({ ok: true, error });
 	expect(checks.unpricedModels).toEqual({ ok: true, error });
+	expect(checks.alertEscalations).toEqual({ ok: true, error });
 });
 
 test("/api/health needs a query token", async () => {

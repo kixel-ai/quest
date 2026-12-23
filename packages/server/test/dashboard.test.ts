@@ -232,6 +232,7 @@ test("split views require Access and GET, and reject invalid selectors", async (
 		"models/quality",
 		"models/health",
 		"system/ci",
+		"system/alerts",
 		"system/caches",
 		"system/fleet",
 		"system/sources",

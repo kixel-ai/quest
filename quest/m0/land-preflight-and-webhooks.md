@@ -15,7 +15,3 @@ Senders and the server deploy separately, so the server landed first: `parseQueu
 ## Waiting
 
 - kixel.quest: the deployed server accepts `failures`. Check that `quest query "SELECT failures FROM queue_events LIMIT 1"` succeeds; until then it answers an unknown column.
-
-## Related
-
-- [Add /ingest/alerts telemetry and remediation funnel visibility on kixel.quest](/quest/m1/alert-telemetry-ingest.md) - tracks outcomes and MTTR of emitted alerts

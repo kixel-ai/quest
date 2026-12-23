@@ -10,6 +10,7 @@ test("dashboard hashes round trip and default to a safe view", () => {
 		"#models/quality",
 		"#models/health",
 		"#system/ci",
+		"#system/alerts",
 		"#system/caches",
 		"#system/fleet",
 		"#system/sources",

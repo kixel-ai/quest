@@ -5,6 +5,7 @@
 import {
 	INGEST,
 	type IngestKind,
+	parseAlertEvents,
 	parseCi,
 	parseDecisions,
 	parseHeartbeat,
@@ -33,6 +34,7 @@ export const PARSERS = {
 	queue: (body: unknown) => parseQueue(body),
 	"host-metrics": (body: unknown, now: number) => parseHostMetrics(body, now),
 	"subscription-quota": (body: unknown, now: number) => parseSubscriptionQuota(body, now),
+	alerts: (body: unknown, now: number) => parseAlertEvents(body, now),
 	/** The cache Worker's lookup events, at `TASK_CACHE_EVENTS_PATH`. */
 	"task-cache": (body: unknown) => parseTaskCacheEvent(body),
 } satisfies Record<IngestKind | "task-cache", (body: unknown, now: number) => unknown>;

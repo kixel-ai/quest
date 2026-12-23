@@ -4,6 +4,7 @@
 // sender's 400 rather than a 502 its retries repeat forever.
 
 import type {
+	AlertUpload,
 	BreakageRecord,
 	CiUpload,
 	DecisionUpload,
@@ -483,6 +484,19 @@ export function subscriptionQuota({ samples }: SubscriptionQuotaUpload, { person
 			grant: s.grant_claim?.grant ?? null,
 			grant_result: s.grant_claim?.result ?? null,
 			grant_at: s.grant_claim === null ? null : instant(s.grant_claim.at, "a grant claim's at"),
+		})),
+	};
+}
+
+/** An alert post's events. The sending host is their `reporter`, while `host` is the one an alert is about. */
+export function alerts({ events }: AlertUpload, { host: reporter }: Sender): Rows {
+	return {
+		alerts: events.map(({ at, threadId, durationMs, ...event }) => ({
+			...event,
+			at: instant(at, "an event's at"),
+			thread_id: threadId ?? null,
+			duration_ms: durationMs ?? null,
+			reporter,
 		})),
 	};
 }

@@ -27,6 +27,8 @@ export const INGEST = {
 	queue: { path: "/ingest/queue", limit: MiB },
 	/** A {@link SubscriptionQuotaUpload}: a tick's or a backfill's subscription quota samples, a few hundred bytes each. */
 	"subscription-quota": { path: "/ingest/subscription-quota", limit: MiB },
+	/** An {@link AlertUpload}: what an alert receiver did with its alerts, a few hundred bytes an event. */
+	alerts: { path: "/ingest/alerts", limit: MiB },
 	/** An opted-in host's hourly samples and buffered events. */
 	"host-metrics": { path: "/ingest/host-metrics", limit: 10 * MiB },
 } as const;

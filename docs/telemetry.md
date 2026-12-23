@@ -177,6 +177,35 @@ the whole post. Every five-minute tick can be posted as is: ClickHouse's
 `v_subscription_quota` and `v_subscription_cost` views collapse retries and
 hosts that read the same seat.
 
+An alert receiver, the one [`quest land`](merge-queue.md#alerts) and
+[CI](github-actions.md#alert-on-ci-failures) alert, posts what it did with each
+alert to `POST /ingest/alerts` with an ingest token, up to 1,000 events from the
+last 30 days at once:
+
+```json
+{"events":[{"id":"ci:acme/app:Nightly:main:1","at":"2026-12-23T10:00:00Z","source":"ci","repository":"acme/app","key":"ci:acme/app:Nightly:main","title":"Nightly failure on acme/app main","action":"received"}]}
+```
+
+- `source`, `key` and `title` are the alert's own: `source` is `ci`, `queue`,
+  `red_suite`, `landing_check`, or `host`. `repository` is its `repo` in lowercase.
+- `id` is the `key`, a colon, and the receiver's own cycle ID. Every event from an
+  alert's first post to its resolution shares one; the failure's next alert after
+  that starts another.
+- `action` is `received` for every alert post taken, followed by what was done with it:
+  `started`, `deduped`, or `followed_up`. Later come `retried`, `pr_opened`, then
+  `resolved_ops` or `pr_merged` once resolved, or `escalated` to a person.
+  `fallback_discord` means the alert was only announced. Post `resolved_ops` once an
+  escalated failure recovers too, or it stays active for 30 days unless its PR closes.
+- `host` (the one the alert is about), `threadId`, `pr` (required by `pr_opened`
+  and `pr_merged`), `model`, `durationMs`, and `reason` are left out when unknown.
+
+A malformed event refuses the whole post, and reposting an event with the same
+`id`, `action` and `at` replaces it. `v_alert_funnel` follows each cycle, and
+`ui_alert_health` sums those opened in the last 1, 7 and 30 days by source and
+repository, its row without either being the total. An alert counts as
+auto-resolved when it was resolved and never escalated. MTTR runs from its first event to its first
+resolution after any escalation.
+
 With the same ingest bearer token, `GET /ingest/repositories` returns
 `{"repositories":["owner/repo", ...]}` with the current lowercase names
 covered by the Kixel Quest App. On every record or review upload, including
@@ -458,12 +487,12 @@ Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Wit
 dashboard is disabled. Cloudflare Access protects the page, assets and named read-only reports.
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
 
-`GET /api/health` answers 503 while any of its checks degrades. `reviewSessions` lists the repositories whose review rounds of the last day name sessions the store lacks once the heartbeat staleness threshold has passed, and degrades when more than half of a repository's are missing, from more than one host. `workflowRedStreaks` never degrades: its `status` is `red` while it lists any streak. It lists each workflow of an admitted, unarchived repository whose latest completed `push` runs on the default branch, or `schedule` runs, failed, longest red first. Two consecutive failures make a streak, or one for a workflow named for a release or deploy. Cancelled and skipped runs neither count nor end it, a green run or rerun does, and a workflow with no completed run in 30 days drops out. Each streak lists its repository's open `red/` quests, which may be about something else. `runawaySessions` never degrades: it lists the last hour's sessions costing at least both their role's p98 over the prior 28 days (`thresholds.roles`) and the p98 across roles over the prior 7 (`thresholds.costUsd`). `thresholdUsd` is the higher of the two. Below 50 sessions a `costUsd` is null and flags none: that role's, or every role's when it is the shared one. `unpricedModels` never degrades either: it counts the last 24 hours' sessions of each model the price catalog lacks, whose cost reads $0.
+`GET /api/health` answers 503 while any of its checks degrades. `reviewSessions` lists the repositories whose review rounds of the last day name sessions the store lacks once the heartbeat staleness threshold has passed, and degrades when more than half of a repository's are missing, from more than one host. `workflowRedStreaks` never degrades: its `status` is `red` while it lists any streak. It lists each workflow of an admitted, unarchived repository whose latest completed `push` runs on the default branch, or `schedule` runs, failed, longest red first. Two consecutive failures make a streak, or one for a workflow named for a release or deploy. Cancelled and skipped runs neither count nor end it, a green run or rerun does, and a workflow with no completed run in 30 days drops out. Each streak lists its repository's open `red/` quests, which may be about something else. `runawaySessions` never degrades: it lists the last hour's sessions costing at least both their role's p98 over the prior 28 days (`thresholds.roles`) and the p98 across roles over the prior 7 (`thresholds.costUsd`). `thresholdUsd` is the higher of the two. Below 50 sessions a `costUsd` is null and flags none: that role's, or every role's when it is the shared one. `unpricedModels` never degrades either: it counts the last 24 hours' sessions of each model the price catalog lacks, whose cost reads $0. Nor does `alertEscalations`: it counts the failures (`active`) whose alert was escalated to a person in the last 30 days and has not been resolved since, by that alert or a later one with its key, and whose PR (the one a `queue` alert names, else its fix) has not closed since, and lists the latest 50.
 
-Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, cache hit, unpriced model, and red workflow detectors alongside model throughput, CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
+Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, cache hit, unpriced model, alert escalation, and red workflow detectors alongside model throughput, CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
 Backlog (`#projects`) lists repositories by actionable untriaged issue and PR counts (with `#projects/owner/repo` trend drill-downs and lagging upstream releases). Drafts count first; Merging includes GitHub auto-merge, GitHub's native queue, and candidates in a fresh Quest poll; Ready covers the remaining open PRs. After the initial GraphQL seed, signed enqueue and dequeue deliveries update native membership without API calls.
 
-Spend & Quality (`#models/spend`, `#models/quality`, `#models/health`; `#models/experiments` redirects to `#models/health`) tracks consolidated spend trends, active runaway sessions, highest-spend open PRs, escape-rate trends, model throughput, and A/B experiment readouts, ended ones included. System (`#system/ci`, `#system/caches`, `#system/fleet`, `#system/sources`) tracks CI/queue trends and backlogs, red workflows, cache hit rates, host health and GitHub limits, and telemetry stream freshness.
+Spend & Quality (`#models/spend`, `#models/quality`, `#models/health`; `#models/experiments` redirects to `#models/health`) tracks consolidated spend trends, active runaway sessions, highest-spend open PRs, escape-rate trends, model throughput, and A/B experiment readouts, ended ones included. System (`#system/ci`, `#system/alerts`, `#system/caches`, `#system/fleet`, `#system/sources`) tracks CI/queue trends and backlogs, red workflows, alert remediation and escalations, cache hit rates, host health and GitHub limits, and telemetry stream freshness.
 
 While visible, the page refreshes every minute and pauses in an open detail drawer.
 The dashboard migration removes the old database account. Coordinate the package upgrade with removal

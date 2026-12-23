@@ -511,6 +511,9 @@ footer {
 	text-overflow: ellipsis;
 	max-width: 340px;
 }
+td:not(:first-child) > .smooth {
+	margin-left: auto;
+}
 details > summary {
 	cursor: pointer;
 	font-weight: 550;

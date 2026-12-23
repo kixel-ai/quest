@@ -124,6 +124,7 @@ const ENDPOINTS: {
 	"host-metrics": (body, sender, now) => open(hostMetrics(PARSERS["host-metrics"](body, now), sender)),
 	"subscription-quota": (body, sender, now) =>
 		open(rows.subscriptionQuota(PARSERS["subscription-quota"](body, now), sender)),
+	alerts: (body, sender, now) => open(rows.alerts(PARSERS.alerts(body, now), sender)),
 	ci: (body, poster) => {
 		const upload = PARSERS.ci(body);
 		if (poster.kind === "token") return open(rows.ci(upload, poster.sender.host));

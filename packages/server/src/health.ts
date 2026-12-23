@@ -2,6 +2,7 @@
 // - `GET /healthz`, unauthenticated: whether ClickHouse answers the read-only user, with no details.
 // - `GET /api/health`, with a query token: structured freshness checks, HTTP 503 while any is degraded.
 
+import type { AlertSource } from "@kixel-ai/quest-core";
 import { json, text } from "@kixel-ai/quest-protocol/http";
 import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";
@@ -29,6 +30,10 @@ export const ESCAPE_MIN_DELTA = 0.03;
 export const RED_STREAK_RUNS = 2;
 /** How recently a workflow must have finished a run to be reported, so a deleted or renamed one stops alerting. */
 export const RED_STREAK_ACTIVE_DAYS = 30;
+/** How long an unresolved alert escalation stays active, so one a person fixed without a trace stops showing. */
+export const ESCALATION_ACTIVE_DAYS = 30;
+/** How many active escalations the response lists; the count covers all. */
+const ESCALATION_LIMIT = 50;
 /** The ClickHouse-owned streams whose freshness `/api/health` reports from `ui_ingestion_health`. */
 export const STREAMS = [
 	"queue_snapshots",
@@ -252,8 +257,29 @@ export interface Health {
 		runawaySessions: RunawaySessions;
 		/** Informational: models whose last day's sessions cost $0 for want of a catalog price, hiding them from spend checks. */
 		unpricedModels: UnpricedModels;
+		/** Informational: alerts automated remediation handed to a person that nothing has resolved since. */
+		alertEscalations: AlertEscalations;
 	};
 }
+
+/** One failure's latest unresolved escalation. */
+export interface AlertEscalation {
+	repository: string;
+	source: AlertSource;
+	key: string;
+	title: string;
+	/** The host the alert is about, when it is about one. */
+	host: string | null;
+	threadId: string | null;
+	pr: number | null;
+	reason: string | null;
+	escalatedAt: string;
+}
+
+/** Failures escalated and unresolved, latest first: all of them counted, and the first {@link ESCALATION_LIMIT} listed. */
+export type AlertEscalations =
+	| { ok: true; active: number; escalations: AlertEscalation[] }
+	| { ok: true; error: string };
 
 /** Each model the price catalog lacks and its sessions of the last 24 hours, most first. */
 export type UnpricedModels = { ok: true; models: { model: string; sessions: number }[] } | { ok: true; error: string };
@@ -981,6 +1007,53 @@ export async function unpricedModels(readonly: Connection, at: number, signal: A
 	return { ok: true, models: rows.map((row) => ({ model: row.model, sessions: Number(row.sessions) })) };
 }
 
+/** The failures alert remediation escalated to a person that nothing has resolved since. */
+export async function alertEscalations(
+	readonly: Connection,
+	at: number,
+	signal: AbortSignal,
+): Promise<AlertEscalations> {
+	const rows = await select<{
+		repository: string;
+		source: AlertSource;
+		key: string;
+		title: string;
+		host: string | null;
+		thread_id: string | null;
+		pr: number | null;
+		escalation_reason: string | null;
+		at: string;
+		active: string;
+	}>(
+		readonly,
+		`SELECT repository, source, key, title, host, thread_id, pr, escalation_reason,
+			toUnixTimestamp64Milli(assumeNotNull(escalated_at)) AS at, count() OVER () AS active
+		FROM (
+			SELECT * FROM v_alert_funnel
+			WHERE active_escalation AND escalated_at > fromUnixTimestamp64Milli({at:Int64}) - toIntervalDay({days:UInt32})
+			ORDER BY escalated_at DESC LIMIT 1 BY repository, key
+		)
+		ORDER BY at DESC, repository, key LIMIT {limit:UInt32}`,
+		{ param_at: String(at), param_days: String(ESCALATION_ACTIVE_DAYS), param_limit: String(ESCALATION_LIMIT) },
+		signal,
+	);
+	return {
+		ok: true,
+		active: Number(rows[0]?.active ?? 0),
+		escalations: rows.map((row) => ({
+			repository: row.repository,
+			source: row.source,
+			key: row.key,
+			title: row.title,
+			host: row.host,
+			threadId: row.thread_id,
+			pr: row.pr,
+			reason: row.escalation_reason,
+			escalatedAt: new Date(Number(row.at)).toISOString(),
+		})),
+	};
+}
+
 async function modelThroughput(
 	readonly: Connection,
 	signal: AbortSignal,
@@ -1072,47 +1145,64 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, speeds, runaway, unpriced] =
-		await Promise.all([
-			select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
-			heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
-				...failed(error),
-				ok: config.expectedHosts.length === 0,
-			})),
-			cacheHitRate(query.readonly, signal).catch(failed),
-			reviewSessions(query.readonly, threshold, at, signal).catch(failed),
-			policy.disabled.includes("queue_snapshots")
-				? { ok: true as const, status: "disabled" as const }
-				: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
-			workflowRedStreaks(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			streams(query.readonly, policy, signal).then(
-				(list) => ({ ok: true as const, streams: list }),
-				(error: unknown) => ({ ok: true as const, error: message(error) }),
-			),
-			modelThroughput(query.readonly, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-			unpricedModels(query.readonly, at, signal).catch((error: unknown) => ({
-				ok: true as const,
-				error: message(error),
-			})),
-		]);
+	const [
+		clickhouse,
+		beats,
+		caches,
+		reviewed,
+		backlog,
+		streaks,
+		spend,
+		escapes,
+		reports,
+		speeds,
+		runaway,
+		unpriced,
+		escalated,
+	] = await Promise.all([
+		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
+		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
+			...failed(error),
+			ok: config.expectedHosts.length === 0,
+		})),
+		cacheHitRate(query.readonly, signal).catch(failed),
+		reviewSessions(query.readonly, threshold, at, signal).catch(failed),
+		policy.disabled.includes("queue_snapshots")
+			? { ok: true as const, status: "disabled" as const }
+			: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
+		workflowRedStreaks(query.readonly, at, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+		spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+		escapeRate(query.readonly, at, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+		streams(query.readonly, policy, signal).then(
+			(list) => ({ ok: true as const, streams: list }),
+			(error: unknown) => ({ ok: true as const, error: message(error) }),
+		),
+		modelThroughput(query.readonly, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+		runawaySessions(query.readonly, signal, at).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+		unpricedModels(query.readonly, at, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+		alertEscalations(query.readonly, at, signal).catch((error: unknown) => ({
+			ok: true as const,
+			error: message(error),
+		})),
+	]);
 	const checks: Health["checks"] = {
 		clickhouse,
 		heartbeats: beats,
@@ -1127,6 +1217,7 @@ export async function handleHealth(
 		modelThroughput: speeds,
 		runawaySessions: runaway,
 		unpricedModels: unpriced,
+		alertEscalations: escalated,
 	};
 	const ok = Object.values(checks).every((check) => check.ok);
 	const body: Health = { ok, checkedAt: new Date(at).toISOString(), checks };

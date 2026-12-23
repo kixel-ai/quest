@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { json, text } from "@kixel-ai/quest-protocol/http";
 import type { Verify } from "../src/access";
 import {
+	alertEscalations,
 	cacheHitRate,
 	classify,
 	escapeRate,
@@ -129,12 +130,13 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				console.error(`Dashboard ${label} read failed`, error);
 				return { ok: true as const, error: error instanceof Error ? error.message : String(error) };
 			};
-			const [spend, escapes, caches, runaways, unpriced] = await Promise.all([
+			const [spend, escapes, caches, runaways, unpriced, escalated] = await Promise.all([
 				spendAnomaly(db, at, signal).catch(soft("spendAnomaly")),
 				escapeRate(db, at, signal).catch(soft("escapeRate")),
 				cacheHitRate(db, signal).catch(soft("cacheHitRate")),
 				runawaySessions(db, signal, at).catch(soft("runawaySessions")),
 				unpricedModels(db, at, signal).catch(soft("unpricedModels")),
+				alertEscalations(db, at, signal).catch(soft("alertEscalations")),
 			]);
 			data.anomalies = {
 				spend,
@@ -142,6 +144,7 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				cacheHitRate: caches,
 				runawaySessions: runaways,
 				unpricedModels: unpriced,
+				alertEscalations: escalated,
 			};
 		}
 		if (page === "attention" || page === "system/ci")
@@ -152,6 +155,11 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 					return null;
 				},
 			);
+		if (page === "system/alerts")
+			data.escalations = await alertEscalations(db, at, AbortSignal.timeout(20_000)).catch((error: unknown) => {
+				console.error("Dashboard alertEscalations read failed", error);
+				return null;
+			});
 		if (page === "models/spend") {
 			const signal = AbortSignal.timeout(20_000);
 			data.runaways = await runawaySessions(db, signal, at).catch((error: unknown) => {

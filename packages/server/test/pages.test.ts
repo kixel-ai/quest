@@ -55,10 +55,12 @@ test("every tab reads a populated store as the restricted reader", async () => {
 				cacheHitRate: { ok: expect.any(Boolean) },
 				runawaySessions: { ok: true },
 				unpricedModels: { ok: true },
+				alertEscalations: { ok: true, active: 0 },
 			});
 			expect(data.hosts).toContainEqual(expect.objectContaining({ h: "absent", s: "missing" }));
 		}
 		if (name === "attention" || name === "system/ci") expect(data.redStreaks).toEqual([]);
+		if (name === "system/alerts") expect(data.escalations).toMatchObject({ active: 0, escalations: [] });
 		if (name === "projects") {
 			expect(data.releases).toHaveLength(1);
 		}
