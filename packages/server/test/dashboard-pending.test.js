@@ -201,6 +201,30 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 	expect(html).toContain("model-a");
 });
 
+test("Overview and CI surface red workflow streaks, longest first, beside the repository's red quests", async () => {
+	const streak = (workflow, failures, days) => ({
+		repository: "org/broken",
+		workflow,
+		event: "push",
+		failures,
+		redSince: new Date(Date.now() - days * display.day).toISOString(),
+		url: `https://github.com/org/broken/actions/runs/${failures}`,
+		redQuests: [{ path: "quest/m0/red/suite.md", title: "Fix <suite>", url: "https://github.com/org/broken/q" }],
+	});
+	const redStreaks = [streak("Deploy", 59, 26), streak("release-rs", 13, 4)];
+	const overview = (await render("#attention", { attention: { redStreaks } })).html;
+	expect(overview).toContain("2 workflows");
+	expect(overview).toContain("59×");
+	expect(overview.indexOf("Deploy")).toBeLessThan(overview.indexOf("release-rs"));
+	expect(overview).not.toContain("All systems nominal");
+	const ci = (await render("#system/ci", { "system/ci": { redStreaks } })).html;
+	expect(ci).toContain('href="https://github.com/org/broken/actions/runs/59"');
+	expect(ci).toContain("Fix &lt;suite&gt;");
+	expect(ci.indexOf("Deploy")).toBeLessThan(ci.indexOf("release-rs"));
+	for (const page of ["attention", "system/ci"])
+		expect((await render(`#${page}`, { [page]: { redStreaks: null } })).html).toContain("check unavailable");
+});
+
 test("CI tab highlights benchmark regressions red and improvements green", async () => {
 	const { html } = await render("#system/ci", {
 		"system/ci": {

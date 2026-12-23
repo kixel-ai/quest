@@ -57,6 +57,7 @@ test("every tab reads a populated store as the restricted reader", async () => {
 			});
 			expect(data.hosts).toContainEqual(expect.objectContaining({ h: "absent", s: "missing" }));
 		}
+		if (name === "attention" || name === "system/ci") expect(data.redStreaks).toEqual([]);
 		if (name === "projects") {
 			expect(data.releases).toHaveLength(1);
 		}

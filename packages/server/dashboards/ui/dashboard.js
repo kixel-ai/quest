@@ -199,6 +199,7 @@ function actionsLink(x) {
 	const label = e([x.w, x.j].filter(Boolean).join(" / ") || "Actions");
 	return linkable(x.r) ? link(`${github(x.r)}/actions?query=${encodeURIComponent(`workflow:"${x.w}"`)}`, label) : label;
 }
+const runLink = (x) => link(x.url, e(x.workflow));
 const search = (id, ph, v) =>
 	`<label class="input">${icon("search", 14)}<input type="search" id="${id}" aria-label="${ph}" placeholder="${ph}" value="${e(v)}"></label>`;
 const priceSwitch = () =>
@@ -366,6 +367,20 @@ function alertsPanel() {
 		);
 	}
 
+	// Red default-branch workflows (from shared /api/health workflowRedStreaks check, longest red first)
+	if (D.redStreaks === null)
+		alert("gold", "Red workflow", navLink("#system/ci", "Unavailable"), "Workflow red-streak check unavailable");
+	else if (D.redStreaks?.length)
+		alert(
+			"red",
+			"Red workflow",
+			navLink("#system/ci", `${num(D.redStreaks.length)} workflow${D.redStreaks.length === 1 ? "" : "s"}`),
+			`Longest: ${D.redStreaks
+				.slice(0, 3)
+				.map((x) => `${e(x.repository.split("/").pop())} ${runLink(x)} (${num(x.failures)}× over ${age(x.redSince)})`)
+				.join(", ")}${D.redStreaks.length > 3 ? "…" : ""}`,
+		);
+
 	// 6. Cache hit rate drop (from shared /api/health cacheHitRate check: 6h vs prior 7d, remote + host)
 	const ch = anomalies.cacheHitRate;
 	if (ch?.error) alert("gold", "Cache", navLink("#system/caches", "Unavailable"), "Cache hit check unavailable");
@@ -439,6 +454,25 @@ function alertsPanel() {
 	if (!items.length)
 		return `<div class="surface alert-ok"><span class="green line">${icon("check", 16)}<b>All systems nominal</b></span><small>No active spend spikes, escape regressions, model slowdowns, or host outages.</small></div>`;
 	return panel(`${icon("warning")}Active regressions & alerts ${count(items.length)}`, items.join(""));
+}
+
+function redStreaksPanel() {
+	if (D.redStreaks === null) return panel("Red workflows", note("Workflow red-streak check unavailable."));
+	if (!D.redStreaks?.length) return "";
+	return panel(
+		`Red default-branch & scheduled workflows ${count(D.redStreaks.length)}`,
+		table(
+			["Repository", "Workflow · latest failure", "Trigger", "Failed runs", "Red for", "Repository's open red quests"],
+			D.redStreaks.map((x) => [
+				projectLink(x.repository),
+				runLink(x),
+				e(x.event),
+				ntr(x.failures, "red"),
+				age(x.redSince),
+				x.redQuests.map((q) => (q.url ? link(q.url, e(q.title)) : e(q.title))).join(", ") || "—",
+			]),
+		),
+	);
 }
 
 const actionable = (x) =>
@@ -1213,6 +1247,7 @@ function ciTab() {
 						),
 					)
 				: "") +
+			redStreaksPanel() +
 			panel(
 				"Failing & perf-regressed CI jobs · 7d",
 				D.ci?.length

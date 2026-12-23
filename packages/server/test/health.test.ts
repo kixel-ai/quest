@@ -89,6 +89,7 @@ test("/api/health reports a query still pending at the deadline, degrading only 
 	const { ok, checks } = (await response.json()) as Health;
 	expect(ok).toBe(false);
 	const error = expect.stringContaining("deadline reached");
+	expect(checks.workflowRedStreaks).toEqual({ ok: true, error });
 	expect(checks.clickhouse).toEqual({ ok: false, error });
 	expect(checks.spendAnomaly).toEqual({ ok: true, error });
 	expect(checks.escapeRate).toEqual({ ok: true, error });
@@ -797,5 +798,158 @@ test("review rounds whose sessions never arrived degrade once most of a reposito
 		await exec(db, "TRUNCATE TABLE review_rounds");
 		await exec(db, "TRUNCATE TABLE review_runs");
 		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});
+
+test("a default-branch or scheduled workflow stays red until a green run, whatever red quests are open", async () => {
+	const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
+	const [ACTIVE, ARCHIVED, STRANGER] = [8101, 8102, 8103];
+	let id = 9000;
+	const tables = ["workflow_jobs", "workflow_runs", "repository_names", "app_repositories", "quest_trees"];
+	/** Store one attempt of a run and its jobs' conclusions, and return its run ID. */
+	const run = async (
+		workflow: string,
+		conclusions: string[],
+		{
+			repository = ACTIVE,
+			event = "schedule",
+			branch = "trunk",
+			hours = 1,
+			status = "completed",
+			attempt = 1,
+			run_id = ++id,
+		} = {},
+	) => {
+		const common = { repository_id: repository, run_id, run_attempt: attempt, head_branch: branch, delivery: "d" };
+		await insert(db, "workflow_runs", [
+			{ ...common, workflow_path: `.github/workflows/${workflow}.yml`, event, status, created_at: ago(hours) },
+		]);
+		await insert(
+			db,
+			"workflow_jobs",
+			conclusions.map((conclusion, job) => ({
+				...common,
+				job_id: run_id * 100 + attempt * 10 + job,
+				workflow_name: workflow,
+				job_name: `job-${job}`,
+				status: "completed",
+				conclusion,
+				created_at: ago(hours),
+				completed_at: ago(hours),
+				labels: [],
+				html_url: `https://github.com/red/active/actions/runs/${run_id}/job/${job}`,
+			})),
+		);
+		return run_id;
+	};
+	const read = async () => {
+		const response = await get(app(), "/api/health");
+		const check = ((await response.json()) as Health).checks.workflowRedStreaks;
+		if (!("streaks" in check)) throw new Error(check.error);
+		return { http: response.status, status: check.status, streaks: check.streaks };
+	};
+	const names = async () => (await read()).streaks.map((streak) => streak.workflow);
+	try {
+		const repositories = { active: ACTIVE, archived: ARCHIVED, stranger: STRANGER };
+		await insert(
+			db,
+			"repository_names",
+			Object.entries(repositories).map(([name, repository_id]) => ({
+				repository_id,
+				name: `red/${name}`,
+				at: ago(1000),
+				source: "seed",
+				default_branch: "trunk",
+			})),
+		);
+		await insert(
+			db,
+			"app_repositories",
+			Object.values(repositories).map((repository_id) => ({
+				repository_id,
+				installation: 1,
+				admitted: repository_id !== STRANGER,
+				archived: repository_id === ARCHIVED,
+				at: ago(1000),
+			})),
+		);
+
+		// Two failures make a streak, dated from its first, and neither a cancelled nor a skipped run ends it.
+		await run("nightly", ["success"], { hours: 90 });
+		await run("nightly", ["success", "failure"], { hours: 80 });
+		await run("nightly", ["cancelled", "success"], { hours: 70 });
+		const latest = await run("nightly", ["timed_out", "cancelled"], { hours: 60 });
+		await run("nightly", ["skipped"], { hours: 50 });
+		await run("nightly", ["cancelled"], { hours: 40 });
+		// One failed release or deploy is enough, and one failure elsewhere is not.
+		await run("Release npm", ["failure"], { event: "push", hours: 30 });
+		await run("flaky", ["success"], { hours: 30 });
+		await run("flaky", ["failure"], { hours: 20 });
+		// Each event has its own streak: a green push says nothing about the schedule.
+		await run("nightly", ["success"], { event: "push" });
+		// Never reported: another branch, another event, a long-finished workflow, and repositories archived or not admitted.
+		for (let i = 0; i < 2; i++) {
+			await run("branch", ["failure"], { event: "push", branch: "topic" });
+			await run("manual", ["failure"], { event: "workflow_dispatch" });
+			await run("deleted", ["failure"], { hours: 31 * 24 });
+			await run("archived", ["failure"], { repository: ARCHIVED });
+			await run("stranger", ["failure"], { repository: STRANGER });
+		}
+		const found = await read();
+		expect(found).toMatchObject({ http: 200, status: "red" });
+		expect(found.streaks).toMatchObject([
+			{
+				repository: "red/active",
+				workflow: "nightly",
+				event: "schedule",
+				failures: 2,
+				url: `https://github.com/red/active/actions/runs/${latest}`,
+				redQuests: [],
+			},
+			{ workflow: "Release npm", event: "push", failures: 1 },
+		]);
+		expect(Math.round((Date.now() - Date.parse(found.streaks[0]!.redSince)) / HOUR)).toBe(80);
+
+		// An open red quest is listed beside every streak in its repository and hides none.
+		const tree = { repository: "red/active", repository_id: ACTIVE, commit: "c".repeat(40), pushed_at: ago(1) };
+		await insert(db, "quest_trees", [{ ...tree, quests: 3 }]);
+		await insert(
+			db,
+			"quest_snapshots",
+			["m0/red/unrelated.md", "m0/red/README.md", "m0/redo.md"].map((path) => ({
+				...tree,
+				path: `quest/${path}`,
+				milestone: "m0",
+				title: path,
+				kind: path.endsWith("README.md") ? "epic" : "quest",
+				state: "ready",
+				state_after_schedule: "ready",
+				requires: [],
+				waits: [],
+				claimed: false,
+				wait_items: [],
+			})),
+		);
+		const listed = await read();
+		expect(listed.streaks).toHaveLength(2);
+		for (const { redQuests } of listed.streaks)
+			expect(redQuests).toEqual([
+				{
+					path: "quest/m0/red/unrelated.md",
+					title: "m0/red/unrelated.md",
+					url: `https://github.com/red/active/blob/${"c".repeat(40)}/quest/m0/red/unrelated.md`,
+				},
+			]);
+
+		// A rerun clears the streak only once it finishes green.
+		const rerun = { run_id: latest, attempt: 2 };
+		await run("nightly", ["success"], { ...rerun, status: "in_progress" });
+		expect(await names()).toContain("nightly");
+		await run("nightly", ["success"], rerun);
+		expect(await names()).toEqual(["Release npm"]);
+		await run("Release npm", ["success", "skipped"], { event: "push" });
+		expect(await read()).toEqual({ http: 200, status: "ok", streaks: [] });
+	} finally {
+		for (const table of [...tables, "quest_snapshots"]) await exec(db, `TRUNCATE TABLE ${table}`);
 	}
 });

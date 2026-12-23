@@ -25,6 +25,10 @@ export const ESCAPE_MIN_MERGES = 20;
 /** Minimum relative jump and percentage-point jump (0.03 = 3 pp) to flag an escape-rate regression. */
 export const ESCAPE_SPIKE_RATIO = 1.5;
 export const ESCAPE_MIN_DELTA = 0.03;
+/** Consecutive failed runs that make a workflow's streak red; a release or deploy workflow needs only one. */
+export const RED_STREAK_RUNS = 2;
+/** How recently a workflow must have finished a run to be reported, so a deleted or renamed one stops alerting. */
+export const RED_STREAK_ACTIVE_DAYS = 30;
 /** The ClickHouse-owned streams whose freshness `/api/health` reports from `ui_ingestion_health`. */
 export const STREAMS = [
 	"queue_snapshots",
@@ -231,6 +235,11 @@ export interface Health {
 		 */
 		reviewSessions: ReviewSessions | { ok: false; error: string };
 		queue: QueueCheck | { ok: false; error: string };
+		/**
+		 * Informational: default-branch push and scheduled workflows whose latest completed runs failed. A streak can
+		 * outlast days, and degrading on it would hide a real outage from the monitor.
+		 */
+		workflowRedStreaks: WorkflowRedStreaks | { ok: true; error: string };
 		/** Informational: rolling 24h API spend vs prior 7d daily baseline plus highest-spend active PRs. */
 		spendAnomaly: SpendAnomaly;
 		/** Informational: 7d escape rate regression against the prior 21d baseline. */
@@ -251,6 +260,28 @@ export interface ReviewSessions {
 	graceMinutes: number;
 	/** The repositories missing any, worst first. */
 	missing: { repository: string; sessions: number; missing: number; hosts: string[]; ok: boolean }[];
+}
+
+/** One workflow failing on its repository's default branch since its last green run. */
+export interface WorkflowRedStreak {
+	repository: string;
+	workflow: string;
+	event: "push" | "schedule";
+	/** Consecutive failed runs; cancelled and skipped ones neither count nor break the streak. */
+	failures: number;
+	/** When the streak's first failed run finished. */
+	redSince: string;
+	/** The latest failed run. */
+	url: string;
+	/** Every open `red/` quest in the repository. None is known to own this streak: they are named after test suites. */
+	redQuests: { path: string; title: string; url: string | null }[];
+}
+
+/** Workflows that are red now, longest red first. */
+export interface WorkflowRedStreaks {
+	ok: true;
+	status: "ok" | "red";
+	streaks: WorkflowRedStreak[];
 }
 
 export type SpendAnomaly =
@@ -428,6 +459,83 @@ async function reviewSessions(
 		return { repository: row.repository, sessions, missing: lost, hosts: row.hosts, ok };
 	});
 	return { ok: missing.every((each) => each.ok), graceMinutes, missing };
+}
+
+export async function workflowRedStreaks(
+	readonly: Connection,
+	at: number,
+	signal: AbortSignal,
+): Promise<WorkflowRedStreaks> {
+	const rows = await select<{
+		repository: string;
+		workflow: string;
+		event: WorkflowRedStreak["event"];
+		failures: string;
+		red_since: string;
+		url: string;
+		quests: [string, string, string | null][];
+	}>(
+		readonly,
+		// A run counts by its latest completed attempt, so a rerun can clear it but one in progress cannot. GitHub's run
+		// IDs ascend, so rerunning an old run never reorders it past newer ones.
+		`WITH runs AS (
+			SELECT repository_id, any(repository) AS repository, run_id, run_attempt, any(workflow_name) AS workflow,
+				any(workflow_path) AS path, any(event) AS trigger, any(head_branch) AS branch,
+				max(completed_at) AS finished, extract(any(html_url), '^(.*/actions/runs/[0-9]+)') AS url,
+				countIf(conclusion IN ('failure', 'timed_out')) > 0 AS red,
+				NOT red AND countIf(conclusion = 'cancelled') = 0 AND countIf(conclusion = 'success') > 0 AS green
+			FROM v_workflow_jobs
+			WHERE workflow_name IS NOT NULL AND (repository_id, run_id, run_attempt) IN (
+				SELECT repository_id, run_id, run_attempt FROM workflow_runs FINAL
+				WHERE status = 'completed' AND event IN ('push', 'schedule')
+			)
+			GROUP BY repository_id, run_id, run_attempt
+			ORDER BY run_attempt DESC
+			LIMIT 1 BY repository_id, run_id
+		), settled AS (
+			SELECT r.*, maxIf(run_id, green) OVER (PARTITION BY repository_id, workflow, trigger) AS last_green
+			FROM runs AS r
+			INNER JOIN (
+				SELECT repository_id, argMax(default_branch, at) AS trunk FROM repository_names FINAL
+				WHERE default_branch IS NOT NULL GROUP BY repository_id
+			) AS t USING (repository_id)
+			WHERE (red OR green) AND (trigger = 'schedule' OR branch = trunk) AND repository_id IN (
+				SELECT repository_id FROM app_repositories FINAL WHERE admitted
+				GROUP BY repository_id HAVING NOT argMax(archived, at)
+			)
+		)
+		SELECT s.repository AS repository, s.workflow AS workflow, s.trigger AS event, s.failures AS failures,
+			toUnixTimestamp64Milli(s.since) AS red_since, s.url AS url, q.quests AS quests
+		FROM (
+			SELECT repository_id, any(repository) AS repository, workflow, trigger, count() AS failures,
+				argMin(finished, run_id) AS since, argMax(url, run_id) AS url, max(finished) AS latest,
+				match(concat(workflow, ' ', ifNull(argMax(path, run_id), '')), '(?i)release|deploy') AS ships
+			FROM settled WHERE red AND run_id > last_green
+			GROUP BY repository_id, workflow, trigger
+			HAVING (failures >= {runs:UInt32} OR ships)
+				AND latest >= fromUnixTimestamp64Milli({at:Int64}) - toIntervalDay({days:UInt32})
+		) AS s
+		LEFT JOIN (
+			SELECT repository_id, arraySort(groupArray((path, title, url))) AS quests FROM v_quests
+			WHERE kind = 'quest' AND position(path, '/red/') > 0 GROUP BY repository_id
+		) AS q ON q.repository_id = s.repository_id
+		ORDER BY s.since, repository, workflow, event`,
+		{ param_at: String(at), param_runs: String(RED_STREAK_RUNS), param_days: String(RED_STREAK_ACTIVE_DAYS) },
+		signal,
+	);
+	return {
+		ok: true,
+		status: rows.length === 0 ? "ok" : "red",
+		streaks: rows.map((row) => ({
+			repository: row.repository,
+			workflow: row.workflow,
+			event: row.event,
+			failures: Number(row.failures),
+			redSince: new Date(Number(row.red_since)).toISOString(),
+			url: row.url,
+			redQuests: row.quests.map(([path, title, url]) => ({ path, title, url })),
+		})),
+	};
 }
 
 async function queue(
@@ -941,7 +1049,7 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, reviewed, backlog, spend, escapes, reports, throughput, runaway] =
+	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, throughput, runaway] =
 		await Promise.all([
 			select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 			heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
@@ -953,6 +1061,10 @@ export async function handleHealth(
 			policy.disabled.includes("queue_snapshots")
 				? { ok: true as const, status: "disabled" as const }
 				: queue(query.readonly, config.queueStallMinutes, at, signal).catch(failed),
+			workflowRedStreaks(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
 			spendAnomaly(query.readonly, at, signal).catch((error: unknown) => ({
 				ok: true as const,
 				error: message(error),
@@ -981,6 +1093,7 @@ export async function handleHealth(
 		cacheHitRate: caches,
 		reviewSessions: reviewed,
 		queue: backlog,
+		workflowRedStreaks: streaks,
 		spendAnomaly: spend,
 		escapeRate: escapes,
 		streams: reports,

@@ -13,6 +13,7 @@ import {
 	STREAM_STATUSES,
 	spendAnomaly,
 	streamPolicy,
+	workflowRedStreaks,
 } from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
 import { dashboardHosts, historySQL } from "./hosts";
@@ -135,6 +136,14 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 			]);
 			data.anomalies = { spend, escapeRate: escapes, cacheHitRate: caches, runawaySessions: runaways };
 		}
+		if (page === "attention" || page === "system/ci")
+			data.redStreaks = await workflowRedStreaks(db, at, AbortSignal.timeout(20_000)).then(
+				({ streaks }) => streaks,
+				(error: unknown) => {
+					console.error("Dashboard workflowRedStreaks read failed", error);
+					return null;
+				},
+			);
 		if (page === "models/spend") {
 			const signal = AbortSignal.timeout(20_000);
 			data.runaways = await runawaySessions(db, signal, at).catch((error: unknown) => {
