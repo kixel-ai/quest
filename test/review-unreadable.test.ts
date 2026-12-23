@@ -6,7 +6,7 @@ import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { exportDiff, ReviewOutageError, review, unreadDiffs } from "../packages/cli/src/review";
-import { agyFakes, git, quest, setup, write } from "./review-fakes";
+import { agyFakes, git, judges, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(unstubAllEnvs);
@@ -215,7 +215,7 @@ agyFakes("a failed agy read_file on a diff file declines the seat and keeps the 
 	const recovered = await review({ root: s.repo }, { env: process.env, queue: () => {} });
 	expect(recovered.rounds.map((r) => r.reviewer)).toEqual(["codex", "agy"]);
 	const agyCalls = s.calls().filter((c) => c.argv.includes("--model") && c.argv.includes("gemini-4-neon"));
-	expect(agyCalls.at(-1)!.stdin).toContain(`${base}..${head}`);
+	expect(agyCalls.filter((call) => !judges(call)).at(-1)!.stdin).toContain(`${base}..${head}`);
 });
 
 agyFakes(

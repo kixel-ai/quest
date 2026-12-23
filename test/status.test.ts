@@ -1608,9 +1608,9 @@ describe("security pass", () => {
 		expect(await of([round(["Security pass: runs a script"], "failed", [1])])).toEqual({ body, pass: "failed" });
 		expect(await of([round([]), round([], "failed")])).toEqual({ body, pass: "failed" });
 		expect(await of([{ ...round([]), securityPass: undefined }])).toEqual({ body, pass: "failed" });
-		// Nor does a clear round of another head count, carried or replayed.
+		// Nor does a clear round of another head count, even replayed.
 		const elsewhere = { ...round([]), head: "b" };
-		expect(await of([round([]), { ...elsewhere, unchanged: true, carried: true }])).toEqual({
+		expect(await of([round([]), { ...elsewhere, unchanged: true }])).toEqual({
 			body,
 			pass: "failed",
 		});

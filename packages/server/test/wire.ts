@@ -17,8 +17,7 @@ import type { Body, Endpoint } from "../src/wire";
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
 	queue: "commit";
-	// quest names no reviewer a run did not need until the deployed server accepts it.
-	reviews: "risk" | "unneeded";
+	reviews: "risk";
 };
 
 /**
@@ -393,6 +392,7 @@ export const CANONICAL = {
 						answered: ["claude:prior:1"],
 						scores: { pick: 8, second: 7, third: 6 },
 					},
+					unneeded: seat,
 					status: "SC_kwDOA",
 					coveredStatuses: ["SC_previous"],
 				},
@@ -848,6 +848,8 @@ const [reviews, unreviewed, fixed] = CANONICAL.reviews;
 const unaccepted = { ...reviews, runs: reviews.runs.map(({ acceptedBy: _, ...run }) => run) };
 /** The first reviews body with its finding refuted, as a run passing on a gating round's finding needs. */
 const refuted = { ...unaccepted, outcomes: fixed.outcomes.map((o) => ({ ...o, outcome: "refuted" as const })) };
+/** The first reviews body with no reviewer left out, as a run whose second seat holds a round needs. */
+const seated = { ...reviews, runs: reviews.runs.map(({ unneeded: _, ...run }) => run) };
 const SIZES = { XS: null, S: null, M: null, L: null, XL: null } as const;
 const TIERS = { low: null, medium: null, high: null } as const;
 const ROLES = {
@@ -911,7 +913,7 @@ const ENUMS = {
 			"passed with no local reviewer": unreviewed,
 		},
 		"runs.acceptedBy": { advisor: null, maintainer: null },
-		"runs.rounds.seat": { pick: null, second: null, third: null, shadow: unreviewed },
+		"runs.rounds.seat": { pick: null, second: seated, third: null, shadow: unreviewed },
 		"runs.rounds.findings.severity": TIERS,
 		"runs.rounds.notes.severity": { low: null },
 		"runs.disputes.ruling.verdict": { dismiss: null, uphold: null },

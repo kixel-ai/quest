@@ -85,7 +85,7 @@ fakes("the review post separates notes and ties writer disputes to the original 
 	});
 });
 
-fakes("repeating the first seat keeps the second seat's dispute under the same run", async () => {
+fakes("each run posts only its own disputes under its own key", async () => {
 	const { repo } = setup();
 	const { posts } = onGitHub(repo, [{ number: 7, body: "" }]);
 	const clean = JSON.stringify({
@@ -101,6 +101,7 @@ fakes("repeating the first seat keeps the second seat's dispute under the same r
 	const first = await run();
 	expect(first.code, first.stderr).toBe(0);
 	stubEnv("FAKE_REPLY", undefined);
+	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: true, score: 7, rationale: "Needs work.", findings: [] }));
 	const respond = () => run("--responses", join(repo, ".tmp/responses.md"));
 	write(repo, ".tmp/responses.md", "The test covers this.");
 	stubEnv("FAKE_DISPOSITION", "open");
@@ -114,11 +115,12 @@ fakes("repeating the first seat keeps the second seat's dispute under the same r
 	expect(posts[1]!.runs[0]).toMatchObject({ disputes: [dispute] });
 	write(repo, ".tmp/responses.md", "Fixed.");
 	stubEnv("FAKE_REPLY", clean);
+	stubEnv("FAKE_CODEX_REPLY", clean);
 	stubEnv("FAKE_REFUTATIONS", undefined);
 	stubEnv("FAKE_DISPOSITION", "fixed");
 	const third = await respond();
 	expect(third.code, third.stderr).toBe(0);
-	expect(posts[2]!.runs[0]).toMatchObject({ outcome: "passed", disputes: [dispute] });
+	expect(posts[2]!.runs[0]).toMatchObject({ outcome: "passed", disputes: [] });
 	const repeat = await run();
 	expect(repeat.code, repeat.stderr).toBe(0);
 	// Ingest keys each run by its first turn. A replay must keep the latest key.

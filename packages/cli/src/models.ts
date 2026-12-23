@@ -109,12 +109,16 @@ const SMALL: Ladder = { seats: 1, models: [neon("medium"), opus("medium")] };
 const LARGE: Ladder = { seats: 1, models: [neon("high"), opus("high")] };
 
 /**
- * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review tiebreaker that
- * rules on a finding one seat holds and the other refutes, so the first that can run answers, past any not installed,
- * logged out, at its usage limit, or unable to run sandboxed on this host.
- * Neon then Opus 5.6, never Astra (whose tiebreaker rulings showed strong self-preference); both raise effort at M,
- * where mistakes cost more, except that a ruling-only tiebreak stays at medium at every level.
- * A tiebreak neither can run is an outage, so no disputed finding goes unruled.
+ * The only model that rules on a finding one review seat holds and the other refutes, and only while it holds neither
+ * seat: Opus dismissed every finding it had itself refuted, and Astra's rulings showed strong self-preference. A
+ * dispute it cannot rule on stays open for the writer.
+ */
+export const TIEBREAKER: Model = neon("medium");
+
+/**
+ * The advice ladder: the ranked models for `quest advise`, thinking/planning quests, and the review's advisor, so the
+ * first that can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on
+ * this host. Neon then Opus 5.6, never Astra; both raise effort at M, where mistakes cost more.
  */
 export const ADVICE: Record<Size, Ladder> = {
 	XS: SMALL,

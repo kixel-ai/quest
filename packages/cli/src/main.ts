@@ -1813,8 +1813,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`quest models <size> --role review` prints them. Run an installed quest: a PR's own build reviews " +
 				"but records nothing.\n\n" +
 				"Round 1 reads the whole change. A later round takes --responses with your fix or refutation for " +
-				"each finding, then checks those and what changed, and on XS-M PRs can reuse Claude's last clean round. High and medium findings hold the head; notes do " +
-				"not. An advisor rules when the reviewers dispute a finding, scores stall, or a third run ends with " +
+				"each finding, then checks those and what changed, and starts Claude only when Codex leaves a finding open. High and medium findings hold the head; notes do " +
+				"not. A tiebreaker rules on Codex's findings that Claude refutes, and an advisor weighs in when scores stall or a third run ends with " +
 				"open findings.\n\n" +
 				"The last line names your next step:\n" +
 				"  next respond  Fix or refute the findings, then run again with --responses\n" +
@@ -2111,6 +2111,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									tallies,
 									level: reviewed.level,
 									skipped,
+									unneeded: reviewed.unneeded ?? null,
 									tiebreak: reviewed.tiebreak ?? null,
 									decisions: reviewed.decisions ?? [],
 									accepted: reviewed.accepted ?? null,

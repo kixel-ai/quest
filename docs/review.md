@@ -40,10 +40,19 @@ the round runs, but posts nothing and sets no `quest review`
 status, and prints `record skipped:` telling you to rerun with an installed
 `quest`. `quest merge` run that way refuses.
 
-The reviewers run at once;
-the first to fail, such as on a usage limit, stops the others, and the round
-saves none. On XS–M writer PRs whose last Claude round was clean, Codex runs
-first, and Claude runs only when [that round cannot stand](clean-claude.md).
+Codex reviews first, then Claude reviews and [judges Codex's findings](#judging-codexs-findings) in the same
+session. Round 1, a review session's first with both reviewers, always runs both,
+and Claude starts reading beside Codex when no earlier finding is left to
+settle. In a later round Claude runs only when Codex leaves a finding
+open. A clean Codex round passes the head alone, and the report's `not needed`
+line, `unneeded` in `--json`, and the posted run name the reviewer it spared, which
+is Neon when it last filled Claude's seat.
+Both reviewers run every round on a contributor's PR, on one that touches
+`.github/workflows/` or `.github/actions/`, and when Neon holds Codex's seat.
+Anything that starts a new session, such as `--new` or a level that seats
+another model or effort, starts again at Round 1; a `--harness` run is no Round 1. The first
+reviewer to fail, such as on a usage limit, stops the other, and the round
+saves none.
 
 When a seat that must run has no reviewer (so even with the Neon backup a seat stays
 empty), the run fails as an outage, exiting 3 with its error. Besides explicit declines,
@@ -205,18 +214,24 @@ session may instead prefix another round or `--new` with `QUEST_AFK_UNLOCK=1`,
 which unlocks the same way but only once until the user's next unlock, even
 across `--new`, and never for `--accept` or an advisor hand-back. A PR's own build is never locked.
 
-From the branch's first round on, once both seats have reviewed the head and
-either still holds a finding, each seat judges the other's findings in a fresh
-read-only turn of its own model: anonymized, with no word of which model raised
-them, given its own findings, the review rules, and any author's responses, and
-told to agree or refute each with a `path:line` or concrete behavior rather than
-defer. A finding both seats hold stays open. When the full advisor does
-not run, any disputed findings go to a ruling-only tiebreaker, the first
-available model on the level's advice ladder (Neon, then Opus 5.6). It rules
-`uphold` or `dismiss` against the review rules and code. Rulings use
-medium effort at every level.
+### Judging Codex's findings
 
-On paired implementation writer PRs, the same ladder runs the full advisor at
+Claude reads the change before it sees any of Codex's findings. The turn that
+reports its verdict then lists those Codex left open, anonymized, and Claude
+agrees with or refutes each with a `path:line` or concrete behavior. (A pilot round
+that reviews in one turn gets a second to judge.) A finding it agrees with stays
+open. One it refutes goes to Antigravity Neon, which rules `uphold` or `dismiss`
+against the review rules and code at medium effort. If Neon cannot run, or
+reviewed in this run, the finding stays open for the writer: Claude never rules on
+its own refutation. Claude's own findings go to the writer unjudged.
+
+The first seat's next round settles every open finding, Claude's included. One it keeps
+open still counts for the reviewer that raised it, and the report ends its line
+with `(raised by claude second)`. When Codex accepts the writer's refutation of
+a contributor PR's `Security pass:` finding that Claude raised and Claude
+still holds it, that dispute goes to Neon too.
+
+On paired implementation writer PRs, the level's advice ladder (Neon, then Opus 5.6) runs the full advisor at
 eligible stalls and, once per PR, at the **third run that ends with open
 findings**, even if scores are improving or a two-round window is unlocked. That
 count spans heads, hosts and `--new`. It skips clean and repeated runs and runs
@@ -231,7 +246,7 @@ that would have caught the recurring problem. `split` and `redesign` print
 
 The advisor reads the diff, commits, quest and all open findings, rules on
 disputes and returns a verdict with approaches, recommendation, rationale and
-steps. If no advisor can run, the review reports an outage. Every dismissed non-security finding closes as refuted (posted with its
+steps. Opus as the advisor, or Neon when it reviewed in this run, rules on no dispute and cannot `accept` while one stands. If no advisor can run, the review reports an outage. Every dismissed non-security finding closes as refuted (posted with its
 reviewer's score for calibration, printed unnumbered, and refuted in the same
 post). When the advisor runs, `revise` blocks
 passing and prints `next revise` so the writer applies its steps directly
@@ -246,10 +261,9 @@ exception. After a contributor edits the PR body, a two-seat review with no open
 findings retires a hand-back if the verdict was not `drop` and the raising seats
 explicitly marked every disputed `Security pass:` finding on that body fixed. A
 code ruling, a refutation, or `--new` cannot clear it.
-A cross-check that fails or replies unusably disputes nothing, leaving its
-peer's findings open. A `--harness` run alone has no peer to check against.
-Each cross-check is queued as reviewing and each
-tiebreaker session as advising, and the branch keeps every ruling in its saved
+A judging turn that fails, or replies unusably after its repair, fails the round.
+A `--harness` run alone has nobody to judge it.
+Each tiebreaker session is queued as advising, and the branch keeps every ruling in its saved
 review state.
 
 Every
@@ -266,17 +280,15 @@ responses. A round that would check the head the last round reviewed — or, on 
 or verified writer PR with no unresolved advisor hold, a clean rebase or base merge whose raw
 diff from its merge base is identical (with matching instructions and `REVIEW.md`) — when that
 round found nothing, runs no reviewer and repeats that round, marked `unchanged` (contributor
-PRs always run a fresh security pass on any moved head). On XS–M writer PRs, a clean Claude
-round can also stand beside a fresh Codex round; see [clean Claude rounds](clean-claude.md).
+PRs always run a fresh security pass on any moved head). A pass that did not need Claude repeats without it.
 A refutation stands only
 when it cites evidence the reviewer can check. Findings are numbered across the
 reviewers, in the order the round printed them. The prompt numbers the last
 round's findings, and the reply settles each by its number as fixed, refuted,
 or still open, with a one-sentence reason; a reply that skips or repeats one,
 or keeps more open than it reports, fails like any malformed reply. A first
-round's schema has no such list. Each reviewer settles only its own findings,
-and gets `--responses` only when it has some, so on the same head only a
-reviewer with findings runs. Each reviewer's state is kept per PR in the
+round's schema has no such list. The first seat settles every open finding and gets
+`--responses` when there are some. Each reviewer's state is kept per PR in the
 clone's common Git directory, so a checkout of the same PR continues its
 `--pr` rounds. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
 A direct `--pr` review never inherits a same-named local branch's state.
@@ -318,7 +330,7 @@ change cannot instruct its own reviewer. Quest's shared review rules always come
 stance; the base's `REVIEW.md` is optional, adds repo-specific rules, and takes
 precedence where they conflict.
 
-It prints the size and its source, base, and head; the `level`; then for each reviewer its
+It prints the size and its source, base, and head; the `level`; a `not needed` line when a clean Codex round spared the second reviewer; then for each reviewer its
 harness, model, and effort, session, round,
 an `unchanged` line for a repeated round, or an `accepted` line for a round `--accept` repeats, a `usage` line per turn (input tokens, the part read from the prompt cache, and output),
 the score, a `recommendation` line when the reviewer would build it another way, the
@@ -334,19 +346,19 @@ any reviewer runs and gives them to every prompt) as `- <seats> path:line title`
 its body, the seats that flagged it comma-separated (`pick`, `second`).
 Decisions take no number or answer and never fail the review; they stay listed
 on later runs in this checkout, `--new` included. A run
-that cross-checked then prints a `crosscheck` line per seat with its agreed and
-refuted counts, or `failed` and why when an unusable reply left its peer's
-findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
+whose findings Claude judged then prints a `judged` line with its agreed and
+refuted counts, a `skipped tiebreaker` line per tiebreaker that could not run, a
 `tiebreaker` line, a `ruling` line per
-disputed finding over its refutation and ruling, and when the advisor ran also
+finding it ruled on over the refutation and ruling, a `disputed` line per refuted finding
+nobody ruled on over its refutation, and when the advisor ran also
 `verdict`, `recommendation`, `rationale`, and numbered
 `step` lines, then a `test` line when a `continue` verdict names one; a round's `findings` line counts its open
 findings and adds `closed` and the count of those the tiebreaker closed. Last
 come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
 closed, `tallies`, every reviewer's findings across the
-branch's rounds, `level`, `skipped`,
-`tiebreak`, the cross-check and advisor rulings/verdict or null, `decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or an advisor `accept` verdict or null, `record`, and
+branch's rounds, `level`, `skipped`, `unneeded`, the reviewer a clean Codex round spared or null,
+`tiebreak`, the judged counts, rulings, unruled disputes, and advisor verdict or null, `decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `--accept` or an advisor `accept` verdict or null, `record`, and
 `next`.
 
 Only GitHub validation is required for attestation. The records uploader
@@ -405,8 +417,8 @@ It queues the run for `quest records flush` and prints `record
 with its harness, model, effort, seat (`pick` for the first, then `second` on
 two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
 each with its file, line, severity, title, and body. Disputes record writer
-responses and reviewer replies, peer refutations and tiebreaker rulings,
-including the models and whether the ruling closed the finding. The status's numeric ID orders one person's reviewer sessions in a seat across hosts.
+responses and reviewer replies, Claude's refutations and tiebreaker rulings,
+including the models and whether the ruling closed the finding. A run names the reviewer it did not need as `unneeded`. Deploy the server with migration 0007 before releasing a CLI that sends it. The status's numeric ID orders one person's reviewer sessions in a seat across hosts.
 Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. Each outcome includes its reason,
@@ -484,7 +496,7 @@ The named reviewer alone reviews the change from the two commits' merge base to
 the head, in a new session, in the same read-only sandbox and with the base
 commit's `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` as a branch's round. Quest
 itself makes no network call: no fetch, PR lookup, ingest configuration, size,
-level, cross-check, status, or post, and it saves no review session and leaves
+level, judging, status, or post, and it saves no review session and leaves
 no record or checkout behind. Antigravity reads an isolated export of the head
 and its diff. Claude Code and Codex read a temporary copy of the head in
 a scratch repository that borrows the repository's objects: Quest writes it
@@ -512,10 +524,9 @@ list.
 
 In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access and reviewed `security-pass exempt` bot PRs auto-merge without a pick unless they hit an `Ask first` gate (irreversible/high-blast-radius changes, dramatic changes in direction, or hard stops); `/quest-run` carries active picks and prompts only when maintainer attention is genuinely needed.
 
-Every level seats two reviewers, though a [clean Claude round](clean-claude.md) can stand
-for a later head. The seat past the first is marked `second` (or `third` in historical
+Every level seats two reviewers, though after Round 1 a clean Codex round passes a head alone. The seat past the first is marked `second` (or `third` in historical
 records), in a review track of its own, and a seat whose
-model changes starts a new review session that settles the earlier one's findings.
+model changes starts a new review session.
 `--model` and `--effort` override the entry they name (the first unless
 `--model` names the other's), which takes the first seat beside the level's other
 model, and the one reviewer `--harness` names runs alone.

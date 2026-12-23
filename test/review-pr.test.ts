@@ -279,7 +279,7 @@ fakes("--pr never records from a build containing the head in another checkout",
 	expect(writes.statuses).toEqual([]);
 });
 
-fakes("--pr keeps seat and cross-check records in the caller's checkout", async () => {
+fakes("--pr keeps seat records in the caller's checkout", async () => {
 	const { repo, head } = fixture();
 	const sessions: Started[] = [];
 	await review(
@@ -290,7 +290,7 @@ fakes("--pr keeps seat and cross-check records in the caller's checkout", async 
 			queue: (session) => sessions.push(session),
 		},
 	);
-	expect(sessions.length).toBeGreaterThan(2);
+	expect(sessions).toHaveLength(2);
 	for (const session of sessions) expect(session).toMatchObject({ cwd: repo, branch: "main" });
 });
 

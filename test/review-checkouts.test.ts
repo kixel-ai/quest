@@ -128,7 +128,7 @@ fakes("a detached checkout queues each session with the branch --branch names an
 	git(s.repo, "checkout", "-q", "--detach");
 	const queued: Started[] = [];
 	await review({ root: s.repo, branch: "feature" }, { env: process.env, queue: (session) => queued.push(session) });
-	expect(new Set(queued.map((each) => each.role))).toEqual(new Set(["reviewing", "advising"]));
+	expect(queued.map((each) => each.role)).toEqual(["reviewing", "reviewing"]);
 	expect(queued.every((each) => each.branch === "feature")).toBe(true);
 });
 
@@ -233,9 +233,8 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 			"2. high src/lib.ts:2 Off by one",
 			"  average([3]) is 0.",
 			"",
-			// Both seats hold the finding, so neither disputes it.
-			"crosscheck codex gpt-6.3-astra medium agreed 1 refuted 0",
-			"crosscheck claude claude-opus-5-6 high agreed 1 refuted 0",
+			// Claude holds Codex's finding too, so none is disputed.
+			"judged claude claude-opus-5-6 high agreed 1 refuted 0",
 			// The fixture's origin is a local path, which can have no PR.
 			"record skipped: origin is not on GitHub",
 			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
@@ -472,7 +471,7 @@ fakes(
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
 			const again = await quest("--root", s.repo, "review", "--new");
 			expect(again.code, again.stderr).toBe(0);
-			// The cross-check lists the run's own findings, so only the reviews' prompts count.
+			// Judging lists the run's own findings, so only the reviews' prompts count.
 			const prompts = s
 				.calls()
 				.slice(asked_)
@@ -589,10 +588,10 @@ fakes(
 		expect(later.stdout).toContain("round 2\n");
 		expect(later.stdout).toContain("findings 0\n");
 		expect(later.stdout).toMatch(/\nnext done: no findings remain on this head\n$/);
-		// The round settles the last round's finding, by its number in the prompt.
+		// The round settles the last round's findings, Claude's included, by their numbers in the prompt.
 		const first = git(s.repo, "rev-parse", "HEAD~1");
 		expect(later.stdout).toContain(
-			`earlier 1 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n`,
+			`earlier 2 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n\n2. fixed high src/lib.ts:2 Off by one (raised by claude second)\n  Checked against the head.\n`,
 		);
 		const calls = at(s.calls(), "medium", "codex");
 		const fresh = calls.at(-1)!;
@@ -612,7 +611,7 @@ fakes(
 		expect(fresh.stdin).not.toContain("<settled-findings>");
 		expect(fresh.stdin).toContain("Fixed at src/lib.ts:1.");
 		expect(fresh.stdin).toContain(
-			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
+			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n2. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
 		);
 		// Fresh sessions receive both the shared review rules and the base's REVIEW.md.
 		expect(fresh.stdin).toContain("<shared-review-rules>");

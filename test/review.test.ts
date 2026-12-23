@@ -503,7 +503,8 @@ agyFakes(
 			expect.objectContaining({
 				harness: "agy",
 				session: "conversation-1",
-				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "medium", input: 1000 }),
+				// Its review, then its judging of Codex's finding.
+				untracked: expect.objectContaining({ model: "gemini-4-neon", effort: "medium", input: 2000 }),
 			}),
 		);
 	},
@@ -740,8 +741,8 @@ agyFakes("a seat a sibling's usage limit reseats still waits out a TPM rate limi
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.code).toBe(0);
-	// Codex's in-flight launch, its retry, and the findings turn, alongside Claude and Neon.
-	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(3);
+	// Codex's in-flight launch and its retry, alongside Claude and Neon.
+	expect(s.calls().filter((c) => c.argv[0] === "exec")).toHaveLength(2);
 });
 
 fakes("a seat a sibling's TPM limit cancels never waits out that limit itself", async () => {

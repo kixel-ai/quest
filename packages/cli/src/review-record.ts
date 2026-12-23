@@ -58,6 +58,7 @@ import {
 	type Round,
 	SEVERITIES,
 	type Tally,
+	type Unneeded,
 	type UnrecoveredDecisionHold,
 } from "./review";
 import type { Fork } from "./sessions";
@@ -224,8 +225,7 @@ function parseCounts(text: string): Counts | null {
 
 /**
  * Whether a run passed its head: no finding open, including a reviewer's the run left out, past those the tiebreaker
- * closed, and no tiebreaker hand-back or revising verdict; or the findings were accepted. A carried round alone never
- * passes, nor does it stand in for one an acceptance needs.
+ * closed, and no tiebreaker hand-back or revising verdict; or the findings were accepted.
  */
 export const passed = ({
 	rounds,
@@ -235,8 +235,7 @@ export const passed = ({
 	partial,
 }: Pick<Reviewed, "partial" | "rounds" | "tallies" | "accepted" | "tiebreak">) =>
 	!partial &&
-	rounds.some((round) => !round.carried) &&
-	((accepted !== undefined && rounds.every((round) => !round.carried)) ||
+	(accepted !== undefined ||
 		(tiebreak?.decide !== true &&
 			!(revises(tiebreak?.verdict) && tiebreak?.body === undefined) &&
 			rounds.every((round) => openFindings(round).length === 0) &&
@@ -1056,6 +1055,11 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 	return "passed";
 }
 
+/** The second reviewer a run did not need, as its post names it. */
+function spared({ harness, model, effort }: Unneeded) {
+	return { harness, model, effort };
+}
+
 function postedFinding({ file, line, severity, title, body }: Finding) {
 	return { path: file, start: line, end: line, severity, title, body };
 }
@@ -1090,9 +1094,8 @@ function reviewRun(
 	reviewed: Reviewed,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
 ): ReviewedRun {
-	// Posting a carried round would move its stored copy off the head it read.
 	// Ingest keys a run by its first turn. Leave the CLI's finding order alone.
-	const rounds = reviewed.rounds.filter((round) => !round.carried);
+	const rounds = [...reviewed.rounds];
 	const index = rounds.findIndex((round) => round.seat === reviewed.runSeat);
 	if (index > 0) rounds.unshift(...rounds.splice(index, 1));
 	return {
@@ -1106,6 +1109,7 @@ function reviewRun(
 		rulesVersion: version,
 		level: reviewed.level,
 		disputes: reviewed.disputes,
+		...(reviewed.unneeded && { unneeded: spared(reviewed.unneeded) }),
 		rounds: rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,

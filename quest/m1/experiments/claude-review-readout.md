@@ -10,6 +10,7 @@ Non-goals: changing other model ladders (owned by [model-check.md](/quest/m1/mod
 
 - Pull per-arm intent-to-treat and actual-model outcomes from ClickHouse (`ui_reviewer_pulls`, `v_sessions`, `v_landed`, `v_escaped_bugs`) for `claude-ask` (pooled and stratified by `XS`–`XL`), including closed-unmerged PRs for cost and catch metrics and restricting 7-day `## Caused by` escapes to mature merged PRs.
 - Count only rounds `claude-opus-5-6` ran, from 2026-12-21. Earlier ones compare the arms on Opus 5.5.
+- Split at the release carrying [#2375](https://github.com/kixel-ai/quest/pull/2375). From it, Claude's cost includes judging Codex's findings (a second turn in the direct arm), and Claude skips later rounds Codex passes. Compare each arm's first round on a PR, whose own findings Claude still reports before it sees Codex's.
 - Expect a trade-off rather than a free saving. On Opus 5.5 at size `M` (12-17 to 12-21), the direct ask cost $1.71 per PR against $3.45, but its findings led to 0.82 fixes per PR against 1.78.
 - Compare the two arms on cost and quality
   - API list-price and `$200/mo` subscription-effective cost per PR and per fixed finding (and Claude cache-read/write token burn).

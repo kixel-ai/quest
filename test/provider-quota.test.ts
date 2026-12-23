@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { ADVICE } from "../packages/cli/src/models";
 import {
 	localQuotaLimit,
 	observedQuotaPath,
@@ -344,16 +343,13 @@ fakes("quest review skips exhausted local agy backup reviewer and tiebreaker wit
 	);
 	expect(s.calls().some((call) => call.argv.includes("models") || call.argv.includes("--agent"))).toBe(false);
 
-	// During a tiebreaker dispute, Neon short-circuits immediately and the next advisor on ADVICE rules without spawning agy.
+	// During a dispute, Neon short-circuits immediately and nobody rules in its place.
 	stubEnv("FAKE_FAILS", undefined);
 	stubEnv("FAKE_LIMITED", undefined);
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute" }));
 	const reviewed = await review({ root: s.repo, fresh: true }, { env: process.env, queue: () => {} });
-	expect(reviewed.disputes).toHaveLength(1);
-	expect(reviewed.disputes[0]?.ruling).toMatchObject({
-		harness: ADVICE.M.models[1]!.harness,
-		model: ADVICE.M.models[1]!.model,
-	});
+	expect(reviewed.disputes).toMatchObject([{ ruling: null }]);
+	expect(reviewed.tiebreak).toMatchObject({ advisor: null, skipped: [{ reason: `usage limit, resets ${resets}` }] });
 	expect(s.calls().some((call) => call.argv.includes("models") || call.argv.includes("--agent"))).toBe(false);
 });
 

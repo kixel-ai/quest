@@ -8,6 +8,10 @@
 // what changed since the last round and those findings, so each round starts from
 // a clean context instead of re-sending prior-round transcripts, and a finding
 // the author refuted with evidence does not recur.
+//
+// The first seat settles every open finding. The second reviews, then judges the
+// first's findings in the same session, and later rounds skip it once Codex
+// leaves none open.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -50,6 +54,7 @@ import {
 	permanent,
 	protectedReason,
 	size as questSize,
+	type ReviewedRun,
 	type Routing,
 	type SeatRole,
 	SIZES,
@@ -93,6 +98,7 @@ import {
 	outrankable,
 	REVIEWS,
 	type ReviewModel,
+	TIEBREAKER,
 	unfit,
 	weaker,
 } from "./models";
@@ -115,25 +121,28 @@ import { agyHome, agyProfile, agyPrograms, agyToken, confined, SANDBOX_EXEC } fr
 import { save, saveText } from "./state-io";
 import {
 	type AdviceTrigger,
-	CROSS_SCHEMA,
-	type CrossRuling,
-	crossPrompt,
+	adviceSchema,
 	DISPUTE_SCHEMA,
-	disputed,
+	type Dispute,
 	disputePrompt,
 	findingId,
+	JUDGE_SCHEMA,
+	type Judged,
+	type Judgment,
+	judgeParts,
 	needsDecision,
 	openIndexed,
-	parseCross,
 	parseDispute,
+	parseJudgments,
 	parseTiebreak,
 	revises,
 	ruled,
 	ruledDisputes,
-	THIRD_SCHEMA,
-	TIEBREAK_SCHEMA,
 	type Tiebreak,
 	tiebreakPrompt,
+	type Unruled,
+	unruled,
+	verdictsFor,
 } from "./tiebreak";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
@@ -305,6 +314,8 @@ export interface Finding {
 	body: string;
 	/** The number of the last round's finding this one reports again, kept open; absent for a new one. */
 	carries?: number;
+	/** The seat that raised it, where another seat's round carries it, which keeps the credit. */
+	raised?: SeatId;
 }
 
 /**
@@ -341,7 +352,7 @@ export interface Past extends Finding {
 
 /** Tokens one reviewer turn reported; `cached` is the part of `input` read from the prompt cache. */
 export interface Usage {
-	turn: "review" | "findings";
+	turn: "review" | "findings" | "judgment";
 	input: number;
 	cached: number;
 	output: number;
@@ -390,8 +401,6 @@ export interface Round {
 	earlier: { head: string; findings: Settled[] } | null;
 	/** No reviewer ran. A same-head replay can still display findings the advisor already accepted. */
 	unchanged: boolean;
-	/** Claude's clean round of an earlier `head`, standing beside a clean Codex round. Never saved or posted. */
-	carried?: true;
 	/**
 	 * The findings the tiebreaker closed as refuted, each by its place in `findings` from 1, which stay listed for
 	 * calibration but no longer hold the head; absent when none.
@@ -483,15 +492,21 @@ const SECURITY_PASS: readonly Security["pass"][] = ["clear", "failed"];
 /**
  * Only include `earlier` when the round has previous findings to settle. Otherwise the reviewer may
  * try to settle the findings it just raised. Only a `contributor`'s PR gets a security pass, so only its reply has
- * `securityPass`.
+ * `securityPass`, and only a reply `judging` another reviewer's findings has `rulings`.
  */
-export const schema = (earlier: number, contributor = false) => ({
+export const schema = (earlier: number, contributor = false, judging = false) => ({
 	...FINDINGS,
-	required: [...FINDINGS.required, ...(earlier > 0 ? ["earlier"] : []), ...(contributor ? ["securityPass"] : [])],
+	required: [
+		...FINDINGS.required,
+		...(earlier > 0 ? ["earlier"] : []),
+		...(contributor ? ["securityPass"] : []),
+		...(judging ? JUDGE_SCHEMA.required : []),
+	],
 	properties: {
 		...FINDINGS.properties,
 		...(earlier > 0 && { findings: { type: "array", items: CARRYING }, earlier: EARLIER }),
 		...(contributor && { securityPass: { type: "string", enum: SECURITY_PASS } }),
+		...(judging && JUDGE_SCHEMA.properties),
 	},
 });
 
@@ -803,10 +818,7 @@ export interface Tally {
 	effort: string;
 	session?: string;
 	rounds: number;
-	/**
-	 * Each finding it raised, once however many rounds keep it open, by its latest severity. One a replacing
-	 * reviewer keeps open becomes that reviewer's, since its round reports it again unlinked to the earlier one.
-	 */
+	/** Each finding it raised, once however many rounds of either seat keep it open, by its latest severity. */
 	findings: Record<(typeof SEVERITIES)[number], number>;
 	/** Its first round's findings by severity, which later rounds leave as they were; absent on a tally begun before. */
 	first?: Record<(typeof SEVERITIES)[number], number>;
@@ -820,10 +832,15 @@ export interface Tally {
 export const openCount = ({ findings, fixed, refuted, accepted }: Tally): number =>
 	SEVERITIES.reduce((sum, severity) => sum + findings[severity], 0) - fixed - refuted - (accepted ?? 0);
 
+/** The reviewer of a level's second seat that a run did not need, since Codex left no finding open. */
+export type Unneeded = NonNullable<ReviewedRun["unneeded"]> & { seat: SeatRole };
+
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
 export interface Reviewed {
 	/** The level requires a seat absent from this run. */
 	partial?: true;
+	/** The seat that did not run because Codex settled every finding, which the level then does without. */
+	unneeded?: Unneeded;
 	/** Each reviewer's round. */
 	rounds: Round[];
 	/** Disputes attached to the posted rounds, including those a repeat or acceptance re-posts. */
@@ -851,7 +868,7 @@ export interface Reviewed {
 	runSeat?: ExtraSeat;
 	/** The gate before any acceptance unlock, for the review post. */
 	postedCheckpoint: PostedCheckpoint;
-	/** What the cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
+	/** What the second reviewer judged, and the tiebreaker or advisor ruled, when either did. */
 	tiebreak?: Tiebreak;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */
 	decisions?: Flagged[];
@@ -1039,7 +1056,7 @@ interface State {
 	pending?: FindingOutcome[];
 	/** The design checkpoint; absent until a run saves one. */
 	checkpoint?: Checkpoint;
-	/** Each cross-check and tiebreaker the branch's runs held, oldest first, which `--new` keeps. */
+	/** What each run's second reviewer judged and tiebreaker ruled, oldest first, which `--new` keeps. */
 	tiebreaks?: SavedTiebreak[];
 	/**
 	 * Every decision the branch's rounds flagged, which `--new` keeps: each stays pending, and holds automatic merge
@@ -1090,6 +1107,8 @@ interface Session {
 	disputes?: PostedDispute[];
 	/** The first seat also keeps the run's advisor acceptance order, even when only another seat had findings. */
 	advisorOrder?: number;
+	/** The seat the first seat's last round passed its head without. */
+	unneeded?: Unneeded;
 	/**
 	 * The PR `last` was posted on. Kixel Quest refuses an outcome for a finding it never stored, as one a failed post or
 	 * an older quest left unposted, and takes one only for the PR that holds it.
@@ -3269,13 +3288,13 @@ export class UnreviewedError extends Error {
 
 /**
  * The verdict in a reply, checked against `schema` so a malformed reply fails rather than reads as clean,
- * and settling each of the last round's `earlier` findings, numbered from `first`, exactly once. On a `contributor`'s
+ * and settling each of the last round's `earlier` findings, numbered from 1, exactly once. On a `contributor`'s
  * PR its `securityPass` must agree with its findings, so a clean pass cannot block as a placeholder finding.
  */
 export function verdict(
 	reply: { structured?: unknown; text?: string },
 	earlier: number,
-	{ first = 1, responses, contributor = false }: { first?: number; responses?: string; contributor?: boolean } = {},
+	{ responses, contributor = false }: { responses?: string; contributor?: boolean } = {},
 ): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	// A parsed verdict must confirm review before any of its other fields can be repaired.
@@ -3316,7 +3335,7 @@ export function verdict(
 		if (
 			earlier === 0
 				? carries !== undefined && carries !== null
-				: !(carries === null || (Number.isSafeInteger(carries) && (carries as number) >= first))
+				: !(carries === null || (Number.isSafeInteger(carries) && (carries as number) >= 1))
 		)
 			throw new Error(`the reviewer's finding ${index + 1} carries no earlier finding of the schema's`);
 		return {
@@ -3358,7 +3377,7 @@ export function verdict(
 		};
 	});
 	const numbers = settled.map((answer) => answer.finding).sort((a, b) => a - b);
-	if (numbers.length !== earlier || numbers.some((n, i) => n !== first + i)) {
+	if (numbers.length !== earlier || numbers.some((n, i) => n !== i + 1)) {
 		throw new Error(`the reviewer's reply does not settle each of the last round's ${earlier} finding(s) once`);
 	}
 	// A finding still open is one this round reports again, above low, naming it once; one left out of `findings`
@@ -3641,11 +3660,9 @@ export interface Rules {
 export const located = (finding: Pick<Finding, "file" | "line">) =>
 	finding.line === null ? finding.file : `${finding.file}:${finding.line}`;
 
-/** The last round's findings, numbered from `first`, after the other reviewers' before them, which a round settles. */
-function earlierList(earlier: Finding[], first: number): string {
-	const list = earlier
-		.map((f, i) => `${first + i}. ${f.severity} ${located(f)} ${f.title}\n  ${flat(f.body)}`)
-		.join("\n");
+/** The last round's open findings, whichever reviewer raised them, which a round settles. */
+function earlierList(earlier: Finding[]): string {
+	const list = earlier.map((f, i) => `${i + 1}. ${f.severity} ${located(f)} ${f.title}\n  ${flat(f.body)}`).join("\n");
 	return `The last review reported these findings, numbered:\n\n<earlier-findings>\n${list}\n</earlier-findings>`;
 }
 
@@ -3660,6 +3677,16 @@ function pastParts(past: Past[]): string[] {
 			"each with evidence, or the maintainer or advisor accepted it (each entry names who settled it). Report none of " +
 			"them again, in any wording, unless the head changed what its reason relies on.\n\n" +
 			`<settled-findings>\n${list}\n</settled-findings>`,
+	];
+}
+
+/** The second reviewer's own findings held open this round or left for it to weigh, which it would otherwise raise again. */
+function ownParts(own: Finding[]): string[] {
+	if (own.length === 0) return [];
+	const list = own.map((f) => `- ${located(f)} ${f.title}`).join("\n");
+	return [
+		"You reported the findings below in an earlier round, and each is already held open on this head or will be put to " +
+			`you after this review. Report none of them again.\n\n<own-findings>\n${list}\n</own-findings>`,
 	];
 }
 
@@ -3732,7 +3759,6 @@ function responseParts(responses: string | undefined): string[] {
 	if (responses === undefined) return [];
 	return [
 		`The author responded to the findings of an earlier review:\n\n<responses>\n${responses}\n</responses>`,
-		"A response to a number outside your findings answers another reviewer's; weigh it only as context.",
 		"Verify each response. A fix holds only if the head fixes the problem. A refutation holds when it cites " +
 			"verifiable evidence you cannot rebut (a `path:line`, command output, or recorded maintainer decision), or " +
 			"for a medium finding that asks for an out-of-scope feature/cleanup or disproportionate machinery (not a " +
@@ -3852,9 +3878,10 @@ interface FullRound extends Change {
 	diff: string;
 	rules: Rules | null;
 	earlier: Finding[];
-	first?: number;
 	responses?: string;
 	past?: Past[];
+	/** The reviewer's own findings another seat keeps open. */
+	own?: Finding[];
 	contributor?: Contributor | null;
 	/** The quest the branch implements, from the base, or null when none names it. */
 	quest?: { path: string; text: string } | null;
@@ -3868,7 +3895,7 @@ interface FullRound extends Change {
 
 /** Review the full range, reporting either directly in the schema or via a native review command. */
 export function reviewPrompt(change: FullRound, format: "schema" | "native"): string {
-	const { diff, rules, earlier, first = 1, responses, past = [], contributor = null } = change;
+	const { diff, rules, earlier, responses, past = [], contributor = null } = change;
 	return [
 		scope(change),
 		reading(diff),
@@ -3876,10 +3903,11 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 		...questParts(change.quest),
 		...splitParts(change.split),
 		...(earlier.length > 0
-			? [earlierList(earlier, first), settling(format === "schema" ? "in `earlier`" : "in your review")]
+			? [earlierList(earlier), settling(format === "schema" ? "in `earlier`" : "in your review")]
 			: []),
 		...responseParts(responses),
 		...pastParts(past),
+		...ownParts(change.own ?? []),
 		...decidedParts(change.decided ?? []),
 		...writerParts(change.writers ?? []),
 		...(contributor === null ? [] : [contributorPrompt(contributor)]),
@@ -3890,22 +3918,51 @@ export function reviewPrompt(change: FullRound, format: "schema" | "native"): st
 	].join("\n\n");
 }
 
-/** A session's second turn, which reports the review turn's result in the schema without reviewing again. */
-export function reportPrompt(head: string, earlier: Finding[] = [], first = 1): string {
+/** How a session's second reviewer judges another's findings: what they are, and the author's responses to them. */
+export interface Judging {
+	judged: Judged[];
+	responses?: string;
+	/** Whether the PR is a contributor's, whose `Security pass:` findings have a scope. */
+	contributor?: boolean;
+}
+
+function judgingParts({ judged, responses, contributor }: Judging): string[] {
+	return [
+		...judgeParts(judged, responses),
+		...(contributor
+			? [
+					`${SECURITY_SCOPE} Refute a \`Security pass:\` finding that falls outside it or reports no problem, saying so in ` +
+						"your reason.",
+				]
+			: []),
+	];
+}
+
+/** The turn after a schema review, in its session, that only judges another reviewer's findings. */
+export const judgePrompt = (judging: Judging): string =>
+	[...judgingParts(judging), "Reply as JSON matching the response schema, with one ruling per finding."].join("\n\n");
+
+/**
+ * A session's second turn, which reports the review turn's result in the schema without reviewing again, and judges
+ * another reviewer's findings, which it sees first here.
+ */
+export function reportPrompt(head: string, earlier: Finding[] = [], judging?: Judging): string {
+	const only = judging === undefined ? "" : " Judging another reviewer's findings, below, is the one exception.";
 	return [
 		`Report your review above as JSON matching the response schema: every finding that holds at the head ${head}. ` +
-			"Read no files and run no commands: the review above already holds every finding, its severity, and the score.",
-		...(earlier.length > 0 ? [earlierList(earlier, first), settling("in `earlier`, as your review did,")] : []),
+			`Read no files and run no commands: the review above already holds every finding, its severity, and the score.${only}`,
+		...(earlier.length > 0 ? [earlierList(earlier), settling("in `earlier`, as your review did,")] : []),
 		`${CONFIRM_PRIOR} ${REPORT_BODY}`,
+		...(judging === undefined ? [] : judgingParts(judging)),
 	].join("\n\n");
 }
 
 /** The turn asking a reviewer whose reply failed `verdict` with `error` to report it again, matching `schema`. */
-export function repairPrompt(error: string, schema: object, earlier: number, first = 1): string {
-	const numbers = Array.from({ length: earlier }, (_, i) => first + i).join(", ");
+export function repairPrompt(error: string, schema: { required: readonly string[] }, earlier: number): string {
+	const numbers = Array.from({ length: earlier }, (_, i) => i + 1).join(", ");
 	return [
 		`Your last reply does not match the response schema:\n\n<validation-error>\n${error}\n</validation-error>`,
-		CONFIRM_PRIOR,
+		...(schema.required.includes("reviewed") ? [CONFIRM_PRIOR] : []),
 		"Read no files, run no commands, and do not review again. Preserve any refusal or inability to review. Report as JSON " +
 			"matching exactly this schema, with its field names as given:\n\n" +
 			`<schema>\n${JSON.stringify(schema)}\n</schema>`,
@@ -3943,7 +4000,7 @@ export function laterPrompt(round: LaterRound): string {
 		...rulesParts(round.rules),
 		...questParts(round.quest),
 		...splitParts(round.split),
-		`Check only what changed since ${previous} and the findings below; the rest of the change was reviewed ` +
+		`Check only what changed since ${previous}${round.earlier.length > 0 ? " and the findings below" : ""}; the rest of the change was reviewed ` +
 			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
 			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
 			"resolutions when the merge base moved; do not re-audit untouched code or mine fresh edge cases on the same surface. " +
@@ -3959,16 +4016,17 @@ export function laterPrompt(round: LaterRound): string {
 				"diff, stop listing patches and recommend a simpler approach or rework.",
 		);
 	}
-	if (round.earlier.length > 0) parts.push(earlierList(round.earlier, round.first ?? 1), settling("in `earlier`"));
+	if (round.earlier.length > 0) parts.push(earlierList(round.earlier), settling("in `earlier`"));
 	parts.push(
 		...responseParts(responses),
 		...pastParts(round.past ?? []),
+		...ownParts(round.own ?? []),
 		...notedParts(round.noted ?? []),
 		...decidedParts(round.decided ?? []),
 		...writerParts(round.writers ?? []),
 		...(round.contributor ? [contributorPrompt(round.contributor)] : []),
-		`Report as JSON matching the response schema every finding that holds at ${head}: those still open, and any new ` +
-			`one that what changed since ${previous} (or a merge resolution) directly causes.`,
+		`Report as JSON matching the response schema every finding that holds at ${head}: ` +
+			`${round.earlier.length > 0 ? "those still open, and " : ""}any new one that what changed since ${previous} (or a merge resolution) directly causes.`,
 		REPORT,
 	);
 	return parts.join("\n\n");
@@ -4658,9 +4716,10 @@ function unanswered(
 }
 
 /**
- * Review the checkout's committed branch: one round of each of its level's seats on the same head, or only
- * `--harness`'s, each resuming its session on the branch unless `fresh`. Every reviewer runs at once, and the first to
- * fail stops the others, saving no round. An unavailable or declining reviewer gives way to the next eligible model.
+ * Review the checkout's committed branch: a round of its level's first seat, then of the second unless Codex settled
+ * every finding ({@link runSeats}), or only `--harness`'s, each resuming its session on the branch unless `fresh`. The
+ * first failure stops the run, saving no round. An unavailable or declining reviewer gives way to the next eligible
+ * model.
  *
  * The level is the head's size, and never lower than the branch's earlier runs reviewed at.
  */
@@ -4756,11 +4815,11 @@ async function reviewHead(
 	// landed. A later PR that reuses the branch's name starts over, keeping only the outcomes left to post, and so does
 	// any PR after one that merged, whose squashed commits the base never holds.
 	const earned = saved?.floor;
-	const continues = earned !== undefined && continued(root, earned, head, baseSha);
-	const landed = await landedFor(earned, pull, continues, deps.merged);
+	const follows = earned !== undefined && continued(root, earned, head, baseSha);
+	const landed = await landedFor(earned, pull, follows, deps.merged);
 	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
 	// unrelated work under a reused name: only the author can say which, with --responses or --new.
-	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !continues;
+	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !follows;
 	const prior =
 		earned !== undefined &&
 		(holds(root, earned, head, baseSha, pull, landed) ||
@@ -4795,18 +4854,15 @@ async function reviewHead(
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
-	const firsts = new Map<Session, number>();
-	let next = 1;
-	for (const session of sessions) {
-		firsts.set(session, next);
-		next += session.rounds.at(-1)!.findings.length;
-	}
+	const opens: Open[] = sessions
+		.flatMap((session) => session.rounds.at(-1)!.findings.map((finding, index) => ({ finding, session, index })))
+		.map((each, i) => ({ ...each, number: i + 1 }));
 	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
 	const down = new Map<HarnessName, ReviewerUnavailableError>();
 	// Models passed over this run, which no later seat falls to.
 	// Keyed by canonical ID, so a saved session's other spelling of a model is the same model.
 	const passedOver = new Map<string, ReviewerUnavailableError>();
-	const plan = (seated: ReviewModel[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
+	const plan = (seated: ReviewModel[]) => seatsFor({ seated, auto, sessions, opens, responses: options.responses });
 	// A PR's level never lowers, whatever a later head's size.
 	const levelAt = (size: Size) => higher(size, floor);
 
@@ -4850,12 +4906,12 @@ async function reviewHead(
 	};
 	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkoutRoot });
 
-	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
+	// The branch's judgments and rulings, which `--new` keeps too, as it does what the branch settled.
 	const tiebreaks = prior?.tiebreaks ?? [];
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	let flagged = prior?.decisions ?? [];
 	const decisionStatuses = prior?.decisionStatuses ?? [];
-	// Another cross-check of the same diff does not settle a hand-back or a writer PR's revising verdict by itself.
+	// Another review of the same diff does not settle a hand-back or a writer PR's revising verdict by itself.
 	// On contributor PRs (`each.body !== undefined`), `revise` stays advisory since the writer cannot push there.
 	const holdsDiff = (each: Tiebreak, at = head, from = mergeBase) =>
 		(each.decide || (revises(each.verdict) && each.body === undefined)) &&
@@ -4925,10 +4981,11 @@ async function reviewHead(
 	const level = levelAt(sized.size);
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
-		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs.
-		const accepting = sessions.filter(
-			(session) => session.last.head === reviewedHead && session.last.base.ref === baseRef,
-		);
+		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
+		// the seat that head passed without.
+		const read = sessions.filter((session) => session.last.head === reviewedHead && session.last.base.ref === baseRef);
+		const unneeded = read.find((session) => session.unneeded)?.unneeded;
+		const accepting = read.filter((session) => session.seat === undefined || session.seat !== unneeded?.seat);
 		const from = accepting[0]?.rounds.at(-1)?.mergeBase;
 		if (
 			from === undefined ||
@@ -4944,7 +5001,7 @@ async function reviewHead(
 			);
 		const retry =
 			"review the same target again only if the user picks another round. Keep QUEST_USER_ASKED=1 only for that pick and " +
-			(next > 1
+			(opens.length > 0
 				? "replace --accept <reason> with --responses <file> answering each open finding"
 				: "omit --accept <reason>");
 		let original: Reviewed["moved"];
@@ -4983,7 +5040,7 @@ async function reviewHead(
 		if (below !== undefined)
 			throw new ReviewInputError(`a head at level ${needed} was last reviewed at level ${below.level}; ${retry}`);
 		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
-			(seat) => !last.some((round) => round.seat === seat),
+			(seat) => seat !== unneeded?.seat && !last.some((round) => round.seat === seat),
 		);
 		if (missing !== undefined)
 			throw new ReviewInputError(
@@ -5057,6 +5114,7 @@ async function reviewHead(
 			);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
+			...(unneeded && { unneeded }),
 			disputes: accepting[0]!.disputes ?? [],
 			tallies,
 			level,
@@ -5136,121 +5194,84 @@ async function reviewHead(
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
 		}),
 	});
-	// The only decision on whether a seat's clean Claude round may stand beside a clean two-seat Codex round.
-	const carries = (seat: Seat): boolean => {
-		const { reviewer, session } = seat;
-		const previous = session?.rounds.at(-1);
+	const both = contributor !== null || protectedPaths;
+	const planned = plan(seat());
+	const { seats } = planned;
+	const [pick, second] = seats as [Seat, Seat?];
+	/**
+	 * The second seat a round of `pick` that leaves no finding open passes the head without, held by whoever last filled
+	 * it, a backup included: only Codex's round does, after one both reviewed, with neither starting a new session.
+	 */
+	const sparable =
+		second !== undefined &&
+		auto &&
+		!both &&
+		pick.reviewer.harness === "codex" &&
+		continues(shared, pick) &&
+		pick.session!.rounds.some((each) => !each.alone)
+			? order
+					.map((reviewer): Seat => ({ ...second, reviewer, session: sessionIn(sessions, reviewer, second.seat) }))
+					.find((each) => continues(shared, each))
+			: undefined;
+	let done: Seated[];
+	// A replay has one source diff, which every seat read but one its head passed without.
+	const source = pick.session?.rounds.at(-1);
+	const replayed = [pick, sparable ?? second].filter((each) => each !== undefined);
+	const replayable = (each: Seat) => {
+		const previous = each.session?.rounds.at(-1);
 		return (
-			auto &&
-			writerPR &&
-			prior?.floor.pull !== undefined &&
-			samePull(prior.floor.pull, pull) &&
-			["XS", "S", "M"].includes(level) &&
-			!protectedPaths &&
-			!asked &&
-			earlier.lockedTurns.length === 0 &&
-			!tiebreaks.some((each) => holdsDiff(each)) &&
-			reviewer.harness === "claude" &&
-			seat.seat === "second" &&
-			session !== undefined &&
-			previous !== undefined &&
-			previous.head !== head &&
-			!previous.alone &&
+			previous?.head === source!.head &&
+			previous.mergeBase === source!.mergeBase &&
+			previous.findings.length === 0 &&
 			previous.accepted === undefined &&
-			// Not `openFindings`: a round whose findings the tiebreaker closed was not clean.
-			session.last.findings.length === 0 &&
-			session.given.body === given.body &&
-			matchesSeat(shared, seat) &&
-			covers(root, previous.mergeBase, mergeBase)
+			each.session!.given.body === given.body &&
+			openFindings(each.session!.last).length === 0 &&
+			matchesSeat(shared, each)
 		);
 	};
-	let planned = plan(seat());
-	let done: Seated[];
-	// A replay has one source diff, which every seat but a carried one read.
-	const source = planned.seats[0]?.session?.rounds.at(-1);
 	if (
 		source &&
 		source.head !== head &&
-		planned.seats.length === REVIEWS[level].seats &&
+		seats.length === REVIEWS[level].seats &&
 		(pull === undefined || writerPR) &&
 		tallies.every((tally) => openCount(tally) === 0) &&
 		!tiebreaks.some((each) => holdsDiff(each, source.head, source.mergeBase) || holdsDiff(each)) &&
-		planned.seats.every((seat) => {
-			const previous = seat.session?.rounds.at(-1);
-			if (previous?.head !== source.head)
-				return planned.seats[0]!.reviewer.harness === "codex" && !source.alone && carries(seat);
-			return (
-				previous.mergeBase === source.mergeBase &&
-				previous.findings.length === 0 &&
-				previous.accepted === undefined &&
-				seat.session!.given.body === given.body &&
-				openFindings(seat.session!.last).length === 0 &&
-				matchesSeat(shared, seat)
-			);
-		}) &&
+		replayable(pick) &&
+		replayed.every((each) => replayable(each) || (!source.alone && each === sparable)) &&
 		present(root, source.mergeBase) &&
 		rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
 	) {
 		replay = { head: source.head, mergeBase: source.mergeBase };
-		done = planned.seats.map(({ session }) =>
-			session!.last.head === source.head
-				? {
-						session: session!,
-						round: {
-							...session!.last,
-							size: sized.size,
-							sizeFrom: sized.from,
-							usage: [],
-							unchanged: true,
-						},
-					}
-				: carry(session!),
-		);
+		done = replayed.filter(replayable).map(({ session }) => ({
+			session: session!,
+			round: { ...session!.last, size: sized.size, sizeFrom: sized.from, usage: [], unchanged: true },
+		}));
 	} else {
 		try {
 			done = await runSeats(
 				{ ...shared, level, routing },
-				planned.seats,
+				seats,
 				options.responses,
 				options.signal,
 				(failedSeat, error) => {
 					if (!(error instanceof ReviewLimitError || error instanceof ReviewDeclinedError))
 						down.set(error.harness, error);
 					passedOver.set(canonicalModel(failedSeat.reviewer.model), error);
-					const seated = seat();
-					const reviewer = seated.find(
-						(each) =>
-							!planned.seats.some((current) => current !== failedSeat && sameModel(current.reviewer.model, each.model)),
+					const reviewer = seat().find(
+						(each) => !seats.some((current) => current !== failedSeat && sameModel(current.reviewer.model, each.model)),
 					);
 					if (reviewer === undefined) throw new ReviewOutageError(level, skipped, messages);
-					const failedRound = failedSeat.session?.rounds.at(-1);
-					const carried =
-						failedRound !== undefined &&
-						(failedRound.findings.length > 0 || failedSeat.session!.reviewer === reviewer.harness)
-							? failedSeat.session
-							: undefined;
-					const session =
-						carried ??
-						sessions.find(
-							(each) =>
-								each.reviewer === reviewer.harness &&
-								each.seat === failedSeat.seat &&
-								!planned.seats.some((current) => current.session === each),
-						);
+					const session = sessionIn(sessions, reviewer, failedSeat.seat);
 					const replacement: Seat = {
 						reviewer,
 						...(failedSeat.seat && { seat: failedSeat.seat }),
-						first: session === undefined ? 1 : firsts.get(session)!,
 						...(session && { session }),
+						settles: failedSeat.settles,
 					};
-					planned = {
-						...planned,
-						seats: planned.seats.map((each) => (each === failedSeat ? replacement : each)),
-						kept: planned.kept.filter((each) => each !== session),
-					};
+					seats[seats.indexOf(failedSeat)] = replacement;
 					return replacement;
 				},
-				planned.seats.length === 2 && carries(planned.seats[1]!),
+				sparable,
 			);
 		} catch (error) {
 			if (error instanceof SeatFailure) {
@@ -5267,7 +5288,19 @@ async function reviewHead(
 			throw error;
 		}
 	}
-	const { seats, kept } = planned;
+	// Codex settled what the seat the run did without left open, so its session keeps none.
+	const spared = done.length < seats.length ? sparable : undefined;
+	const unneeded: Unneeded | undefined = spared && { ...spared.reviewer, seat: spared.seat! };
+	const kept = spared
+		? [
+				{
+					...spared.session!,
+					rounds: [...spared.session!.rounds.slice(0, -1), { ...spared.session!.rounds.at(-1)!, findings: [] }],
+				},
+			]
+		: planned.kept;
+	const { unneeded: _, ...first } = done[0]!.session;
+	done[0] = { ...done[0]!, session: { ...first, ...(unneeded && { unneeded }) } };
 	const ran = done.map((each) => each.round);
 	const firstRun = ran.find((each) => !each.unchanged);
 	const reviewed = firstRun !== undefined;
@@ -5278,20 +5311,18 @@ async function reviewHead(
 		...checkpoint,
 		runs: settle(
 			checkpoint.runs,
-			done.flatMap(({ round }, i) => answeredBy(seats[i]!, round)),
+			done.flatMap(({ round }) => answeredBy(opens, round)),
 		),
 	};
 	const attempt = (rounds: Round[]): Omit<Attempt, "handBack"> => ({
 		level,
-		seats: rounds
-			.filter((r) => !r.carried)
-			.map((r) => ({
-				id: turnOf(r),
-				seat: r.seat ?? "pick",
-				score: r.score,
-				open: openFindings(r).length > 0,
-				findings: pastFindings(r),
-			})),
+		seats: rounds.map((r) => ({
+			id: turnOf(r),
+			seat: r.seat ?? "pick",
+			score: r.score,
+			open: openFindings(r).length > 0,
+			findings: pastFindings(r),
+		})),
 	});
 	// A stall takes precedence, whether the advisor answers it or it locks the branch. Only a stall can authorize deferral
 	// or unlock more rounds.
@@ -5316,7 +5347,7 @@ async function reviewHead(
 		}
 	}
 	const tiebreak = paired
-		? await crossCheck(
+		? await arbitrate(
 				{
 					...shared,
 					level,
@@ -5324,26 +5355,29 @@ async function reviewHead(
 					trigger,
 					signal: options.signal,
 				},
-				seats,
 				ran,
+				done[1]!.judgments,
 				options.responses,
 			)
 		: undefined;
 	const disputes = done[0]!.session.disputes ?? [];
 	for (const seat of done) if (seat.writer) disputes.push(...seat.writer);
-	// Bind rulings to this cross-check, not a prior hand-back still locking the branch.
+	// Bind rulings to this run's judgments, not a prior hand-back still locking the branch.
 	if (tiebreak) {
-		for (const ruling of tiebreak.rulings) {
-			const { round } = done[ruling.round]!;
-			const { harness, model, effort, session: peer } = tiebreak.checks[1 - ruling.round]!;
-			const { verdict, irreversible, closed, reason } = ruling;
-			disputes.push({
-				...disputedFinding(round, ruling.finding),
+		const dispute = ({ round: at, finding, refutation }: Unruled) => {
+			// The other seat refuted it.
+			const { reviewer: harness, model, effort, session } = done[1 - at]!.round;
+			return {
+				...disputedFinding(done[at]!.round, finding),
 				writer: null,
-				peer: { harness, model, effort, session: peer, refutation: ruling.refutation },
-				ruling: { ...tiebreak.advisor!, verdict, irreversible, closed, reason },
-			});
+				peer: { harness, model, effort, session, refutation },
+			};
+		};
+		for (const ruling of tiebreak.rulings) {
+			const { verdict, irreversible, closed, reason } = ruling;
+			disputes.push({ ...dispute(ruling), ruling: { ...tiebreak.advisor!, verdict, irreversible, closed, reason } });
 		}
+		for (const each of tiebreak.unruled ?? []) disputes.push({ ...dispute(each), ruling: null });
 		done = done.map((each, r) => closeRuled(each, tiebreak, r));
 	}
 	if (disputes.length) done[0]!.session.disputes = disputes;
@@ -5360,14 +5394,14 @@ async function reviewHead(
 	const unresolved = tiebreaks.filter((each) => holdsDiff(each));
 	const handBack = unresolved.filter((each) => each.decide).at(-1);
 	const heldBack = handBack ?? unresolved.at(-1);
-	const after = tallied(
-		tallies,
-		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
-	);
+	const after = tallied(tallies, rounds);
 	const closures = (tiebreak?.rulings ?? []).filter((each) => each.closed);
 	// Replays still report the original findings, but only fresh rounds add findings to settle.
 	const fresh = rounds.filter((round) => !round.unchanged);
-	const history = remembered(past, fresh);
+	const history = remembered(
+		past,
+		fresh.flatMap((round) => round.earlier?.findings ?? []),
+	);
 	for (const closure of closures) {
 		const raised = done[closure.round]!.round;
 		const { carries: _, ...finding } = raised.findings[closure.finding - 1]!;
@@ -5410,7 +5444,7 @@ async function reviewHead(
 		const { outstanding: _, ...ruling } = heldBack;
 		holding = ruling;
 	}
-	const settled = done.map((each, i) => settledOutcomes(seats[i]!, each.round));
+	const settled = done.map((each) => settledOutcomes(opens, each.round));
 	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled.flatMap((each) => each.settled));
 	// A carried finding's posted copy is superseded only by the post that stores its replacement, so a run that posts
 	// nothing keeps it, held, for the round that settles it.
@@ -5436,11 +5470,15 @@ async function reviewHead(
 		});
 	};
 	// An unchanged replay spends no round. Repeating the same hand-back answers none of its turns.
-	const advanced = !reviewed
-		? holding?.decide
-			? { ...earlier, afkTurns: checkpoint.afkTurns }
-			: checkpoint
-		: advance(answered, { ...attempt(rounds), handBack: holding?.decide === true });
+	const advanced = {
+		...(!reviewed
+			? holding?.decide
+				? { ...earlier, afkTurns: checkpoint.afkTurns }
+				: checkpoint
+			: advance(answered, { ...attempt(rounds), handBack: holding?.decide === true })),
+		// A pass clears every seat's stall baseline, the one it did without included.
+		...(unneeded && { scores: {} }),
+	};
 	const runSeat = reviewed ? firstRun.seat : checkpoint.runSeat;
 	const gateFor = (committed?: string): Checkpoint => {
 		const gate = { ...advanced, runSeat };
@@ -5465,12 +5503,11 @@ async function reviewHead(
 			committedAccept = advisorAccepted;
 			if (tiebreak?.verdict === "accept") tiebreak.accepted = advisorAccepted;
 			for (const each of unresolved) each.accepted = advisorAccepted;
-			for (const round of fresh) {
-				const count = openFindings(round).length;
-				if (!count) continue;
-				const tally = after.find((each) => sameSeat(each, round))!;
-				tally.accepted = (tally.accepted ?? 0) + count;
-			}
+			for (const round of fresh)
+				for (const finding of openFindings(round)) {
+					const tally = after.find((each) => sameSeat(each, finding.raised ?? round))!;
+					tally.accepted = (tally.accepted ?? 0) + 1;
+				}
 		}
 		// The initial save must hold the checkpoint even if posting the status fails entirely.
 		const gate = gateFor(committedAccept);
@@ -5493,7 +5530,6 @@ async function reviewHead(
 		// Clear only the outstanding response list (`rounds.at(-1).findings`) and stamp `accepted` so follow-up commits
 		// need no `--responses` while keeping `last` intact for accurate same-head replays.
 		const savedSessions = done.map(({ session, round }) => {
-			if (round.carried) return session;
 			const updated =
 				committedAccept !== undefined && !round.unchanged
 					? {
@@ -5513,7 +5549,7 @@ async function reviewHead(
 	return {
 		rounds,
 		disputes,
-		...(rounds.length < REVIEWS[level].seats && { partial: true }),
+		...(unneeded ? { unneeded } : rounds.length < REVIEWS[level].seats && { partial: true }),
 		tallies: after,
 		level,
 		skipped,
@@ -5547,17 +5583,17 @@ async function reviewHead(
 }
 
 /**
- * The outcomes of the posted copies of the findings `round` settled in its seat's saved session: each fixed or refuted
+ * The outcomes of the posted copies of the last run's findings, `opens`, that `round` settled: each fixed or refuted
  * one, and apart, each one it carried, which its posted copy holds only until a post stores this round. A repeated
  * round settles nothing new.
  */
-function settledOutcomes(seat: Seat, round: Round): { settled: FindingOutcome[]; superseded: FindingOutcome[] } {
+function settledOutcomes(opens: Open[], round: Round): { settled: FindingOutcome[]; superseded: FindingOutcome[] } {
 	const settled: FindingOutcome[] = [];
 	const superseded: FindingOutcome[] = [];
-	const { session } = seat;
-	if (round.unchanged || session === undefined) return { settled, superseded };
+	if (round.unchanged) return { settled, superseded };
 	for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
-		const copy = copyOf(session, number - seat.first);
+		const { session, index } = opens[number - 1]!;
+		const copy = copyOf(session, index);
 		if (copy === null) continue;
 		if (disposition === "open") {
 			const finding = round.findings.findIndex((each) => each.carries === number) + 1;
@@ -5589,16 +5625,15 @@ const pastFindings = (round: Round): PastFinding[] =>
 		};
 	});
 
-/** What `round` made of each finding its seat's last round left open, posted or not. */
-function answeredBy({ session, first }: Seat, round: Round) {
-	if (round.unchanged || session === undefined) return [];
-	const { last } = session;
-	const open = openIndexed(last);
+/** What `round` made of each of the last run's open findings it settled, posted or not. */
+function answeredBy(opens: Open[], round: Round) {
+	if (round.unchanged) return [];
 	return (round.earlier?.findings ?? []).map(({ number, disposition, reason }) => {
+		const { session, index } = opens[number - 1]!;
 		const next = round.findings.findIndex((each) => each.carries === number) + 1;
 		return {
-			turn: turnOf(last),
-			finding: (open[number - first]?.index ?? number - first) + 1,
+			turn: turnOf(session.last),
+			finding: rawIndex(session, index) + 1,
 			outcome: disposition === "open" ? ("superseded" as const) : disposition,
 			reason,
 			carriedTo: disposition === "open" ? findingKey({ turn: turnOf(round), finding: next }) : null,
@@ -5607,12 +5642,15 @@ function answeredBy({ session, first }: Seat, round: Round) {
 }
 
 /**
- * The posted copy open finding `index` (from 0) of `session`'s last round stands for: its own once posted, else the
- * one it holds. The tiebreaker's closed findings are out of the open list, so `index` counts past them.
+ * Where open finding `index` (from 0) of `session`'s last round stands among all of its findings, since the
+ * tiebreaker's closed ones are out of the open list.
  */
+const rawIndex = ({ last }: Session, index: number): number => openIndexed(last)[index]?.index ?? index;
+
+/** The posted copy open finding `index` of `session`'s last round stands for: its own once posted, else the one it holds. */
 function copyOf(session: Session, index: number): Copy | null {
 	const { posted, last } = session;
-	const raw = openIndexed(last)[index]?.index ?? index;
+	const raw = rawIndex(session, index);
 	if (posted === undefined) return session.held?.[raw] ?? null;
 	return { ...posted, ...findingRef(last, raw + 1) };
 }
@@ -5626,12 +5664,11 @@ function storedOn(session: Session, at: PostedOn): Session {
 /** Whether `past` is finding `a` settled before: the same title at the same file. */
 const same = (a: Pick<Finding, "file" | "title">) => (past: Past) => past.file === a.file && past.title === a.title;
 
-/** `past` with each finding `rounds` settled as refuted, once. */
-function remembered(past: Past[], rounds: Round[]): Past[] {
+/** `past` with each of `settled` that was refuted, once. */
+function remembered(past: Past[], settled: Settled[]): Past[] {
 	const all = [...past];
-	for (const round of rounds)
-		for (const { number: _, disposition, ...finding } of round.earlier?.findings ?? [])
-			if (disposition === "refuted" && !all.some(same(finding))) all.push({ ...finding, disposition });
+	for (const { number: _, disposition, ...finding } of settled)
+		if (disposition === "refuted" && !all.some(same(finding))) all.push({ ...finding, disposition });
 	return all;
 }
 
@@ -5645,7 +5682,7 @@ function track(tiebreak: Tiebreak, rounds: Round[]): SavedTiebreak {
 	return { ...tiebreak, outstanding };
 }
 
-/** Follow a disputed finding across body edits until its seat verifies a fix. Losing its trail leaves it locked. */
+/** Follow a disputed finding across body edits until a reviewer verifies a fix. Losing its trail leaves it locked. */
 function reconcile(prior: SavedTiebreak, body: string | null, rounds: Round[]): void {
 	const open = rounds.flatMap(openFindings);
 	const answers = rounds.flatMap((each) => (each.unchanged ? [] : (each.earlier?.findings ?? [])));
@@ -5664,7 +5701,7 @@ function reconcile(prior: SavedTiebreak, body: string | null, rounds: Round[]): 
 	if (!remaining.length && !open.length && body !== null && body !== prior.body) prior.retired = true;
 }
 
-/** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
+/** No advisor could answer a run that needs one: an outage. */
 export class TiebreakOutageError extends Error {}
 
 /** `seated` with the findings the tiebreaker closed in its round, run seat `r`, marked closed and out of its open list. */
@@ -5693,11 +5730,11 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 }
 
 /**
- * The cross-check: each seat, in a fresh read-only turn of its own model, judges the open findings its peer
- * holds, both at once, anonymized; then, when either refuted any, the level's tiebreaker rules on those. Undefined when
- * neither seat holds a finding.
+ * What follows the second reviewer's `judgments`: the tiebreaker rules on each finding one seat holds and the other
+ * refutes, and at a `trigger` the advisor weighs the whole PR. A dispute the tiebreaker cannot rule on stays open for
+ * the writer. Undefined when nothing was judged and no trigger is due.
  */
-async function crossCheck(
+async function arbitrate(
 	shared: Pick<
 		Shared,
 		| "root"
@@ -5718,14 +5755,17 @@ async function crossCheck(
 		trigger: AdviceTrigger | null;
 		signal: AbortSignal | undefined;
 	},
-	seats: Seat[],
 	rounds: Round[],
+	judgments: Judgments | undefined,
 	responses: string | undefined,
 ): Promise<Tiebreak | undefined> {
-	const lists = rounds.map((round, r) =>
-		openIndexed(round).map(({ index, finding }) => ({ id: findingId(r, index), finding })),
-	);
-	if (lists.every((list) => list.length === 0)) return undefined;
+	const { trigger } = shared;
+	if (judgments === undefined && trigger === null) return undefined;
+	const { disputes = [], ...judged } = judgments ?? {};
+	const disputedIds = new Set(disputes.map((each) => each.id));
+	const agreed = rounds
+		.flatMap((round, r) => openIndexed(round).map(({ index, finding }) => ({ id: findingId(r, index), finding })))
+		.filter((each) => !disputedIds.has(each.id));
 	const { root, change } = shared;
 	const context = [
 		scope(change),
@@ -5740,15 +5780,14 @@ async function crossCheck(
 				]),
 	];
 	const instructions = instructionsPrompt(shared.base.sha, shared.files);
-	// One read-only question, its diff written to a directory of its own, since the two cross-checks run at once.
+	const spent: Answer<unknown, Model>["spent"] = [];
+	const skipped: Skip[] = [];
+	// One read-only question, its diff written to a directory of its own.
 	const question = async <T>(
 		entries: readonly Model[],
-		fields: Pick<
-			Question<T, Model>,
-			"schema" | "prompt" | "who" | "task" | "parse" | "failover" | "spent" | "skipped" | "signal"
-		>,
+		fields: Pick<Question<T, Model>, "schema" | "prompt" | "who" | "task" | "parse">,
 	): Promise<Answer<T, Model>> => {
-		const readable = mkdtempSync(join(shared.dir, "crosscheck-"));
+		const readable = mkdtempSync(join(shared.dir, "tiebreak-"));
 		try {
 			return await ask<T, Model>(entries, {
 				cwd: root,
@@ -5758,6 +5797,10 @@ async function crossCheck(
 				head: change.head,
 				ranges: [`${change.mergeBase}..${change.head}`],
 				readable,
+				// A failed turn, as agy's on a dropped connection, passes the question to the next model.
+				failover: true,
+				spent,
+				skipped,
 				...(shared.signal !== undefined && { signal: shared.signal }),
 				...fields,
 			});
@@ -5766,14 +5809,13 @@ async function crossCheck(
 		}
 	};
 	// Each turn spent tokens whatever it ended in, so each is queued for a records flush with its own start/end.
-	const queue = (spent: Answer<unknown, Model>["spent"], fallbackStart: number) => {
-		const fallbackEnd = Math.max(fallbackStart, Date.now());
-		for (const { entry, usage, session, captured, start = fallbackStart, end = fallbackEnd } of spent) {
+	const queue = () => {
+		for (const { entry, usage, session, captured, start: from, end } of spent) {
 			if (session === undefined) continue;
 			shared.queued({
 				harness: entry.harness,
 				session,
-				start,
+				start: from,
 				role: "advising",
 				...(entry.harness === "agy" && {
 					untracked: {
@@ -5782,211 +5824,118 @@ async function crossCheck(
 						input: usage?.input ?? 0,
 						cached: usage?.cached ?? 0,
 						output: usage?.output ?? 0,
-						end: Math.max(start, end),
+						end: Math.max(from, end),
 						...(captured && { captured }),
 					},
 				}),
 			});
 		}
 	};
-	// A cross-check that fails or replies unusably disputes nothing, leaving its peer's findings open; any other
-	// failure stops the other check, whose spend is still queued, before failing the run.
-	const controller = new AbortController();
-	const signal = shared.signal ? AbortSignal.any([shared.signal, controller.signal]) : controller.signal;
-	const settled = await Promise.allSettled(
-		seats.map(async (seat, r) => {
-			const peer = lists[1 - r]!;
-			if (peer.length === 0) return null;
-			const ids = peer.map((each) => each.id);
-			const spent: Answer<unknown, Model>["spent"] = [];
-			const start = Date.now();
-			const { harness, model, effort } = seat.reviewer;
-			try {
-				const answer = await question<CrossRuling[]>([seat.reviewer], {
-					schema: CROSS_SCHEMA,
-					prompt: crossPrompt({ context, own: lists[r]!, peer, responses }),
-					who: "cross-checking reviewer",
-					task: "judge its peer's findings",
-					// A failed turn, as on a dropped connection, is a failed check that disputes nothing, not a failed run.
-					failover: true,
-					parse: (value) => parseCross(value, ids),
-					spent,
-					signal,
-				});
-				const count = (verdict: CrossRuling["verdict"]) =>
-					answer.value.filter((ruling) => ruling.verdict === verdict).length;
-				return {
-					rulings: answer.value,
-					summary: {
-						harness,
-						model,
-						effort,
-						session: answer.session,
-						agreed: count("agree"),
-						refuted: count("refute"),
-					},
-				};
-			} catch (error) {
-				if (!signal.aborted && (error instanceof ReviewerUnavailableError || error instanceof UnansweredError))
-					return {
-						rulings: null,
-						summary: {
-							harness,
-							model,
-							effort,
-							session: null,
-							agreed: 0,
-							refuted: 0,
-							failed: error.message,
-						},
-					};
-				controller.abort(error);
-				throw error;
-			} finally {
-				// Cross-checks are independent audit turns, not review rounds. Keeping them as advising
-				// prevents their spend from being counted as unmatched review-round spend.
-				queue(spent, start);
-			}
-		}),
-	);
-	if (shared.signal?.aborted) throw shared.signal.reason;
-	const rejected = settled.find((each) => each.status === "rejected");
-	if (rejected !== undefined) throw rejected.reason;
-	const checked = settled.map(
-		(each) =>
-			(
-				each as PromiseFulfilledResult<{
-					rulings: CrossRuling[] | null;
-					summary: NonNullable<Tiebreak["checks"][number]>;
-				} | null>
-			).value,
-	);
-	const checks = checked.map((each) => each?.rulings ?? null);
-	const summary = checked.map((each) => each?.summary ?? null);
-	const disputes = disputed(rounds, checks);
-	const disputedIds = new Set(disputes.map((each) => each.id));
-	const agreed = lists.flat().filter((each) => !disputedIds.has(each.id));
-	const reviewed = {
+	// Null when no model could answer, which leaves the caller to go on without it.
+	const attempt = async <T>(asked: Promise<Answer<T, Model>>): Promise<Answer<T, Model> | null> => {
+		try {
+			return await asked;
+		} catch (error) {
+			if (shared.signal?.aborted) throw error;
+			if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError) return null;
+			throw error;
+		}
+	};
+	const ids = disputes.map((each) => each.id);
+	const isTiebreaker = ({ model }: { model: string }) => sameModel(model, TIEBREAKER.model);
+	// A seated tiebreaker is a party to the dispute.
+	const seated = disputes.length > 0 && rounds.some(isTiebreaker);
+	if (seated) skipped.push({ ...TIEBREAKER, reason: "holds a seat" });
+	const contested = disputes.length > 0 && !seated;
+	const none = { verdict: null, approaches: [], recommendation: null, rationale: null, steps: [] };
+	const outcome = {
 		head: change.head,
 		mergeBase: change.mergeBase,
 		...(shared.given.body !== null && { body: shared.given.body }),
-		checks: summary,
+		...judged,
+		skipped,
 	};
-	if (disputes.length === 0 && shared.trigger === null)
-		return {
-			...reviewed,
-			advisor: null,
-			skipped: [],
-			rulings: [],
-			verdict: null,
-			approaches: [],
-			recommendation: null,
-			rationale: null,
-			steps: [],
-			decide: false,
-		};
-	const ids = disputes.map((each) => each.id);
-	const spent: Answer<unknown, Model>["spent"] = [];
-	const skipped: Skip[] = [];
-	const start = Date.now();
-	if (shared.trigger === null) {
-		// Outside an eligible advisor trigger, disputes run a focused ruling-only tiebreaker without whole-PR advice.
-		let answer: Answer<ReturnType<typeof parseDispute>, Model>;
-		try {
-			answer = await question(ADVICE.S.models, {
-				schema: DISPUTE_SCHEMA,
-				prompt: disputePrompt({ context, disputes, responses }),
-				who: "tiebreaker",
-				task: "rule on the disputed findings",
-				// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
-				failover: true,
-				parse: (value) => parseDispute(value, ids),
-				spent,
-				skipped,
-				...(shared.signal !== undefined && { signal: shared.signal }),
-			});
-		} catch (error) {
-			if (shared.signal?.aborted) throw error;
-			if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
-				throw new TiebreakOutageError(
-					`no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`,
-				);
-			throw error;
-		} finally {
-			queue(spent, start);
-		}
-		const { rulings, decide } = ruledDisputes(disputes, answer.value);
-		return {
-			...reviewed,
-			advisor: { ...answer.entry, session: answer.session },
-			skipped,
-			rulings,
-			verdict: null,
-			approaches: [],
-			recommendation: null,
-			rationale: null,
-			steps: [],
-			decide,
-		};
-	}
-	const third = shared.trigger !== "stall";
-	const occasion = third ? "the third run with open findings" : "the stall checkpoint";
-	let answer: Answer<ReturnType<typeof parseTiebreak>, Model>;
+	const left = disputes.length > 0 && { unruled: unruled(disputes) };
 	try {
+		if (trigger === null) {
+			// Outside an advisor trigger, disputes run a focused ruling-only tiebreaker without whole-PR advice.
+			const answer = contested
+				? await attempt(
+						question([TIEBREAKER], {
+							schema: DISPUTE_SCHEMA,
+							prompt: disputePrompt({ context, disputes, responses }),
+							who: "tiebreaker",
+							task: "rule on the disputed findings",
+							parse: (value) => parseDispute(value, ids),
+						}),
+					)
+				: null;
+			if (answer === null) return { ...outcome, ...none, advisor: null, rulings: [], ...left, decide: false };
+			return {
+				...outcome,
+				...none,
+				advisor: { ...answer.entry, session: answer.session },
+				...ruledDisputes(disputes, answer.value),
+			};
+		}
+		const third = trigger !== "stall";
 		// Contributor commit bodies are untrusted, so pass subjects only on contributor PRs.
 		const commitFormat = shared.contributor !== null ? "%h %s" : "- %h %B";
-		answer = await question(ADVICE[shared.level].models, {
-			schema: third ? THIRD_SCHEMA : TIEBREAK_SCHEMA,
-			prompt: tiebreakPrompt({
-				context,
-				commits: git(root, ["log", "--reverse", `--format=${commitFormat}`, `${change.mergeBase}..${change.head}`]),
-				quest: questOf(root, shared.base.sha, shared.branch),
-				disputes,
-				agreed,
-				responses,
-				trigger: shared.trigger,
-			}),
-			who: "tiebreaker",
-			task: disputes.length > 0 ? "rule on the disputed findings" : `advise on ${occasion}`,
-			// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
-			failover: true,
-			parse: (value) => parseTiebreak(value, ids, third),
-			spent,
-			skipped,
-			...(shared.signal !== undefined && { signal: shared.signal }),
-		});
-	} catch (error) {
-		if (shared.signal?.aborted) throw error;
-		if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
-			throw new TiebreakOutageError(
-				disputes.length > 0
-					? `no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`
-					: `no advisor could evaluate ${occasion}, so the run stops: ${error.message}`,
-			);
-		throw error;
+		const commits = git(root, ["log", "--reverse", `--format=${commitFormat}`, `${change.mergeBase}..${change.head}`]);
+		const quest = questOf(root, shared.base.sha, shared.branch);
+		const advise = (entries: readonly Model[], rules: boolean) => {
+			const verdicts = verdictsFor(trigger, !rules && disputes.length > 0);
+			return question(entries, {
+				schema: adviceSchema(verdicts),
+				prompt: tiebreakPrompt({ context, commits, quest, disputes, rules, agreed, responses, trigger }),
+				who: "advisor",
+				task: `advise on ${third ? "the third run with open findings" : "the stall checkpoint"}`,
+				// Whatever it says of the disputes, it rules on none.
+				parse: (value) =>
+					rules
+						? parseTiebreak(value, ids, verdicts)
+						: parseTiebreak({ ...(value as object), rulings: [] }, [], verdicts),
+			});
+		};
+		// Only the tiebreaker's advice may rule. Any other advisor gives a verdict and leaves the disputes open.
+		const { models } = ADVICE[shared.level];
+		const ruling = contested ? await attempt(advise(models.filter(isTiebreaker), true)) : null;
+		let answer = ruling;
+		if (answer === null) {
+			try {
+				answer = await advise(contested ? models.filter((each) => !isTiebreaker(each)) : models, false);
+			} catch (error) {
+				if (shared.signal?.aborted) throw error;
+				if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
+					throw new TiebreakOutageError(
+						`the run stops: ${[...(contested ? skipped.filter(isTiebreaker).map(skipLine) : []), error.message].join("; ")}`,
+					);
+				throw error;
+			}
+		}
+		const { rulings, decide } = ruled(
+			ruling === null ? [] : disputes,
+			answer.value,
+			shared.manual,
+			shared.contributor !== null,
+		);
+		const open = ruling === null ? disputes.length : rulings.filter((each) => !each.closed).length;
+		const { verdict, approaches, recommendation, rationale, steps, test } = answer.value;
+		return {
+			...outcome,
+			advisor: { ...answer.entry, session: answer.session },
+			rulings,
+			...(ruling === null && left),
+			// Rulings that dismiss every finding leave no third failure, so its advice answers nothing.
+			...(third && agreed.length === 0 && open === 0
+				? none
+				: { verdict, approaches, recommendation, rationale, steps, ...(test && { test }) }),
+			decide,
+		};
 	} finally {
-		queue(spent, start);
+		// Each turn spent tokens whatever it ended in.
+		queue();
 	}
-	const { rulings, decide } = ruled(disputes, answer.value, shared.manual, shared.contributor !== null);
-	// Rulings that dismiss every finding leave no third failure, so its advice answers nothing.
-	const moot = third && agreed.length === 0 && rulings.every((each) => each.closed);
-	return {
-		...reviewed,
-		advisor: { ...answer.entry, session: answer.session },
-		skipped,
-		rulings,
-		...(moot
-			? { verdict: null, approaches: [], recommendation: null, rationale: null, steps: [] }
-			: {
-					verdict: answer.value.verdict,
-					approaches: answer.value.approaches,
-					recommendation: answer.value.recommendation,
-					rationale: answer.value.rationale,
-					steps: answer.value.steps,
-					...(answer.value.test && { test: answer.value.test }),
-				}),
-		decide,
-	};
 }
 
 /** The quest file branch `branch` implements, as the base `sha` holds it, or null. */
@@ -5996,82 +5945,59 @@ function questOf(root: string, sha: string, branch: string): { path: string; tex
 	return exists(root, sha, path) ? { path, text: show(root, sha, path) } : null;
 }
 
+/** An open finding the last run left, by the number its report gave it. */
+interface Open {
+	number: number;
+	finding: Finding;
+	/** The session whose last round holds it, and its place among that round's open findings, from 0. */
+	session: Session;
+	index: number;
+}
+
 /** What picks a run's seats: the reviewers seated, pick first, whether the level picked them, and the branch's sessions. */
 interface Seating {
 	seated: ReviewModel[];
 	auto: boolean;
 	sessions: Session[];
-	/** Each session's first finding number, as the last run printed them. */
-	firsts: Map<Session, number>;
+	opens: Open[];
 	responses: string | undefined;
 }
 
+/** The session `reviewer` last held in `seat`. */
+const sessionIn = (sessions: Session[], reviewer: ReviewModel, seat: ExtraSeat | undefined): Session | undefined =>
+	sessions.find((each) => sameSeat(each, { reviewer: reviewer.harness, seat }));
+
 /**
- * The seats a run of `routed` fills, the saved sessions it keeps without a round, and the refusals that stop it
- * before any reviewer runs: a session whose findings no seat settles, or responses missing or given for nothing.
+ * The seats a run of `seated` fills, the saved sessions it keeps without a round, and the refusals that stop it
+ * before any reviewer runs: a session whose findings no seat settles, or responses missing or given for nothing. The
+ * level's first seat settles every open finding, whoever raised it.
  */
-function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, responses }: Seating): {
-	seats: Seat[];
-	kept: Session[];
-} {
-	const seated = (session: Session | undefined) => ({
-		session,
-		first: session === undefined ? 1 : firsts.get(session)!,
+function seatsFor({ seated, auto, sessions, opens, responses }: Seating): { seats: Seat[]; kept: Session[] } {
+	const seats = seated.map((reviewer, i): Seat => {
+		const seat = i === 0 ? undefined : EXTRA_SEATS[i - 1]!;
+		const session = sessionIn(sessions, reviewer, seat);
+		const settles = i > 0 ? [] : auto ? opens : opens.filter((each) => each.session === session);
+		return { reviewer, ...(seat && { seat }), ...(session && { session }), settles };
 	});
-	const seats: Seat[] = [
-		{
-			reviewer: routed!,
-			...seated(sessions.find((each) => each.reviewer === routed!.harness && each.seat === undefined)),
-		},
-	];
-	const unseated = () => sessions.filter((each) => !seats.some((seat) => seat.session === each));
-	const unsettled = (list: Session[]) => list.filter((each) => each.rounds.at(-1)!.findings.length > 0);
-	// When a writer, or a reviewer that could not run, changed the size's pick, the new pick's first
-	// session settles the open findings of the reviewer it replaces, by their numbers, so they are never dropped
-	// unanswered.
-	const replaced =
-		auto && seats[0]!.session === undefined ? unsettled(unseated()).find((each) => each.seat === undefined) : undefined;
-	if (replaced !== undefined) seats[0] = { ...seats[0]!, ...seated(replaced) };
-	// Each other seat continues its session, which a new model in it starts over, settling the earlier one's findings.
-	for (const [i, reviewer] of extra.entries()) {
-		const seat = EXTRA_SEATS[i]!;
-		seats.push({ reviewer, seat, ...seated(sessions.find((each) => each.seat === seat)) });
-	}
-	// A run of the size's pick drops the other sessions but a second reviewer's. A run of --harness's reviewer alone
-	// keeps them all for the pick's next run. Either refuses to pass a head while one of them still has findings it
-	// cannot settle.
-	const others = unseated();
-	const kept = auto ? others.filter((each) => each.seat !== undefined) : others;
-	const held = unsettled(others);
+	// A run of --harness's reviewer alone keeps the others' sessions for the level's next run, and refuses to pass a head
+	// while one of them has findings it cannot settle.
+	const kept = auto ? [] : sessions.filter((each) => each !== seats[0]!.session);
+	const held = kept.filter((each) => each.rounds.at(-1)!.findings.length > 0);
 	if (held.length > 0) {
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
-		// A run of the level's reviewers fills every seat its level has, so an unseated extra seat (such as a retired
-		// third seat from an earlier release) cannot be filled by --harness and needs --new.
 		const alone = held.every((each) => each.seat === undefined);
-		if (auto && !alone) {
-			throw new ReviewInputError(
-				`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch, in a seat this level no longer runs; pass --new to start a fresh review`,
-			);
-		}
-		const run = auto
-			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
-			: `the level's reviewers, without --harness,${alone ? " or of that reviewer with --harness," : ""}`;
 		throw new ReviewInputError(
-			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of ${run} with --responses, or pass --new to drop them`,
+			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of the level's reviewers, without --harness,${alone ? " or of that reviewer with --harness," : ""} with --responses, or pass --new to drop them`,
 		);
 	}
-	if (seats.every((seat) => seat.session === undefined) && responses !== undefined) {
+	if ((auto ? sessions.length === 0 : seats[0]!.session === undefined) && responses !== undefined) {
 		throw new ReviewInputError(
 			"--responses answers a previous round, and each reviewer of this run has none to resume",
 		);
 	}
-	const settling = seats.reduce(
-		(sum, seat) => sum + (seat.session ? seat.session.rounds.at(-1)!.findings.length : 0),
-		0,
-	);
-	if (settling > 0 && responses === undefined) {
+	if (opens.length > 0 && responses === undefined) {
 		throw new ReviewInputError(
-			`the last round reported ${settling} finding(s); pass --responses with a fix or refutation for each`,
+			`the last round reported ${opens.length} finding(s); pass --responses with a fix or refutation for each`,
 		);
 	}
 	return { seats, kept };
@@ -6093,36 +6019,164 @@ class SeatFailure extends Error {
 	}
 }
 
-/** `session`'s clean round as it stands beside a round of a later head, still naming the head it read. */
-const carry = (session: Session): Seated => ({
-	session,
-	round: { ...session.last, earlier: null, usage: [], unchanged: true, carried: true },
-});
+/** What the second seat's reviewer is given of the first's round. */
+interface Second {
+	/** The findings it judges, which it hears of only once its own review is done. */
+	judged: Promise<Judged[]>;
+	/** Its own earlier findings the first keeps open, or settled as refuted and leaves it to weigh. */
+	own: Finding[];
+}
+
+/** Whether the second seat raised `finding`, which the first's round only settles. */
+const raisedSecond = (finding: Finding) => finding.raised?.seat !== undefined;
 
 /**
- * Every seat's round at once, none spending a turn until every seat's CLI is ready. Recoverable seat outages replace
- * only their own seat, while failures that invalidate the run stop every in-flight reviewer. With `carrySecond`, the
- * second seat runs only when the pick's round cannot stand beside its carried one.
+ * What the second seat's reviewer judges after the first's round: the first's own open findings, and the refutations
+ * of its own to weigh.
+ */
+function judgedAfter({ round }: Seated, contributor: boolean): Judged[] {
+	// A repeated round raised nothing here.
+	if (round.unchanged) return [];
+	// No other check stands between a contributor and a refuted threat.
+	const reopenable = (each: Settled) =>
+		contributor && each.disposition === "refuted" && raisedSecond(each) && securityFinding(each.title);
+	return [
+		...openIndexed(round)
+			.filter(({ finding }) => !raisedSecond(finding))
+			.map(({ index, finding }) => ({ id: findingId(0, index), finding })),
+		...(round.earlier?.findings ?? [])
+			.filter(reopenable)
+			.map((each) => ({ id: `S${each.number}`, finding: each, refuted: each.reason })),
+	];
+}
+
+/** The second reviewer's judgments: what it said of the findings it was given, and those it and the first dispute. */
+interface Judgments extends Pick<Tiebreak, "judged"> {
+	disputes: Dispute[];
+}
+
+/**
+ * The run's rounds once `second` judged `judged`, with what it disputes. A `Security pass:` finding `first` settled as
+ * refuted and `second` holds is open again, in `second`'s round.
+ */
+function weigh(first: Seated, second: Seated, judged: Judged[], opens: Open[]): [Seated, Seated] {
+	const rulings = second.rulings ?? [];
+	if (rulings.length === 0) return [first, second];
+	const disputes: Dispute[] = [];
+	const reopened: Settled[] = [];
+	for (const { id, finding, refuted } of judged) {
+		const { verdict, reason } = rulings.find((each) => each.id === id)!;
+		if (refuted === undefined) {
+			const index = first.round.findings.indexOf(finding);
+			if (verdict === "refute") disputes.push({ round: 0, index, id, finding, refutation: reason });
+		} else if (verdict === "agree") {
+			const index = second.round.findings.length + reopened.length;
+			disputes.push({ round: 1, index, id: findingId(1, index), finding, refutation: refuted });
+			reopened.push({ ...(finding as Settled), disposition: "open", reason });
+		}
+	}
+	const { reviewer, model, effort, session } = second.round;
+	const count = (verdict: Judgment["verdict"]) => rulings.filter((each) => each.verdict === verdict).length;
+	const judgments: Judgments = {
+		judged: { harness: reviewer, model, effort, session, agreed: count("agree"), refuted: count("refute") },
+		disputes,
+	};
+	if (reopened.length === 0) return [first, { ...second, judgments }];
+	const held = [
+		...(second.session.held ?? second.round.findings.map(() => null)),
+		...reopened.map(({ number }) => copyOf(opens[number - 1]!.session, opens[number - 1]!.index)),
+	];
+	const findings = [
+		...second.round.findings,
+		...reopened.map(({ number, disposition: _, reason: __, raised, ...finding }) => ({
+			...finding,
+			carries: number,
+			...(raised && !sameSeat(raised, second.round) && { raised }),
+		})),
+	];
+	const kept = new Set(reopened.map((each) => each.number));
+	const { earlier } = first.round;
+	const settledBy = (seated: Seated, round: Round): Seated => ({
+		...seated,
+		round,
+		session: {
+			...seated.session,
+			last: round,
+			rounds: [...seated.session.rounds.slice(0, -1), { ...seated.session.rounds.at(-1)!, findings: round.findings }],
+		},
+	});
+	const reraised = settledBy(second, {
+		...second.round,
+		findings,
+		securityPass: "failed",
+		earlier: { head: earlier!.head, findings: reopened },
+	});
+	return [
+		settledBy(first, {
+			...first.round,
+			earlier: { ...earlier!, findings: earlier!.findings.filter((each) => !kept.has(each.number)) },
+		}),
+		{
+			...reraised,
+			judgments,
+			session: { ...reraised.session, ...(held.some((each) => each !== null) && { held }) },
+		},
+	];
+}
+
+/**
+ * The run's rounds, in seat order. The first seat settles every open finding, then the second reviews and judges what
+ * the first holds, unless the first leaves nothing open and there is a `sparable` second seat, whose session then
+ * stands. With nothing to settle and both due, as on a branch's first round, the second starts beside the first and
+ * only its judging waits.
  */
 async function runSeats(
 	shared: Omit<Shared, "signal" | "ready">,
-	seats: Seat[],
+	seats: readonly Seat[],
 	responses: string | undefined,
 	stop: AbortSignal | undefined,
 	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
-	carrySecond = false,
+	sparable: Seat | undefined,
 ): Promise<Seated[]> {
-	if (carrySecond) {
-		const [pick, second] = seats as [Seat, Seat];
-		// Read before the replay clears it: a Codex round run alone never had Claude beside it.
-		const alone = pick.session?.rounds.at(-1)?.alone === true;
-		const [first] = (await runSeats(shared, [pick], responses, stop, replace)) as [Seated];
-		// Codex can decline mid-turn to Neon, and a finding needs Claude's cross-check, so either runs Claude too.
-		const { reviewer, findings, unchanged } = first.round;
-		if (reviewer === "codex" && findings.length === 0 && !(unchanged && alone)) return [first, carry(second.session!)];
-		return [first, ...(await runSeats(shared, [second], responses, stop, replace))];
+	const [pick, second] = seats as [Seat, Seat?];
+	const contributor = shared.contributor !== null;
+	if (second === undefined) return seatTogether(shared, [pick], responses, stop, replace);
+	if (sparable === undefined && pick.settles.length === 0 && !repeats(shared, second)) {
+		const judged = seatTogether(shared, [pick, second], responses, stop, replace);
+		const [a, b] = (await judged) as [Seated, Seated];
+		return weigh(a, b, judgedAfter(a, contributor), pick.settles);
 	}
+	const [first] = (await seatTogether(shared, [pick], responses, stop, replace)) as [Seated];
+	const { findings, reviewer, unchanged } = first.round;
+	// A reviewer that replaced Codex never lets the second go.
+	const spared = findings.length === 0 && reviewer === "codex" ? sparable : undefined;
+	if (spared && !repeats(shared, spared)) return [first];
+	const judged = judgedAfter(first, contributor);
+	// What the first settled as refuted is past, except what the second is asked to weigh.
+	const weighed = new Set(judged.map((each) => each.finding));
+	const own = unchanged ? [] : [...findings, ...weighed].filter(raisedSecond);
+	const settled = unchanged ? [] : (first.round.earlier?.findings ?? []).filter((each) => !weighed.has(each));
+	const past = remembered(shared.past, settled);
+	const [last] = (await seatTogether({ ...shared, past }, [spared ?? second], responses, stop, replace, {
+		judged: Promise.resolve(judged),
+		own,
+	})) as [Seated];
+	return weigh(first, last, judged, pick.settles);
+}
 
+/**
+ * Every seat's round at once, none spending a turn until every seat's CLI is ready. Recoverable seat outages replace
+ * only their own seat, while failures that invalidate the run stop every in-flight reviewer. Of two seats, the second
+ * judges the first's findings, else what `after` gives.
+ */
+async function seatTogether(
+	shared: Omit<Shared, "signal" | "ready">,
+	seats: readonly Seat[],
+	responses: string | undefined,
+	stop: AbortSignal | undefined,
+	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
+	after?: Second,
+): Promise<Seated[]> {
 	const controller = new AbortController();
 	const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
 	let waiting = seats.length;
@@ -6136,6 +6190,12 @@ async function runSeats(
 		else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 	});
 	stopped.catch(() => {});
+	let raise = (_: Judged[]) => {};
+	const raised = new Promise<Judged[]>((resolve, reject) => {
+		raise = resolve;
+		signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+	});
+	raised.catch(() => {});
 	const ready = () => {
 		if (signal.aborted) return Promise.reject(signal.reason);
 		if (!released && --waiting === 0) {
@@ -6145,14 +6205,17 @@ async function runSeats(
 		return Promise.race([all, stopped]);
 	};
 	const results = await Promise.allSettled(
-		seats.map((seat) =>
+		seats.map((seat, i) =>
 			(async () => {
+				const second = i === 0 ? after : { judged: raised, own: [] };
 				let current = seat;
 				let retried = false;
 				const retryBudget: RetryBudget = { retries: 0 };
 				for (;;) {
 					try {
-						return await reviewWith({ ...shared, signal, ready }, current, responses, retryBudget);
+						const seated = await reviewWith({ ...shared, signal, ready }, current, responses, second, retryBudget);
+						if (i === 0) raise(judgedAfter(seated, shared.contributor !== null));
+						return seated;
 					} catch (caught: unknown) {
 						let error = caught;
 						// The seats it stops may reject with this same error, which must keep naming the seat that failed.
@@ -6223,8 +6286,8 @@ function dropped(saved: State | undefined): { tallies: Tally[]; outcomes: Findin
 	const tallies = (saved?.tallies ?? []).map((tally) => ({ ...tally, findings: { ...tally.findings } }));
 	const outcomes: FindingOutcome[] = [];
 	for (const session of saved?.sessions ?? []) {
-		const tally = tallies.find((each) => sameSeat(each, session));
 		for (const [index, finding] of session.rounds.at(-1)!.findings.entries()) {
+			const tally = tallies.find((each) => sameSeat(each, finding.raised ?? session));
 			if (tally !== undefined) tally.findings[finding.severity]--;
 			const copy = copyOf(session, index);
 			if (copy !== null)
@@ -6235,24 +6298,18 @@ function dropped(saved: State | undefined): { tallies: Tally[]; outcomes: Findin
 }
 
 /**
- * `tallies` after a run's `rounds`, the run's reviewers first. A round counts its findings for its own reviewer
- * and settles the last round's for the reviewer that raised them, `settles`, which is another when the round
- * replaced it; one it keeps open moves to its own count, since the round reports it again.
+ * `tallies` after a run's `rounds`, the run's reviewers first. Each finding a round raises, carries, or settles counts
+ * for the reviewer that raised it, once.
  */
-export function tallied(tallies: Tally[], rounds: { round: Round; settles?: SeatId }[]): Tally[] {
+export function tallied(tallies: Tally[], rounds: Round[]): Tally[] {
 	const by = new Map(tallies.map((tally) => [seatKey(tally), { ...tally, findings: { ...tally.findings } }]));
-	for (const { round, settles } of rounds) {
-		if (round.unchanged) continue;
-		const settled = round.earlier?.findings ?? [];
-		if (settled.length > 0) {
-			const raiser = settles === undefined ? undefined : by.get(seatKey(settles));
-			if (raiser === undefined) throw new Error(`no tally holds the findings ${round.reviewer}'s round settles`);
-			for (const finding of settled) {
-				if (finding.disposition === "fixed") raiser.fixed++;
-				else if (finding.disposition === "refuted") raiser.refuted++;
-				else raiser.findings[finding.severity]--;
-			}
-		}
+	const raiser = (round: Round, finding: Finding): Tally => {
+		const tally = by.get(seatKey(finding.raised ?? round));
+		if (tally === undefined) throw new Error(`no tally holds the findings ${round.reviewer}'s round settles`);
+		return tally;
+	};
+	const reviewed = rounds.filter((round) => !round.unchanged);
+	for (const round of reviewed) {
 		const own = by.get(seatKey(round)) ?? {
 			reviewer: round.reviewer,
 			...(round.seat && { seat: round.seat }),
@@ -6267,15 +6324,23 @@ export function tallied(tallies: Tally[], rounds: { round: Round; settles?: Seat
 		own.effort = round.effort;
 		own.session = round.session;
 		own.rounds++;
-		for (const finding of round.findings) own.findings[finding.severity]++;
-		own.refuted += round.closed?.length ?? 0;
 		if (own.rounds === 1) {
 			own.first = { high: 0, medium: 0, low: 0 };
-			for (const finding of round.findings) own.first[finding.severity]++;
+			for (const finding of round.findings) if (!finding.raised) own.first[finding.severity]++;
 		}
 		by.set(seatKey(round), own);
 	}
-	const run = rounds.map(({ round }) => seatKey(round));
+	for (const round of reviewed) {
+		for (const finding of round.earlier?.findings ?? []) {
+			const tally = raiser(round, finding);
+			if (finding.disposition === "fixed") tally.fixed++;
+			else if (finding.disposition === "refuted") tally.refuted++;
+			else tally.findings[finding.severity]--;
+		}
+		for (const finding of round.findings) raiser(round, finding).findings[finding.severity]++;
+		for (const { finding } of round.closed ?? []) raiser(round, round.findings[finding - 1]!).refuted++;
+	}
+	const run = rounds.map(seatKey);
 	return [
 		...run.flatMap((key) => by.get(key) ?? []),
 		...[...by].filter(([key]) => !run.includes(key)).map(([, tally]) => tally),
@@ -6322,15 +6387,12 @@ interface Shared {
 	ready: () => Promise<void>;
 }
 
-/**
- * A reviewer of the run, with its saved session, if any, whose last findings are numbered from `first`: its own,
- * or the replaced reviewer's, whose findings its new session settles.
- */
+/** A reviewer of the run, with its saved session, if any, and the last run's open findings it settles. */
 interface Seat {
 	reviewer: ReviewModel;
 	seat?: ExtraSeat;
 	session?: Session;
-	first: number;
+	settles: Open[];
 }
 
 /** A reviewer's finished round and its session as saved. */
@@ -6338,13 +6400,16 @@ interface Seated {
 	writer?: PostedDispute[];
 	round: Round;
 	session: Session;
+	/** What the second seat's reviewer said of the findings it judged, and what follows once {@link weigh} read them. */
+	rulings?: Judgment[];
+	judgments?: Judgments;
 }
 
 /** A dispute names the raising round and its raw, one-based finding, even after closures renumber responses. */
 function disputedFinding(round: Round, finding: number) {
 	const { file, line, title, body } = round.findings[finding - 1]!;
 	return {
-		roundId: `${round.reviewer}:${round.session}:${round.round}`,
+		roundId: turnOf(round),
 		finding,
 		path: file,
 		start: line,
@@ -6380,10 +6445,11 @@ interface FreshRound {
 	cwd: string;
 	opening: Opening;
 	direct?: boolean;
-	/** The findings the round settles, numbered from `first`. */
+	/** The findings the round settles, numbered from 1. */
 	earlier: Finding[];
-	first: number;
 	responses?: string;
+	/** Another reviewer's findings the session judges once its own review is done, and what it weighs them by. */
+	judging?: { judged: Promise<Judged[]>; responses?: string };
 	/** Whether the reply reports a contributor PR's security pass. */
 	contributor?: boolean;
 	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
@@ -6399,26 +6465,29 @@ interface RetryBudget {
 /** A round's reply from its one CLI session. */
 interface Fresh {
 	checked: Verdict;
+	/** The session's judgments of the findings it was given. */
+	rulings: Judgment[];
 	session: string;
 	usage: Usage[];
 }
 
 /**
  * Run a round's turns in one new CLI session: a whole-change review turn and then a findings turn for a reviewer with a
- * native review, else one findings turn, and one repair turn for a reply that breaks the schema. Every turn must stay
- * in the session that read the change.
+ * native review, else one findings turn, and one repair turn for a reply that breaks the schema. It judges another
+ * reviewer's findings only once its own review is done: with the native review's report, else in one turn more. Every
+ * turn must stay in the session that read the change.
  */
 async function freshRound(round: FreshRound): Promise<Fresh> {
-	const { cli, harness, context, cwd, opening, earlier, first, responses, contributor } = round;
-	const settles = { first, responses, contributor };
+	const { cli, harness, context, cwd, opening, earlier, responses, contributor } = round;
 	const reviewer = REVIEWERS[harness];
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
+	// What a repair turn's usage counts as.
+	let repairs: Usage["turn"] = "findings";
 	const retryBudget = round.retryBudget ?? { retries: 0 };
 	let failedLimited = false;
 	const captured = new Map<string, Captured>();
-	// A repair counts as findings usage.
 	const step = async (call: () => Turn, name: Usage["turn"] | "repair") => {
 		phase = name;
 		let done: Reply;
@@ -6451,7 +6520,7 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 				if (failed !== undefined && failed !== session && (harness !== "agy" || tokens.length > 0))
 					round.opened?.(failed, tokens, cli.failedCaptured);
 				else if (spent !== undefined && reported(spent))
-					usage.push({ turn: phase === "repair" ? "findings" : phase, ...spent });
+					usage.push({ turn: phase === "repair" ? repairs : phase, ...spent });
 				// Recorded once here, so a cancelled wait never records it again.
 				cli.failed = undefined;
 				cli.failedUsage = undefined;
@@ -6470,44 +6539,77 @@ async function freshRound(round: FreshRound): Promise<Fresh> {
 		if (done.captured) captured.set(done.session, done.captured);
 		if (done.structured === undefined && !done.text?.trim())
 			throw new ReviewFailure(`${harness} ${context.model} ${phase} turn: no review output`);
-		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...done.usage });
+		if (reported(done.usage)) usage.push({ turn: phase === "repair" ? repairs : phase, ...done.usage });
 		return done;
 	};
-	try {
-		let prompt: string;
-		if ("later" in opening) prompt = opening.later;
-		else if (reviewer.review && !round.direct) {
-			await step(() => reviewer.review!(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
-			prompt = reportPrompt(opening.full.head, earlier, first);
-		} else prompt = reviewPrompt(opening.full, "schema");
-		const reply = await step(
+	// One turn that replies in `format`. A reply that breaks it, as from a proxy that ignores it, gets one turn to
+	// reformat; a second failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did
+	// not review the head fails closed, since a reformat would only invent a verdict.
+	const reply = async <T>(
+		prompt: string,
+		format: { required: readonly string[] },
+		parse: (reply: Reply) => T,
+		name: "findings" | "judgment" = "findings",
+	): Promise<T> => {
+		repairs = name;
+		const asked: Context =
+			format === context.schema
+				? context
+				: { ...context, schema: format, schemaFile: saveSchema(dirname(context.schemaFile), format) };
+		const first = await step(
 			() =>
-				session === undefined ? reviewer.ask(context, randomUUID(), prompt) : reviewer.resume(context, session, prompt),
-			"findings",
+				session === undefined ? reviewer.ask(asked, randomUUID(), prompt) : reviewer.resume(asked, session, prompt),
+			name,
 		);
-		// A reply that breaks the schema, as from a proxy that ignores it, gets one turn to reformat; a second
-		// failure throws, saving no round so the head stays eligible for retry. A reviewer that says it did not
-		// review the head fails closed, since a reformat would only invent a verdict.
 		try {
-			return { checked: verdict(reply, earlier.length, settles), session: session!, usage };
+			return parse(first);
 		} catch (error) {
 			if (error instanceof UnreviewedError || !(error instanceof Error)) throw error;
-			const repair = repairPrompt(error.message, context.schema, earlier.length, first);
-			const repairedReply = await step(() => reviewer.resume(context, session!, repair), "repair");
+			const repair = repairPrompt(error.message, format, name === "judgment" ? 0 : earlier.length);
+			const repaired = await step(() => reviewer.resume(asked, session!, repair), "repair");
 			try {
-				return {
-					checked: verdict(repairedReply, earlier.length, settles),
-					session: session!,
-					usage,
-				};
-			} catch (repaired) {
-				if (!(repaired instanceof Error) || repaired instanceof UnreviewedError) throw repaired;
+				return parse(repaired);
+			} catch (again) {
+				if (!(again instanceof Error) || again instanceof UnreviewedError) throw again;
 				throw new ReviewFailure(
 					`${harness} ${context.model} reply broke the schema after a repair turn`,
-					`${repaired.message} after a repair turn (first reply: ${error.message})`,
+					`${again.message} after a repair turn (first reply: ${error.message})`,
 				);
 			}
 		}
+	};
+	const checked = (reply: Reply) => verdict(reply, earlier.length, { responses, contributor });
+	const rulingsOn = (judged: Judged[], reply: Reply) =>
+		parseJudgments(
+			replied(reply, "the reviewer's reply"),
+			judged.map((each) => each.id),
+		);
+	const peers = async (): Promise<Judging | undefined> => {
+		const judged = (await round.judging?.judged) ?? [];
+		return judged.length === 0 ? undefined : { judged, responses: round.judging!.responses, contributor };
+	};
+	const plain = schema(earlier.length, contributor);
+	try {
+		if ("full" in opening && reviewer.review && !round.direct) {
+			await step(() => reviewer.review!(context, randomUUID(), reviewPrompt(opening.full, "native")), "review");
+			const judging = await peers();
+			const prompt = reportPrompt(opening.full.head, earlier, judging);
+			const both = await reply(prompt, judging ? schema(earlier.length, contributor, true) : plain, (reported) => ({
+				checked: checked(reported),
+				rulings: judging ? rulingsOn(judging.judged, reported) : [],
+			}));
+			return { ...both, session: session!, usage };
+		}
+		const found = await reply(
+			"later" in opening ? opening.later : reviewPrompt(opening.full, "schema"),
+			plain,
+			checked,
+		);
+		const judging = await peers();
+		const rulings = judging
+			? await reply(judgePrompt(judging), JUDGE_SCHEMA, (judged) => rulingsOn(judging.judged, judged), "judgment")
+			: [];
+		return { checked: found, rulings, session: session!, usage };
 	} catch (error) {
 		failedLimited = error instanceof ReviewLimitError;
 		if (error instanceof UnreviewedError) error.message = `${harness} ${context.model} ${phase} turn: ${error.message}`;
@@ -6549,34 +6651,56 @@ function matchesSeat(shared: Pick<Shared, "root" | "given" | "base">, seat: Seat
 	);
 }
 
-/** One reviewer's round, running a fresh scoped check when nothing but the head changed. */
+type Settings = Pick<Shared, "root" | "given" | "base" | "change">;
+
+/**
+ * Whether `seat`'s round continues its session, checking only what changed since the last: the same reviewer, base,
+ * instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything else
+ * starts a new review session that audits the whole change under the new rules, model, or base.
+ */
+const continues = (shared: Settings, seat: Seat): boolean =>
+	matchesSeat(shared, seat) && covers(shared.root, seat.session!.rounds.at(-1)!.mergeBase, shared.change.mergeBase);
+
+/** Whether `seat`'s last round of this very change left nothing open, so it stands as this one. */
+function repeats(shared: Settings, seat: Seat): boolean {
+	const previous = seat.session?.rounds.at(-1);
+	return (
+		previous?.head === shared.change.head &&
+		previous.mergeBase === shared.change.mergeBase &&
+		previous.findings.length === 0 &&
+		// A round whose findings another seat has since settled still reports them.
+		(previous.accepted !== undefined || openFindings(seat.session!.last).length === 0) &&
+		seat.session!.given.body === shared.given.body &&
+		continues(shared, seat)
+	);
+}
+
+/**
+ * One reviewer's round, running a fresh scoped check when nothing but the head changed. A level's `second` seat then
+ * judges the first's findings.
+ */
 async function reviewWith(
 	shared: Shared,
 	seat: Seat,
 	responses: string | undefined,
+	second: Second | undefined,
 	retryBudget?: RetryBudget,
 ): Promise<Seated> {
 	const { root, change, given, rules } = shared;
-	const { reviewer: picked, session: stored, first, seat: role } = seat;
+	const { reviewer: picked, session: stored, settles, seat: role } = seat;
 	const harness = picked.harness;
 	const previous = stored?.rounds.at(-1);
-	const earlier = previous?.findings ?? [];
-	// Responses answer findings by number; a reviewer with none of its own would read others' as its own.
+	const earlier = settles.map((each) => each.finding);
+	// Responses answer the findings the round settles. A second reviewer sees them only when it judges, since they may
+	// quote the first's findings.
 	const answered = earlier.length > 0 ? responses : undefined;
-	// A round checks only what changed since the last one when nothing but the head changed: the same reviewer, base,
-	// instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything
-	// else starts a new review session that audits the whole change under the new rules, model, or base.
 	const last = stored?.last;
-	const same = matchesSeat(shared, seat) && covers(root, previous!.mergeBase, change.mergeBase);
-	if (
-		same &&
-		previous!.head === change.head &&
-		previous!.mergeBase === change.mergeBase &&
-		earlier.length === 0 &&
-		stored!.given.body === given.body
-	) {
+	const same = continues(shared, seat);
+	const repeated = earlier.length === 0 && repeats(shared, seat);
+	// The first seat waits for this one before the round that gives it anything to judge.
+	if (repeated) shared.ready().catch(() => {});
+	if (repeated && ((await second?.judged) ?? []).length === 0) {
 		const { size, from: sizeFrom } = shared.sized;
-		shared.ready().catch(() => {});
 		// The same model and effort reviewed this head, so the repeat covers it at this run's level, which a resize
 		// may have raised; `--accept` checks each round's level.
 		const { alone: _, ...kept } = stored!.rounds.at(-1)!;
@@ -6639,8 +6763,8 @@ async function reviewWith(
 			rules,
 			diff,
 			earlier,
-			first,
 			responses: answered,
+			own: second?.own,
 			past: shared.past,
 			contributor: shared.contributor,
 			quest: shared.quest,
@@ -6678,8 +6802,8 @@ async function reviewWith(
 			cwd: root,
 			opening,
 			earlier,
-			first,
 			responses: answered,
+			...(second && { judging: { judged: second.judged, responses } }),
 			contributor: shared.contributor !== null,
 			opened: (id, tokens, captured) =>
 				shared.queued({
@@ -6705,15 +6829,30 @@ async function reviewWith(
 	} finally {
 		rmSync(readable, { recursive: true, force: true });
 	}
-	const { checked, session: sessionId, usage } = ran;
+	const { checked, rulings, session: sessionId, usage } = ran;
 	const { score, rationale, recommendation, findings: all, earlier: answers, decisions, securityPass } = checked;
+	const self: SeatId = { reviewer: harness, ...(role && { seat: role }) };
+	// The seat a finding this round settles is credited to, unless it is this one.
+	const credit = ({ finding, session }: Open) => {
+		const raised = finding.raised ?? {
+			reviewer: session.reviewer,
+			...(session.seat && { seat: session.seat }),
+		};
+		return sameSeat(raised, self) ? {} : { raised };
+	};
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
-	const found = all.filter((finding) => finding.severity !== "low");
+	const found = all
+		.filter((finding) => finding.severity !== "low")
+		.map((finding) =>
+			finding.carries === undefined ? finding : { ...finding, ...credit(settles[finding.carries - 1]!) },
+		);
 	const notes = all.filter((finding) => finding.severity === "low");
 	// Each carried finding stands for the posted copy of the one it carries until a post stores it.
-	const held = found.map((finding) =>
-		finding.carries === undefined || stored === undefined ? null : copyOf(stored, finding.carries - first),
-	);
+	const held = found.map(({ carries }) => {
+		if (carries === undefined) return null;
+		const { session, index } = settles[carries - 1]!;
+		return copyOf(session, index);
+	});
 
 	const rounds: Session["rounds"] = [
 		...(same ? stored!.rounds : []),
@@ -6748,37 +6887,36 @@ async function reviewWith(
 		...(decisions.length > 0 && { decisions }),
 		...(securityPass && { securityPass }),
 		earlier:
-			previous === undefined
+			previous === undefined && settles.length === 0
 				? null
 				: {
-						head: previous.head,
+						head: previous?.head ?? settles[0]!.session.last.head,
 						findings: answers
 							.sort((a, b) => a.finding - b.finding)
-							.map(({ finding, disposition, reason }) => ({
-								...earlier[finding - first]!,
-								number: finding,
-								disposition,
-								reason,
-							})),
+							.map(({ finding, disposition, reason }) => {
+								const open = settles[finding - 1]!;
+								const { raised: _, ...raw } = open.finding;
+								return { ...raw, ...credit(open), number: finding, disposition, reason };
+							}),
 					},
 		unchanged: false,
 	};
-	const writer: PostedDispute[] = [];
-	if (last) {
-		const open = openIndexed(last);
-		for (const { finding, refutation, reason } of answers) {
-			if (refutation === null) continue;
-			writer.push({
-				...disputedFinding(last, open[finding - first]!.index + 1),
+	const writer = answers.flatMap(({ finding, refutation, reason }): PostedDispute[] => {
+		if (refutation === null) return [];
+		const { session, index } = settles[finding - 1]!;
+		return [
+			{
+				...disputedFinding(session.last, rawIndex(session, index) + 1),
 				writer: { refutation, reviewerReply: reason },
 				peer: null,
 				ruling: null,
-			});
-		}
-	}
+			},
+		];
+	});
 	return {
 		writer,
 		round,
+		...(rulings.length > 0 && { rulings }),
 		session: {
 			reviewer: harness,
 			...(role && { seat: role }),
@@ -6878,6 +7016,7 @@ export function roundLines({
 	accepted,
 	acceptedBy,
 	tiebreak,
+	unneeded,
 	decisions = [],
 }: Reviewed): string[] {
 	const lines = [
@@ -6887,7 +7026,13 @@ export function roundLines({
 		// Held when an earlier head of the branch reviewed higher than this one's size.
 		`level ${level}${sized.size === level ? "" : " held"}`,
 		...skipped.map((skip) => `skipped ${skipLine(skip)}`),
+		...(unneeded
+			? [
+					`not needed ${unneeded.harness} ${unneeded.model} ${unneeded.effort} ${unneeded.seat} (codex left no finding open)`,
+				]
+			: []),
 	];
+	const raisedBy = ({ raised }: Finding) => (raised ? ` (raised by ${seatKey(raised)})` : "");
 	let number = 0;
 	for (const round of rounds) {
 		// An unchanged reviewer has no outstanding responses, even when another seat has new findings.
@@ -6922,7 +7067,7 @@ export function roundLines({
 					: "";
 			lines.push(
 				"",
-				`${settled ? "-" : `${++number}.`} ${finding.severity} ${located(finding)} ${finding.title}${settled}`,
+				`${settled ? "-" : `${++number}.`} ${finding.severity} ${located(finding)} ${finding.title}${settled}${raisedBy(finding)}`,
 				...finding.body.split("\n").map((l) => `  ${l}`),
 			);
 		}
@@ -6935,7 +7080,7 @@ export function roundLines({
 		for (const finding of settled) {
 			lines.push(
 				"",
-				`${finding.number}. ${finding.disposition} ${finding.severity} ${located(finding)} ${finding.title}`,
+				`${finding.number}. ${finding.disposition} ${finding.severity} ${located(finding)} ${finding.title}${raisedBy(finding)}`,
 				`  ${finding.reason.replace(/\s+/g, " ").trim()}`,
 			);
 		}
@@ -6953,20 +7098,15 @@ export function roundLines({
 }
 
 /**
- * The cross-check and tiebreaker's report: each seat's cross-check, the tiebreaker that ruled and those passed over,
- * then each ruling on a disputed finding, by where it is.
+ * The second reviewer's and tiebreaker's report: how many findings it judged each way, the tiebreaker that ruled and
+ * those passed over, then each ruling on a disputed finding, or that none ruled, by where it is.
  */
 function tiebreakLines(tiebreak: Tiebreak): string[] {
+	const { judged } = tiebreak;
 	return [
-		...tiebreak.checks.flatMap((check) =>
-			check === null
-				? []
-				: [
-						check.failed === undefined
-							? `crosscheck ${check.harness} ${check.model} ${check.effort} agreed ${check.agreed} refuted ${check.refuted}`
-							: `crosscheck ${check.harness} ${check.model} ${check.effort} failed ${flat(check.failed)}`,
-					],
-		),
+		...(judged
+			? [`judged ${judged.harness} ${judged.model} ${judged.effort} agreed ${judged.agreed} refuted ${judged.refuted}`]
+			: []),
 		...tiebreak.skipped.map((skip) => `skipped tiebreaker ${skipLine(skip)}`),
 		...(tiebreak.advisor === null
 			? []
@@ -6978,6 +7118,11 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 			`ruling ${each.verdict}${each.irreversible ? " irreversible" : ""}${each.closed ? " closed" : ""} ${each.severity} ${located(each)} ${each.title}`,
 			`  refutation: ${flat(each.refutation)}`,
 			`  ruling: ${flat(each.reason)}`,
+		]),
+		...(tiebreak.unruled ?? []).flatMap((each) => [
+			"",
+			`disputed ${each.severity} ${located(each)} ${each.title}`,
+			`  refutation: ${flat(each.refutation)}`,
 		]),
 		...(tiebreak.rationale ? ["", `rationale ${flat(tiebreak.rationale)}`] : []),
 		...(tiebreak.steps.length > 0

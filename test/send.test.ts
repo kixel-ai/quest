@@ -3505,7 +3505,7 @@ test("--resend-missing sends what the store never received, each once and in the
 		session("writer", "quest/m0/a", { ...at, files: [quote] }),
 		session("agent", "quest/m0/a", { ...at, parent: "writer", files: [quote] }),
 		session("reviewer", "quest/m0/a", { ...codex, files: [headless("codex", PROMPT)] }),
-		session("crosscheck", "quest/m0/a", { ...at, files: [headless("claude", PROMPT)] }),
+		session("tiebreaker", "quest/m0/a", { ...at, files: [headless("claude", PROMPT)] }),
 		session("script", "quest/m0/a", { ...codex, files: [headless("codex", "Reply ok.")] }),
 		session("gone", "quest/m0/a", { ...at, files: [join(tempDir(), "gone.jsonl")] }),
 		// Its deleted checkout left nothing naming a repository, so the count must not read as complete.
@@ -3546,8 +3546,8 @@ test("--resend-missing sends what the store never received, each once and in the
 	const records = pass.bodies.flatMap((body) => body.records);
 	expect(records.map((r) => [r.session, r.role, r.pulls]).sort()).toEqual([
 		["agent", "implementing", [7]],
-		["crosscheck", "advising", [7]],
 		["reviewer", "reviewing", [7]],
+		["tiebreaker", "advising", [7]],
 		["writer", "implementing", [7]],
 	]);
 	expect(pending(env)).toEqual([]);

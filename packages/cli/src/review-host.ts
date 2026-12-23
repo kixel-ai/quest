@@ -190,7 +190,6 @@ export async function reviewRange(options: RangeOptions, env: NodeJS.ProcessEnv)
 				full: { base, mergeBase, head, empty, diff, rules, earlier: [] },
 			},
 			earlier: [],
-			first: 1,
 		});
 		const { score, rationale, recommendation, findings: all } = checked;
 		return {

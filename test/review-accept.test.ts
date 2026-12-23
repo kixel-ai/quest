@@ -18,6 +18,7 @@ import {
 	reviewPrompt,
 	type Settled,
 	savedReview,
+	schema,
 	sessionFile,
 	type Tally,
 	tallied,
@@ -327,7 +328,8 @@ fakes("a malformed reply gets one schema-only repair turn in the same session", 
 	const codex = await quest("--root", other.repo, "review", "--harness", "codex");
 	expect(codex.code, codex.stderr).toBe(0);
 	const repair = other.calls().at(-1)!;
-	expect(repair.argv.slice(-2)).toEqual(["thread-1", "-"]);
+	const [, thread] = codex.stdout.match(/^session (\S+)$/m)!;
+	expect(repair.argv.slice(-2)).toEqual([thread!, "-"]);
 	stubEnv("FAKE_REPAIR_SESSION", "different-thread");
 	const lost = await quest("--root", other.repo, "review", "--harness", "codex", "--new");
 	expect(lost.code).toBe(1);
@@ -498,18 +500,29 @@ test("the next step follows the checkpoint across seat session resets", () => {
 	expect(nextStep([{ ...open, findings: [], notes: open.findings }], false)).toStartWith("next done: no finding holds");
 });
 
-fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
+fakes("a lone run is refused while another reviewer's findings are open, which the level's run settles", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Checked.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	stubEnv("FAKE_REPLY", undefined);
 	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];
 	expect((await quest("--root", s.repo, "review", ...claude)).code).toBe(0);
-	const held = await quest("--root", s.repo, "review");
+	const held = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(held.code).toBe(2);
 	expect(held.stderr).toContain(
-		"claude still has findings to settle on this branch; settle them in a run of --harness claude, adding --model or --exclude-model when its level's model is avoided, with --responses",
+		"claude still has findings to settle on this branch; settle them in a run of the level's reviewers, without --harness, or of that reviewer with --harness, with --responses, or pass --new to drop them",
 	);
+	// The level's first seat settles whatever any run left open.
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Checked.", findings: [] }));
+	const settled = await quest(
+		...["--root", s.repo, "review", "--json", "--responses", join(s.repo, ".tmp", "responses.md")],
+	);
+	expect(settled.code, settled.stderr).toBe(0);
+	expect(JSON.parse(settled.stdout).rounds[0]).toMatchObject({
+		reviewer: "codex",
+		earlier: { findings: [{ number: 1, disposition: "fixed", raised: { reviewer: "claude" } }] },
+	});
 });
 
 test("saved sessions are read only in the current format, or refused naming --new", async () => {
@@ -615,10 +628,7 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	// The size pick's next run resumes its kept session on the new head.
 	const picked = await quest("--root", s.repo, "review", "--json");
 	expect(picked.code, picked.stderr).toBe(0);
-	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([
-		["codex", 2],
-		["claude", 2],
-	]);
+	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([["codex", 2]]);
 });
 
 fakes("a default review replaces a saved Sol seat with Astra and settles its findings", async () => {
@@ -636,8 +646,8 @@ fakes("a default review replaces a saved Sol seat with Astra and settles its fin
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
-		["codex", "medium", 1, [1]],
-		["claude", "high", 2, [2]],
+		["codex", "medium", 1, [1, 2]],
+		["claude", "high", 2, []],
 	]);
 	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.3-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
@@ -680,21 +690,18 @@ test("a tally counts each finding once, by who raised it, through every round", 
 		unchanged: false,
 	} satisfies Omit<Round, "reviewer" | "round" | "findings">;
 	const [a, b, c] = [finding("high", "a"), finding("medium", "b"), finding("low", "c")];
-	const first = tallied([], [{ round: { ...base, reviewer: "codex", round: 1, findings: [a, b, c] } }]);
+	const first = tallied([], [{ ...base, reviewer: "codex", round: 1, findings: [a, b, c] }]);
 	// A kept-open finding is reported again, and its new severity replaces its old one.
 	const second = tallied(first, [
 		{
-			round: {
-				...base,
-				reviewer: "codex",
-				round: 2,
-				findings: [{ ...b, severity: "high" }],
-				earlier: {
-					head: base.head,
-					findings: [settled(a, "fixed", 1), settled(b, "open", 2), settled(c, "refuted", 3)],
-				},
+			...base,
+			reviewer: "codex",
+			round: 2,
+			findings: [{ ...b, severity: "high" }],
+			earlier: {
+				head: base.head,
+				findings: [settled(a, "fixed", 1), settled(b, "open", 2), settled(c, "refuted", 3)],
 			},
-			settles: { reviewer: "codex" },
 		},
 	]);
 	expect(second).toEqual([
@@ -712,36 +719,32 @@ test("a tally counts each finding once, by who raised it, through every round", 
 		},
 	]);
 	expect(first[0]!.rounds).toBe(1);
-	// A round that repeats the last one counts nothing; a replacing reviewer takes over what it keeps open.
+	// A round that repeats the last one counts nothing; what another reviewer keeps open stays its raiser's.
+	const raised = { reviewer: "codex" } as const;
 	const third = tallied(second, [
-		{ round: { ...base, reviewer: "codex", round: 2, findings: [], unchanged: true } },
+		{ ...base, reviewer: "codex", round: 2, findings: [], unchanged: true },
 		{
-			round: {
-				...base,
-				reviewer: "claude",
-				round: 1,
-				findings: [{ ...b, severity: "high" }],
-				earlier: { head: base.head, findings: [settled({ ...b, severity: "high" }, "open", 1)] },
-			},
-			settles: { reviewer: "codex" },
+			...base,
+			reviewer: "claude",
+			round: 1,
+			findings: [a, { ...b, severity: "medium", raised }],
+			earlier: { head: base.head, findings: [{ ...settled({ ...b, severity: "high" }, "open", 1), raised }] },
 		},
 	]);
-	expect(third.map((t) => [t.reviewer, t.rounds, t.findings, t.fixed, t.refuted])).toEqual([
-		["codex", 2, { high: 1, medium: 0, low: 1 }, 1, 1],
-		["claude", 1, { high: 1, medium: 0, low: 0 }, 0, 0],
+	expect(third.map((t) => [t.reviewer, t.rounds, t.findings, t.first, t.fixed, t.refuted])).toEqual([
+		["codex", 2, { high: 1, medium: 1, low: 1 }, { high: 1, medium: 1, low: 1 }, 1, 1],
+		["claude", 1, { high: 1, medium: 0, low: 0 }, { high: 1, medium: 0, low: 0 }, 0, 0],
 	]);
 	expect(() =>
 		tallied(
 			[],
 			[
 				{
-					round: {
-						...base,
-						reviewer: "claude",
-						round: 1,
-						findings: [],
-						earlier: { head: base.head, findings: [settled(a, "fixed", 1)] },
-					},
+					...base,
+					reviewer: "claude",
+					round: 1,
+					findings: [],
+					earlier: { head: base.head, findings: [{ ...settled(a, "fixed", 1), raised }] },
 				},
 			],
 		),
@@ -849,7 +852,7 @@ test("report and repair prompts confirm the prior review turn instead of contrad
 	const head = "a".repeat(40);
 	const base = "b".repeat(40);
 	const report = reportPrompt(head);
-	const repair = repairPrompt("is not JSON", { type: "object" }, 0);
+	const repair = repairPrompt("is not JSON", schema(0), 0);
 	for (const prompt of [report, repair]) {
 		expect(prompt).toContain("Read no files");
 		expect(prompt).toContain("Set `reviewed` to true only if your prior review turn above actually read and reviewed");
