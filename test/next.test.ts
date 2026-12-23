@@ -470,13 +470,16 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 	// Planned together, so the quest tree is read once.
 	const states: PullState[] = [];
 	const landable: boolean[] = [];
+	const bodies = ["", `## Waiting\n\n${DECISION}\n`, "## Review\n\n- pick: a\n"];
+	// Each body parsed once: parsing one per state took most of the test's CPU.
+	const waits = new Map(bodies.map((body) => [body, handBackWaits(body)]));
 	for (const at of product({
 		author: ["writer", "bot", "stranger"],
 		mergeable: ["mergeable", "conflicting", "unknown"],
 		failing: [null, "CI", "quest review"],
 		record: ["current", "no local reviewer", "diff-identical", "stale", "unknown", null],
 		decisions: ["clear", "pending"],
-		body: ["", `## Waiting\n\n${DECISION}\n`, "## Review\n\n- pick: a\n"],
+		body: bodies,
 		unsure: [0, 1],
 		reason: ["actionable", "held", "abandoned", "locked"],
 		blocker: [null, "pending", "signal", "queued"],
@@ -496,6 +499,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 						: { state: at.record, head: OLD, localReview: true },
 			decisions: at.decisions,
 			body: at.body,
+			waits: waits.get(at.body)!,
 			afkUnsure: at.unsure,
 			idleReason: at.reason,
 			holds: at.reason === "held" || at.reason === "abandoned" ? [hold] : [],
