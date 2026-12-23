@@ -767,6 +767,11 @@ LEFT JOIN rounds AS r ON (r.id, r.unresolved, r.number, r.harness, r.session, r.
 LEFT JOIN seats AS s ON (s.id, s.unresolved, s.number, s.seat, s.github_id) = (r.id, r.unresolved, r.number, r.seat, r.github_id)
 COMMENT 'Each posted finding (notes apart) by resolved repository ID (`id`, else its name as `unresolved`) with its effective outcome, '''' while open; `carried_round` and `carried_finding` name the later round''s finding that kept it open, null where none did; `repository` is the name its latest copy was posted under';
 
+-- Apart from v_repositories, whose name resolution would otherwise be planned again by every view that filters on this.
+CREATE OR REPLACE VIEW v_archived_repositories AS
+SELECT repository_id FROM app_repositories FINAL GROUP BY repository_id HAVING argMax(archived, (admitted, at))
+COMMENT 'Each repository ID GitHub had archived when last listed';
+
 -- An ID whose latest name now resolves to another, as when it was deleted or renamed unseen and the other took the name
 -- (and maybe renamed again, which leaves GitHub redirecting it there), shows marked with its ID, so neither's rows ever
 -- appear as the other's. A marked name holds a space, which no GitHub name can, and views give it no link.
@@ -775,9 +780,7 @@ WITH (SELECT mapFromArrays(groupArray(name), groupArray(repository_id)) FROM v_n
 SELECT n.repository_id AS repository_id, n.name AS name,
 	if(holders[n.name] IN (0, n.repository_id), n.name, concat(n.name, ' (id ', toString(n.repository_id), ')')) AS shown,
 	n.repository_id IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted) AS admitted,
-	n.repository_id IN (
-		SELECT repository_id FROM app_repositories FINAL GROUP BY repository_id HAVING argMax(archived, (admitted, at))
-	) AS archived
+	n.repository_id IN (SELECT repository_id FROM v_archived_repositories) AS archived
 FROM (
 	SELECT repository_id, argMax(name, at) AS name FROM repository_names FINAL GROUP BY repository_id
 ) AS n
@@ -1131,7 +1134,7 @@ daily AS (
 	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen,
 		toDate(pushed_at) AS day, argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
 	FROM quest_trees FINAL
-	WHERE repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
+	WHERE repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
 	GROUP BY repository_id, unresolved, day
 ),
 counts AS (
@@ -1513,7 +1516,7 @@ LEFT JOIN (
 ) AS r ON r.id = p.repository_id AND r.unresolved = if(p.repository_id = 0, p.repository, '')
 	AND r.number = p.number AND r.head = p.head_sha
 WHERE p.state = 'open'
-	AND p.repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
+	AND p.repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
 	AND (p.repository_id, if(p.repository_id = 0, p.repository, ''), p.base, p.number, p.head_sha) NOT IN (
 		SELECT repository_id, if(repository_id = 0, repository, ''), base, number, candidate FROM queue_landings FINAL
 	)
@@ -1594,7 +1597,7 @@ INNER JOIN latest AS l ON q.repository_id = l.repository_id AND if(q.repository_
 	AND q.commit = l.commit AND q.pushed_at = l.at
 LEFT JOIN v_claims AS c ON c.repository_id = q.repository_id
 	AND c.unresolved = if(q.repository_id = 0, q.repository, '') AND c.quest = q.path
-WHERE q.repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
+WHERE q.repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
 COMMENT 'Current quests per unarchived repository (latest main snapshot), by repository ID under its current name';
 
 -- Each priced session with its size for spend: its coordinator-routed size where `quest records route` recorded one
@@ -1829,7 +1832,7 @@ past AS (
 		argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
 	FROM quest_trees FINAL
 	WHERE pushed_at <= now64(3) - INTERVAL 7 DAY
-		AND repository_id NOT IN (SELECT repository_id FROM v_repositories WHERE archived)
+		AND repository_id NOT IN (SELECT repository_id FROM v_archived_repositories)
 	GROUP BY repository_id, unresolved
 ),
 before AS (
