@@ -80,10 +80,19 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   token-max could not read every transcript line. Like token costs, waits count only
   those that ended since the window's start. A wait crossing the window's
   start counts from that instant.
-- `turns` lists intervals with a recorded start and end, from Codex task
-  events or Claude Code prompts and completed stop hooks. ClickHouse measures active time
-  within those intervals, excluding timed waits. It counts overlapping waits once in the total and reports
-  time outside measured turns and waits as unknown.
+- `turns` lists each turn's start and end, from Codex task events, Claude Code
+  prompts and completed stop hooks, or Antigravity's steps. A turn with no
+  recorded completion, as in a Claude sub-agent, a headless run, or a killed
+  process, ends at its last recorded activity. ClickHouse measures active time within those intervals, excluding
+  timed waits, and counts overlapping waits once in the total. Time between turns
+  that no wait covers is `idle_ms`, and time before the first turn or after the
+  last is `unknown_ms`, as is the turns' own time when `waits` is null, as for
+  Antigravity, whose waits name no session. Rows from before `idle_ms` hold it null and count idle time as unknown.
+- `emptyPolls` counts the responses that only polled a background command and
+  saw nothing new, with their input tokens, cache reads included: a Codex
+  `write_stdin` of no characters, or a Claude Code `Read`, `cat`, `head`, or
+  `tail` of a running task's output file, slept before or not, that came back blank or
+  unchanged.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
   asked to start, when it was `admitted` (null when it ended queued), when it
   ended, and the CPU milliseconds its command used, read from its systemd
@@ -267,7 +276,9 @@ flush also posts the `host-runs/` (gated command runs and agent admission waits)
 and `cache-savings/` entries logged since the last to `/ingest/host-metrics`, as
 `HostMetricsUpload` in `packages/core/src/host-metrics.ts` defines, with
 only the `spec` fields Node reports on every OS and no rollups or cache scrapes,
-which only an older `quest` sent. Each entry's `repository` is kept only when the
+which only an older `quest` sent. Only `quest test` logs cache savings, so a
+host whose recipes run Cargo or Bun directly, as some do on Windows without
+Nix, reports gate runs and no savings. Each entry's `repository` is kept only when the
 ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
 and nulled otherwise, or for every entry when that list cannot be read. Cache savings include each unit’s cache lookup
 time and SHA-256 key (which hashes keyed variables by value) and, for units
@@ -416,7 +427,7 @@ repository's latest quest tree), `v_claims` (each quest's live claim),
 GitHub or landed by the trusted merge queue, with the head the queue tested),
 `v_pr_review_coverage` (which landed head a passing review names),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
-`v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
+`v_pr_benchmark` (tokens, observed CPU, measured, idle, and unknown time, and risk
 for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_review_scores` (weekly scores by seat, model and effort with distinct mature PRs
 and 7-day escapes per score), `v_model_cells` (cost, review rounds, first-round findings, and 7-day
@@ -447,9 +458,9 @@ Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Wit
 dashboard is disabled. Cloudflare Access protects the page, assets and named read-only reports.
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
 
-`GET /api/health` answers 503 while any of its checks degrades. `reviewSessions` lists the repositories whose review rounds of the last day name sessions the store lacks once the heartbeat staleness threshold has passed, and degrades when more than half of a repository's are missing, from more than one host. `workflowRedStreaks` never degrades: its `status` is `red` while it lists any streak. It lists each workflow of an admitted, unarchived repository whose latest completed `push` runs on the default branch, or `schedule` runs, failed, longest red first. Two consecutive failures make a streak, or one for a workflow named for a release or deploy. Cancelled and skipped runs neither count nor end it, a green run or rerun does, and a workflow with no completed run in 30 days drops out. Each streak lists its repository's open `red/` quests, which may be about something else. `runawaySessions` never degrades: it lists the last hour's sessions costing at least both their role's p98 over the prior 28 days (`thresholds.roles`) and the p98 across roles over the prior 7 (`thresholds.costUsd`). `thresholdUsd` is the higher of the two. Below 50 sessions a `costUsd` is null and flags none: that role's, or every role's when it is the shared one.
+`GET /api/health` answers 503 while any of its checks degrades. `reviewSessions` lists the repositories whose review rounds of the last day name sessions the store lacks once the heartbeat staleness threshold has passed, and degrades when more than half of a repository's are missing, from more than one host. `workflowRedStreaks` never degrades: its `status` is `red` while it lists any streak. It lists each workflow of an admitted, unarchived repository whose latest completed `push` runs on the default branch, or `schedule` runs, failed, longest red first. Two consecutive failures make a streak, or one for a workflow named for a release or deploy. Cancelled and skipped runs neither count nor end it, a green run or rerun does, and a workflow with no completed run in 30 days drops out. Each streak lists its repository's open `red/` quests, which may be about something else. `runawaySessions` never degrades: it lists the last hour's sessions costing at least both their role's p98 over the prior 28 days (`thresholds.roles`) and the p98 across roles over the prior 7 (`thresholds.costUsd`). `thresholdUsd` is the higher of the two. Below 50 sessions a `costUsd` is null and flags none: that role's, or every role's when it is the shared one. `unpricedModels` never degrades either: it counts the last 24 hours' sessions of each model the price catalog lacks, whose cost reads $0.
 
-Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, cache hit, and red workflow detectors alongside model throughput, CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
+Overview (`#attention`) surfaces active regressions and alerts (sharing `/api/health`'s spend spike, runaway session, escape-rate, cache hit, unpriced model, and red workflow detectors alongside model throughput, CI failures, queue stalls/drops, expected host outages, and telemetry gaps), a 6-panel Grafana-style trend grid (7D / 14D / 28D), and an actionable backlog strip/table of untriaged issues and open PRs.
 Backlog (`#projects`) lists repositories by actionable untriaged issue and PR counts (with `#projects/owner/repo` trend drill-downs and lagging upstream releases). Drafts count first; Merging includes GitHub auto-merge, GitHub's native queue, and candidates in a fresh Quest poll; Ready covers the remaining open PRs. After the initial GraphQL seed, signed enqueue and dequeue deliveries update native membership without API calls.
 
 Spend & Quality (`#models/spend`, `#models/quality`, `#models/health`; `#models/experiments` redirects to `#models/health`) tracks consolidated spend trends, active runaway sessions, highest-spend open PRs, escape-rate trends, model throughput, and A/B experiment readouts, ended ones included. System (`#system/ci`, `#system/caches`, `#system/fleet`, `#system/sources`) tracks CI/queue trends and backlogs, red workflows, cache hit rates, host health and GitHub limits, and telemetry stream freshness.

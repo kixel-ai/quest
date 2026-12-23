@@ -12,7 +12,10 @@ export interface TranscriptFacts {
 	skills: string[];
 	/** Each question from ask to answer or dismissal, epoch ms. Only blocking questions are timed waits. */
 	questions: (Interval & { blocking: boolean })[];
-	/** Turns with both a prompt or start event and a matching completion, epoch ms. */
+	/**
+	 * Turns from a prompt or start event to its completion, epoch ms. A turn with no recorded completion, as in a
+	 * Claude sub-agent, a headless run, or a killed process, ends at its last recorded activity.
+	 */
 	turns: Interval[];
 	/** Whether the session delegated work to a child via `delegate_task`. */
 	delegated: boolean;
@@ -20,7 +23,7 @@ export interface TranscriptFacts {
 	prRefs: string[];
 	/** Workflow commands are weaker role evidence than loaded skills. */
 	commands: ("start" | "iterate" | "review" | "ready")[];
-	/** Empty Codex write_stdin responses and their per-response input token usage. */
+	/** Responses that only polled a background command and saw nothing new, and their input tokens, cache reads included. */
 	emptyPolls?: { turns: number; tokens: number };
 }
 
@@ -43,7 +46,7 @@ export function transcriptFacts(harness: string, files: string[], window?: Usage
 	const facts: TranscriptFacts = { prRefs: [], commands: [], skills: [], questions: [], turns: [], delegated: false };
 	const charged = new Set<string>();
 	for (const path of files) {
-		if (harness === "claude") readClaude(path, facts);
+		if (harness === "claude") readClaude(path, facts, charged, window);
 		else if (harness === "codex") readCodex(path, facts, charged, window);
 		else if (harness === "agy") readAgy(path, facts);
 		else throw new Error(`quest cannot read a ${harness} transcript`);
@@ -79,17 +82,52 @@ function addQuestCommand(facts: TranscriptFacts, [action, ...args]: string[]) {
 	if (action !== "review") facts.commands.push(action);
 }
 
-function readClaude(path: string, facts: TranscriptFacts): void {
+/** The background command whose output file a Claude tool call only looked at, sleeping first or not, else undefined. */
+function claudePoll({ name, input }: Record<string, unknown>): string | undefined {
+	const { command, file_path } = (input ?? {}) as { command?: unknown; file_path?: unknown };
+	const words =
+		name === "Read"
+			? [file_path]
+			: name === "Bash" && typeof command === "string" && command.includes(".output")
+				? simpleCommands(command).flatMap(({ argv: [program, ...args] }) =>
+						program === "sleep" ? [] : ["cat", "head", "tail"].includes(program ?? "") ? args : [undefined],
+					)
+				: [undefined];
+	if (words.some((word) => typeof word !== "string")) return;
+	const files = (words as string[]).filter((word) => !/^(?:-.*|[+-]?\d+)$/.test(word));
+	return files.length === 1 ? /[\\/]tasks[\\/](\w+)\.output$/.exec(files[0]!)?.[1] : undefined;
+}
+
+/** What Claude Code shows for a command that printed nothing and for an empty file. */
+const CLAUDE_BLANK =
+	/^(?:|\(Bash completed with no output\)|<system-reminder>[^<]*contents are empty\.<\/system-reminder>)$/;
+
+function readClaude(path: string, facts: TranscriptFacts, charged: Set<string>, window?: UsageWindow): void {
 	const asked = new Map<string, number>();
 	let turn: number | undefined;
+	/** When the open turn last recorded a response or a tool's result. */
+	let active: number | undefined;
+	/** Whether the latest activity was a response calling no tool, after which only a prompt resumes the session. */
+	let rested = false;
 	let stopBlocked = false;
+	const endTurn = (end: number | undefined) => {
+		completeTurn(facts, turn, end);
+		turn = undefined;
+		active = undefined;
+	};
+	/** Each response's tokens, and its tool calls not yet known to be empty polls. One line holds one of its blocks. */
+	const responses = new Map<string, { tokens: number; calls: Set<string> }>();
+	const polls = new Map<string, { response: string; task: string }>();
+	/** What each background command's last look showed. */
+	const shown = new Map<string, string>();
 	eachLine(path, (line, complete) => {
 		const ask = line.includes('"AskUserQuestion"');
 		const delegate = line.includes("delegate_task");
 		const user = /"type"\s*:\s*"user"/.test(line);
 		const stop = line.includes('"stop_hook_summary"');
+		const assistant = /"type"\s*:\s*"assistant"/.test(line);
 		const prior = ask || delegate || line.includes("Base directory for this skill") || line.includes('"tool_use_id"');
-		if (!user && !stop && !prior) return;
+		if (!user && !stop && !assistant && !prior) return;
 		const record = parseLine(
 			path,
 			line,
@@ -97,16 +135,14 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 			prior
 				? undefined
 				: () => {
-						turn = undefined;
+						if (!user && !stop) return;
+						endTurn(active);
 						stopBlocked = false;
 					},
 		);
 		if (!record) return;
 		if (record.type === "system" && record.subtype === "stop_hook_summary") {
-			if (!stopBlocked) {
-				completeTurn(facts, turn, timestamp(record));
-				turn = undefined;
-			}
+			if (!stopBlocked) endTurn(timestamp(record));
 			stopBlocked = false;
 			return;
 		}
@@ -124,7 +160,8 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 			stopBlocked = true;
 		if (
 			record.type === "user" &&
-			!record.isMeta &&
+			// A sub-agent's prompts are marked meta, as are the notes between its calls.
+			(!record.isMeta || (record.isSidechain && (turn === undefined || rested) && typeof content === "string")) &&
 			!record.isCompactSummary &&
 			!record.isVisibleInTranscriptOnly &&
 			!record.queueTranscriptOnly
@@ -135,6 +172,7 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 			) {
 				const first = typeof content === "string" ? content : content[0]?.text;
 				// A new prompt after a missing stop starts a new interval. Queue-only entries never start one.
+				endTurn(active);
 				turn =
 					record.interruptedByShutdown ||
 					(typeof first === "string" && first.startsWith("[Request interrupted by user"))
@@ -144,7 +182,35 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 			}
 		}
 		if (!Array.isArray(content)) return;
+		if (record.type === "assistant" || content.some((b) => b?.type === "tool_result")) {
+			active = timestamp(record);
+			rested = record.type === "assistant" && content.every((b) => b?.type !== "tool_use");
+		}
+		const response = record.type === "assistant" ? claudeUsage(record, window) : undefined;
+		if (response && !charged.has(response.id)) {
+			facts.emptyPolls ??= { turns: 0, tokens: 0 };
+			if (!responses.has(response.id)) responses.set(response.id, { tokens: response.tokens, calls: new Set() });
+			for (const block of content as Record<string, unknown>[]) {
+				if (block?.type !== "tool_use") continue;
+				responses.get(response.id)!.calls.add(String(block.id));
+				const task = claudePoll(block);
+				if (task !== undefined) polls.set(String(block.id), { response: response.id, task });
+			}
+		}
 		for (const block of content as Record<string, unknown>[]) {
+			const poll = block?.type === "tool_result" ? polls.get(String(block.tool_use_id)) : undefined;
+			if (poll) {
+				const parts = Array.isArray(block.content) ? block.content : [{ text: block.content }];
+				const text = parts
+					.map((part) => String(part?.text ?? ""))
+					.join("")
+					.trim();
+				// A finished command's log is reread, not polled.
+				const empty =
+					!/\[exited with code -?\d+\]$/.test(text) && (CLAUDE_BLANK.test(text) || shown.get(poll.task) === text);
+				shown.set(poll.task, text);
+				if (empty && !block.is_error) responses.get(poll.response)!.calls.delete(String(block.tool_use_id));
+			}
 			if (record.type === "assistant" && block?.type === "tool_use" && block.name === "AskUserQuestion")
 				asked.set(String(block.id), time(record, path));
 			else if (record.type === "assistant" && block?.type === "tool_use" && isDelegateTool(block.name))
@@ -157,10 +223,29 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 			}
 		}
 	});
+	endTurn(active);
+	const polled = new Set([...polls.values()].map((poll) => poll.response));
+	for (const [id, { tokens, calls }] of responses) {
+		charged.add(id);
+		if (calls.size || !polled.has(id)) continue;
+		facts.emptyPolls!.turns++;
+		facts.emptyPolls!.tokens += tokens;
+	}
 }
 
 type UsageWindow = { start: number; end: number };
 type ResponseUsage = { id: string; tokens: number };
+
+/** A Claude response's ID and input tokens, cache reads and writes included, unless it falls outside `window`. */
+function claudeUsage(record: Record<string, unknown>, window?: UsageWindow): ResponseUsage | undefined {
+	const { id, usage } = (record.message ?? {}) as { id?: unknown; usage?: Record<string, unknown> };
+	const at = timestamp(record);
+	if (typeof id !== "string" || !usage || (window && (at === undefined || at < window.start || at > window.end)))
+		return;
+	const counts = [usage.input_tokens, usage.cache_creation_input_tokens ?? 0, usage.cache_read_input_tokens ?? 0];
+	if (!counts.every((n): n is number => Number.isSafeInteger(n) && (n as number) >= 0)) return;
+	return { id, tokens: counts.reduce((sum, n) => sum + n, 0) };
+}
 
 // Match standalone waits only. A script doing other work cannot be charged wholly to polling.
 function pollSession(script: string): number | undefined {
@@ -204,6 +289,12 @@ function pollResult(output: unknown, session: number) {
 function readCodex(path: string, facts: TranscriptFacts, charged: Set<string>, window?: UsageWindow): void {
 	const asked = new Map<string, { start: number; blocking: boolean }>();
 	const started = new Map<string, number>();
+	/** The latest instant any line recorded. */
+	let latest: number | undefined;
+	const endTurns = () => {
+		for (const start of started.values()) completeTurn(facts, start, latest);
+		started.clear();
+	};
 	type Poll = { session: number; usage?: ResponseUsage };
 	const pending = new Map<string, Poll>();
 	const response: Poll[] = [];
@@ -216,6 +307,11 @@ function readCodex(path: string, facts: TranscriptFacts, charged: Set<string>, w
 	}
 	let copiedUntil = 0;
 	eachLine(path, (line, complete) => {
+		const starting = line.includes('"task_started"');
+		// A turn still open when another starts was killed at its last line.
+		if (starting) endTurns();
+		const at = Date.parse(/"timestamp"\s*:\s*"([^"]+)"/.exec(line)?.[1] ?? "");
+		if (!Number.isNaN(at)) latest = at;
 		const call = /"call_id"\s*:\s*"([^"]+)"/.exec(line)?.[1];
 		const prior =
 			line.includes("request_user_input") ||
@@ -228,21 +324,12 @@ function readCodex(path: string, facts: TranscriptFacts, charged: Set<string>, w
 		if (
 			!prior &&
 			!line.includes('"token_usage_record"') &&
-			!line.includes('"task_started"') &&
+			!starting &&
 			!line.includes('"task_complete"') &&
 			!line.includes('"turn_aborted"')
 		)
 			return;
-		const record = parseLine(
-			path,
-			line,
-			complete,
-			prior
-				? undefined
-				: () => {
-						started.clear();
-					},
-		);
+		const record = parseLine(path, line, complete, prior ? undefined : endTurns);
 		const item = record?.payload as Record<string, unknown> | undefined;
 		if (!record || !item) return;
 		if (record.type === "event_msg" && typeof item.turn_id === "string") {
@@ -341,6 +428,7 @@ function readCodex(path: string, facts: TranscriptFacts, charged: Set<string>, w
 			}
 		});
 	});
+	endTurns();
 }
 
 function completeTurn(facts: TranscriptFacts, start: number | undefined, end: number | undefined): void {
@@ -364,13 +452,26 @@ function unwrapAgyArg(value: unknown): string | null {
 /**
  * Antigravity exports each conversation step as a JSONL record in `transcript.jsonl`, with `tool_calls` on
  * `PLANNER_RESPONSE` rows. Extract loaded `quest skill <name>` commands and `delegate_task` invocations for role
- * classification; turn and wait timings stay unknown.
+ * classification, and turns from each user input to the last step before the next; waits stay unknown.
  */
 function readAgy(path: string, facts: TranscriptFacts): void {
 	agyCalls(path, (call) => {
 		if (isDelegateTool(call.name)) facts.delegated = true;
 		else addQuestSkill(facts, agySkill(call));
 	});
+	let turn: number | undefined;
+	let active: number | undefined;
+	eachLine(path, (line, complete) => {
+		const step = parseLine(path, line, complete, () => {});
+		const at = Date.parse(String(step?.created_at));
+		if (Number.isNaN(at)) return;
+		if (step!.type === "USER_INPUT") {
+			completeTurn(facts, turn, active);
+			turn = at;
+		}
+		active = at;
+	});
+	completeTurn(facts, turn, active);
 }
 
 function agyCalls(path: string, visit: (call: Record<string, unknown>, step: Record<string, unknown>) => void): void {

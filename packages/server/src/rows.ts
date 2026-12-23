@@ -124,6 +124,7 @@ export function session(
 			end: instant(w.end, "a wait's end"),
 			until: w.until,
 		})),
+		idle_ms: timing.idle,
 		timing: {
 			active_ms: timing.active,
 			wait_ms: timing.waiting,

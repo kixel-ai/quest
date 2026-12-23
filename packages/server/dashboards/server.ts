@@ -13,6 +13,7 @@ import {
 	STREAM_STATUSES,
 	spendAnomaly,
 	streamPolicy,
+	unpricedModels,
 	workflowRedStreaks,
 } from "../src/health";
 import { type Connection, send } from "../src/shared/clickhouse";
@@ -128,13 +129,20 @@ export function dashboard(verify: Verify, db: Connection, health: HealthConfig, 
 				console.error(`Dashboard ${label} read failed`, error);
 				return { ok: true as const, error: error instanceof Error ? error.message : String(error) };
 			};
-			const [spend, escapes, caches, runaways] = await Promise.all([
+			const [spend, escapes, caches, runaways, unpriced] = await Promise.all([
 				spendAnomaly(db, at, signal).catch(soft("spendAnomaly")),
 				escapeRate(db, at, signal).catch(soft("escapeRate")),
 				cacheHitRate(db, signal).catch(soft("cacheHitRate")),
 				runawaySessions(db, signal, at).catch(soft("runawaySessions")),
+				unpricedModels(db, at, signal).catch(soft("unpricedModels")),
 			]);
-			data.anomalies = { spend, escapeRate: escapes, cacheHitRate: caches, runawaySessions: runaways };
+			data.anomalies = {
+				spend,
+				escapeRate: escapes,
+				cacheHitRate: caches,
+				runawaySessions: runaways,
+				unpricedModels: unpriced,
+			};
 		}
 		if (page === "attention" || page === "system/ci")
 			data.redStreaks = await workflowRedStreaks(db, at, AbortSignal.timeout(20_000)).then(

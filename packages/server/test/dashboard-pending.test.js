@@ -185,6 +185,7 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 						},
 					],
 				},
+				unpricedModels: { ok: true, models: [{ model: "claude-new", sessions: 12 }] },
 			},
 			modelThroughput: [{ m: "model-a", degraded: true, rt: 1, bt: 10, rp: 1000, since: null, hosts: [] }],
 		},
@@ -197,6 +198,8 @@ test("Overview surfaces shared /api/health anomalies (spend, runaway, escape, ca
 	expect(html).toContain("Escape spike");
 	expect(html).toContain("21d baseline");
 	expect(html).toContain("Cache drop");
+	expect(html).toContain("claude-new");
+	expect(html).toContain("12 sessions in 24h without a catalog price");
 	expect(html).toContain("Model slow");
 	expect(html).toContain("model-a");
 });

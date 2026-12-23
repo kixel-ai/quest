@@ -250,8 +250,13 @@ export interface Health {
 		modelThroughput: { ok: true; models: ModelThroughput[] } | { ok: true; error: string };
 		/** Informational: top-level target-role sessions reaching both their role's 28-day and the shared 7-day cost p98. */
 		runawaySessions: RunawaySessions;
+		/** Informational: models whose last day's sessions cost $0 for want of a catalog price, hiding them from spend checks. */
+		unpricedModels: UnpricedModels;
 	};
 }
+
+/** Each model the price catalog lacks and its sessions of the last 24 hours, most first. */
+export type UnpricedModels = { ok: true; models: { model: string; sessions: number }[] } | { ok: true; error: string };
 
 /** Review rounds whose reviewer's session was never stored. */
 export interface ReviewSessions {
@@ -958,6 +963,24 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 	};
 }
 
+/** The models whose sessions of the last 24 hours the price catalog could not price. */
+export async function unpricedModels(readonly: Connection, at: number, signal: AbortSignal): Promise<UnpricedModels> {
+	// Only the raw record says which of a session's models lacks its price.
+	const rows = await select<{ model: string; sessions: string }>(
+		readonly,
+		`SELECT coalesce(nullIf(JSONExtractString(m, 'model'), ''), 'unknown') AS model,
+			uniqExact(harness, session) AS sessions
+		FROM sessions FINAL ARRAY JOIN JSONExtractArrayRaw(raw, 'models') AS m
+		WHERE end > fromUnixTimestamp64Milli({until:Int64}) - INTERVAL 1 DAY
+			AND end <= fromUnixTimestamp64Milli({until:Int64}) AND has(unpriced_codes, 'missing_catalog_rate')
+			AND has(JSONExtract(m, 'unpricedCodes', 'Array(String)'), 'missing_catalog_rate')
+		GROUP BY model ORDER BY sessions DESC, model`,
+		{ param_until: String(at) },
+		signal,
+	);
+	return { ok: true, models: rows.map((row) => ({ model: row.model, sessions: Number(row.sessions) })) };
+}
+
 async function modelThroughput(
 	readonly: Connection,
 	signal: AbortSignal,
@@ -1049,7 +1072,7 @@ export async function handleHealth(
 		error: message(error),
 	});
 	const policy = streamPolicy(config, at);
-	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, throughput, runaway] =
+	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, speeds, runaway, unpriced] =
 		await Promise.all([
 			select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
 			heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
@@ -1085,6 +1108,10 @@ export async function handleHealth(
 				ok: true as const,
 				error: message(error),
 			})),
+			unpricedModels(query.readonly, at, signal).catch((error: unknown) => ({
+				ok: true as const,
+				error: message(error),
+			})),
 		]);
 	const checks: Health["checks"] = {
 		clickhouse,
@@ -1097,8 +1124,9 @@ export async function handleHealth(
 		spendAnomaly: spend,
 		escapeRate: escapes,
 		streams: reports,
-		modelThroughput: throughput,
+		modelThroughput: speeds,
 		runawaySessions: runaway,
+		unpricedModels: unpriced,
 	};
 	const ok = Object.values(checks).every((check) => check.ok);
 	const body: Health = { ok, checkedAt: new Date(at).toISOString(), checks };

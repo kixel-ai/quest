@@ -93,6 +93,7 @@ test("/api/health reports a query still pending at the deadline, degrading only 
 	expect(checks.clickhouse).toEqual({ ok: false, error });
 	expect(checks.spendAnomaly).toEqual({ ok: true, error });
 	expect(checks.escapeRate).toEqual({ ok: true, error });
+	expect(checks.unpricedModels).toEqual({ ok: true, error });
 });
 
 test("/api/health needs a query token", async () => {
@@ -159,6 +160,42 @@ test("model throughput excludes missing and zero active time and gates sparse wi
 			throughput.ok && "models" in throughput ? throughput.models.find((x) => x.model === "sparse-model") : undefined;
 		expect(model?.status).toBe("insufficient-data");
 		expect(model?.recent.sessions).toBe(9);
+	} finally {
+		await exec(db, "TRUNCATE TABLE sessions");
+	}
+});
+
+test("unpriced models names each model without a catalog price in the last day, without degrading health", async () => {
+	const models = (...list: [model: string | null, ...codes: string[]][]) =>
+		JSON.stringify({ models: list.map(([model, ...unpricedCodes]) => ({ model, unpricedCodes })) });
+	const add = (session: string, hours: number, codes: string[], raw: string) =>
+		insert(db, "sessions", [
+			{
+				harness: "test",
+				session,
+				repository: "kixel-ai/quest",
+				role: "implementing",
+				start: new Date(Date.now() - (hours + 1) * 3_600_000).toISOString(),
+				end: new Date(Date.now() - hours * 3_600_000).toISOString(),
+				unpriced_codes: codes,
+				raw,
+			},
+		]);
+	try {
+		await add("both", 1, ["missing_catalog_rate"], models(["new", "missing_catalog_rate"], ["priced"]));
+		await add("again", 2, ["missing_catalog_rate"], models(["new", "missing_catalog_rate"]));
+		await add("unnamed", 2, ["missing_catalog_rate"], models([null, "missing_catalog_rate"]));
+		await add("other-gap", 1, ["missing_usage"], models(["new", "missing_usage"]));
+		await add("old", 25, ["missing_catalog_rate"], models(["old", "missing_catalog_rate"]));
+		const response = await get(app(), "/api/health");
+		expect(response.status).toBe(200);
+		expect(((await response.json()) as Health).checks.unpricedModels).toEqual({
+			ok: true,
+			models: [
+				{ model: "new", sessions: 2 },
+				{ model: "unknown", sessions: 1 },
+			],
+		});
 	} finally {
 		await exec(db, "TRUNCATE TABLE sessions");
 	}

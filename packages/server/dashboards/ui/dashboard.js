@@ -318,6 +318,17 @@ function alertsPanel() {
 		);
 	}
 
+	// Unpriced models, whose spend the checks above miss (from shared /api/health unpricedModels check)
+	const up = anomalies.unpricedModels;
+	if (up?.error) alert("gold", "Unpriced", navLink("#models/spend", "Unavailable"), "Model price check unavailable");
+	for (const x of up?.models ?? [])
+		alert(
+			"red",
+			"Unpriced",
+			navLink("#models/spend", e(x.model)),
+			`${num(x.sessions)} session${x.sessions === 1 ? "" : "s"} in 24h without a catalog price, counted as $0`,
+		);
+
 	// 3. Escape rate regression (from shared /api/health escapeRate check: 7d vs prior 21d)
 	const er = anomalies.escapeRate;
 	if (er?.error) alert("gold", "Escapes", navLink("#models/quality", "Unavailable"), "Escape rate check unavailable");

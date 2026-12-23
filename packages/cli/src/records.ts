@@ -187,8 +187,9 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			own?.branch ??
 			pinOf(s)?.branch ??
 			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
-		// Antigravity transcript reading only recovers skills and delegation, so waits and turns stay unknown.
-		const local = s.harness === "agy" ? null : factsOf(s);
+		const facts = factsOf(s);
+		// Antigravity names no session in its commands' environment, so its waits stay unknown.
+		const local = s.harness === "agy" ? null : facts;
 		const person: SessionWait[] = (local?.questions ?? [])
 			.filter((q) => q.blocking)
 			.map((q) => ({
@@ -205,7 +206,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						.filter((w) => Date.parse(w.end) >= input.since)
 						.map((w) => ({ ...w, start: iso(Math.max(Date.parse(w.start), input.since)) }))
 						.sort((a, b) => a.start.localeCompare(b.start));
-		const turns = local?.turns
+		const turns = facts?.turns
 			.filter((t) => t.end > input.since)
 			.map((t) => ({ start: iso(Math.max(t.start, input.since)), end: iso(t.end) }));
 		const gated: GatedRun[] = logged.flatMap((w) =>

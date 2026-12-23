@@ -1482,14 +1482,14 @@ WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT names FROM v_repos
 session_shares AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved, repository, arrayJoin(pulls) AS number, length(pulls) AS share,
-		input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, timing
+		input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, timing, idle_ms
 	FROM sessions FINAL WHERE notEmpty(pulls)
 ), measured AS (
 	SELECT id, unresolved, number, count() AS sessions, any(repository) AS seen,
 		sum(input_tokens / share) AS input_tokens, sum(cache_read_tokens / share) AS cache_read_tokens,
 		sum(cache_write_tokens / share) AS cache_write_tokens, sum(output_tokens / share) AS output_tokens,
 		sumOrNull(timing.active_ms / share) AS active_ms, sumOrNull(timing.wait_ms / share) AS wait_ms,
-		sum(timing.unknown_ms / share) AS unknown_ms, sumOrNull(timing.cpu_ms / share) AS observed_cpu_ms,
+		sumOrNull(idle_ms / share) AS idle_ms, sum(timing.unknown_ms / share) AS unknown_ms, sumOrNull(timing.cpu_ms / share) AS observed_cpu_ms,
 		countIf(isNull(timing.active_ms)) AS sessions_without_turns, countIf(isNull(timing.wait_ms)) AS sessions_without_waits,
 		sumMap(mapApply((kind, ms) -> (kind, ms / share), timing.waits_by_kind_ms)) AS waits_by_kind_ms
 	FROM session_shares GROUP BY id, unresolved, number
@@ -1516,7 +1516,7 @@ SELECT multiIf(k.id = 0, k.unresolved, mapContains(names, k.id), names[k.id], p.
 	nullIf(r.review.1, '') AS risk_tier, nullIf(r.review.2, '') AS risk_reason, nullIf(r.review.3, '') AS review_outcome,
 	m.sessions AS sessions, m.input_tokens AS input_tokens, m.cache_read_tokens AS cache_read_tokens,
 	m.cache_write_tokens AS cache_write_tokens, m.output_tokens AS output_tokens, m.active_ms AS active_ms,
-	m.wait_ms AS wait_ms, if(m.sessions > 0, m.unknown_ms, NULL) AS unknown_ms, m.observed_cpu_ms AS observed_cpu_ms,
+	m.wait_ms AS wait_ms, m.idle_ms AS idle_ms, if(m.sessions > 0, m.unknown_ms, NULL) AS unknown_ms, m.observed_cpu_ms AS observed_cpu_ms,
 	m.sessions_without_turns AS sessions_without_turns, m.sessions_without_waits AS sessions_without_waits,
 	m.waits_by_kind_ms AS waits_by_kind_ms,
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(k.number)), NULL) AS pr_url
@@ -1524,7 +1524,7 @@ FROM keys AS k
 LEFT JOIN prs AS p ON (k.id, k.unresolved, k.number) = (p.id, p.unresolved, p.number)
 LEFT JOIN measured AS m ON (k.id, k.unresolved, k.number) = (m.id, m.unresolved, m.number)
 LEFT JOIN risk AS r ON (k.id, k.unresolved, k.number, p.head_sha) = (r.id, r.unresolved, r.number, r.head)
-COMMENT 'Lifetime per-PR tokens, observed CPU, measured and unknown time, and current-head review risk, once per repository ID';
+COMMENT 'Lifetime per-PR tokens, observed CPU, measured, idle, and unknown time, and current-head review risk, once per repository ID';
 
 CREATE OR REPLACE VIEW v_quests AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,

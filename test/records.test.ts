@@ -479,7 +479,11 @@ describe("transcriptFacts", () => {
 				event("10:09:01", "task_complete", "turn-1") +
 				event("10:09:03", "task_started", "turn-2") +
 				event("10:09:10", "turn_aborted", "turn-2") +
-				event("10:10:00", "task_started", "turn-3"),
+				event("10:10:00", "task_started", "turn-3") +
+				// Killed mid-turn, then resumed, and killed again.
+				item("2026-11-06T10:40:00Z", { type: "message", role: "assistant", content: [] }) +
+				event("12:00:00", "task_started", "turn-4") +
+				item("2026-11-06T12:05:00Z", { type: "message", role: "assistant", content: [] }),
 		);
 		expect(transcriptFacts("codex", [path])).toEqual({
 			skills: ["quest-iterate"],
@@ -490,6 +494,8 @@ describe("transcriptFacts", () => {
 			turns: [
 				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
 				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
+				{ start: Date.parse("2026-11-06T10:10:00Z"), end: Date.parse("2026-11-06T10:40:00Z") },
+				{ start: Date.parse("2026-11-06T12:00:00Z"), end: Date.parse("2026-11-06T12:05:00Z") },
 			],
 			delegated: false,
 			prRefs: [],
@@ -557,6 +563,116 @@ describe("transcriptFacts", () => {
 			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
 			{ start: Date.parse(at(40)), end: Date.parse(at(41)) },
 		]);
+	});
+
+	test("a Claude turn no stop closed ends at its last response or tool result, before the next prompt", () => {
+		const path = join(tempDir(), "s.jsonl");
+		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
+		const record = (n: number, type: string, content: unknown, extra = {}) =>
+			line({ type, timestamp: at(n), message: { content }, ...extra });
+		writeFileSync(
+			path,
+			record(0, "user", "sub-agent prompt", { isSidechain: true, isMeta: true }) +
+				record(1, "assistant", [{ type: "tool_use", id: "a", name: "Bash", input: {} }], { isSidechain: true }) +
+				record(4, "user", [{ type: "tool_result", tool_use_id: "a", content: "done" }], { isSidechain: true }) +
+				record(5, "assistant", [{ type: "text", text: "finished" }], { isSidechain: true }) +
+				// Its parent's follow-up, marked meta like the prompt.
+				record(20, "user", "follow-up", { isSidechain: true, isMeta: true }) +
+				record(21, "assistant", [{ type: "tool_use", id: "b", name: "Bash", input: {} }], { isSidechain: true }) +
+				record(22, "user", "a reminder", { isSidechain: true, isMeta: true }) +
+				record(23, "user", [{ type: "tool_result", tool_use_id: "b", content: "ok" }], { isSidechain: true }) +
+				// Neither harness notes nor the next prompt extend the turn.
+				record(24, "user", "a reminder", { isSidechain: true, isMeta: true }) +
+				record(30, "user", "interrupted later") +
+				record(33, "assistant", [{ type: "text", text: "working" }]) +
+				record(50, "user", "[Request interrupted by user]") +
+				record(51, "assistant", [{ type: "text", text: "outside any turn" }]) +
+				record(55, "user", "last prompt") +
+				record(57, "assistant", [{ type: "text", text: "done" }]),
+		);
+		expect(transcriptFacts("claude", [path]).turns).toEqual([
+			{ start: Date.parse(at(0)), end: Date.parse(at(5)) },
+			{ start: Date.parse(at(20)), end: Date.parse(at(23)) },
+			{ start: Date.parse(at(30)), end: Date.parse(at(33)) },
+			{ start: Date.parse(at(55)), end: Date.parse(at(57)) },
+		]);
+	});
+
+	test("Antigravity turns run from each user input to the last step before the next", () => {
+		const path = join(tempDir(), "transcript.jsonl");
+		const at = (n: number) => `2026-11-06T10:${String(n).padStart(2, "0")}:00Z`;
+		const step = (n: number, type: string) => line({ type, created_at: at(n), content: "x" });
+		writeFileSync(
+			path,
+			step(0, "USER_INPUT") +
+				step(1, "PLANNER_RESPONSE") +
+				step(3, "GENERIC") +
+				step(20, "USER_INPUT") +
+				step(22, "PLANNER_RESPONSE"),
+		);
+		expect(transcriptFacts("agy", [path]).turns).toEqual([
+			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
+			{ start: Date.parse(at(20)), end: Date.parse(at(22)) },
+		]);
+	});
+
+	test("Claude empty polls are responses that only looked at a running command's output and saw nothing new", () => {
+		const path = join(tempDir(), "s.jsonl");
+		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
+		const output = (task: string) => `/tmp/claude-1/-w/s/tasks/${task}.output`;
+		const usage = { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 30, output_tokens: 9 };
+		let n = 0;
+		/** One response, a line per tool call as Claude Code writes them, and the calls' results. */
+		const respond = (minute: number, ...calls: [name: string, input: object, result: string][]) => {
+			const id = `msg-${n++}`;
+			const blocks = calls.map(([name, input], i) => ({ type: "tool_use", id: `${id}-${i}`, name, input }));
+			return (
+				blocks
+					.map((block) => line({ type: "assistant", timestamp: at(minute), message: { id, usage, content: [block] } }))
+					.join("") +
+				calls
+					.map(([, , content], i) =>
+						line({
+							type: "user",
+							timestamp: at(minute),
+							message: { content: [{ type: "tool_result", tool_use_id: `${id}-${i}`, content }] },
+						}),
+					)
+					.join("")
+			);
+		};
+		const bash = (command: string, result: string): [string, object, string] => ["Bash", { command }, result];
+		const none = "(Bash completed with no output)";
+		const read = () =>
+			transcriptFacts("claude", [path], { start: Date.parse(at(1)), end: Date.parse(at(59)) }).emptyPolls;
+		writeFileSync(path, respond(0, bash(`cat ${output("old")}`, none)));
+		expect(read()).toBeUndefined();
+		appendFileSync(
+			path,
+			respond(1, bash(`cat ${output("a")}`, "building")) +
+				// Other work, alone or beside a poll, and a filter that may hide output.
+				respond(2, bash("just check", none)) +
+				respond(3, bash(`cat ${output("b")}`, none), bash("just check", "ok")) +
+				respond(4, bash(`cat ${output("b")}; git status`, none)) +
+				respond(5, bash(`grep error ${output("b")}`, none)) +
+				// A finished command's log, reread.
+				respond(6, bash(`cat ${output("c")}`, "ok\n[exited with code 0]")) +
+				respond(7, bash(`cat ${output("c")}`, "ok\n[exited with code 0]")),
+		);
+		expect(read()).toEqual({ turns: 0, tokens: 0 });
+		appendFileSync(
+			path,
+			respond(8, bash(`sleep 60; tail -n 40 ${output("a")} 2>/dev/null`, "building")) +
+				respond(9, bash(`sleep 5 && cat ${output("d")} | tail -5`, none)) +
+				respond(10, [
+					"Read",
+					{ file_path: output("e") },
+					"<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>",
+				]) +
+				respond(11, bash(`cat ${output("d")}`, none), bash(`cat ${output("e")}`, none)) +
+				respond(12, bash(`cat ${output("a")}`, "building\nlinking")),
+		);
+		expect(read()).toEqual({ turns: 4, tokens: 4 * 33 });
 	});
 });
 

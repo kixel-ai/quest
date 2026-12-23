@@ -54,6 +54,7 @@ test("every tab reads a populated store as the restricted reader", async () => {
 				escapeRate: { ok: true },
 				cacheHitRate: { ok: expect.any(Boolean) },
 				runawaySessions: { ok: true },
+				unpricedModels: { ok: true },
 			});
 			expect(data.hosts).toContainEqual(expect.objectContaining({ h: "absent", s: "missing" }));
 		}

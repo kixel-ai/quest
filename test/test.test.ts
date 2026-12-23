@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { readReports } from "../packages/cli/src/ci-post";
 import { group, scope } from "../packages/cli/src/gate";
 import { gateLifetime } from "../packages/cli/src/gate-lifetime";
+import { hostLogsPass } from "../packages/cli/src/host-logs";
 import { interrupts } from "../packages/cli/src/interrupt";
 import { main } from "../packages/cli/src/main";
 import { pathExecutable } from "../packages/cli/src/program";
@@ -2779,10 +2780,11 @@ test.if(posix)("a cached pass with a terminal JUnit failure is a miss", async ()
 });
 
 test.if(process.platform === "win32")(
-	"a Windows run gates its tasks through its own entry, not a quest.exe on PATH",
-	() => {
+	"an opted-in Windows run gates its tasks through its own entry, not a quest.exe on PATH, and uploads its savings",
+	async () => {
 		const dir = repository({ "quest.toml": task("lint-app", "echo done") });
 		const state = tempDir();
+		write(state, { "quest/config.json": '{"telemetry":{"hostMetrics":true}}' });
 		const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
 		const result = spawnSync(
 			process.execPath,
@@ -2800,6 +2802,30 @@ test.if(process.platform === "win32")(
 		);
 		expect(result.status, result.stderr).toBe(0);
 		expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
+		const units = [expect.objectContaining({ unit: "lint-app", outcome: "ran", passed: true })];
+		expect(savingsLog(state)).toEqual([expect.objectContaining({ kind: "run", units })]);
+		const posted: unknown[] = [];
+		await hostLogsPass({
+			env: {
+				XDG_CONFIG_HOME: state,
+				XDG_STATE_HOME: state,
+				QUEST_INGEST_URL: "https://ingest.example",
+				QUEST_INGEST_TOKEN: "host-token",
+			},
+			host: "fixture",
+			now: Date.now,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				if (String(input).endsWith("/ingest/repositories")) return Response.json({ repositories: [] });
+				posted.push(JSON.parse(String(init?.body)));
+				return new Response(null, { status: 204 });
+			}) as typeof fetch,
+		});
+		expect(posted).toEqual([
+			expect.objectContaining({
+				spec: expect.objectContaining({ os: "win32" }),
+				cacheSavings: [expect.objectContaining({ units })],
+			}),
+		]);
 	},
 );
 

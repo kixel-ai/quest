@@ -381,7 +381,11 @@ function parseTurns(value: unknown): SessionInterval[] {
 	});
 }
 
-/** A session's measured time and CPU in milliseconds. Null means no measurement. */
+/**
+ * A session's measured time and CPU in milliseconds. Null means no measurement. Time between its turns that no wait
+ * covers is idle, as while nobody prompts it; time before its first turn or after its last is unknown, as is its turns'
+ * own when its waits could not be read, since they may hold some.
+ */
 export function sessionTiming(record: Pick<SessionRecord, "start" | "end" | "turns" | "waits" | "gated" | "shell">) {
 	const waits = record.waits ?? [];
 	const turns = record.turns ?? [];
@@ -389,6 +393,9 @@ export function sessionTiming(record: Pick<SessionRecord, "start" | "end" | "tur
 	const start = intervals.reduce((at, i) => Math.min(at, Date.parse(i.start)), Date.parse(record.start));
 	const end = intervals.reduce((at, i) => Math.max(at, Date.parse(i.end)), Date.parse(record.end));
 	const covered = unionDuration(intervals);
+	const starts = turns.map((turn) => turn.start).sort();
+	const ends = turns.map((turn) => turn.end).sort();
+	const idle = turns.length ? unionDuration([...intervals, { start: starts[0]!, end: ends.at(-1)! }]) - covered : null;
 	const waiting = unionDuration(waits);
 	const samples = [
 		...(record.gated ?? []).map((run) => run.cpu),
@@ -400,10 +407,12 @@ export function sessionTiming(record: Pick<SessionRecord, "start" | "end" | "tur
 			return matching.length ? [[kind, unionDuration(matching)]] : [];
 		}),
 	) as Partial<Record<WaitKind, number>>;
+	const measured = record.waits !== null;
 	return {
-		active: turns.length ? covered - waiting : null,
+		active: turns.length && measured ? covered - waiting : null,
 		waiting: record.waits === null ? null : waiting,
-		unknown: end - start - covered,
+		idle,
+		unknown: end - start - (measured ? covered : 0) - (idle ?? 0),
 		cpu: samples.length ? samples.reduce((sum, ms) => sum + ms, 0) : null,
 		byKind,
 	};

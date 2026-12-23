@@ -315,7 +315,7 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		repository: "acme/benchmark",
 		pulls: [41, 42],
 		...interval(0, 10_000),
-		turns: [interval(1000, 7000), interval(6000, 8000)],
+		turns: [interval(1000, 7000), interval(6000, 8000), interval(9500, 9800)],
 		waits: [
 			{ kind: "gate-run", ...interval(2000, 4000), until: null },
 			{ kind: "pull", ...interval(3500, 6000), until: "checks:passed" },
@@ -332,6 +332,8 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		repository: "acme/benchmark",
 		pulls: [42],
 		...interval(0, 100),
+		// Turns whose waits are unknown, as Antigravity's, cannot be called active.
+		turns: [interval(0, 40), interval(60, 100)],
 		waits: null,
 	});
 	await admit(db, "acme/benchmark");
@@ -339,16 +341,17 @@ test("per-PR query shares session measurements and keeps historical time unknown
 	expect(await postTwice(INGEST.records.path, upload)).toEqual({
 		rows: { sessions: 2, breakage_reports: 0 },
 	});
-	const result = await select(`SELECT number, input_tokens, active_ms, wait_ms, unknown_ms, observed_cpu_ms,
+	const result = await select(`SELECT number, input_tokens, active_ms, wait_ms, idle_ms, unknown_ms, observed_cpu_ms,
 		sessions_without_turns, sessions_without_waits, waits_by_kind_ms
 		FROM v_pr_benchmark WHERE repository = 'acme/benchmark' ORDER BY number`);
 	expect(result).toEqual([
 		{
 			number: 41,
 			input_tokens: 5.5,
-			active_ms: 1500,
+			active_ms: 1650,
 			wait_ms: 2250,
-			unknown_ms: 1250,
+			idle_ms: 500,
+			unknown_ms: 600,
 			observed_cpu_ms: 1501.25,
 			sessions_without_turns: 0,
 			sessions_without_waits: 0,
@@ -357,9 +360,10 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		{
 			number: 42,
 			input_tokens: 16.5,
-			active_ms: 1500,
+			active_ms: 1650,
 			wait_ms: 2250,
-			unknown_ms: 1350,
+			idle_ms: 520,
+			unknown_ms: 680,
 			observed_cpu_ms: 1501.25,
 			sessions_without_turns: 1,
 			sessions_without_waits: 1,

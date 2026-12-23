@@ -339,7 +339,7 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 });
 
 async function schemaSnapshot(connection: Connection, legacy = false) {
-	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners'" : ""})`;
+	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark'" : ""})`;
 	return {
 		columns: await rows(
 			connection,
