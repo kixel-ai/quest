@@ -235,6 +235,7 @@ beforeAll(async () => {
 		raised("rv2", 1, 1, "src/a.ts", 30),
 		raised("rv2", 1, 2, "src/d.ts", 7),
 		raised("rv3", 3, 1, "src/e.ts", 1),
+		...[1, 2, 3].map((n) => raised("rv3b", 3, n, "src/f.ts", 10 * n)),
 	]);
 	const settled = (session: string, number: number, n: number, outcome: string) => ({
 		repository: REPOSITORY,

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { INGEST } from "@kixel-ai/quest-core";
+import { INGEST, parseReviews } from "@kixel-ai/quest-core";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import { ciPost as questCiPost } from "../../cli/src/ci-post";
 import { postedProgress, progressSql } from "../../cli/src/review-progress";
@@ -1011,6 +1011,32 @@ test("a run's calibration fields and disputes read back through /api/query, its 
 	expect(
 		await select("SELECT name FROM system.columns WHERE table = 'review_runs' AND name LIKE 'escalation%'"),
 	).toEqual([]);
+});
+
+test("a run that did not need its second reviewer names it", async () => {
+	const seat = { harness: "codex", model: "gpt-6.3-astra", effort: "medium", seat: "pick", session: "lone" };
+	const round = { ...seat, round: 3, score: 9, rationale: "Read it.", findings: [] };
+	const opus = { harness: "claude", model: "claude-opus-5-6", effort: "high" };
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 77,
+		head: sha(77),
+		base: { ref: "main", sha: sha(1) },
+		outcome: "passed",
+		level: "M",
+		disputes: [],
+		rounds: [round],
+		unneeded: opus,
+		rulesVersion: "quest 2.0.0",
+	};
+	await postTwice(INGEST.reviews.path, { repositoryId: QUEST_ID, runs: [run], outcomes: [] });
+	const [stored] = await select<{ unneeded: string }>("SELECT unneeded FROM review_runs FINAL WHERE number = 77");
+	expect(JSON.parse(stored!.unneeded)).toEqual(opus);
+	// A run that seated its second reviewer cannot say it left that one out.
+	const both = { ...run, rounds: [round, { ...round, ...opus, seat: "second" }] };
+	expect(() => parseReviews({ repositoryId: QUEST_ID, runs: [both], outcomes: [] })).toThrow(
+		"unneeded reviewer holds a round",
+	);
 });
 
 test("a carried run lands with no rounds, naming the reviewed head it carries", async () => {

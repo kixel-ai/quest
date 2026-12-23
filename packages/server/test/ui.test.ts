@@ -2201,6 +2201,65 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	expect(Number(cache[0]!.unpriced_cache_read_tokens)).toBe(0);
 });
 
+test("a finding later rounds keep open counts once, for the round that raised it", async () => {
+	const repository = "credit/quest";
+	await admit(db, repository);
+	const at = { repository, number: 1 };
+	const codex = { ...at, harness: "codex", session: "cr-codex" };
+	const claude = { ...at, harness: "claude", session: "cr-claude" };
+	const own = { ...at, number: 2, harness: "codex", session: "cr-own" };
+	await insert(db, "review_rounds", [
+		round({ ...codex, round: 1, head: sha(1), findings: 1 }),
+		round({ ...claude, seat: "second", round: 1, head: sha(1), findings: 1 }),
+		round({ ...codex, round: 2, head: sha(2), findings: 1 }),
+		round({ ...codex, round: 3, head: sha(3), findings: 1 }),
+		// Another PR's seat carries its own finding from a head it shared.
+		round({ ...own, round: 1, head: sha(4), findings: 1 }),
+		round({ ...own, harness: "claude", session: "cr-peer", seat: "second", round: 1, head: sha(4), findings: 0 }),
+		round({ ...own, round: 2, head: sha(5), findings: 1 }),
+	]);
+	await insert(db, "review_findings", [
+		// Both raised one bug on the first head. Codex settles its own and keeps Claude's open for two rounds, as edits move it.
+		finding({ ...codex, round: 1, line_start: 10 }),
+		finding({ ...claude, round: 1, line_start: 11 }),
+		finding({ ...codex, round: 2, line_start: 41 }),
+		finding({ ...codex, round: 3, line_start: 81 }),
+		finding({ ...own, round: 1, line_start: 5 }),
+		finding({ ...own, round: 2, line_start: 50 }),
+	]);
+	const link = (seat: typeof codex, n: number, to: string) => ({
+		...seat,
+		round: n,
+		finding: 1,
+		reason: "Still open.",
+		carried_round: to,
+		carried_finding: 1,
+	});
+	await insert(db, "finding_supersessions", [
+		link(claude, 1, "codex:cr-codex:2"),
+		link(codex, 2, "codex:cr-codex:3"),
+		link(own, 1, "codex:cr-own:2"),
+	]);
+	await insert(db, "finding_outcomes", [
+		{ ...codex, round: 1, finding: 1, outcome: "refuted" },
+		{ ...codex, round: 3, finding: 1, outcome: "fixed" },
+		{ ...own, round: 2, finding: 1, outcome: "fixed" },
+	]);
+	expect(
+		await rows(
+			db,
+			`SELECT number, harness, rounds, findings, fixed, refuted, open, unique_fixed FROM ui_reviewer_pulls
+			WHERE repository = '${repository}' ORDER BY number, harness`,
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([
+		{ number: 1, harness: "claude", rounds: 1, findings: 1, fixed: 1, refuted: 0, open: 0, unique_fixed: 0 },
+		{ number: 1, harness: "codex", rounds: 3, findings: 1, fixed: 0, refuted: 1, open: 0, unique_fixed: 0 },
+		{ number: 2, harness: "claude", rounds: 1, findings: 0, fixed: 0, refuted: 0, open: 0, unique_fixed: 0 },
+		{ number: 2, harness: "codex", rounds: 2, findings: 1, fixed: 1, refuted: 0, open: 0, unique_fixed: 1 },
+	]);
+});
+
 test("weekly outcomes resolve renames, exclude unanswered prompts and split model spend across ended PRs", async () => {
 	const repository = "weekly/old";
 	const current = "weekly/current";

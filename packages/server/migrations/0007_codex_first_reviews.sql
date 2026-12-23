@@ -1,0 +1,1 @@
+ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS unneeded Nullable(String) COMMENT 'The level''s second reviewer, as JSON, when the run never started it since the first left no finding open; null otherwise.' AFTER disputes;

@@ -297,6 +297,7 @@ export function reviews(
 			classifier_effort: classifier?.effort ?? null,
 			classifier_session: classifier?.session ?? null,
 			carry_reason: carried?.reason ?? null,
+			unneeded: reviewed?.unneeded ? JSON.stringify(reviewed.unneeded) : null,
 			host: sender.host,
 		});
 		// A later upload may replace any telemetry row, including a seat, finding or order.

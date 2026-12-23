@@ -18,7 +18,8 @@ import type { Body, Endpoint } from "../src/wire";
 type Unsent = {
 	// quest-land posts no failures until the deployed server accepts them.
 	queue: "commit" | "failures";
-	reviews: "risk";
+	// quest names no reviewer a run did not need until the deployed server accepts it.
+	reviews: "risk" | "unneeded";
 };
 
 /**

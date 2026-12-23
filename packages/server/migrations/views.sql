@@ -729,7 +729,8 @@ WITH
 	supersessions AS (
 		SELECT if(p.id != 0, p.id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= if(s.ingested_at < toDateTime64('2000-01-01', 3, 'UTC'), addMilliseconds(s.ingested_at, 3155760000000), s.ingested_at), aliases[s.repository]), 2)) AS id,
 			if(id = 0, s.repository, '') AS unresolved, s.number AS number, s.harness AS harness, s.session AS session,
-			s.round AS round, s.finding AS finding, argMax(s.reason, s.ingested_at) AS reason
+			s.round AS round, s.finding AS finding, argMax(s.reason, s.ingested_at) AS reason,
+			argMax((s.carried_round, s.carried_finding), s.ingested_at) AS carried
 		FROM finding_supersessions AS s FINAL
 		LEFT JOIN posted AS p ON (p.repository, p.number, p.harness, p.session, p.round)
 			= (s.repository, s.number, s.harness, s.session, s.round)
@@ -754,7 +755,7 @@ WITH
 	)
 SELECT f.id AS id, f.unresolved AS unresolved, f.repository AS repository, f.number AS number, f.harness AS harness,
 	f.session AS session, f.round AS round, f.finding AS finding, f.severity AS severity, f.path AS path,
-	f.line_start AS line_start,
+	f.line_start AS line_start, tupleElement(p.carried, 1) AS carried_round, tupleElement(p.carried, 2) AS carried_finding,
 	multiIf(
 		o.outcome NOT IN ('', 'superseded'), o.outcome,
 		p.reason != '' OR arrayExists(
@@ -771,7 +772,7 @@ LEFT JOIN supersessions AS p ON (p.id, p.unresolved, p.number, p.harness, p.sess
 LEFT JOIN rounds AS r ON (r.id, r.unresolved, r.number, r.harness, r.session, r.round)
 	= (f.id, f.unresolved, f.number, f.harness, f.session, f.round)
 LEFT JOIN seats AS s ON (s.id, s.unresolved, s.number, s.seat, s.github_id) = (r.id, r.unresolved, r.number, r.seat, r.github_id)
-COMMENT 'Each posted finding (notes apart) by resolved repository ID (`id`, else its name as `unresolved`) with its effective outcome, '''' while open; `repository` is the name its latest copy was posted under';
+COMMENT 'Each posted finding (notes apart) by resolved repository ID (`id`, else its name as `unresolved`) with its effective outcome, '''' while open; `carried_round` and `carried_finding` name the later round''s finding that kept it open, null where none did; `repository` is the name its latest copy was posted under';
 
 -- An ID whose latest name now resolves to another, as when it was deleted or renamed unseen and the other took the name
 -- (and maybe renamed again, which leaves GitHub redirecting it there), shows marked with its ID, so neither's rows ever
@@ -2388,7 +2389,8 @@ COMMENT 'Dashboard: lifetime spend and follow-up fix spend per quest';
 -- Each reviewer seat's returns on each PR it reviewed, under the model and effort that ran it and the PR's quest size
 -- (else the level its session was routed at): its rounds and their cost, as the reviewing session's split over its
 -- rounds plus its sub-agents' shares; its findings net of superseded copies carried into later rounds, by outcome as
--- v_finding_outcomes settles them, superseded and unobserved (open) ones apart; whether another seat reviewed one of
+-- v_finding_outcomes settles them, superseded and unobserved (open) ones apart, each credited to the round that raised
+-- it, whichever round kept it open; whether another seat reviewed one of
 -- its heads (`shared`); whether it scored a round 0 to 3, the wrong approach; its fixed findings no other seat
 -- raised on the same head within 3 lines (`unique_fixed`), counted only on heads another seat reviewed; and the escaped
 -- bugs later found naming the PR, which it missed. `sub_cost` prices its cost on a $200 subscription, as ui_reviewers
@@ -2404,11 +2406,24 @@ rounds AS (
 	FROM v_review_rounds
 ),
 findings AS (
-	SELECT f.id AS id, f.unresolved AS unresolved, f.number AS number, f.harness AS harness, f.session AS session,
-		f.round AS round, f.path AS path, f.line_start AS line, f.outcome AS outcome, r.head AS head, r.seat AS seat
-	FROM v_finding_outcomes AS f
-	INNER JOIN v_review_rounds AS r ON (r.id, r.unresolved, r.number, r.harness, r.session, r.round)
-		= (f.id, f.unresolved, f.number, f.harness, f.session, f.round)
+	SELECT f.id AS id, f.unresolved AS unresolved, f.number AS number, r.harness AS harness, r.session AS session,
+		r.round AS round, tupleElement(f.credited, 3) AS path, tupleElement(f.credited, 4) AS line, f.outcome AS outcome,
+		r.head AS head, r.seat AS seat
+	FROM (
+		-- Each copy follows the links back to its original, whose head its line must be compared on.
+		SELECT *, concat(harness, ':', session, ':', toString(round)) AS turn, concat(turn, ':', toString(finding)) AS own,
+			mapFromArrays(
+				groupArrayIf(concat(assumeNotNull(carried_round), ':', toString(assumeNotNull(carried_finding))), carried_round IS NOT NULL)
+					OVER (PARTITION BY id, unresolved, number),
+				groupArrayIf(own, carried_round IS NOT NULL) OVER (PARTITION BY id, unresolved, number)
+			) AS links,
+			arrayFold((at, _) -> if(mapContains(links, at), links[at], at), mapKeys(links), own) AS origin,
+			arrayFirst(x -> tupleElement(x, 1) = origin,
+				groupArray((own, turn, path, line_start)) OVER (PARTITION BY id, unresolved, number)) AS credited
+		FROM v_finding_outcomes
+	) AS f
+	INNER JOIN (SELECT *, concat(harness, ':', session, ':', toString(round)) AS turn FROM v_review_rounds) AS r
+		ON (r.id, r.unresolved, r.number, r.turn) = (f.id, f.unresolved, f.number, tupleElement(f.credited, 2))
 	WHERE r.seat != 'shadow'
 ),
 heads AS (
@@ -2421,7 +2436,7 @@ raised AS (
 ),
 by_round AS (
 	SELECT f.id AS id, f.unresolved AS unresolved, f.number AS number, f.harness AS harness, f.session AS session,
-		f.round AS round, countIf(f.outcome = 'fixed') AS fixed, countIf(f.outcome = 'refuted') AS refuted,
+		f.round AS round, count() AS raised, countIf(f.outcome = 'fixed') AS fixed, countIf(f.outcome = 'refuted') AS refuted,
 		countIf(f.outcome = 'deferred') AS deferred, countIf(f.outcome = 'superseded') AS superseded,
 		countIf(f.outcome = '') AS open,
 		countIf(f.outcome = 'fixed' AND h.seats > 1 AND NOT arrayExists(x -> (tupleElement(x, 1), tupleElement(x, 2)) != (f.harness, f.seat)
@@ -2472,7 +2487,7 @@ SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
 	-- Merge each cell's earliest draws across the seat, even when a restart changed model or effort.
 	mapApply((k, v) -> (k, v.3), minMap(minMap(mapApply((k, v) -> (k, (s.start, s.session, v)), s.experiments)))
 		OVER (PARTITION BY r.id, r.unresolved, r.number, r.harness, r.seat)) AS experiments,
-	count() AS rounds, toInt64(sum(r.findings)) - toInt64(sum(o.superseded)) AS findings, sum(o.fixed) AS fixed, sum(o.refuted) AS refuted,
+	count() AS rounds, toInt64(sum(o.raised)) - toInt64(sum(o.superseded)) AS findings, sum(o.fixed) AS fixed, sum(o.refuted) AS refuted,
 	sum(o.deferred) AS deferred, sum(o.superseded) AS superseded, sum(o.open) AS open, sum(o.unique_fixed) AS unique_fixed,
 	(max(h.seats) > 1)::Bool AS shared,
 	(countIf(r.score <= 3) > 0)::Bool AS wrong_approach, any(ifNull(b.bugs, 0)) AS missed_bugs,

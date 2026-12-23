@@ -345,6 +345,7 @@ async function schemaSnapshot(connection: Connection, legacy = false) {
 			connection,
 			`SELECT table, name, type, default_kind, default_expression, comment
 			FROM system.columns WHERE database = currentDatabase() AND table NOT IN ${excluded}
+			${legacy ? "AND name != 'unneeded' AND NOT (table = 'v_finding_outcomes' AND name LIKE 'carried_%')" : ""}
 			AND NOT startsWith(table, '.inner_id.') ORDER BY table, name`,
 		),
 		tables: await rows<{ name: string; create_table_query: string }>(
@@ -390,6 +391,10 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 						"v_escaped_bugs",
 						"v_decision_convergence",
 						"v_merge_outcomes",
+						"review_runs",
+						"v_finding_outcomes",
+						"v_review_runs",
+						"ui_reviewer_pulls",
 					].includes(table.name),
 			);
 		expect(comparable(actual.tables)).toEqual(comparable(expected.tables));

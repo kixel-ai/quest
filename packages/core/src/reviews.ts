@@ -81,7 +81,7 @@ export interface PostedRuling extends PostedModel {
 }
 
 /**
- * A finding someone refuted: the writer, with its reviewer's reply, or the peer seat's cross-check, which a
+ * A finding someone refuted: the writer, with its reviewer's reply, or the peer seat, which a
  * tiebreaker may then rule on. At least one refutation is present.
  */
 export interface PostedDispute {
@@ -96,7 +96,7 @@ export interface PostedDispute {
 	body: string;
 	/** The writer's refutation and the reviewer's reply to it; null where the writer refuted nothing. */
 	writer: { refutation: string; reviewerReply: string } | null;
-	/** The peer seat's cross-check refutation and the model that made it, its session null where none was reported. */
+	/** The peer seat's refutation and the model that made it, its session null where none was reported. */
 	peer: (PostedModel & { session: string | null; refutation: string }) | null;
 	/** The tiebreaker's ruling on the peer's refutation; null where none ruled. */
 	ruling: PostedRuling | null;
@@ -216,6 +216,8 @@ export interface ReviewedRun extends RunFields {
 	level?: Size;
 	disputes?: PostedDispute[];
 	checkpoint?: PostedCheckpoint;
+	/** The level's second reviewer, when the run never started it since the first left no finding open. */
+	unneeded?: PostedModel;
 }
 
 /**
@@ -352,7 +354,7 @@ function postedDispute(value: unknown): PostedDispute {
 		if (r.closed !== undefined) ruling.closed = flag(r.closed, "a dispute's ruling closure");
 	}
 	if (writer === null && peer === null) fail("a dispute names no refutation");
-	// The tiebreaker rules only on what a peer's cross-check refuted.
+	// The tiebreaker rules only on what a peer refuted.
 	if (ruling !== null && peer === null) fail("a dispute's ruling has no peer refutation");
 	return {
 		roundId: roundId(value.roundId, "a dispute's round"),
@@ -461,6 +463,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"level",
 			"disputes",
 			"checkpoint",
+			"unneeded",
 			"authorAccess",
 			"changedCodeowners",
 			"changedGithub",
@@ -529,6 +532,13 @@ function reviewRun(value: unknown): ReviewRun {
 		if (!Array.isArray(value.disputes)) return fail("a run's disputes");
 		run.disputes = value.disputes.map(postedDispute);
 	}
+	if (value.unneeded !== undefined) {
+		const u = value.unneeded;
+		if (!isObject(u)) return fail("a run's unneeded reviewer");
+		exact(u, ["harness", "model", "effort"], "a run's unneeded reviewer");
+		if (run.rounds.some((r) => r.seat === "second")) fail("a run's unneeded reviewer holds a round");
+		run.unneeded = postedModel(u, "a run's unneeded reviewer");
+	}
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
 	if ((run.outcome === "passed with no local reviewer") !== (gating.length === 0))
 		fail("a run passes with no local reviewer exactly when no gating seat ran");
@@ -548,6 +558,7 @@ function carriedRun(fields: RunFields, value: Record<string, unknown>): CarriedR
 	if ((value.rounds as unknown[]).length > 0) fail("a carried run holds rounds");
 	if (value.checkpoint !== undefined) fail("a carried run holds a checkpoint");
 	if (value.disputes !== undefined) fail("a carried run holds disputes");
+	if (value.unneeded !== undefined) fail("a carried run names an unneeded reviewer");
 	if (value.level !== undefined) fail("a carried run names a review level");
 	const { outcome } = fields;
 	if (outcome === "findings open") return fail("a carried run has findings open");
