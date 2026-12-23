@@ -1,0 +1,744 @@
+import { expect, test } from "bun:test";
+import type { Upstream } from "../packages/cli/src/claims";
+import { gather, type NextFacts, nextLine, type PullState, plan, reporter } from "../packages/cli/src/next";
+import {
+	type CheckedWait,
+	type Doc,
+	handBackWaits,
+	type PullFiles,
+	parse,
+	type Status,
+	type WaitingQuest,
+	waiting,
+} from "../packages/core/src";
+import { TODAY, Tree } from "./fixture";
+import { commit } from "./git-history";
+
+const HEAD = "a".repeat(40);
+const OLD = "b".repeat(40);
+const AT = "2026-12-20T00:00:00Z";
+const LATER = "2026-12-21T00:00:00Z";
+const QUEUE_WORKFLOW =
+	"on:\n  push:\n    branches: [quest-queue/main/candidate]\njobs:\n  build:\n    name: Queue build\n    uses: ./.github/workflows/build.yml\n";
+const PULL_WORKFLOW = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: x\n";
+
+/** Base quests by file name under `quest/m0/`, each a body after its Goal. */
+function tree(quests: Record<string, string> = {}): Doc[] {
+	return [
+		parse("quest/README.md", "# Quests\n\n## Goal\n\nAll.\n"),
+		parse("quest/m0/README.md", "# m0\n\n## Goal\n\nWork.\n"),
+		...Object.entries(quests).map(([name, body]) =>
+			parse(`quest/m0/${name}`, `# [S] ${name}\n\n## Goal\n\nWork.\n${body}`),
+		),
+	];
+}
+
+const check = (name: string, required = true, result = "failure") => ({ name, required, result, url: null });
+
+type Given = Partial<Omit<Status, "checks">> & {
+	checks?: Partial<Status["checks"]>;
+	branch?: string;
+	/** The head repository, the upstream unless a fork. */
+	from?: string;
+	body?: string;
+	files?: string[];
+	sweep?: Partial<PullFiles>;
+	waits?: CheckedWait[];
+	resolvesThreads?: boolean;
+	workflows?: string[];
+};
+
+/** A writer's ready PR that passes every mechanical gate, changed by `given`. */
+function pull(given: Given = {}, number = 1): PullState {
+	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
+	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...status } = rest;
+	const url = `https://github.com/o/r/pull/${number}`;
+	return {
+		sweep: { number, url, files, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
+		pull: { branch, head: from, body },
+		waits,
+		resolvesThreads,
+		workflows,
+		status: {
+			url,
+			author: { login: "writer", access: "write" },
+			state: "open",
+			draft: false,
+			head: HEAD,
+			mergeable: "mergeable",
+			mergeState: "blocked",
+			reviewDecision: null,
+			autoMerge: null,
+			mergeQueue: null,
+			landingStopped: null,
+			reviews: [],
+			checkpoints: [],
+			reviewRecord: { state: "current", head: HEAD, localReview: true },
+			securityPass: null,
+			securityPassExempt: false,
+			decisions: "clear",
+			reactions: [],
+			threads: [],
+			signals: [],
+			afkUnsure: 0,
+			holds: [],
+			starterHold: null,
+			idleSince: LATER,
+			idleAge: "1 day ago",
+			idleReason: "actionable",
+			duplicates: [],
+			...status,
+			checks: { state: "success", passed: 1, failing: [], pending: [], expected: [], ...checks },
+		},
+	};
+}
+
+function facts(given: Partial<NextFacts> = {}): NextFacts {
+	return {
+		repository: "o/r",
+		viewer: "writer",
+		push: true,
+		docs: tree({ "a.md": "" }),
+		prefix: "",
+		pulls: [],
+		waiting: [],
+		claims: [{ branch: "quest/m0/a", url: "https://github.com/o/r/pull/1" }],
+		today: TODAY,
+		afk: false,
+		...given,
+	};
+}
+
+/** The one action for a PR, as `action: codes [judge]`. */
+function decide(given: Given, context: Partial<NextFacts> = {}): string {
+	const [item, ...rest] = plan(facts({ pulls: [pull(given)], ...context })).filter(({ pr }) => pr !== null);
+	expect(rest).toEqual([]);
+	const judge = item!.judge.map(({ gate }) => gate).filter((gate) => !ALWAYS.includes(gate));
+	const afk = item!.action === "ask_human" && item!.afk !== null ? ` ${item!.afk}` : "";
+	return `${item!.action}: ${item!.reasons.map(({ code }) => code).join(" ")}${afk}${judge.length ? ` [${judge.join(" ")}]` : ""}`;
+}
+
+/** The gates every merge candidate leaves to the coordinator. */
+const ALWAYS = ["plan_override", "pivot", "trust_boundary", "irreversible"];
+const reader = { author: { login: "stranger", access: "read" as const } };
+const bot = { author: { login: "dependabot", access: "read" as const }, securityPassExempt: true };
+const thread = {
+	id: "T",
+	path: "a.ts",
+	line: 1,
+	outdated: false,
+	lastAuthor: "bot",
+	url: "https://github.com/o/r/pull/1#t",
+};
+const signal = {
+	kind: "decision" as const,
+	url: "https://github.com/o/r/pull/1#c",
+	author: "writer",
+	text: "Maintainer decision",
+};
+const hold = { label: "quest:active", token: "L", takenAt: AT, age: "3 hours ago", eventUrl: null };
+const armed = (head: string | null) => ({ method: "squash", enabledBy: "writer", enabledAt: AT, head });
+const stopped = (reason: string, at = LATER) => ({ landingStopped: { reason, actor: "queue", at } });
+const waits = (items: string) => ({ draft: true, body: `## Waiting\n\n${items}\n` });
+const DECISION = "- Maintainer: which?\n  - One (Recommended) - why\n  - Two - why not";
+const stale: CheckedWait = {
+	line: 1,
+	party: "moq-dev/moq",
+	kind: "prose",
+	text: "lands #1",
+	evidence: [{ kind: "pr-merged", ref: "moq-dev/moq#1", detail: "merged" }],
+};
+
+test("a PR that passes every mechanical gate is a merge candidate, never an approved merge", () => {
+	const [item] = plan(facts({ pulls: [pull()] }));
+	expect(item).toMatchObject({ action: "merge_candidate", quest: "quest/m0/a.md", head: HEAD });
+	expect(item!.judge.map(({ gate }) => gate)).toEqual(ALWAYS);
+	expect(item!.judge.every(({ question }) => question.endsWith("?") || question.includes("?"))).toBe(true);
+});
+
+const cases: [string, Given, string][] = [
+	// Waits
+	["queued", { mergeQueue: { state: "queued", position: 1, enqueuedAt: AT } }, "wait: queued"],
+	["armed on the head", { autoMerge: armed(HEAD) }, "wait: queued"],
+	["armed on a head GitHub cannot name yet", { autoMerge: armed(null) }, "wait: queued"],
+	["armed on an older head", { autoMerge: armed(OLD) }, "merge_candidate: gates_passed"],
+	["armed but conflicting", { autoMerge: armed(HEAD), mergeable: "conflicting" }, "dispatch_iterate: conflict"],
+	["held", { holds: [hold], idleReason: "held" }, "wait: held [stale_hold]"],
+	[
+		"a draft its starter holds",
+		{ draft: true, starterHold: { lastActive: AT, age: "1 day ago", url: "" }, idleReason: "held" },
+		"wait: held [stale_hold]",
+	],
+	["moved since the sweep", { head: OLD }, "wait: head_moved"],
+	["a required check running", { checks: { pending: [check("CI")] } }, "wait: checks_pending"],
+	["an optional check running", { checks: { pending: [check("CI", false)] } }, "merge_candidate: gates_passed"],
+	["mergeability not computed", { mergeable: "unknown" }, "wait: mergeability_unknown"],
+	// Iterates
+	["a hold proven ended", { holds: [hold], idleReason: "abandoned" }, "dispatch_iterate: abandoned_hold"],
+	["a conflict", { mergeable: "conflicting" }, "dispatch_iterate: conflict"],
+	["a failed optional check", { checks: { failing: [check("CI", false)] } }, "dispatch_iterate: failed_checks"],
+	[
+		"open review findings",
+		{ checks: { failing: [check("quest review", false)] }, reviewRecord: null },
+		"dispatch_iterate: open_findings missing_review",
+	],
+	[
+		"the queue's own report of an old pick",
+		{ checks: { failing: [check("quest queue", false)] } },
+		"merge_candidate: gates_passed",
+	],
+	["an unanswered signal", { signals: [signal] }, "dispatch_iterate: signal"],
+	["threads the base resolves", { threads: [thread], resolvesThreads: true }, "dispatch_iterate: unresolved_threads"],
+	["threads the base ignores", { threads: [thread] }, "merge_candidate: gates_passed"],
+	[
+		"changes requested",
+		{ reviewDecision: "changes_requested", threads: [thread] },
+		"dispatch_iterate: changes_requested",
+	],
+	[
+		"an unfinished Caused by line",
+		{ body: "## Caused by\n\n- [o/r#3](https://github.com/o/r/pull/3) - broke it\n" },
+		"dispatch_iterate: caused_by",
+	],
+	// Reviews
+	["no counting review", { reviewRecord: null }, "dispatch_review: missing_review"],
+	[
+		"a review no local reviewer made",
+		{ reviewRecord: { state: "current", head: HEAD, localReview: false } },
+		"dispatch_review: missing_review",
+	],
+	[
+		"a review GitHub cannot compare",
+		{ reviewRecord: { state: "unknown", head: OLD, localReview: true } },
+		"dispatch_review: missing_review",
+	],
+	[
+		"a review with the head's diff",
+		{ reviewRecord: { state: "diff-identical", head: OLD, localReview: true } },
+		"merge_candidate: gates_passed",
+	],
+	[
+		"edits since the review",
+		{ reviewRecord: { state: "stale", head: OLD, localReview: true } },
+		"merge_candidate: gates_passed [trivial_edits]",
+	],
+	[
+		"edits since the review of a workflow PR",
+		{ reviewRecord: { state: "stale", head: OLD, localReview: true }, files: [".github/workflows/ci.yml"] },
+		"dispatch_review: stale_review",
+	],
+	[
+		"edits since a bot PR's review",
+		{ ...bot, reviewRecord: { state: "stale", head: OLD, localReview: true } },
+		"dispatch_review: stale_review",
+	],
+	// Asks
+	[
+		"changes requested with nothing left to fix",
+		{ reviewDecision: "changes_requested" },
+		"ask_human: changes_requested",
+	],
+	[
+		"a review lock",
+		{ idleReason: "locked", checks: { failing: [check("quest review")] } },
+		"ask_human: review_lock open_findings",
+	],
+	["a lock handed back as a wait", { locked: true, ...waits(DECISION) }, "ask_human: review_lock"],
+	["a lock under an ended hold", { locked: true, holds: [hold], idleReason: "abandoned" }, "ask_human: review_lock"],
+	[
+		"a contributor's lock, whatever their body waits on",
+		{ ...reader, locked: true, idleReason: "maintainer", body: "## Waiting\n\n- Maintainer: merge it\n" },
+		"ask_human: review_lock",
+	],
+	["an unsettled AFK (unsure)", { afkUnsure: 1 }, "ask_human: afk_unsure"],
+	["the advisor's drop", { body: "## Decisions\n\n- Advisor: drop — unneeded\n" }, "ask_human: advisor_drop"],
+	[
+		"a drop the maintainer overruled",
+		{ body: "## Decisions\n\n- Advisor: drop — unneeded\n- Maintainer: keep it\n" },
+		"merge_candidate: gates_passed",
+	],
+	["a release", { ...bot, branch: "release-plz-2026-12-20" }, "ask_human: release"],
+	// Landing stops
+	["a manual dequeue", stopped("manual"), "ask_human: manual_dequeue"],
+	[
+		"activity since a manual dequeue",
+		stopped("manually_disabled", AT),
+		"merge_candidate: gates_passed manual_dequeue [manual_dequeue]",
+	],
+	["a queue failure", stopped("failed_checks"), "dispatch_iterate: landing_stopped"],
+	[
+		"activity since a queue failure",
+		stopped("failed_checks", AT),
+		"merge_candidate: gates_passed landing_stopped [landing_stopped]",
+	],
+	["a conflict the queue found, since fixed", stopped("merge_conflict", AT), "merge_candidate: gates_passed"],
+	["a queue that found no review", stopped("unreviewed"), "dispatch_review: landing_stopped"],
+	["a stop with no known repair", stopped("tree_mismatch"), "ask_human: landing_stopped"],
+	["a fixed Caused by drop", stopped("caused_by"), "merge_candidate: gates_passed"],
+	// Decisions the reviewers flagged
+	["flagged with an empty Review", { decisions: "pending" }, "dispatch_review: decisions_pending"],
+	[
+		"flagged and unsettled",
+		{ decisions: "pending", body: "## Review\n\n- pick: a\n" },
+		"dispatch_iterate: decisions_pending",
+	],
+	[
+		"flagged with a settling entry",
+		{ decisions: "pending", body: "## Review\n\n- pick: a\n\n## Decisions\n\n- Advisor: keep — fine\n" },
+		"merge_candidate: gates_passed [flagged_decisions]",
+	],
+	["flagged on a bot's PR", { ...bot, decisions: "pending" }, "ask_human: decisions_pending"],
+	// Untracked work
+	["no quest", { branch: "feat/x" }, "merge_candidate: gates_passed [untracked_feature]"],
+	[
+		"no quest and a conflict",
+		{ branch: "feat/x", mergeable: "conflicting" },
+		"dispatch_iterate: conflict [untracked_feature]",
+	],
+	["a skill's branch", { branch: "quest-run/x" }, "merge_candidate: gates_passed"],
+	[
+		"a fork posing as a skill's branch",
+		{ branch: "quest-run/x", from: "s/r" },
+		"merge_candidate: gates_passed [untracked_feature]",
+	],
+	["a routine bot's PR", { ...bot, branch: "dependabot/x" }, "merge_candidate: gates_passed"],
+	// Contributors
+	["an unread contributor", { ...reader, securityPass: "missing" }, "dispatch_review: security_pass"],
+	["a body edited since", { ...reader, securityPass: "stale-body" }, "dispatch_review: security_pass"],
+	["a failed security pass", { ...reader, securityPass: "failed" }, "ask_human: security_pass_failed"],
+	["an author nobody can name", { author: null, securityPass: null }, "dispatch_review: security_pass"],
+	[
+		"a cleared contributor without a review",
+		{ ...reader, securityPass: "clear", reviewRecord: null },
+		"dispatch_review: missing_review",
+	],
+	["a cleared, reviewed contributor", { ...reader, securityPass: "clear" }, "ask_human: contributor_pick"],
+	[
+		"a contributor's conflict",
+		{ ...reader, securityPass: "clear", mergeable: "conflicting" },
+		"ask_human: contributor_pick conflict",
+	],
+	[
+		"instructions in a contributor's body",
+		{ ...reader, securityPass: "missing", ...waits(DECISION) },
+		"dispatch_review: security_pass",
+	],
+	// Handed-back drafts
+	["a decision", waits(DECISION), "dispatch_iterate: maintainer_decision [reserved_decision]"],
+	["a maintainer's step", waits("- Maintainer (PC): plug it in"), "ask_human: maintainer_wait"],
+	["a decision beside a step", waits(`${DECISION}\n- Maintainer (action): log in`), "ask_human: maintainer_wait"],
+	["prose", { draft: true, body: "## Waiting\n\nHelp.\n" }, "ask_human: maintainer_wait"],
+	["an outside wait", waits("- moq-dev/moq: a release"), "wait: outside_wait [wait_cleared]"],
+	["an outside wait gone stale", { draft: true, waits: [stale] }, "dispatch_iterate: cleared_wait [wait_cleared]"],
+	[
+		"one of two outside waits gone stale",
+		{ draft: true, waits: [stale, { ...stale, evidence: [] }] },
+		"wait: outside_wait [wait_cleared]",
+	],
+	["a reviewer outage", waits("- Quest: quest review exited 3, usage limit"), "wait: reviewer_outage [wait_cleared]"],
+	// Planning PRs
+	["a plan PR's decision", { branch: "quest-plan/x", ...waits(DECISION) }, "ask_human: maintainer_wait"],
+	["a settled plan PR", { branch: "quest-plan/x" }, "merge_candidate: gates_passed [plan_choices]"],
+	[
+		"a plan PR's own choice",
+		{ branch: "quest-plan/x", body: "## Decisions\n\n- Agent: a\n" },
+		"ask_human: unsettled_choices",
+	],
+	[
+		"an import's AFK pick",
+		{ branch: "quest-import/x", body: "## Decisions\n\n- AFK: a\n" },
+		"ask_human: unsettled_choices",
+	],
+	[
+		"an import flagged by a reviewer",
+		{ branch: "quest-import/x", decisions: "pending" },
+		"ask_human: unsettled_choices",
+	],
+	["a code PR's own choice", { body: "## Decisions\n\n- Agent: a\n" }, "merge_candidate: gates_passed"],
+];
+test.each(cases)("%s", (_, given, expected) => {
+	expect(decide(given)).toBe(expected);
+});
+
+test("an unflagged Triage: pick settles an import, as it does today", () => {
+	const body = "## Decisions\n\n- Triage: Plan — worth it (alternatives: Close)\n";
+	expect(decide({ branch: "quest-import/x", body })).toBe("merge_candidate: gates_passed [plan_choices]");
+	expect(decide({ branch: "quest-import/x", body, decisions: "pending" })).toBe("ask_human: unsettled_choices");
+	const settled = `## Review\n\n- pick: a\n\n${body}- Maintainer: a\n`;
+	expect(decide({ branch: "quest-import/x", body: settled, decisions: "pending" })).toBe(
+		"merge_candidate: gates_passed [plan_choices flagged_decisions]",
+	);
+});
+
+test("the sweep settles held and queued PRs without a status, and a closed PR drops out", () => {
+	const bare = (sweep: Partial<PullFiles>): PullState => ({ ...pull({ sweep }), status: null });
+	const of = (state: PullState) => plan(facts({ pulls: [state] })).map(nextLine);
+	expect(of(bare({ inMergeQueue: true }))).toEqual(["wait\thttps://github.com/o/r/pull/1\tqueued\t-"]);
+	expect(of(bare({ idleReason: "held", hold: "quest:active", holdTakenAt: AT }))).toEqual([
+		`wait\thttps://github.com/o/r/pull/1\theld (quest:active since ${AT})\tjudge stale_hold`,
+	]);
+	expect(of(bare({ idleReason: "held", hold: null }))[0]).toContain(`held (draft, last active ${LATER})`);
+	expect(of(pull({ state: "merged" }))).toEqual([]);
+});
+
+test("--afk marks what /quest-afk may decide and what it holds, and changes no action", () => {
+	const afk = { afk: true };
+	expect(decide({ branch: "quest-plan/x", ...waits(DECISION) }, afk)).toBe("ask_human: maintainer_wait decide");
+	expect(decide(waits("- Maintainer (action): log in"), afk)).toBe("ask_human: maintainer_wait hold");
+	expect(decide({ idleReason: "locked" }, afk)).toBe("ask_human: review_lock decide");
+	// The first AFK unlock left an `AFK (unsure)`, and a second is the user's.
+	expect(decide({ idleReason: "locked", afkUnsure: 1 }, afk)).toBe("ask_human: review_lock hold");
+	expect(decide({ idleReason: "locked", body: "## Decisions\n\n- **Advisor:** drop\n" }, afk)).toBe(
+		"ask_human: advisor_drop hold",
+	);
+	for (const given of [{ afkUnsure: 1 }, { ...reader, securityPass: "clear" as const }, stopped("manual")])
+		expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
+	for (const [, given] of cases) {
+		const kinds = [false, true].map((away) =>
+			plan(facts({ afk: away, pulls: [pull(given)] })).map(({ action }) => action),
+		);
+		expect(kinds[1]).toEqual(kinds[0]);
+	}
+});
+
+test("without write access, only the viewer's own fork PRs advance, up to the writer's steps", () => {
+	const context = { push: false, viewer: "Stranger" };
+	const mine = { ...reader, securityPass: "missing" as const, from: "stranger/r" };
+	expect(decide({}, context)).toBe("wait: no_write_access");
+	expect(decide({ ...mine, mergeable: "conflicting" }, context)).toBe("dispatch_iterate: conflict");
+	expect(decide({ ...mine, reviewRecord: null }, context)).toBe("dispatch_review: missing_review");
+	expect(decide({ ...mine, reviewRecord: null, body: `## Validation\n\nReviewed ${HEAD}.\n` }, context)).toBe(
+		"wait: writer_steps",
+	);
+	expect(decide({ ...mine, body: `## Validation\n\nReviewed ${OLD}.\n` }, context)).toBe(
+		"dispatch_review: missing_review",
+	);
+});
+
+test("a required check nothing reported is queue-only, awaited, or the coordinator's to judge", () => {
+	const expected = (name: string, workflows: string[], required = true) =>
+		decide({ checks: { expected: [check(name, required, "expected")] }, workflows });
+	const queue = "Queue build / Build (from app 15368)";
+	expect(expected(queue, [QUEUE_WORKFLOW])).toBe("merge_candidate: gates_passed");
+	expect(expected("lint", [QUEUE_WORKFLOW, PULL_WORKFLOW])).toBe("wait: checks_unreported");
+	expect(expected("Other", [QUEUE_WORKFLOW])).toBe("merge_candidate: gates_passed [queue_only_checks]");
+	expect(expected("Other", [], false)).toBe("merge_candidate: gates_passed");
+	const runs = (name: string, workflows: string[], branch = "feat/x") =>
+		reporter(name, workflows, { base: "main", branch });
+	expect(runs(queue, ["on: merge_group\njobs:\n  a:\n    name: Queue build\n"])).toBe("queue");
+	expect(runs("a (linux)", ["on: [merge_group, pull_request]\njobs:\n  a:\n    strategy: {}\n"])).toBe("pull");
+	// Another app's check, an unreadable workflow, or a computed job name on PRs leaves it open.
+	expect(runs("Queue build / Build (from app 7)", [QUEUE_WORKFLOW])).toBe("unknown");
+	expect(runs(queue, [QUEUE_WORKFLOW, "on: ["])).toBe("unknown");
+	const computed = `on: pull_request\njobs:\n  a:\n    name: \${{ matrix.os }}\n`;
+	expect(runs(queue, [QUEUE_WORKFLOW, computed])).toBe("unknown");
+	// A push runs on the branches it names, and on every branch when it names none but not when it names only tags.
+	const on = (event: string, filter: string) => [
+		`on:\n  ${event}:${filter}\njobs:\n  a:\n    name: Queue build\n`,
+		QUEUE_WORKFLOW,
+	];
+	expect(runs(queue, on("push", "\n    branches: [main]"))).toBe("queue");
+	expect(runs(queue, on("push", "\n    branches: ['feat/**']"))).toBe("pull");
+	expect(runs(queue, on("push", ""))).toBe("pull");
+	expect(runs(queue, on("push", "\n    tags: ['v*']"))).toBe("queue");
+	// A pull request's filter names its base, as where only PRs into a release branch report the queue's check.
+	expect(runs(queue, on("pull_request", "\n    branches: [release]"))).toBe("queue");
+	expect(runs(queue, on("pull_request", "\n    branches: [main]"))).toBe("pull");
+	// A path or activity filter may skip the workflow for good, so it never waits on its own.
+	expect(runs(queue, on("pull_request", "\n    paths: ['docs/**']"))).toBe("unknown");
+	expect(runs(queue, on("pull_request", "\n    types: [labeled]"))).toBe("unknown");
+	expect(runs("o/r:.github/workflows/ci.yml", [])).toBe("pull");
+});
+
+/** Every combination of `axes`' values. */
+function* product<T extends Record<string, readonly unknown[]>>(axes: T): Generator<{ [K in keyof T]: T[K][number] }> {
+	const names = Object.keys(axes);
+	const total = names.reduce((count, name) => count * axes[name]!.length, 1);
+	for (let n = 0; n < total; n++) {
+		let rest = n;
+		const picked: Record<string, unknown> = {};
+		for (const name of names) {
+			const values = axes[name]!;
+			picked[name] = values[rest % values.length];
+			rest = Math.floor(rest / values.length);
+		}
+		yield picked as { [K in keyof T]: T[K][number] };
+	}
+}
+
+test("no combination of facts makes a merge candidate past a mechanical gate", () => {
+	// Planned together, so the quest tree is read once.
+	const states: PullState[] = [];
+	const landable: boolean[] = [];
+	for (const at of product({
+		author: ["writer", "bot", "stranger"],
+		mergeable: ["mergeable", "conflicting", "unknown"],
+		failing: [null, "CI", "quest review"],
+		record: ["current", "no local reviewer", "diff-identical", "stale", "unknown", null],
+		decisions: ["clear", "pending"],
+		body: ["", `## Waiting\n\n${DECISION}\n`, "## Review\n\n- pick: a\n"],
+		unsure: [0, 1],
+		reason: ["actionable", "held", "abandoned", "locked"],
+		blocker: [null, "pending", "signal", "queued"],
+	} as const)) {
+		const given: Given = {
+			...(at.author === "writer" ? {} : at.author === "bot" ? bot : { ...reader, securityPass: "clear" }),
+			mergeable: at.mergeable,
+			checks: {
+				failing: at.failing === null ? [] : [check(at.failing)],
+				pending: at.blocker === "pending" ? [check("Slow")] : [],
+			},
+			reviewRecord:
+				at.record === null
+					? null
+					: at.record === "no local reviewer"
+						? { state: "current", head: HEAD, localReview: false }
+						: { state: at.record, head: OLD, localReview: true },
+			decisions: at.decisions,
+			body: at.body,
+			afkUnsure: at.unsure,
+			idleReason: at.reason,
+			holds: at.reason === "held" || at.reason === "abandoned" ? [hold] : [],
+			signals: at.blocker === "signal" ? [signal] : [],
+			mergeQueue: at.blocker === "queued" ? { state: "queued", position: 1, enqueuedAt: AT } : null,
+		};
+		states.push(pull(given, states.length + 1));
+		// The gates as /quest-merge and Merge picks state them, written apart from the planner's order.
+		const reviewed =
+			at.record === "current" || at.record === "diff-identical" || (at.record === "stale" && at.author === "writer");
+		landable.push(
+			at.author !== "stranger" &&
+				at.mergeable === "mergeable" &&
+				at.failing === null &&
+				reviewed &&
+				at.decisions === "clear" &&
+				!at.body.includes("## Waiting") &&
+				at.unsure === 0 &&
+				at.reason === "actionable" &&
+				at.blocker === null,
+		);
+	}
+	const actions = new Map(plan(facts({ pulls: states })).map((item) => [item.pr, item]));
+	const wrong = states.filter(
+		({ sweep }, index) => (actions.get(sweep.url)?.action === "merge_candidate") !== landable[index],
+	);
+	expect(wrong.slice(0, 3)).toEqual([]);
+	expect(states.every(({ sweep }) => actions.has(sweep.url))).toBe(true);
+	expect(landable.filter(Boolean).length).toBeGreaterThan(0);
+});
+
+test("ready quests start with their models, leaving out claims and naming open PRs that edit them", () => {
+	const docs = tree({
+		"a.md": "",
+		"b.md": "\n## Hosts\n\n- macos - Metal\n",
+		"c.md": "\n## Required\n\n- [B](/quest/m0/b.md) - first\n",
+	});
+	const editing = pull({ branch: "quest-plan/x", files: ["quest/m0/b.md"] }, 7);
+	const found = plan(facts({ docs, pulls: [editing] })).filter(({ action }) => action === "dispatch_start");
+	expect(found).toHaveLength(1);
+	expect(found[0]).toMatchObject({
+		quest: "quest/m0/b.md",
+		pr: null,
+		reasons: [{ code: "ready_quest" }],
+		judge: [{ gate: "implemented_elsewhere" }],
+		overlaps: ["https://github.com/o/r/pull/7"],
+		cleared: false,
+		dependents: 1,
+		size: "S",
+		role: "code",
+		hosts: { os: ["macos"], arch: [], nix: false },
+	});
+	expect((found[0] as unknown as { models: unknown[] }).models.length).toBeGreaterThan(0);
+	// A tree below the top level is named by its repository path.
+	const nested = pull({ files: ["app/quest/m0/b.md"] }, 7);
+	expect(plan(facts({ docs, prefix: "app/", pulls: [nested] })).at(-1)).toMatchObject({ overlaps: [nested.sweep.url] });
+});
+
+/** `waiting`'s base entries, with `evidence` on the waits of `cleared` quests. */
+const listed = (docs: Doc[], cleared: string[] = []): WaitingQuest[] =>
+	waiting(docs, TODAY).map((quest) => ({
+		...quest,
+		waits: quest.waits.map((wait) => ({ ...wait, evidence: cleared.includes(quest.path!) ? stale.evidence : [] })),
+	}));
+
+test("base waits ask, wait, or start once every reference on the quest and its epics went stale", () => {
+	const wait = (item: string) => `\n## Waiting\n\n${item}\n`;
+	const docs = [
+		...tree({
+			"ask.md": wait(DECISION),
+			"out.md": wait("- moq-dev/moq: a release"),
+			"step.md": wait("- Maintainer (action): log in"),
+		}),
+		parse("quest/m0/epic/README.md", `# Epic\n\n## Goal\n\nAll.\n${wait("- moq-dev/moq: the API")}`),
+		parse("quest/m0/epic/child.md", `# [S] Child\n\n## Goal\n\nWork.\n${wait("- moq-dev/web: the port")}`),
+	];
+	const of = (cleared: string[], afk = false) =>
+		plan(facts({ docs, waiting: listed(docs, cleared), afk })).map((item) =>
+			[item.action, item.quest, item.action === "ask_human" ? item.afk : null].filter(Boolean).join(" "),
+		);
+	const waited = ["wait quest/m0/epic/child.md", "wait quest/m0/out.md", "wait quest/m0/epic/README.md"];
+	const asked = ["ask_human quest/m0/ask.md", "ask_human quest/m0/step.md"];
+	expect(of([])).toEqual([...asked, ...waited]);
+	expect(of([], true).slice(0, 2)).toEqual(["ask_human quest/m0/ask.md decide", "ask_human quest/m0/step.md hold"]);
+	// The epic still holds its child.
+	expect(of(["quest/m0/epic/child.md"])).toEqual([...asked, ...waited]);
+	expect(of(["quest/m0/epic/child.md", "quest/m0/epic/README.md", "quest/m0/out.md"])).toEqual([
+		...asked,
+		"dispatch_start quest/m0/epic/child.md",
+		"dispatch_start quest/m0/out.md",
+		"wait quest/m0/epic/README.md",
+	]);
+	const [start] = plan(facts({ docs, waiting: listed(docs, ["quest/m0/out.md"]) })).filter(
+		({ action }) => action === "dispatch_start",
+	);
+	expect(start).toMatchObject({
+		cleared: true,
+		arm: null,
+		cohort: null,
+		judge: [{ gate: "wait_cleared" }],
+		waits: [{ party: "moq-dev/moq" }],
+	});
+	// A wait the evidence pass lost never reads as cleared.
+	expect(plan(facts({ docs, waiting: [] })).filter(({ action }) => action === "dispatch_start")).toEqual([]);
+});
+
+test("finishing outranks starting, the longest idle PR leads, and stalling waits are asked first", () => {
+	const docs = tree({
+		"a.md": "",
+		"gate.md": "\n## Waiting\n\n- Maintainer (action): log in\n",
+		"idle.md": "\n## Waiting\n\n- Maintainer (action): log in\n",
+		"next.md": "\n## Required\n\n- [Gate](/quest/m0/gate.md) - first\n",
+		"new.md": "",
+		"orphan.md": "",
+	});
+	const pulls = [
+		pull({ mergeable: "conflicting", idleSince: LATER }, 1),
+		pull({ mergeable: "conflicting", idleSince: AT }, 2),
+		pull({ afkUnsure: 1 }, 3),
+		pull({}, 4),
+		pull({ reviewRecord: null }, 5),
+	];
+	const claims = [{ branch: "quest/m0/orphan", url: null }, ...facts().claims];
+	const order = plan(facts({ docs, pulls, claims, waiting: listed(docs) }));
+	expect(order.map((item) => `${item.action} ${item.pr?.split("/").at(-1) ?? item.quest}`)).toEqual([
+		"merge_candidate 4",
+		"dispatch_iterate 2",
+		"dispatch_iterate 1",
+		"dispatch_review 5",
+		"ask_human quest/m0/gate.md",
+		"ask_human 3",
+		"ask_human quest/m0/idle.md",
+		"dispatch_start quest/m0/new.md",
+		"wait quest/m0/orphan.md",
+	]);
+});
+
+test("without the base's quests, as when they are invalid, PRs still get their actions", () => {
+	const pulls = [pull({}, 1), pull({ mergeable: "conflicting" }, 2)];
+	const found = plan(facts({ docs: [], pulls }));
+	expect(found.map(({ action, quest }) => [action, quest])).toEqual([
+		["merge_candidate", null],
+		["dispatch_iterate", null],
+	]);
+	expect(found[0]!.judge.map(({ gate }) => gate)).toContain("untracked_feature");
+});
+
+test("plain output keeps one line per action", () => {
+	const [item] = plan(facts({ pulls: [pull({ checks: { failing: [check("a\nb")] } })] }));
+	expect(nextLine(item!)).toBe("dispatch_iterate\thttps://github.com/o/r/pull/1\tfailed_checks (a\\nb)\t-");
+});
+
+test("gather reads a status only for PRs the sweep leaves open, and the base's own workflows and rules", async () => {
+	const repo = Tree.committed();
+	const base = commit(repo.path, {
+		".github/workflows/queue.yml": QUEUE_WORKFLOW,
+		".github/workflows/notes.md": "not a workflow",
+	});
+	// An uncommitted workflow never decides.
+	repo.write(".github/workflows/pull.yml", PULL_WORKFLOW);
+	const sweeps = [
+		pull({}, 1).sweep,
+		{ ...pull({}, 2).sweep, inMergeQueue: true },
+		{ ...pull({}, 3).sweep, idleReason: "held" as const },
+		pull({}, 4).sweep,
+		pull({}, 5).sweep,
+	];
+	const body = "## Waiting\n\n- o/r: #9 lands\n";
+	// PR 5 closed between the two reads.
+	const open = [1, 2, 3, 4].map((number) => ({
+		number,
+		url: `https://github.com/o/r/pull/${number}`,
+		branch: `feat/${number}`,
+		base: "main",
+		head: "o/r",
+		draft: number === 4,
+		created: 0,
+		updated: 0,
+		handedBack: number === 4,
+		body: number === 4 ? body : "",
+	}));
+	const asked: number[] = [];
+	const live = <T>(value: T) => ({ value, asOf: null });
+	const forge = {
+		files: async () => live(sweeps),
+		pulls: async () => live(open),
+		viewer: async () => "writer",
+		held: async () => live({ claims: [], landed: new Map() }),
+		statuses: async (pulls: { number: number }[]) => {
+			asked.push(...pulls.map(({ number }) => number));
+			return pulls.map(({ number }) => live(pull({}, number).status!));
+		},
+	};
+	const json = (value: unknown) => new Response(JSON.stringify(value));
+	const client = {
+		request: async (path: string) =>
+			path.includes("/rules/branches/")
+				? json([{ type: "pull_request", parameters: { required_review_thread_resolution: true } }])
+				: json({ protected: false }),
+		graphql: async () => ({
+			repository: { n9: { __typename: "PullRequest", merged: true, state: "MERGED", mergedAt: AT, closedAt: AT } },
+		}),
+	};
+	const repository = { owner: "o", repo: "r" };
+	const up = {
+		git: "origin",
+		push: "origin",
+		github: {
+			client,
+			repository,
+			head: repository,
+			defaultBranch: "main",
+			push: true,
+			prefix: "",
+			forge: async () => forge,
+		},
+	} as unknown as Upstream;
+	const docs = tree({ "out.md": "\n## Waiting\n\n- o/r: #9 lands\n" });
+	const found = await gather(
+		repo.path,
+		up,
+		{ base, branches: new Map(), docs },
+		{ afk: false, today: TODAY, now: Date.parse(LATER) },
+		{} as never,
+	);
+	expect(asked).toEqual([1, 4]);
+	expect(found.pulls.map(({ sweep, status }) => [sweep.number, status !== null])).toEqual([
+		[1, true],
+		[2, false],
+		[3, false],
+		[4, true],
+	]);
+	expect(found.pulls[0]).toMatchObject({ resolvesThreads: true, workflows: [QUEUE_WORKFLOW.trim()] });
+	expect(found.pulls[3]!.waits).toMatchObject([{ party: "o/r", evidence: [{ kind: "pr-merged", ref: "o/r#9" }] }]);
+	expect(found.waiting.map(({ path, pr }) => [path, pr])).toEqual([["quest/m0/out.md", null]]);
+	expect(found).toMatchObject({ repository: "o/r", viewer: "writer", push: true });
+	await expect(
+		gather(
+			repo.path,
+			{ ...up, github: null },
+			{ base, branches: new Map(), docs },
+			{ afk: false, today: TODAY, now: 0 },
+			{} as never,
+		),
+	).rejects.toThrow("not on GitHub");
+});

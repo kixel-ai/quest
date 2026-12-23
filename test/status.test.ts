@@ -1106,10 +1106,13 @@ describe("the review record", () => {
 		const locked = attestation("findings open", undefined, { locked: true });
 		expect(locked).toBe("Review: findings open, locked");
 		expect(attestation("findings accepted", undefined, { locked: true })).toBe("Review: findings accepted");
-		const status = async (description: string) =>
-			(await read({ statuses: { [A]: reviewStatus("FAILURE", description, A) } })).status.idleReason;
-		expect(await status(locked)).toBe("locked");
-		expect(await status("Review: findings open")).toBe("actionable");
+		const status = async (description: string, fields: Node = {}) =>
+			(await read({ statuses: { [A]: reviewStatus("FAILURE", description, A) } }, fields)).status;
+		expect(await status(locked)).toMatchObject({ idleReason: "locked", locked: true });
+		expect(await status("Review: findings open")).toMatchObject({ idleReason: "actionable", locked: false });
+		// A wait is the idle reason ahead of the lock, which stays visible.
+		const body = "## Waiting\n\n- Maintainer: unlock it?\n";
+		expect(await status(locked, { body })).toMatchObject({ idleReason: "maintainer", locked: true });
 	});
 
 	test("counts no status from a non-writer or bound to another base, and says why", async () => {

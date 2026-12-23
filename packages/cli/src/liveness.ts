@@ -3,14 +3,17 @@
 import { basename } from "node:path";
 import {
 	type Doc,
+	type Draft,
 	type Evidence,
 	evidence,
 	type GitHubFact,
 	type GitHubRef,
 	type Ref,
+	type Repository,
 	type WaitingQuest,
 	waiting,
 } from "@kixel-ai/quest-core";
+import type { GitHub } from "@kixel-ai/quest-github/client";
 import { lookupReferences } from "@kixel-ai/quest-github/references";
 import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
 import { git } from "./git";
@@ -39,12 +42,35 @@ export async function checkedWaiting(
 ): Promise<WaitingQuest[]> {
 	const up = await upstream(root, requireRemote(root, remote), deps);
 	if (up.github === null) throw new Error(`--check reads GitHub, and ${remote} is not on GitHub`);
-	const { client, repository } = up.github;
-	const drafts = (await (await up.github.forge()).pulls(repository)).value
+	const drafts = (await (await up.github.forge()).pulls(up.github.repository)).value
 		.filter((pull) => pull.draft)
 		.sort((a, b) => a.number - b.number);
+	return checkWaits(root, up.github, docs, drafts, {
+		...options,
+		today,
+		now,
+		base: () => upstreamRefs(root, up.git).base,
+		warn: deps.warn,
+	});
+}
+
+/** The waits `waiting` lists from `docs` and `drafts`, each with its evidence as `client` reads it from GitHub. */
+export async function checkWaits(
+	root: string,
+	{ client, repository }: { client: GitHub; repository: Repository },
+	docs: Doc[],
+	drafts: Draft[],
+	options: CheckOptions & {
+		today: string;
+		now: number;
+		/** The upstream default branch's fetched tip, read only when a draft names a quest path. */
+		base(): string;
+		warn(message: string): void;
+	},
+): Promise<WaitingQuest[]> {
+	const { today, now, base, warn, ...kept } = options;
 	const listed = (check: (refs: Ref[]) => Evidence[]) =>
-		waiting(docs, today, { ...options, drafts, check: { repository, evidence: check } });
+		waiting(docs, today, { ...kept, drafts, check: { repository, evidence: check } });
 
 	// The first pass only gathers what the kept waits reference, so nothing past the limit is looked up.
 	const wanted: Ref[] = [];
@@ -55,10 +81,9 @@ export async function checkedWaiting(
 	const github = wanted.filter((ref): ref is GitHubRef => ref.kind === "github");
 	const facts = github.length === 0 ? new Map<string, GitHubFact>() : await lookupReferences(client, github);
 	for (const [label, fact] of facts)
-		if (fact.type === "unreadable")
-			deps.warn(`cannot read ${label} (${fact.reason}), so waits naming it are unverified`);
+		if (fact.type === "unreadable") warn(`cannot read ${label} (${fact.reason}), so waits naming it are unverified`);
 	const paths = [...new Set(wanted.flatMap((ref) => (ref.kind === "quest" ? [ref.path] : [])))];
-	const finished = paths.length === 0 ? new Set<string>() : deleted(root, upstreamRefs(root, up.git).base, paths);
+	const finished = paths.length === 0 ? new Set<string>() : deleted(root, base(), paths);
 	return listed((refs) => evidence(refs, { today, now, github: facts, finished }));
 }
 

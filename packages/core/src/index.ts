@@ -355,7 +355,7 @@ export {
 	WAIT_KINDS,
 	type WaitKind,
 } from "./record";
-export { REVIEW_MARK, recordedSize, reviewSection, section } from "./review";
+export { REVIEW_MARK, recordedSize, reviewSection, section, sectionItems } from "./review";
 export {
 	ACCEPTED_BY,
 	type AcceptedBy,

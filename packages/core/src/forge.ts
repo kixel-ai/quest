@@ -172,6 +172,11 @@ export interface Status {
 	idleAge: string | null;
 	/** What an open PR waits on; null once closed. */
 	idleReason: IdleReason | null;
+	/**
+	 * Whether a review checkpoint locks an open PR until the user picks, which `idleReason` names only when nothing ahead
+	 * of it does; absent from a Kixel Quest predating it.
+	 */
+	locked?: boolean;
 	/** Always empty. Quest v0.32.1 and older require it, and Kixel Quest serves clients pinned that far back. */
 	duplicates: [];
 }

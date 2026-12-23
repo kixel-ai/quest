@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../packages/cli/src/context";
 import { CONTEXT_LIMIT } from "../packages/cli/src/hooks";
+import { ACTIONS } from "../packages/cli/src/next";
 import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill } from "../packages/cli/src/skills";
 import { SKILL_DIRS } from "../packages/core/src";
 
@@ -101,7 +102,7 @@ test("merge rules auto-merge clean PRs and settled plan/import/bot PRs with no f
 	const rules = guideSections(["Merge picks"]);
 	expect(rules).toContain("unless `CONTRIBUTING.md` opts out");
 	expect(rules).toContain("**Ask first**");
-	expect(rules).toContain("security-pass exempt");
+	expect(rules).toMatch(/`merge_candidate` in a fresh `quest next --json`.*every `judge` question is settled/);
 	expect(rules).toContain("No fixed round cap");
 	expect(rules).not.toMatch(/two automated repair|two rounds per pick/i);
 	expect(skill("afk")!.body).not.toMatch(/two rounds per pick/i);
@@ -111,7 +112,14 @@ test("merge rules auto-merge clean PRs and settled plan/import/bot PRs with no f
 	}
 	expect(skill("import")!.body).toContain("Apply Merge picks inline");
 	expect(skill("afk")!.body).toContain("Non-bot external/non-writer PRs");
-	expect(skill("run")!.body).toContain("routine `security-pass exempt` bot PRs");
+});
+
+test("coordinators drive quest next and settle what it cannot decide", () => {
+	const run = skill("run")!.body;
+	expect(run).toContain("`quest next --json`");
+	for (const action of ACTIONS) expect(run, `run.md says nothing of ${action}`).toContain(`**\`${action}\`**`);
+	expect(skill("afk")!.body).toContain("`quest next --afk --json`");
+	expect(skill("merge")!.body).toContain("`merge_candidate`");
 });
 
 test("implementation follow-ups go to issue triage", () => {
@@ -127,7 +135,7 @@ test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits inline i
 
 test("reviewer-flagged decisions settle before holding auto-merge, reach the pick if unsettled, and never edit a contributor's body", () => {
 	const run = skill("run")!.instructions;
-	expect(run).toMatch(/On `decisions pending`: ask on non-writer\/bot PRs/);
+	expect(run).toMatch(/`decisions pending`\*\* on a writer PR: `\/quest-review` first fills an empty `## Review`/);
 	expect(guideSections(["Questions"])).toContain(
 		"including reviewer-flagged ones (only unsettled choices hold auto-merge; settled `decisions pending` does not)",
 	);
@@ -258,7 +266,7 @@ test("coordinators fall through per quest/PR after two consecutive capacity, 429
 	);
 	expect(coord).toContain("`--passed <entry>=limited`, no arm/cohort off `models[0]`");
 	expect(skill("run")!.body).toContain("2 consecutive capacity/429/disconnect failures on that quest");
-	expect(skill("run")!.body).toContain("Wait out rate/usage limits per Quests.");
+	expect(skill("run")!.body).toContain("Wait out rate/usage limits per `dispatch_start`.");
 	expect(skill("yolo")!.instructions).toContain("for that quest/PR");
 });
 
@@ -270,7 +278,6 @@ test("coordinators own open writer PRs and avoid shared-worktree/narrow-runtimeM
 	const run = skill("run")!.body;
 	expect(run).toContain("Own every open writer PR");
 	expect(run).toContain("quest iterate --takeover");
-	expect(run).toContain("never `expected`/unreported queue checks");
 	expect(run).toContain("Never skip `starter-hold` on a draft your own delegate finished");
 	expect(skill("iterate")!.body).toContain("--takeover");
 });

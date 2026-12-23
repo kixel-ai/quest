@@ -275,6 +275,7 @@ export async function pullRequestStatus(
 			fresh && known.abandoned !== undefined ? [known.abandoned] : await abandoned([ownership.held], deps.holdEnds);
 		status.idleSince = idleSince(first!);
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
+		status.locked = status.checkpoints.length > 0 || (counted !== null && attestsLock(counted.status));
 		status.idleReason = idleReason({
 			held: ownership.holds.length > 0 || ownership.starter !== null,
 			abandoned: ended!,
@@ -282,7 +283,7 @@ export async function pullRequestStatus(
 			autoMerge: status.autoMerge !== null,
 			stuck: status.mergeable === "conflicting" || status.checks.failing.some((check) => check.required),
 			waits: handBackWaits(typeof first!.body === "string" ? first!.body : ""),
-			locked: status.checkpoints.length > 0 || (counted !== null && attestsLock(counted.status)),
+			locked: status.locked,
 			checking: status.checks.pending.some((check) => check.required),
 		});
 	}

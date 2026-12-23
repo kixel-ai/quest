@@ -98,6 +98,7 @@ import {
 	WRITERS,
 } from "./models";
 import { fixQuests, moveQuests, type Report, removeQuest } from "./move";
+import { gather, nextLine, plan } from "./next";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
 import { which } from "./program";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "./query";
@@ -852,6 +853,50 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				});
 			},
 		);
+
+	program
+		.command("next")
+		.summary("Sort every open PR, ready quest, and wait into ranked next actions")
+		.description(
+			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
+				"dispatch_iterate, dispatch_review, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
+				"first. It reads live state and changes nothing.\n\n" +
+				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
+				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
+				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json prints an array of " +
+				"{action, pr, quest, head, idleSince, reasons, judge, waits, hosts} objects; ask_human adds afk and gates, " +
+				"and dispatch_start adds cleared, overlaps, dependents, size, role, arm, cohort, and models.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
+				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
+				"PRs alone, and exits 1.\n\n" +
+				`${DOCS}/pull-requests.md#plan-the-next-actions`,
+		)
+		.option("--json", "Print a deterministic JSON array")
+		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
+		.option("--remote <name>", "Remote whose upstream to read", "origin")
+		.action((options: { json?: boolean; afk?: boolean; remote: string }) => {
+			const deps = claimDependencies();
+			settle(
+				(async () => {
+					const at = await target(root(), options.remote, deps);
+					// An invalid tree starts nothing, but the PR that repairs it still has to land.
+					const sound = valid(at.tree);
+					const facts = await gather(
+						root(),
+						at.up,
+						{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
+						{ afk: options.afk ?? false, today: today(), now: Date.now() },
+						deps,
+					);
+					return { sound, actions: plan(facts) };
+				})(),
+				({ sound, actions }) => {
+					if (options.json) print(JSON.stringify(actions));
+					else for (const item of actions) print(nextLine(item));
+					return sound ? 0 : 1;
+				},
+			);
+		});
 
 	program
 		.command("start")

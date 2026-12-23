@@ -1,6 +1,6 @@
 # Pull requests
 
-The commands that wait on, read, own, and land pull requests on GitHub.
+The commands that wait on, read, plan, own, and land pull requests on GitHub.
 
 ## Wait for pull request activity
 
@@ -213,7 +213,7 @@ requirement names one, its app, as GitHub and `quest land` do, and leaves out
 same facts as one object with the fields `url`, `state`, `draft`, `head`,
 `mergeable`, `mergeState`, `reviewDecision`, `autoMerge`, `mergeQueue`,
 `landingStopped`, `checks` (`state`, `passed`, `failing`, `pending`, `expected`), `reviews`, `checkpoints` (`reviewer`, `round`, `url`), `reactions`,
-`threads`, `signals` (`kind`, `url`, `author`, `text`), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), `idleSince`, `idleAge`, `idleReason` (null once closed), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
+`threads`, `signals` (`kind`, `url`, `author`, `text`), `holds` (`label`, `token`, `takenAt`, `age`, `eventUrl`), `starterHold` (`lastActive`, `age`, `url`, or null), `idleSince`, `idleAge`, `idleReason` (null once closed), `locked` (a review checkpoint waits for the user; absent once closed), and `duplicates` (always empty; quest v0.32.1 and older require it). Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
 as in `quest wait`. Any PR state exits 0, invalid arguments exit 2, and other
 failures exit 1.
 
@@ -300,6 +300,63 @@ or one on an earlier commit with the same diff.
 
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
 the CLI's `GitHubWrites` implements it on GitHub; writes have no Kixel Quest wire.
+
+## Plan the next actions
+
+`quest next` sorts every open PR, ready quest, and `## Waiting` item of the
+remote's upstream into one action each, so a coordinator such as `/quest-run`
+follows a decision instead of deriving it. It reads GitHub live and changes
+nothing:
+
+```console
+$ quest next
+merge_candidate	https://github.com/kixel-ai/quest/pull/128	gates_passed	judge plan_override, pivot, trust_boundary, irreversible
+dispatch_iterate	https://github.com/kixel-ai/quest/pull/131	conflict, failed_checks (Lint)	-
+dispatch_start	quest/m1/price-catalog.md	ready_quest	-
+wait	https://github.com/kixel-ai/quest/pull/140	held (quest:active since 2026-12-20T00:00:00Z)	judge stale_hold
+```
+
+Actions print in this order, PRs longest idle first, and quests as
+`quest unblocked` and `quest waiting` rank them, with base waits that stall
+other quests ahead of every other ask:
+
+| Action | Meaning |
+| --- | --- |
+| `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
+| `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, decision for `quest advise`, stale outside wait, or a hold whose session is proven ended. |
+| `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head. |
+| `ask_human` | Only the maintainer can settle it: their wait, a review lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, or a manual dequeue. |
+| `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
+| `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
+
+`reasons` says why, each a `code` and a `detail`. `judge` names each gate the
+command cannot decide, as a `gate` and a `question`: settle them all before
+acting. A `merge_candidate` always carries `plan_override`, `pivot`,
+`trust_boundary`, and `irreversible`, so it is never an approval to merge.
+`quest merge --land` still runs its own checks, including `quest check` on the
+head, which `quest next` does not.
+
+A hold counts as over only when its session is proven ended. Any other is
+`wait` with its age and `stale_hold`, since how old is too old is the user's
+choice. A required check nothing reported passes when the base's workflow
+triggers show it runs only on queue candidates (`merge_group` or
+`quest-queue/**`), waits when a pull request runs it, and is `queue_only_checks`
+otherwise. Nothing an untrusted contributor writes in their PR's body changes
+its action. Without write access to the upstream, only your own PRs advance.
+A PR that saw activity since the queue dropped it is a `merge_candidate` that
+still names the stop, with `landing_stopped` or `manual_dequeue` to judge.
+
+When `quest check` fails on the default branch, `quest next` prints the findings
+to stderr, plans the PRs alone without their quests, and exits 1, so the PR that
+repairs the tree can still land.
+
+`--json` prints an array of `{action, pr, quest, head, idleSince, reasons, judge,
+waits, hosts}` objects. `waits` holds the items as `quest waiting --check --json`
+prints them. `ask_human` adds `gates` (the quests a base wait stalls) and `afk`,
+null unless `--afk` marks it `decide` (`/quest-afk` takes the recommended option)
+or `hold` (it waits for `/quest-back`). `dispatch_start` adds `cleared`, `overlaps`
+(open PRs that change the quest's file), `dependents`, `size`, `role`, `arm`,
+`cohort`, and `models`.
 
 ## List unpublished security advisories with `quest advisories`
 

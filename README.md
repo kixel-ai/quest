@@ -108,6 +108,7 @@ The skills drive the same commands you can run yourself:
 ```sh
 quest unblocked --unclaimed        # ready quests nobody holds, ranked
 quest waiting                      # decisions and steps that wait on you
+quest next                         # every open PR and quest as one ranked action
 quest start quest/m0/export.md     # claim one: push its branch and open a draft PR
 quest gate cargo test              # wait for CPU and memory room, then run
 quest status 128                   # a PR's checks, reviews, threads, and holds
