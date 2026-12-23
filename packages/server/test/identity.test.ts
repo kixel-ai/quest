@@ -70,7 +70,13 @@ beforeAll(async () => {
 			webhook: {
 				db,
 				secret: "secret",
-				seed: tracker(db, listing, ["kq"], () => clock).seed,
+				seed: tracker(
+					db,
+					listing,
+					["kq"],
+					() => clock,
+					async () => {},
+				).seed,
 				resolve,
 				tagCommit: async () => {
 					throw new Error("unexpected release");

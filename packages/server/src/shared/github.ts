@@ -26,6 +26,9 @@ export interface PushCheck {
 	now: number;
 }
 
+/** The client {@link github} makes. */
+export type GitHub = Awaited<ReturnType<typeof github>>;
+
 /** GitHub calls authenticated as the App or its installation, pinned to api.github.com. */
 export async function github(id: number, pem: string) {
 	const client = await githubApp({ id, pem, userAgent: "quest-server" });
@@ -77,12 +80,12 @@ export async function github(id: number, pem: string) {
 		return read;
 	}
 	// The REST listing omits native membership. Seed the exact candidates by immutable node ID.
-	async function queued(pulls: ObjectValue[], installation: number) {
+	async function queued(pulls: ObjectValue[], credential: string) {
 		const members = new Set<number>();
 		const eligible = pulls.filter((p) => p.state === "open" && !p.draft);
 		for (let i = 0; i < eligible.length; i += 100) {
 			const batch = eligible.slice(i, i + 100);
-			const response = await request("/graphql", "POST", await token(installation), {
+			const response = await request("/graphql", "POST", credential, {
 				query:
 					"query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{number headRefOid baseRefName mergeQueueEntry{id}}}}",
 				variables: { ids: batch.map((p) => string(p.node_id)) },
@@ -159,20 +162,21 @@ export async function github(id: number, pem: string) {
 		repositories: async (installation: number) =>
 			pages("/installation/repositories?per_page=100", await token(installation, true), "repositories"),
 	};
-	// Only sync-tree reads claims, verifying a landing receipt by its watcher App's queue check runs. GitHub lists a
+	// Only syncTree reads claims, for the CLI and newly admitted repositories, verifying a landing receipt by its watcher App's queue check runs. GitHub lists a
 	// commit's checks and statuses together, and refuses the whole list when it holds a kind the token cannot read.
+	// Like `resolve`, this and the two reads below mint their own token, since a cached one may predate the repository.
 	const claimToken = (installation: number) =>
-		client.token(installation, { permissions: { ...SCOPE.permissions, checks: "read", statuses: "read" } });
-	// Only sync-tree needs to read issues. Keep webhook and listing tokens independent.
+		client.token(installation, { permissions: { ...SCOPE.permissions, checks: "read", statuses: "read" } }, true);
+	// Only syncTree needs to read issues. Keep webhook and listing tokens independent.
 	const openIssues = async (repository: number, installation: number) =>
 		list(
 			`/repositories/${repository}/issues?state=open&per_page=100`,
-			await client.token(installation, { permissions: { issues: "read" } }),
+			await client.token(installation, { permissions: { issues: "read" } }, true),
 		);
 	async function tagCommit(repository: number, tag: string, installation: number) {
 		const commit = await get(
 			`/repositories/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`,
-			await token(installation),
+			await token(installation, true),
 		);
 		return string(commit.sha);
 	}

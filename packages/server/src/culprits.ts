@@ -4,6 +4,7 @@
 
 import { recordedSize } from "@kixel-ai/quest-core";
 import type { ObjectValue } from "@kixel-ai/quest-github/client";
+import { singleFlight } from "./shared/background";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 
 /** PR `number` of the repository with ID `repository`, as its installation reads it, or null when it has none. */
@@ -79,27 +80,7 @@ export interface Lookups {
 
 /** {@link Lookups} recording into `db`. */
 export function lookups(db: Connection, read: ReadPull): Lookups {
-	let running: Promise<void> | null = null;
-	let again = false;
-	const schedule = () => {
-		if (running) {
-			again = true;
-			return running;
-		}
-		running = (async () => {
-			try {
-				do {
-					again = false;
-					await lookup(db, read);
-				} while (again);
-			} catch (error) {
-				console.error("looking up breakage culprits failed", error);
-			} finally {
-				running = null;
-			}
-		})();
-		return running;
-	};
+	const schedule = singleFlight(() => lookup(db, read), "looking up breakage culprits failed");
 	return {
 		schedule,
 		start() {

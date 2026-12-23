@@ -4,6 +4,7 @@
 // the App's own listing, which also runs at boot and hourly.
 
 import { array, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import { singleFlight } from "./background";
 import { type Connection, insert, rows } from "./clickhouse";
 
 /** A GitHub ID from a signed payload or the App's listing. */
@@ -144,19 +145,47 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 	if (members.length > 0) await insert(db, "app_repositories", members);
 }
 
-/** Seeds of the App's repositories, one at a time. */
+/** Seed the contents of the repository with ID `repository`, as `installation` reads it, writing its `issue_seeds` row last. */
+export type Sync = (repository: number, installation: number) => Promise<void>;
+
+/** Sync each admitted repository no sync has completed for, one at a time. */
+async function syncUnseeded(db: Connection, sync: Sync) {
+	const unseeded = await rows<{ repository_id: number; installation: number }>(
+		db,
+		`SELECT repository_id, min(installation) AS installation FROM app_repositories FINAL
+		WHERE admitted AND repository_id NOT IN (SELECT repository_id FROM issue_seeds)
+		GROUP BY repository_id ORDER BY repository_id`,
+		{ output_format_json_quote_64bit_integers: "0" },
+	);
+	for (const { repository_id, installation } of unseeded) {
+		// One repository that keeps failing must not starve those ordered after it.
+		try {
+			await sync(repository_id, installation);
+		} catch (error) {
+			console.error(`seeding repository ${repository_id} failed`, error);
+		}
+	}
+}
+
+/** Seeds of the App's repositories, one at a time, each then syncing newly admitted repositories in the background. */
 interface Tracker {
-	/** Seed now, after any seed already running, failing as it fails. */
+	/** Seed now, after any seed already running, failing as it fails. Never waits for a sync. */
 	seed(): Promise<void>;
 	/** Seed now and each hour thereafter, logging a failed sweep for the next to retry. */
 	start(): void;
 }
 
 /** A {@link Tracker} recording into `db`. */
-export function tracker(db: Connection, listing: Listing, owners: string[], now: () => number): Tracker {
+export function tracker(db: Connection, listing: Listing, owners: string[], now: () => number, sync: Sync): Tracker {
+	const schedule = singleFlight(() => syncUnseeded(db, sync), "finding repositories to seed failed");
 	let last: Promise<void> = Promise.resolve();
 	const run = () => {
-		const next = last.catch(() => {}).then(() => seed(db, listing, owners, now));
+		const next = last
+			.catch(() => {})
+			.then(async () => {
+				await seed(db, listing, owners, now);
+				void schedule();
+			});
 		last = next;
 		return next;
 	};

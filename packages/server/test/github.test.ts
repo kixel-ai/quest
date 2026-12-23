@@ -27,6 +27,8 @@ test("each repository listing and name lookup mints its own installation token, 
 		}
 		used.push(`${path} ${new Headers(init?.headers).get("authorization")}`);
 		if (path === "/installation/repositories") return Response.json({ repositories: [] });
+		if (path === "/repositories/7/issues") return Response.json([]);
+		if (path === "/repositories/7/commits/refs%2Ftags%2Fv1") return Response.json({ sha: "b".repeat(40) });
 		if (path === "/repos/old/name") return Response.json({ id: 7, full_name: "new/name" });
 		return Response.json({ object: { sha: "a".repeat(40) } });
 	}) as typeof fetch);
@@ -44,6 +46,13 @@ test("each repository listing and name lookup mints its own installation token, 
 		"/repositories/7/git/ref/heads/main Bearer t4",
 	]);
 	expect(scopes[0]).toEqual({ contents: "read", pull_requests: "read" });
+	// A seed's own reads each mint too, so none reuses a token older than the repository's admission.
+	for (const read of [() => gh.claimToken(5), () => gh.openIssues(7, 5), () => gh.tagCommit(7, "v1", 5)])
+		for (let i = 0; i < 2; i++) {
+			const before = minted;
+			await read();
+			expect(minted).toBe(before + 1);
+		}
 });
 
 test("a name resolves to the repository GitHub serves it as, by a moved repository's redirect without following it", async () => {
@@ -162,9 +171,9 @@ test("native membership requires a complete GraphQL result for the same head and
 		return Response.json({ data: { nodes } });
 	}) as typeof fetch);
 	const gh = await github(1, privateKey);
-	expect(await gh.queued(pulls, 5)).toEqual(new Set([1]));
+	expect(await gh.queued(pulls, "t")).toEqual(new Set([1]));
 	nodes.pop();
-	await expect(gh.queued(pulls, 5)).rejects.toThrow("incomplete");
+	await expect(gh.queued(pulls, "t")).rejects.toThrow("incomplete");
 });
 
 test("the claim token reads a landing receipt whose tested head has both check runs and commit statuses", async () => {

@@ -53,7 +53,7 @@ import { refEvents } from "./refs";
 import type { Connection } from "./shared/clickhouse";
 import { github } from "./shared/github";
 import { tracker } from "./shared/repositories";
-import { snapshot } from "./shared/sync-tree";
+import { snapshot, syncTree } from "./shared/sync-tree";
 import { handleWebhook, WEBHOOK_LIMIT, type Webhook } from "./shared/webhook";
 
 const required = (name: string): string => {
@@ -147,7 +147,11 @@ if (import.meta.main) {
 		missing.length === 0 ? await github(Number(required("GITHUB_APP_ID")), required("GITHUB_APP_PRIVATE_KEY")) : null;
 	const internal = gh ? owners(required("QUEST_INTERNAL_OWNERS")) : [];
 	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
-	const repositories = gh ? tracker(db, gh.listing, internal, Date.now) : null;
+	const repositories = gh
+		? tracker(db, gh.listing, internal, Date.now, (repository, installation) =>
+				syncTree(db, gh, repository, installation),
+			)
+		: null;
 	const culprits = gh ? lookups(db, gh.pull) : null;
 	const redelivery: Recovery | null = gh ? recovery(gh.app) : null;
 	const webhook: Webhook | undefined =
