@@ -42,6 +42,26 @@ try {
 			env: { ...process.env, NO_COLOR: "1" },
 		});
 	assert.equal(run(work, "--version").trim(), `quest ${expectedVersion}`);
+	// The build carries its price catalog, which any token-max run writes to the cache, even one that finds no token-max.
+	const cache = join(work, "cache");
+	write(work, "codex/sessions/rollout-lifecycle.jsonl", '{"timestamp":"2026-12-01T00:00:00.000Z"}\n');
+	const priced = spawnSync(command, [...prefix, "implementer"], {
+		cwd: work,
+		encoding: "utf8",
+		env: {
+			...process.env,
+			CLAUDE_CODE_SESSION_ID: "",
+			XDG_CACHE_HOME: cache,
+			PATH: work,
+			CODEX_HOME: join(work, "codex"),
+			CODEX_THREAD_ID: "lifecycle",
+		},
+	});
+	assert.match(priced.stderr, /token-max is not installed/);
+	assert(existsSync(join(cache, "quest", "prices")));
+	const [catalog, ...rest] = readdirSync(join(cache, "quest", "prices"));
+	assert.deepEqual(rest, []);
+	assert(JSON.parse(read(cache, `quest/prices/${catalog}`)).anthropic.models["claude-opus-5-6"].cost.input > 0);
 	for (const layout of ["claude", "agents", "both"]) {
 		const repository = join(work, `${layout} repository`);
 		mkdirSync(repository);

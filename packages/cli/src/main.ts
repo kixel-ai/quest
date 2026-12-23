@@ -135,7 +135,7 @@ import { noteClaim, saveRouting } from "./routing";
 import { CHECKED_CONTEXT, checkoutRoot, questRoot, USER_ASKED } from "./rules";
 import { BACKOFF_START, background, parseInstant, queue, reportIncident } from "./send";
 import { removeSender } from "./service";
-import { type Fork, runTokenMax, tokenMaxVersion } from "./sessions";
+import { type Fork, pricingKey, runTokenMax } from "./sessions";
 import { heal, init, referenceFindings, stubFindings, uninstall } from "./setup";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, guideSections, SKILLS, sectionHeading, skill } from "./skills";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -1693,7 +1693,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				env: process.env,
 				github,
 				sessions: runTokenMax,
-				tokenMaxVersion,
+				pricingKey,
 				waits: (since) => readWaits(since),
 				fetch: globalThis.fetch,
 				now: Date.now,

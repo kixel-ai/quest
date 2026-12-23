@@ -4,7 +4,7 @@
 
 `/api/health` names any model whose recent sessions have no catalog price, and three host telemetry gaps close: Windows `cache_savings`, unexplained `unknown_ms`, and Claude empty polls.
 
-Non-goals: adding or migrating model prices (owned by [Own the model price catalog in Quest](/quest/m1/price-catalog.md)) or deploying subscription quota sampling (owned by host configuration).
+Non-goals: adding or migrating model prices (shipped in `assets/prices/`) or deploying subscription quota sampling (owned by host configuration).
 
 ## Plan
 
@@ -24,5 +24,4 @@ Implementation:
 
 ## Related
 
-- [Own the model price catalog in Quest](/quest/m1/price-catalog.md) - moves the price catalog from `token-max` into Quest
 - [Rerun the unmatched review spend audit after cross-check relabeling](/quest/m1/spend-tail-and-unmatched-reviews.md) - tracks remaining unmatched review spend

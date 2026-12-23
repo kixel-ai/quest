@@ -291,8 +291,8 @@ export interface SendDependencies {
 	github(): GitHubDependencies;
 	/** token-max's sessions on this host since an instant, or null when it is not installed. */
 	sessions(since: Date, only?: { roots: readonly string[] }): Session[] | null;
-	/** The version of the token-max that `sessions` runs, or null when it is not installed. */
-	tokenMaxVersion(): string | null;
+	/** What `sessions` prices with, its token-max version and price catalog, or null when token-max is not installed. */
+	pricingKey(): string | null;
 	waits(since: number): LoggedWait[];
 	fetch: typeof globalThis.fetch;
 	now(): number;
@@ -536,12 +536,12 @@ interface Pass {
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
-	// A failed version probe must not prevent an otherwise working sessions export.
+	// A failed pricing probe must not prevent an otherwise working sessions export.
 	let installed: string | null | undefined;
-	const tokenMaxVersion = () => {
+	const pricingKey = () => {
 		if (installed === undefined) {
 			try {
-				installed = deps.tokenMaxVersion();
+				installed = deps.pricingKey();
 			} catch (error) {
 				out.failures.push(String(error));
 				installed = null;
@@ -549,7 +549,7 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 		}
 		return installed;
 	};
-	requeueRepriced({ ...deps, tokenMaxVersion }, out);
+	requeueRepriced({ ...deps, pricingKey }, out);
 	const queued = queuedByUrl(dir);
 	// One read of the ingest settings routes and authorizes the whole pass, so an `ingest.json` edit mid-pass cannot
 	// pair one version's destination with another's token; the next pass follows the edit.
@@ -569,7 +569,7 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 			const ready = await prepare(deps, target, records, out);
 			if (ready) {
 				due = true;
-				await sendTo({ ...deps, tokenMaxVersion }, ready, out);
+				await sendTo({ ...deps, pricingKey }, ready, out);
 			}
 		} catch (error) {
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
@@ -720,10 +720,10 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 	const { sent, notes } = out;
 	const waits = deps.waits(since);
 	let sessions: Session[] | null;
-	let version: string | null;
+	let pricing: string | null;
 	try {
-		// Read first, so a token-max upgraded during the run only retries its incomplete sessions once more.
-		version = deps.tokenMaxVersion();
+		// Read first, so a token-max or Quest upgraded during the run only retries its incomplete sessions once more.
+		pricing = deps.pricingKey();
 		const roots = [
 			...new Set([...groups.values()].flatMap(({ group }) => group.map(({ pending }) => pending.session))),
 		];
@@ -1032,7 +1032,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 				from,
 				waiting: unheaded([...emit], exported, pulls, pins, started),
 				records,
-				version,
+				pricing,
 			});
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
@@ -1457,7 +1457,7 @@ function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
 /**
  * A sent session whose tree's records may yet change: the latest branch of it or a sub-agent sent with it headed no
  * PR, so it is queued again once one does, so that PR's cost and time count it; or a record in its tree was priced
- * incompletely, so it is queued again once a different token-max, whose rates may price it, is installed.
+ * incompletely, so it is queued again once a different token-max or price catalog, which may price it, is installed.
  */
 interface Remembered {
 	/** Its stop as last queued, with where that upload read PRs from, queued again under a new ID to resend it. */
@@ -1466,7 +1466,7 @@ interface Remembered {
 	files: string[];
 	/** Each latest branch in its tree that headed no PR when it was last sent. */
 	waiting: Reached[];
-	/** The token-max version that last priced a record in its tree incompletely, null if unknown. Absent once exact. */
+	/** The {@link SendDependencies.pricingKey} that last priced a record in its tree incompletely, null if unknown. Absent once exact. */
 	incomplete?: string | null;
 }
 
@@ -1547,8 +1547,8 @@ function remember(
 		from: number;
 		waiting: Map<Session, Reached[]>;
 		records: Map<Session, SessionRecord>;
-		/** The token-max version that priced `records`. */
-		version: string | null;
+		/** The {@link SendDependencies.pricingKey} that priced `records`. */
+		pricing: string | null;
 	},
 ): void {
 	const children = new Map<string, Session[]>();
@@ -1583,7 +1583,7 @@ function remember(
 			pending: { ...pending, read: sent.from },
 			files: root.files,
 			waiting,
-			...(incomplete && { incomplete: sent.version }),
+			...(incomplete && { incomplete: sent.pricing }),
 		} satisfies Remembered);
 	}
 }
@@ -1635,9 +1635,9 @@ async function resendsDue(
 }
 
 /**
- * Queue again, once, each remembered session a token-max other than the one installed priced incompletely, so a
- * release with a model's rates prices it, for this pass to send, marked priced by the installed version so a later
- * pass under it leaves the session be. One whose transcript is gone, so token-max cannot price it again, is forgotten
+ * Queue again, once, each remembered session priced incompletely by a token-max or catalog other than the one installed,
+ * so a release with a model's rates prices it, for this pass to send, marked priced by the installed ones so a later
+ * pass under them leaves the session be. One whose transcript is gone, so token-max cannot price it again, is forgotten
  * instead. Asks token-max nothing when none is remembered so.
  */
 function requeueRepriced(deps: SendDependencies, out: Pass): void {
@@ -1683,14 +1683,14 @@ function requeueRepriced(deps: SendDependencies, out: Pass): void {
 			}
 			return;
 		}
-		const version = deps.tokenMaxVersion();
-		if (version === null || kept.incomplete === version) return;
+		const pricing = deps.pricingKey();
+		if (pricing === null || kept.incomplete === pricing) return;
 		const queued = randomUUID();
 		writeObject(join(stateDirectory(deps.env), "pending", `${queued}.json`), {
 			...kept.pending,
 			queued,
 		} satisfies Pending);
-		writeObject(path, { ...kept, incomplete: version } satisfies Remembered);
+		writeObject(path, { ...kept, incomplete: pricing } satisfies Remembered);
 	}
 }
 

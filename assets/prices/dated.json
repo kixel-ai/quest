@@ -1,0 +1,16 @@
+[
+	{
+		"provider": "google",
+		"model": "gemini-3.6-flash",
+		"until": "2027-01-01T00:00:00Z",
+		"source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.6-flash",
+		"cost": { "input": 0.75, "output": 3.75, "cache_read": 0.075, "input_audio": 0.75 }
+	},
+	{
+		"provider": "google",
+		"model": "gemini-3.8-flash",
+		"until": "2027-01-01T00:00:00Z",
+		"source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash",
+		"cost": { "input": 0.75, "output": 3.75, "cache_read": 0.075, "input_audio": 0.75 }
+	}
+]

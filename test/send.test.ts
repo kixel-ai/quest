@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import { type FlushDependencies, flush, RECORDS_INTERVAL } from "../packages/cli/src/flush";
 import { agyHook, hook } from "../packages/cli/src/hooks";
+import { catalogDigest } from "../packages/cli/src/prices";
 import { repriceIncomplete } from "../packages/cli/src/reprice";
 import { resendLines, resendMissing } from "../packages/cli/src/resend";
 import { diskResponseCache } from "../packages/cli/src/response-cache";
@@ -207,7 +208,7 @@ function sender(
 			if (selection) selections.push(selection.roots);
 			return sessions;
 		},
-		tokenMaxVersion: () => (sessions === null ? null : "0.1.0"),
+		pricingKey: () => (sessions === null ? null : "0.1.0"),
 		waits: () => [],
 		now: () => clock.now,
 		interval: 60_000,
@@ -3108,7 +3109,7 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	// A new one requeues each once: the review keeps its PR and role, priced exactly now, and is forgotten.
 	const fresh = [repriced(at("rev")), unpriced(at("stuck", "quest/m0/a")), at("exact", "quest/m0/a")];
 	const upgraded = sender(env, 200, fresh);
-	upgraded.deps.tokenMaxVersion = () => "0.2.0";
+	upgraded.deps.pricingKey = () => "0.2.0";
 	await sendPass(upgraded.deps);
 	expect(sent(upgraded).sort()).toEqual([
 		["advisor", "advising", [7], expect.any(Number), false],
@@ -3124,9 +3125,17 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 
 	// Still incomplete under it, they are not retried on every pass.
 	const again = sender(env, 200, fresh);
-	again.deps.tokenMaxVersion = () => "0.2.0";
+	again.deps.pricingKey = () => "0.2.0";
 	await sendPass(again.deps);
 	expect(again.uploads).toEqual([]);
+
+	// Quest's own catalog changing under the same token-max requeues them once too.
+	for (const uploads of [1, 0]) {
+		const refreshed = sender(env, 200, fresh);
+		refreshed.deps.pricingKey = () => `0.2.0 ${catalogDigest(0)}`;
+		await sendPass(refreshed.deps);
+		expect(refreshed.uploads).toHaveLength(uploads);
+	}
 });
 
 test("automatic repricing keeps archived rollouts until attribution expires and preserves independent PR waits", async () => {
@@ -3147,11 +3156,11 @@ test("automatic repricing keeps archived rollouts until attribution expires and 
 	await sendPass(sender(env, 200, sessions(path)).deps);
 	renameSync(path, archive);
 	const next = sender(env, 200, sessions(archive));
-	next.deps.tokenMaxVersion = () => "new";
+	next.deps.pricingKey = () => "new";
 	await sendPass(next.deps);
 	expect(next.uploads).toHaveLength(1);
 	next.clock.now += ROUTING_AGE;
-	next.deps.tokenMaxVersion = () => "newer";
+	next.deps.pricingKey = () => "newer";
 	await sendPass(next.deps);
 	expect(next.uploads).toHaveLength(1);
 	expect(remembered(env)).toEqual(["waiting"]);
@@ -3171,7 +3180,7 @@ test("a broken pricing index or version probe reports failure without blocking q
 	await expect(sendPass(sent.deps)).rejects.toThrow("holds no remembered session");
 	expect(sent.uploads).toHaveLength(2);
 	rmSync(stray, { recursive: true });
-	sent.deps.tokenMaxVersion = () => {
+	sent.deps.pricingKey = () => {
 		throw new Error("version failed");
 	};
 	queue(stopped(root), env);
@@ -3189,7 +3198,7 @@ test("an incomplete session whose transcript is gone is forgotten, not queued, o
 	expect(remembered(env)).toEqual(["s1"]);
 	rmSync(file);
 	const upgraded = sender(env, 200, []);
-	upgraded.deps.tokenMaxVersion = () => "0.2.0";
+	upgraded.deps.pricingKey = () => "0.2.0";
 	await sendPass(upgraded.deps);
 	expect(upgraded.uploads).toEqual([]);
 	expect(pending(env)).toEqual([]);

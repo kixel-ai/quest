@@ -139,7 +139,7 @@ run = "bun test --timeout 300000 ./scripts/"
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["packages/server/src/migrate.ts", "packages/server/src/shared/clickhouse.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/land/", "packages/core/", "packages/github/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json", "nix/node-modules-hook.sh"]
+paths = ["packages/server/src/migrate.ts", "packages/server/src/shared/clickhouse.ts", "packages/server/migrations/", "packages/protocol/", "packages/cli/", "packages/land/", "packages/core/", "packages/github/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json", "nix/node-modules-hook.sh", "justfile"]
 inputs = ["package.json", "bun.lock", "quest.toml"]
 run = "bun run test"
 

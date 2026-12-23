@@ -24,14 +24,15 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   that repository, since only then does it read the repository's PRs. It
   forgets the session once the harness prunes its transcript.
 - `models`, `cost`, and `complete` are token-max's price at API list rates;
-  `complete` is false when a request went unpriced, as when token-max lacked a
+  `complete` is false when a request went unpriced, as when the catalog lacked a
   model's rates, and each model's `unpricedCodes` names why. `catalogRevision`
   identifies the price catalog and rules that priced it (both absent from
   token-max before 0.2.0). A flush also remembers a session whose record, or a
   sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
-  the first pass after a different token-max package version is installed.
-  Automatic repricing stops 90 days after session start, when routing and
-  waits may expire. Builds with unchanged version strings need a manual backfill.
+  the first pass after a different token-max package version or
+  Quest [price catalog](#prices) is installed. Automatic repricing stops 90
+  days after session start, when routing and waits may expire. token-max builds
+  with unchanged version strings need a manual backfill.
   `quest records flush --reprice-incomplete [--since YYYY-MM-DD]` backfills
   older records as the first step of a flush pass: it asks the ingest server's
   `/api/query` (with the query token `quest query` reads) for the incomplete
@@ -369,6 +370,25 @@ culprit with a line for each. `--found` is one of `check`, `reviewer`, `queue`,
 `canary`, `person`, or `customer`, and `--at` sets when it was found, as
 an ISO 8601 date and time with a `Z` or offset, by default now. Reverts and red default-branch runs are not reported here: the
 store reads them from GitHub itself.
+
+## Prices
+
+Quest carries its own [models.dev](https://models.dev) catalog in
+`assets/prices/` and passes it to every `token-max` run as `--prices-file`, from
+`$XDG_CACHE_HOME/quest/prices/` (else `~/.cache`). A new model needs only a Quest
+change:
+
+- `just prices` refreshes `models.json`. A model the fetch drops keeps its last
+  known rates in `retired.json`, marked deprecated. A fetch that drops a provider
+  or over a tenth of the models, or zeroes a rate, fails unless `accepted.json`
+  names the change, as `{"provider": "ai21", "change": "removed"}` or
+  `{"provider": "baseten", "model": "some-model", "change": "zeroed"}`. An entry
+  that matches no change fails too, so empty the list before the next refresh.
+- `dated.json` holds rates that end on a known date, which replace a model's
+  `models.json` rates until then. The date is compared with when Quest prices a
+  session, not with each request, so a session priced after the date gets the new
+  rates even for earlier requests
+  ([kixel-ai/token-max#520](https://github.com/kixel-ai/token-max/issues/520)).
 
 ## Querying telemetry
 

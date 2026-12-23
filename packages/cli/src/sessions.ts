@@ -15,6 +15,7 @@ import {
 	repositoryPath,
 } from "@kixel-ai/quest-github/client";
 import { githubRepository } from "./github";
+import { catalogDigest, catalogFile } from "./prices";
 import { buildRecords, coordinates, reachedBranches, sessionFacts } from "./records";
 import { reviewSessions } from "./review-record";
 import type { Started } from "./routing";
@@ -159,11 +160,8 @@ const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => 
 	return start.origin === null ? null : [start.origin];
 };
 
-/**
- * The version `token-max --version` prints, whose release fixes the rates it prices with, or null when it is not
- * installed.
- */
-export function tokenMaxVersion(): string | null {
+/** The version `token-max --version` prints, whose release fixes its pricing rules, or null when it is not installed. */
+function tokenMaxVersion(): string | null {
 	const result = spawnSync("token-max", ["--version"], { encoding: "utf8" });
 	if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
 	if (result.error) throw result.error;
@@ -171,6 +169,12 @@ export function tokenMaxVersion(): string | null {
 	const version = result.stdout.trim();
 	if (version === "") throw new Error("token-max --version printed no version");
 	return version;
+}
+
+/** What prices sessions here, token-max's version and Quest's catalog digest, or null when token-max is not installed. */
+export function pricingKey(): string | null {
+	const version = tokenMaxVersion();
+	return version === null ? null : `${version} ${catalogDigest()}`;
 }
 
 /** Minimum token-max release for targeted session reads and how to install it. */
@@ -182,7 +186,7 @@ export function runTokenMax(
 	only?: { harness: string; session: string } | { roots: readonly string[] },
 	options?: { antigravityDir?: string; descendants?: boolean },
 ): Session[] | null {
-	const args = ["sessions", "--since", since.toISOString()];
+	const args = ["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()];
 	if (only && "roots" in only) {
 		for (const name of TOKEN_MAX_HARNESSES.keys()) args.push("--harness", name);
 		for (const root of only.roots) args.push("--session", root);

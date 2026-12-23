@@ -3,9 +3,10 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { implementer } from "../packages/cli/src/models-record";
+import { catalogDigest, catalogFile } from "../packages/cli/src/prices";
 import type { Round, Tally } from "../packages/cli/src/review";
 import { parseReview, reviewSessions } from "../packages/cli/src/review-record";
-import { fold, type Pull, parseSessions, runTokenMax, unheaded } from "../packages/cli/src/sessions";
+import { fold, type Pull, parseSessions, pricingKey, runTokenMax, unheaded } from "../packages/cli/src/sessions";
 import { tempDir } from "./fixture";
 import { reviewRecord } from "./review-body";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -74,6 +75,8 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 			expect(runTokenMax(since, { harness: "agy", session: "s1" })).toEqual([]);
 			expect(args()).toEqual([
 				"sessions",
+				"--prices-file",
+				catalogFile(process.env),
 				"--since",
 				since.toISOString(),
 				"--harness",
@@ -83,7 +86,18 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 			]);
 			// v0.1.2 keeps only the last of repeated --harness flags, so a window names none.
 			expect(runTokenMax(since)).toEqual([]);
-			expect(args()).toEqual(["sessions", "--since", since.toISOString()]);
+			expect(args()).toEqual(["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()]);
+		} finally {
+			unstubAllEnvs();
+		}
+	});
+
+	test("keys pricing by token-max's version and the shipped catalog, and by neither without token-max", () => {
+		fake("echo 0.9.0");
+		try {
+			expect(pricingKey()).toBe(`0.9.0 ${catalogDigest()}`);
+			stubEnv("PATH", tempDir());
+			expect(pricingKey()).toBeNull();
 		} finally {
 			unstubAllEnvs();
 		}
@@ -106,6 +120,8 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 			runTokenMax(since, { roots: ["s1", "s2"] });
 			expect(args()).toEqual([
 				"sessions",
+				"--prices-file",
+				catalogFile(process.env),
 				"--since",
 				since.toISOString(),
 				"--harness",

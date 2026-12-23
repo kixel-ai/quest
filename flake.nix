@@ -89,12 +89,6 @@
           ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.flock ];
           # ClickHouse resolves the local zone here on runners without /usr/share/zoneinfo.
           serverEnv.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
-          # The pinned token-max's price catalog, which test/prices.test.ts holds the model ladders to. A store path of
-          # its own, so a token-max bump that leaves prices alone keeps the test shell and its cached passes.
-          pricesEnv.TOKEN_MAX_PRICES = builtins.path {
-            name = "token-max-prices.json";
-            path = "${token-max}/src/prices/models.json";
-          };
         in
         {
           inherit quest;
@@ -119,7 +113,6 @@
               pkgs.just
               pkgs.jq
             ];
-            env = pricesEnv;
           };
           devShells.server = jsShell {
             packages = [
@@ -134,7 +127,7 @@
             pkgs.clickhouse
           ];
           shell.shellHook = builtins.readFile ./nix/node-modules-hook.sh;
-          shell.env = serverEnv // pricesEnv;
+          shell.env = serverEnv;
           checks = {
             # The bundle takes no commit, so a commit that leaves the CLI's sources alone reuses it.
             package =

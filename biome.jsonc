@@ -2,7 +2,15 @@
 	"$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
 	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
 	// The mk-flake fixtures are repositories of their own, one with its own root biome.jsonc.
-	"files": { "includes": ["**", "!!test/fixtures/mk-flake"] },
+	// The price catalog and its fixtures keep the one-model-per-line form refresh.jq writes.
+	"files": {
+		"includes": [
+			"**",
+			"!!test/fixtures/mk-flake",
+			"!assets/prices/{models,retired,accepted}.json",
+			"!test/fixtures/prices"
+		]
+	},
 	"formatter": { "indentStyle": "tab", "lineWidth": 120 },
 	"linter": {
 		"rules": {
