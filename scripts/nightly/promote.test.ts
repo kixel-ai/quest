@@ -38,7 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => process.chdir(cwd));
 
-function exercise({
+async function exercise({
 	green = true,
 	cut = "",
 	preview = "",
@@ -54,7 +54,7 @@ function exercise({
 	fail?: boolean;
 } = {}) {
 	const writes: unknown[] = [];
-	const request: Api = (path, body, method) => {
+	const request: Api = async (path, body, method) => {
 		if (body) {
 			if (fail) throw new Error("HTTP 503");
 			writes.push([method ?? "POST", path, body]);
@@ -66,19 +66,19 @@ function exercise({
 		if (path === "releases/latest") return { id: 123, tag_name: release };
 		throw new Error(path);
 	};
-	const state = snapshot(request, repo, main, !!preview)!;
+	const state = (await snapshot(request, repo, main, !!preview))!;
 	const result = prepare(state, { green, cut, preview });
 	const action = reconcile(state, green, result);
-	publish(request, state, action, (id, old) => {
+	await publish(request, state, action, (id, old) => {
 		writes.push(["push", id, old]);
 		point(bot, id);
 	});
 	return { action, writes };
 }
 
-test("stock retry after the branch moved creates just the missing PR, never auto-merges", () => {
-	expect(() => exercise({ fail: true })).toThrow("503");
-	expect(exercise().writes).toEqual([
+test("stock retry after the branch moved creates just the missing PR, never auto-merges", async () => {
+	await expect(exercise({ fail: true })).rejects.toThrow("503");
+	expect((await exercise()).writes).toEqual([
 		[
 			"POST",
 			"pulls",
@@ -91,10 +91,10 @@ test("stock retry after the branch moved creates just the missing PR, never auto
 			},
 		],
 	]);
-	expect(exercise({ pull: pr(main) }).writes).toEqual([]);
-	expect(exercise({ green: false, pull: pr(main) }).writes).toEqual([]);
+	expect((await exercise({ pull: pr(main) })).writes).toEqual([]);
+	expect((await exercise({ green: false, pull: pr(main) })).writes).toEqual([]);
 });
-test("current version preview skips, while stable or latest release drift refreshes only the body", () => {
+test("current version preview skips, while stable or latest release drift refreshes only the body", async () => {
 	const preview = "./preview";
 	mock(
 		".",
@@ -103,41 +103,43 @@ test("current version preview skips, while stable or latest release drift refres
 echo '[{"name":"lib","version":"2.0.0","breaking":true}]'`,
 	);
 	point(bot, main);
-	const { action } = exercise({ pull: pr(main), preview });
+	const { action } = await exercise({ pull: pr(main), preview });
 	if (action.kind !== "publish") throw new Error("expected preview");
 	expect(action.body).toContain("lib → 2.0.0 **breaking**");
 	const pull = pr(main, false, `${action.body.replaceAll("\n", "\r\n")}\r\n\r\nMigration guide`);
-	expect(exercise({ pull, preview }).writes).toEqual([]);
-	expect(exercise({ pull, preview, release: "v2" }).writes).toEqual([
+	expect((await exercise({ pull, preview })).writes).toEqual([]);
+	expect((await exercise({ pull, preview, release: "v2" })).writes).toEqual([
 		["PATCH", "pulls/7", { body: expect.stringMatching(/v2[\s\S]*<!-- \/quest-preview -->\r\n\r\nMigration guide$/) }],
 	]);
 	git("switch", "-q", "stable");
 	stable = commit("backport", "fix");
 	point("stable", stable);
-	expect(exercise({ pull, preview }).writes).toEqual([["PATCH", "pulls/7", { body: expect.stringContaining(stable) }]]);
+	expect((await exercise({ pull, preview })).writes).toEqual([
+		["PATCH", "pulls/7", { body: expect.stringContaining(stable) }],
+	]);
 	mock(".", preview, "#!/bin/sh\necho '[]'");
-	expect(() => exercise({ pull, preview })).toThrow("Empty version preview");
+	await expect(exercise({ pull, preview })).rejects.toThrow("Empty version preview");
 });
-test("both first red and green reverts close A despite a stable-only version bump, and retry failed closes", () => {
+test("both first red and green reverts close A despite a stable-only version bump, and retry failed closes", async () => {
 	point(bot, main);
 	const pull = pr(main);
 	main = commit("code", "old");
-	expect(() => exercise({ pull, green: false, fail: true })).toThrow("503");
+	await expect(exercise({ pull, green: false, fail: true })).rejects.toThrow("503");
 	for (const green of [false, true])
-		expect(exercise({ pull, green }).writes).toEqual([["PATCH", "pulls/7", { state: "closed" }]]);
-	expect(exercise().writes).toEqual([]);
+		expect((await exercise({ pull, green })).writes).toEqual([["PATCH", "pulls/7", { state: "closed" }]]);
+	expect((await exercise()).writes).toEqual([]);
 });
-test("cached red preserves work until stable backports it, even via a merge", () => {
+test("cached red preserves work until stable backports it, even via a merge", async () => {
 	point(bot, root);
 	const pull = pr(root);
-	expect(exercise({ green: false, pull }).writes).toEqual([]);
+	expect((await exercise({ green: false, pull })).writes).toEqual([]);
 	git("switch", "-q", "stable");
 	git("merge", "--no-ff", "--no-edit", main);
 	point("stable", git("rev-parse", "HEAD"));
-	expect(exercise({ green: false, pull }).action.kind).toBe("close");
-	expect(exercise().action.kind).toBe("nothing");
+	expect((await exercise({ green: false, pull })).action.kind).toBe("close");
+	expect((await exercise()).action.kind).toBe("nothing");
 });
-test("identical cherry-picks need no PR, conflicts and hidden submodule-only changes need manual promotion", () => {
+test("identical cherry-picks need no PR, conflicts and hidden submodule-only changes need manual promotion", async () => {
 	git("switch", "-qc", "pick", root);
 	commit("code", "new");
 	git("commit", "--amend", "-qm", "cherry-pick");
@@ -145,14 +147,14 @@ test("identical cherry-picks need no PR, conflicts and hidden submodule-only cha
 	expect(changes(picked, main)).toBeFalse();
 	git("switch", "-q", "stable");
 	point("stable", commit("code", "conflict"));
-	expect(exercise().writes[0]).toEqual(["push", main, null]);
+	expect((await exercise()).writes[0]).toEqual(["push", main, null]);
 	point("stable", picked);
 	point(bot, picked);
 	git("switch", "-q", "main");
 	git("update-index", "--add", "--cacheinfo", "160000", stable, "dep");
 	git("commit", "-qm", "pin");
 	main = git("rev-parse", "HEAD");
-	expect(exercise({ pull: pr(picked) }).writes[0]).toEqual(["push", main, picked]);
+	expect((await exercise({ pull: pr(picked) })).writes[0]).toEqual(["push", main, picked]);
 });
 function builder(response: unknown, pin = root) {
 	mock(
@@ -167,41 +169,41 @@ function candidate(pin: string, base = stable, verified = main) {
 	git("update-index", "--add", "--cacheinfo", "160000", pin, "dep");
 	return git("commit-tree", git("write-tree"), "-p", base, "-p", verified, "-m", "cut");
 }
-test("cut validates both parents, the exact resolved gitlink, and the builder's inputs before publishing", () => {
+test("cut validates both parents, the exact resolved gitlink, and the builder's inputs before publishing", async () => {
 	const cut = "./cut";
 	for (const id of [candidate(root, main, stable), candidate(stable)]) {
 		builder({ candidate: id, inputs: { dep: root } });
-		expect(() => exercise({ cut })).toThrow();
+		await expect(exercise({ cut })).rejects.toThrow();
 	}
 	const id = candidate(root);
 	builder({ candidate: id, inputs: { dep: stable } });
-	expect(() => exercise({ cut })).toThrow("inputs");
+	await expect(exercise({ cut })).rejects.toThrow("inputs");
 	builder({ candidate: id, inputs: { dep: root }, body: "Dropped backports" });
-	expect(exercise({ cut }).writes).toEqual([
+	expect((await exercise({ cut })).writes).toEqual([
 		["push", id, null],
 		["POST", "pulls", expect.objectContaining({ draft: true, body: expect.stringContaining("Dropped backports") })],
 	]);
 	builder({ candidate: candidate(stable), inputs: { dep: stable } }, stable);
-	expect(exercise({ cut, pull: pr(id, true) }).writes[0]).toEqual(["push", expect.any(String), id]);
+	expect((await exercise({ cut, pull: pr(id, true) })).writes[0]).toEqual(["push", expect.any(String), id]);
 });
-test("cuts preserve reviewed tips and report main or simultaneous drift even on no-change, but red preserves every tip", () => {
+test("cuts preserve reviewed tips and report main or simultaneous drift even on no-change, but red preserves every tip", async () => {
 	const cut = "./cut";
 	const id = candidate(root);
 	point(bot, id);
 	const pull = pr(id);
 	builder({ noChange: true, inputs: { dep: root } });
-	expect(exercise({ cut, pull }).writes).toEqual([]);
+	expect((await exercise({ cut, pull })).writes).toEqual([]);
 	main = commit("code", "later");
-	expect(() => exercise({ cut, pull })).toThrow("drift");
+	await expect(exercise({ cut, pull })).rejects.toThrow("drift");
 	point("stable", commit("version", "backport"));
-	expect(() => exercise({ cut, pull })).toThrow("drift");
+	await expect(exercise({ cut, pull })).rejects.toThrow("drift");
 	const draft = pr(id, true);
-	expect(exercise({ cut, pull: draft }).action.kind).toBe("close");
+	expect((await exercise({ cut, pull: draft })).action.kind).toBe("close");
 	mock(".", "cut", "#!/bin/sh\nexit 1");
-	expect(exercise({ green: false, cut, pull: draft }).writes).toEqual([]);
-	expect(() => exercise({ cut, pull: draft })).toThrow();
+	expect((await exercise({ green: false, cut, pull: draft })).writes).toEqual([]);
+	await expect(exercise({ cut, pull: draft })).rejects.toThrow();
 });
-test("a backport alone rebuilds a fresh draft and a candidate identical to stable closes a stale draft", () => {
+test("a backport alone rebuilds a fresh draft and a candidate identical to stable closes a stale draft", async () => {
 	const cut = "./cut";
 	const id = candidate(root);
 	point(bot, id);
@@ -210,7 +212,7 @@ test("a backport alone rebuilds a fresh draft and a candidate identical to stabl
 	point("stable", stable);
 	const next = candidate(root);
 	builder({ candidate: next, inputs: { dep: root } });
-	expect(exercise({ cut, pull: pr(id) }).writes).toEqual([
+	expect((await exercise({ cut, pull: pr(id) })).writes).toEqual([
 		["PATCH", "pulls/7", { state: "closed" }],
 		["push", next, id],
 		["POST", "pulls", expect.objectContaining({ draft: true })],
@@ -218,10 +220,10 @@ test("a backport alone rebuilds a fresh draft and a candidate identical to stabl
 	stable = git("commit-tree", git("write-tree"), "-p", stable, "-m", "synced");
 	point("stable", stable);
 	builder({ candidate: candidate(root), inputs: { dep: root } });
-	expect(exercise({ cut, pull: pr(next, true) }).action.kind).toBe("close");
+	expect((await exercise({ cut, pull: pr(next, true) })).action.kind).toBe("close");
 });
 
-test("a moving resolved pin invalidates no-change before closing a draft", () => {
+test("a moving resolved pin invalidates no-change before closing a draft", async () => {
 	const tip = candidate(root, stable, root);
 	point(bot, tip);
 	mock(
@@ -232,5 +234,5 @@ if [ "$1" = build ]; then touch moved; echo '{"noChange":true,"inputs":{"dep":"$
 elif [ -f moved ]; then echo '{"dep":"${main}"}'
 else echo '{"dep":"${root}"}'; fi`,
 	);
-	expect(() => exercise({ cut: "./cut", pull: pr(tip, true) })).toThrow("inputs changed");
+	await expect(exercise({ cut: "./cut", pull: pr(tip, true) })).rejects.toThrow("inputs changed");
 });

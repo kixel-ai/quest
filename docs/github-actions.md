@@ -217,16 +217,43 @@ Copy [Windows](../.github/workflows/windows.yml) for the twice-daily schedule, c
 group, manual inputs and matrix. Call [batch.yml](../.github/workflows/batch.yml)
 with the JSON array of required suite ids. Give each architecture its own id.
 Run [platform.yml](../.github/workflows/platform.yml) once per pending suite,
-passing its id, a single OS and the same optional `head`. A named dispatch
+passing its id, a single OS, the same optional `head`, and its base from
+the batch's `ranges` as `batch-base`. A named dispatch
 tests a full SHA on main's first-parent history up to the workflow SHA.
 An ordinary dispatch runs without checkpointing. For a bisect, dispatch
 with `only` and one architecture to run just that task and its prerequisites.
+
+- `paths` limits a scheduled suite to changes that match its patterns:
+  a list to include, or `{include, exclude}`, each optional. Suites it
+  leaves out take every change, and a suite never tested always runs. An
+  unchanged suite stays skipped even when its last verdict was red.
+  Dispatches ignore it, and `promote: true` rejects it.
+- `all: true` selects every suite, even one unchanged or already tested
+  at this head. Pass it to both workflows.
+- `ranges` maps each pending suite to its `{base, head}`, where the base is
+  `root` for a suite never tested and for an ordinary dispatch.
+
+```yaml
+    with:
+      suites: '["linux", "macos", "gate"]'
+      paths: '{"macos": ["swift/", "**/*.rs"], "gate": {"exclude": ["quest/"]}}'
+```
 
 On protected main, use `os: '["linux"]'` or `os: '["macos"]'` with
 `no-cache: false`. Public batches use the flake's Nix caches, read-only
 mbx and the task cache configured in `quest.toml`. Scheduled runs may
 publish passes. Windows tests hold no OIDC token. Use a separate weekly
 schedule with `tier: weekly` and no batch inputs for signal-only work.
+
+Each selection, promotion check or suite recheck reads at most 60 GitHub REST
+requests of history, and a suite not found by then counts as never tested.
+So that a quiet suite doesn't cost a deep scan, a scheduled batch without
+`promote` uploads every suite's last checkpoint as the artifact
+`quest-checkpoints-<attempt>`, for the next schedule to read once job names
+no longer settle a suite. It never proves the current head. Call `batch.yml`
+once per workflow run, since a second call would reuse that name. An expired
+artifact falls back to scanning. A corrupt one fails the batch until you
+delete it.
 
 A suite rechecks history at startup. The post job's name records
 `quest-v1 schedule <suite> <base>..<head> green <finished-ms>` (or `callback` and/or

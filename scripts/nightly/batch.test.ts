@@ -1,11 +1,16 @@
-import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { nativeOs } from "../../packages/cli/src/test";
 import { scratchDir } from "../../test/state";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "../../test/stubs";
+import { zip } from "../../test/zip";
 import { mock, run } from "../shell";
-import { select } from "./batch";
-import type { Api } from "./github";
+import { filters, select as selectAll } from "./batch";
+import { type Api, download, HttpError } from "./github";
 
 // windows.yml schedule and job fields from run 50085471356. Keep the
 // authenticated run SHA distinct from the named head in the job marker.
@@ -22,14 +27,20 @@ const schedule = {
 	run_attempt: 1,
 };
 const dispatch = { ...schedule, event: "workflow_dispatch" };
-const source = { workflow: "windows.yml", run: { ...schedule, id: 50085471357 }, named: "", suites: ["x64", "arm64"] };
-const callback = { ...source, run: { ...dispatch, id: source.run.id }, named: previous };
+const source = {
+	workflow: "windows.yml",
+	run: { ...schedule, id: 50085471357, conclusion: null },
+	named: "",
+	suites: ["x64", "arm64"],
+};
+const callback = { ...source, run: { ...dispatch, id: source.run.id, conclusion: null }, named: previous };
 const record = (name: string, finished = 100) => ({
 	name: `windows / quest-v1 ${name} ${finished}`,
 	conclusion: "success",
 });
+const select = async (...args: Parameters<typeof selectAll>) => (await selectAll(...args)).jobs;
 function replay(...runs: [typeof schedule, string[]][]): Api {
-	return (path) => {
+	return async (path) => {
 		if (path.startsWith("actions/workflows/windows.yml/runs?")) return { workflow_runs: runs.map(([run]) => run) };
 		for (const [run, jobs] of runs)
 			if (path.startsWith(`actions/runs/${run.id}/attempts/1/jobs?`)) return { jobs: jobs.map((name) => record(name)) };
@@ -37,78 +48,84 @@ function replay(...runs: [typeof schedule, string[]][]): Api {
 	};
 }
 
-test("each platform selects its own first-parent range and reuses named results even when another job failed", () => {
+test("each platform selects its own first-parent range and reuses named results even when another job failed", async () => {
 	const history = replay(
 		[{ ...dispatch, conclusion: "failure" }, [`callback x64 ${previous}..${tip} green`]],
 		[{ ...schedule, id: 1, head_sha: previous }, [`schedule arm64 ${base}..${previous} red`]],
 	);
-	expect(select(history, source, main)).toMatchObject([
+	expect(await select(history, source, main)).toMatchObject([
 		{ verdict: "green", head: tip },
 		{ verdict: "pending", base: previous, head: tip },
 	]);
-	const checked = select(
-		(path) =>
+	const checked = await select(
+		async (path) =>
 			path.includes(String(source.run.id))
 				? { jobs: [record(`schedule arm64 ${previous}..${tip} red`)] }
-				: history(path),
+				: await history(path),
 		source,
 		main,
-		true,
+		{ current: true },
 	);
 	expect(checked.map((j) => j.verdict)).toEqual(["green", "red"]);
 });
 
-test("an older callback arriving last cannot hide a newer checkpoint", () => {
+test("an older callback arriving last cannot hide a newer checkpoint", async () => {
 	expect(
-		select(
-			replay(
-				[dispatch, [`callback x64 ${base}..${previous} green`]],
-				[{ ...schedule, id: 1 }, [`schedule x64 ${previous}..${tip} red`]],
-			),
-			source,
-			main,
+		(
+			await select(
+				replay(
+					[dispatch, [`callback x64 ${base}..${previous} green`]],
+					[{ ...schedule, id: 1 }, [`schedule x64 ${previous}..${tip} red`]],
+				),
+				source,
+				main,
+			)
 		)[0].verdict,
 	).toBe("red");
 });
 
-test("cancelled, manual, missing and skipped evidence never skip a suite, and API failures propagate", () => {
+test("cancelled, manual, missing and skipped evidence never skip a suite, and API failures propagate", async () => {
 	for (const [run, marker] of [
 		[{ ...schedule, conclusion: "cancelled" }, "schedule"],
 		[dispatch, "schedule"],
 		[schedule, "callback"],
 	] as const)
-		expect(select(replay([run, [`${marker} x64 ${previous}..${tip} green`]]), source, main)[0].verdict).toBe("pending");
-	const fail = () => {
+		expect((await select(replay([run, [`${marker} x64 ${previous}..${tip} green`]]), source, main))[0].verdict).toBe(
+			"pending",
+		);
+	const fail = async () => {
 		throw new Error("HTTP 403");
 	};
-	expect(() => select(fail, source, main)).toThrow("403");
-	expect(select(fail, { ...callback, named: "" }, main).every((j) => j.verdict === "pending")).toBeTrue();
-	expect(() => select(fail, { ...callback, named: "a".repeat(40) }, main)).toThrow("first-parent");
+	await expect(select(fail, source, main)).rejects.toThrow("403");
+	expect((await select(fail, { ...callback, named: "" }, main)).every((j) => j.verdict === "pending")).toBeTrue();
+	await expect(select(fail, { ...callback, named: "a".repeat(40) }, main)).rejects.toThrow("first-parent");
 });
 
-test("named checks respect exact red, green, and gaps in a descendant interval", () => {
-	const check = (records: string[]) => select(replay([dispatch, records]), callback, main)[0];
-	expect(check([`callback x64 root..${base} green`])).toMatchObject({ base, head: previous, verdict: "pending" });
+test("named checks respect exact red, green, and gaps in a descendant interval", async () => {
+	const check = async (records: string[]) => (await select(replay([dispatch, records]), callback, main))[0];
+	expect(await check([`callback x64 root..${base} green`])).toMatchObject({ base, head: previous, verdict: "pending" });
 	for (const verdict of ["red", "green"])
-		expect(check([`callback x64 ${base}..${previous} ${verdict}`]).verdict).toBe(verdict);
-	expect(check([`callback x64 ${previous}..${tip} green`]).verdict).toBe("pending");
-	expect(check([`callback x64 root..${tip} green`]).verdict).toBe("green");
-	expect(check([`callback x64 root..${tip} red`]).verdict).toBe("pending");
+		expect((await check([`callback x64 ${base}..${previous} ${verdict}`])).verdict).toBe(verdict);
+	expect((await check([`callback x64 ${previous}..${tip} green`])).verdict).toBe("pending");
+	expect((await check([`callback x64 root..${tip} green`])).verdict).toBe("green");
+	expect((await check([`callback x64 root..${tip} red`])).verdict).toBe("pending");
 	expect(
-		select(
-			replay(
-				[dispatch, [`callback x64 root..${tip} green`]],
-				[{ ...dispatch, id: 1 }, [`callback x64 ${base}..${previous} red`]],
-			),
-			callback,
-			main,
+		(
+			await select(
+				replay(
+					[dispatch, [`callback x64 root..${tip} green`]],
+					[{ ...dispatch, id: 1 }, [`callback x64 ${base}..${previous} red`]],
+				),
+				callback,
+				main,
+			)
 		)[0].verdict,
 	).toBe("red");
 });
 
-test("a later red callback beats current green while a partial retry keeps successful earlier jobs", () => {
+test("a later red callback beats current green while a partial retry keeps successful earlier jobs", async () => {
 	const retry = { ...source, run: { ...source.run, run_attempt: 3 } };
-	const evidence: Api = (path) => {
+	const evidence: Api = async (path) => {
 		if (path.startsWith("actions/workflows/")) return { workflow_runs: [dispatch] };
 		if (path.includes(String(dispatch.id))) return { jobs: [record(`callback x64 root..${tip} red`, 200)] };
 		if (path.endsWith("attempts/2")) return { conclusion: "cancelled" };
@@ -117,8 +134,287 @@ test("a later red callback beats current green while a partial retry keeps succe
 		if (path.includes("attempts/1/jobs")) return { jobs: [record(`schedule arm64 root..${tip} green`, 50)] };
 		throw new Error(path);
 	};
-	expect(select(evidence, retry, main, true).map((j) => j.verdict)).toEqual(["red", "green"]);
+	expect((await select(evidence, retry, main, { current: true })).map((j) => j.verdict)).toEqual(["red", "green"]);
 });
+
+afterEach(() => {
+	unstubAllEnvs();
+	unstubAllGlobals();
+});
+// Newest first, one commit per nightly.
+const line = Array.from({ length: 200 }, (_, i) => (i + 1).toString(16).padStart(40, "0"));
+type Past = Partial<Omit<typeof schedule, "conclusion">> & {
+	at: number;
+	conclusion?: string | null;
+	jobs?: string[];
+	artifact?: object | Uint8Array<ArrayBuffer>;
+	expired?: boolean;
+	name?: string;
+};
+const green = (suite: string, from: number | "root", to: number) =>
+	`schedule ${suite} ${from === "root" ? from : line[from]}..${line[to]} green`;
+const point = (from: number | "root", to: number) => ({
+	base: from === "root" ? from : line[from],
+	head: line[to],
+	verdict: "green",
+	finished: 1,
+});
+const carry = (checkpoints: object, unseen: string[] = [], unfinished: number[] = []) => ({
+	version: 1,
+	checkpoints,
+	unseen,
+	unfinished,
+});
+
+/** A GitHub whose workflow ran `past`, newest first, recording every request. `hidden` runs answer only by id. */
+function github(past: Past[], hidden: Past[] = []) {
+	const asked: string[] = [];
+	const all = [...past, ...hidden].map((each, i) => ({
+		...schedule,
+		...each,
+		id: each.id ?? i + 1,
+		head_sha: line[each.at],
+		conclusion: each.conclusion === undefined ? "success" : each.conclusion,
+	}));
+	const slice = (path: string, items: unknown[]) => {
+		const query = new URLSearchParams(path.split("?")[1]);
+		const size = Number(query.get("per_page"));
+		return items.slice((Number(query.get("page")) - 1) * size, Number(query.get("page")) * size);
+	};
+	const api: Api = async (path) => {
+		asked.push(path);
+		if (path.startsWith("actions/workflows/")) return { workflow_runs: slice(path, all.slice(0, past.length)) };
+		const [, id, rest = ""] = /^actions\/runs\/(\d+)(.*)$/.exec(path)!;
+		const each = all.find((run) => run.id === Number(id));
+		if (!each) throw new HttpError(404, path);
+		if (!rest || /^\/attempts\/\d+$/.test(rest)) return each;
+		if (rest.startsWith("/artifacts")) {
+			const name = each.name ?? "quest-checkpoints-1";
+			const item = { id: each.id, name, expired: !!each.expired, size_in_bytes: 100 };
+			return { artifacts: slice(path, each.artifact ? [{ ...item, name: "kixel-metrics-windows-X64" }, item] : []) };
+		}
+		return {
+			jobs: slice(
+				path,
+				(each.jobs ?? []).map((name) => record(name)),
+			),
+		};
+	};
+	const get = async (path: string) => {
+		asked.push(path);
+		const found = all.find((run) => path === `actions/artifacts/${run.id}/zip`)!;
+		if (found.artifact instanceof Uint8Array) return found.artifact;
+		return zip({ "checkpoints.json": JSON.stringify(found.artifact) });
+	};
+	return { api, get, asked };
+}
+const nightly = { ...source, run: { ...source.run, id: 999, head_sha: line[0] }, suites: ["a", "b"] };
+const opened = (asked: string[]) => asked.filter((path) => path.endsWith("/zip"));
+
+test("a quiet suite's base comes from the newest completed schedule's artifact, after every newer job marker", async () => {
+	const artifact = carry({ a: point(50, 40), b: point(90, 80) });
+	const hub = github([
+		// Neither the red select nor the cancelled run carries history to use.
+		{ at: 1, conclusion: "failure" },
+		{ at: 2, conclusion: "cancelled", artifact: carry({ b: point(9, 8) }) },
+		{ at: 3, event: "workflow_dispatch", jobs: [`callback b ${line[80]}..${line[70]} green`] },
+		{ at: 4, jobs: [green("a", 40, 4)], artifact },
+		{ at: 5, jobs: [green("b", 80, 5)] },
+	]);
+	const { jobs, carried } = await selectAll(hub.api, nightly, line, { download: hub.get });
+	expect(jobs).toMatchObject([
+		{ base: line[4], verdict: "pending" },
+		{ base: line[70], verdict: "pending" },
+	]);
+	expect(opened(hub.asked)).toEqual(["actions/artifacts/4/zip"]);
+	expect(hub.asked.some((path) => path.startsWith("actions/runs/5/"))).toBeFalse();
+	expect(carried).toMatchObject({ checkpoints: { a: { head: line[4] }, b: { head: line[70] } }, unseen: [] });
+});
+
+test("an artifact never proves the head, nor stands in for another run at it", async () => {
+	const check = (a: object) => {
+		const hub = github([
+			{ at: 0, artifact: carry({ a, b: point(9, 5) }) },
+			{ at: 0, event: "workflow_dispatch", jobs: [`callback b ${line[5]}..${line[0]} green`] },
+			{ at: 1 },
+			{ at: 2, jobs: [green("a", 9, 2)] },
+		]);
+		return select(hub.api, nightly, line, { download: hub.get });
+	};
+	const tested = { verdict: "green", base: line[5] };
+	expect(await check(point(9, 0))).toMatchObject([{ verdict: "pending", base: line[2] }, tested]);
+	expect(await check(point(9, 5))).toMatchObject([{ verdict: "pending", base: line[5] }, tested]);
+});
+
+test("a schedule whose job markers settle every suite opens no artifact", async () => {
+	const hub = github([{ at: 1, jobs: [green("a", 2, 1), green("b", 2, 1)], artifact: carry({}) }, { at: 2 }]);
+	await select(hub.api, nightly, line, { download: hub.get });
+	expect(hub.asked.some((path) => path.includes("artifacts"))).toBeFalse();
+});
+
+test("a suite the artifact never saw needs no rescan, but one it doesn't name does", async () => {
+	const past = (unseen: string[]) => [
+		{ at: 1, artifact: carry({ a: point(9, 8) }, unseen) },
+		{ at: 2 },
+		{ at: 3, jobs: [green("b", 9, 3)] },
+	];
+	const known = github(past(["b"]));
+	const { jobs, carried } = await selectAll(known.api, nightly, line, { download: known.get });
+	expect(jobs[1].base).toBe("root");
+	expect(carried.unseen).toEqual(["b"]);
+	const added = github(past([]));
+	expect((await select(added.api, nightly, line, { download: added.get }))[1].base).toBe(line[3]);
+});
+
+test("a run unfinished when its successor scanned still counts once done, and carries on until then", async () => {
+	const past: Past[] = [
+		{ at: 1, conclusion: null },
+		{ at: 2, artifact: carry({ a: point(9, 8) }, ["b"], [70, 71, 72]) },
+	];
+	const hub = github(past, [
+		{ id: 70, at: 3, jobs: [green("b", "root", 3)] },
+		{ id: 71, at: 4, conclusion: null },
+	]);
+	const { jobs, carried } = await selectAll(hub.api, nightly, line, { download: hub.get });
+	expect(jobs[1].base).toBe(line[3]);
+	expect(carried.unfinished).toEqual([1, 71]);
+});
+
+test("an expired or older artifact falls back to scanning, and a corrupt one fails", async () => {
+	const check = (artifact: object | Uint8Array<ArrayBuffer>, expired = false, gone = false) => {
+		const hub = github([
+			{ at: 1, artifact, expired },
+			{ at: 2, jobs: [green("a", 9, 2), green("b", 9, 2)] },
+		]);
+		return select(hub.api, nightly, line, { download: gone ? async () => null : hub.get });
+	};
+	const good = carry({ a: point(9, 8), b: point(9, 8) });
+	expect((await check(good))[0].base).toBe(line[8]);
+	for (const jobs of [await check(good, true), await check(good, false, true), await check({ version: 0 })])
+		expect(jobs.map((job) => job.base)).toEqual([line[2], line[2]]);
+	for (const bad of [
+		new Uint8Array([1, 2, 3]),
+		zip({ "checkpoints.json": "{" }),
+		zip({ other: "{}" }),
+		{},
+		{ version: 1 },
+		carry({ a: { ...point(9, 8), verdict: "blue" } }),
+		carry({ a: point(8, 9) }),
+		carry({ a: { ...point(9, 8), head: "f".repeat(40) } }),
+		carry({ a: point(9, 8) }, ["a"]),
+		carry({}, [], [-1]),
+	])
+		await expect(check(bad)).rejects.toThrow();
+});
+
+test("history stops at 60 requests, whether spent on runs, artifacts or carried runs", async () => {
+	const deep = Array.from({ length: 150 }, (_, i) => ({ at: i + 1, jobs: i === 2 ? [green("a", 9, 3)] : [] }));
+	for (const get of [undefined, github([]).get]) {
+		const hub = github(deep);
+		const { jobs, carried } = await selectAll(hub.api, nightly, line, { download: get });
+		expect(jobs.map((job) => job.base)).toEqual([line[3], "root"]);
+		expect(carried.unseen).toEqual(["b"]);
+		expect(hub.asked).toHaveLength(60);
+	}
+	const ids = Array.from({ length: 100 }, (_, i) => 1000 + i);
+	const hub = github(
+		[{ at: 1, artifact: carry({}, ["a", "b"], ids) }],
+		ids.map((id) => ({ id, at: 2 })),
+	);
+	const { carried } = await selectAll(hub.api, nightly, line, { download: hub.get });
+	expect(hub.asked).toHaveLength(60);
+	// 4 to reach the artifact, then 2 for each carried run.
+	expect(carried.unfinished).toEqual(ids.slice(28));
+});
+
+test("a named head whose scan hit the limit trusts no later interval over a red it never reached", async () => {
+	const named = { ...nightly, run: { ...nightly.run, event: "workflow_dispatch" }, named: line[100], suites: ["a"] };
+	const check = (runs: number) => {
+		const later: Past[] = Array.from({ length: runs }, (_, i) => ({ at: i + 1 }));
+		later[0] = { at: 1, event: "workflow_dispatch", jobs: [`callback a root..${line[1]} green`] };
+		const red = { at: 99, event: "workflow_dispatch", jobs: [`callback a ${line[150]}..${line[100]} red`] };
+		return select(github([...later, red]).api, named, line);
+	};
+	expect((await check(5))[0].verdict).toBe("red");
+	expect((await check(70))[0].verdict).toBe("pending");
+});
+
+test("named heads and promotion read job markers alone, in small pages for a rerun", async () => {
+	const hub = github([{ at: 1, run_attempt: 2, jobs: [green("a", 9, 1)], artifact: carry({ b: point(9, 8) }) }]);
+	expect((await select(hub.api, nightly, line))[1].base).toBe("root");
+	expect(hub.asked.filter((path) => path.includes("/jobs?")).every((path) => path.includes("per_page=30&"))).toBeTrue();
+	expect(hub.asked.some((path) => path.includes("artifacts"))).toBeFalse();
+});
+
+test("a base from the batch stops the recheck behind the head, but not before a result at it", async () => {
+	const past: Past[] = [
+		{ at: 0, event: "workflow_dispatch", jobs: [`callback a ${line[5]}..${line[0]} red`] },
+		{ at: 1 },
+		{ at: 2 },
+	];
+	for (const base of [line[7], "root"]) {
+		const hub = github(past);
+		const jobs = await select(hub.api, nightly, line, { base });
+		expect(jobs).toMatchObject([
+			{ verdict: "red", base: line[5] },
+			{ verdict: "pending", base },
+		]);
+		expect(hub.asked).toHaveLength(3);
+	}
+	for (const base of [line[0], "f".repeat(40), "main"])
+		await expect(select(github([]).api, nightly, line, { base })).rejects.toThrow();
+});
+
+test("all retests a green or red head over the interval its verdict covered", async () => {
+	const hub = github([{ at: 0, jobs: [green("a", 6, 0), `schedule b ${line[4]}..${line[0]} red`] }]);
+	expect(await select(hub.api, nightly, line, { all: true })).toMatchObject([
+		{ verdict: "pending", base: line[6], head: line[0] },
+		{ verdict: "pending", base: line[4], head: line[0] },
+	]);
+});
+
+test("path filters reject anything but known suites with valid patterns", () => {
+	const both = filters('{"a":["src/"],"b":{"exclude":["quest/"]}}', ["a", "b", "c"]);
+	expect(["src/x", "quest/x"].map((path) => [both.get("a")!(path), both.get("b")!(path)])).toEqual([
+		[true, true],
+		[false, false],
+	]);
+	for (const bad of [
+		"",
+		"[]",
+		"null",
+		'{"z":["src/"]}',
+		'{"a":[]}',
+		'{"a":"src/"}',
+		'{"a":[1]}',
+		'{"a":["/src"]}',
+		'{"a":{"include":[]}}',
+		'{"a":{"exclude":["!x"]}}',
+		'{"a":{"only":["x"]}}',
+	])
+		expect(() => filters(bad, ["a"])).toThrow();
+});
+
+test("storage never sees the token, and a deleted artifact reads as expired", async () => {
+	stubEnv("GH_TOKEN", "secret");
+	const answer = (status: number, headers = {}) => new Response(null, { status, headers });
+	const calls: [string, RequestInit][] = [];
+	let first = answer(302, { location: "https://storage.example/zip" });
+	stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		calls.push([url, init]);
+		return calls.length % 2 ? first : new Response("zip");
+	});
+	expect(new TextDecoder().decode((await download("actions/artifacts/1/zip"))!)).toBe("zip");
+	expect(calls[0][1]).toMatchObject({ redirect: "manual", headers: { Authorization: "Bearer secret" } });
+	expect(calls[1][0]).toBe("https://storage.example/zip");
+	expect(JSON.stringify(calls[1][1])).not.toContain("secret");
+	first = answer(410);
+	expect(await download("actions/artifacts/1/zip")).toBeNull();
+	calls.length = 0;
+	first = answer(500);
+	await expect(download("actions/artifacts/1/zip")).rejects.toThrow("500");
+});
+
 const workflows = resolve(".github/workflows");
 const batch = resolve("scripts/nightly/batch.ts");
 const cli = resolve("packages/cli/src/bin.ts");
@@ -131,7 +427,35 @@ type Workflow = {
 	>;
 };
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(workflows, `${name}.yml`), "utf8")) as Workflow;
-test("Windows schedules coalesce independently of callbacks, then cancel only an unchanged tested schedule", () => {
+/** Serve `answer` as GitHub's API to a child process, which a synchronous spawn would deadlock. */
+async function served(answer: (path: string) => unknown, use: (url: string) => Promise<void>) {
+	const server = createServer(async (request, response) => {
+		try {
+			response.end(JSON.stringify(await answer(request.url!.split("/").slice(4).join("/"))));
+		} catch (error) {
+			response.statusCode = 500;
+			response.end(String(error));
+		}
+	});
+	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+	try {
+		await use(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+	} finally {
+		server.closeAllConnections();
+		server.close();
+	}
+}
+async function script(env: Record<string, string | undefined>, args: string[] = [], cwd?: string) {
+	const child = spawn(process.execPath, [batch, ...args], { env, cwd, stdio: ["ignore", "ignore", "pipe"] });
+	let stderr = "";
+	child.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
+	const status = await new Promise((done) => child.on("close", done));
+	return { status, stderr };
+}
+
+test("Windows schedules coalesce independently of callbacks, then cancel only an unchanged tested schedule", async () => {
 	const windows = workflow("windows"),
 		planner = workflow("batch");
 	expect(windows.concurrency).toEqual({
@@ -142,6 +466,8 @@ test("Windows schedules coalesce independently of callbacks, then cancel only an
 	});
 	expect(windows.jobs.batch.uses).toBe("./.github/workflows/batch.yml");
 	expect(windows.jobs.windows.with.head).toBe(windows.jobs.batch.with.head);
+	// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression
+	expect(windows.jobs.windows.with["batch-base"]).toBe("${{ fromJSON(needs.batch.outputs.ranges)[matrix.arch].base }}");
 	expect(planner.jobs.cancel.if).toBe(
 		"github.event_name == 'schedule' && !inputs.promote && needs.select.outputs.pending == '[]'",
 	);
@@ -176,38 +502,148 @@ esac`,
 		"gh",
 		`#!/bin/sh
 case "$*" in
- *workflows/windows.yml/runs*) echo '${JSON.stringify({ workflow_runs: [schedule] })}' ;;
- *attempts/1/jobs*) echo '${JSON.stringify({ jobs: ["x64", "arm64"].map((suite) => record(`schedule ${suite} ${previous}..${tip} green`)) })}' ;;
  "api -X POST repos/kixel-ai/quest/actions/runs/11/cancel") echo cancelled ;;
  *) exit 1 ;;
 esac`,
 	);
-	expect(run(process.execPath, [batch], env).status).toBe(0);
-	expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain("pending=[]");
-	expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain(`${previous}..${tip}\` · green #2199`);
-	expect(run("bash", ["-ec", planner.jobs.cancel.steps[0].run], env).stdout).toBe("cancelled\n");
-	const named = {
-		...env,
-		GITHUB_EVENT_NAME: "workflow_dispatch",
-		HEAD: previous,
-		SYSTEMS: '["windows"]',
-		TIER: "nightly",
-		SUITES: '["arm64"]',
+	const history = replay([schedule, ["x64", "arm64"].map((suite) => `schedule ${suite} ${previous}..${tip} green`)]);
+	await served(history, async (url) => {
+		Object.assign(env, { GITHUB_API_URL: url });
+		expect((await script(env)).status).toBe(0);
+		expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain("pending=[]");
+		expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain(`${previous}..${tip}\` · green #2199`);
+		expect(run("bash", ["-ec", planner.jobs.cancel.steps[0].run], env).stdout).toBe("cancelled\n");
+		const named = {
+			...env,
+			GITHUB_EVENT_NAME: "workflow_dispatch",
+			HEAD: previous,
+			SYSTEMS: '["windows"]',
+			TIER: "nightly",
+			SUITES: '["arm64"]',
+		};
+		expect((await script(named, ["suite"])).status).toBe(0);
+		expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain(`checkpoint=quest-v1 callback arm64 root..${previous}`);
+		expect(named.GITHUB_SHA).toBe(tip);
+		expect(
+			(
+				await script({
+					...named,
+					GITHUB_REF: "refs/heads/topic",
+					GITHUB_SHA: "f".repeat(40),
+					HEAD: "",
+				})
+			).status,
+		).toBe(0);
+		const bisect = { ...named, ONLY: "windows-test", GITHUB_OUTPUT: join(dir, "bisect") };
+		expect((await script(bisect, ["suite"])).status).toBe(0);
+		expect(readFileSync(bisect.GITHUB_OUTPUT, "utf8")).toBe(
+			`head=${previous}\npending=["arm64"]\nranges={"arm64":{"base":"root","head":"${previous}"}}\n`,
+		);
+	});
+});
+
+test("a schedule skips suites its paths leave unchanged, whatever git hides, and all or a named head runs them", async () => {
+	const cwd = scratchDir("batch-paths-");
+	const out = scratchDir("batch-out-");
+	const git = (...args: string[]) => {
+		const { status, stdout, stderr } = run("git", args, process.env, { cwd });
+		if (status) throw new Error(stderr);
+		return stdout.trim();
 	};
-	expect(run(process.execPath, [batch, "suite"], named).status).toBe(0);
-	expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain(`checkpoint=quest-v1 callback arm64 root..${previous}`);
-	expect(named.GITHUB_SHA).toBe(tip);
-	expect(
-		run(process.execPath, [batch], {
-			...named,
-			GITHUB_REF: "refs/heads/topic",
-			GITHUB_SHA: "f".repeat(40),
-			HEAD: "",
-		}).status,
-	).toBe(0);
-	const bisect = { ...named, ONLY: "windows-test", GITHUB_OUTPUT: join(dir, "bisect") };
-	expect(run(process.execPath, [batch, "suite"], bisect).status).toBe(0);
-	expect(readFileSync(bisect.GITHUB_OUTPUT, "utf8")).toBe(`head=${previous}\npending=["arm64"]\n`);
+	const commit = () => {
+		git("add", ".");
+		git("-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "change");
+		return git("rev-parse", "HEAD");
+	};
+	git("init", "-q", "-b", "main");
+	git("config", "diff.ignoreSubmodules", "all");
+	git("config", "diff.renames", "copies");
+	mkdirSync(join(cwd, "old"));
+	writeFileSync(join(cwd, "old/file"), "same\ncontents\n");
+	git("update-index", "--add", "--cacheinfo", "160000", tip, "dep");
+	const first = commit();
+	mkdirSync(join(cwd, "new"));
+	writeFileSync(join(cwd, "new/naïve file"), "same\ncontents\n");
+	rmSync(join(cwd, "old"), { recursive: true });
+	git("add", ".");
+	git("update-index", "--add", "--cacheinfo", "160000", previous, "dep");
+	git("-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "change");
+	const head = git("rev-parse", "HEAD");
+	git("update-ref", "refs/remotes/origin/main", head);
+	const paths = {
+		moved: ["old/"],
+		accent: ["new/naïve*"],
+		pin: ["dep"],
+		quiet: ["other/"],
+		red: ["other/"],
+		excluded: { exclude: ["old/", "new/", "dep"] },
+		fresh: ["other/"],
+	};
+	const suites = [...Object.keys(paths), "every"];
+	const past = { ...schedule, id: 1, head_sha: first };
+	const history = replay([
+		past,
+		suites
+			.filter((suite) => suite !== "fresh")
+			.map((suite) => `schedule ${suite} root..${first} ${suite === "red" ? "red" : "green"}`),
+	]);
+	await served(
+		async (path) => (path.includes("/artifacts?") ? { artifacts: [] } : await history(path)),
+		async (url) => {
+			const attempt = async (extra: Record<string, string> = {}) => {
+				rmSync(join(out, "out"), { force: true });
+				const ran = await script(
+					{
+						...process.env,
+						GITHUB_API_URL: url,
+						GITHUB_REF: "refs/heads/main",
+						GITHUB_SHA: head,
+						GITHUB_RUN_ID: "11",
+						GITHUB_RUN_ATTEMPT: "1",
+						GITHUB_REPOSITORY: "org/repo",
+						GITHUB_WORKFLOW_REF: "org/repo/.github/workflows/windows.yml@refs/heads/main",
+						GITHUB_EVENT_NAME: "schedule",
+						GITHUB_OUTPUT: join(out, "out"),
+						GITHUB_STEP_SUMMARY: join(out, "summary"),
+						CHECKPOINTS: join(out, "checkpoints.json"),
+						SUITES: JSON.stringify(suites),
+						PATHS: JSON.stringify(paths),
+						...extra,
+					},
+					[],
+					cwd,
+				);
+				if (ran.status) throw new Error(ran.stderr);
+				const lines = readFileSync(join(out, "out"), "utf8").trim().split("\n");
+				const values = Object.fromEntries(lines.map((line) => line.split(/=(.*)/s)));
+				const ranges = JSON.parse(values.ranges);
+				expect(Object.keys(ranges)).toEqual(JSON.parse(values.pending));
+				return ranges;
+			};
+			const range = { base: first, head };
+			expect(await attempt()).toEqual({
+				moved: range,
+				accent: range,
+				pin: range,
+				fresh: { base: "root", head },
+				every: range,
+			});
+			expect(JSON.parse(readFileSync(join(out, "checkpoints.json"), "utf8"))).toMatchObject({
+				checkpoints: { quiet: { head: first }, red: { verdict: "red" } },
+				unseen: ["fresh"],
+			});
+			expect(await attempt({ SUITES: '["quiet"]', PATHS: '{"quiet":["other/"]}' })).toEqual({});
+			expect(Object.keys(await attempt({ ALL: "true" }))).toEqual(suites);
+			const dispatched = { GITHUB_EVENT_NAME: "workflow_dispatch" };
+			expect(Object.keys(await attempt({ ...dispatched, HEAD: head }))).toEqual(suites);
+			expect((await attempt(dispatched)).quiet).toEqual({ base: "root", head });
+			// A bisect names one suite, so the full list's paths are not its own.
+			expect(await attempt({ ...dispatched, ONLY: "task", SUITES: '["x"]' })).toEqual({ x: { base: "root", head } });
+			await expect(attempt({ PROMOTE: "true" })).rejects.toThrow("Promotion");
+			await expect(attempt({ PATHS: "{" })).rejects.toThrow();
+			expect(Object.keys(await attempt({ PATHS: "", PROMOTE: "true" }))).toEqual(suites);
+		},
+	);
 });
 
 test.skipIf(process.platform === "win32")(

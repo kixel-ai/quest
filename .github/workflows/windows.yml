@@ -52,6 +52,7 @@ jobs:
       tier: nightly
       os: '["windows"]'
       suite: ${{ matrix.arch }}
+      batch-base: ${{ fromJSON(needs.batch.outputs.ranges)[matrix.arch].base }}
       only: ${{ inputs.only || '' }}
       head: ${{ inputs.head || '' }}
       windows-runner: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}

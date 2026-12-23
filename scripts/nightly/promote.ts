@@ -29,11 +29,11 @@ function remote(name: string) {
 	);
 }
 
-function latest(request: Api) {
+async function latest(request: Api) {
 	const releases = pages<{ draft: boolean; prerelease: boolean }>(request, "releases");
-	for (const item of releases)
+	for await (const item of releases)
 		if (!item.draft && !item.prerelease) {
-			const release = request("releases/latest") as { tag_name: string; id: number };
+			const release = (await request("releases/latest")) as { tag_name: string; id: number };
 			if (!release.tag_name || !Number.isSafeInteger(release.id)) throw new Error("Invalid latest release");
 			return `${release.tag_name} (#${release.id})`;
 		}
@@ -41,14 +41,14 @@ function latest(request: Api) {
 }
 
 /** Read the precise branch, open PR and release a later write will depend on. */
-export function snapshot(request: Api, repo: string, main: string, versions: boolean): Snapshot | null {
+export async function snapshot(request: Api, repo: string, main: string, versions: boolean): Promise<Snapshot | null> {
 	const stable = remote("stable");
 	if (!stable) return null;
 	const tip = remote(branch);
 	const head = encodeURIComponent(`${repo.split("/")[0]}:${branch}`);
-	const pulls = [...pages<Pull>(request, `pulls?state=open&base=stable&head=${head}`)].filter(
-		(pr) => pr.head.repo.full_name === repo,
-	);
+	const pulls: Pull[] = [];
+	for await (const pr of pages<Pull>(request, `pulls?state=open&base=stable&head=${head}`))
+		if (pr.head.repo.full_name === repo) pulls.push(pr);
 	const item = pulls[0];
 	const pull = item
 		? {
@@ -64,7 +64,7 @@ export function snapshot(request: Api, repo: string, main: string, versions: boo
 		(pull && (pull.head.sha !== tip || !Number.isSafeInteger(pull.number) || typeof pull.draft !== "boolean"))
 	)
 		throw new Error("Promotion PR and branch disagree");
-	return { main, stable, tip, pull, release: versions ? latest(request) : null };
+	return { main, stable, tip, pull, release: versions ? await latest(request) : null };
 }
 
 /** Compare tree ids directly: even a gitlink hidden by the caller's diff settings counts. */
@@ -212,7 +212,7 @@ export function reconcile(s: Snapshot, green: boolean, result: Prepared): Action
 }
 
 /** Only the protected publisher can move the bot branch or edit its promotion. */
-export function publish(
+export async function publish(
 	request: Api,
 	s: Snapshot,
 	action: Action,
@@ -222,34 +222,34 @@ export function publish(
 	const { pull, tip } = s;
 	if (action.kind === "close") {
 		if (!pull) throw new Error("Missing promotion to close");
-		request(`pulls/${pull.number}`, { state: "closed" }, "PATCH");
+		await request(`pulls/${pull.number}`, { state: "closed" }, "PATCH");
 		return;
 	}
 	if (pull?.auto_merge) throw new Error("Promotion requires a manual merge");
 	const replace = action.draft && pull && !pull.draft;
-	if (replace) request(`pulls/${pull.number}`, { state: "closed" }, "PATCH");
+	if (replace) await request(`pulls/${pull.number}`, { state: "closed" }, "PATCH");
 	if (tip !== action.candidate) push(action.candidate, tip);
 	if (!pull || replace)
-		request("pulls", {
+		await request("pulls", {
 			head: branch,
 			base: "stable",
 			draft: action.draft,
 			title: "Promote main to stable",
 			body: action.body,
 		});
-	else if (pull.body !== action.body) request(`pulls/${pull.number}`, { body: action.body }, "PATCH");
+	else if (pull.body !== action.body) await request(`pulls/${pull.number}`, { body: action.body }, "PATCH");
 }
 
 if (import.meta.main) {
 	const src = source();
 	if (src.run.event !== "schedule") throw new Error("Only schedules may promote");
-	const jobs = select(api, src, ancestry(), true);
+	const { jobs } = await select(api, src, ancestry(), { current: true });
 	if (jobs.some((j) => j.verdict === "pending")) throw new Error("Incomplete nightly evidence");
 	const green = jobs.every((j) => j.verdict === "green");
 	const { CUT: cut = "", PREVIEW: version = "", GITHUB_REPOSITORY: repo = "", RUNNER_TEMP } = process.env;
 	if (cut && version) throw new Error("Use either a cut or a stock version preview");
 	if (git("rev-parse", "HEAD") !== src.run.head_sha) throw new Error("Unexpected promotion checkout");
-	const s = snapshot(api, repo, src.run.head_sha, green && !!version);
+	const s = await snapshot(api, repo, src.run.head_sha, green && !!version);
 	const bundle = `${RUNNER_TEMP}/cut.bundle`;
 	if (process.argv[2] === "prepare") {
 		const result = s ? prepare(s, { cut, preview: version, green }) : ({ kind: "nothing" } as const);
@@ -280,7 +280,7 @@ if (import.meta.main) {
 		const action = reconcile(s, green, plan.result);
 		if (!process.env.PROMOTION_TOKEN) throw new Error("Missing promotion environment token");
 		process.env.GH_TOKEN = process.env.PROMOTION_TOKEN;
-		publish(api, s, action, (id, previous) => {
+		await publish(api, s, action, (id, previous) => {
 			const ref = `refs/heads/${branch}`;
 			git(
 				"-c",

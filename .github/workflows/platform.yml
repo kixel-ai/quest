@@ -46,6 +46,14 @@ on:
         description: Same optional release-check input as batch.yml. Empty tests github.sha.
         type: string
         default: ""
+      batch-base:
+        description: The suite's base in batch.yml's ranges output, sparing the recheck a scan for it.
+        type: string
+        default: ""
+      all:
+        description: Same as batch.yml's. Test the suite even when its head already has a verdict.
+        type: boolean
+        default: false
       linux-runner:
         type: string
         default: ubuntu-latest
@@ -208,6 +216,8 @@ jobs:
           HEAD: ${{ inputs.head }}
           ONLY: ${{ inputs.only }}
           SUITES: ${{ format('[{0}]', toJSON(inputs.suite)) }}
+          BATCH_BASE: ${{ inputs.batch-base }}
+          ALL: ${{ inputs.all }}
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
           SYSTEMS: ${{ inputs.os }}
@@ -364,6 +374,8 @@ jobs:
           HEAD: ${{ inputs.head }}
           ONLY: ${{ inputs.only }}
           SUITES: ${{ format('[{0}]', toJSON(inputs.suite)) }}
+          BATCH_BASE: ${{ inputs.batch-base }}
+          ALL: ${{ inputs.all }}
           TIER: ${{ inputs.tier }}
           BASE: ${{ inputs.base }}
           SYSTEMS: ${{ inputs.os }}
