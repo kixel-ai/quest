@@ -861,13 +861,15 @@ test("Nix reads resend R2's brief refusals, answering 503 only once a bucket ref
 });
 
 test.each([
-	["public", "public-ci", "private", "nix-public-ci"],
-	["private", "private", "public-ci", "nix-private-moq-dev"],
+	["stable", "public", "public-ci", "private", "nix-public-ci"],
+	["stable", "private", "private", "public-ci", "nix-private-moq-dev"],
+	["release", "private", "private", "public-ci", "nix-private-moq-dev"],
+	["release", "internal", "private", "public-ci", "nix-private-moq-dev"],
 ])(
-	"protected stable pushes from %s repositories use the matching Nix bucket",
-	async (visibility, cache, other, bucket) => {
+	"protected %s pushes from %s repositories use the matching Nix bucket",
+	async (branch, visibility, cache, other, bucket) => {
 		const url = `${NIX}/push/upload`;
-		const oidc = await nixToken({ ref: "refs/heads/stable", repository_visibility: visibility });
+		const oidc = await nixToken({ ref: `refs/heads/${branch}`, repository_visibility: visibility });
 		expect((await post(url, { cache: other, nars: [NAR] }, oidc)).status).toBe(403);
 		const response = await post(url, { cache, nars: [NAR] }, oidc);
 		expect(response.status).toBe(200);
@@ -931,16 +933,21 @@ test.each([
 	expect(refresh.status).toBe(cache === "public-ci" ? 200 : 403);
 });
 
-test("Nix refuses unprotected stable, untrusted events on stable, and other branches", async () => {
+test("Nix refuses unprotected deploy branches, untrusted events on them, a public release branch, and others", async () => {
 	const url = `${NIX}/push/upload`;
 	const upload = { cache: "public-ci", nars: [NAR] };
 	for (const claims of [
 		{ ref: "refs/heads/stable", ref_protected: "false" },
 		{ ref: "refs/heads/stable", event_name: "pull_request_target" },
-		{ ref: "refs/heads/release" },
+		{ ref: "refs/heads/release", repository_visibility: "public" },
 		{ ref: "refs/heads/feature" },
 	]) {
 		expect((await post(url, upload, await nixToken(claims))).status).toBe(403);
+	}
+	const release = { ref: "refs/heads/release", repository_visibility: "private" };
+	for (const claims of [{ ref_protected: "false" }, { event_name: "pull_request_target" }]) {
+		const oidc = await nixToken({ ...release, ...claims });
+		expect((await post(url, { cache: "private", nars: [NAR] }, oidc)).status).toBe(403);
 	}
 });
 

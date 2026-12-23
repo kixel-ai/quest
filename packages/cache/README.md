@@ -23,7 +23,7 @@ Public Nix clients use `https://nix.kixel.quest` with the public signing key. Pr
 
 Only the repository's own `.github/workflows/nix-cache.yml` may use `/push/{missing,upload,narinfo,refresh}`. Both OIDC claims `workflow_ref` and `job_workflow_ref` must match `<owner>/<repo>/.github/workflows/nix-cache.yml@<ref>` for the signed repository and full ref. Only the owner and repository names are case-insensitive.
 
-The run must start on protected `main`, `stable`, or a protected tag via `push`, `schedule`, `workflow_dispatch`, or `release`. A protected non-`v*` tag also needs active rulesets that restrict both creating and updating it.
+The run must start on protected `main`, `stable`, a private or internal repository's protected `release`, or a protected tag via `push`, `schedule`, `workflow_dispatch`, or `release`. A protected non-`v*` tag also needs active rulesets that restrict both creating and updating it.
 
 Public repositories write only to `public-ci` on branches and only to `public-release` on tags. Only `public-ci` supports refresh. A private or internal repository sends `"cache": "private"`, and the Worker selects `nix-private-<owner>` from the signed repository name and owner ID checked against `GITHUB_OWNER_IDS`. Its missing-path and conflict checks consult that account's bucket and the public buckets.
 

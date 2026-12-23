@@ -478,11 +478,14 @@ async function push(
 	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
 	const release = /^refs\/tags\/v[^/]*$/.test(claims.ref);
 	const tag = claims.ref.startsWith("refs/tags/");
-	const ref = claims.ref === "refs/heads/main" || claims.ref === "refs/heads/stable" || tag;
+	// Until private repositories rename the `release` branch they deploy from to `stable`: their hosts accept only paths
+	// this cache signed. A public one publishes releases from its tags.
+	const deployed = claims.ref === "refs/heads/release" && claims.visibility !== "public";
+	const ref = claims.ref === "refs/heads/main" || claims.ref === "refs/heads/stable" || deployed || tag;
 	if (!ref || !claims.protected || !EVENTS.has(claims.event)) {
 		return json(
 			{
-				error: `Only a protected main, stable, or tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.`,
+				error: `Only a protected main, stable, private release, or tag run started by ${[...EVENTS].join(", ")} pushes to the Nix cache.`,
 			},
 			403,
 		);
