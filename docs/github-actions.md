@@ -213,7 +213,7 @@ jobs:
 
 ## Nightly batches
 
-Copy [Windows](../.github/workflows/windows.yml) for the six-hour schedule, concurrency
+Copy [Windows](../.github/workflows/windows.yml) for the twice-daily schedule, concurrency
 group, manual inputs and matrix. Call [batch.yml](../.github/workflows/batch.yml)
 with the JSON array of required suite ids. Give each architecture its own id.
 Run [platform.yml](../.github/workflows/platform.yml) once per pending suite,

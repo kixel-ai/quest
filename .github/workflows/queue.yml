@@ -51,13 +51,6 @@ jobs:
   build:
     name: Queue build
     uses: kixel-ai/quest/.github/workflows/queue-build.yml@main # zizmor: ignore[unpinned-uses] the `public` group's allowlist admits only main's copy; see above.
-    # Keep `checks: write` until the `report` job removal in queue-build.yml
-    # lands on `main`: this candidate calls `queue-build.yml@main`, which still
-    # requests `checks: write`. Once landed, delete this permissions override.
-    permissions:
-      contents: read
-      pull-requests: read
-      checks: write
 
   # Only this ephemeral job has an OIDC token. Take code from main and the
   # outcome from Actions. The candidate artifact supplies measurements only.
