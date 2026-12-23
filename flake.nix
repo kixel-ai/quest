@@ -115,8 +115,10 @@
             ];
           };
           devShells.server = jsShell {
-            packages = [
-              pkgs.nodejs_24
+            # Runs every package's suite, so the test shell's tools and ClickHouse.
+            packages = testTools ++ [
+              pkgs.just
+              pkgs.jq
               pkgs.clickhouse
             ];
             env = serverEnv;

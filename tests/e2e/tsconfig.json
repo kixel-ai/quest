@@ -1,0 +1,27 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"types": ["bun"]
+	},
+	"include": ["."],
+	"references": [
+		{
+			"path": "../../packages/cli"
+		},
+		{
+			"path": "../../packages/core"
+		},
+		{
+			"path": "../../packages/land"
+		},
+		{
+			"path": "../../packages/protocol"
+		},
+		{
+			"path": "../../packages/server"
+		},
+		{
+			"path": "../../packages/test-support"
+		}
+	]
+}

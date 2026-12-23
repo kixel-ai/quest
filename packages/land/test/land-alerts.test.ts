@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempDir } from "../../../test/fixture";
+import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { type Alert, Alerts, alertBody, alertTarget } from "../src/land-alerts";
 
 const TARGET = { url: "https://alerts.example/alerts", token: "secret" };

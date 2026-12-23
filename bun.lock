@@ -5,9 +5,6 @@
     "": {
       "name": "quest",
       "devDependencies": {
-        "@moq/json": "0.22.1",
-        "@moq/net": "0.22.1",
-        "@moq/qmux": "0.4.0",
         "@types/bun": "1.4.5",
         "@types/mdast": "4.0.4",
         "@types/node": "26.6.12",
@@ -41,6 +38,9 @@
         "commander": "15.1.0",
         "smol-toml": "1.9.1",
       },
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
+      },
     },
     "packages/core": {
       "name": "@kixel-ai/quest-core",
@@ -55,6 +55,9 @@
         "saxes": "6.0.0",
         "smol-toml": "1.9.1",
       },
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
+      },
     },
     "packages/github": {
       "name": "@kixel-ai/quest-github",
@@ -62,6 +65,9 @@
         "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
         "@noble/hashes": "2.5.0",
+      },
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
       },
     },
     "packages/land": {
@@ -72,6 +78,9 @@
         "@kixel-ai/quest-github": "workspace:*",
         "commander": "15.1.0",
         "smol-toml": "1.9.1",
+      },
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
       },
     },
     "packages/protocol": {
@@ -86,6 +95,27 @@
         "@moq/json": "0.22.1",
         "@moq/net": "0.22.1",
         "jose": "6.3.1",
+      },
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
+      },
+    },
+    "packages/test-support": {
+      "name": "@kixel-ai/quest-test-support",
+      "dependencies": {
+        "@moq/net": "0.22.1",
+        "@moq/qmux": "0.4.0",
+      },
+    },
+    "tests/e2e": {
+      "name": "@kixel-ai/quest-e2e",
+      "devDependencies": {
+        "@kixel-ai/quest-cli": "workspace:*",
+        "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-land": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
+        "@kixel-ai/quest-server": "workspace:*",
+        "@kixel-ai/quest-test-support": "workspace:*",
       },
     },
   },
@@ -237,6 +267,8 @@
 
     "@kixel-ai/quest-core": ["@kixel-ai/quest-core@workspace:packages/core"],
 
+    "@kixel-ai/quest-e2e": ["@kixel-ai/quest-e2e@workspace:tests/e2e"],
+
     "@kixel-ai/quest-github": ["@kixel-ai/quest-github@workspace:packages/github"],
 
     "@kixel-ai/quest-land": ["@kixel-ai/quest-land@workspace:packages/land"],
@@ -244,6 +276,8 @@
     "@kixel-ai/quest-protocol": ["@kixel-ai/quest-protocol@workspace:packages/protocol"],
 
     "@kixel-ai/quest-server": ["@kixel-ai/quest-server@workspace:packages/server"],
+
+    "@kixel-ai/quest-test-support": ["@kixel-ai/quest-test-support@workspace:packages/test-support"],
 
     "@moq/clock": ["@moq/clock@0.22.0", "", {}, "sha512-LqkPhA6HKrSkETyvnYI+4SBlzeFTvSvOrQwLJzU7NuEuJCGcD2K2uUfNmPOWj2e1tQd9zwIqzUpN3kfV0+TK/Q=="],
 

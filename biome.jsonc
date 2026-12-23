@@ -8,7 +8,7 @@
 			"**",
 			"!!test/fixtures/mk-flake",
 			"!packages/cli/assets/prices/{models,retired,accepted}.json",
-			"!test/fixtures/prices"
+			"!packages/cli/test/fixtures/prices"
 		]
 	},
 	"formatter": { "indentStyle": "tab", "lineWidth": 120 },

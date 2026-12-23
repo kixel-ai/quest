@@ -33,8 +33,10 @@ stdenvNoCC.mkDerivation {
       ../design/theme/logo.svg
       ../packages/server/dashboards
       ../packages/server/migrations
-      ../packages/core
-      ../packages/github
+      ../packages/core/package.json
+      ../packages/core/src
+      ../packages/github/package.json
+      ../packages/github/src
       ../packages/protocol/package.json
       ../packages/protocol/src
     ];

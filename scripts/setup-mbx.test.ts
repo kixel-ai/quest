@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { scratchDir } from "../test/state";
+import { scratchDir } from "../packages/test-support/src/state";
 import { mock, run } from "./shell";
 
 const CONFIGURE = fileURLToPath(new URL("../.github/actions/setup-mbx/configure.sh", import.meta.url));

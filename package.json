@@ -11,13 +11,10 @@
 		"bundle": "bun run --cwd packages/cli bundle",
 		"compile": "bun run --cwd packages/cli compile",
 		"quest": "bun packages/cli/src/bin.ts",
-		"check": "tsc && tsc -p packages/core && tsc -p packages/github && tsc -p packages/protocol && tsc -p packages/server",
+		"check": "bun run --cwd packages/cache types && tsc -b",
 		"test": "bun scripts/test.ts"
 	},
 	"devDependencies": {
-		"@moq/json": "0.22.1",
-		"@moq/net": "0.22.1",
-		"@moq/qmux": "0.4.0",
 		"@types/bun": "1.4.5",
 		"@types/mdast": "4.0.4",
 		"@types/node": "26.6.12",
@@ -25,6 +22,7 @@
 	},
 	"trustedDependencies": [],
 	"workspaces": [
-		"packages/*"
+		"packages/*",
+		"tests/*"
 	]
 }

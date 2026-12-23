@@ -25,9 +25,14 @@ let
         ../package.json
         ../bunfig.toml
         ../tsconfig.json
-        ../packages/cli
-        ../packages/core
-        ../packages/github
+        ../packages/cli/assets
+        ../packages/cli/bunfig.toml
+        ../packages/cli/package.json
+        ../packages/cli/src
+        ../packages/core/package.json
+        ../packages/core/src
+        ../packages/github/package.json
+        ../packages/github/src
         ../packages/protocol/package.json
         ../packages/protocol/src
       ];

@@ -1,22 +1,23 @@
 // Runs the test suite as `bun run test`, forwarding its arguments to `bun test`, such as
 // `--changed=origin/main`, `-t <name>`, or file paths. Bun's own `--parallel` runs each file in a
-// worker process, one test at a time, so test/budget.ts's per-process CPU stays exact.
+// worker process, one test at a time, so packages/test-support's per-process CPU stays exact.
 //
 // Bun has no global setup, so this runner marks the run and sweeps what tests leak: the scopes of
-// test/scopes.ts and the temporary directories of test/temp.ts, including when
+// packages/cli/test/scopes.ts and the temporary directories of packages/test-support, including when
 // it is signalled.
 //
 // `test/live` runs the real agent CLIs on the user's logins, so it runs only with QUEST_LIVE=1, and alone
 // (`just review-sandbox`). A reviewer turn takes minutes; its timeout only bounds a hung CLI. Unfiltered, it runs each
-// expected CLI's tests (test/sandbox.ts) in their own `bun test`, failing a CLI whose `--version` fails rather than
+// expected CLI's tests (packages/cli/test/sandbox.ts) in their own `bun test`, failing a CLI whose `--version` fails rather than
 // skipping it, and ends with each CLI's version and status, so a host timer's alert names the release that broke.
 
 import { spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
 
-import { expectedClis, SANDBOX_CLIS_VAR, sandbox, summary } from "../test/sandbox";
-import scopes from "../test/scopes";
-import temp from "../test/temp";
+import { expectedClis, SANDBOX_CLIS_VAR, sandbox, summary } from "../packages/cli/test/sandbox";
+import scopes from "../packages/cli/test/scopes";
+import temp from "../packages/test-support/src/temp";
 
 const live = process.env.QUEST_LIVE === "1";
 
@@ -35,9 +36,13 @@ const windows = process.platform === "win32";
 const ignored = [
 	"test/live",
 	"packages/cache",
-	"packages/server",
+	// The server's suites need ClickHouse, except the one checking that its migrations load on every host.
+	...readdirSync("packages/server/test")
+		.filter((name) => name !== "server-migrations.test.ts")
+		.map((name) => `packages/server/test/${name}`),
 	"packages/protocol",
 	"scripts",
+	"tests",
 	...(windows ? ["packages/land"] : []),
 ];
 
@@ -47,7 +52,7 @@ const UNIT = [
 	// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
 	// `--parallel=<n>` argument overrides it.
 	windows ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
-	// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
+	// A test's CPU budget (packages/test-support/src/budget.ts) bounds how slow it may be; this wall-clock
 	// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
 	"--timeout",
 	String(5 * 60_000),

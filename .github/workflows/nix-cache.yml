@@ -23,6 +23,7 @@ on:
       - "packages/github/**"
       - "packages/protocol/package.json"
       - "packages/protocol/src/**"
+      - "!packages/*/test/**"
       - "nix/**"
       - "quest.toml"
       - ".github/workflows/nix-cache.yml"

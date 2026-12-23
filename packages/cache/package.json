@@ -3,6 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
+		"types": "node ../../node_modules/wrangler/bin/wrangler.js types --env-file /dev/null",
 		"test": "node ../../node_modules/vitest/vitest.mjs run"
 	},
 	"devDependencies": {

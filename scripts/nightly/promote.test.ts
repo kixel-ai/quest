@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { scratchDir } from "../../test/state";
+import { scratchDir } from "../../packages/test-support/src/state";
 import { mock } from "../shell";
 import { type Api, git } from "./github";
 import { changes, prepare, publish, reconcile, snapshot } from "./promote";

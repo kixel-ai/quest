@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { scratchDir } from "../../test/state";
+import { scratchDir } from "../../packages/test-support/src/state";
 import { run } from "../shell";
 import { type Bump, next, ships } from "./release-plan";
 
@@ -39,7 +39,7 @@ test("ships what a release builds, checks, or publishes", () => {
 	for (const path of [
 		"README.md",
 		"quest/m0/x.md",
-		"test/cli.test.ts",
+		"packages/cli/test/cli.test.ts",
 		"docs/windows.md",
 		".github/workflows/check.yml",
 		"package.json.bak",

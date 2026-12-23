@@ -3,6 +3,22 @@
 	"compilerOptions": {
 		"types": ["bun"]
 	},
-	"exclude": ["../cli/src/bun-ffi.d.ts"],
-	"include": ["src", "dashboards", "scripts", "test", "../cli/src", "../core/src"]
+	"include": ["src", "dashboards", "scripts", "test"],
+	"references": [
+		{
+			"path": "../core"
+		},
+		{
+			"path": "../github"
+		},
+		{
+			"path": "../protocol"
+		},
+		{
+			"path": "../protocol/test"
+		},
+		{
+			"path": "../test-support"
+		}
+	]
 }

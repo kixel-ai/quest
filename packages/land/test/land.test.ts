@@ -4,12 +4,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempDir } from "../../../test/fixture";
-import { ACTIONS_APP, type Pull } from "../../../test/github";
-import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
-import { commandEnvironment } from "../../cli/src/pr/land";
-import { GitHub, GitHubReader, reading, requirements } from "../../github/src/client";
-import { pin } from "../../github/src/land";
+import { commandEnvironment } from "@kixel-ai/quest-cli/pr/land";
+import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import { GitHub, GitHubReader, reading, requirements } from "@kixel-ai/quest-github/client";
+import { pin } from "@kixel-ai/quest-github/land";
+import { ACTIONS_APP, type Pull } from "@kixel-ai/quest-test-support/github";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admissionChecks, mergeBase, parseCandidateCheck, resolveQueue, UPHELD } from "../src/land";
 import {
 	ACTIVE_MAX_DELAY,

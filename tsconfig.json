@@ -9,18 +9,56 @@
 		"strict": true,
 		"noUnusedLocals": true,
 		"noUnusedParameters": true,
-		"noEmit": true,
+		"composite": true,
+		"emitDeclarationOnly": true,
+		"rootDir": ".",
+		"outDir": ".tmp/tsc",
 		"skipLibCheck": true,
 		"verbatimModuleSyntax": true
 	},
-	"include": [
-		"packages/cli/src",
-		"packages/land",
-		"packages/core/src",
-		"packages/protocol/test",
-		"test",
-		"scripts",
-		"node_modules/bun-types/test.d.ts",
-		"node_modules/bun-types/sqlite.d.ts"
+	"files": [],
+	"references": [
+		{
+			"path": "packages/protocol"
+		},
+		{
+			"path": "packages/protocol/test"
+		},
+		{
+			"path": "packages/test-support"
+		},
+		{
+			"path": "packages/core"
+		},
+		{
+			"path": "packages/core/test"
+		},
+		{
+			"path": "packages/github"
+		},
+		{
+			"path": "packages/github/test"
+		},
+		{
+			"path": "packages/cli"
+		},
+		{
+			"path": "packages/land"
+		},
+		{
+			"path": "packages/server"
+		},
+		{
+			"path": "packages/cache"
+		},
+		{
+			"path": "tests/e2e"
+		},
+		{
+			"path": "scripts"
+		},
+		{
+			"path": "test/live"
+		}
 	]
 }

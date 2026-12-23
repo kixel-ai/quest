@@ -7,11 +7,18 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir, template } from "../../../test/fixture";
-import { fakeGitHub, type Pull, type World } from "../../../test/github";
-import { stubEnv } from "../../../test/stubs";
-import type { GitHubDependencies } from "../../github/src/client";
-import { pin, QUEUE_CHECK } from "../../github/src/land";
+import {
+	configure,
+	GIT_SETTINGS,
+	initRepository,
+	readRemote,
+	tempDir,
+	template,
+} from "@kixel-ai/quest-cli/test/fixture";
+import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
+import { pin, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
+import { fakeGitHub, type Pull, type World } from "@kixel-ai/quest-test-support/github";
+import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import type { Target } from "../src/land";
 import { candidateBranch, type OwnQueue, ownPass } from "../src/land-queue";
 import { watchPermissions } from "../src/land-watch";

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempDir } from "../../../test/fixture";
-import { commit, git, repository } from "../../../test/git-history";
+import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
+import { commit, git } from "@kixel-ai/quest-core/test/git-history";
 import { type Generation, generatedBy, generation, regenerate } from "../src/land-generated";
 import { questOnPath } from "./land-shared";
 

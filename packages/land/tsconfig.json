@@ -1,0 +1,27 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"types": ["node", "bun-types/test", "bun-types/sqlite", "@kixel-ai/quest-test-support/bun-test"]
+	},
+	"include": ["src", "test"],
+	"references": [
+		{
+			"path": "../cli"
+		},
+		{
+			"path": "../core"
+		},
+		{
+			"path": "../core/test"
+		},
+		{
+			"path": "../github"
+		},
+		{
+			"path": "../protocol"
+		},
+		{
+			"path": "../test-support"
+		}
+	]
+}

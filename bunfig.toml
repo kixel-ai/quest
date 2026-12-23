@@ -8,8 +8,8 @@ env = false
 ".md" = "text"
 
 [test]
-# Isolates each test's environment and state, and bounds its CPU (test/preload.ts).
-preload = ["./test/preload.ts"]
+# Isolates each test's environment and state, and bounds its CPU (packages/test-support).
+preload = ["./packages/test-support/src/preload.ts"]
 
 # Without node_modules, Bun would resolve packages into its global cache at versions bun.lock never pinned, and a
 # process started before `bun install` keeps resolving there after it. Fail instead.

@@ -1,0 +1,16 @@
+{
+	"name": "@kixel-ai/quest-test-support",
+	"private": true,
+	"type": "module",
+	"exports": {
+		"./bun-test": "./src/bun-test.d.ts",
+		"./*": "./src/*.ts"
+	},
+	"scripts": {
+		"test": "cd ../.. && bun test --timeout 300000 packages/test-support/"
+	},
+	"dependencies": {
+		"@moq/net": "0.22.1",
+		"@moq/qmux": "0.4.0"
+	}
+}

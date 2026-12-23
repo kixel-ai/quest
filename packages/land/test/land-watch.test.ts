@@ -1,9 +1,9 @@
-import { zip } from "../../../test/zip";
-import { committedSources } from "../../cli/src/quest/tree";
-import { check as checkDocs, parse as parseDoc, parseQueue, type QueueEvent } from "../../core/src";
-import { parseQuestManifest } from "../../core/src/manifest";
-import { EJECTED } from "../../github/src/land";
-import { bodyDigest, reviewTarget } from "../../github/src/review-trust";
+import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
+import { check as checkDocs, parse as parseDoc, parseQueue, type QueueEvent } from "@kixel-ai/quest-core";
+import { parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { EJECTED } from "@kixel-ai/quest-github/land";
+import { bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { zip } from "@kixel-ai/quest-test-support/zip";
 import { type Alert, Alerts } from "../src/land-alerts";
 import { carriedBy, jobsSection } from "../src/land-publish";
 import { parseLandingReport, readLanding } from "../src/land-watch-landing";
@@ -16,10 +16,17 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { collaborator } from "../../../test/collaborator";
-import { CACHED_FLAKE, configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
-import { stubEnv } from "../../../test/stubs";
-import { GitHub, type GitHubDependencies, memoryResponseCache } from "../../github/src/client";
+import {
+	CACHED_FLAKE,
+	configure,
+	GIT_SETTINGS,
+	initRepository,
+	readRemote,
+	tempDir,
+} from "@kixel-ai/quest-cli/test/fixture";
+import { GitHub, type GitHubDependencies, memoryResponseCache } from "@kixel-ai/quest-github/client";
+import { collaborator } from "@kixel-ai/quest-test-support/collaborator";
+import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,

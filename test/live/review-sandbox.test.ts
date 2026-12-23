@@ -2,7 +2,7 @@
 // run nothing a reviewed head plants, and trust nothing new. It spends the logins' usage, so only
 // `just review-sandbox` runs it, never `just test` or CI.
 //
-// The fake-CLI tests in `test/review.test.ts` check only that quest passes the
+// The fake-CLI tests in `packages/cli/test/review.test.ts` check only that quest passes the
 // isolating flags; whether those flags isolate is the CLIs' behavior, which can
 // change in any release (openai/codex#49333). Each CLI first runs once without
 // quest's flags in the same checkout, so a plant that no longer fires fails as

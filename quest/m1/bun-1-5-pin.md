@@ -14,7 +14,7 @@ Decided 2026-12-18 (maintainer, `/quest-import` of [#2226](https://github.com/ki
 - ✅ Drop all five bundled adoption items from [#2226](https://github.com/kixel-ai/quest/issues/2226):
   - AOT `bun compile` (experimental, does not support `--target` cross-compilation used by `.github/workflows/release.yml`, and Nix packaging ships a JS bundle; rejected: bundling AOT or adding a separate AOT spike now).
   - `bun fmt` (formatter-only; conflicts with the settled root Biome formatter + linter migration in biome.md).
-  - `bun check` (overlaps the settled `tsc -b` project-references consolidation in [colocate-tests-and-tsconfig.md](/quest/m1/restructure/colocate-tests-and-tsconfig.md) on native TypeScript 7.0.2).
+  - `bun check` (overlaps the settled `tsc -b` project-references consolidation in [#2399](https://github.com/kixel-ai/quest/pull/2399) on native TypeScript 7.0.2).
   - `packages/web` Vitest migration (stale: `packages/web/vitest.config.ts` was already deleted in [#1780](https://github.com/kixel-ai/quest/pull/1780) and `packages/web` is slated for deletion in the completed legacy Worker retirement).
   - Windows `EFAULT` recheck (stale: `quest/m1/bun-efault.md` was retired in [#1763](https://github.com/kixel-ai/quest/pull/1763) and upstream `oven-sh/bun#48811` remains open, so keep existing `EFAULT` guards).
 
@@ -22,7 +22,7 @@ Implementation and verification checklist:
 
 - Update `flake.lock` (`nixpkgs`) to a `nixpkgs-unstable` revision shipping Bun 1.5.x, and remove `nixpkgs-bun` and its `bun` overlay from `flake.nix` and `flake.lock`.
 - Update `packageManager` and `@types/bun` in `package.json` and refresh `bun.lock` (matching `flake.nix`'s `bun-version` parity check).
-- Verify blocking-stdio behavior (`test/gate.test.ts` / [#528](https://github.com/kixel-ai/quest/pull/528)) and the two `setTimeout(..., 0)` test sites (`test/cache-push.test.ts`, `test/disk-cache.test.ts`), along with any Bun 1.5.x runtime or `@types/bun` breakage.
+- Verify blocking-stdio behavior (`packages/cli/test/gate.test.ts` / [#528](https://github.com/kixel-ai/quest/pull/528)) and the two `setTimeout(..., 0)` test sites (`packages/cli/test/cache-push.test.ts`, `packages/cli/test/disk-cache.test.ts`), along with any Bun 1.5.x runtime or `@types/bun` breakage.
 - Verify packaged CLI, `quest-land`, and server derivations (`nix/package.nix`, `nix/land.nix`, `nix/server.nix`), downstream `lib.mkFlake` compatibility (`nix flake check`), existing Windows `EFAULT` guards, `just check`, and `just test`.
 
 ## Waiting

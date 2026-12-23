@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
-import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { sharedFixture } from "./clickhouse";
 
 test("a failed shared startup retains its error and leaves no directory behind", async () => {

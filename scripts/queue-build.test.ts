@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { scratchDir } from "../test/state";
+import { scratchDir } from "../packages/test-support/src/state";
 import { mock, run } from "./shell";
 
 // Importing all of Bun's types would change the Node suite's global fetch signature.

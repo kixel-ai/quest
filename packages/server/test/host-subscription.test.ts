@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import golden from "@kixel-ai/quest-protocol/test/host.json";
+import { endpoint } from "@kixel-ai/quest-test-support/host-relay";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { Snapshot } from "@moq/json";
 import { Clock, Origin, Path, Time } from "@moq/net";
-import { endpoint } from "../../../test/host-relay";
-import { tempDir } from "../../../test/teardown";
-import golden from "../../protocol/test/host.json";
 import { recorder } from "../src/host-history";
 import { historyConfig, recordHosts, subscriptionGrant } from "../src/host-subscription";
 

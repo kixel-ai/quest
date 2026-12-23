@@ -7,7 +7,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rm
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { scratchDir } from "../../test/state";
+import { scratchDir } from "../../packages/test-support/src/state";
 import { mock, run } from "../shell";
 import { render } from "./installer-release";
 

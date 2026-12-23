@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import golden from "@kixel-ai/quest-protocol/test/host.json";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { jwtVerify } from "jose";
-import { tempDir } from "../../../test/teardown";
-import golden from "../../protocol/test/host.json";
 import { dashboard } from "../dashboards/server";
 import { decode, measurements } from "../dashboards/ui/live";
 import { recorder } from "../src/host-history";

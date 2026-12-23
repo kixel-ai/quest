@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { onProcessEnd } from "../../../test/teardown";
+import { onProcessEnd } from "@kixel-ai/quest-test-support/teardown";
 import { DATABASE, migrate, READONLY_USER } from "../src/migrate";
 import { type Connection, exec } from "../src/shared/clickhouse";
 

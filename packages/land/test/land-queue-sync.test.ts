@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Pull } from "../../../test/github";
+import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { LOST_PUSH_GRACE } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
 import { repoBranches } from "../src/land-watch-red";

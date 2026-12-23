@@ -4,11 +4,18 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
+		"./test/*": "./test/*.ts",
 		"./*": "./src/*.ts"
 	},
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*",
 		"@noble/hashes": "2.5.0"
+	},
+	"scripts": {
+		"test": "cd ../.. && bun test --parallel --timeout 300000 packages/github/"
+	},
+	"devDependencies": {
+		"@kixel-ai/quest-test-support": "workspace:*"
 	}
 }

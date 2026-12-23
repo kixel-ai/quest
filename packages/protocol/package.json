@@ -3,6 +3,7 @@
 	"private": true,
 	"type": "module",
 	"exports": {
+		"./test/host.json": "./test/host.json",
 		"./*": "./src/*.ts"
 	},
 	"scripts": {

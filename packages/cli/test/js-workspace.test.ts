@@ -1,0 +1,305 @@
+// `workspace = "js"`'s discovery: members, dependency closures, bun.lock packages, and cross-tree reads.
+
+import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { ManifestTask } from "@kixel-ai/quest-core";
+import { jsWorkspace, parseBunLock } from "../src/ci/js-workspace";
+import { inputFiles, unitSelected, type WorkspaceUnit } from "../src/ci/task-cache";
+import { tempDir } from "./fixture";
+import { jsFiles } from "./js-fixture";
+
+/** A checkout holding `files`, and the workspace read from all of them. */
+function discover(files: Record<string, string>) {
+	const top = tempDir();
+	for (const [path, text] of Object.entries(files)) {
+		mkdirSync(dirname(join(top, path)), { recursive: true });
+		writeFileSync(join(top, path), text);
+	}
+	return jsWorkspace(top, Object.keys(files).sort());
+}
+
+const base = {
+	"packages/a": { name: "@s/a", dependencies: { "left-pad": "1.0.0" } },
+	"packages/b": { name: "b", dependencies: { "@s/a": "workspace:*" }, devDependencies: { vitest: "5.0.0" } },
+	"packages/c": { name: "c", dependencies: { b: "workspace:*" } },
+};
+const lock = {
+	"left-pad": { resolution: "left-pad@1.0.0" },
+	vitest: { resolution: "vitest@5.0.0", dependencies: { tinyspy: "^2.0.0" } },
+	tinyspy: { resolution: "tinyspy@2.0.0" },
+};
+
+test("bun.lock reads with Bun's trailing commas, and commas inside strings stay", () => {
+	expect(parseBunLock('{ "a": [1, "x,]", { "b": "}," },], }\n')).toEqual({ a: [1, "x,]", { b: "}," }] });
+	expect(() => parseBunLock('{ "a": 1,, }')).toThrow();
+});
+
+test("bun.lock reads as JSON whatever trailing commas, spacing, and escapes Bun writes", () => {
+	// A seeded generator, so a failure reproduces.
+	let seed = 1;
+	const next = (below: number) => {
+		seed = (seed * 48271) % 2147483647;
+		return seed % below;
+	};
+	const strings = ["", "a,b", "}],", '\\"', "\\", "line\nbreak", "tab\t", "ü"];
+	const value = (depth: number): unknown => {
+		const kind = next(depth > 3 ? 3 : 5);
+		if (kind === 0) return strings[next(strings.length)];
+		if (kind === 1) return next(1000) - 500;
+		if (kind === 2) return [null, true, false][next(3)];
+		if (kind === 3) return Array.from({ length: next(4) }, () => value(depth + 1));
+		return Object.fromEntries(
+			Array.from({ length: next(4) }, (_, at) => [`${strings[next(strings.length)]}${at}`, value(depth + 1)]),
+		);
+	};
+	const space = () => [" ", "\n", "\t ", "\r\n  ", ""][next(5)]!;
+	/** `item` as Bun may write it: JSON with any spacing between tokens, and a comma after some last items. */
+	const write = (item: unknown): string => {
+		const trailing = () => (next(2) === 0 ? `,${space()}` : "");
+		if (Array.isArray(item))
+			return item.length === 0 ? `[${space()}]` : `[${space()}${item.map(write).join(`,${space()}`)}${trailing()}]`;
+		if (item !== null && typeof item === "object") {
+			const entries = Object.entries(item).map(
+				([key, each]) => `${JSON.stringify(key)}${space()}:${space()}${write(each)}`,
+			);
+			return entries.length === 0 ? `{${space()}}` : `{${space()}${entries.join(`,${space()}`)}${trailing()}}`;
+		}
+		return JSON.stringify(item);
+	};
+	for (let round = 0; round < 500; round++) {
+		const item = value(0);
+		expect(parseBunLock(write(item))).toEqual(item);
+	}
+});
+
+test("each package's closure holds its workspace dependencies, less their dev-dependencies, and their lock packages", () => {
+	const workspace = discover(jsFiles(base, lock));
+	const byName = Object.fromEntries(workspace.packages.map((each) => [each.name, each]));
+	expect(workspace.packages.map(({ name }) => name)).toEqual(["@s/a", "b", "c"]);
+	expect(byName["@s/a"]!.dirs).toEqual(["packages/a"]);
+	expect(byName["@s/a"]!.packages).toEqual(["left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0"]);
+	// b's dev-dependency is its own, with what vitest depends on.
+	expect(byName.b!.dirs).toEqual(["packages/a", "packages/b"]);
+	expect(byName.b!.packages).toEqual([
+		"left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0",
+		"tinyspy\0tinyspy@2.0.0 sha512-tinyspy@2.0.0",
+		"vitest\0vitest@5.0.0 sha512-vitest@5.0.0",
+	]);
+	// c loads b and, through it, a, but not b's dev-dependency.
+	expect(byName.c!.dirs).toEqual(["packages/a", "packages/b", "packages/c"]);
+	expect(byName.c!.packages).toEqual(["left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0"]);
+	expect(byName.c!.local).toEqual(["packages/c/bench"]);
+	expect(workspace.dirs).toContain("packages/a/bench");
+});
+
+test("a package resolves the version nested under its own name, so bumping it leaves the others alone", () => {
+	const members = {
+		"packages/a": { name: "a", dependencies: { "left-pad": "1.0.0" } },
+		"packages/b": { name: "b", dependencies: { "left-pad": "2.0.0" } },
+	};
+	const nested = { "left-pad": { resolution: "left-pad@1.0.0" }, "b/left-pad": { resolution: "left-pad@2.0.0" } };
+	const [a, b] = discover(jsFiles(members, nested)).packages;
+	expect(a!.packages).toEqual(["left-pad\0left-pad@1.0.0 sha512-left-pad@1.0.0"]);
+	expect(b!.packages).toEqual(["b/left-pad\0left-pad@2.0.0 sha512-left-pad@2.0.0"]);
+});
+
+test("unit_inputs follows only the matching owner's runtime resolutions, scoped to one task", () => {
+	const workspace = discover({
+		...jsFiles(
+			{
+				"packages/doc": { name: "doc" },
+				"packages/lib": {
+					name: "lib",
+					dependencies: { util: "workspace:*" },
+					devDependencies: { vitest: "5.0.0" },
+				},
+				"packages/util": { name: "util", dependencies: { "left-pad": "^1" } },
+				"packages/app": { name: "app", dependencies: { doc: "workspace:*" } },
+			},
+			lock,
+		),
+		"packages/lib/src/index.ts": "",
+	});
+	const unitInputs = { doc: ["packages/*/src/"] };
+	const packages = workspace.forTask({ unitInputs, exclude: [] });
+	for (const name of ["doc", "app"]) {
+		const resolutions = packages.find((each) => each.name === name)!.packages;
+		expect(resolutions.join()).toContain("left-pad@1.0.0");
+		expect(resolutions.join()).not.toContain("vitest");
+	}
+	const excluded = workspace.forTask({ unitInputs, exclude: ["packages/lib/src/"] });
+	expect(excluded).toEqual(workspace.packages);
+	expect(workspace.packages.find(({ name }) => name === "doc")!.packages).toEqual([]);
+});
+
+test("the root package's dependencies, which Bun hoists, are in every package's closure", () => {
+	const files = jsFiles(
+		{ "packages/a": { name: "a" } },
+		{ typescript: { resolution: "typescript@7.0.0" } },
+		{
+			devDependencies: { typescript: "7.0.0" },
+		},
+	);
+	expect(discover(files).packages[0]!.packages).toEqual(["typescript\0typescript@7.0.0 sha512-typescript@7.0.0"]);
+});
+
+test("workspaces list literal directories and globs, and refuse patterns they cannot read", () => {
+	const members = { "apps/web": { name: "web" }, "libs/x/y": { name: "y" }, "libs/z": { name: "z" } };
+	const files = jsFiles(members, {}, { workspaces: ["apps/web", "libs/**"] });
+	expect(discover(files).packages.map(({ dir }) => dir)).toEqual(["apps/web", "libs/x/y", "libs/z"]);
+	// A workspace object's packages list, as npm and Yarn write it.
+	expect(
+		discover(jsFiles(members, {}, { workspaces: { packages: ["apps/*"] } })).packages.map(({ name }) => name),
+	).toEqual(["web"]);
+	expect(() => discover(jsFiles(members, {}, { workspaces: ["!libs/z"] }))).toThrow("uses a pattern");
+	expect(() => discover(jsFiles(members, {}, { workspaces: ["missing"] }))).toThrow(
+		"workspace missing has no package.json",
+	);
+	expect(() => discover(jsFiles(members, {}, { workspaces: ["."] }))).toThrow("is not a directory inside it");
+	expect(() => discover({ "package.json": "{}", "bun.lock": "{}" })).toThrow("needs a list of workspaces");
+});
+
+test("an uppercase or duplicate package name, or a stale bun.lock, fails discovery", () => {
+	expect(() => discover(jsFiles({ "packages/a": { name: "@s/Upper" } }, {}))).toThrow(
+		'workspace packages/a\'s package "@s/Upper" is not a valid npm package name',
+	);
+	expect(() => discover(jsFiles({ "packages/a": { name: "x" }, "packages/b": { name: "x" } }, {}))).toThrow(
+		"workspaces packages/a and packages/b both name package x",
+	);
+	const files = jsFiles(base, lock);
+	files["packages/a/package.json"] = JSON.stringify({ name: "@s/a", dependencies: { "left-pad": "1.1.0" } });
+	expect(() => discover(files)).toThrow("bun.lock's dependencies of workspace packages/a differ from its package.json");
+	const missing = jsFiles(base, { vitest: lock.vitest, tinyspy: lock.tinyspy });
+	expect(() => discover(missing)).toThrow("bun.lock has no package left-pad, which @s/a depends on");
+	const { "bun.lock": _, ...unlocked } = jsFiles(base, lock);
+	expect(() => discover(unlocked)).toThrow("reads bun.lock, which the repository lacks");
+});
+
+test("a package reads the files its sources name outside its tree, and the sources those import, transitively", () => {
+	const files = {
+		...jsFiles(
+			{
+				"packages/cli": { name: "cli", dependencies: { commander: "1.0.0" } },
+				"packages/server": { name: "server" },
+				"packages/other": { name: "other" },
+			},
+			{ commander: { resolution: "commander@1.0.0" } },
+		),
+		"packages/cli/src/main.ts": 'import { sync } from "../../server/src/sync-tree";\nconst f = "../../../fixtures/";\n',
+		"packages/server/src/sync-tree.ts": 'import { hook } from "./webhook";\nexport const sync = hook;\n',
+		"packages/server/src/webhook.ts": 'import { x } from "../../../shared/x.js";\nexport const hook = x;\n',
+		"packages/server/src/unrelated.ts": "",
+		"packages/server/test/bin.test.ts": 'const bin = "../../cli/src/main.ts";\n',
+		"packages/other/src/index.ts": 'const ours = "./local";\n',
+		"shared/x.js": 'export const x = "../packages/fixtures/data.json";\n',
+	};
+	const byName = Object.fromEntries(discover(files).packages.map((each) => [each.name, each]));
+	expect(byName.cli!.reads).toEqual([
+		"fixtures",
+		"packages/fixtures/data.json",
+		"packages/server/src/sync-tree",
+		"packages/server/src/sync-tree.ts",
+		"packages/server/src/webhook",
+		"packages/server/src/webhook.ts",
+		"shared/x",
+		"shared/x.js",
+	]);
+	// Only the files it reached, not the server's whole directory.
+	expect(byName.cli!.dirs).toEqual(["packages/cli"]);
+	// A package whose source it reaches loads its own lock packages, which count for the reader too.
+	expect(byName.server!.reads).toContain("packages/cli/src/main.ts");
+	expect(byName.server!.packages).toEqual(["commander\0commander@1.0.0 sha512-commander@1.0.0"]);
+	expect(byName.other!.reads).toEqual([]);
+
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const unit: WorkspaceUnit = {
+		kind: "js",
+		member: byName.cli!,
+		dirs: ["packages/cli", "packages/server", "packages/other"],
+	};
+	const selected = (path: string) => unitSelected(task, [], unit, [path]);
+	expect(selected("packages/server/src/webhook.ts")).toBe(true);
+	expect(selected("shared/x.js")).toBe(true);
+	expect(selected("packages/server/src/unrelated.ts")).toBe(false);
+	expect(selected("fixtures/case.json")).toBe(true);
+	expect(selected("bun.lock")).toBe(true);
+	const tree = Object.keys(files).map((path) => ({ path, mode: "100644", oid: path }));
+	expect(inputFiles(task, tree, [], unit).map(({ path }) => path)).toEqual([
+		"package.json",
+		"packages/cli/package.json",
+		"packages/cli/src/main.ts",
+		"packages/server/src/sync-tree.ts",
+		"packages/server/src/webhook.ts",
+		"shared/x.js",
+	]);
+});
+
+test("a dependent reads what its workspace dependencies' sources read outside them, but not their bench/'s", () => {
+	const files = {
+		...jsFiles(
+			{
+				"packages/a": { name: "a" },
+				"packages/c": { name: "c", dependencies: { a: "workspace:*" } },
+			},
+			{},
+		),
+		"packages/a/src/index.ts": 'import { util } from "../../../shared/util.js";\n',
+		"packages/a/bench/run.ts": 'import "../../../bench-data/x";\n',
+		"shared/util.ts": "export const util = 1;\n",
+		"bench-data/x.ts": "",
+	};
+	const byName = Object.fromEntries(discover(files).packages.map((each) => [each.name, each]));
+	// A `.js` specifier loads the TypeScript source.
+	expect(byName.a!.reads).toEqual([
+		"bench-data/x",
+		"bench-data/x.ts",
+		"shared/util",
+		"shared/util.js",
+		"shared/util.ts",
+	]);
+	expect(byName.c!.reads).toEqual(["shared/util", "shared/util.js", "shared/util.ts"]);
+	// Deleting the TypeScript source still reaches its importers, through the specifier's stem.
+	const { "shared/util.ts": _, ...deleted } = files;
+	const c = discover(deleted).packages.find(({ name }) => name === "c")!;
+	const task = { paths: null, inputs: [], unitInputs: {}, exclude: [] } as unknown as ManifestTask;
+	const unit: WorkspaceUnit = { kind: "js", member: c, dirs: ["packages/a", "packages/c"] };
+	expect(unitSelected(task, [], unit, ["shared/util.ts"])).toBe(true);
+});
+
+test("a workspace: path spec links the package it names, under an alias", () => {
+	const files = jsFiles(
+		{
+			"packages/ui-kit": { name: "ui-kit" },
+			"packages/app": { name: "app", dependencies: { ui: "workspace:../ui-kit" } },
+		},
+		{},
+	);
+	const app = discover(files).packages.find(({ name }) => name === "app")!;
+	expect(app.dirs).toEqual(["packages/app", "packages/ui-kit"]);
+});
+
+test("a glob skips an unnamed manifest, such as a fixture's, and an unscoped uppercase name is refused", () => {
+	const files = {
+		...jsFiles({ "packages/a": { name: "a" } }, {}),
+		"packages/fixture/package.json": '{"type":"module"}',
+	};
+	expect(discover(files).packages.map(({ name }) => name)).toEqual(["a"]);
+	expect(() => discover(jsFiles({ "packages/a": { name: "Utils" } }, {}))).toThrow(
+		'workspace packages/a\'s package "Utils" is not a valid npm package name',
+	);
+});
+
+test("a git lock entry's dependencies, which it lists before its hash, join the closure", () => {
+	const files = jsFiles(
+		{ "packages/a": { name: "a", dependencies: { foo: "github:org/foo" } } },
+		{ lodash: { resolution: "lodash@4.0.0" } },
+	);
+	const lock = parseBunLock(files["bun.lock"]!) as { packages: Record<string, unknown> };
+	lock.packages.foo = ["foo@github:org/foo#abc", { dependencies: { lodash: "^4" } }, "org-foo-abc"];
+	files["bun.lock"] = JSON.stringify(lock);
+	expect(discover(files).packages[0]!.packages).toEqual([
+		"foo\0foo@github:org/foo#abc org-foo-abc",
+		"lodash\0lodash@4.0.0 sha512-lodash@4.0.0",
+	]);
+});

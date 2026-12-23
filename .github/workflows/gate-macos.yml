@@ -32,4 +32,4 @@ jobs:
           echo "$(brew --prefix gnu-time)/libexec/gnubin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
       - name: Check the gate's owners natively
-        run: bun run test test/gate.test.ts
+        run: bun run test packages/cli/test/gate.test.ts

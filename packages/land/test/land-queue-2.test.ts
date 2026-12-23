@@ -3,8 +3,8 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { landedComment, mergedPulls } from "../../github/src/claims";
-import { GitHub } from "../../github/src/client";
+import { landedComment, mergedPulls } from "@kixel-ai/quest-github/claims";
+import { GitHub } from "@kixel-ai/quest-github/client";
 import { readRemoval } from "../src/land-recovery";
 import { git, questOnPath, queued, queueSetup, REPOSITORY, report } from "./land-shared";
 

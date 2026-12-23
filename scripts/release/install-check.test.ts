@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { scratchDir } from "../../test/state";
+import { scratchDir } from "../../packages/test-support/src/state";
 import { mock, run } from "../shell";
 
 const SCRIPT = fileURLToPath(new URL("install-check.sh", import.meta.url));
