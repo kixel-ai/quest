@@ -239,6 +239,7 @@ export {
 	type CommandMetrics,
 	emptyHostMetrics,
 	freshHostMetrics,
+	type GateLane,
 	type GateWaited,
 	type GroupUsage,
 	HOST_HARNESSES,

@@ -136,6 +136,10 @@ export interface HostRollup {
 export const WAIT_REASONS = ["load", "memory", "queue"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
 
+/** How a gated run was admitted, as `Lane` in `packages/cli/src/ci/gate.ts` describes. */
+export const GATE_LANES = ["queue", "quick", "light", "priority"] as const;
+export type GateLane = (typeof GATE_LANES)[number];
+
 /** Whole milliseconds a gate run waited for admission, each counted toward exactly one reason. */
 export type GateWaited = Record<WaitReason, number>;
 
@@ -212,9 +216,10 @@ export type HostGateRun = {
 
 /**
  * A gate run as this host's `host-runs/` log keeps it: the uploaded fields plus the most working set (memory less
- * inactive file cache) a sample of its Linux scope saw, null where none was taken. Never uploaded.
+ * inactive file cache) a sample of its Linux scope saw, null where none was taken, and the lane it was admitted
+ * through. Neither is ever uploaded.
  */
-export type LoggedGateRun = HostGateRun & { peakWorkingSetBytes: number | null };
+export type LoggedGateRun = HostGateRun & { peakWorkingSetBytes: number | null; lane: GateLane | null };
 
 /** A wait before launching an agent. */
 export type HostAdmitWait = { kind: "agent-admit"; start: string; end: string; waitReason: WaitReason } & Caller;
@@ -762,6 +767,7 @@ function checks(now: number) {
 		real,
 		maybe,
 		flag,
+		oneOf,
 		instant,
 		list,
 		rollup,
@@ -781,9 +787,10 @@ export function parseHostLogEntry(value: unknown, now: number): HostLogEntry {
 	if (!c.isObject(value)) return c.fail("an entry is not an object");
 	switch (value.kind) {
 		case "gate": {
-			// Older lines lack the local-only working-set peak; the upload never carries it.
-			const { peakWorkingSetBytes, ...run } = value;
+			// Older lines lack the local-only working-set peak and lane; the upload never carries them.
+			const { peakWorkingSetBytes, lane, ...run } = value;
 			if (peakWorkingSetBytes !== undefined) c.maybe(peakWorkingSetBytes, c.real, "a gate run's peakWorkingSetBytes");
+			if (lane !== undefined) c.maybe(lane, (r, f) => c.oneOf(r, GATE_LANES, f), "a gate run's lane");
 			return c.gateRun(run);
 		}
 		case "agent-admit":

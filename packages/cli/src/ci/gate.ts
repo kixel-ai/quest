@@ -25,7 +25,14 @@ import { availableParallelism, constants, cpus, hostname, tmpdir, totalmem, user
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import { argvName, type CommandMetrics, type GateWaited, unwrap, type WaitReason } from "@kixel-ai/quest-core";
+import {
+	argvName,
+	type CommandMetrics,
+	type GateLane,
+	type GateWaited,
+	unwrap,
+	type WaitReason,
+} from "@kixel-ai/quest-core";
 import { envSessions, logWait } from "../pr/waits";
 import {
 	type Cancellation,
@@ -60,6 +67,7 @@ import {
 	fileRuns,
 	LIGHT_MS,
 	light,
+	quick,
 	type Runs,
 	type Usage,
 	type Work,
@@ -889,11 +897,11 @@ export async function hold(host: Host, admission: Admission, signal: AbortSignal
 }
 
 /**
- * How a caller is admitted: `queue` waits its turn in rank order; `light`, a proven short and light command (see
- * gate-runs.ts), also waits its turn but may backfill room the head of the queue cannot use; `priority`, a check that
- * lands PRs, skips the queue and the CPU budget.
+ * How a caller is admitted: `queue` waits its turn in rank order; `quick`, a likely short and light command (see
+ * gate-runs.ts), does too but skips CPU pressure; `light`, a proven one, may also backfill room the head of the queue
+ * cannot use; `priority`, a check that lands PRs, skips the queue and the CPU budget.
  */
-export type Lane = "queue" | "light" | "priority";
+export type Lane = GateLane;
 
 /** What holds a waiting caller, and where it stands. */
 export interface Wait {
@@ -941,7 +949,7 @@ export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[
 	if (lane === "priority") return true;
 	const heavy = admitted.filter((entry) => !entry.light);
 	if ((ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge])) return true;
-	if (lane === "queue") return false;
+	if (lane !== "light") return false;
 	// A light caller also backfills what the head of the queue could not use even once the light commands running end.
 	const first = ahead[0];
 	return (
@@ -976,7 +984,7 @@ export function gateSnapshot(limits: Limits, host: Host) {
  * Wait until the host has room for a command charged `charge`, then record its admission, which holds that charge
  * until `release` or until its gate ends; a release frees it for the next caller at once, a gate's end within POLL_MS.
  *
- * A queued or light caller records its place, with its charge, when it starts waiting. Waiting callers start in rank
+ * Every caller but a priority one records its place, with its charge, when it starts waiting. They start in rank
  * order: every `finish` caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its
  * arrival, so it never waits behind finish work that arrived more than that after it. A caller starts once the CPU
  * charges of every admitted command, every caller ranked ahead, and its own fit the CPU budget; the head of the queue
@@ -987,14 +995,14 @@ export function gateSnapshot(limits: Limits, host: Host) {
  * the head by at most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the CPU budget.
  * Every admission counts against the CPU budget for everyone else.
  *
- * Every caller then waits for available memory of its own memory charge, and a queued one also for the charges of
- * those ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet,
+ * Every caller then waits for available memory of its own memory charge, and a queued or quick one also for those of
+ * callers ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet,
  * so a burst cannot all start on one reading. A light command, at most LIGHT_MEMORY for under LIGHT_MS, counts for only
  * LIGHT_MS, and a light caller needs only its own memory, so it never waits behind a head waiting for memory and holds
  * back a head waiting for memory at most LIGHT_MS. The head of the queue with nothing heavy running, and a priority
  * caller, need at most one command's memory; with nothing gated running at all, that head needs none where
- * `host.idleFloor` is false. Every other caller also waits on memory pressure, and all but a light one on sustained CPU
- * stalls: holding a command of at most LIGHT_CPU for under LIGHT_MS costs it more than it frees.
+ * `host.idleFloor` is false. Every other caller also waits on memory pressure, and a queued one on sustained CPU
+ * stalls: holding a quick or light command, of at most LIGHT_CPU for under LIGHT_MS, costs it more than it frees.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
@@ -1083,7 +1091,7 @@ export async function admit(
 		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
 		let read = now;
 		if (reason === null && (host.idleFloor || !head || admitted.length > 0)) {
-			const reserve = sum(lane === "queue" ? [...ahead, self] : [self], "memory");
+			const reserve = sum(lane === "light" ? [self] : [...ahead, self], "memory");
 			// A light command ends within LIGHT_MS, so its memory may not show for only that long.
 			const ramping = (entry: Admission) => entry.at > now - (entry.light ? LIGHT_MS : RAMP_MS);
 			const ramp = sum(admitted.filter(ramping), "memory");
@@ -1105,7 +1113,7 @@ export async function admit(
 			if (available - ramp - unfilled < need) reason = "memory";
 			else if (lane !== "priority" && !head) {
 				if (host.pressure() >= PRESSURE) reason = "memory";
-				else if (lane !== "light" && cpuStarved(host.cpuPressure())) reason = "load";
+				else if (lane === "queue" && cpuStarved(host.cpuPressure())) reason = "load";
 			}
 		}
 		if (reason === null) {
@@ -1597,6 +1605,8 @@ interface Observed {
 	admitted?: number;
 	/** The CPU milliseconds the command used, where its owner measured them. */
 	cpu?: number | null;
+	/** How the outermost gate was admitted, or waited to be. */
+	lane?: Lane;
 	waitReason?: Waiting;
 	/** What its admission waited on. */
 	waited?: GateWaited;
@@ -1729,6 +1739,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 									cancelled: cancel.signal.aborted,
 									...commandMetrics(resources),
 									peakWorkingSetBytes: observed.workingSet ?? null,
+									lane: observed.lane ?? null,
 								},
 								now,
 								process.env,
@@ -1792,9 +1803,11 @@ async function gated(
 			// A cache that cannot be read charges the command as cold, and it waits in the queue.
 			const recent = advisory(() => history.read(work)) ?? [];
 			observed.waited = { load: 0, queue: 0, memory: 0 };
+			observed.lane =
+				process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : quick(recent) ? "quick" : "queue";
 			const { id, admission, expires } = await admit(limits, host, cancel.signal, {
 				waiting: notice,
-				lane: process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : "queue",
+				lane: observed.lane,
 				tier,
 				charge: charge(recent, coldCharge(limits)),
 				waited: observed.waited,
@@ -1914,7 +1927,7 @@ export const RUNAWAY_MEMORY_SHARE = 4;
 /**
  * The usage a finished run records into gate history, or null when it should
  * not be recorded. Succeeded runs, runs of at least LIGHT_MS, and OOM/SIGKILL
- * runs all record so light status is revoked and honest retries keep their
+ * runs all record so quick and light status is revoked and honest retries keep their
  * measured CPU, while runaway-terminated runs (kernel cgroup OOM, POSIX
  * SIGKILL such as systemd-oomd, or gate deadline expiry) cap recorded memory
  * at usable / RUNAWAY_MEMORY_SHARE and never mark ok: true.

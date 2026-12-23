@@ -11,6 +11,8 @@ import {
 	LIGHT_MS,
 	light,
 	MAX_DEFAULT_TIMEOUT,
+	QUICK_RUNS,
+	quick,
 	RECENT_RUNS,
 	RUN_AGE_MS,
 	runsDirectory,
@@ -23,15 +25,21 @@ const MiB = 2 ** 20;
 /** A successful run of `ms` that kept one CPU busy and held 64 MiB. */
 const took = (ms: number) => ({ ms, cpu: 1, memory: 64 * MiB, ok: true });
 
-test("a command is light only once it has RECENT_RUNS runs, each short, on at most one CPU, and small", () => {
-	const short = Array(RECENT_RUNS).fill(took(LIGHT_MS - 1));
-	expect(light([])).toBe(false);
-	expect(light(short.slice(1))).toBe(false);
-	expect(light(short)).toBe(true);
-	expect(light([...short.slice(1), took(LIGHT_MS)])).toBe(false);
-	expect(light([...short.slice(1), { ...took(1), cpu: LIGHT_CPU + 0.01 }])).toBe(false);
-	expect(light([...short.slice(1), { ...took(1), memory: LIGHT_MEMORY + 1 }])).toBe(false);
-});
+test.each([
+	["quick", quick, QUICK_RUNS],
+	["light", light, RECENT_RUNS],
+] as const)(
+	"a command is %s only once it has enough runs, each short, on at most one CPU, and small",
+	(_, is, count) => {
+		const short = Array(count).fill(took(LIGHT_MS - 1));
+		expect(is([])).toBe(false);
+		expect(is(short.slice(1))).toBe(false);
+		expect(is(short)).toBe(true);
+		expect(is([...short, took(LIGHT_MS)])).toBe(false);
+		expect(is([...short, { ...took(1), cpu: LIGHT_CPU + 0.01 }])).toBe(false);
+		expect(is([...short, { ...took(1), memory: LIGHT_MEMORY + 1 }])).toBe(false);
+	},
+);
 
 test("a command is charged the most its recent runs used, or as cold without any", () => {
 	const cold = { cpu: 4, memory: 4096 * MiB };

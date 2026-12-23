@@ -94,7 +94,7 @@ running, that head starts whatever memory `vm_stat` reports, since macOS compres
 processes, and a busy Mac's reading would otherwise stall it. On Linux, every other
 command also waits while memory pressure, the PSI `some avg10` of the host or of
 the `background.slice`, is 10% or more, since charges are estimates.
-Those commands, except light ones (see below), and new agents also wait when
+Those commands, except quick and light ones (see below), and new agents also wait when
 Linux CPU PSI `some avg10` and `avg60` are both at least 15%. Each window uses the higher of the host and
 background slice readings. This catches contention outside the gate, ignores
 short spikes that leave the minute average low, and resumes as soon as either
@@ -126,7 +126,7 @@ long it ran from admission to exit, the CPUs it kept busy on average, and its
 peak working set. Runs that ended as a runaway (a kernel cgroup OOM kill, POSIX
 `SIGKILL` such as `systemd-oomd`, or gate deadline expiry) record `ok: false`
 and cap their recorded working set at a quarter of usable memory so they still
-revoke light status and keep measured CPU without letting one runaway peak
+revoke quick and light status and keep measured CPU without letting one runaway peak
 head-of-line block the host for days. On Linux in a systemd
 scope that is the scope's memory less its clean file-backed page cache
 (`active_file + inactive_file - file_dirty - file_writeback`), sampled every
@@ -138,15 +138,18 @@ largest resident set otherwise. Runs are kept per host, as the ledger is, under
 repository, which every worktree of the repository shares. A command is
 charged the most its last 8 runs in the last 7 days used.
 
-A light command, one with 8 recorded runs, each under 10 seconds on at most 1
-CPU and 512 MiB, waits in the queue like any other, but may also start ahead
-of its turn on room the head of the queue cannot use: its CPU charge must fit
-the CPU budget beside every running command's, and the head of the queue must not fit
-beside the running commands that are not light.
+A quick command, one with at least 3 recorded runs, each under 10 seconds on at
+most 1 CPU and 512 MiB, waits in the queue and for memory like any other, but
+once it has room in the CPU budget, CPU pressure does not hold it, since
+waiting would cost it more than it frees.
+
+A light command, one with 8 such runs, skips CPU pressure too, and may also
+start ahead of its turn on room the head of the queue cannot use: its CPU
+charge must fit the CPU budget beside every running command's, and the head of
+the queue must not fit beside the running commands that are not light.
 A head that would fit the CPU budget waits at most for the light commands
 already running, which end within 10 seconds, and no new one starts ahead of
-it. Once a light command has room in the CPU budget, CPU pressure does not hold
-it, since waiting would cost it more than it frees. It still waits on memory pressure and for available memory of its own working set,
+it. A light command still waits on memory pressure and for available memory of its own working set,
 though not for those of commands ranked ahead of it, so a head waiting for
 memory may see light commands start ahead of it, each holding back its memory
 for 10 seconds. A light command's charge counts against everyone else's while

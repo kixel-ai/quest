@@ -1,6 +1,7 @@
 // What each gated command recently used, kept per command and working context in this user's cache: how long it ran,
 // how many CPUs it kept busy, and its peak working set. The gate charges a command the most its recent runs used
-// against the host's CPU budget and available memory (see `charge`), and lets a proven short and light one backfill (see `light`).
+// against the host's CPU budget and available memory (see `charge`), and lets a short and light one skip CPU pressure
+// (see `quick`) and, once proven, backfill (see `light`).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -9,6 +10,13 @@ import { DEFAULT_TIMEOUT } from "./gate-lifetime";
 
 /** How many of a command's latest runs it keeps and charges by; it is light only once it has this many. */
 export const RECENT_RUNS = 8;
+
+/**
+ * How many recorded runs, all light-shaped, make a command quick. On two 64-CPU hosts the next run after 3 or more was
+ * light-shaped 121 of 123 times, and both misses were slight (1.03 CPUs, 15 s); after 2, one of 6 misses was heavy
+ * (https://github.com/kixel-ai/quest/issues/2408).
+ */
+export const QUICK_RUNS = 3;
 
 /** How long a recorded run counts; a command run less often than this is charged as cold again. */
 export const RUN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -156,16 +164,16 @@ export function charge(runs: Usage[], cold: Charge): Charge {
 	};
 }
 
-/**
- * Whether a command whose recent runs used `runs` is light: RECENT_RUNS of them, each under LIGHT_MS, at most LIGHT_CPU,
- * and at most LIGHT_MEMORY.
- */
-export function light(runs: Usage[]): boolean {
-	return (
-		runs.length >= RECENT_RUNS &&
-		runs.every(({ ms, cpu, memory }) => ms < LIGHT_MS && cpu <= LIGHT_CPU && memory <= LIGHT_MEMORY)
-	);
-}
+/** Whether `runs` are at least `count`, each light-shaped: under LIGHT_MS, at most LIGHT_CPU, and at most LIGHT_MEMORY. */
+const lightShaped = (runs: Usage[], count: number) =>
+	runs.length >= count &&
+	runs.every(({ ms, cpu, memory }) => ms < LIGHT_MS && cpu <= LIGHT_CPU && memory <= LIGHT_MEMORY);
+
+/** Whether RECENT_RUNS light-shaped `runs` prove a command light enough to backfill, where a wrong guess delays the head. */
+export const light = (runs: Usage[]): boolean => lightShaped(runs, RECENT_RUNS);
+
+/** Whether QUICK_RUNS light-shaped `runs` make a command quick enough to skip CPU pressure, where a wrong guess costs little. */
+export const quick = (runs: Usage[]): boolean => lightShaped(runs, QUICK_RUNS);
 
 /**
  * The deadline a command gets without `--timeout`: twice its longest recent success, at least DEFAULT_TIMEOUT and at

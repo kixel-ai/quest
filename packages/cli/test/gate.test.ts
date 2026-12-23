@@ -80,6 +80,7 @@ import {
 	LIGHT_MEMORY,
 	LIGHT_MS,
 	light,
+	QUICK_RUNS,
 	RECENT_RUNS,
 	type Runs,
 } from "../src/ci/gate-runs";
@@ -494,6 +495,12 @@ test("a light command backfills only what the head of the queue cannot use, with
 	expect(await atOnce(limits, host(build), light)).toBe("started");
 	// The head needs more than the build leaves, so the light command takes some of it meanwhile.
 	expect(await atOnce(limits, host(build, queued(3)), light)).toBe("started");
+	// A quick command, on fewer runs, never passes the head, and one running is no light command to it.
+	const quick = { ...light, lane: "quick" as const };
+	expect(await atOnce(limits, host(build, queued(3)), quick)).toBe("queue");
+	const guessed = host();
+	expect(await atOnce(limits, guessed, quick)).toBe("started");
+	expect(await atOnce(limits, guessed, { charge: { cpu: 4, memory: GiB } })).toBe("queue");
 	// A head that fits beside the build is not delayed, even once only light commands hold the rest.
 	const busy = host(build, queued(2), { id: "lint", at: 0, ...recorded, cpu: 1, memory: GiB / 4, light: true });
 	expect(await atOnce(limits, busy, light)).toBe("queue");
@@ -555,6 +562,7 @@ test("a queued caller waits for the memory of every caller ranked ahead, as well
 	expect(host.publish(host.ledger(), [build, ahead])).toBe(true);
 	// One GiB available is the caller ahead's, not this one's.
 	expect(await atOnce(limits, host, { charge: unit })).toBe("memory");
+	expect(await atOnce(limits, host, { lane: "quick", charge: unit })).toBe("memory");
 	// A light command needs only its own, beside the one light command just admitted.
 	const check = { lane: "light" as const, charge: { cpu: 1, memory: GiB / 4 } };
 	state.memory = GiB / 2;
@@ -2987,20 +2995,21 @@ test("gate admit waits for coordinator admission without launching a process", a
 	}
 });
 
-test("CPU pressure delays only the queue lane until a poll, preserving light, priority and idle progress", async () => {
+test("CPU pressure delays only the queue lane until a poll, preserving quick, light, priority and idle progress", async () => {
 	const state = { now: 0, memory: Infinity };
 	const host = testHost(tempDir(), state);
 	const limits = { cpu: 128, memory: 64 * GiB };
 	host.cpuPressure = () => (state.now === 0 ? { avg10: 42.9, avg60: 16.5 } : null);
 	expect(await atOnce(limits, host, { charge: { ...unit, cpu: 38.63 } })).toBe("started");
 	expect(await atOnce(limits, host, { lane: "priority" })).toBe("started");
-	// Another heavy caller waits, while a light one passes it but still heeds memory pressure and headroom.
+	// Another heavy caller waits, while a quick or light one passes it but still heeds memory pressure and headroom.
 	expect(await atOnce(limits, host, { charge: unit })).toBe("load");
-	const light = { lane: "light" as const, charge: unit };
 	const pressed = { ...host, pressure: () => PRESSURE };
-	expect(await atOnce(limits, pressed, light)).toBe("memory");
-	expect(await atOnce(limits, { ...host, memory: () => 0 }, light)).toBe("memory");
-	expect(await atOnce(limits, host, light)).toBe("started");
+	for (const lane of ["quick", "light"] as const) {
+		expect(await atOnce(limits, pressed, { lane, charge: unit })).toBe("memory");
+		expect(await atOnce(limits, { ...host, memory: () => 0 }, { lane, charge: unit })).toBe("memory");
+		expect(await atOnce(limits, host, { lane, charge: unit })).toBe("started");
+	}
 	const events: string[] = [];
 	host.sleep = async (ms, _, version) => {
 		expect(version).toBeUndefined();
@@ -3012,7 +3021,7 @@ test("CPU pressure delays only the queue lane until a poll, preserving light, pr
 	expect(result.waited.load).toBe(POLL_MS);
 });
 
-test("gate logs CPU pressure waits against the existing host metrics schema", async () => {
+test("gate holds a command on CPU pressure only until it is quick, logging its lane and waits against the existing host metrics schema", async () => {
 	const { logs } = hostMetricsConfig(true);
 	const state = { now: 0, memory: Infinity };
 	const host = testHost(tempDir(), state);
@@ -3022,10 +3031,19 @@ test("gate logs CPU pressure waits against the existing host metrics schema", as
 		state.now += POLL_MS;
 		throw new Error("interrupted");
 	};
-	const runs = { ...fileRuns(tempDir()), read: () => [{ ...unit, ms: 1000, ok: true }] };
-	await expect(gate(["echo"], { host, runs })).rejects.toThrow("interrupted");
-	const entry = JSON.parse(readFileSync(join(logs, readdirSync(logs)[0]!), "utf8"));
-	expect(parseHostLogEntry(entry, Date.now())).toMatchObject({ waitReason: "load", waited: { load: POLL_MS } });
+	const short = { ...unit, memory: LIGHT_MEMORY, ms: 1000, ok: true };
+	const after = (count: number) => ({ ...fileRuns(tempDir()), read: () => Array(count).fill(short) });
+	await expect(gate(["echo"], { host, runs: after(QUICK_RUNS - 1) })).rejects.toThrow("interrupted");
+	// One more such run and CPU pressure no longer holds it.
+	expect(await gate([process.execPath, "-e", ""], { host, runs: after(QUICK_RUNS) })).toBe(0);
+	expect(await gate([process.execPath, "-e", ""], { host, runs: after(RECENT_RUNS) })).toBe(0);
+	const entries = readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
+		.trim()
+		.split(/\n+/)
+		.map((line) => JSON.parse(line));
+	expect(entries.map(({ lane }) => lane)).toEqual(["queue", "quick", "light"]);
+	expect(parseHostLogEntry(entries[0], Date.now())).toMatchObject({ waitReason: "load", waited: { load: POLL_MS } });
+	expect(entries[1]).toMatchObject({ waitReason: null, waited: { load: 0, queue: 0, memory: 0 } });
 });
 
 test("gate admit --probe prints capacity without reserving, and excludes --try", async () => {

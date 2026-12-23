@@ -318,7 +318,8 @@ Run [`quest host-metrics`](host-metrics.md) separately for live snapshots. A gat
 `peakWorkingSetBytes`, the most a 500 ms sample saw its Linux scope hold less
 clean file-backed page cache (`active_file + inactive_file - file_dirty - file_writeback`;
 null for a run shorter than one sample or without a
-scope), which stays on this host. Uploads stay queued under
+scope), and `lane`, how the run was or waited to be admitted (`queue`, `quick`, `light`, or
+`priority`; null when it failed before waiting), which stay on this host. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 drops the queue until the token changes.
