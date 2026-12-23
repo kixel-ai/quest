@@ -279,6 +279,18 @@ function coAuthors(root: string, base: string, head: string, author: Author): st
 	return trailers.length ? `\n\n${trailers.join("\n")}` : "";
 }
 
+/**
+ * The `Discovered by <name>, as vulnerability <ID>.` lines a squash of `head` onto `base` keeps, once each: scanners
+ * look for them on the base to learn which findings were fixed, and git reads no trailer in them.
+ */
+function credits(root: string, base: string, head: string): string {
+	const lines = git(root, ["log", "--format=%B", "--no-merges", `${base}..${head}`])
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.filter((line) => /^Discovered by \S.*, as vulnerability \S+\.$/.test(line));
+	return lines.length ? `\n\n${[...new Set(lines)].join("\n")}` : "";
+}
+
 const numbers = (members: { entry: Entry }[]) => members.map((member) => member.entry.number).join(",");
 
 /** Snapshot of an actively building candidate, for lightweight conditional check polling between full passes. */
@@ -656,9 +668,12 @@ class Queue {
 					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "") +
 					(closes.length ? `\n\n${closes.map((reference) => `Closes ${reference}`).join("\n")}` : "");
 				const method = this.methodOf(entry);
-				// A merge commit's second parent already carries every commit and its authors.
-				const trailers = method === "merge" ? "" : coAuthors(root, plan.base.sha, entry.approved, author);
-				const message = unskipped(`${entry.title} (#${entry.number})${notes}${trailers}`);
+				// A merge commit's second parent already carries every commit, with its credits and authors.
+				const kept =
+					method === "merge"
+						? ""
+						: credits(root, plan.base.sha, entry.approved) + coAuthors(root, plan.base.sha, entry.approved, author);
+				const message = unskipped(`${entry.title} (#${entry.number})${notes}${kept}`);
 				const parents = method === "merge" ? [tip, entry.approved] : [tip];
 				const commit = this.commit(merged.tree, parents, author, message, date);
 				members.push({ entry, pick, method, author, message, commit, tree: merged.tree, closes });

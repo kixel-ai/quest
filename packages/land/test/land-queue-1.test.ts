@@ -218,6 +218,26 @@ describe("the watcher's own queue", () => {
 		);
 	});
 
+	test("keeps each pick's own vulnerability credits on its squash commit, once each", async () => {
+		const { forge, pass } = setup({ batch: 2 });
+		const credit = (id: string) => `Discovered by Anthropic's OSS Scanner, as vulnerability ${id}.`;
+		const near = "Discovered by chance, while reading the parser.";
+		forge.pull(
+			"One",
+			{ "one.txt": "1\n" },
+			{ body: [credit("ANT-1"), near, credit("ANT-2"), credit("ANT-1"), `See: ${credit("ANT-3")}`].join("\n") },
+		);
+		forge.pull("Two", { "two.txt": "2\n" }, { body: credit("ANT-4") });
+		await pass();
+		const tested = queued(forge)!;
+		const helper = "Co-authored-by: Helper <helper@example.test>";
+		expect(git(forge.origin, "show", "-s", "--format=%B", `${tested}^`)).toBe(
+			`One (#1)\n\n${credit("ANT-1")}\n${credit("ANT-2")}\n\n${helper}`,
+		);
+		expect(git(forge.origin, "show", "-s", "--format=%B", tested)).toBe(`Two (#2)\n\n${credit("ANT-4")}\n\n${helper}`);
+		expect(git(forge.origin, "show", "-s", "--format=%(trailers)", tested).trim()).toBe(helper);
+	});
+
 	test("a fork's pick lands by fast-forwarding the base, and its PR is closed with the landing comment", async () => {
 		const { forge, pass } = setup();
 		const fork = forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: false });

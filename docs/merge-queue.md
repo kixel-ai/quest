@@ -260,8 +260,9 @@ identifies the lines to fix. Edit the description and pick the same head again.
 In the daemon's private repository it merges each pick's head onto the one
 before it with the quest merge driver, starting from the base, and commits it
 as one squash commit titled `<title> (#<number>)`, authored by the PR's author,
-with a `Co-authored-by:` trailer for each other author and co-author of its
-commits, and with markers such as `[skip ci]` unbracketed. With `--method merge`, which
+with each distinct `Discovered by <name>, as vulnerability <ID>.` line from its
+commits, a `Co-authored-by:` trailer for each other author and co-author of
+them, and with markers such as `[skip ci]` unbracketed. With `--method merge`, which
 allows only `--batch-size 1`, the one pick's candidate is the merge commit of
 its head on the base. It pushes the chain to `quest-queue/<base>/candidate`,
 which the repository's queue workflow builds on push, diffing against the

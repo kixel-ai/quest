@@ -223,12 +223,12 @@ export class Forge {
 	/**
 	 * Open a PR whose branch writes `files` on the current
 	 * base, and queue it as `quest merge --land` does. A `contributor` opens it
-	 * from their own fork.
+	 * from their own fork, and `body` goes in its commit's message.
 	 */
 	pull(
 		title: string,
 		files: Record<string, string | null>,
-		options: { contributor?: string; edits?: boolean; branch?: string; pull?: Partial<Pull> } = {},
+		options: { contributor?: string; edits?: boolean; branch?: string; body?: string; pull?: Partial<Pull> } = {},
 	): Pull {
 		const number = this.nextPull++;
 		const branch = options.branch ?? `topic-${number}`;
@@ -246,6 +246,7 @@ export class Forge {
 			"--allow-empty",
 			"-m",
 			title,
+			...(options.body ? ["-m", options.body] : []),
 			"-m",
 			"Co-Authored-By: Helper <helper@example.test>",
 		);
