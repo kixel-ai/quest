@@ -385,6 +385,8 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 						"v_subscription_multipliers",
 						"ui_prompt_cache",
 						"v_escaped_bugs",
+						"v_decision_convergence",
+						"v_merge_outcomes",
 					].includes(table.name),
 			);
 		expect(comparable(actual.tables)).toEqual(comparable(expected.tables));

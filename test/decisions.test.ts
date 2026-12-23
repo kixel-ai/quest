@@ -785,3 +785,41 @@ test("T3-only decisions keep their slots and wait without sharing wording", () =
 	expect(firstSent(read(), dir, true)).toEqual(sent);
 	expect(sessionAnswers(s, "acme/other", projectedAnswers(state, new Set(["acme/other"]), []))).toBeNull();
 });
+
+test("an Antigravity answer T3 recorded counts under the skill its log last loaded before asking", () => {
+	const root = tempDir();
+	initRepository(root);
+	configure(root, { "remote.origin.url": "https://github.com/acme/proj.git" });
+	const state = join(root, "statev2.sqlite");
+	t3State(state, root, [], undefined, "antigravity", "s1");
+	dialog(state, "d");
+	const load = (created_at: string, skill: string) => ({
+		created_at,
+		tool_calls: [{ name: "run_command", args: { CommandLine: `"quest skill ${skill}"` } }],
+	});
+	const log = transcript(
+		load("2026-11-06T09:00:00Z", "run"),
+		load("2026-11-06T09:30:00Z", "import"),
+		load("2026-11-06T10:00:30Z", "plan"),
+	);
+	const answers = sessionAnswers(
+		session([log], { harness: "agy" }),
+		"acme/proj",
+		projectedAnswers(state, new Set(["acme/proj"]), []),
+	)!;
+	expect(answers.map((a) => a.skill)).toEqual(["quest-import", "quest-import"]);
+});
+
+test("a recommendation marked first, as Antigravity marks it, still compares with the pick", () => {
+	const ask = (pick: string) =>
+		transcript(
+			...asked("q", "2026-11-06T09:01:00Z", 1_000, [question("Which store?", "Store", ["(Recommended) R2", "D1"])], {
+				"Which store?": pick,
+			}),
+		);
+	expect(["(Recommended) R2", "R2", "D1"].map((pick) => read([ask(pick)])[0]!.answer)).toEqual([
+		"agreed",
+		"agreed",
+		"other-option",
+	]);
+});

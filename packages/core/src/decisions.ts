@@ -7,9 +7,20 @@ import { sectionItems } from "./review";
 // session records: the evidence behind removing a gate, so each carries who proposed it, whether a person saw it, and
 // what the person did. Kixel Quest imports this shape and parser, so sender and store agree.
 
-/** What a decision was about, by the cheapest gate that could review it. */
+/**
+ * What a decision was about, by the cheapest gate that could review it. `import` is issue triage, `takeover` another
+ * session's or author's PR, `pr-close` closing a PR unlanded, `maintainer-action` a step only the maintainer can take,
+ * `pr-decision` a choice inside one PR, `quest-waiting` a choice a quest file holds, and `scope` whatever is left.
+ */
 export const DECISION_CATEGORIES = [
 	"plan",
+	"import",
+	"takeover",
+	"pr-close",
+	"quest-drop",
+	"quest-waiting",
+	"maintainer-action",
+	"pr-decision",
 	"architecture",
 	"public-api",
 	"scope",

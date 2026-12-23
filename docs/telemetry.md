@@ -313,7 +313,8 @@ first and split into posts under its 1 MB limit. Each answer to a blocking or as
 transcript is one decision. Its session and position identify it on resend. Questions asked together share the
 harness call ID in `dialogId` so their wait counts once. The decision sends the elapsed milliseconds when known.
 The call's start time stays local to the calculation. The decision also includes the asking session's role,
-harness, main model and effort, the question category, and how the answer compared with the recommendation.
+harness, main model and effort, the question category (`DECISION_CATEGORIES` lists them; `v_decision_convergence`
+counts a dialog that resumed sessions repeat once), and how the answer compared with the recommendation.
 A typed "whatever you recommend" counts as agreement. Other answers distinguish another option from a typed reply.
 It names the one PR its question or header links by URL, if
 that PR is among those read; otherwise decisions from coordinating, merging, advising, auditing,

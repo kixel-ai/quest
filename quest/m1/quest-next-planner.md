@@ -25,10 +25,6 @@ Implementation:
    - Replace duplicated PR-triage, hold-skip, and auto-merge gate checklists with `quest next --json` (or `quest next --afk --json`), keeping harness delegation, prompting, exceptions, and the `judge` checks in skill prose.
 3. **Verification:** Add thorough unit tests in `test/next.test.ts` covering every state transition, mechanical gate, `judge` entry, contributor clearance rule, hold expiry, and `--afk` behavior; verify skill/rule tests pass with `just check` and `just test`.
 
-## Required
-
-- [Cut coordinator prompts and measure what is left by kind](/quest/m1/human-out-of-loop-rules.md) - settles the boundaries `quest next` encodes
-
 ## Related
 
 - [Organize packages/cli into domain modules, split review.ts and main.ts, and move assets/](/quest/m1/restructure/cli-modules-and-assets.md) - co-locates CLI modules cleanly

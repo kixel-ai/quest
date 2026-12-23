@@ -1242,10 +1242,16 @@ SELECT toMonday(at) AS week, toDate(at) AS day, id AS repository_id,
 FROM (
 	SELECT repository AS posted, tupleElement(arrayLast(x -> x.1 <= at, aliases[repository]), 2) AS id,
 		at, role, harness, model, effort, rules_version, category, surfaced AS asked, answer
-	FROM decisions FINAL
+	FROM (
+		SELECT *, row_number() OVER (PARTITION BY repository, harness, session, dialog_id ORDER BY ordinal) AS place
+		FROM decisions FINAL
+	)
+	-- A resumed or forked session's transcript repeats its parent's dialogs, so count each question of a dialog once.
+	ORDER BY at, session
+	LIMIT 1 BY repository, harness, place, ifNull(dialog_id, concat(session, ' ', toString(asked), ' ', toString(ordinal)))
 )
 GROUP BY week, day, repository_id, repository, role, harness, model, effort, rules_version, category
-COMMENT 'Daily decision counts. Divide outcomes by answered, and unasked by surfaced plus unasked across categories';
+COMMENT 'Daily decision counts, each question of a dialog once across resumed sessions. Divide outcomes by answered, and unasked by surfaced plus unasked across categories';
 
 -- 0016's review rounds, once each by the repository ID its post carried, else its name as of when it was read, under
 -- the repository's shown name, so a rename keeps a PR's rounds and a reused name never shows them.
@@ -2148,8 +2154,6 @@ WITH
 			countIf(JSONExtractBool(ifNull(checkpoint, '{}'), 'locked')) > 0 AS locked,
 			countIf(ifNull(author_access = 'read', false)) > 0 AS non_writer,
 			countIf(ifNull(changed_codeowners, false)) > 0 AS codeowners,
-			countIf(ifNull(changed_github, false)) > 0 AS github,
-			countIf(ifNull(changed_rules, false)) > 0 AS rules,
 			countIf(outcome = 'findings accepted' AND ifNull(accepted_by, 'maintainer') != 'advisor') > 0 AS accepted
 		FROM v_review_runs GROUP BY id, unresolved, number
 	),
@@ -2168,8 +2172,6 @@ SELECT l.repository_id AS repository_id, l.repository AS repository, l.number AS
 		if(r.flagged, 'decisions', ''), if(r.locked, 'checkpoint', ''),
 		if(r.non_writer, 'non-writer', ''),
 		if(r.codeowners, 'CODEOWNERS', ''),
-		if(r.github, '.github/', ''),
-		if(r.rules, 'agent rules', ''),
 		if(r.accepted, '--accept', '')
 	]) AS reasons,
 	toBool(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature_7d,

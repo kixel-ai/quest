@@ -31,13 +31,13 @@ Report per issue: URL, author status, short plain-English problem, size, recomme
 
 ## Settle
 
-For internal reports, decide unasked only genuinely obvious cases: closing verified duplicates, already-fixed, refuted or speculative issues, or taking a single-outcome low-risk keeper under a settled contract. Ask whenever value, scope, layer or approach is open, consequential or doubtful, and on any other Close. Batch internal questions per Questions, combining only exact duplicates. Ask every external or unconfirmed report first in its own single-issue call, even duplicates (link canonical issue), starting with `External issue` or `Author unconfirmed`.
+Decide internal `Fix`, `Plan`, and `Close` unasked, recording each as `- Triage: <pick> — <why> (alternatives: ...)` in the PR's `## Decisions` or as the closing comment. Ask only for new product features or architecture, a consequential decision `quest context` names, or closing an issue a person wrote (no agent attribution in its body). Batch internal questions per Questions, combining only exact duplicates. Ask every external or unconfirmed report first in its own single-issue call, even duplicates (link canonical issue), starting with `External issue` or `Author unconfirmed`.
 
 Use blank-line spacing: after any `External issue`/`Author unconfirmed` flag, state the URL and problem in 1-2 plain sentences, plus one line only for a pick-changing catch/conflict (no verification notes or file/line citations). Put each approach and Goal (`Plan`/fold), tiny change (`Fix`), or reason (`Close`) in the selectable options (not body; no milestones), marking the recommendation.
 
 Confirm Goals only for overridden Close or reshaped keepers before dependent design questions. Ask to close issues dropped during planning. Leave declined closures open unlabeled for this run.
 
-With `afk` / `afk soon` (or under `/quest-afk`), follow `/quest-afk`: decide internal `Plan`/`Fix` picks you would otherwise ask, recording them in the PR's `## Decisions`. For external or unconfirmed-author issues, prepare any recommended `Plan`/`Fix` PR marked `AFK (unsure):`. Leave issues you would ask to close open, and queue those closes and every external comment for `/quest-back`.
+With `afk` / `afk soon` (or under `/quest-afk`), follow `/quest-afk` for internal `Plan`/`Fix` picks you would otherwise ask. For external or unconfirmed-author issues, prepare any recommended `Plan`/`Fix` PR marked `AFK (unsure):`. Leave issues you would ask to close open, and queue those closes and every external comment for `/quest-back`.
 
 ## Write
 

@@ -37,7 +37,10 @@ type Unemitted = {
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
 		| `runs.risk.classified=${string}`;
-	decisions: "decisions.actor.role=breaking";
+	// quest emits the finer categories once a server that accepts them is deployed.
+	decisions:
+		| "decisions.actor.role=breaking"
+		| `decisions.category=${"import" | "takeover" | "pr-close" | "quest-drop" | "quest-waiting" | "maintainer-action" | "pr-decision"}`;
 };
 
 /**

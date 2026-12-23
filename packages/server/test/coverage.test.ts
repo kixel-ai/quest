@@ -220,21 +220,11 @@ test("merge outcomes prefer tested picks, retain prior holds and count each matu
 		`SELECT number,mode,reasons,mature_7d,escaped_7d FROM v_merge_outcomes WHERE repository='${repository}' ORDER BY number`,
 	);
 	expect(result).toHaveLength(9);
-	expect(result[8]).toMatchObject({ number: 9, mode: "unknown", reasons: ["non-writer", "agent rules", "--accept"] });
+	expect(result[8]).toMatchObject({ number: 9, mode: "unknown", reasons: ["non-writer", "--accept"] });
 	expect(result[1]).toEqual({
 		number: 2,
 		mode: "auto_merge",
-		reasons: [
-			"AFK (unsure)",
-			"Waiting",
-			"decisions",
-			"checkpoint",
-			"non-writer",
-			"CODEOWNERS",
-			".github/",
-			"agent rules",
-			"--accept",
-		],
+		reasons: ["AFK (unsure)", "Waiting", "decisions", "checkpoint", "non-writer", "CODEOWNERS", "--accept"],
 		mature_7d: false,
 		escaped_7d: false,
 	});

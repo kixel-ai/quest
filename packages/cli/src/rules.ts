@@ -156,6 +156,9 @@ function questCalls(line: string): string[][] {
 /** Options an agent marks recommended end with this, as `RULES.recommend` asks. */
 export const RECOMMENDED = /\(recommended\)\s*$/i;
 
+/** The mark at either end, as Antigravity's own tool description has the model put `(Recommended)` first. */
+export const RECOMMENDED_EITHER = /^\s*\(recommended\)|\(recommended\)\s*$/i;
+
 /** Whether a question tool's input asks a question of two or more options without marking one recommended. */
 function unrecommended(input: Record<string, unknown>, recommended: RegExp): boolean {
 	if (!Array.isArray(input.questions)) return false;
@@ -196,9 +199,8 @@ export function broken(call: ToolCall): string[] {
 		case "request_user_input_async":
 			if (unrecommended(call.input, RECOMMENDED)) found.add("recommend");
 			break;
-		// Antigravity's own tool description has the model put `(Recommended)` first, so either end counts.
 		case "ask_question":
-			if (unrecommended(call.input, /^\s*\(recommended\)|\(recommended\)\s*$/i)) found.add("recommend");
+			if (unrecommended(call.input, RECOMMENDED_EITHER)) found.add("recommend");
 			break;
 	}
 	return (Object.keys(RULES) as Rule[])

@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Repository } from "@kixel-ai/quest-core";
 import { githubRepository, type Remote, readRemote, remoteRepository } from "./github";
-import { checkoutRoot, RECOMMENDED } from "./rules";
+import { checkoutRoot, RECOMMENDED_EITHER } from "./rules";
 
 /**
  * Visit each line of the file at `path`, reading it in bounded chunks since logs reach gigabytes. The last line is
@@ -281,7 +281,7 @@ function answer(
 		header,
 		question,
 		options,
-		recommended: options.filter((option) => RECOMMENDED.test(option)),
+		recommended: options.filter((option) => RECOMMENDED_EITHER.test(option)),
 		picked,
 	};
 }

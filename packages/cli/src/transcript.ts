@@ -367,21 +367,36 @@ function unwrapAgyArg(value: unknown): string | null {
  * classification; turn and wait timings stay unknown.
  */
 function readAgy(path: string, facts: TranscriptFacts): void {
+	agyCalls(path, (call) => {
+		if (isDelegateTool(call.name)) facts.delegated = true;
+		else addQuestSkill(facts, agySkill(call));
+	});
+}
+
+function agyCalls(path: string, visit: (call: Record<string, unknown>, step: Record<string, unknown>) => void): void {
 	eachLine(path, (line, complete) => {
 		if (!line.includes('"tool_calls"') || (!line.includes("quest skill") && !line.includes("delegate_task"))) return;
-		const record = parseLine(path, line, complete);
-		const calls = record?.tool_calls;
-		if (!Array.isArray(calls)) return;
-		for (const call of calls as Record<string, unknown>[]) {
-			if (isDelegateTool(call?.name)) {
-				facts.delegated = true;
-				continue;
-			}
-			if (call?.name === "run_command" && call.args && typeof call.args === "object") {
-				const cmd = unwrapAgyArg((call.args as Record<string, unknown>).CommandLine);
-				const skill = cmd ? AGY_SKILL_COMMAND.exec(cmd)?.[1] : undefined;
-				if (skill) addQuestSkill(facts, `quest-${skill}`);
-			}
-		}
+		const step = parseLine(path, line, complete);
+		if (!step || !Array.isArray(step.tool_calls)) return;
+		for (const call of step.tool_calls) if (call && typeof call === "object") visit(call, step);
 	});
+}
+
+function agySkill(call: Record<string, unknown>): string | null {
+	if (call.name !== "run_command" || !call.args || typeof call.args !== "object") return null;
+	const cmd = unwrapAgyArg((call.args as Record<string, unknown>).CommandLine);
+	const skill = cmd ? AGY_SKILL_COMMAND.exec(cmd)?.[1] : undefined;
+	return skill ? `quest-${skill}` : null;
+}
+
+/** The quest skills an Antigravity session loaded and when, epoch ms, oldest first; steps without a time are left out. */
+export function agySkillLoads(files: string[]): { skill: string; at: number }[] {
+	const loads: { skill: string; at: number }[] = [];
+	for (const path of files)
+		agyCalls(path, (call, step) => {
+			const skill = agySkill(call);
+			const at = typeof step.created_at === "string" ? Date.parse(step.created_at) : NaN;
+			if (skill && !Number.isNaN(at)) loads.push({ skill, at });
+		});
+	return loads.sort((a, b) => a.at - b.at);
 }

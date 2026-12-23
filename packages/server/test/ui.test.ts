@@ -2233,6 +2233,23 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 			rules_version: "v1",
 		})),
 	);
+	// A resumed session repeats its parent's dialog, whose two questions each count once.
+	const copy = (session: string, ordinal: number) => ({
+		repository,
+		at,
+		ordinal,
+		answer: ordinal === 6 ? "agreed" : "override",
+		surfaced: true,
+		category: "takeover",
+		role: "planning",
+		harness: "codex",
+		session,
+		model: "astra",
+		effort: "medium",
+		rules_version: "v1",
+		dialog_id: "resumed",
+	});
+	await insert(db, "decisions", [copy("weekly", 6), copy("weekly", 7), copy("resumed", 6), copy("resumed", 7)]);
 	const filter = `repo=${current}&days=7`;
 	const decisions = (await data("decisions", filter)).rows;
 	expect(decisions.find((x) => x.category === "scope")).toMatchObject({
@@ -2242,8 +2259,13 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 		alternate_pct: 25,
 		override_pct: 25,
 	});
+	expect(decisions.find((x) => x.category === "takeover")).toMatchObject({
+		surfaced: 2,
+		answered: 2,
+		agreement_pct: 50,
+	});
 	const total = decisions.find((x) => x.all_categories);
-	expect(total?.unasked_pct).toBeCloseTo(100 / 6);
+	expect(total?.unasked_pct).toBeCloseTo(100 / 8);
 	expect(decisions.find((x) => x.category === "local-choice")?.agreement_pct).toBeNull();
 
 	await insert(

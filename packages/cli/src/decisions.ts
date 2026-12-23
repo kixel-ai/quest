@@ -19,8 +19,9 @@ import { CLOCK_SKEW, type GitHubReader, type ObjectValue, object } from "@kixel-
 import { FORK_COPY, type Posted, PULL_URL, postedEntries } from "./posted";
 import { reachedBranches } from "./records";
 import type { Started } from "./routing";
-import { RECOMMENDED } from "./rules";
+import { RECOMMENDED_EITHER } from "./rules";
 import { headedAt, type Pull, type Session } from "./sessions";
+import { agySkillLoads } from "./transcript";
 import {
 	type Answer,
 	eachLine,
@@ -58,7 +59,14 @@ export function sessionAnswers(
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	const extra = projected?.(session) ?? [];
+	let extra = projected?.(session) ?? [];
+	if (session.harness === "agy" && extra.length) {
+		const loads = agySkillLoads(session.files.filter((path) => existsSync(path)));
+		extra = extra.map((a) => {
+			const asked = a.askedAt ?? Date.parse(a.time);
+			return { ...a, skill: loads.filter((l) => l.at <= asked).at(-1)?.skill ?? null };
+		});
+	}
 	if (!session.files.length && !extra.length) return null;
 	return [...native, ...missingAnswers(native, extra)].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
 }
@@ -482,7 +490,7 @@ export function unsent(decisions: DecisionRecord[], dir: string, answers: Answer
 }
 
 /** An option's label without the `(Recommended)` mark, so a pick and its recommendation compare alike. */
-const label = (option: string) => option.replace(RECOMMENDED, "").trim();
+const label = (option: string) => option.replace(RECOMMENDED_EITHER, "").trim();
 
 /** Whether `pick` is one of the question's options, with or without its `(Recommended)` mark. */
 const isOption = (a: Answer, pick: string) => a.options.some((option) => label(option) === label(pick));
