@@ -1,0 +1,54 @@
+name: CI alert
+
+# Forwards one failed run of the calling repository to an alert receiver, or to
+# Discord when the receiver does not acknowledge it. docs/github-actions.md
+# has the caller.
+#
+# It reads the run from GitHub rather than trusting the caller, and refuses
+# events an outsider can trigger, runs of another repository's code, and branches other than
+# main and stable: a caller's `branches: [main]` matches a fork's branch named
+# main too, and a receiver acts on these logs as output of landed code.
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: The failed run, `github.event.workflow_run.id`.
+        required: true
+        type: string
+      alert_url:
+        description: The receiver's `POST /alerts` URL.
+        required: true
+        type: string
+    secrets:
+      ALERT_TOKEN:
+        description: The receiver's bearer token. Without it, alerts go to Discord.
+        required: false
+      DISCORD_WEBHOOK:
+        description: Takes the alerts the receiver does not. Without it, those fail the job.
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  alert:
+    name: Alert
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Only this workflow's own commit, never the failed run's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: $/.github/actions/setup-bun
+      - name: Send the alert
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          ALERT_URL: ${{ inputs.alert_url }}
+          ALERT_TOKEN: ${{ secrets.ALERT_TOKEN }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: bun --no-env-file scripts/ci-alert.ts

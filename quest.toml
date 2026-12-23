@@ -128,7 +128,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh"
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "packages/land/src/land-checks.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "test/preload.ts", "test/state.ts", "test/home.ts", "test/teardown.ts", "test/stubs.ts", "test/temp.ts", "test/budget.ts"]
 run = "bun test --timeout 300000 ./scripts/"
 

@@ -30,6 +30,8 @@ test("ships what a release builds, checks, or publishes", () => {
 		".github/workflows/batch.yml",
 		".github/workflows/promote.yml",
 		".github/workflows/npm-publish.yml",
+		".github/workflows/ci-alert.yml",
+		"packages/land/src/land-checks.ts",
 		".github/actions/setup-nix/action.yml",
 	])
 		expect([path, ships([path])]).toEqual([path, true]);

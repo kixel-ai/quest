@@ -211,6 +211,73 @@ jobs:
       - run: nix develop --command cargo test
 ```
 
+## Alert on CI failures
+
+`.github/workflows/ci-alert.yml` sends a failed run of `main` or `stable` to an
+alert receiver, with the last 16 KiB of its failed steps' log. Call it from a
+`workflow_run` workflow that lists by `name:` the schedules, pushes, releases
+and deploys nobody watches, and none that prints pull request content, since the
+receiver may act on the log:
+
+```yaml
+name: Alert
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] never runs the failed run's code
+    workflows: [Nightly, Weekly, Release, Deploy]
+    types: [completed]
+    branches: [main, stable]
+permissions:
+  contents: read
+jobs:
+  alert:
+    # Cancelled and skipped runs are not failures.
+    if: >-
+      contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion) &&
+      contains(fromJSON('["schedule", "push", "deployment", "workflow_dispatch", "workflow_run"]'), github.event.workflow_run.event) &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    uses: kixel-ai/quest/.github/workflows/ci-alert.yml@<sha> # vX.Y.Z
+    permissions:
+      actions: read
+      contents: read
+    with:
+      run_id: ${{ github.event.workflow_run.id }}
+      alert_url: https://alerts.example/alerts
+    secrets:
+      ALERT_TOKEN: ${{ secrets.ALERT_TOKEN }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+```
+
+The workflow reads the run from GitHub and fails without sending anything when
+its event is not one listed above, its code came from another repository, or its
+branch is not `main` or `stable`. `branches:` alone does not stop a fork's
+branch named `main`. A run on a tag has the tag as its branch, so it is not
+forwarded. A run that is no longer failed, such as one being rerun, sends
+nothing.
+
+It posts this JSON with `Authorization: Bearer <ALERT_TOKEN>`, following no
+redirect and waiting 30 seconds:
+
+```json
+{
+  "source": "ci",
+  "key": "ci:<owner/repo, lowercase>:<workflow name>:<ref>",
+  "title": "Nightly failure on owner/repo main",
+  "repo": "owner/repo",
+  "workflow": "Nightly",
+  "conclusion": "failure",
+  "ref": "main",
+  "event": "schedule",
+  "actor": "octocat",
+  "url": "https://github.com/owner/repo/actions/runs/1",
+  "body": "<log tail>"
+}
+```
+
+The receiver takes the alert by answering `200` or `201` with a JSON
+`{"action": "...", "threadId": "..."}`, and groups repeats by `key`. On any
+other answer, without `ALERT_TOKEN`, or when `alert_url` is not HTTPS, a short embed without the log goes to
+`DISCORD_WEBHOOK`. The job fails when neither takes it.
+
 ## Nightly batches
 
 Copy [Windows](../.github/workflows/windows.yml) for the twice-daily schedule, concurrency
