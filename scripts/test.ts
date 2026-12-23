@@ -30,18 +30,29 @@ const filter =
 if (live && given.length > 0 && !filter)
 	throw new Error("a live run takes only `-t <name>`, such as `just review-sandbox -t codex`");
 
+// `quest-land` ships only for Linux and macOS (nix/mk-flake.nix), and its many git processes start slowly on Windows.
+const windows = process.platform === "win32";
+const ignored = [
+	"test/live",
+	"packages/cache",
+	"packages/server",
+	"packages/protocol",
+	"scripts",
+	...(windows ? ["packages/land"] : []),
+];
+
 const LIVE = ["--timeout", String(30 * 60_000), "test/live/"];
 const UNIT = [
 	// One worker per CPU by default. On Windows, where process starts are slow and contended, ten workers
 	// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
 	// `--parallel=<n>` argument overrides it.
-	process.platform === "win32" ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
+	windows ? `--parallel=${Math.min(10, availableParallelism())}` : "--parallel",
 	// A test's CPU budget (test/budget.ts) bounds how slow it may be; this wall-clock
 	// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
 	"--timeout",
 	String(5 * 60_000),
 	"--path-ignore-patterns",
-	"{test/live,packages/cache,packages/server,packages/protocol,scripts}/**",
+	`{${ignored.join(",")}}/**`,
 	...given,
 ];
 

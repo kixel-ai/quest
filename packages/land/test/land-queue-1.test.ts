@@ -76,7 +76,7 @@ exec '${real}' "$@"
 	return { seen, reject };
 }
 
-describe.skipIf(process.platform === "win32")("private repository reads", () => {
+describe("private repository reads", () => {
 	afterEach(() => unstubAllEnvs());
 	test("refreshes after expiry and retries a revoked read token once", async () => {
 		const forge = new Forge();

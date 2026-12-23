@@ -118,7 +118,7 @@ describe("emptied grouping epics", () => {
 		expect(show(root, tip, "quest/m0/a.md")).toBe(A.trim());
 	});
 
-	test.skipIf(process.platform === "win32")("a linked milestone with an open prerequisite remains required", () => {
+	test("a linked milestone with an open prerequisite remains required", () => {
 		const requires = "# [S] Wait\n\n## Goal\n\nWait.\n\n## Required\n\n- [M1](/quest/m1/README.md)\n";
 		const { root } = history(
 			{

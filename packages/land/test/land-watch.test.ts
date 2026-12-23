@@ -1824,7 +1824,7 @@ describe("adaptive active-build polling", () => {
 		expect(queued(forge)).toBeTruthy();
 	});
 });
-describe.skipIf(process.platform === "win32")("the watcher's recovery", () => {
+describe("the watcher's recovery", () => {
 	beforeEach(() => {
 		// The merge driver runs `quest resolve` from PATH, as on the host.
 		const tools = tempDir();
@@ -2598,7 +2598,7 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 	expect(parseRedQuest("# [S] Unit\n\n## Goal\n\nFix it.\n")).toBeNull();
 });
 
-describe.skipIf(process.platform === "win32")("the watcher's red suites", () => {
+describe("the watcher's red suites", () => {
 	function setup(files: Record<string, string | null> = {}) {
 		const repo = upstream();
 		const state = tempDir();
@@ -2828,7 +2828,7 @@ artifact = "kuic-landing"
 file = "report/landing.json"
 `;
 
-describe.skipIf(process.platform === "win32")("the watcher's landing checks", () => {
+describe("the watcher's landing checks", () => {
 	function setup() {
 		const repo = upstream();
 		const state = tempDir();

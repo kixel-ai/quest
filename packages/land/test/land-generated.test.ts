@@ -90,7 +90,7 @@ describe("generation", () => {
 		expect(() => generation(root, head, broken)).toThrow(`quest.toml at ${broken} is invalid`);
 	});
 });
-describe.skipIf(process.platform === "win32")("a generator sandbox", () => {
+describe("a generator sandbox", () => {
 	const sandbox = () => {
 		const path = join(tempDir(), "sandbox");
 		writeFileSync(path, '#!/bin/sh\nset -eu\ntest -z "$' + '{QUEST_LAND_KEY:-}"\nexec "$@"\n', { mode: 0o755 });

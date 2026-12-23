@@ -646,7 +646,7 @@ describe("quest land", () => {
 	});
 });
 
-describe.skipIf(process.platform === "win32")("host daemon", () => {
+describe("host daemon", () => {
 	afterEach(() => unstubAllEnvs());
 
 	test("refreshes API tokens after expiry and after a 401", async () => {
