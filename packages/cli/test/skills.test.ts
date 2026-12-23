@@ -223,7 +223,7 @@ test("only blocked draft writers may retry a failed check hook", () => {
 test("yolo filters before ranking and reserves only at dispatch", () => {
 	const body = skill("yolo")!.body;
 	expect(body).toMatch(
-		/gate admit --probe.*models.*arch.*nix.*for OS constraints.*quota\.agy\.models\[<model>\].*quota\.agy.*remainingPercent > 0.*headroom.*backlog.*cpu\.pressure.*avg10.*avg60.*gate admit --try.*all compatible hosts.*ready: false.*reason: "load".*waiter/s,
+		/gate admit --probe.*models.*arch.*nix.*for OS constraints.*memory\.headroom` >= `memory\.need`.*quota\.agy\.models\[<model>\].*quota\.agy.*remainingPercent > 0.*lowest CPU load.*cpu\.runningCpu \+ cpu\.queuedCpu \+ 4 \* pending\) \/ cpu\.budget.*cpu\.pressure.*avg10.*avg60.*memory\.headroom` only breaks ties.*unknown capacity last.*counting agents admitted since the probe in `pending`.*gate admit --try.*all compatible hosts.*ready: false.*reason: "load".*waiter/s,
 	);
 	expect(body).toContain("Neon");
 	expect(body).toContain("`advice` quests");
