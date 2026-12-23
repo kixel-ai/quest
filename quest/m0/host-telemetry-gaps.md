@@ -24,6 +24,5 @@ Implementation:
 
 ## Related
 
-- [Fail tests when a routed model has no catalog price](/quest/m0/pricing-coverage-gate.md) - stops an unpriced ladder before it merges
 - [Own the model price catalog in Quest](/quest/m1/price-catalog.md) - moves the price catalog from `token-max` into Quest
 - [Rerun the unmatched review spend audit after cross-check relabeling](/quest/m1/spend-tail-and-unmatched-reviews.md) - tracks remaining unmatched review spend
