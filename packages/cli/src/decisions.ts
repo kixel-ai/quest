@@ -523,21 +523,35 @@ function answerOf(a: Answer, picked: string[]): DecisionAnswer | null {
 /** The skills whose dialogs offer to accept a review's open findings, as the review checkpoint does. */
 const REVIEWING = ["quest-review", "quest-iterate", "quest-advice"];
 
+/** Whether any of `options` opens with one of `words`, a regular expression's alternatives. */
+const opens = (options: string[], words: string) =>
+	options.some((option) => new RegExp(`^(?:${words})\\b`, "i").test(option));
+
 /**
- * What a question was about: a merge pick offers `/quest-merge`, a planning skill's questions are its plan whatever
- * words they use, and an acceptance names `--accept` or, in a review skill's dialog, offers `Accept`. Of the rest, a follow-up names one, and
- * others go by the words of their header, else count as scope.
+ * What a question was about, the first that matches. A coordinator asks its workers' questions and T3 Code records no
+ * skill for some harnesses, so the options the guide has each kind of prompt offer name it before the session's skill.
  */
 function category(a: Answer): DecisionCategory {
-	const words = [a.header ?? "", a.question, ...a.options].join("\n");
+	const options = a.options.map(label);
+	const words = [a.header ?? "", a.question, ...options].join("\n");
+	const pull = /\/pull\/\d+|\bPR\b/.test(words);
 	if (/\/quest-merge\b/.test(words)) return "merge-pick";
-	if (a.skill === "quest-plan" || a.skill === "quest-import") return "plan";
+	if (a.skill === "quest-import") return "import";
+	if (/\/issues\/\d+/.test(a.question) && opens(options, "plan|fix|close")) return "import";
+	if (a.skill === "quest-plan") return "plan";
 	const reviewing = a.skill !== null && REVIEWING.includes(a.skill);
-	if (/--accept\b/.test(words) || (reviewing && a.options.some((option) => /^accept\b/i.test(label(option)))))
-		return "review-accept";
+	if (/--accept\b/.test(words) || (reviewing && opens(options, "accept"))) return "review-accept";
+	if (opens(options, "take (?:(?:it|this) )?over")) return "takeover";
+	if (opens(options, "do it now|done")) return "maintainer-action";
+	if (pull && opens(options.slice(0, 1), "merge|land")) return "merge-pick";
+	if (pull && opens(options.slice(0, 1), "close")) return "pr-close";
+	if (opens(options, "(?:delete|drop|retire) (?:(?:the|this|these|all|both|\\d+) )*quests?")) return "quest-drop";
 	if (/\bfollow-?ups?\b/i.test(words)) return "follow-up";
 	const header = a.header ?? "";
 	if (/\b(api|wire|breaking)\b/i.test(header)) return "public-api";
 	if (/\b(architecture|design)\b/i.test(header)) return "architecture";
+	if (/\bconfirm (?:the|this) goal\b/i.test(words)) return "plan";
+	if (pull) return "pr-decision";
+	if (/\bquest\/[\w./-]+\.md\b/.test(words)) return "quest-waiting";
 	return "scope";
 }

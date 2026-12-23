@@ -786,6 +786,29 @@ test("T3-only decisions keep their slots and wait without sharing wording", () =
 	expect(sessionAnswers(s, "acme/other", projectedAnswers(state, new Set(["acme/other"]), []))).toBeNull();
 });
 
+test("a coordinator's question is named by what its options offer, whatever skill it ran", () => {
+	const PR = "https://github.com/acme/proj/pull/7";
+	const cases: [string, string[], string][] = [
+		["https://github.com/acme/proj/issues/3 crashes", ["(Recommended) Plan: fix it", "Close"], "import"],
+		[`Take over ${PR}?`, ["Take it over (Recommended)", "Skip"], "takeover"],
+		[`${PR} is superseded`, ["Close it (Recommended)", "Leave it open"], "pr-close"],
+		[`Land the release PR ${PR}?`, ["Merge it (Recommended)", "Hold it"], "merge-pick"],
+		["quest/m1/a.md waits on a sign-in", ["Do it now (Recommended)", "Done", "Skip"], "maintainer-action"],
+		["Resume quest/m1/a.md?", ["Keep paused (Recommended)", "Delete the quest"], "quest-drop"],
+		["quest/m1/a.md: which store?", ["R2 (Recommended)", "D1"], "quest-waiting"],
+		[`${PR}: which store?`, ["R2 (Recommended)", "D1"], "pr-decision"],
+		["Round 1: which outcome?", ["Confirm this Goal (Recommended)", "Narrow it"], "plan"],
+		["Which store?", ["R2 (Recommended)", "D1"], "scope"],
+	];
+	for (const [text, options, category] of cases) {
+		const path = transcript(
+			skillTurn("2026-11-06T09:00:00Z", "quest-run"),
+			...asked("q", "2026-11-06T09:01:00Z", 1_000, [question(text, "Pick", options)], { [text]: options[0]! }),
+		);
+		expect(read([path], "coordinating").map((d) => [text, d.category, d.answer])).toEqual([[text, category, "agreed"]]);
+	}
+});
+
 test("an Antigravity answer T3 recorded counts under the skill its log last loaded before asking", () => {
 	const root = tempDir();
 	initRepository(root);

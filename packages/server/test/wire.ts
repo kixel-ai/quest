@@ -39,10 +39,7 @@ type Unemitted = {
 		| "runs.rounds.notes.severity=high"
 		| `runs.risk.tier=${string}`
 		| `runs.risk.classified=${string}`;
-	// quest emits the finer categories once a server that accepts them is deployed.
-	decisions:
-		| "decisions.actor.role=breaking"
-		| `decisions.category=${"import" | "takeover" | "pr-close" | "quest-drop" | "quest-waiting" | "maintainer-action" | "pr-decision"}`;
+	decisions: "decisions.actor.role=breaking";
 };
 
 /**
@@ -910,10 +907,17 @@ const ENUMS = {
 			"follow-up": null,
 			"local-choice": null,
 			"merge-pick": null,
+			import: null,
+			"maintainer-action": null,
 			plan: null,
+			"pr-close": null,
+			"pr-decision": null,
 			"public-api": null,
+			"quest-drop": null,
+			"quest-waiting": null,
 			"review-accept": null,
 			scope: null,
+			takeover: null,
 		},
 	},
 	quota: { "samples.resource": { core: null, graphql: null } },
