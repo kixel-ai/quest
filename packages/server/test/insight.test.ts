@@ -188,7 +188,7 @@ async function post() {
 	await ingest("queue", {
 		repositoryId: REPOSITORY_ID,
 		events: Object.entries(landed).map(([number, at]) => ({
-			...CANONICAL.queue[0].events[0],
+			...CANONICAL.queue[1].events[0],
 			number: Number(number),
 			candidate: sha(number),
 			at: iso(at),

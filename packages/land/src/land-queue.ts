@@ -209,6 +209,8 @@ type View = {
 	title: string;
 	summary: string;
 	url?: string;
+	/** The failing jobs of a drop, which its queue event carries. */
+	jobs?: FailedJob[];
 };
 
 /** The queue check each PR last got, in `queue-checks.json`, so a pass writes only what changed. */
@@ -484,7 +486,12 @@ class Queue {
 					: view.conclusion === "success"
 						? "landed"
 						: "dropped";
-		this.queue.report?.(number, candidate, state, state === "dropped" ? view.summary : undefined);
+		this.queue.report?.(
+			number,
+			candidate,
+			state,
+			state === "dropped" ? { reason: view.summary, jobs: view.jobs } : undefined,
+		);
 	}
 
 	/** Complete the queue check of each PR that left the queue without an outcome, and forget completed ones. */
@@ -904,6 +911,7 @@ class Queue {
 			conclusion: "failure",
 			title: "Removed from the queue",
 			summary: `The queue removed this pull request for \`${removal.reason}\`; its comment says what happens next.`,
+			jobs: removal.jobs,
 		});
 		this.data.drop = undefined;
 		this.save();

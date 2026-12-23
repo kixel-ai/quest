@@ -221,9 +221,10 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	expect(await read("SELECT base, length(entries) AS depth FROM queue_snapshots")).toEqual([
 		{ base: "main", depth: 1 },
 	]);
-	expect(await read("SELECT number, state FROM queue_events ORDER BY number")).toEqual([
-		{ number: 7, state: "landed" },
-		{ number: 9, state: "landed" },
+	expect(await read("SELECT number, state, failures.units AS units FROM queue_events ORDER BY number")).toEqual([
+		{ number: 6, state: "dropped", units: [["test:packages/land"]] },
+		{ number: 7, state: "landed", units: [] },
+		{ number: 9, state: "landed", units: [] },
 	]);
 	expect(await read("SELECT context, exit, command FROM v_host_gate_runs ORDER BY context, command")).toEqual([
 		...CANONICAL["host-metrics"][0].gateRuns

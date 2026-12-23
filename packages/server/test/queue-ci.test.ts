@@ -74,7 +74,7 @@ test("both land hosts confirm landings, and only they can post or clear a snapsh
 	expect(() => queueSenders("dev@one, two")).toThrow(/QUEST_QUEUE_SENDER/);
 	const snapshot = { repository, base, at: ago(2), entries: [] };
 	const landing = (number: number, commit?: string) => ({
-		...CANONICAL.queue[0].events[0],
+		...CANONICAL.queue[1].events[0],
 		repository,
 		number,
 		...(commit !== undefined && { commit }),
@@ -134,7 +134,7 @@ test("a refreshed snapshot reports each stall by time in state and clears on emp
 });
 
 test("approval waits omitted from snapshots never page, stale snapshots page even when empty, and expire after a week", async () => {
-	const event = { ...CANONICAL.queue[0].events[0], repository, base: "release", state: "queued", at: ago(100) };
+	const event = { ...CANONICAL.queue[1].events[0], repository, base: "release", state: "queued", at: ago(100) };
 	await post("queue", {
 		repositoryId: id,
 		events: [event],

@@ -1,6 +1,6 @@
 import { zip } from "../../../test/zip";
 import { committedSources } from "../../cli/src/tree";
-import { check as checkDocs, parse as parseDoc } from "../../core/src";
+import { check as checkDocs, parse as parseDoc, parseQueue, type QueueEvent } from "../../core/src";
 import { parseQuestManifest } from "../../core/src/manifest";
 import { EJECTED } from "../../github/src/land";
 import { bodyDigest, reviewTarget } from "../../github/src/review-trust";
@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { collaborator } from "../../../test/collaborator";
 import { CACHED_FLAKE, configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "../../../test/fixture";
 import { stubEnv } from "../../../test/stubs";
-import { type GitHubDependencies, memoryResponseCache } from "../../github/src/client";
+import { GitHub, type GitHubDependencies, memoryResponseCache } from "../../github/src/client";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,
@@ -30,8 +30,16 @@ import {
 	type RateLimit,
 	recordRateLimit,
 } from "../src/land-daemon";
+import { queueReporter } from "../src/land-events";
 import { type Recovery, readRemoval } from "../src/land-recovery";
-import { createWatchIteration, SETTLE, SIGNAL_CACHE_TTL, watchPass, watchPermissions } from "../src/land-watch";
+import {
+	createWatchIteration,
+	observeQueue,
+	SETTLE,
+	SIGNAL_CACHE_TTL,
+	watchPass,
+	watchPermissions,
+} from "../src/land-watch";
 import { clip, runnerFailure } from "../src/land-watch-flaky";
 import { REPOSITORY as FORGE_REPOSITORY, queued, queueSetup, report } from "./land-shared";
 
@@ -903,6 +911,72 @@ test("a removal whose enqueued head GitHub has not listed waits, then ends the p
 	expect(posted[0]!.body).toContain("FAIL queue.test.ts");
 	expect(github.comments[6][0].body).toContain("cannot tell which head entered the queue");
 	expect(readRemoval(state, 6)!.failure).toBeUndefined();
+});
+
+test("a GitHub queue drop posts again with its failing jobs once a later pass reads them", async () => {
+	const state = tempDir();
+	const run = failedRun(6, at(3));
+	const job = run.jobs.find(({ name }) => name === "test")!;
+	job.name = "t".repeat(300);
+	job.log = "quest: test:packages/land failed\nquest: tsc failed\n";
+	const github = world(
+		[
+			{
+				number: 6,
+				head: HEAD,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue" }],
+			},
+		],
+		[run],
+	);
+	const events: QueueEvent[] = [];
+	let settleFirst!: (response: Response) => void;
+	const first = new Promise<Response>((resolve) => {
+		settleFirst = resolve;
+	});
+	const report = queueReporter(
+		"upstream/project",
+		async () => 7,
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => github.now,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const [event] = parseQueue(JSON.parse(String(init?.body))).events;
+				if (event?.state !== "dropped") return Response.json({});
+				events.push(event);
+				return events.length === 1 ? first : Response.json({});
+			}) as typeof fetch,
+		},
+	)!;
+	const settled = () => new Promise((resolve) => setImmediate(resolve));
+	const observe = observeQueue(report, () => {});
+	const entry = { state: "AWAITING_CHECKS", enqueuedAt: at(1) };
+	observe([{ id: "PR_6", number: 6, headRefOid: HEAD, mergeQueueEntry: entry }], new GitHub(deps(github)));
+	// The first pass reports the drop, but cannot tell its head, so only a later one reads its jobs.
+	github.unlisted = [6];
+	github.now = Date.parse(at(6));
+	expect(await watchPass(REPOSITORY, { state }, deps(github), undefined, observe)).toEqual([]);
+	github.unlisted = [];
+	github.now = Date.parse(at(7));
+	expect(await watchPass(REPOSITORY, { state }, deps(github), undefined, observe)).toEqual([
+		"removed 6 failed_checks fix",
+	]);
+	await settled();
+	expect(events).toHaveLength(1);
+	expect(events[0]).toMatchObject({ number: 6, candidate: HEAD, reason: "failed_checks" });
+	expect(events[0]).not.toHaveProperty("failures");
+	// The store keeps the newest row for a key, so the second post waits for the first and repeats its key.
+	settleFirst(Response.json({}));
+	await settled();
+	expect(events.slice(1)).toEqual([
+		{
+			...events[0]!,
+			failures: [{ workflow: "Check", job: "t".repeat(200), step: "just test", units: ["test:packages/land", "tsc"] }],
+		},
+	]);
 });
 
 test("a failed build with no failing job found, or a job with no log, still comments", async () => {

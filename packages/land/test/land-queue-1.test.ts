@@ -9,6 +9,7 @@ import { tempDir } from "../../../test/fixture";
 import { databaseId, type Pull } from "../../../test/github";
 import { stubEnv, unstubAllEnvs } from "../../../test/stubs";
 import { enqueue } from "../../cli/src/land";
+import { parseQueue, type QueueEvent } from "../../core/src";
 import { GitHub, memoryResponseCache } from "../../github/src/client";
 import { gitAuthentication } from "../../github/src/git-auth";
 import { pin, QUEUE_CHECK } from "../../github/src/land";
@@ -397,12 +398,30 @@ describe("the watcher's own queue", () => {
 
 	test("a failed build is dropped as GitHub's queue removes a PR, and recorded for recovery", async () => {
 		const { forge, queue, pass } = setup();
+		const drops: QueueEvent[] = [];
+		queue.report = queueReporter(
+			"upstream/project",
+			async () => 7,
+			"main",
+			{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+			{
+				now: Date.now,
+				warn: () => {},
+				fetch: (async (_input, init) => {
+					drops.push(...parseQueue(JSON.parse(String(init?.body))).events.filter((e) => e.state === "dropped"));
+					return Response.json({});
+				}) as typeof fetch,
+			},
+		);
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		forge.pull("Two", { "two.txt": "2\n" });
 		const base = forge.main();
 		await pass();
-		report(forge, "FAILURE", "error: one.test failed\n");
+		report(forge, "FAILURE", "error: one.test failed\nquest: test:packages/land failed\n");
 		expect(await pass()).toEqual(["removed 1", "building 2", "handback 1"]);
+		expect(drops.map((e) => [e.number, e.candidate, e.failures])).toEqual([
+			[1, one.head, [{ workflow: "Queue", job: "Build", step: "Test", units: ["test:packages/land"] }]],
+		]);
 		expect(one.landing).toBe(false);
 		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("the queue removed this pull request at");
 		expect(forge.repo.pulls[0]!.comments![0]!.body).toContain("because its queue build failed (`failed_checks`)");

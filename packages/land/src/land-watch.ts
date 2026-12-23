@@ -858,6 +858,7 @@ async function handle(
 	note: (text: string) => void,
 	now: number,
 	alerts?: Alerts,
+	failed?: DropFailures,
 ): Promise<string | undefined | null> {
 	const reason = string(event.reason).toLowerCase();
 	const actor = login(event.actor);
@@ -902,6 +903,7 @@ async function handle(
 					reason === "checks_timed_out",
 				)
 			: { jobs: [] };
+	failed?.(string(event.id), build.jobs);
 	const built = /^[0-9a-f]{40}$/.test(build.base ?? "") ? build.base! : base.sha;
 
 	const log = removalLog(
@@ -987,7 +989,7 @@ export async function watchPass(
 	options: Pick<WatchOptions, "base" | "state">,
 	deps: GitHubDependencies,
 	recovery?: Recovery,
-	observe?: (pulls: ObjectValue[], github: GitHub) => void,
+	observe?: ReturnType<typeof observeQueue>,
 	cache?: WatchCache,
 	rules?: string,
 ): Promise<string[]> {
@@ -1027,7 +1029,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
-	observe?.(pulls, github);
+	const failed = observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>();
 	for (const pull of pulls) {
@@ -1050,6 +1052,7 @@ export async function watchPass(
 				(text) => output.push(text),
 				deps.now(),
 				recovery?.alerts,
+				failed,
 			);
 			// Not handled yet: a later pass within SETTLE reads it again.
 			if (line === null) continue;
@@ -1089,14 +1092,23 @@ export async function watchPass(
 	return output;
 }
 
+/** Adds the failing jobs read for removal `event` to the drop reported for it, if one was. */
+type DropFailures = (event: string, jobs: FailedJob[]) => void;
+
 /**
  * Compare GitHub queue snapshots, resolving a disappeared candidate before calling it landed. A removal in the timeline
- * drops its candidate first, so one requeued between two polls still reports its drop and reason.
+ * drops its candidate first, so one requeued between two polls still reports its drop and reason. A drop is reported
+ * before its logs are read, so each poll returns how to add their failures, for drops of earlier polls too.
  */
 export function observeQueue(report: QueueReporter, warn: (line: string) => void) {
 	const active = new Map<number, { id: string; head: string; enqueued: number }>();
 	const removed = new Map<number, Set<string>>();
-	return (pulls: ObjectValue[], github: GitHub) => {
+	const drops = new Map<string, { number: number; add: NonNullable<ReturnType<QueueReporter>> }>();
+	const failed: DropFailures = (event, jobs) => {
+		void drops.get(event)?.add(jobs);
+		drops.delete(event);
+	};
+	return (pulls: ObjectValue[], github: GitHub): DropFailures => {
 		const picks: Parameters<QueueReporter["snapshot"]>[0] = [];
 		const current = new Set<number>();
 		const open = new Set<number>();
@@ -1116,13 +1128,14 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 				if (!previous || typeof reason !== "string" || reason.toLowerCase() === "merged") continue;
 				if (typeof createdAt !== "string" || Date.parse(createdAt) < previous.enqueued) continue;
 				active.delete(number);
-				report(number, previous.head, "dropped", reason);
+				const add = report(number, previous.head, "dropped", { reason });
+				if (add) drops.set(id, { number, add });
 			}
 			if (!pull.mergeQueueEntry) continue;
 			const head = string(pull.headRefOid);
 			current.add(number);
 			const previous = active.get(number);
-			if (previous && previous.head !== head) report(number, previous.head, "dropped", "Head changed");
+			if (previous && previous.head !== head) report(number, previous.head, "dropped", { reason: "Head changed" });
 			const entry = object(pull.mergeQueueEntry);
 			active.set(number, { id: string(pull.id), head, enqueued: Date.parse(string(entry.enqueuedAt)) });
 			const state = entry.state;
@@ -1132,6 +1145,7 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 		}
 		report.snapshot(picks);
 		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
+		for (const [event, { number }] of drops) if (!open.has(number)) drops.delete(event);
 		for (const [number, { id, head }] of active) {
 			if (current.has(number)) continue;
 			active.delete(number);
@@ -1142,6 +1156,7 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 				})
 				.catch((error: unknown) => warn(`quest land: reading queue outcome failed: ${String(error)}`));
 		}
+		return failed;
 	};
 }
 
@@ -1220,7 +1235,7 @@ export interface WatchIterationContext {
 	ownDeps: GitHubDependencies;
 	queue: OwnQueue;
 
-	observe?: (pulls: ObjectValue[], github: GitHub) => void;
+	observe?: ReturnType<typeof observeQueue>;
 
 	warn: (text: string) => void;
 }

@@ -1,17 +1,16 @@
-# [XS] Post failing jobs and units with quest-land's queue drops
+# [XS] Verify production queue drops name their failed units
 
 ## Goal
 
-A PR `quest-land` drops for `failed_checks` or `checks_timed_out`, from its own queue or GitHub's, posts its failing jobs, their first failed steps, and their failed units as `failures` on the `dropped` event, so `queue_events` on kixel.quest shows why queue builds fail across repositories.
+A real failed queue build's `dropped` row in `queue_events` on kixel.quest names its failing jobs and units.
 
 ## Plan
 
-Senders and the server deploy separately, so the server landed first: `parseQueue` takes `failures`, and `queue_events.failures` stores it. `Removal.jobs` already holds each job's workflow, name, step, and units.
+`quest-land` posts `failures` on the `dropped` event of a `failed_checks` or `checks_timed_out` drop, from its own queue and GitHub's; tests cover both, but no deployed daemon had posted any when that landed.
 
-- Pass the removal's jobs to `queueReporter` (`packages/land/src/land-events.ts`), cut to `QUEUE_FAILURE_LIMIT` and `QUEUE_NAME_LIMIT`. The own queue reports the drop in `finishDrop`. GitHub's queue reports it in `observeQueue` before `handle` reads the logs, so post the same event again, its `at` unchanged, with its failures once they are read and the first post settles: `queue_events` keeps the newest row for a key.
-- Remove `failures` from `Unsent` in `packages/server/test/wire.ts` and add it to the canonical queue payload.
-- Verify in ClickHouse that a failed queue build's row names its units.
+- Compare a row with its build's logs, whose `quest: <unit> failed` lines name the units. A build whose logs hold no such line has jobs with empty `units`, which verifies nothing.
+- Fix what a wrong or missing row shows, else delete this quest.
 
 ## Waiting
 
-- kixel.quest: the deployed server accepts `failures`. Check that `quest query "SELECT failures FROM queue_events LIMIT 1"` succeeds; until then it answers an unknown column.
+- kixel.quest: a deployed `quest-land` has dropped a failed queue build. Check that `quest query "SELECT repository, number, at, failures FROM queue_events WHERE state = 'dropped' AND arrayExists(f -> notEmpty(f.units), failures) ORDER BY at DESC LIMIT 5"` returns a row; if queue builds failed after the deploy and it returns none, the wait is over and the sender is broken.

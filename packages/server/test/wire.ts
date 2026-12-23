@@ -16,8 +16,7 @@ import type { Body, Endpoint } from "../src/wire";
  */
 // quest classifies no risk tier, so no run carries one.
 type Unsent = {
-	// quest-land posts no failures until the deployed server accepts them.
-	queue: "commit" | "failures";
+	queue: "commit";
 	// quest names no reviewer a run did not need until the deployed server accepts it.
 	reviews: "risk" | "unneeded";
 };
@@ -170,6 +169,23 @@ export const legacyCi = {
 	tests: [],
 	benchmarks: [{ benchmark: "b", measure: "m", unit: "ns", value: 1.5, lower: 1, upper: 2 }],
 } satisfies Body<"ci">;
+
+/** A landing, which carries no failing jobs; the queue variants a drop's failures refuse start from it. */
+const landing = {
+	repositoryId: REPOSITORY_ID,
+	events: [
+		{
+			repository: REPOSITORY,
+			base: "main",
+			number: 7,
+			candidate: sha(1),
+			state: "landed",
+			at: iso(NOW - MINUTE),
+			durationMs: 5000,
+			reason: null,
+		},
+	],
+} satisfies Body<"queue">;
 
 /** Each endpoint's canonical bodies: one with every optional field, then any without them. */
 export const CANONICAL = {
@@ -551,15 +567,17 @@ export const CANONICAL = {
 				{
 					repository: REPOSITORY,
 					base: "main",
-					number: 7,
-					candidate: sha(1),
-					state: "landed",
+					number: 6,
+					candidate: sha(2),
+					state: "dropped",
 					at: iso(NOW - MINUTE),
 					durationMs: 5000,
-					reason: null,
+					reason: "FAILED_CHECKS",
+					failures: [{ workflow: "Queue build", job: "Build", step: "just gate", units: ["test:packages/land"] }],
 				},
 			],
 		},
+		landing,
 	],
 	"host-metrics": [
 		{
@@ -941,7 +959,7 @@ const ENUMS = {
 				},
 			},
 		},
-		"events.state": { dropped: null, landed: null, queued: null, testing: null },
+		"events.state": { dropped: null, landed: landing, queued: landing, testing: landing },
 	},
 	"host-metrics": {
 		"gateRuns.kind": { gate: null },

@@ -1,11 +1,26 @@
 import {
 	INGEST,
+	QUEUE_FAILURE_LIMIT,
+	QUEUE_NAME_LIMIT,
 	QUEUE_REASON_LIMIT,
 	type QueueEvent,
+	type QueueFailure,
 	type QueueSnapshot,
 	type QueueUpload,
 } from "@kixel-ai/quest-core";
 import { ingestTarget } from "../../cli/src/tokens";
+import type { FailedJob } from "./land-watch";
+
+const cut = (name: string) => name.slice(0, QUEUE_NAME_LIMIT);
+
+/** A build's failing jobs as a dropped event carries them, cut to the post's limits. */
+const failures = (jobs: FailedJob[]): QueueFailure[] =>
+	jobs.slice(0, QUEUE_FAILURE_LIMIT).map(({ workflow, name, step, units = [] }) => ({
+		workflow: cut(workflow),
+		job: cut(name),
+		step: step ? cut(step) : null,
+		units: units.slice(0, QUEUE_FAILURE_LIMIT).map(cut),
+	}));
 
 /**
  * Report observed transitions without making queue progress depend on the visibility server. `repositoryId` reads the
@@ -25,8 +40,8 @@ export function queueReporter(
 	let refused = false;
 	let snapshotRefused = false;
 	let id: Promise<number> | undefined;
-	const post = (body: Omit<QueueUpload, "repositoryId">) => {
-		void (async () => {
+	const post = (body: Omit<QueueUpload, "repositoryId">): Promise<void> =>
+		(async () => {
 			// A failed read is read again by the next event, rather than failing every post until a restart.
 			id ??= repositoryId().catch((error: unknown) => {
 				id = undefined;
@@ -47,8 +62,16 @@ export function queueReporter(
 		})().catch((error: unknown) =>
 			deps.warn(`quest land: posting queue ${body.snapshot ? "snapshot" : "event"} failed: ${String(error)}`),
 		);
-	};
-	const report = (number: number, candidate: string, state: QueueEvent["state"], reason?: string) => {
+	/**
+	 * Post a candidate's change of state. A drop returns a function that adds failing jobs read after it: the same event
+	 * posted again once the first post settles, since `queue_events` keeps the newest row for a key.
+	 */
+	const report = (
+		number: number,
+		candidate: string,
+		state: QueueEvent["state"],
+		{ reason, jobs = [] }: { reason?: string; jobs?: FailedJob[] } = {},
+	): ((jobs: FailedJob[]) => Promise<void>) | undefined => {
 		if (refused) return;
 		const last = active.get(number);
 		if (last?.candidate === candidate && last.state === state) return;
@@ -62,11 +85,18 @@ export function queueReporter(
 			at: new Date(now).toISOString(),
 			durationMs: last?.candidate === candidate ? Math.max(0, now - last.since) : null,
 			reason: reason?.slice(0, QUEUE_REASON_LIMIT) ?? null,
+			...(jobs.length ? { failures: failures(jobs) } : {}),
 		};
 		// An older candidate's outcome, resolved late, leaves a newer candidate's timing alone.
 		if (state !== "landed" && state !== "dropped") active.set(number, { candidate, state, since: now });
 		else if (last?.candidate === candidate) active.delete(number);
-		post({ events: [event] });
+		const sent = post({ events: [event] });
+		if (state !== "dropped") return;
+		return async (late) => {
+			if (!late.length) return;
+			await sent;
+			if (!refused) await post({ events: [{ ...event, failures: failures(late) }] });
+		};
 	};
 	// Full passes run at least once a minute. A fast active poll only posts changes.
 	let last: { at: number; key: string } | undefined;
@@ -101,7 +131,7 @@ export function queueReporter(
 		const key = JSON.stringify(entries);
 		if (last && last.key === key && now >= last.at && now - last.at < 60_000) return;
 		last = { key, at: now };
-		post({
+		void post({
 			events: [],
 			snapshot: { repository: repository.toLowerCase(), base, at: new Date(now).toISOString(), entries },
 		});

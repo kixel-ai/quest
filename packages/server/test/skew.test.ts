@@ -27,7 +27,7 @@ const wire = ({
 
 const head = wire();
 
-const [queue] = CANONICAL.queue;
+const [, queue] = CANONICAL.queue;
 const [event] = queue.events;
 /** The queue payload with its event carrying `fields`. */
 const queueWith = (fields: Record<string, unknown>) => ({ ...queue, events: [{ ...event, ...fields }] });
@@ -92,7 +92,7 @@ describe("skew", () => {
 		};
 		const canonical = wire({ payloads: CANONICAL });
 		expect(skew(canonical, wire({ parsers: { ...PARSERS, queue: tightened }, payloads: CANONICAL }))).toEqual([
-			"the new server refuses the old sender's /ingest/queue payload 1: a reason is required",
+			"the new server refuses the old sender's /ingest/queue payload 2: a reason is required",
 		]);
 	});
 
@@ -162,19 +162,19 @@ describe("enum values", () => {
 
 	test("flags a new server retiring a value only a variant carries while the old sender emits it", () => {
 		// No canonical body carries the value, so the check caught nothing before the variants.
-		expect(CANONICAL.queue.flatMap((body) => body.events.map((e): string => e.state))).not.toContain("dropped");
+		expect(CANONICAL.queue.flatMap((body) => body.events.map((e): string => e.state))).not.toContain("testing");
 		const retired: Parse = (body) => {
 			const parsed = PARSERS.queue(body);
-			if (parsed.events.some((e) => e.state === "dropped")) throw new Error("an event's state");
+			if (parsed.events.some((e) => e.state === "testing")) throw new Error("an event's state");
 			return parsed;
 		};
-		const dropped = PAYLOADS.queue.findIndex((body) => body.events.some((e) => e.state === "dropped"));
+		const testing = PAYLOADS.queue.findIndex((body) => body.events.some((e) => e.state === "testing"));
 		expect(skew(head, wire({ parsers: { ...PARSERS, queue: retired } }))).toEqual([
-			`the new server refuses the old sender's /ingest/queue payload ${dropped + 1}: an event's state`,
+			`the new server refuses the old sender's /ingest/queue payload ${testing + 1}: an event's state`,
 		]);
 		// Once the old senders stopped emitting it, listing it under `Unemitted`, the new server may drop it.
 		const unemitted = wire({
-			payloads: { ...PAYLOADS, queue: PAYLOADS.queue.filter((_, i) => i !== dropped) },
+			payloads: { ...PAYLOADS, queue: PAYLOADS.queue.filter((_, i) => i !== testing) },
 		});
 		expect(skew(unemitted, wire({ parsers: { ...PARSERS, queue: retired } }))).toEqual([]);
 	});
