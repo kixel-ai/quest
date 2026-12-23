@@ -14,3 +14,7 @@ Remove Quest's reported-token Antigravity fallback once live isolated native and
 ## Waiting
 
 - Maintainer (action): run the live macOS native and T3 isolated-turn soak, then verify the resulting advice, tiebreak, and review records in `v_priced_sessions`, including one conversation present in both capture sources.
+
+## Related
+
+- [Own the model price catalog in Quest](/quest/m1/price-catalog.md) - moves the main price catalog into Quest; this quest removes the separate `RATES` fallback in `advise.ts`
