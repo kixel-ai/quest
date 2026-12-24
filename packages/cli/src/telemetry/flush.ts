@@ -1,5 +1,8 @@
-// One scheduler per user coalesces requests from hooks and timers. Only actual passes exclude manual backfills,
-// so a sleeping scheduler never delays one. A failed group waits for another trigger after its backoff.
+// One background scheduler per user coalesces requests from hooks, waiting out the interval between passes. A flush
+// run by hand or from a timer makes at most one pass, so new requests never hold its caller. It takes only the pass
+// lock: a hook's scheduler that found the scheduler lock held would leave it a request it never takes up. It starts no
+// scheduler either, since systemd kills whatever a oneshot service leaves in its cgroup. A failed group waits for
+// another trigger after its backoff.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -29,6 +32,7 @@ import {
 export const RECORDS_INTERVAL = 15 * 60_000;
 
 const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "flush");
+const passLock = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "lock");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
 /** What a manual pass does first. */
 export interface Backfill {
@@ -69,28 +73,55 @@ function nextPass(deps: FlushDependencies): number | null {
 	return last === null || last > now ? now : last + RECORDS_INTERVAL;
 }
 
-/** Schedule queued work, or run one manual backfill and flush in this process without waiting out the interval. */
-export async function flush(
-	deps: FlushDependencies,
-	log: (line: string) => void,
-	backfill?: Backfill,
-): Promise<boolean> {
-	try {
-		mkdirSync(join(stateDirectory(deps.env), "pending"), {
-			recursive: true,
-			mode: 0o700,
-		});
-		if (!backfill) return await run(deps, log);
-		mkdirSync(flushDirectory(deps.env), { recursive: true, mode: 0o700 });
+/** Run at most one pass: now if one is due, or with a manual backfill whether or not one is. */
+export function flush(deps: FlushDependencies, log: (line: string) => void, backfill?: Backfill): Promise<boolean> {
+	return recordingFailure(deps, async () => {
+		if (!backfill) return await duePass(deps, log);
 		const ok = await lockedPass(deps, log, backfill);
 		if (existsSync(flushRequest(deps.env))) backfill.followUp();
 		return ok;
+	});
+}
+
+/** Run passes, an interval apart, until no request calls for another, unless another scheduler is running. */
+export function schedule(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
+	return recordingFailure(deps, () => run(deps, log));
+}
+
+/** Leave a failure outside a pass's steps for the next stop hook to say. */
+async function recordingFailure(deps: FlushDependencies, work: () => Promise<boolean>): Promise<boolean> {
+	try {
+		for (const dir of [join(stateDirectory(deps.env), "pending"), flushDirectory(deps.env)])
+			mkdirSync(dir, { recursive: true, mode: 0o700 });
+		return await work();
 	} catch (error) {
 		writeFailure(
 			deps.env,
 			`a records flush failed, so queued records wait: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		throw error;
+	}
+}
+
+/** Pass if one is due and none is running, never waiting; otherwise leave the request for a later flush. */
+async function duePass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
+	requestFlush(deps.env);
+	const release = await deps.lock(passLock(deps.env));
+	if (release === null) {
+		log("another flush is sending, so this one leaves its request for a later flush");
+		return true;
+	}
+	try {
+		const at = nextPass(deps);
+		// Another pass took up the request before the lock was ours.
+		if (at === null) return true;
+		if (at > deps.now()) {
+			log(`the next pass is due at ${new Date(at).toISOString()}, so this request waits for a later flush`);
+			return true;
+		}
+		return await pass(deps, log);
+	} finally {
+		await release();
 	}
 }
 
@@ -125,7 +156,7 @@ async function run(deps: FlushDependencies, log: (line: string) => void): Promis
 // Keep the original lock for passes so an older running flush also excludes writers. Back off because each
 // acquisition starts a helper process (PowerShell on Windows).
 async function lockedPass(deps: FlushDependencies, log: (line: string) => void, backfill?: Backfill): Promise<boolean> {
-	const path = join(flushDirectory(deps.env), "lock");
+	const path = passLock(deps.env);
 	for (let delay = 250; ; delay = Math.min(delay * 2, 5000)) {
 		const release = await deps.lock(path);
 		if (!release) {
@@ -192,10 +223,10 @@ async function pass(deps: FlushDependencies, log: (line: string) => void, backfi
 	return ok;
 }
 
-/** Start `quest records flush`, from the executable `entry` names, in a process of its own, and return at once. */
+/** Start the scheduler, from the executable `entry` names, in a process of its own, and return at once. */
 export function startFlush(env: NodeJS.ProcessEnv, entry: string[]): void {
 	const self = questExecutable(entry);
-	const child = spawn(self[0], [...self.slice(1), "records", "flush"], {
+	const child = spawn(self[0], [...self.slice(1), "records", "flush", "--schedule"], {
 		// Away from the session's checkout, so a long flush never holds a worktree being removed.
 		cwd: homedir(),
 		env,

@@ -11,6 +11,8 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import {
 	type Heartbeat,
@@ -27,7 +29,7 @@ import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook, hook } from "../src/quest/hooks";
 import { ROUTING_AGE, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
-import { type FlushDependencies, flush, RECORDS_INTERVAL } from "../src/telemetry/flush";
+import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
 import { repriceIncomplete } from "../src/telemetry/reprice";
 import { resendLines, resendMissing } from "../src/telemetry/resend";
@@ -1294,14 +1296,16 @@ function flushing(sent: ReturnType<typeof sender>, onRelease: () => void = () =>
 		},
 	};
 	const log: string[] = [];
-	const run = async (with_: FlushDependencies = deps) => {
-		try {
-			return await flush(with_, (line) => log.push(line));
-		} finally {
-			note();
-		}
-	};
-	return { deps, locks, log, passes, waits, run };
+	const noting =
+		(work: typeof schedule) =>
+		async (with_: FlushDependencies = deps): Promise<boolean> => {
+			try {
+				return await work(with_, (line) => log.push(line));
+			} finally {
+				note();
+			}
+		};
+	return { deps, locks, log, passes, waits, run: noting(schedule), once: noting(flush) };
 }
 
 test("a failing group never keeps the flush alive: the next trigger after its backoff retries it", async () => {
@@ -1369,7 +1373,7 @@ test("a request made as the running flush releases its lock is taken up, not str
 		if (++releases > 1) return;
 		// Requested after the runner's last check, by a flush that still finds the lock held.
 		queue(stopped(root), env);
-		void flush({ ...first.deps, lock: async () => null }, () => {});
+		void schedule({ ...first.deps, lock: async () => null }, () => {});
 	});
 	expect(await first.run()).toBe(true);
 	expect(releases).toBe(2);
@@ -1392,6 +1396,95 @@ test("a flush started within the interval of the last pass waits for it, and a c
 	await run();
 	expect(passes.at(-1)).toBe(start - 60_000);
 	expect(waits).toHaveLength(1);
+});
+
+test("a flush run by hand or a timer makes one pass however many requests arrive, and never waits", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	// A busy host: a session stops during every upload.
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")], () => queue(stopped(root), env));
+	const { once, passes, waits, log, locks } = flushing(sent);
+	const start = sent.clock.now;
+	expect(await once()).toBe(true);
+	expect(sent.uploads).toHaveLength(1);
+	expect(existsSync(flushRequest(env))).toBe(true);
+	// Within the interval it only says when the next pass is due, leaving the request.
+	sent.clock.now += RECORDS_INTERVAL - 1;
+	expect(await once()).toBe(true);
+	expect(log.at(-1)).toBe(
+		`the next pass is due at ${new Date(start + RECORDS_INTERVAL).toISOString()}, so this request waits for a later flush`,
+	);
+	expect(passes).toEqual([start]);
+	expect(existsSync(flushRequest(env))).toBe(true);
+	sent.clock.now += 1;
+	expect(await once()).toBe(true);
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(waits).toEqual([]);
+	expect(locks.size).toBe(0);
+});
+
+test("a stop during a timer's pass gets its own scheduler, so the request outlives the timer", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	let scheduler: Promise<boolean> | undefined;
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")], () => {
+		if (sent.uploads.length !== 1) return;
+		queue(stopped(root), env);
+		// The timer's pass ends well within the interval the scheduler waits out.
+		scheduler = first.run({
+			...first.deps,
+			sleep: async (ms) => {
+				await timer;
+				await first.deps.sleep(ms);
+			},
+		});
+	});
+	const first = flushing(sent);
+	const start = sent.clock.now;
+	const timer = first.once();
+	expect(await timer).toBe(true);
+	expect(await scheduler).toBe(true);
+	expect(first.log).not.toContain("another flush is running, which takes up this request");
+	expect(first.passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(pending(env)).toEqual([]);
+	expect(first.locks.size).toBe(0);
+});
+
+test("a flush run by hand or a timer never waits for a running pass", async () => {
+	const env = home();
+	const sent = sender(env, 200, []);
+	const { once, waits, log, locks, passes } = flushing(sent);
+	locks.add(join(flushRequest(env), "..", "lock"));
+	expect(await once()).toBe(true);
+	expect(log).toEqual(["another flush is sending, so this one leaves its request for a later flush"]);
+	expect([waits, passes]).toEqual([[], []]);
+	expect(existsSync(flushRequest(env))).toBe(true);
+});
+
+test("the flush Quest starts in the background is the scheduler", async () => {
+	const script = join(tempDir(), "quest.js");
+	const server = createServer();
+	try {
+		const args = await new Promise<string | null>((resolve) => {
+			server.on("request", (request, response) => {
+				response.end();
+				resolve(new URL(request.url!, "http://localhost").searchParams.get("args"));
+			});
+			server.listen(0, "127.0.0.1", () => {
+				const { port } = server.address() as AddressInfo;
+				writeFileSync(
+					script,
+					`await fetch("http://127.0.0.1:${port}/?args=" + encodeURIComponent(process.argv.slice(2).join(" ")));`,
+				);
+				startFlush(process.env, [script]);
+			});
+		});
+		expect(args).toBe("records flush --schedule");
+	} finally {
+		server.close();
+	}
 });
 
 test("a flush that fails outside its steps leaves the failure for the next stop hook", async () => {

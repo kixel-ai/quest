@@ -22,7 +22,7 @@ import { unrouted } from "../quest/codex-hooks";
 import { saveRouting } from "../review/routing";
 import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
-import { type FlushDependencies, flush, RECORDS_INTERVAL } from "../telemetry/flush";
+import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule } from "../telemetry/flush";
 import { implementerLine, invokingSession, sessionWriter } from "../telemetry/implementer";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
 import { resendLines, resendMissing } from "../telemetry/resend";
@@ -140,6 +140,14 @@ export function registerQuery(cli: Cli): void {
 		});
 }
 
+interface FlushOptions {
+	repriceIncomplete?: boolean;
+	since?: number;
+	resendMissing?: string[];
+	dryRun?: boolean;
+	schedule?: boolean;
+}
+
 /** Register `quest records`. */
 export function registerRecords(cli: Cli): void {
 	const { flushRecords, github, print, program, root, settle, warn } = cli;
@@ -170,15 +178,14 @@ export function registerRecords(cli: Cli): void {
 		});
 	recordsCommand
 		.command("flush")
-		.summary(
-			"Send queued reviews, session records, heartbeats, quota, and host metrics, passing until nothing asks for another",
-		)
+		.summary("Send queued reviews, session records, heartbeats, quota, and host metrics once, if a pass is due")
 		.description(
 			"Send queued session records, review runs, merge picks, heartbeats, quota, and opted-in decisions " +
 				"and host metrics to the ingest server. Quest's hooks, quest review, and quest advise start one in " +
 				"the background, so run it by hand only to look into a failure, or from an hourly timer on a host " +
 				"that should report while no agent runs.\n\n" +
-				`One scheduler runs per user, with passes at least ${RECORDS_INTERVAL / 60_000} minutes apart. ` +
+				`Passes start at least ${RECORDS_INTERVAL / 60_000} minutes apart. This makes at most one: when one is ` +
+				"running or started more recently, it says so, leaves the queue for a later flush, and exits 0. " +
 				"Outages stay queued and back off up to six hours; uploads the server rejects are dropped.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.\n\n" +
 				`${DOCS}/telemetry.md#session-records`,
@@ -204,7 +211,12 @@ export function registerRecords(cli: Cli): void {
 			},
 		)
 		.option("--dry-run", "With --resend-missing, print what it would send, and queue and send nothing")
-		.action((options: { repriceIncomplete?: boolean; since?: number; resendMissing?: string[]; dryRun?: boolean }) => {
+		.addOption(
+			new Option("--schedule", "Pass until nothing asks for another, as the flush Quest starts in the background does")
+				.conflicts(["repriceIncomplete", "resendMissing"])
+				.hideHelp(),
+		)
+		.action((options: FlushOptions) => {
 			if (options.repriceIncomplete && options.resendMissing)
 				throw new UsageError("--reprice-incomplete and --resend-missing are separate backfills; run one at a time");
 			if (options.since !== undefined && !options.repriceIncomplete && !options.resendMissing)
@@ -241,7 +253,7 @@ export function registerRecords(cli: Cli): void {
 			const backfill = options.repriceIncomplete
 				? { reprice: { since: options.since ?? null }, followUp: flushRecords }
 				: resend && { resend, followUp: flushRecords };
-			settle(flush(deps, log, backfill), (ok) => (ok ? 0 : 1));
+			settle(options.schedule ? schedule(deps, log) : flush(deps, log, backfill), (ok) => (ok ? 0 : 1));
 		});
 	recordsCommand
 		.command("install")

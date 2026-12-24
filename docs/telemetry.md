@@ -239,15 +239,18 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record,
 `quest review` and `quest advise` start `quest records flush`
-in the background at low priority. Scheduled passes start at least 15 minutes apart, since
-a pass runs token-max and reads GitHub, so a flush started sooner waits, saying
-until when. Queued sending scans transcripts at most once per destination,
-from its earliest eligible session start. A manual backfill scans separately. One scheduler per user takes requests
-from other flushes. A separate OS lock keeps passes from overlapping.
+in the background at low priority. Passes start at least 15 minutes apart, since
+a pass runs token-max and reads GitHub. The background flush is the scheduler: one per user takes requests
+from the others and waits out the interval. Run by hand or from a timer,
+`quest records flush` makes at most one pass and never waits for the next: when one is
+running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
+exits 0. Queued sending scans transcripts at most once per destination,
+from its earliest eligible session start. A manual backfill scans separately. A separate OS lock keeps passes from overlapping.
 A manual backfill waits only for an active pass, runs with the caller's settings,
 then flushes queued records even if repricing failed. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
-record waits at most 15 minutes with no other trigger. It never stays to wait
+record waits at most 15 minutes with no other trigger. A resend or partly read
+transcript from a pass run by hand or a timer waits for the next flush. The scheduler never stays to wait
 out a failing group's backoff: the first flush a stop or timer starts after it
 tries that group again:
 
@@ -259,7 +262,8 @@ $ quest records flush
 
 No service runs: a host with no agent running sends nothing until the next
 session stops. Hosts that should report while idle, such as always-on servers,
-run `quest records flush` from an hourly OS timer. A killed flush abandons only
+run `quest records flush` from an hourly OS timer, in the foreground. It starts no
+background process, which systemd would kill with the timer's service. A killed flush abandons only
 its current pass, which the next one repeats. A flush that fails outside a pass,
 as when it cannot take its lock, leaves the failure for the next stop to say.
 
