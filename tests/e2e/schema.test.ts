@@ -339,7 +339,7 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 });
 
 async function schemaSnapshot(connection: Connection, legacy = false) {
-	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts', 'junit_results'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark', 'v_alert_funnel', 'ui_alert_health', 'v_repositories', 'v_archived_repositories'" : ""})`;
+	const excluded = `('schema_migrations', 'otel_spans', 'breakages', 'transcripts', 'junit_results'${legacy ? ", 'v_review_scores', 'holds', 'v_hold_owners', 'v_pr_benchmark', 'ui_pr_benchmark', 'v_alert_funnel', 'ui_alert_health', 'v_repositories', 'v_archived_repositories', 'v_breakage_lookup', 'v_breakage_links'" : ""})`;
 	return {
 		columns: await rows(
 			connection,
@@ -400,6 +400,14 @@ test("legacy and consolidated schemas have identical ClickHouse definitions", as
 						"v_review_runs",
 						"ui_reviewer_pulls",
 						"ui_ingestion_health",
+						// Refreshed views that now read v_breakage_links.
+						"ui_bugs",
+						"ui_culprits",
+						"ui_merges",
+						"ui_rules_deltas",
+						"ui_writer_pulls",
+						"v_model_cells",
+						"v_pr_cost",
 					].includes(table.name),
 			);
 		expect(comparable(actual.tables)).toEqual(comparable(expected.tables));
@@ -453,9 +461,12 @@ test("the read-only user can neither write, change its limits, nor reach outside
 	expect(await refused("SELECT name FROM system.users")).toMatch(/ACCESS_DENIED/);
 	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
 	const settings = await read<{ name: string; value: string }>(
-		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final', 'join_algorithm') ORDER BY name",
+		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final', 'join_algorithm', 'compile_expressions', 'compile_aggregate_expressions', 'compile_sort_description') ORDER BY name",
 	);
 	expect(settings).toEqual([
+		{ name: "compile_aggregate_expressions", value: "0" },
+		{ name: "compile_expressions", value: "0" },
+		{ name: "compile_sort_description", value: "0" },
 		{ name: "final", value: "1" },
 		{ name: "join_algorithm", value: "hash" },
 		{ name: "max_execution_time", value: "10" },

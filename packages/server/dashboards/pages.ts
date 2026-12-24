@@ -59,6 +59,9 @@ const activity = `SELECT repository, day, merged AS merges, 0 AS escapes, 0. AS 
 const today = "toDate(now(),'UTC')";
 const totals =
 	"sum(merges) AS merged, sum(escapes) AS escaped, round(sum(spend),2) AS spent, round(sumOrNull(sub_spend),2) AS sub_spent";
+/** `totals` over the activity `when` selects, so both weeks come from one scan: planning a second dominated the read. */
+const week = (prefix: string, when: string) =>
+	`sumIf(merges,${when}) AS ${prefix}merged, sumIf(escapes,${when}) AS ${prefix}escaped, round(sumIf(spend,${when}),2) AS ${prefix}spent, round(sumOrNullIf(sub_spend,${when}),2) AS ${prefix}sub_spent`;
 const identity = `(SELECT aliases FROM v_alias_lookup) AS aliases,
  (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders`;
 const shown = `multiIf(mapContains(names,id),names[id],holders[repository]=0,repository,
@@ -155,14 +158,14 @@ const repoSummary = `SELECT r,archived,seeded,coalesce(untriaged.imports,0) AS i
  coalesce(p.waiting_count,0) AS waiting,coalesce(p.maintainers,0) AS maintainer_waiting,
  coalesce(metrics.merged,0) AS merged,coalesce(metrics.escaped,0) AS escaped,
  metrics.spent AS spent,metrics.sub_spent AS sub_spent,
- coalesce(prior.merged,0) AS prior_merged,coalesce(prior.escaped,0) AS prior_escaped,
- prior.spent AS prior_spent,prior.sub_spent AS prior_sub_spent
+ coalesce(metrics.prior_merged,0) AS prior_merged,coalesce(metrics.prior_escaped,0) AS prior_escaped,
+ metrics.prior_spent AS prior_spent,metrics.prior_sub_spent AS prior_sub_spent
  FROM (${repositories}) inventory
  LEFT JOIN (SELECT repository r,countIf(draft) AS draft_count,countIf(NOT draft AND NOT queued) AS ready,
  countIf(NOT draft AND queued) AS merging,countIf(waiting>0) AS waiting_count,sum(maintainer_waiting) AS maintainers
  FROM (${open}) GROUP BY r) p USING(r)
- LEFT JOIN (SELECT repository r,${totals} FROM (${activity}) WHERE day>=${today}-7 AND day<${today} GROUP BY r) metrics USING(r)
- LEFT JOIN (SELECT repository r,${totals} FROM (${activity}) WHERE day>=${today}-14 AND day<${today}-7 GROUP BY r) prior USING(r)
+ LEFT JOIN (SELECT repository r,${week("", `day>=${today}-7`)},${week("prior_", `day<${today}-7`)}
+ FROM (${activity}) WHERE day>=${today}-14 AND day<${today} GROUP BY r) metrics USING(r)
  LEFT JOIN (${untriagedIssues}) untriaged USING(r)
  ORDER BY r`;
 

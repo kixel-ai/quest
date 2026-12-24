@@ -85,7 +85,8 @@ const stripComments = (sql: string): string => sql.replace(/^\s*--.*$/gm, "").tr
 /**
  * The read-only access entities, each replaced whole so a run leaves exactly these. The settings are CONST, so no query
  * can lift them; `final` applies FINAL to every table read, so even a raw-table query sees one row per key; and one
- * hash table per join keeps the views' joins under the memory bound, which a read-only user cannot change.
+ * hash table per join keeps the views' joins under the memory bound, which a read-only user cannot change. Compiling
+ * expressions stays off: these queries spend their time planning, and LLVM added up to 0.4 s to a 0.5 s one.
  */
 function readerStatements(passwordHash: string): string[] {
 	return [
@@ -97,7 +98,10 @@ function readerStatements(passwordHash: string): string[] {
 			max_result_bytes = 67108864 CONST,
 			result_overflow_mode = 'throw' CONST,
 			final = 1 CONST,
-			join_algorithm = 'hash' CONST`,
+			join_algorithm = 'hash' CONST,
+			compile_expressions = 0 CONST,
+			compile_aggregate_expressions = 0 CONST,
+			compile_sort_description = 0 CONST`,
 		"CREATE ROLE OR REPLACE quest_reader",
 		`GRANT SELECT ON ${DATABASE}.* TO quest_reader`,
 		`CREATE USER OR REPLACE ${READONLY_USER}

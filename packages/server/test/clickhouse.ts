@@ -171,7 +171,12 @@ async function startShared(): Promise<SharedClickHouse> {
 	const server = await startClickHouse();
 	try {
 		const db: Connection = { ...server.admin, database: DATABASE };
-		await server.phase("migrate", () => migrate(server.admin, SHARED_READER_PASSWORD));
+		await server.phase("migrate", async () => {
+			await migrate(server.admin, SHARED_READER_PASSWORD);
+			// These suites check results, and a busy host can stretch any query past production's wall-clock limit, which
+			// tests/e2e/schema.test.ts asserts on its own server.
+			await exec(db, "ALTER SETTINGS PROFILE quest_reader MODIFY SETTINGS max_execution_time = 0 CONST");
+		});
 		onProcessEnd(server.stop);
 		return {
 			admin: server.admin,
@@ -202,7 +207,7 @@ export function sharedFixture() {
 /** One migrated server per process, with clean tables and query cache for each subsequent file. */
 export const sharedClickHouse = sharedFixture();
 
-/** Run `work` over `items` with at most `limit` in flight at once, keeping ClickHouse under its 10s query cap on loaded hosts. */
+/** Run `work` over `items` with at most `limit` in flight at once, keeping each response under the dashboard's 20s budget on loaded hosts. */
 export async function concurrent<T>(
 	items: readonly T[],
 	limit: number,

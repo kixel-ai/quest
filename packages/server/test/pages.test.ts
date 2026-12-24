@@ -1,8 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
 import { pages } from "../dashboards/pages";
-import { queries } from "../dashboards/queries";
+import { parameters, queries } from "../dashboards/queries";
 import { dashboard } from "../dashboards/server";
-import { type Connection, insert, rows } from "../src/shared/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { issueEvent, seedIssues } from "../src/shared/issues";
 import { concurrent, sharedClickHouse } from "./clickhouse";
 import { ENDED_WRITER, populate, syntheticWriter } from "./fixture";
@@ -35,6 +35,27 @@ async function get<Row = { cpu_hours: number }>(path: string) {
 		rows: Row[];
 	};
 }
+// EXPLAIN runs scalar subqueries rather than printing them, so it shows every fold but v_breakage_lookup's shared one.
+test("no read plans more than one breakage fold of its own", async () => {
+	const reads = [
+		...Object.entries(pages).flatMap(([page, reads]) =>
+			Object.entries(reads).map(([key, sql]) => ({
+				name: `${page} ${key}`,
+				sql,
+				params: { param_repo: repository, param_stall: "10" },
+			})),
+		),
+		...Object.entries(queries).map(([name, { sql }]) => ({ name, sql, params: parameters(new URLSearchParams()) })),
+	];
+	const folds = new Map<string, number>();
+	await concurrent(reads, 3, async ({ name, sql, params }) => {
+		const plan = await exec(db, `EXPLAIN ${sql}`, { ...params, final: "1" });
+		folds.set(name, plan.split("quest.breakage_reports").length - 1);
+	});
+	// The bugs report shows each breakage's own fields, so it folds them itself.
+	expect(folds.get("bugs")).toBe(1);
+	expect([...folds].filter(([, count]) => count > 1)).toEqual([]);
+});
 const pathFor = (name: string) => `/dashboard/${name}${name === "project" ? `?repo=${repository}` : ""}`;
 test("every tab reads a populated store as the restricted reader", async () => {
 	for (const name of Object.keys(pages)) {

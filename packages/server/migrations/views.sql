@@ -1825,6 +1825,18 @@ CREATE OR REPLACE VIEW v_breakages AS
 SELECT * FROM v_folded_breakages(corrected = true)
 COMMENT 'Escaped bugs folded from admitted breakage reports and maintainer decisions, by repository ID';
 
+-- ClickHouse plans a view again at each reference but a scalar subquery once per query, however deeply views nest it.
+-- Folding breakages is the costliest of them to plan, so views needing only their keys read v_breakage_links.
+CREATE OR REPLACE VIEW v_breakage_lookup AS
+SELECT groupArray((repository_id, culprit, fix_repository_id, fix, at)) AS links FROM v_breakages
+COMMENT 'One row: the culprit, fix and time of every escaped bug in v_breakages';
+
+CREATE OR REPLACE VIEW v_breakage_links AS
+SELECT tupleElement(link, 1) AS repository_id, tupleElement(link, 2) AS culprit, tupleElement(link, 3) AS fix_repository_id,
+	tupleElement(link, 4) AS fix, tupleElement(link, 5) AS at
+FROM (SELECT arrayJoin((SELECT links FROM v_breakage_lookup)) AS link)
+COMMENT 'The culprit, fix and time of each escaped bug in v_breakages, folded once per query however many views read it';
+
 CREATE OR REPLACE VIEW v_milestones AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
 past AS (
@@ -1948,7 +1960,7 @@ WITH writers AS (
 SELECT days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
 FROM (
 	SELECT c.repository AS repository, c.landed_at AS at, nullIf(w.model, '') AS model, c.tier AS risk_tier,
-		(c.repository_id, c.number) IN (SELECT repository_id, culprit FROM v_breakages WHERE at <= now64(3)) AS culprit
+		(c.repository_id, c.number) IN (SELECT repository_id, culprit FROM v_breakage_links WHERE at <= now64(3)) AS culprit
 	FROM v_pr_review_coverage AS c
 	LEFT JOIN writers AS w ON w.repository_id = c.repository_id AND w.unresolved = c.unresolved AND w.number = c.number
 ) ARRAY JOIN [1, 7, 30] AS days
@@ -1961,7 +1973,7 @@ SELECT days, toDate(landed_at) AS day, repository, count() AS merged, countIf(fi
 	countIf(reverts) AS revert_count
 FROM (
 	SELECT landed_at, repository,
-		(repository_id, number) IN (SELECT fix_repository_id, fix FROM v_breakages WHERE fix != 0 AND at <= now64(3)) AS fixes,
+		(repository_id, number) IN (SELECT fix_repository_id, fix FROM v_breakage_links WHERE fix != 0 AND at <= now64(3)) AS fixes,
 		match(body, '(?m)^(?i:Reverts) [^[:space:]]+#[0-9]+[[:blank:]]*\\r?$|This reverts commit [0-9a-f]{40}') AS reverts
 	FROM v_landed
 ) ARRAY JOIN [1, 7, 30] AS days
@@ -2010,9 +2022,9 @@ writers AS (
 		min(landed_at) AS landed_at
 	FROM v_landed GROUP BY id, unresolved, number
 ), bugs AS (
-	SELECT repository_id AS id, if(repository_id = 0, repository, '') AS unresolved, culprit AS number, groupArray(at) AS found
-	FROM v_breakages WHERE culprit != 0
-	GROUP BY id, unresolved, number
+	SELECT repository_id AS id, culprit AS number, groupArray(at) AS found
+	FROM v_breakage_links WHERE culprit != 0
+	GROUP BY id, number
 ), merges AS (
 	SELECT l.id AS id, l.unresolved AS unresolved, any(l.shown) AS seen, build(w.version) AS version, count() AS merged,
 		countIf(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature,
@@ -2020,7 +2032,7 @@ writers AS (
 			AND arrayExists(t -> t BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY, b.found)) AS escapes
 	FROM landed AS l
 	LEFT JOIN writers AS w ON w.id = l.id AND w.unresolved = l.unresolved AND w.number = l.number
-	LEFT JOIN bugs AS b ON b.id = l.id AND b.unresolved = l.unresolved AND b.number = l.number
+	LEFT JOIN bugs AS b ON b.id = l.id AND b.number = l.number
 	WHERE l.landed_at <= now64(3)
 	GROUP BY id, unresolved, version
 ), runs AS (
@@ -2207,7 +2219,7 @@ WITH
 	),
 	bugs AS (
 		SELECT repository_id, culprit, groupArray(at) AS times
-		FROM v_breakages WHERE repository_id != 0 GROUP BY repository_id, culprit
+		FROM v_breakage_links GROUP BY repository_id, culprit
 	),
 	if(l.repository_id = 0, l.repository, '') AS missing_name
 SELECT l.repository_id AS repository_id, l.repository AS repository, l.number AS number, l.landed_at AS landed_at,
@@ -2256,7 +2268,7 @@ WITH
 		SELECT l.repository_id AS id, if(id = 0, l.repository, '') AS unresolved, l.number AS number,
 			true AS merged, countIf(b.culprit != 0 AND b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped
 		FROM v_landed AS l
-		LEFT JOIN v_breakages AS b ON b.repository_id = l.repository_id AND b.culprit = l.number
+		LEFT JOIN v_breakage_links AS b ON b.repository_id = l.repository_id AND b.culprit = l.number
 		WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
 		GROUP BY id, unresolved, number
 	),
@@ -2299,7 +2311,7 @@ COMMENT 'Cost, review rounds and first-round findings per reviewed PR, and 7-day
 
 -- ClickHouse inlines a view or CTE at each reference and plans every copy, so planning, not reading, dominated the
 -- cost views even on an empty store: v_pr_cost expanded its fix spend, and with it v_breakages, twice, and
--- ui_quest_cost expanded v_pr_cost twice. Each now names v_breakages and v_pr_cost once, with the same output.
+-- ui_quest_cost expanded v_pr_cost twice. Each now names v_breakage_links and v_pr_cost once, with the same output.
 
 -- 0017's v_pr_cost, its keys gathered by one GROUP BY over spend and fix spend instead of a DISTINCT key list joined
 -- back to both. A key's missing side adds zeros and an empty name, as its LEFT JOIN defaults did.
@@ -2319,7 +2331,7 @@ spend AS (
 named AS (
 	SELECT repository_id, culprit, fix_repository_id, fix,
 		count() OVER (PARTITION BY fix_repository_id, fix) AS culprits
-	FROM (SELECT DISTINCT repository_id, culprit, fix_repository_id, fix FROM v_breakages WHERE fix != 0 AND culprit != 0)
+	FROM (SELECT DISTINCT repository_id, culprit, fix_repository_id, fix FROM v_breakage_links WHERE fix != 0 AND culprit != 0)
 ),
 fixes AS (
 	SELECT n.repository_id AS repository_id, '' AS unresolved, n.culprit AS number, count() AS fixes,
@@ -2363,6 +2375,7 @@ LEFT JOIN v_pulls AS p ON p.repository_id = c.repository_id AND if(p.repository_
 	AND p.number = c.number
 COMMENT 'Per-PR spend by role plus follow-up fix spend (## Caused by), total_cost = cost + fix_cost, by repository ID across its names';
 
+-- Reads v_breakages rather than v_escaped_bugs, whose writer, reviewer and fix-spend joins it shows nothing of.
 CREATE OR REPLACE VIEW ui_bugs AS
 SELECT days, culprit_repository AS repository, found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
 	culprit, fix_repository, fix,
@@ -2370,9 +2383,14 @@ SELECT days, culprit_repository AS repository, found_at, incident, culprit_title
 		AS culprit_url,
 	if(position(fix_repository, ' ') = 0, concat('https://github.com/', fix_repository, '/pull/', toString(fix)), NULL) AS fix_url
 FROM (
-	SELECT b.*, coalesce(l.landed_at, b.culprit_merged) AS culprit_landed FROM v_escaped_bugs AS b
+	SELECT b.repository AS culprit_repository, b.at AS found_at, nullIf(b.incident, '') AS incident,
+		nullIf(c.title, '') AS culprit_title, b.found AS found, b.reviewer AS finder_reviewer, b.culprit_tier AS culprit_tier,
+		nullIf(b.culprit, 0) AS culprit, b.fix_repository AS fix_repository, nullIf(b.fix, 0) AS fix,
+		coalesce(l.landed_at, b.culprit_merged) AS culprit_landed
+	FROM v_breakages AS b
+	LEFT JOIN v_pulls AS c ON c.repository_id = b.repository_id AND c.number = b.culprit
 	LEFT JOIN (SELECT repository_id, number, toNullable(landed_at) AS landed_at FROM v_landed WHERE repository_id != 0) AS l
-		ON l.repository_id = b.culprit_repository_id AND l.number = b.culprit
+		ON l.repository_id = b.repository_id AND l.number = b.culprit
 ) ARRAY JOIN [0, 1, 7, 30] AS days
 WHERE found_at <= now64(3) AND (days = 0 OR found_at >= now64(3) - toIntervalDay(days))
 	AND (culprit_landed IS NULL OR found_at >= culprit_landed)
@@ -2520,8 +2538,8 @@ landed AS (
 	FROM v_landed GROUP BY id, unresolved, number
 ),
 bugs AS (
-	SELECT culprit_repository_id AS id, assumeNotNull(culprit) AS number, count() AS bugs
-	FROM v_escaped_bugs WHERE culprit IS NOT NULL GROUP BY id, number
+	SELECT repository_id AS id, culprit AS number, count() AS bugs
+	FROM v_breakage_links WHERE culprit != 0 GROUP BY id, number
 )
 SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
 		holders[any(r.repository)] IN (0, r.id), any(r.repository), concat(any(r.repository), ' (id ', toString(r.id), ')'))
@@ -2636,7 +2654,7 @@ escapes AS (
 	SELECT l.id AS id, l.number AS number,
 		countIf(b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped_7d,
 		countIf(b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 28 DAY) > 0 AS escaped_28d
-	FROM landed AS l INNER JOIN v_breakages AS b ON b.repository_id = l.id AND b.culprit = l.number
+	FROM landed AS l INNER JOIN v_breakage_links AS b ON b.repository_id = l.id AND b.culprit = l.number
 	WHERE l.id != 0
 	GROUP BY id, number
 ),
@@ -2877,7 +2895,7 @@ WITH landed AS (
 ), mature AS (
 	SELECT l.id AS id, l.number AS number,
 		countIf(b.culprit != 0 AND b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped
-	FROM landed AS l LEFT JOIN v_breakages AS b ON b.repository_id = l.id AND b.culprit = l.number
+	FROM landed AS l LEFT JOIN v_breakage_links AS b ON b.repository_id = l.id AND b.culprit = l.number
 	WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
 	GROUP BY l.id, l.number
 )

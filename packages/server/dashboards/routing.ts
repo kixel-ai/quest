@@ -106,7 +106,7 @@ const subscriptions = `SELECT dest.1 AS id, dest.2 AS unresolved, dest.3 AS numb
 	sumOrNull(sub_spend_usd / dest.4) AS sub_cost, min(sub_spend_usd_complete) AS sub_complete
 	FROM v_wasted_spend AS s LEFT JOIN (
 		SELECT fix_repository_id, fix, groupUniqArray((repository_id, culprit)) AS culprits
-		FROM v_breakages WHERE fix != 0 AND culprit != 0 GROUP BY fix_repository_id, fix
+		FROM v_breakage_links WHERE fix != 0 AND culprit != 0 GROUP BY fix_repository_id, fix
 	) AS f ON s.repository_id = f.fix_repository_id AND s.number = f.fix AND s.repository_id != 0
 	ARRAY JOIN arrayConcat([(s.repository_id, if(s.repository_id=0,s.repository,''), s.number, toUInt64(1))],
 		arrayMap(c -> (c.1, '', c.2, length(culprits)), culprits)) AS dest
