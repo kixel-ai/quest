@@ -6,10 +6,10 @@ the same for every repository unless its `AGENTS.md` names others. Claude Opus
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
-| L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| XS | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| S | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
+| M | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
+| L | Claude Code `claude-opus-5-6` xhigh, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
 | XL | Claude Code `claude-opus-5-6` xhigh, then Codex `gpt-6.3-astra` xhigh, then Antigravity (`agy`) `gemini-4-neon` high |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
@@ -35,7 +35,7 @@ and `quest models` prints the entries (`--role code`, `review`, or `advice`;
 
 ```console
 $ quest models XS
-claude	claude-opus-5-6	low
+claude	claude-opus-5-6	medium
 codex	gpt-6.3-astra	medium
 agy	gemini-4-neon	medium
 
@@ -69,7 +69,7 @@ the most spend so far, as token-max prices it:
 
 ```console
 $ quest implementer
-Implementer: Claude Code, claude-opus-5-6, medium
+Implementer: Claude Code, claude-opus-5-6, high
 ```
 
 In Claude Code, quest's PreToolUse hook names the session or sub-agent running
@@ -98,7 +98,7 @@ coordinator puts a filled-in command like this first in the brief. The child
 runs it as a standalone command before working:
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=logged-out
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/high=logged-out
 ```
 
 The command records routing for the child session identified by the harness.

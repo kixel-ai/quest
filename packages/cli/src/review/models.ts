@@ -39,14 +39,14 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 
 /**
  * Opus 5.6 leads every code size: it beats GPT-6.3 Astra on FrontierCode 2.0 and Terminal-Bench 4.1 at half the list
- * token price ($4/$20 vs $8/$40) and higher subscription leverage, with strong low/medium efforts on smaller tasks.
- * Astra and then Neon cover outages and usage limits.
+ * token price ($4/$20 vs $8/$40) and higher subscription leverage. XS-L run one effort higher while Anthropic doubles
+ * usage through January 3. Astra and then Neon cover outages and usage limits.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [opus("low"), astra("medium"), neon("medium")],
-	S: [opus("medium"), astra("medium"), neon("medium")],
-	M: [opus("medium"), astra("medium"), neon("high")],
-	L: [opus("high"), astra("high"), neon("high")],
+	XS: [opus("medium"), astra("medium"), neon("medium")],
+	S: [opus("high"), astra("medium"), neon("medium")],
+	M: [opus("high"), astra("medium"), neon("high")],
+	L: [opus("xhigh"), astra("high"), neon("high")],
 	XL: [opus("xhigh"), astra("xhigh"), neon("high")],
 };
 
