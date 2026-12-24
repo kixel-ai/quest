@@ -483,7 +483,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				typeof value.session_id === "string" &&
 				isCachedRunawaySession(deps.env, harness, value.session_id);
 			const parts = [
-				`${CONTEXT}${note}`,
+				`(\`quest context\` is already loaded for this session; do not run it again.)\n\n${CONTEXT}${note}`,
 				...(deps.codex ? [CODEX_POLL_RULE] : []),
 				...(languages === "" ? [] : [languages]),
 				...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
