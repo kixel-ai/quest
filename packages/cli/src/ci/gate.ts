@@ -1204,7 +1204,7 @@ function measuredChild(command: string[], env: NodeJS.ProcessEnv, report: Report
 			});
 		return status;
 	});
-	return { child, exit };
+	return { child, exit, stop: (name: NodeJS.Signals) => child.kill(name) };
 }
 
 /**
@@ -1216,12 +1216,15 @@ function measuredChild(command: string[], env: NodeJS.ProcessEnv, report: Report
  */
 function plain(held: boolean, ipc = false): Owner {
 	return async (command, env, cancel, report) => {
-		const { child, exit } =
-			report && !ipc && process.platform !== "win32"
-				? measuredChild(command, env, report)
-				: plainChild(command, env, ipc ? report : undefined);
+		const {
+			child,
+			exit,
+			stop: ask,
+		} = report && !ipc && process.platform !== "win32"
+			? measuredChild(command, env, report)
+			: plainChild(command, env, ipc ? report : undefined);
 		const stop = () => {
-			if (forwards(cancel.signal, held)) child.kill(requested(cancel.signal));
+			if (forwards(cancel.signal, held)) ask(requested(cancel.signal));
 		};
 		const terminate = () => {
 			if (!(held && received(cancel.signal))) child.kill("SIGKILL");
@@ -1245,7 +1248,12 @@ function plainChild(command: string[], env: NodeJS.ProcessEnv, receive?: ReportM
 		child.once("error", reject);
 		child.once("close", (code, killed) => resolve(code ?? (killed ? 128 + constants.signals[killed] : 1)));
 	});
-	return { child, exit };
+	const stop = (name: NodeJS.Signals) => {
+		// Windows would kill a measuring stub before it reports, so ask it to report and then end its job itself.
+		if (receive && child.connected) child.send("stop", (error) => error && child.kill(name));
+		else child.kill(name);
+	};
+	return { child, exit, stop };
 }
 
 /** Run the command as a plain child, for a caller whose own owner already holds its descendants. */

@@ -6,6 +6,7 @@
 // changed the real home's agent settings.
 
 import { afterAll, afterEach, beforeEach } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { guard } from "./home";
@@ -30,6 +31,8 @@ function isolate(root: string): void {
 	process.env.XDG_DATA_HOME = join(root, "data");
 	process.env.HOME = join(root, "home");
 	process.env.USERPROFILE = join(root, "home");
+	// As any account's home does, it exists: Windows' `homedir()` reads USERPROFILE, and nothing starts in a missing one.
+	mkdirSync(process.env.HOME);
 	delete process.env.CLAUDE_CONFIG_DIR;
 	delete process.env.CODEX_HOME;
 	delete process.env.T3CODE_HOME;

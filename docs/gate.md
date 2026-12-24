@@ -243,7 +243,8 @@ on the host:
   every process left in it once the stub exits, and lets none break away. The
   stub runs at below-normal priority, which everything it starts inherits. It
   owns every descendant, including detached ones, and stops them once the
-  command exits or the gate is killed. Windows has no signals to forward:
+  command exits or the gate is killed. At a deadline the stub first reports
+  what the job used, so an expired run is recorded. Windows has no signals to forward:
   Ctrl-C reaches every process on the console, and killing the gate
   terminates the job.
 

@@ -2348,6 +2348,24 @@ describe.if(process.platform === "win32")("a job object", () => {
 		expect(await result).not.toBe(0);
 		await until(() => !running(pid()));
 	});
+
+	test("a deadline stops the command and a detached descendant, reporting what the job used", async () => {
+		const dir = tempDir();
+		const ready = join(dir, "ready");
+		const { command, pid } = detached(
+			dir,
+			`require('node:fs').writeFileSync(${JSON.stringify(ready)}, ''); setInterval(() => {}, 1000);`,
+		);
+		const signal = new AbortController();
+		const reports: unknown[] = [];
+		const cancel = { signal: signal.signal, kill: new AbortController().signal };
+		const result = job(command, process.env, cancel, (metrics) => reports.push(metrics));
+		await created(ready);
+		signal.abort(EXPIRED);
+		expect(await result).toBe(143);
+		expect(reports).toEqual([expect.objectContaining({ cpuMs: expect.any(Number), peakMemBytes: expect.any(Number) })]);
+		await until(() => !running(pid()));
+	});
 });
 
 describe.skipIf(process.platform === "win32")("a process group", () => {
@@ -3027,9 +3045,12 @@ test("gate holds a command on CPU pressure only until it is quick, logging its l
 	const host = testHost(tempDir(), state);
 	host.publish(host.ledger(), [{ id: "build", at: 0, ...me, ...unit }]);
 	host.cpuPressure = () => ({ avg10: 25, avg60: 20 });
-	host.sleep = async () => {
-		state.now += POLL_MS;
-		throw new Error("interrupted");
+	// On Windows hold() also sleeps here, until the command exits.
+	host.sleep = (ms, signal) => {
+		if (ms !== POLL_MS)
+			return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+		state.now += ms;
+		return Promise.reject(new Error("interrupted"));
 	};
 	const short = { ...unit, memory: LIGHT_MEMORY, ms: 1000, ok: true };
 	const after = (count: number) => ({ ...fileRuns(tempDir()), read: () => Array(count).fill(short) });

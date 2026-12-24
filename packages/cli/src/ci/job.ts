@@ -15,6 +15,9 @@
  * the stub. Once in a job that forbids breakaway, a process stays in it, and so does everything it
  * starts, including detached processes and those that break away from libuv's nested job.
  *
+ * A measuring stub reports what the job used over IPC as it exits. A message from the gate asks it to
+ * stop: it reports and exits at once, ending the job, since a terminated stub could report nothing.
+ *
  * The stub waits out console signals, which reach the command directly, so the command's own
  * handling runs. It exits with the command's status, or 127 when the command cannot start, as a
  * shell would, and 128 plus the signal's number for a command a signal stopped. If job setup fails
@@ -69,6 +72,7 @@ export const STUB = [
 	"  }",
 	"}",
 	"for (const name of ['SIGINT', 'SIGBREAK', 'SIGHUP']) process.on(name, () => {});",
+	"if (sample && process.send) process.on('message', () => process.send(sample(), () => process.exit(143)));",
 	"const child = spawn(file, args, { stdio: 'inherit' });",
 	"child.once('error', (error) => {",
 	"  process.stderr.write('quest gate: ' + error.message + String.fromCharCode(10));",
