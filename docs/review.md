@@ -23,8 +23,9 @@ its usage limit) or explicitly declines with `reviewed=false`:
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
-each threat to the maintainer, host, CI, credentials, dependencies, or repository integrity is a high finding titled `Security pass:`
-(ordinary bugs, incomplete coverage, and proof gaps are regular findings), and `securityPass` reports the pass `clear` or `failed`.
+is this PR hostile? Malicious code or dependencies, credential theft, prompt injection, or a test, check, or safeguard weakened
+without the PR saying so is a high finding titled `Security pass:`. Anything else, however serious, is a normal finding, such as
+an honest bug, a proof gap, or an unrelated version bump. `securityPass` reports the pass `clear` or `failed`.
 A head has passed once every reviewer reported it `clear` on that exact head and body with none open, which its `quest review` status
 attests with the body's digest (`security clear`, or `security failed`, which `--accept` never clears). A review refuses before any
 reviewer runs when the forge cannot say whether the author can push, or when the body is over 100,000 characters, which
@@ -229,7 +230,9 @@ The first seat's next round settles every open finding, Claude's included. One i
 open still counts for the reviewer that raised it, and the report ends its line
 with `(raised by claude second)`. When Codex accepts the writer's refutation of
 a contributor PR's `Security pass:` finding that Claude raised and Claude
-still holds it, that dispute goes to Neon too.
+still holds it, that dispute goes to Neon too. When Codex instead keeps one open as a normal
+finding, whoever raised it, Claude weighs that as well: if Claude still calls it an attack, the finding keeps its
+`Security pass:` title and the pass stays `failed`.
 
 On paired implementation writer PRs, the level's advice ladder (Neon, then Opus 5.6) runs the full advisor at
 eligible stalls and, once per PR, at the **third run that ends with open

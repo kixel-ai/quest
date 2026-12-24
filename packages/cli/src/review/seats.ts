@@ -131,23 +131,30 @@ interface Second {
 /** Whether the second seat raised `finding`, which the first's round only settles. */
 const raisedSecond = (finding: Finding) => finding.raised?.seat !== undefined;
 
+/** Whether `round` carries the `Security pass:` finding `each` on without that label. */
+const unlabels = (round: Round, each: Settled) =>
+	securityFinding(each.title) &&
+	round.findings.some((finding) => finding.carries === each.number && !securityFinding(finding.title));
+
 /**
- * What the second seat's reviewer judges after the first's round: the first's own open findings, and the refutations
- * of its own to weigh.
+ * What the second seat's reviewer judges after the first's round: the first's own open findings, the refutations of
+ * its own to weigh, and whether a `Security pass:` finding the first carried on without that label keeps it.
  */
 function judgedAfter({ round }: Seated, contributor: boolean): Judged[] {
 	// A repeated round raised nothing here.
 	if (round.unchanged) return [];
-	// No other check stands between a contributor and a refuted threat.
+	// No other check stands between a contributor and a refuted threat, or one no longer called a threat.
 	const reopenable = (each: Settled) =>
-		contributor && each.disposition === "refuted" && raisedSecond(each) && securityFinding(each.title);
+		each.disposition === "refuted" && raisedSecond(each) && securityFinding(each.title);
 	return [
 		...openIndexed(round)
 			.filter(({ finding }) => !raisedSecond(finding))
 			.map(({ index, finding }) => ({ id: findingId(0, index), finding })),
-		...(round.earlier?.findings ?? [])
-			.filter(reopenable)
-			.map((each) => ({ id: `S${each.number}`, finding: each, refuted: each.reason })),
+		...(contributor ? (round.earlier?.findings ?? []) : []).flatMap((each): Judged[] => {
+			const threat = { id: `S${each.number}`, finding: each };
+			if (unlabels(round, each)) return [{ ...threat, unlabeled: each.reason }];
+			return reopenable(each) ? [{ ...threat, refuted: each.reason }] : [];
+		}),
 	];
 }
 
@@ -158,18 +165,30 @@ export interface Judgments extends Pick<Tiebreak, "judged"> {
 
 /**
  * The run's rounds once `second` judged `judged`, with what it disputes. A `Security pass:` finding `first` settled as
- * refuted and `second` holds is open again, in `second`'s round.
+ * refuted and `second` holds is open again, in `second`'s round, and one `first` carried on without that label keeps it.
  */
 function weigh(first: Seated, second: Seated, judged: Judged[], opens: Open[]): [Seated, Seated] {
 	const rulings = second.rulings ?? [];
 	if (rulings.length === 0) return [first, second];
 	const disputes: Dispute[] = [];
 	const reopened: Settled[] = [];
-	for (const { id, finding, refuted } of judged) {
+	const relabeled = new Map<number, Settled>();
+	for (const { id, finding, unlabeled } of judged) {
+		const { verdict, reason } = rulings.find((each) => each.id === id)!;
+		const settled = finding as Settled;
+		if (unlabeled !== undefined && verdict === "agree") relabeled.set(settled.number, { ...settled, reason });
+	}
+	const labeled = (each: Finding): Finding => {
+		const title = relabeled.get(each.carries ?? 0)?.title;
+		return title === undefined ? each : { ...each, title };
+	};
+	for (const { id, finding, refuted, unlabeled } of judged) {
+		if (unlabeled !== undefined) continue;
 		const { verdict, reason } = rulings.find((each) => each.id === id)!;
 		if (refuted === undefined) {
 			const index = first.round.findings.indexOf(finding);
-			if (verdict === "refute") disputes.push({ round: 0, index, id, finding, refutation: reason });
+			// The tiebreaker never closes a finding under its restored label.
+			if (verdict === "refute") disputes.push({ round: 0, index, id, finding: labeled(finding), refutation: reason });
 		} else if (verdict === "agree") {
 			const index = second.round.findings.length + reopened.length;
 			disputes.push({ round: 1, index, id: findingId(1, index), finding, refutation: refuted });
@@ -182,7 +201,28 @@ function weigh(first: Seated, second: Seated, judged: Judged[], opens: Open[]): 
 		judged: { harness: reviewer, model, effort, session, agreed: count("agree"), refuted: count("refute") },
 		disputes,
 	};
-	if (reopened.length === 0) return [first, { ...second, judgments }];
+	const settledBy = (seated: Seated, round: Round): Seated => ({
+		...seated,
+		round,
+		session: {
+			...seated.session,
+			last: round,
+			rounds: [...seated.session.rounds.slice(0, -1), { ...seated.session.rounds.at(-1)!, findings: round.findings }],
+		},
+	});
+	const kept =
+		relabeled.size === 0
+			? first
+			: settledBy(first, {
+					...first.round,
+					securityPass: "failed",
+					findings: first.round.findings.map(labeled),
+					earlier: {
+						...first.round.earlier!,
+						findings: first.round.earlier!.findings.map((each) => relabeled.get(each.number) ?? each),
+					},
+				});
+	if (reopened.length === 0) return [kept, { ...second, judgments }];
 	const held = [
 		...(second.session.held ?? second.round.findings.map(() => null)),
 		...reopened.map(({ number }) => copyOf(opens[number - 1]!.session, opens[number - 1]!.index)),
@@ -195,17 +235,8 @@ function weigh(first: Seated, second: Seated, judged: Judged[], opens: Open[]): 
 			...(raised && !sameSeat(raised, second.round) && { raised }),
 		})),
 	];
-	const kept = new Set(reopened.map((each) => each.number));
-	const { earlier } = first.round;
-	const settledBy = (seated: Seated, round: Round): Seated => ({
-		...seated,
-		round,
-		session: {
-			...seated.session,
-			last: round,
-			rounds: [...seated.session.rounds.slice(0, -1), { ...seated.session.rounds.at(-1)!, findings: round.findings }],
-		},
-	});
+	const reraisedNumbers = new Set(reopened.map((each) => each.number));
+	const { earlier } = kept.round;
 	const reraised = settledBy(second, {
 		...second.round,
 		findings,
@@ -213,9 +244,9 @@ function weigh(first: Seated, second: Seated, judged: Judged[], opens: Open[]): 
 		earlier: { head: earlier!.head, findings: reopened },
 	});
 	return [
-		settledBy(first, {
-			...first.round,
-			earlier: { ...earlier!, findings: earlier!.findings.filter((each) => !kept.has(each.number)) },
+		settledBy(kept, {
+			...kept.round,
+			earlier: { ...earlier!, findings: earlier!.findings.filter((each) => !reraisedNumbers.has(each.number)) },
 		}),
 		{
 			...reraised,

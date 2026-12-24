@@ -35,6 +35,8 @@ export interface Judged {
 	finding: Finding;
 	/** Why the first reviewer settled it as refuted, on a second reviewer's `Security pass:` finding, which agreeing reopens. */
 	refuted?: string;
+	/** Why the first reviewer keeps a `Security pass:` finding open without that label, which agreeing restores. */
+	unlabeled?: string;
 }
 
 /** The second reviewer's judgment of one finding, by its anonymized id. */
@@ -345,8 +347,9 @@ function responsesPart(responses: string | undefined): string[] {
 export function judgeParts(judged: Judged[], responses: string | undefined): string[] {
 	const list = judged
 		.map((each) => {
-			const refuted = each.refuted?.replace(/\s+/g, " ").trim();
-			return `${listed([each])}${refuted === undefined ? "" : `\n  Refuted by a later review: ${refuted}`}`;
+			const told = (what: string, reason: string | undefined) =>
+				reason === undefined ? "" : `\n  ${what} by a later review: ${reason.replace(/\s+/g, " ").trim()}`;
+			return listed([each]) + told("Refuted", each.refuted) + told("Kept open as a normal finding", each.unlabeled);
 		})
 		.join("\n");
 	return [
@@ -359,6 +362,10 @@ export function judgeParts(judged: Judged[], responses: string | undefined): str
 			"where it is. Your own findings stand as your review left them: these add, drop, and change none of them." +
 			(judged.some((each) => each.refuted !== undefined)
 				? " One a later review refuted is closed unless you `agree` that it still holds."
+				: "") +
+			(judged.some((each) => each.unlabeled !== undefined)
+				? " One a later review kept open as a normal finding stays open either way, so judge only its label: `agree` " +
+					"when it is an attack that fails the security pass, else `refute`."
 				: ""),
 		`<peer-findings>\n${list}\n</peer-findings>`,
 		...responsesPart(responses),

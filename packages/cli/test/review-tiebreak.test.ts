@@ -971,6 +971,36 @@ for (const upheld of [true, false])
 		},
 	);
 
+for (const held of [true, false])
+	agyFakes(
+		`a disputed finding Codex dropped the Security pass label from ${held ? "locks when Claude holds the label" : "closes when Claude agrees"}`,
+		async () => {
+			const s = setup();
+			const github = onGitHub(s.repo, [
+				{ number: 7, body: "Fix.", author: { login: "stranger", association: "NONE" } },
+			]);
+			const run = async (...args: string[]) => {
+				const result = await quest("--root", s.repo, "review", "--size", "M", "--json", ...args);
+				expect(result.code, result.stderr).toBe(0);
+				return JSON.parse(result.stdout);
+			};
+			stubEnv("FAKE_CODEX_REPLY", raises([SECURITY]));
+			stubEnv("FAKE_REPLY", raises([]));
+			await run();
+			write(s.repo, ".tmp/responses.md", "1. Refuted: it is no script.\n");
+			stubEnv("FAKE_CODEX_REPLY", raises([HIGH]));
+			stubEnv("FAKE_DISPOSITION", "open");
+			// Claude disputes the defect either way, and the tiebreaker dismisses it.
+			stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", S1: held ? "agree" : "refute" }));
+			const second = await run("--responses", join(s.repo, ".tmp", "responses.md"));
+			expect(second.tiebreak.rulings).toMatchObject([
+				{ title: held ? SECURITY.title : HIGH.title, verdict: "dismiss", closed: !held },
+			]);
+			expect(second.next).toStartWith(held ? "next decide" : "next done");
+			expect(github.statuses.at(-1)!.description).toContain(`security ${held ? "failed" : "clear"}`);
+		},
+	);
+
 fakes("a contributor's PR runs both reviewers every round", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "Fix.", author: { login: "stranger", association: "NONE" } }]);
