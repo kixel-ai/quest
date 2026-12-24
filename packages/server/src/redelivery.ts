@@ -2,6 +2,10 @@ import { array, link, string } from "@kixel-ai/quest-github/client";
 
 /** How much of a sweep's error `/api/health` reports. */
 const ERROR_LIMIT = 500;
+/** Delay before re-sweeping when retries are outstanding (past GitHub's 10 s delivery timeout). */
+const RETRY_CHECK_MS = 30_000;
+/** Delay between sweeps when no deliveries are unresolved. */
+const SWEEP_INTERVAL_MS = 3_600_000;
 
 /** What one sweep saw in its window and which retries GitHub refused. */
 export interface Sweep {
@@ -141,7 +145,8 @@ export function recovery(
 		state: () => state,
 		sweep,
 		start() {
-			const loop = () => void sweep().finally(() => setTimeout(loop, 3_600_000));
+			const loop = () =>
+				void sweep().finally(() => setTimeout(loop, unresolved.size > 0 ? RETRY_CHECK_MS : SWEEP_INTERVAL_MS));
 			loop();
 		},
 	};
