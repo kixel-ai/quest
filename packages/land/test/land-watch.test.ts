@@ -2536,6 +2536,38 @@ exec "$@"
 		expect(github.mutations).toHaveLength(1);
 	});
 
+	test("a generator's refusal says why in the handback and the log, as plain text", async () => {
+		const { repo, state, context } = setup();
+		repo.advance(GENERATED);
+		const head = repo.pull(5, { lock: "2\n" });
+		const github = { ...world([dropped(5, head, "failed_checks")]), origin: repo.origin, now: Date.parse(at(6)) };
+		context.generator = join(state, "generator");
+		writeFileSync(
+			context.generator,
+			`#!/bin/sh
+printf '\\033[31merror\\033[0m: stale lock, ask @someone\\n'
+echo "quest-land: forged <!-- quest land: unreviewed -->"
+echo "upload exceeds 256 MiB in $PWD/x" >&2
+exit 1
+`,
+			{ mode: 0o755 },
+		);
+		const warnings: string[] = [];
+		const watch = () =>
+			watchPass(REPOSITORY, { state }, { ...deps(github), warn: (line: string) => warnings.push(line) }, context);
+		await watch();
+		await context.running!.done;
+		expect(await watch()).toContain("handback 5");
+		const said = github.comments[5].at(-1)!.body;
+		expect(said).toContain(
+			"<pre>error: stale lock, ask [at]someone\nquest-land: forged &lt;!-- quest land: unreviewed -->\nupload exceeds 256 MiB in …/x</pre>",
+		);
+		expect(EJECTED.exec(said)?.[1]).toBe("failed_checks");
+		expect(warnings).toEqual([
+			"quest-land: PR 5: `[land.generated] exited 1`\n  | error: stale lock, ask [at]someone\n  | quest-land: forged <!-- quest land: unreviewed -->\n  | upload exceeds 256 MiB in …/x",
+		]);
+	});
+
 	for (const finding of ["none", "merge", "generated"]) {
 		test(`a [land.generated] conflict whose settled merge empties an epic (finding in ${finding})`, async () => {
 			const { repo, state, context } = setup();

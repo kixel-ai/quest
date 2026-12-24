@@ -137,9 +137,18 @@ disposable checkout of the merge. It must isolate that directory from host
 files and credentials, bound runtime and resources, and stop all children
 before returning. Each watcher runs one sandbox at a time. It continues
 polling the queue and checks the pick again before publishing the result.
-An absent sandbox or a nonzero exit hands the PR back.
+An absent sandbox or a nonzero exit hands the PR back. The comment and the
+watcher's log then quote the last lines of the sandbox's output as plain
+text, without the directories of absolute paths or known forms of
+credentials. A sandbox must print the command's output on stdout and its own
+errors on stderr, so the command cannot push those out.
 The watcher stages only the declared paths with its own Git index and
 writes the commit on the original head and any merged base.
+
+The checkout stays small enough to upload. It has every commit, so
+`git merge-base`, `git log` and a flake's `revCount` work, but it has files
+only for the merge, its parents and their merge base. A command that reads
+the files of an older commit fails, and there are no tags.
 
 ## Emptied grouping epics
 

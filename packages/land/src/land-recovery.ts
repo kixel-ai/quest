@@ -22,6 +22,7 @@ import { type Alert, type Alerts, alertBody } from "./land-alerts";
 import { IDLE_DELAY, save } from "./land-daemon";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
 import { push, remoteHead } from "./land-head";
+import { outputBlock } from "./land-output";
 import {
 	COLLECTION_ATTEMPTS,
 	carriedBy,
@@ -515,10 +516,16 @@ export async function advanceRemovals(
 						? "unanswered_signal"
 						: failure.reason;
 			const action = reason === "unreviewed" ? "/quest-review" : "/quest-iterate";
+			const output = error instanceof GenerateRefusal ? error.output : "";
+			// Each line is marked as quoted, so none can pass for the watcher's own.
+			if (error instanceof GenerateRefusal)
+				deps.warn(
+					[`quest-land: PR ${number}: ${quoted(error.message)}`, ...output.split("\n").filter(Boolean)].join("\n  | "),
+				);
 			handBack(
 				removal,
 				failure,
-				`quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with ${action} before requesting another merge.`,
+				`quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with ${action} before requesting another merge.${outputBlock(output)}`,
 				reason,
 			);
 			lines.push(`handback ${number}`);

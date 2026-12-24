@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
-import { type Generation, generatedBy, generation, regenerate } from "../src/land-generated";
+import { GenerateRefusal, type Generation, generatedBy, generation, regenerate } from "../src/land-generated";
 import { questOnPath } from "./land-shared";
 
 questOnPath();
@@ -121,5 +122,50 @@ describe("a generator sandbox", () => {
 		await expect(run(true)).rejects.toThrow("[land.generated] exited 3");
 		pass.generated.command = ["sh", "-c", "kill -TERM $$"];
 		await expect(run(true)).rejects.toThrow("[land.generated] exited SIGTERM");
+	});
+	test("uploads a bounded checkout of a repository whose history is over the sandbox's limit", async () => {
+		const root = repository();
+		commit(root, { blob: randomBytes(1 << 20).toString("base64") });
+		commit(root, { blob: null, "quest.toml": MANIFEST(REGENERATE), lock: "1\n", "nix/hash": "1\n" });
+		const fork = commit(root, { lock: "2\n" });
+		git(root, "switch", "-q", "-c", "pr");
+		commit(root, { "pr.txt": "1\n" });
+		const head = commit(root, { lock: "3\n", "nix/hash": "3\n" });
+		git(root, "switch", "-q", "main");
+		commit(root, { "other.txt": "1\n" });
+		const base = commit(root, { "nix/hash": "base\n" });
+		const pass = generation(root, head, base) as Generation;
+		// What a generator reads to keep a pull request's own choice: both sides and their fork. The history is whole.
+		pass.generated.command[2] = [
+			"set -e",
+			`test "$(git log -1 --format=%P)" = "${head} ${base}"`,
+			`test "$(git merge-base HEAD^1 HEAD^2)" = ${fork}`,
+			`test "$(git show ${fork}:lock) $(git show HEAD^1:lock) $(git show HEAD^2:lock)" = "2 3 2"`,
+			`test "$(git rev-list --count HEAD)" = ${git(root, "rev-list", "--count", pass.merge)}`,
+			"git reset -q --hard",
+			'test -z "$(git status --porcelain)"',
+			"cat lock > nix/hash",
+		].join("\n");
+		// The host's client refuses a `.git` whose tar is over its limit before it starts a sandbox.
+		const limited = join(tempDir(), "limited");
+		writeFileSync(
+			limited,
+			'#!/bin/sh\n[ "$(tar -cf - .git | wc -c)" -le 524288 ] || { echo "upload exceeds 512 KiB" >&2; exit 1; }\nexec "$@"\n',
+			{ mode: 0o755 },
+		);
+		const sha = (await regenerate(root, tempDir(), 1, pass, limited, true))!;
+		expect(git(root, "show", `${sha}:nix/hash`)).toBe("3");
+	});
+	test("a refusal keeps the end of both streams, and the command cannot flood out the sandbox's own", async () => {
+		const { root, head, base } = history();
+		const pass = generation(root, head, base) as Generation;
+		pass.generated.command = ["sh", "-c", "yes noise | head -n 200000; echo last line; exit 3"];
+		const refusing = join(tempDir(), "refusing");
+		writeFileSync(refusing, '#!/bin/sh\necho "quest land check: refused" >&2\nexec "$@"\n', { mode: 0o755 });
+		const error = await regenerate(root, tempDir(), 1, pass, refusing, true).catch((error: unknown) => error);
+		expect(error).toBeInstanceOf(GenerateRefusal);
+		const { output } = error as GenerateRefusal;
+		expect(output).toEndWith("noise\nlast line\nquest land check: refused");
+		expect(output.length).toBeLessThan(4_100);
 	});
 });

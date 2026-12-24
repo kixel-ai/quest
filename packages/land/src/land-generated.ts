@@ -7,6 +7,7 @@ import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } fr
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";
+import { plainTail, streamTail } from "./land-output";
 
 /** Reject conflicts that Git cannot attribute to a declared path. */
 function unlistedConflict(output: string): string | undefined {
@@ -94,6 +95,28 @@ export function generation(root: string, head: string, base: string): Generation
 	return { generated, merge: merged.head, parents: [head, base], emptied: merged.emptied };
 }
 
+/**
+ * Check out `merge` in the new repository `checkout`, for a sandbox that takes only a bounded upload. It holds every
+ * commit, so `git merge-base`, `git log` and a flake's `revCount` answer as in a full clone, but the files of only the
+ * merge, its parents and their merge bases: reading an older commit's files fails rather than answering wrong.
+ */
+function checkOut(root: string, checkout: string, merge: string): void {
+	git(root, ["init", "--quiet", checkout]);
+	const [, ...parents] = git(root, ["rev-list", "--parents", "-n", "1", merge]).split(" ");
+	const forks = parents.length > 1 ? tryGit(root, ["merge-base", "--octopus", "--all", ...parents]) : undefined;
+	// Status 1 is unrelated parents, which have no merge base.
+	if (forks && forks.status !== 0 && forks.status !== 1)
+		throw new Error(`git merge-base failed: ${forks.stderr.trim()}`);
+	const whole = [merge, ...parents, ...(forks?.stdout.split("\n").filter(Boolean) ?? [])];
+	const pack = (input: string[], ...filter: string[]) =>
+		git(root, ["pack-objects", "--quiet", "--revs", ...filter, join(checkout, ".git", "objects", "pack", "pack")], {
+			input: `${input.join("\n")}\n`,
+		});
+	pack([merge], "--filter=tree:0");
+	pack(whole.map((commit) => `${commit}^{tree}`));
+	git(checkout, ["checkout", "--quiet", "--detach", merge]);
+}
+
 /** Run the base's generator via the host sandbox and publish only its declared paths, using a private index. */
 export async function regenerate(
 	root: string,
@@ -106,23 +129,18 @@ export async function regenerate(
 	const dir = mkdtempSync(join(state, "generate-"));
 	try {
 		const checkout = join(dir, "checkout");
-		git(root, ["init", "--quiet", checkout]);
-		git(checkout, ["fetch", "--quiet", "--no-tags", root, pass.merge]);
-		git(checkout, ["checkout", "--quiet", "--detach", pass.merge]);
-		// Bun can emit node:child_process's close before spawn returns, so await Bun's retained exit instead, discarding
-		// the output unread.
+		checkOut(root, checkout, pass.merge);
+		// Bun can emit node:child_process's close before spawn returns, so await Bun's retained exit instead.
 		const child = spawnPiped([sandbox, ...pass.generated.command], {
 			cwd: checkout,
 			env: commandEnvironment(),
 			stdin: "ignore",
 			detached: false,
 		});
-		const [code] = await Promise.all([
-			child.exited,
-			child.stdout.pipeTo(new WritableStream()),
-			child.stderr.pipeTo(new WritableStream()),
-		]);
-		if (code !== 0) throw new GenerateRefusal(`[land.generated] exited ${child.signalCode ?? code}`);
+		const [code, ...tails] = await Promise.all([child.exited, streamTail(child.stdout), streamTail(child.stderr)]);
+		// Each stream keeps its own share: the sandbox's own refusal is on stderr, which the command cannot flood out.
+		const output = tails.map(plainTail).filter(Boolean).join("\n");
+		if (code !== 0) throw new GenerateRefusal(`[land.generated] exited ${child.signalCode ?? code}`, output);
 		// Never use the sandbox's Git metadata, objects, index or config. Preserve the trusted merge outside declared paths.
 		const index = (...args: string[]) =>
 			git(root, ["--literal-pathspecs", `--work-tree=${checkout}`, ...args], {
@@ -152,7 +170,7 @@ export async function regenerate(
 			const path = changed[at + 1]!;
 
 			if (!isGenerated(pass.generated, path) || from === "160000" || to === "160000")
-				throw new GenerateRefusal(`unexpected generated change at ${path}`);
+				throw new GenerateRefusal(`unexpected generated change at ${path}`, output);
 		}
 		const head = git(root, ["commit-tree", tree, ...pass.parents.flatMap((parent) => ["-p", parent])], {
 			input: `quest land: regenerate ${pass.generated.paths.join(", ")}\n`,
@@ -164,7 +182,15 @@ export async function regenerate(
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
-export class GenerateRefusal extends Error {}
+export class GenerateRefusal extends Error {
+	constructor(
+		message: string,
+		/** The end of what the generator and its sandbox printed, as {@link plainTail} leaves it. */
+		readonly output = "",
+	) {
+		super(message);
+	}
+}
 
 const recordPath = (state: string, number: number, head: string) => join(state, `generated-${number}-${head}.json`);
 
