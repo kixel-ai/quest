@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { redeliver } from "../src/redelivery";
+import { expect, spyOn, test } from "bun:test";
+import { recovery, redeliver } from "../src/redelivery";
 
 const AT = "2026-12-08T15:00:00Z";
 
@@ -28,5 +28,73 @@ test("redeliver rejects non-integer, string, zero, and negative delivery IDs", a
 		await expect(
 			redeliver(async () => new Response(body, { headers: { "content-type": "application/json" } }), 0),
 		).rejects.toThrow("invalid delivery id");
+	}
+});
+
+test("start follows up an unresolved or failed sweep in 30 s, doubling to hourly while it lasts", async () => {
+	let clock = Date.parse(AT);
+	let id = 1;
+	let listing = 200;
+	let retried = "OK";
+	const attempts: { guid: string; id: number; status: string; delivered_at: string }[] = [];
+	const deliver = (guid: string, status: string) =>
+		attempts.unshift({ guid, id: id++, status, delivered_at: new Date(clock).toISOString() });
+	const sweeps = recovery(
+		async (path, method) => {
+			if (method === "GET") return listing === 200 ? Response.json(attempts) : new Response(null, { status: listing });
+			const retry = attempts.find((attempt) => path === `/app/hook/deliveries/${attempt.id}/attempts`);
+			if (!retry) throw new Error(`unknown delivery ${path}`);
+			deliver(retry.guid, retried);
+			return new Response(null, { status: 202 });
+		},
+		() => clock,
+	);
+
+	const timers = spyOn(globalThis, "setTimeout");
+	let sweep = sweeps.start;
+	/** Run the next `count` sweeps, returning the seconds waited after each. */
+	const waits = async (count: number) => {
+		const seconds: number[] = [];
+		while (seconds.length < count) {
+			const armed = Promise.withResolvers<{ run: () => void; ms: number }>();
+			timers.mockImplementation(((run: () => void, ms: number) =>
+				armed.resolve({ run, ms })) as unknown as typeof setTimeout);
+			sweep();
+			const { run, ms } = await armed.promise;
+			sweep = () => {
+				clock += ms;
+				run();
+			};
+			seconds.push(ms / 1000);
+		}
+		return seconds;
+	};
+	try {
+		// A restart dropped one delivery and its retry succeeds: the follow-up confirms it.
+		deliver("dropped", "Invalid HTTP Response: 502");
+		expect(await waits(2)).toEqual([30, 3600]);
+		expect(sweeps.state()).toMatchObject({ status: "ok", unresolved: [] });
+
+		// One the server always rejects backs off, however long it lasts.
+		retried = "Invalid HTTP Response: 500";
+		deliver("rejected", retried);
+		expect(await waits(9)).toEqual([30, 60, 120, 240, 480, 960, 1920, 3600, 3600]);
+		expect(sweeps.state()).toMatchObject({ status: "ok", unresolved: ["rejected"] });
+
+		// Once it succeeds, another failure starts over.
+		deliver("rejected", "OK");
+		expect(await waits(1)).toEqual([3600]);
+		retried = "OK";
+		deliver("later", "Invalid HTTP Response: 502");
+		expect(await waits(2)).toEqual([30, 3600]);
+
+		// So does a listing GitHub fails.
+		listing = 502;
+		expect(await waits(3)).toEqual([30, 60, 120]);
+		expect(sweeps.state()).toMatchObject({ status: "error", failures: 3 });
+		listing = 200;
+		expect(await waits(1)).toEqual([3600]);
+	} finally {
+		timers.mockRestore();
 	}
 });

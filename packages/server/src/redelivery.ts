@@ -2,6 +2,10 @@ import { array, link, string } from "@kixel-ai/quest-github/client";
 
 /** How much of a sweep's error `/api/health` reports. */
 const ERROR_LIMIT = 500;
+/** The first wait after a sweep fails or leaves a delivery unresolved, past GitHub's 10 s delivery timeout. */
+const RETRY_CHECK_MS = 30_000;
+/** The wait between sweeps once nothing is unresolved, and the longest one while something is. */
+const SWEEP_INTERVAL_MS = 3_600_000;
 
 /** What one sweep saw in its window and which retries GitHub refused. */
 export interface Sweep {
@@ -97,7 +101,10 @@ export interface Recovery {
 	state(): RedeliveryState;
 	/** Run one sweep now, recording its outcome. */
 	sweep(): Promise<void>;
-	/** Sweep the retained history now and the elapsed window each hour thereafter. */
+	/**
+	 * Sweep the retained history now and the elapsed window each hour thereafter. A sweep that fails or leaves a GUID
+	 * unresolved is followed up after 30 s, doubling up to the hour while that lasts.
+	 */
 	start(): void;
 }
 
@@ -141,8 +148,17 @@ export function recovery(
 		state: () => state,
 		sweep,
 		start() {
-			const loop = () => void sweep().finally(() => setTimeout(loop, 3_600_000));
-			loop();
+			let delay = SWEEP_INTERVAL_MS;
+			const loop = async () => {
+				const before = [...unresolved];
+				await sweep();
+				// Each follow-up retries every failed GUID again, and after a refused retry relists the same window.
+				const stuck = failures > 1 || before.some((guid) => unresolved.has(guid));
+				if (failures === 0 && unresolved.size === 0) delay = SWEEP_INTERVAL_MS;
+				else delay = stuck ? Math.min(delay * 2, SWEEP_INTERVAL_MS) : RETRY_CHECK_MS;
+				setTimeout(loop, delay);
+			};
+			void loop();
 		},
 	};
 }
