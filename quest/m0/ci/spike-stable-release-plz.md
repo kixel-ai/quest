@@ -5,7 +5,7 @@
 Validate the uniform `main` + `stable` promotion, backport, and stock `release-plz` release workflow end-to-end on `kixel-ai/rind` before rolling it out across all 8 repositories:
 
 1. A passing coalesced nightly on `main` refreshes one open `main -> stable` Promotion PR with zero version bumps, whose body previews each crate's next version with breaking bumps marked (always requiring manual maintainer merge and hitting the remote task cache on `stable`'s merge queue).
-2. A scheduled publish on `stable` (every 6 hours plus `workflow_dispatch`) runs stock upstream `release-plz` with warm `mbx` and no Release PR: it pushes `release-plz update`'s bump commit directly to `stable` through the release App's bypass and publishes, breaking bumps included, without re-running the release matrix `stable` already passed.
+2. A scheduled publish on `stable` (daily plus `workflow_dispatch`) runs stock upstream `release-plz` with warm `mbx` and no Release PR: it pushes `release-plz update`'s bump commit directly to `stable` through the release App's bypass and publishes, breaking bumps included, without re-running the release matrix `stable` already passed.
 3. A manual cherry-pick backport onto `stable` ships a patch past breaking `main` slop, with `cargo-semver-checks` denying accidental API breaks.
 4. An automated low-risk `stable -> main` merge PR (from a bot-owned `quest-sync/stable-to-main` branch pinned to `stable`, merge commit, triggered only on a non-empty tree diff so empty merge-commit loops cannot occur, with deterministic release repairs only on that bot branch) syncs published versions and `CHANGELOG.md` back to `main`.
 
@@ -21,7 +21,7 @@ Decided 2026-12-01 (maintainer, `/quest-plan` of the release and nightly CI rede
 - ✅ Every `main -> stable` promotion requires a manual maintainer merge; `main` is the dev/slop playground and never auto-promotes.
 - ✅ Automated low-risk `stable -> main` merge PR (merge commit, never squashed) with deterministic back-sync replaces manual `--admin` back-merges (rejected: manual `stable -> main` merges before every cut).
 
-Decided 2026-12-04 (maintainer, `/quest-plan` of scheduled releases; see [the shared contract](/quest/m0/ci/release-check-target.md)): ✅ a scheduled direct publish every 6 hours, breaking bumps included, replaces the `release-plz` Release PR and its bump-only fast path, and the Promotion PR's version preview is required (rejected: a gated Release PR for breaking bumps; publishing on every `stable` advance).
+Decided 2026-12-04 (maintainer, `/quest-plan` of scheduled releases; see [the shared contract](/quest/m0/ci/release-check-target.md)): ✅ a scheduled direct publish (daily since 2026-12-23), breaking bumps included, replaces the `release-plz` Release PR and its bump-only fast path, and the Promotion PR's version preview is required (rejected: a gated Release PR for breaking bumps; publishing on every `stable` advance).
 
 Implementation notes:
 
