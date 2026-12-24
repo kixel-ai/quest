@@ -74,13 +74,14 @@ export async function flush(
 	deps: FlushDependencies,
 	log: (line: string) => void,
 	backfill?: Backfill,
+	once = false,
 ): Promise<boolean> {
 	try {
 		mkdirSync(join(stateDirectory(deps.env), "pending"), {
 			recursive: true,
 			mode: 0o700,
 		});
-		if (!backfill) return await run(deps, log);
+		if (!backfill) return await run(deps, log, once);
 		mkdirSync(flushDirectory(deps.env), { recursive: true, mode: 0o700 });
 		const ok = await lockedPass(deps, log, backfill);
 		if (existsSync(flushRequest(deps.env))) backfill.followUp();
@@ -94,7 +95,7 @@ export async function flush(
 	}
 }
 
-async function run(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
+async function run(deps: FlushDependencies, log: (line: string) => void, once = false): Promise<boolean> {
 	const dir = flushDirectory(deps.env);
 	requestFlush(deps.env);
 	let ok = true;
@@ -108,15 +109,21 @@ async function run(deps: FlushDependencies, log: (line: string) => void): Promis
 			for (let at = nextPass(deps); at !== null; at = nextPass(deps)) {
 				const now = deps.now();
 				if (at > now) {
+					if (once) {
+						log(`next pass is not due until ${new Date(at).toISOString()}`);
+						return ok;
+					}
 					log(`waiting until ${new Date(at).toISOString()} for the next pass`);
 					await deps.sleep(at - now);
 					continue;
 				}
 				ok = (await lockedPass(deps, log)) && ok;
+				if (once) return ok;
 			}
 		} finally {
 			await release();
 		}
+		if (once) return ok;
 		// A request made after the last check found the lock still held, so it is this flush's to take up.
 		if (!existsSync(flushRequest(deps.env))) return ok;
 	}

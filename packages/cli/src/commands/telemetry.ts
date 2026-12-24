@@ -204,7 +204,20 @@ export function registerRecords(cli: Cli): void {
 			},
 		)
 		.option("--dry-run", "With --resend-missing, print what it would send, and queue and send nothing")
-		.action((options: { repriceIncomplete?: boolean; since?: number; resendMissing?: string[]; dryRun?: boolean }) => {
+		.option("--once", "Run at most one due pass and return without waiting for the next interval")
+		.action(
+			(options: {
+				repriceIncomplete?: boolean;
+				since?: number;
+				resendMissing?: string[];
+				dryRun?: boolean;
+				once?: boolean;
+			}) => {
+				if (
+					options.once &&
+					(options.repriceIncomplete || options.resendMissing || options.since !== undefined || options.dryRun)
+				)
+					throw new UsageError("--once cannot be combined with backfill flags");
 			if (options.repriceIncomplete && options.resendMissing)
 				throw new UsageError("--reprice-incomplete and --resend-missing are separate backfills; run one at a time");
 			if (options.since !== undefined && !options.repriceIncomplete && !options.resendMissing)
@@ -241,7 +254,7 @@ export function registerRecords(cli: Cli): void {
 			const backfill = options.repriceIncomplete
 				? { reprice: { since: options.since ?? null }, followUp: flushRecords }
 				: resend && { resend, followUp: flushRecords };
-			settle(flush(deps, log, backfill), (ok) => (ok ? 0 : 1));
+			settle(flush(deps, log, backfill, options.once), (ok) => (ok ? 0 : 1));
 		});
 	recordsCommand
 		.command("install")
