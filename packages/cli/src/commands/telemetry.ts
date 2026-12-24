@@ -27,7 +27,7 @@ import { implementerLine, invokingSession, sessionWriter } from "../telemetry/im
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
 import { resendLines, resendMissing } from "../telemetry/resend";
 import { type RouteOptions, routeCommand, routeOptions } from "../telemetry/route-command";
-import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
+import { BACKOFF_START, background, parseInstant, reportIncident, requestFlush } from "../telemetry/send";
 import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, PR_ARGUMENT, UsageError } from "./cli";
@@ -204,7 +204,25 @@ export function registerRecords(cli: Cli): void {
 			},
 		)
 		.option("--dry-run", "With --resend-missing, print what it would send, and queue and send nothing")
-		.action((options: { repriceIncomplete?: boolean; since?: number; resendMissing?: string[]; dryRun?: boolean }) => {
+		.option("--detach", "Request a flush and start the background scheduler, returning at once")
+		.action(
+			(options: {
+				repriceIncomplete?: boolean;
+				since?: number;
+				resendMissing?: string[];
+				dryRun?: boolean;
+				detach?: boolean;
+			}) => {
+				if (
+					options.detach &&
+					(options.repriceIncomplete || options.resendMissing || options.since !== undefined || options.dryRun)
+				)
+					throw new UsageError("--detach cannot be combined with backfill flags");
+				if (options.detach) {
+					requestFlush(process.env);
+					flushRecords();
+					return;
+				}
 			if (options.repriceIncomplete && options.resendMissing)
 				throw new UsageError("--reprice-incomplete and --resend-missing are separate backfills; run one at a time");
 			if (options.since !== undefined && !options.repriceIncomplete && !options.resendMissing)
