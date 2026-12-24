@@ -54,7 +54,7 @@ const RECENT_HOURS = 6;
 export const MIN_LOOKUPS = 50;
 /** A recent hit rate below this fraction of its baseline is a sharp drop. */
 export const DROP_RATIO = 0.5;
-/** One-sided binomial p-value threshold below which a cache hit-rate drop degrades health. */
+/** A sharp drop at least this likely by chance at the baseline rate is noise. Lookups cluster, so this is no exact false-alarm rate. */
 export const DROP_ALPHA = 0.01;
 /** How many unresolved delivery GUIDs the response lists; the count covers all. */
 const GUID_LIMIT = 20;
