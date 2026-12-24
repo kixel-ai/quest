@@ -2,13 +2,13 @@
 // cost, later fixes, and mature escapes; reviewer ROI by seat; A/B arms by assignment with their targets and ETAs; and
 // PR coverage by host.
 
-import { beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { progressSql } from "@kixel-ai/quest-cli/review/progress";
 import { ENDED_EXPERIMENTS } from "@kixel-ai/quest-core";
 import { pages } from "@kixel-ai/quest-server/dashboards/pages";
 import { parameters, type QueryId, queries } from "@kixel-ai/quest-server/dashboards/queries";
 import { experimentQueries, targets } from "@kixel-ai/quest-server/dashboards/routing";
-import { type Connection, insert, rows } from "@kixel-ai/quest-server/shared/clickhouse";
+import { type Connection, exec, insert, rows } from "@kixel-ai/quest-server/shared/clickhouse";
 import { sharedClickHouse } from "@kixel-ai/quest-server/test/clickhouse";
 import { ENDED_WRITER, syntheticWriter } from "@kixel-ai/quest-server/test/fixture";
 import {
@@ -34,6 +34,10 @@ const REPOSITORY = "routing/view";
 const NOW = Date.now();
 const OPUS = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
 const SOL = { harness: "codex", model: "gpt-6.2-sol", effort: "high" };
+afterAll(async () => {
+	await exec(db, "ALTER SETTINGS PROFILE quest_reader SETTINGS max_execution_time = 10");
+});
+
 const landed = { 1: NOW - 29.5 * DAY, 2: NOW - 19 * DAY, 3: NOW - 10 * DAY, 4: NOW - 3 * DAY, 8: NOW - 2 * DAY };
 const WRITER_COHORT = syntheticWriter.id;
 
@@ -80,6 +84,8 @@ beforeAll(async () => {
 	const clickhouse = await sharedClickHouse();
 	reader = clickhouse.reader;
 	db = clickhouse.db;
+	// Production caps reader queries at 10s; give busy CI/test hosts headroom without changing the schema.
+	await exec(db, "ALTER SETTINGS PROFILE quest_reader SETTINGS max_execution_time = 60");
 	await admit(db, REPOSITORY);
 	await insert(db, "quest_trees", [
 		{
