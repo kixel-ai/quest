@@ -54,6 +54,11 @@ const RECENT_HOURS = 6;
 export const MIN_LOOKUPS = 50;
 /** A recent hit rate below this fraction of its baseline is a sharp drop. */
 export const DROP_RATIO = 0.5;
+/**
+ * Percentage-point fall a sharp drop also needs, so a baseline near zero never degrades on an ordinary run of misses.
+ * Over the 16 days to 2026-12-24 it dropped all 6 false remote episodes (3 points) and kept all 6 host ones (at least 14).
+ */
+export const DROP_MIN_DELTA = 0.1;
 /** How many unresolved delivery GUIDs the response lists; the count covers all. */
 const GUID_LIMIT = 20;
 
@@ -663,7 +668,7 @@ function compare(row: { recent_lookups: string; recent_hits: string; base_lookup
 	const recent = rate(Number(row.recent_lookups), Number(row.recent_hits));
 	const baseline = rate(Number(row.base_lookups), Number(row.base_hits));
 	const sampled = recent.lookups >= MIN_LOOKUPS && baseline.lookups >= MIN_LOOKUPS;
-	const ok = !sampled || recent.rate! >= baseline.rate! * DROP_RATIO;
+	const ok = !sampled || recent.rate! >= baseline.rate! * DROP_RATIO || baseline.rate! - recent.rate! < DROP_MIN_DELTA;
 	return { recent, baseline, sampled, ok };
 }
 

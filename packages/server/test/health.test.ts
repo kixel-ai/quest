@@ -466,9 +466,9 @@ test("the queue threshold applies to time in state, independently of the heartbe
 	expect((await check(now + 1)).status).toBe(503);
 });
 
-test("a sharp cache hit-rate drop degrades only above the minimum lookup floor", async () => {
+test("a sharp cache hit-rate drop degrades only when sampled enough and large", async () => {
 	const hour = (ago: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - ago).toISOString();
-	const fill = async (remote: [number, number], host: [number, number]) => {
+	const fill = async (remote: [number, number], host: [number, number], base: [number, number] = [100, 90]) => {
 		await exec(db, "TRUNCATE TABLE task_cache_events");
 		await exec(db, "TRUNCATE TABLE cache_savings");
 		await insert(db, "task_cache_events", [
@@ -477,9 +477,9 @@ test("a sharp cache hit-rate drop degrades only above the minimum lookup floor",
 				repository: "r",
 				task: "t",
 				authenticated: true,
-				requests: 100,
-				lookups: 100,
-				hits: 90,
+				requests: base[0],
+				lookups: base[0],
+				hits: base[1],
 			},
 			{
 				hour: hour(HOUR),
@@ -553,6 +553,20 @@ test("a sharp cache hit-rate drop degrades only above the minimum lookup floor",
 		remote: { ok: true },
 		host: { ok: false },
 	});
+
+	// A near-zero baseline: an ordinary run of misses is not a drop.
+	const lowBaseline = await fill([61, 0], [100, 75], [640, 18]);
+	expect(lowBaseline.status).toBe(200);
+	expect(lowBaseline.caches).toMatchObject({ ok: true, remote: { ok: true, sampled: true } });
+
+	// However many lookups miss, a drop under ten points is too small to degrade.
+	expect((await fill([5000, 0], [100, 75], [100, 9])).caches).toMatchObject({ remote: { ok: true } });
+	expect((await fill([5000, 0], [100, 75], [100, 11])).caches).toMatchObject({ remote: { ok: false } });
+
+	// The host rate more than halving over thousands of lookups still degrades.
+	const largeDrop = await fill([100, 85], [7000, 2000]);
+	expect(largeDrop.status).toBe(503);
+	expect(largeDrop.caches).toMatchObject({ remote: { ok: true }, host: { ok: false } });
 
 	// A quiet night: every lookup missed, but too few to count.
 	const quiet = await fill([MIN_LOOKUPS - 1, 0], [MIN_LOOKUPS - 1, 0]);
