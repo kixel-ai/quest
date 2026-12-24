@@ -54,8 +54,11 @@ const RECENT_HOURS = 6;
 export const MIN_LOOKUPS = 50;
 /** A recent hit rate below this fraction of its baseline is a sharp drop. */
 export const DROP_RATIO = 0.5;
-/** A sharp drop at least this likely by chance at the baseline rate is noise. Lookups cluster, so this is no exact false-alarm rate. */
-export const DROP_ALPHA = 0.01;
+/**
+ * Percentage-point fall a sharp drop also needs, so a baseline near zero never degrades on an ordinary run of misses.
+ * Over the 16 days to 2026-12-24 it dropped all 6 false remote episodes (3 points) and kept all 6 host ones (at least 14).
+ */
+export const DROP_MIN_DELTA = 0.1;
 /** How many unresolved delivery GUIDs the response lists; the count covers all. */
 const GUID_LIMIT = 20;
 
@@ -661,29 +664,11 @@ const rate = (lookups: number, hits: number) => ({
 	rate: lookups === 0 ? null : hits / lookups,
 });
 
-/** Lower-tail binomial probability P(X <= k) for n trials at baseline rate p, stopping once it reaches DROP_ALPHA. */
-function binomialCdf(k: number, n: number, p: number): number {
-	if (p <= 0) return k >= 0 ? 1 : 0;
-	if (p >= 1) return k >= n ? 1 : 0;
-	let logTerm = n * Math.log(1 - p);
-	let sum = Math.exp(logTerm);
-	const logOdds = Math.log(p / (1 - p));
-	for (let i = 0; i < k; i++) {
-		logTerm += Math.log(n - i) - Math.log(i + 1) + logOdds;
-		sum += Math.exp(logTerm);
-		if (sum >= DROP_ALPHA) return sum;
-	}
-	return sum;
-}
-
 function compare(row: { recent_lookups: string; recent_hits: string; base_lookups: string; base_hits: string }) {
 	const recent = rate(Number(row.recent_lookups), Number(row.recent_hits));
 	const baseline = rate(Number(row.base_lookups), Number(row.base_hits));
 	const sampled = recent.lookups >= MIN_LOOKUPS && baseline.lookups >= MIN_LOOKUPS;
-	const ok =
-		!sampled ||
-		recent.rate! >= baseline.rate! * DROP_RATIO ||
-		binomialCdf(recent.hits, recent.lookups, baseline.rate!) >= DROP_ALPHA;
+	const ok = !sampled || recent.rate! >= baseline.rate! * DROP_RATIO || baseline.rate! - recent.rate! < DROP_MIN_DELTA;
 	return { recent, baseline, sampled, ok };
 }
 

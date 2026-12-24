@@ -466,7 +466,7 @@ test("the queue threshold applies to time in state, independently of the heartbe
 	expect((await check(now + 1)).status).toBe(503);
 });
 
-test("a sharp cache hit-rate drop degrades only when sampled enough and improbable at its baseline", async () => {
+test("a sharp cache hit-rate drop degrades only when sampled enough and large", async () => {
 	const hour = (ago: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - ago).toISOString();
 	const fill = async (remote: [number, number], host: [number, number], base: [number, number] = [100, 90]) => {
 		await exec(db, "TRUNCATE TABLE task_cache_events");
@@ -558,6 +558,10 @@ test("a sharp cache hit-rate drop degrades only when sampled enough and improbab
 	const lowBaseline = await fill([61, 0], [100, 75], [640, 18]);
 	expect(lowBaseline.status).toBe(200);
 	expect(lowBaseline.caches).toMatchObject({ ok: true, remote: { ok: true, sampled: true } });
+
+	// However many lookups miss, a drop under ten points is too small to degrade.
+	expect((await fill([5000, 0], [100, 75], [100, 9])).caches).toMatchObject({ remote: { ok: true } });
+	expect((await fill([5000, 0], [100, 75], [100, 11])).caches).toMatchObject({ remote: { ok: false } });
 
 	// The host rate more than halving over thousands of lookups still degrades.
 	const largeDrop = await fill([100, 85], [7000, 2000]);
