@@ -747,7 +747,10 @@ export async function failingJobs(
 		const path = `/repos/${repository}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
 		for (const job of await listed(github, path, "jobs")) {
 			const conclusion = typeof job.conclusion === "string" ? job.conclusion : null;
-			if ((conclusion !== null && FAILED.includes(conclusion)) || (timedOut && job.status !== "completed"))
+			if (
+				(conclusion !== null && FAILED.includes(conclusion)) ||
+				(timedOut && conclusion === null && job.status !== "completed")
+			)
 				failed.push({ run, job });
 			else if (conclusion === "cancelled") cancelled.push({ run, job });
 		}
