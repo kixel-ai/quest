@@ -23,10 +23,9 @@ export class WaitTimeout extends Error {
 	constructor(
 		readonly cursor?: string,
 		asOf?: { forge: string; at: string },
+		what = "pull request activity",
 	) {
-		super(
-			`timed out waiting for pull request activity${asOf ? `; ${asOf.forge}'s last answer was current to ${asOf.at}` : ""}`,
-		);
+		super(`timed out waiting for ${what}${asOf ? `; ${asOf.forge}'s last answer was current to ${asOf.at}` : ""}`);
 	}
 }
 
@@ -82,6 +81,31 @@ export function waitForLanding(
 		(forge, deadline) => forge.watchLanding(prs, { deadline }),
 		false,
 	);
+}
+
+/**
+ * Hold open until `signal` aborts or `options.timeout` elapses, giving a loop a background task to mark as
+ * awaiting user action without blocking its turn. Resolves cleanly when aborted; throws `WaitTimeout` on timeout.
+ */
+export async function waitForDecisions(
+	options: Pick<WaitOptions, "timeout">,
+	clock: Clock,
+	signal?: AbortSignal,
+): Promise<void> {
+	const deadline = options.timeout === undefined ? Infinity : clock.now() + options.timeout * 1000;
+	for (;;) {
+		if (signal?.aborted) return;
+		const remaining = deadline - clock.now();
+		if (remaining <= 0) throw new WaitTimeout(undefined, undefined, "decisions");
+		try {
+			await clock.sleep(Math.min(remaining, MAX_SLEEP));
+		} catch (error) {
+			if (signal?.aborted) return;
+			throw error;
+		}
+		if (signal?.aborted) return;
+		if (clock.now() >= deadline) throw new WaitTimeout(undefined, undefined, "decisions");
+	}
 }
 
 async function pollUntil(

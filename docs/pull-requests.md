@@ -14,6 +14,7 @@ quest wait 101
 quest wait https://github.com/kixel-ai/quest/pull/101 --since 2026-10-07T12:00:00Z --timeout 1800
 quest wait 101 --since abcdef0123456789abcdef0123456789abcdef01
 quest wait --land 101 102
+quest wait --decisions
 ```
 
 Pass `--land` to watch one or more queued or auto-merging PRs in batched GraphQL
@@ -24,6 +25,13 @@ auto-merge PR not yet in the merge queue — hits a merge conflict
 (`merge_conflict`) or failing required check (`checks:failed`); `--land` prints
 one line per settled or stopped PR without a resume cursor (nothing on timeout)
 and cannot be combined with `--since`.
+
+Pass `--decisions` (with no PRs, `--land`, or `--since`) to hold open without
+GitHub access until stopped (`SIGINT`, `SIGTERM`, or `SIGHUP`, exiting 0) or
+`--timeout` elapses (exiting 3), so a coordinator loop can mark it via
+`t3_background_wait` (`needsUserAction: true`) while holding maintainer
+decisions. It is excluded from Claude Code `Stop` hooks' running-wait checks and
+writes no wait telemetry.
 
 A number uses the repository's `origin`, so it needs a checkout or `--root`
 naming one; a URL works from any directory.

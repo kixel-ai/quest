@@ -11,9 +11,10 @@ import { gitHubToken, pullRequest, readRemote, remoteRepository, requireRemote }
 import { forgetHold } from "../pr/hold-owners";
 import { currentBranch } from "../pr/landed";
 import { pullFileLines, runawayRotationLine, runawayStatusLine, statusLines, viewLines } from "../pr/status";
-import { WaitTimeout, waitForActivity, waitForLanding } from "../pr/wait";
+import { WaitTimeout, waitForActivity, waitForDecisions, waitForLanding } from "../pr/wait";
 import { envSessions, logWait, pullWaitKind } from "../pr/waits";
 import { queueMerge } from "../review/queue";
+import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
 import { runawaySessionSignal } from "../telemetry/health";
 import { positiveSeconds } from "./arguments";
@@ -32,25 +33,49 @@ export function registerWait(cli: Cli): void {
 	const { forge, outcome, print, program, root, warn } = cli;
 	program
 		.command("wait")
-		.summary("Wait for pull request activity or landing on GitHub")
+		.summary("Wait for pull request activity, landing, or held decisions")
 		.description(
 			"Wait for a review, comment, reply, reaction, push, merge, close, label change, CI result, or " +
 				"stopped landing on a pull request, polling every 5 minutes with no timeout by default. Your own " +
 				"account's thread replies, reactions, comment edits, and labels do not count, but its new comments " +
 				"and reviews do. --land instead watches queued or " +
-				"auto-merging PRs, every 2 minutes, until one merges, closes, or stops landing.\n\n" +
+				"auto-merging PRs, every 2 minutes, until one merges, closes, or stops landing. --decisions holds " +
+				"open until stopped (SIGINT, SIGTERM, or SIGHUP) with no GitHub access, so a coordinator loop can " +
+				"mark it as awaiting user action while other work runs.\n\n" +
 				"Prints a line per event: time or commit SHA, type, actor, and URL. The last line ends in a cursor " +
-				"to pass to --since on the next call, and a timeout prints only that cursor. --land prints no " +
-				"cursor, and nothing on timeout.\n\n" +
-				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for activity, 3 on timeout, 2 for invalid " +
-				"arguments, and 1 for other failures.\n\n" +
+				"to pass to --since on the next call, and a timeout prints only that cursor. --land and --decisions " +
+				"print no cursor, and nothing on timeout.\n\n" +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token (not needed for --decisions). Exits 0 on activity or " +
+				"signal stop, 3 on timeout, 2 for invalid arguments, and 1 for other failures.\n\n" +
 				`${DOCS}/pull-requests.md#wait-for-pull-request-activity`,
 		)
-		.argument("<pr...>", PR_ARGUMENT)
+		.argument("[pr...]", PR_ARGUMENT)
 		.option("--land", "Wait for queued or auto-merging PRs to merge, close, or stop landing (batched)")
+		.option("--decisions", "Hold open until stopped while maintainer decisions wait in a loop")
 		.option("--since <point>", "ISO timestamp, branch-tip SHA, or resume cursor (default: current head push time)")
 		.option("--timeout <seconds>", "Maximum wait in seconds", positiveSeconds)
-		.action((values: string[], options: { land?: boolean; since?: string; timeout?: number }) => {
+		.action((values: string[], options: { land?: boolean; decisions?: boolean; since?: string; timeout?: number }) => {
+			if (options.decisions) {
+				if (values.length > 0) throw new UsageError("--decisions takes no pull requests");
+				if (options.land) throw new UsageError("--decisions cannot be combined with --land");
+				if (options.since !== undefined) throw new UsageError("--decisions cannot be combined with --since");
+				const stop = interrupts();
+				outcome.pending = waitForDecisions(
+					options,
+					{ now: Date.now, sleep: (ms) => sleep(ms, undefined, { signal: stop.signal }) },
+					stop.signal,
+				)
+					.then(
+						() => 0,
+						(error: unknown) => {
+							warn(error instanceof Error ? error.message : String(error));
+							return error instanceof WaitTimeout ? 3 : 1;
+						},
+					)
+					.finally(() => stop.close());
+				return;
+			}
+			if (values.length === 0) throw new UsageError("pass a pull request, or --decisions");
 			if (!options.land && values.length > 1) throw new UsageError("pass --land to wait on multiple pull requests");
 			if (options.land && options.since !== undefined) throw new UsageError("--since cannot be combined with --land");
 			const prs = values.map((value) => pullRequest(value, root()));

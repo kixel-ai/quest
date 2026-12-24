@@ -1010,7 +1010,7 @@ test.each([
 	const transcript = join(tempDir(), "agent.jsonl");
 	writeFileSync(
 		transcript,
-		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c6"]
+		["b1", "b4", "b5", "b7", "b8", "b9", "b10", "c1", "c2", "c3", "c4", "c6"]
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
@@ -1042,6 +1042,7 @@ test.each([
 			wait,
 			shell("b7", "quest gate admit"),
 			shell("b8", "quest waiting"),
+			shell("b10", "bun run --silent quest wait --decisions"),
 			rooted,
 			// A quoted argument runs nothing.
 			shell("c1", "tail -F .tmp/a.log | grep 'quest wait 806'"),

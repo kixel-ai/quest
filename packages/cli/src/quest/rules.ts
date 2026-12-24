@@ -121,7 +121,12 @@ export function runningTasks(input: StopInput): string[] {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
 		const gate = calls.some((call) => call[0] === "gate" && gateBoundary(call, 1) !== null);
-		const blocking = calls.some((call) => call[0] === "wait");
+		const blocking = calls.some((call) => {
+			if (call[0] !== "wait") return false;
+			const end = call.indexOf("--");
+			const flags = end === -1 ? call.slice(1) : call.slice(1, end);
+			return !flags.includes("--decisions");
+		});
 		return gate || blocking ? [{ id: task.id, command: task.command, gate }] : [];
 	});
 	if (running.length === 0 || !usesQuest(input.cwd)) return [];

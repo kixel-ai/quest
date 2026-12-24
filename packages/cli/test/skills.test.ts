@@ -240,6 +240,13 @@ test("coordinators wait on queued PRs with quest wait --land before exiting", ()
 	expect(skill("finish")!.body).not.toContain("never the merge queue");
 });
 
+test("loops mark held decisions with quest wait --decisions and clear it on afk", () => {
+	expect(guideSections(["Questions"])).toMatch(
+		/t3_background_wait.*quest wait --decisions.*needsUserAction: true.*waiting: false/,
+	);
+	expect(skill("afk")!.body).toMatch(/Clear any running `quest wait --decisions`/);
+});
+
 test("one guide section settles PR decisions via the advisor and escalates drop, security, and Ask first", () => {
 	const locks = guideSections(["Advisor & review locks"]);
 	expect(locks).toContain("settle PR decisions with `quest advise`");

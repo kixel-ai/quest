@@ -8,7 +8,7 @@ import { GitHubForge } from "@kixel-ai/quest-github/forge";
 import { pin } from "@kixel-ai/quest-github/land";
 import { main } from "../src/main";
 import { pullRequest } from "../src/pr/github";
-import { LAND_POLL, WaitTimeout, waitForLanding } from "../src/pr/wait";
+import { LAND_POLL, WaitTimeout, waitForDecisions, waitForLanding } from "../src/pr/wait";
 import {
 	A,
 	B,
@@ -1451,4 +1451,60 @@ test("quest wait rejects multiple PRs without --land and --since with --land", a
 	const since = await run(["wait", "--land", "--since", POINT, "https://github.com/example/project/pull/1"]);
 	expect(since.code).toBe(2);
 	expect(since.err).toContain("--since");
+	const missing = await run(["wait"]);
+	expect(missing.code).toBe(2);
+	expect(missing.err).toContain("--decisions");
+	const withPr = await run(["wait", "--decisions", "https://github.com/example/project/pull/1"]);
+	expect(withPr.code).toBe(2);
+	expect(withPr.err).toContain("--decisions");
+	const withLand = await run(["wait", "--decisions", "--land"]);
+	expect(withLand.code).toBe(2);
+	expect(withLand.err).toContain("--land");
+	const withSince = await run(["wait", "--decisions", "--since", POINT]);
+	expect(withSince.code).toBe(2);
+	expect(withSince.err).toContain("--since");
+});
+
+test("waitForDecisions resolves on abort and times out cleanly with no cursor", async () => {
+	const controller = new AbortController();
+	let now = 0;
+	let sleeps = 0;
+	const aborted = waitForDecisions(
+		{},
+		{
+			now: () => now,
+			sleep: (ms) => {
+				sleeps += 1;
+				return new Promise((_resolve, reject) => {
+					controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					if (sleeps === 1) {
+						now += ms;
+						controller.abort("SIGTERM");
+					}
+				});
+			},
+		},
+		controller.signal,
+	);
+	await expect(aborted).resolves.toBeUndefined();
+	expect(sleeps).toBe(1);
+
+	let clockNow = 10_000;
+	let caught: unknown;
+	try {
+		await waitForDecisions(
+			{ timeout: 60 },
+			{
+				now: () => clockNow,
+				sleep: async (ms) => {
+					clockNow += ms;
+				},
+			},
+		);
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(WaitTimeout);
+	expect((caught as WaitTimeout).cursor).toBeUndefined();
+	expect((caught as WaitTimeout).message).toBe("timed out waiting for decisions");
 });
