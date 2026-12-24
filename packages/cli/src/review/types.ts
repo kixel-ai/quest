@@ -237,7 +237,7 @@ export interface Started {
 	role: "reviewing" | "advising";
 	/** What a reviewer's seat was routed for. */
 	routing?: Routing;
-	/** The tokens an agy session reported, counted only where token-max lists no transcript for it. */
+	/** What an agy session spent, counted only where token-max lists no transcript for it. */
 	untracked?: Untracked;
 }
 

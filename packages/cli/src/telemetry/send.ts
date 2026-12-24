@@ -66,6 +66,7 @@ import {
 	ownRepositories,
 	type Pins,
 	type Pull,
+	priceOf,
 	type Reached,
 	type Reviewed,
 	readPull,
@@ -103,7 +104,7 @@ export interface Pending {
 	reviewed?: Reviewed;
 	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
 	rules?: string;
-	/** The tokens an agy session reported, which a flush prices itself only where token-max lists no transcript for it. */
+	/** What an agy session spent, sent only where token-max lists no transcript for it. */
 	untracked?: Untracked;
 	/**
 	 * On a resend, the instant, epoch ms, its earlier upload read PRs from, so the resend reads at least as far back and
@@ -1586,8 +1587,10 @@ function remember(
 			rmSync(path, { force: true });
 			continue;
 		}
+		// Only a listed session has files. Its price outlasts the transcript, which a resend may no longer find.
+		const untracked = pending.untracked && root.files.length > 0 && { ...pending.untracked, captured: priceOf(root) };
 		writeObject(path, {
-			pending: { ...pending, read: sent.from },
+			pending: { ...pending, read: sent.from, ...(untracked && { untracked }) },
 			files: root.files,
 			waiting,
 			...(incomplete && { incomplete: sent.pricing }),

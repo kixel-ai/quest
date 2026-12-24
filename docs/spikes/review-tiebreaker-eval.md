@@ -13,7 +13,7 @@ Measured 2026-12-06 against historical Round 2+ heads saved on this host to eval
   - **Accepted (`--accept` / `/quest-advice`, 8 PRs, 11 findings):** `outside-collaborators`, `#1098`, `#1013`, `#1003` (ran Fable `/quest-advice`), `#1009`, `#1080`, `hook-nextest`, `quest/m0/high-review-status`.
   - **Later-refuted in Round 3+ (6 PRs, 12 findings: 8 refuted, 4 sibling fixed):** `#1360`, `#1260`, `#1012`, `#999`, `quest/m0/plant-instructions-audit`, `#1376`.
   - **Cleanly fixed ("no issues", 10 PRs, 17 findings):** `#1380`, `#1311`, `#1342`, `#1318`, `#1315`, `quest/m0/high-path-gates`, `#1402` (reverse direction: Claude raised 1, Codex clean), `#1436`, `#1394`, `#1015`.
-- **Pricing:** Cross-check sessions priced directly from `token-max sessions`; `agy` (`gemini-4-neon`) sessions priced with `packages/cli/src/advise.ts`'s `RATES["gemini-4-neon"]` (`$3 / $0.15 / $15` per M uncached input / cached input / output).
+- **Pricing:** Cross-check sessions priced directly from `token-max sessions`; `agy` (`gemini-4-neon`) sessions priced with the rate table `quest advise` then held (`$3 / $0.15 / $15` per M uncached input / cached input / output).
 
 ## Results (v1 baseline, 24 PRs / 40 findings)
 

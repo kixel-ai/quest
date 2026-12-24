@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { save } from "../sys/state-io";
 import { localQuotaLimit, recordObservedLimit } from "../telemetry/provider-quota";
-import type { Captured } from "./advise";
+import type { Captured } from "../telemetry/sessions";
 import type { CodexRoute } from "./codex-route";
 import {
 	ProviderRefusal,
@@ -215,23 +215,14 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 	const capture = async (session: string | undefined): Promise<Captured | undefined> => {
 		if (cli.harness !== "agy" || call.antigravityDir === undefined || session === undefined) return undefined;
 		try {
-			const { runTokenMax } = await import("../telemetry/sessions");
+			const { priceOf, runTokenMax } = await import("../telemetry/sessions");
 			const found = runTokenMax(
 				new Date((cli.now ?? Date.now)() - 24 * 60 * 60 * 1000),
 				{ harness: "agy", session },
 				{ antigravityDir: call.antigravityDir },
 			)?.filter((each) => each.id !== null);
 			const root = found?.find((each) => each.id === session);
-			return root === undefined
-				? undefined
-				: {
-						start: root.start,
-						end: root.end,
-						models: root.models,
-						cost: root.cost,
-						complete: root.complete,
-						...(root.catalogRevision !== undefined && { catalogRevision: root.catalogRevision }),
-					};
+			return root && priceOf(root);
 		} catch {
 			return undefined;
 		}

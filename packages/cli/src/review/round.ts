@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Captured } from "./advise";
+import type { Captured } from "../telemetry/sessions";
 import { ReviewFailure, ReviewLimitError, UnreviewedError } from "./errors";
 import type { ReviewHarness } from "./harness";
 import { REVIEWERS } from "./harnesses";

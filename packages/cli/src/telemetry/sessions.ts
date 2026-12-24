@@ -75,6 +75,19 @@ export interface Session {
 	files: string[];
 }
 
+/** token-max's price of a session, kept past its transcript. */
+export type Captured = Pick<Session, "start" | "end" | "models" | "cost" | "complete" | "catalogRevision">;
+
+/** The price token-max gave `session`, to keep once its transcript is gone. */
+export const priceOf = ({ start, end, models, cost, complete, catalogRevision }: Session): Captured => ({
+	start,
+	end,
+	models,
+	cost,
+	complete,
+	...(catalogRevision !== undefined && { catalogRevision }),
+});
+
 type SessionStart = Started & { copied?: true };
 
 /** Where a session started, looked up for the given host, defaulting to this host. */

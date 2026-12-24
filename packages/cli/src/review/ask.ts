@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Captured } from "./advise";
+import type { Captured } from "../telemetry/sessions";
 import {
 	ProviderRefusal,
 	ReviewDeclinedError,

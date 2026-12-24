@@ -651,6 +651,5 @@ are. Calls are kept under the clone's common Git directory in
 `quest/advise/` with their level and the models passed over, and each session is
 queued for Kixel Quest with the role
 `advising`. An `agy` session's spend is
-token-max's price for its transcript, else, where token-max lists none, the
-tokens it reported, priced at the model's API list rate, or marked incomplete
-where quest knows none. It exits 3 when no advisor could run.
+token-max's price for its transcript, read before a macOS turn's temporary home is
+removed, or marked incomplete where token-max priced none. It exits 3 when no advisor could run.

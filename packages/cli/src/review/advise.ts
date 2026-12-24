@@ -10,7 +10,7 @@ import { git } from "../sys/git";
 import { lockFile } from "../sys/lock";
 import { save } from "../sys/state-io";
 import { recorded } from "../telemetry/models-record";
-import type { Fork, Session, Spent } from "../telemetry/sessions";
+import type { Captured, Fork, Session } from "../telemetry/sessions";
 import { type Answer, ask } from "./ask";
 import { fetchBase, parseBase, sessionBranch } from "./base";
 import { ReviewInputError, type Skip, skipLine } from "./errors";
@@ -36,7 +36,7 @@ export interface Advice {
 	steps: string[];
 }
 
-/** The tokens an agy turn reported, counted only where token-max lists no transcript for its session. */
+/** What an agy turn spent, counted only where token-max lists no transcript for its session. */
 export interface Untracked {
 	model: string;
 	effort: string;
@@ -49,8 +49,6 @@ export interface Untracked {
 	/** The priced session captured from an isolated Antigravity home before cleanup. */
 	captured?: Captured;
 }
-
-export type Captured = Pick<Session, "start" | "end" | "models" | "cost" | "complete" | "catalogRevision">;
 
 /** One session an advise run started. */
 export interface AdviseSession {
@@ -87,12 +85,6 @@ interface State {
 	branch: string;
 	calls: Call[];
 }
-
-/** API list prices in USD per million tokens, for the agy turns token-max lists no transcript for. */
-export const RATES: Record<string, { input: number; cached: number; output: number }> = {
-	// Google's paid-tier standard rates, as published pricing summaries listed them on 2026-11-28.
-	"gemini-4-neon": { input: 3, cached: 0.15, output: 15 },
-};
 
 /** Another `quest advise` is running on the branch. */
 export class AdviseBusyError extends Error {}
@@ -481,7 +473,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 	return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", stop));
 }
 
-/** An agy session's tokens as the sender keeps them, zero when it reported none, which pricing marks incomplete. */
+/** An agy session's spend as the sender keeps it, with zero tokens when it reported none. */
 export const untracked = (session: AdviseSession, end: number, captured?: Untracked["captured"]): Untracked => ({
 	model: session.model,
 	effort: session.effort,
@@ -493,27 +485,9 @@ export const untracked = (session: AdviseSession, end: number, captured?: Untrac
 });
 
 /**
- * Untracked tokens priced at `RATES`, split as token-max splits them: input past the cache, and cache reads. The cost is
- * a lower bound, marked incomplete, for a model `RATES` does not list or a turn that reported no tokens.
+ * A session token-max lists no transcript for, as the sender counts it: token-max's price captured before its isolated
+ * home was removed, else the tokens its turn reported, unpriced and incomplete.
  */
-export function priced(tokens: Untracked): Spent {
-	const rate = RATES[tokens.model];
-	// A CLI that counts cached tokens apart from its input would make this negative, which no record holds.
-	const input = Math.max(0, tokens.input - tokens.cached);
-	const cost = rate ? (input * rate.input + tokens.cached * rate.cached + tokens.output * rate.output) / 1e6 : 0;
-	return {
-		model: tokens.model,
-		effort: tokens.effort,
-		input,
-		cacheWrite: 0,
-		cacheRead: tokens.cached,
-		output: tokens.output,
-		cost,
-		complete: rate !== undefined && tokens.input + tokens.output > 0,
-	};
-}
-
-/** A session token-max lists no transcript for, as the sender counts it, from the tokens its turn reported. */
 export function untrackedSession(input: {
 	harness: string;
 	session: string;
@@ -521,29 +495,26 @@ export function untrackedSession(input: {
 	start: number;
 	untracked: Untracked;
 }): Session {
-	const spent = priced(input.untracked);
-	if (input.untracked.captured) {
-		const captured = input.untracked.captured;
-		return {
-			host: null,
-			harness: input.harness,
-			id: input.session,
-			parent: null,
-			review: false,
-			cwd: input.cwd,
-			repositories: null,
-			branches: [],
-			start: captured.start,
-			end: captured.end,
-			models: captured.models,
-			cost: captured.cost,
-			complete: captured.complete,
-			...(captured.catalogRevision !== undefined && { catalogRevision: captured.catalogRevision }),
-			files: [],
-			skippedLines: 0,
-			deferredBytes: 0,
-		};
-	}
+	const { model, effort, cached, output, end, captured } = input.untracked;
+	const spent: Captured = captured ?? {
+		start: input.start,
+		end,
+		models: [
+			{
+				model,
+				effort,
+				// A CLI that counts cached tokens apart from its input would make this negative, which no record holds.
+				input: Math.max(0, input.untracked.input - cached),
+				cacheWrite: 0,
+				cacheRead: cached,
+				output,
+				cost: 0,
+				complete: false,
+			},
+		],
+		cost: 0,
+		complete: false,
+	};
 	return {
 		host: null,
 		harness: input.harness,
@@ -553,14 +524,10 @@ export function untrackedSession(input: {
 		cwd: input.cwd,
 		repositories: null,
 		branches: [],
-		start: input.start,
-		end: input.untracked.end,
-		models: [spent],
-		cost: spent.cost,
-		complete: spent.complete,
+		...spent,
+		files: [],
 		skippedLines: 0,
 		deferredBytes: 0,
-		files: [],
 	};
 }
 

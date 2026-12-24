@@ -1,6 +1,6 @@
 // What a review needs of an agent CLI, which each harness here provides.
 
-import type { Captured } from "../advise";
+import type { Captured } from "../../telemetry/sessions";
 import type { CodexRoute } from "../codex-route";
 import type { LimitKind } from "../errors";
 import type { Usage } from "../types";

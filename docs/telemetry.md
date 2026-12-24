@@ -136,10 +136,11 @@ fork's included, and sent on the fork itself for a fork's own PR, as is a sub-ag
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not (skipping only
-verified 0-token `agy` quota rejections). An `agy` session's
-queue entry also carries the tokens its turns reported, which a flush prices at the model's API list rate, marking the
-cost incomplete where quest knows none, only where token-max lists no transcript for it; token-max's record, priced from
-the whole transcript, wins, so a session never counts twice. It keeps such a session until a PR opens on its branch.
+verified 0-token `agy` quota rejections). On macOS an `agy` turn's transcript goes with its temporary home, so its
+queue entry carries token-max's price, read before that home is removed. A flush sends it only where token-max lists no
+transcript for the session, so none counts twice. The price token-max gave a session waiting for its PR is kept the same way,
+so a later resend holds it once the transcript is pruned. With neither, the record holds the tokens the turn reported at zero cost,
+marked incomplete, since only token-max prices a session. The flush keeps such a session until a PR opens on its branch.
 
 A flush checks `GET /ingest/repositories` before pricing sessions with token-max.
 It drops uncovered groups and reports each once. A transient lookup failure

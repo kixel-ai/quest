@@ -2022,7 +2022,7 @@ test("a remembered session is forgotten once its transcript is gone or unlisted,
 	expect(queue(stopped(root), env).notices).toEqual([]);
 });
 
-test("an agy advisor's session, which token-max cannot read, is priced from its queued tokens and kept for its PR", async () => {
+test("an agy advisor's session, which token-max cannot read, is sent at its captured price and kept for its PR", async () => {
 	const env = home();
 	const root = checkout();
 	const start = Date.parse("2026-11-06T10:00:00Z");
@@ -2033,6 +2033,24 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 		cached: 400,
 		output: 90,
 		end: start + 60_000,
+		captured: {
+			start,
+			end: start + 60_000,
+			models: [
+				{
+					model: "gemini-4-neon",
+					effort: "high",
+					input: 600,
+					cacheWrite: 0,
+					cacheRead: 400,
+					output: 90,
+					cost: 3,
+					complete: true,
+				},
+			],
+			cost: 3,
+			complete: true,
+		},
 	};
 	const advising = (session: string, pull: string | null, branch: string) =>
 		queue({ harness: "agy", session, cwd: root, start, pull, branch, role: "advising", untracked }, env);
@@ -2048,7 +2066,7 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 		["agy", "early", [], "advising", 400],
 		["agy", "on-pr", [7], "advising", 400],
 	]);
-	expect(records[1]!.models[0]!.cost).toBeCloseTo((600 * 3 + 400 * 0.15 + 90 * 15) / 1e6);
+	expect(records[1]!.cost).toBe(3);
 	expect(records[1]!.complete).toBe(true);
 	// With no transcript to prune, it waits for a PR on its branch through later passes.
 	expect(remembered(env)).toEqual(["early"]);
@@ -2065,7 +2083,35 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 	]);
 });
 
-test("an Antigravity conversation its hooks kept is sent on its PR from token-max's record, never its queued tokens too", async () => {
+test("an agy advisor's token-max price outlasts its transcript when its PR opens later", async () => {
+	const env = home();
+	const root = checkout();
+	const start = Date.parse("2026-11-06T10:00:00Z");
+	const untracked = {
+		model: "gemini-4-neon",
+		effort: "high",
+		input: 1000,
+		cached: 400,
+		output: 90,
+		end: start + 60_000,
+	};
+	queue(
+		{ harness: "agy", session: "c1", cwd: root, start, pull: null, branch: "fix/x", role: "advising", untracked },
+		env,
+	);
+	const listed = session("c1", "fix/x", { harness: "agy", cwd: root, cost: 7, files: [join(root, "pruned.jsonl")] });
+	await sendPass(sender(env, 200, [listed]).deps);
+	// Its transcript is pruned before its PR opens, so token-max lists it no more.
+	const s2 = later(env, root, "s2");
+	const pr = opened(9, "fix/x", "2026-11-06T13:30:00Z");
+	await sendPass(sender(env, 200, [s2], () => {}, [pr]).deps);
+	const resend = sender(env, 200, [s2], () => {}, [pr]);
+	await sendPass(resend.deps);
+	const records = parseUpload(resend.uploads[0]!.body).records;
+	expect(records.map((r) => [r.session, r.pulls, r.cost, r.complete])).toEqual([["c1", [9], 7, true]]);
+});
+
+test("an Antigravity conversation its hooks kept is sent on its PR from token-max's record, never its captured price too", async () => {
 	const env = home();
 	const root = checkout();
 	execFileSync("git", [
@@ -2109,7 +2155,7 @@ test("an Antigravity conversation its hooks kept is sent on its PR from token-ma
 		passed: [],
 	};
 	saveRouting(env, "agy", "c1", routing);
-	// `quest advise` queued the same conversation with the tokens its turn reported, which token-max's record outranks.
+	// `quest advise` queued the same conversation with the price captured from its own home, which token-max's record outranks.
 	queue(
 		{
 			harness: "agy",
@@ -2125,6 +2171,13 @@ test("an Antigravity conversation its hooks kept is sent on its PR from token-ma
 				cached: 0,
 				output: 1,
 				end: Date.parse("2026-11-06T10:05:00Z"),
+				captured: {
+					start: Date.parse("2026-11-06T10:00:00Z"),
+					end: Date.parse("2026-11-06T10:05:00Z"),
+					models: [],
+					cost: 5,
+					complete: true,
+				},
 			},
 		},
 		env,

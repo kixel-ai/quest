@@ -494,7 +494,7 @@ async function contributorDispute(findings = [BODY], ruling: Record<string, unkn
 	return { pull, github, run, respond };
 }
 
-fakes("fixing a contributor's disputed PR body retires the hand-back across reruns and --accept", async () => {
+agyFakes("fixing a contributor's disputed PR body retires the hand-back across reruns and --accept", async () => {
 	const { pull, github, respond, run } = await contributorDispute();
 	expect(github.posts[0]!.runs[0]).toMatchObject({
 		disputes: [{ ruling: { verdict: "uphold", closed: false } }],
@@ -516,7 +516,7 @@ fakes("fixing a contributor's disputed PR body retires the hand-back across reru
 	expect(accept.stderr).toContain("nothing to accept");
 });
 
-fakes("a dismissed high body finding still needs its own fix after an earlier medium ruling closed", async () => {
+agyFakes("a dismissed high body finding still needs its own fix after an earlier medium ruling closed", async () => {
 	const { pull, respond, github } = await contributorDispute([MEDIUM, BODY], { verdict: "dismiss" });
 	expect(github.posts[0]!.runs[0]).toMatchObject({
 		disputes: [true, false].map((closed) => ({ ruling: { verdict: "dismiss", closed } })),
@@ -528,7 +528,7 @@ fakes("a dismissed high body finding still needs its own fix after an earlier me
 });
 
 for (const reason of ["--new", "unchanged body", "refuted", "code"] as const) {
-	fakes(`a contributor's hand-back stays locked after a clean round with ${reason}`, async () => {
+	agyFakes(`a contributor's hand-back stays locked after a clean round with ${reason}`, async () => {
 		const ruling = { verdict: reason === "unchanged body" ? "uphold" : "dismiss" };
 		const { pull, github, respond, run } = await contributorDispute(
 			reason === "code" ? [BODY, SECURITY] : [BODY],
@@ -552,7 +552,7 @@ for (const reason of ["--new", "unchanged body", "refuted", "code"] as const) {
 	});
 }
 
-fakes("a new medium dismissal after fixing a contributor body finding passes cleanly", async () => {
+agyFakes("a new medium dismissal after fixing a contributor body finding passes cleanly", async () => {
 	const { pull, respond } = await contributorDispute([BODY], { verdict: "uphold" });
 	pull.body = "Fixes rounding.";
 	stubEnv("FAKE_CODEX_REPLY", raises([MEDIUM]));
@@ -563,7 +563,7 @@ fakes("a new medium dismissal after fixing a contributor body finding passes cle
 });
 
 for (const carried of [false, true]) {
-	fakes(
+	agyFakes(
 		`a third round settles a body dispute through ${carried ? "a repeated dispute" : "an unrelated finding"}`,
 		async () => {
 			const { pull, respond } = await contributorDispute();
@@ -584,7 +584,7 @@ for (const carried of [false, true]) {
 	);
 }
 
-fakes("an upheld reversible medium needs a fix without a checkpoint", async () => {
+agyFakes("an upheld reversible medium needs a fix without a checkpoint", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute" }));

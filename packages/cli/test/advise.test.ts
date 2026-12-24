@@ -22,7 +22,6 @@ import {
 	adviseFile,
 	advisors,
 	parseAdvice,
-	priced,
 	untrackedSession,
 } from "../src/review/advise";
 import {
@@ -167,26 +166,38 @@ agyFakes("advice on a PR decision can recommend keeping the design without accep
 	expect(run.stdout).not.toMatch(/^next /m);
 });
 
-test("untracked tokens price at the model's list rate, and are incomplete without one or without tokens", () => {
-	const neon = priced({
-		model: "gemini-4-neon",
-		effort: "high",
-		input: 1_000_000,
-		cached: 400_000,
-		output: 100_000,
-		end: 0,
-	});
-	expect(neon).toMatchObject({ input: 600_000, cacheRead: 400_000, cacheWrite: 0, output: 100_000, complete: true });
-	expect(neon.cost).toBeCloseTo(1.8 + 0.06 + 1.5);
-	expect(priced({ model: "gemini-9", effort: "high", input: 10, cached: 0, output: 1, end: 0 })).toMatchObject({
+test("an untracked session is sent at token-max's captured price, or unpriced and incomplete without one", () => {
+	const at = { harness: "agy", session: "conv", cwd: "/w", start: 1 };
+	const reported = { model: "gemini-4-neon", effort: "high", input: 1000, cached: 400, output: 90, end: 9 };
+	expect(untrackedSession({ ...at, untracked: reported })).toMatchObject({
+		start: 1,
+		end: 9,
+		models: [{ model: "gemini-4-neon", input: 600, cacheRead: 400, output: 90, cost: 0, complete: false }],
 		cost: 0,
 		complete: false,
 	});
-	expect(priced({ model: "gemini-4-neon", effort: "high", input: 0, cached: 0, output: 0, end: 0 }).complete).toBe(
-		false,
-	);
 	// A CLI that counts cached tokens apart from its input never makes a negative count.
-	expect(priced({ model: "gemini-4-neon", effort: "high", input: 5, cached: 9, output: 0, end: 0 }).input).toBe(0);
+	expect(untrackedSession({ ...at, untracked: { ...reported, input: 5, cached: 9 } }).models[0]!.input).toBe(0);
+	const captured = {
+		start: 3,
+		end: 7,
+		models: [
+			{
+				model: "gemini-4-neon",
+				effort: "high",
+				input: 1200,
+				cacheWrite: 0,
+				cacheRead: 500,
+				output: 95,
+				cost: 2,
+				complete: true,
+			},
+		],
+		cost: 2,
+		complete: true,
+		catalogRevision: "rev",
+	};
+	expect(untrackedSession({ ...at, untracked: { ...reported, captured } })).toMatchObject(captured);
 });
 
 test("an advising session is attributed to its pinned PR with the advising role", () => {
@@ -228,7 +239,7 @@ test("an advising session is attributed to its pinned PR with the advising role"
 		role: "advising",
 		pulls: [7],
 		quest: "quest/m0/a.md",
-		models: [{ model: "gemini-4-neon", input: 100, cacheRead: 0, output: 10, complete: true }],
+		models: [{ model: "gemini-4-neon", input: 100, cacheRead: 0, output: 10, complete: false }],
 		split: null,
 	});
 });
