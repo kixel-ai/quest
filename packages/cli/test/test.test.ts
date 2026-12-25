@@ -382,10 +382,10 @@ test.if(process.platform === "linux")("terminal Ctrl-C reaches tasks under an ou
 	});
 	const bin = realQuest();
 	const owner = join(tempDir(), "owner.ts");
-	const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
+	const source = (path: string) => JSON.stringify(fileURLToPath(import.meta.resolve(path)));
 	writeFileSync(
 		owner,
-		`import { interrupts } from ${source("../src/sys/interrupt.ts")};
+		`import { interrupts } from ${source("@kixel-ai/quest-local/sys/interrupt")};
 		import { scopeUnit, supervise } from ${source("../src/sys/supervise.ts")};
 		process.exit(await supervise(process.argv.slice(2), process.env, interrupts(), { unit: scopeUnit() }));`,
 	);

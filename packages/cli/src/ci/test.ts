@@ -15,6 +15,7 @@ import {
 import { delimiter, dirname, join, resolve } from "node:path";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { GitError, git } from "@kixel-ai/quest-local/sys/git";
+import { cancelled, follow, interrupts, requested, signalGroup } from "@kixel-ai/quest-local/sys/interrupt";
 import { programCommand, requireProgram, which } from "@kixel-ai/quest-local/sys/program";
 import { splitJunit } from "@kixel-ai/quest-manifest/ci-reports";
 import {
@@ -36,7 +37,6 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { questExecutable } from "../sys/entry";
-import { cancelled, follow, interrupts, requested, signalGroup } from "../sys/interrupt";
 import { CANCEL_GRACE } from "../sys/supervise";
 import { gateContext } from "../telemetry/host-runs";
 import { decode, junitReport, reportProblem } from "../telemetry/reports";

@@ -24,6 +24,7 @@ import { resolvePulls, same, target, upstream } from "@kixel-ai/quest-local/pr/c
 import { parsePull, requireRemote } from "@kixel-ai/quest-local/pr/github";
 import { currentBranch, landingCheck } from "@kixel-ai/quest-local/pr/landed";
 import { GitError, git } from "@kixel-ai/quest-local/sys/git";
+import { interrupts } from "@kixel-ai/quest-local/sys/interrupt";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
@@ -37,7 +38,6 @@ import { logWait, pullWaitKind } from "../pr/waits";
 import { GitHubWrites } from "../pr/writes";
 import { queueMerge } from "../review/queue";
 import { dropTaken, noteBranch } from "../review/routing";
-import { interrupts } from "../sys/interrupt";
 import { version } from "../sys/version";
 import { runawaySessionSignal } from "../telemetry/health";
 import { oneLine, positiveInteger, positiveSeconds } from "./arguments";

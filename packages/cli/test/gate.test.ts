@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
+import { type Cancellation, type GroupProbe, signalGroup, statProcess } from "@kixel-ai/quest-local/sys/interrupt";
 import { stubEnv, stubGlobal, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
 import { repeated, worktree } from "../src/ci/failures";
@@ -41,7 +42,6 @@ import { argumentBoundary } from "../src/commands/arguments";
 import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
-import { type Cancellation, type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
 import {
 	alive,
 	CANCEL_GRACE,
@@ -647,7 +647,7 @@ function outermostUnderJust(dir: string, command: string[]) {
 	const script = join(dir, "outermost.ts");
 	const pid = join(dir, "gate");
 	const owner = fileURLToPath(new URL("../src/sys/supervise.ts", import.meta.url));
-	const interrupt = fileURLToPath(new URL("../src/sys/interrupt.ts", import.meta.url));
+	const interrupt = fileURLToPath(import.meta.resolve("@kixel-ai/quest-local/sys/interrupt"));
 	writeFileSync(
 		script,
 		`import { writeFileSync, writeSync } from "node:fs";

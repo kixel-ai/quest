@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { git } from "@kixel-ai/quest-local/sys/git";
 import { INGEST_TOKEN, SERVER_URL } from "@kixel-ai/quest-local/sys/ingest-target";
+import { cancelled, interrupts } from "@kixel-ai/quest-local/sys/interrupt";
 import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-manifest/manifest";
 import { nativeOs, rootManifest } from "@kixel-ai/quest-manifest/root";
 import { gateBoundary, questCommand } from "@kixel-ai/quest-manifest/wrappers";
@@ -18,7 +19,6 @@ import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
 import { hostProbe, hostProbeOutput } from "../ci/probe";
 import { queryOutput, test as runTests } from "../ci/test";
-import { cancelled, interrupts } from "../sys/interrupt";
 import { gateTimeout, nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, UsageError } from "./cli";
 
