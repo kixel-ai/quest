@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
-import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { stubEnv, stubGlobal, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
 import { repeated, worktree } from "../src/ci/failures";
 import {
@@ -44,6 +44,7 @@ import { readWaits } from "../src/pr/waits";
 import { type Cancellation, type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
 import {
 	alive,
+	CANCEL_GRACE,
 	currentOwner,
 	job,
 	reap,
@@ -457,6 +458,28 @@ function stopped(pid: number): boolean {
 	return ps.status !== 0 || ps.stdout.trim().startsWith("Z");
 }
 
+const HOUR = 3_600_000;
+
+/** Keeps timers of these delays from firing on their own, so the test fires them in the order it checks. */
+function holdTimers(...delays: number[]) {
+	const held = new Map<number, () => void>();
+	const arm = globalThis.setTimeout;
+	const hold = (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+		if (delay === undefined || !delays.includes(delay)) return arm(callback, delay, ...args);
+		held.set(delay, () => callback(...args));
+		return arm(() => {}, 0);
+	};
+	stubGlobal("setTimeout", hold);
+	return {
+		armed: (delay: number) => held.has(delay),
+		fire: (delay: number) => {
+			const callback = held.get(delay);
+			if (callback === undefined) throw new Error(`no timer of ${delay} ms is armed`);
+			callback();
+		},
+	};
+}
+
 /** Polls until done; the test's wall bound catches a wait that never ends. */
 async function until(done: () => boolean) {
 	while (!done()) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -730,23 +753,21 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 
 describe.skipIf(process.platform === "win32")("a gate's own cancellation", () => {
 	test("at its deadline, stops a descendant that ignores SIGTERM once its grace ends", async () => {
-		const dir = tempDir();
-		const { stdout, status } = spawnSync(
-			process.execPath,
-			[
-				config,
-				bin,
-				"gate",
-				"--timeout",
-				"300ms",
-				"/bin/sh",
-				"-c",
-				`sh -c 'trap "" TERM; echo $$; sleep 1000; sleep 1000' & wait`,
-			],
-			{ encoding: "utf8", env: { ...process.env, QUEST_GATE_ADMITTED: "1", XDG_STATE_HOME: dir } },
-		);
-		expect(status).toBe(124);
-		expect(stopped(Number(stdout))).toBe(true);
+		stubEnv("QUEST_GATE_ADMITTED", "1");
+		const ready = join(tempDir(), "ready");
+		const started = pipeReceipt(ready);
+		const leaf = `sh -c 'trap "" TERM; echo $$ > "$0"; sleep 1000; sleep 1000' ${quote(ready)} & wait`;
+		const timers = holdTimers(HOUR, CANCEL_GRACE);
+		const out = { stdout: () => {}, stderr: () => {} };
+		const result = main(["gate", "--timeout", "1h", "/bin/sh", "-c", leaf], out);
+		const pid = Number(await started);
+		expect(Number.isInteger(pid) && pid > 0).toBe(true);
+		expect(timers.armed(CANCEL_GRACE)).toBe(false);
+		timers.fire(HOUR);
+		expect(stopped(pid)).toBe(false);
+		timers.fire(CANCEL_GRACE);
+		expect(await result).toBe(124);
+		expect(stopped(pid)).toBe(true);
 	});
 
 	test("once its parent exits, stops the command", async () => {
@@ -1079,16 +1100,21 @@ test.skipIf(process.platform === "win32")(
 	async () => {
 		outermost();
 		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-		const host = testHost({ available: 0 });
+		const timers = holdTimers(HOUR);
+		// Whether the deadline ran at each look for free memory, which the third finds.
+		const armed: boolean[] = [];
+		const host = testHost();
+		host.memory = () => {
+			armed.push(timers.armed(HOUR));
+			return { total: 64 * GiB, available: armed.length < 3 ? 0 : Infinity };
+		};
 		const line = new Line("commands");
 		const before = Date.now();
-		// Memory frees only after a wait longer than the deadline, which must not count it.
-		setTimeout(() => {
-			host.available = Infinity;
-		}, 400);
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
-			expect(await gate(["just", "--version"], { host, timeout: 300 })).toBe(0);
+			expect(await gate(["just", "--version"], { host, timeout: HOUR })).toBe(0);
+			expect(armed).toEqual([false, false, false]);
+			expect(timers.armed(HOUR)).toBe(true);
 			expect(stderr.mock.calls.map(([text]) => text)).toEqual([
 				"quest gate: waiting for free memory (0 waiting ahead, 0 running)\n",
 			]);
@@ -1106,7 +1132,7 @@ test.skipIf(process.platform === "win32")(
 			directory: process.cwd(),
 			waited: { load: 0, queue: 0 },
 		});
-		expect(logged.waited!.memory).toBeGreaterThanOrEqual(400);
+		expect(logged.waited!.memory).toBeGreaterThan(0);
 		const times = [before, Date.parse(logged.start), Date.parse(logged.admitted!), Date.parse(logged.end)];
 		expect(times).toEqual([...times].sort((a, b) => a - b));
 	},

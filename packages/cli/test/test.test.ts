@@ -3182,17 +3182,24 @@ test.if(posix)(
 );
 
 test.if(posix)("a package whose locked packages change while it runs records no pass", async () => {
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const passes = join(env.XDG_CACHE_HOME, "quest", "tasks");
 	const dir = repository({
 		"flake.nix": "{}",
 		...jsWorkspaceFiles(),
 		"packages/a/src/index.ts": "",
 		"packages/b/src/index.ts": "",
 		"packages/c/src/index.ts": "",
-		// An install meanwhile, which bumps b's lock package without touching any manifest, from b's own run.
-		"quest.toml":
-			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "[ \\"$QUEST_UNITS\\" != b ] || { sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak; }"\n',
+		// An install meanwhile, which bumps b's lock package without touching any manifest, from b's own run. It
+		// waits for the passes of @s/a and c, whose own checks would otherwise read bun.lock as sed replaces it.
+		"run.sh": [
+			'[ "$QUEST_UNITS" = b ] || exit 0',
+			`while [ "$(ls ${quote(passes)} 2>/dev/null | grep -cE '^[0-9a-f]{64}$')" -lt 2 ]; do sleep 0.01; done`,
+			"sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak",
+			"",
+		].join("\n"),
+		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\n',
 	});
-	const env = { XDG_CACHE_HOME: tempDir() };
 	const out = await runIn(dir, { all: true, cache: true }, env);
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.stderr).toContain("quest: test:b is not cached, since its locked packages changed while it ran\n");
