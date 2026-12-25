@@ -38,7 +38,3 @@ What to check each milestone:
 ## Required
 
 - [m0: urgent breakage](/quest/m0/README.md) - m0 completes first
-
-## Related
-
-- [Read out M backup writer pilot](/quest/m1/m-backup-writer-readout.md) - M writer A/B readout

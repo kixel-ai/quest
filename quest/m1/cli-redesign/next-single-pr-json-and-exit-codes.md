@@ -8,7 +8,7 @@ Non-goals: moving top-level PR lifecycle verbs under `quest pr` (handled in [pr-
 
 ## Plan
 
-Decided 2026-12-24 (maintainer, `/quest-plan`): ✅ add `quest next [pr...]` for O(1) single-PR triage, retire `quest writer`, standardize plural `--json` commands on one JSON array (replacing NDJSON on `status --json`), and route every command through one central `0`/`1`/`2`/`3` error handler in `commands/cli.ts` (rejected: keeping full-repo `quest next` scans for `/quest-merge`; keeping `quest writer` with its unused `<size>` argument; keeping NDJSON on `status --json`).
+Decided 2026-12-24 (maintainer, `/quest-plan`): ✅ add `quest next [pr...]` for O(1) single-PR triage, retire `quest writer`, standardize plural `--json` commands on one JSON array (replacing NDJSON on `status --json`), and route every command through one central `0`/`1`/`2`/`3` error handler in `commands/cli.ts` (rejected: keeping full-repo `quest next` scans for `/quest-merge`; keeping `quest writer` with its unused `<size>` argument; keeping NDJSON on `status --json`). Amended 2026-12-25 (afk, /quest-afk): ✅ keep `quest writer` intact during PR [#2468](https://github.com/kixel-ai/quest/pull/2468)'s pure deletion pass so `/quest-iterate` keeps working, then retire `quest writer` here once `quest models --pr` and single-PR `quest next` replace it (rejected: keeping `quest writer` permanently).
 
 Implementation:
 

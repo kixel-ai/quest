@@ -1,4 +1,4 @@
-# [M] Unified Nix-backed CI runner, flake helper, and shared workflows
+# Unified Nix-backed CI runner, flake helper, and shared workflows
 
 ## Goal
 
@@ -31,4 +31,4 @@ Decided 2026-11-27 (maintainer, `/quest-run`), since Kixel Quest has no task-res
 - **CPU-velocity rollout priority (2026-12-10, maintainer, `/quest-plan` + PR #1790 tiebreaker):**
   - ✅ Prioritize landing `task-cache-remote`, `task-cache-tailnet`, standalone `quest cache serve`, split gate/test-engine/Nix-build overhead fixes, partial JS pass caching + gate-tier `phase = "fast" | "main"` fail-fast ordering, and per-language `mkFlake` `dev_shell` keys ahead of `spike-warm-nightly` / `release-plz` rollout (enforced via `Required` on the spike, [completed](https://github.com/kixel-ai/quest/pull/1931)) to unblock onboarding `moq-dev/moq.pro` and `moq-dev/moq` (76% of fleet gated CPU) onto `quest.toml` + tailnet task cache first (rejected: keeping `m0/ci` order unchanged without prioritizing `moq.pro`/`moq` onboarding; blocking the HTTP task-cache server behind `quest daemon`).
 
-This epic finishes once every child lands and a real repository validates `quest.lib.mkFlake`, `quest fmt`, `quest test --tier gate`, `quest cache push`, and content-addressed crate skipping end to end.
+Amended 2026-12-25 (afk, /quest-afk): ✅ dropped the `[M]` final-task tag because end-to-end validation (`quest.lib.mkFlake`, `quest fmt`, `quest test --tier gate`, `quest cache push`, and content-addressed crate skipping) is already live across 6+ repositories (rejected: keeping a redundant completion PR after `release-check-target.md` lands).

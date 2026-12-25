@@ -22,9 +22,16 @@ Decided 2026-12-01 (maintainer, `/quest-plan` after auditing `packages/web`, 2.9
 - **PR & quest-tree ingestion.** ✅ Payload-only GitHub webhooks for PR lifecycle (`opened`, `edited`, `closed`, `merged`, `review`: 0 GitHub API calls), a `push`-triggered `quest/` tree fetch on `main` pushes only (one sparse git fetch or single archive/GraphQL query, zero per-repo CI boilerplate, zero 15-minute per-repo reconcile cron), and startup/hourly failed webhook redelivery (`GET /app/hook/deliveries`) so server or tunnel downtime never drops events (rejected: CI-pushed quest trees on `main`).
 - **Backlog pruning.** ✅ Delete superseded Cloudflare/D1/DO/inbox/proxy/alert-hub/short-links/`m1` agent-orchestrator/`m2` mesh quests here (and the matching alert-hub cutover in host configuration) (rejected: parking them).
 
-Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): the epic's deployment and end-to-end verification waits moved to [its verification quest](/quest/m0/visibility/verify.md), since a wait on this README holds every child, including code quests the deployment itself needs.
+Collapsed 2026-12-25 (maintainer, `/quest-plan`): ✅ merged `verify.md` back into this README now that all engineering children, legacy Worker retirement ([#2239](https://github.com/kixel-ai/quest/pull/2239)), and host deployment/Grafana retirement ([kixel-ai/dotfiles#1010](https://github.com/kixel-ai/dotfiles/issues/1010), 2026-12-23) have landed (rejected: signing off and deleting `m0/visibility/` now; keeping both `[XS]` files split).
 
-After all children land, check the deployment evidence against the issue and close it in the epic completion PR.
+End-to-end verification before closing:
+
+- Check that the page, assets, and named reads require Cloudflare Access while machine routes retain their own authentication. Verify imports against GitHub, actionable PR backlog counts, queue progress, and a cross-repository fix traced to its culprit. Compare a complete UTC window against `quest query`, including a mature PR with seven days of follow-up in `v_escaped_bugs`. Compare actual and missing host readings. Dispute verification stays with the [sender](https://github.com/kixel-ai/quest/pull/2028).
+- After the maintainer trial clears, record evidence and any usability issues in the completion PR and close [#1264](https://github.com/kixel-ai/quest/issues/1264).
+
+## Waiting
+
+- Maintainer (action): try the deployed [dashboard](https://kixel.quest) on desktop and mobile. Confirm you can find the next repository needing attention, inspect the backlog and queue, and spot a cost or quality change. Only the daily operator can judge the workflow. File any friction or confirm none remains. Promotion stays your call.
 
 ## Closes
 

@@ -4,11 +4,11 @@
 
 Cut hosted setup overhead in reusable `.github/workflows/platform.yml` by ~40–60 s per run by skipping duplicate self-checkout when the caller is `kixel-ai/quest` at the same commit, caching Bun's download cache, and replacing Windows `bun run compile` with a lightweight shim, while keeping caller compatibility and leaving `windows.yml` unsharded.
 
-Non-goals: sharding `windows.yml` or adding `--shard` to `scripts/test.ts`, changing runner placement (owned by [release-checks-speed.md](/quest/m1/release-checks-speed.md)), or changing `platform.yml`'s input/output contract for external callers.
+Non-goals: sharding `windows.yml` or adding `--shard` to `scripts/test.ts`, changing runner placement, or changing `platform.yml`'s input/output contract for external callers.
 
 ## Plan
 
-Decided 2026-12-25 (maintainer, `/quest-plan`): ✅ optimize `.github/workflows/platform.yml` setup only and keep `windows.yml` unsharded per [release-checks-speed.md](/quest/m1/release-checks-speed.md)'s 10-minute sharding bar (rejected: amending `release-checks-speed.md` to 4-way shard `windows.yml` via `scripts/test.ts --shard`; dropping `platform.yml` setup speedups).
+Decided 2026-12-25 (maintainer, `/quest-plan`): ✅ optimize `.github/workflows/platform.yml` setup only and keep `windows.yml` unsharded unless a job exceeds about 10 minutes (rejected: 4-way sharding `windows.yml` via `scripts/test.ts --shard`; dropping `platform.yml` setup speedups).
 
 Implementation (`.github/workflows/platform.yml:175-239` and matching `linux` batch job at `:338-395`):
 
@@ -26,5 +26,4 @@ Implementation (`.github/workflows/platform.yml:175-239` and matching `linux` ba
 
 ## Related
 
-- [Release checks in about 20 minutes on our runners](/quest/m1/release-checks-speed.md) - settled 10-minute Windows sharding bar and runner placement
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - wires `windows.yml` promotion refresh

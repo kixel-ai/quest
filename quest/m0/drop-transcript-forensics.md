@@ -10,6 +10,8 @@ Non-goals: removing session cost/spend collection (`quest records flush`, `sessi
 
 Decided 2026-12-24 (maintainer, `/quest-plan` CLI deletion diet, superseding the deleted `quest/m0/telemetry-role-attribution.md` quest): ✅ delete `decisions.ts`, `posted.ts`, `transcript-parse.ts`, `transcript.ts`, `core/decisions.ts`, and `core/command.ts`'s `commandName`/`argvName` normalizer from the shipped CLI, move the weekly audit's `messages()` reader into `scripts/audit-messages.ts`, keep `isCommandName` (for `server-skew`) and `simpleCommands` (for `PreToolUse` hooks/rules), determine session `role` from `quest records route --role` + review pins + child-PR `coordinating` lineage + branch prefixes, and drop `quest setup --decisions` / `--no-decisions` (rejected: dropping typed-message scraping from `mistake-audit.md`; keeping a ~100L transcript skill-line scanner for `roleOf`; full eviction of all telemetry out of `quest` CLI).
 
+Decided 2026-12-25 (maintainer, `/quest-plan` backlog pruning, superseding the 2026-12-19 spend audit decision): ✅ retire `quest/m1/spend-tail-and-unmatched-reviews.md` without its seven-day rerun, since its fixes shipped in [#2264](https://github.com/kixel-ai/quest/pull/2264) and [#2352](https://github.com/kixel-ai/quest/pull/2352) and writer sessions misclassified as `reviewing` would contaminate the result until this quest lands (rejected: deferring the rerun behind this quest; keeping it as-is).
+
 Implementation:
 
 - **Delete transcript-forensics & decision-attribution modules from shipped CLI**:
