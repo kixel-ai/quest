@@ -225,7 +225,7 @@ export async function flushHolds(deps: OwnerDependencies): Promise<string[]> {
 	return post(due, target, deps);
 }
 
-/** Post `due` by repository. A server without the endpoint yet leaves them all kept for a later pass. */
+/** Post `due` by repository. A 404, as from a server without the endpoint yet, keeps that repository's for a later pass. */
 async function post(due: File[], target: Target, deps: OwnerDependencies): Promise<string[]> {
 	const { url, token } = target;
 	if (due.length === 0 || existsSync(refusal(deps.env, `${url}/ingest`, token))) return [];
@@ -254,7 +254,10 @@ async function post(due: File[], target: Target, deps: OwnerDependencies): Promi
 			signal: AbortSignal.timeout(TIMEOUT),
 		});
 		const text = await response.text();
-		if (response.status === 404) return [...lines, `${endpoint} is not served yet, so PR holds wait`];
+		if (response.status === 404) {
+			lines.push(`${endpoint} is not served yet for ${repository}, so its PR holds wait`);
+			continue;
+		}
 		const refused = [400, 413, 422].includes(response.status);
 		if (response.ok || refused) for (const file of group) settle(file, refused);
 		if (response.ok) lines.push(`sent ${group.length} PR holds of ${repository} to ${endpoint}`);

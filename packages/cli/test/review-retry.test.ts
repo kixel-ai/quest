@@ -143,7 +143,7 @@ fakes("a decision hold flushes synchronously with the choices and seats", async 
 		},
 	];
 	expect(writes.posts[0]?.runs[0]?.decisions).toEqual(choices);
-	refusing([busy(403)]);
+	refusing([busy(503)]);
 	const failed = await run();
 	expect(failed.code).toBe(0);
 	expect(failed.stdout).not.toContain("decision list incomplete");

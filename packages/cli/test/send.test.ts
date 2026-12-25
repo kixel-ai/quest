@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -28,8 +28,10 @@ import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook, hook } from "../src/quest/hooks";
 import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
+import { digest } from "../src/sys/user-config";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
+import * as staleness from "../src/telemetry/release";
 import {
 	flushRequest,
 	HEARTBEAT_INTERVAL,
@@ -851,7 +853,7 @@ test.each([
 	expect(upload.records.map((r) => [r.repository, r.session, r.pulls])).toEqual([[now, "rev", [3]]]);
 });
 
-test("a token Kixel Quest refuses at GET /ingest/repositories drops the queue and stops sending until it changes", async () => {
+test("a token Kixel Quest refuses at GET /ingest/repositories keeps the queue and stops sending until it changes", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
@@ -864,7 +866,7 @@ test("a token Kixel Quest refuses at GET /ingest/repositories drops the queue an
 	expect(await sendPass(refusing.deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, refused: true },
 	]);
-	expect(pending(env)).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
 	expect(queue(stopped(root), env)).toEqual({
 		notices: [expect.stringContaining("refused this host's token (401)")],
 		queued: false,
@@ -872,7 +874,7 @@ test("a token Kixel Quest refuses at GET /ingest/repositories drops the queue an
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
-test("a refusal at upload stops the pass's other repositories and drops what is queued", async () => {
+test("a refusal at upload stops the pass's other repositories and keeps what is queued", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
 	const other = checkout();
@@ -880,7 +882,7 @@ test("a refusal at upload stops the pass's other repositories and drops what is 
 	queue({ ...stopped(other), session: "s2" }, env);
 	const refusing = sender(
 		env,
-		403,
+		401,
 		[session("s1", "quest/m0/a"), session("s2", "main", { repositories: ["acme/other"] })],
 		undefined,
 		[],
@@ -888,8 +890,112 @@ test("a refusal at upload stops the pass's other repositories and drops what is 
 	);
 	expect(await sendPass(refusing.deps)).toHaveLength(1);
 	expect(refusing.uploads).toHaveLength(1);
-	expect(pending(env)).toEqual([]);
+	expect(pending(env)).toHaveLength(2);
 });
+
+test.each([`${URL_}/ingest/repositories`, ENDPOINT, `${URL_}/ingest/heartbeats`])(
+	"a 403 at %s, as from a proxy, refuses no token and loses nothing",
+	async (path) => {
+		const env = home();
+		const root = checkout();
+		queue(stopped(root), env);
+		const { deps, clock, beats } = sender(env, 200, [session("s1", "quest/m0/a")]);
+		const blocked = {
+			...deps,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) =>
+				String(input) === path ? new Response("blocked", { status: 403 }) : deps.fetch(input, init)) as typeof fetch,
+		};
+		if (path.endsWith("heartbeats")) await expect(heartbeat(blocked)).rejects.toThrow("answered 403: blocked");
+		else {
+			await expect(sendPass(blocked)).rejects.toThrow("403: blocked (tried again by the first flush after 1 minute)");
+			// The group backs off.
+			expect(await sendPass(deps)).toEqual([]);
+		}
+		expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "records", "refused"))).toBe(false);
+		expect(pending(env)).toHaveLength(1);
+		expect(queue({ ...stopped(root), session: "s2" }, env).queued).toBe(true);
+		clock.now += 60_000;
+		await sendPass({ ...deps, sessions: () => [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")] });
+		await heartbeat(deps);
+		expect(pending(env)).toEqual([]);
+		expect(
+			beats
+				.at(-1)!
+				.body.ended.map((ended) => ended.session)
+				.sort(),
+		).toEqual(["s1", "s2"]);
+	},
+);
+
+test("a malformed queue file is moved aside and said, and the stops behind it are sent", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
+	const broken = { "0.json": '{"harness":"cla', "1.json": "", "2.json": "null", "3.json": '{"harness":"claude"}' };
+	for (const [name, text] of Object.entries(broken)) writeFileSync(join(dir, name), text);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	expect(await sendPass(deps)).toHaveLength(1);
+	expect(uploads).toHaveLength(1);
+	expect(pending(env)).toEqual(["corrupt"]);
+	for (const [name, text] of Object.entries(broken))
+		expect(readFileSync(join(dir, "corrupt", name), "utf8")).toBe(text);
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`moved a malformed queued upload to ${join(dir, "corrupt", "0.json")}`),
+	]);
+});
+
+test("a corrupt review a pass moves aside is said by the next stop, though the pass's records were sent", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "reviews", digest(URL_));
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "0-1-7-a.json"), "{", { mode: 0o600 });
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	expect(await flushing(sent).once()).toBe(true);
+	expect(sent.uploads).toHaveLength(1);
+	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("moved a malformed queued upload")]);
+});
+
+/** Give up on every request at once, returning each one's allowance. */
+function expireRequests() {
+	const allowed: number[] = [];
+	const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+		allowed.push(ms);
+		return AbortSignal.abort(new DOMException("The operation timed out.", "TimeoutError"));
+	});
+	return { allowed, [Symbol.dispose]: () => timeout.mockRestore() };
+}
+
+/** A server that never answers `path`, so only its request's signal ends it. */
+const stalling = (path: string, answer: typeof fetch) =>
+	((input: string | URL | Request, init?: RequestInit) => {
+		if (!String(input).startsWith(path)) return answer(input, init);
+		return new Promise((_, reject) => {
+			if (init?.signal?.aborted) reject(init.signal.reason);
+			else init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+		});
+	}) as typeof fetch;
+
+test.each([`${URL_}/ingest/repositories`, ENDPOINT, `${URL_}/ingest/heartbeats`, "https://api.github.com/"])(
+	"a request to %s that never answers ends the pass, releasing its lock and keeping the queue",
+	async (path) => {
+		const env = home();
+		queue(stopped(checkout()), env);
+		const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+		const github = sent.deps.github();
+		sent.deps.github = () => ({ ...github, fetch: stalling(path, github.fetch) });
+		sent.deps.fetch = stalling(path, sent.deps.fetch);
+		const { once, locks, log } = flushing(sent);
+		using expired = expireRequests();
+		expect(await once()).toBe(false);
+		expect(expired.allowed).toContain(30_000);
+		expect(log.join("\n")).toContain("timed out");
+		expect(locks.size).toBe(0);
+		expect(pending(env)).toHaveLength(path.endsWith("heartbeats") ? 0 : 1);
+	},
+);
 
 test("a Kixel Quest that cannot say what it serves fails the pass, keeping the queue", async () => {
 	const env = home();
@@ -916,13 +1022,13 @@ test("a failed upload stays queued and is said once; a refused token stops sendi
 	expect(again.notices).toEqual([expect.stringContaining("answered 500")]);
 	expect(queue(stopped(root), env).notices).toEqual([]);
 
-	const refusing = sender(env, 403, [session("s1", "quest/m0/a")]);
+	const refusing = sender(env, 401, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(refusing.deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, refused: true },
 	]);
-	expect(pending(env)).toEqual([]);
+	expect(pending(env)).toHaveLength(3);
 	expect(queue(stopped(root), env)).toEqual({
-		notices: [expect.stringContaining("refused this host's token (403)")],
+		notices: [expect.stringContaining("refused this host's token (401)")],
 		queued: false,
 	});
 	// A new token is tried again.
@@ -1353,6 +1459,52 @@ test("a stop during a timer's pass gets its own scheduler, so the request outliv
 	expect(first.locks.size).toBe(0);
 });
 
+test("a pass killed midway leaves its request due at once, and a completed one keeps only what arrived during it", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const { deps, once, run, passes } = flushing(sent);
+	const start = sent.clock.now;
+	let reached = () => {};
+	const uploading = new Promise<void>((resolve) => {
+		reached = resolve;
+	});
+	// A killed process runs nothing more: its pass never settles, and the kernel frees its lock.
+	void flush(
+		{
+			...deps,
+			lock: async () => async () => {},
+			fetch: (async () => {
+				reached();
+				return new Promise<Response>(() => {});
+			}) as unknown as typeof fetch,
+		},
+		() => {},
+	);
+	await uploading;
+	expect(existsSync(flushRequest(env))).toBe(false);
+	// The next scheduler repeats it without waiting out the interval, as one with no new request of its own would.
+	sent.clock.now += 1000;
+	expect(await run()).toBe(true);
+	expect(passes).toEqual([start + 1000]);
+	expect(sent.uploads).toHaveLength(1);
+	expect(pending(env)).toEqual([]);
+	expect(readdirSync(join(flushRequest(env), "..")).sort()).toEqual(["passed"]);
+
+	// A pass that throws outside its steps keeps the request too.
+	sent.clock.now += RECORDS_INTERVAL;
+	const release = spyOn(staleness, "staleRelease").mockRejectedValue(new Error("disk full"));
+	try {
+		await expect(once()).rejects.toThrow("disk full");
+	} finally {
+		release.mockRestore();
+	}
+	expect(passes).toEqual([start + 1000]);
+	expect(await once()).toBe(true);
+	expect(passes).toEqual([start + 1000, start + 1000 + RECORDS_INTERVAL]);
+});
+
 test("a flush run by hand or a timer never waits for a running pass", async () => {
 	const env = home();
 	const sent = sender(env, 200, []);
@@ -1432,21 +1584,21 @@ test("a stop queued while its earlier record uploads stays queued", async () => 
 	expect(pending(env)).toEqual([]);
 });
 
-test("a queued session for an endpoint that refused its token is dropped unsent", async () => {
+test("a queued session waits unsent for a token to replace the refused one, unless too old to attribute", async () => {
 	const env = home();
 	const root = checkout();
 	queue(stopped(root), env);
-	const refusing = sender(env, 403, [session("s1", "quest/m0/a")]);
-	// Queued before the refusal, so queue() could not drop it.
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
 	const [name] = readdirSync(dir);
-	const copy = readFileSync(join(dir, name!), "utf8");
+	const aged = (at: number) => utimesSync(join(dir, name!), new Date(at), new Date(at));
+	const refusing = sender(env, 401, [session("s1", "quest/m0/a")]);
 	await sendPass(refusing.deps);
-	writeFileSync(join(dir, name!), copy);
 	const later = sender(env, 200, [session("s1", "quest/m0/a")]);
+	aged(later.clock.now - ROUTING_AGE);
 	await sendPass(later.deps);
 	expect(later.uploads).toEqual([]);
-	expect(pending(env)).toEqual([]);
+	expect(later.asked).toEqual([]);
+	expect(pending(env)).toEqual([name!]);
 	// The refusal is said at a stop even after another failure replaced the sender's notice of it, once.
 	writeFailure(env, "elsewhere answered 500");
 	expect(queue(stopped(root), env).notices).toEqual([
@@ -1454,6 +1606,16 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 		expect.stringContaining(`${URL_}/ingest refused this host's token, so it sends no session records`),
 	]);
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
+	configureIngest(env, URL_, "fresh");
+	const copy = readFileSync(join(dir, name!), "utf8");
+	await sendPass(later.deps);
+	expect(later.uploads.map((upload) => upload.token)).toEqual(["Bearer fresh"]);
+	expect(pending(env)).toEqual([]);
+	configureIngest(env, URL_, "secret");
+	writeFileSync(join(dir, name!), copy);
+	aged(later.clock.now - ROUTING_AGE - 1000);
+	await sendPass(later.deps);
+	expect(pending(env)).toEqual([]);
 });
 
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {

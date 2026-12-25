@@ -165,9 +165,9 @@ FROM sessions FINAL WHERE (harness, session) IN (${keys}) AND ${INCOMPLETE}`;
 		for (const group of changed.values()) {
 			const upload: RecordUpload = { repositoryId: group.id, records: group.records, breakages: [] };
 			const { response, oversized, refused } = await postIngest(deps.fetch, endpoint, target.token, upload);
-			if (response !== null && (response.status === 401 || response.status === 403)) {
+			if (response?.status === 401) {
 				refuse(deps.env, url, target.token);
-				throw new Error(`${url} refused this host's ingest token (${response.status})`);
+				throw new Error(`${url} refused this host's ingest token (401)`);
 			}
 			// The store refuses a repository it no longer admits under that name, such as a renamed one's old name.
 			if (response !== null && response.status === 422) {

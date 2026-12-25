@@ -20,7 +20,7 @@ import {
 import { logDays, logDirectory } from "../pr/waits";
 import { stateDirectory } from "./send";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
-import { coverage, INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
+import { coverage, errorDetail, FLUSH_TIMEOUT, INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 
 const HOUR = 3_600_000;
 const MIN_BACKOFF = 60_000;
@@ -165,6 +165,7 @@ async function post(
 			headers: { authorization: `Bearer ${target.token}`, "content-type": "application/json" },
 			body,
 			redirect: "error",
+			signal: AbortSignal.timeout(FLUSH_TIMEOUT),
 		});
 	} catch (error) {
 		lines.push(
@@ -177,13 +178,14 @@ async function post(
 		return { outcome: "sent" };
 	}
 	if (response.status === 401) return { outcome: "refused" };
-	if ([400, 403, 409, 413, 422].includes(response.status)) {
+	if ([400, 409, 413, 422].includes(response.status)) {
 		lines.push(
-			`${endpoint} refused host metrics (${response.status}), so the upload was dropped: ${(await response.text()).slice(0, 300)}`,
+			`${endpoint} refused host metrics (${response.status}), so the upload was dropped${await errorDetail(response)}`,
 		);
 		return { outcome: "dropped" };
 	}
-	// A 404 is an ingest server that does not serve host metrics yet; a 5xx or 429, one that cannot now.
+	// A 404 is an ingest server that does not serve host metrics yet; a 5xx or 429, one that cannot now; a 403, a proxy
+	// before it, which says nothing of the upload.
 	lines.push(`${endpoint} answered ${response.status}, so host metrics stay queued`);
 	const after = Number(response.headers.get("retry-after"));
 	return { outcome: "retry", retryAfter: Number.isFinite(after) && after > 0 ? after * 1000 : undefined };
@@ -217,8 +219,8 @@ function coveredOnly(upload: HostMetricsUpload, covered: Set<string> | null): Ho
 }
 
 /**
- * Post each queued upload, oldest first, naming only repositories the ingest server covers, after dropping its entries older than a week. A 401 drops the queue and
- * stops posting until the token changes; another refusal drops that upload; anything else backs off, doubling from
+ * Post each queued upload, oldest first, naming only repositories the ingest server covers, after dropping its entries older than a week. A 401
+ * stops posting until the token changes, keeping the queue; another refusal drops that upload; anything else backs off, doubling from
  * a minute to six hours or as `Retry-After` says.
  */
 async function drainQueue(deps: HostLogsDependencies, target: { url: string; token: string }): Promise<string[]> {
@@ -273,9 +275,9 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 				if (now?.url !== target.url || now.token !== target.token) return;
 				mkdirSync(join(metricsDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 				writeFileSync(refusedPath(env, target.url, target.token), "");
-				rmSync(queue, { recursive: true, force: true });
+				rmSync(retryPath(env, target.url), { force: true });
 				lines.push(
-					`${target.url} refused this host's ingest token (401), so host metrics are dropped and sent no more until the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes`,
+					`${target.url} refused this host's ingest token (401), so host metrics stay queued until the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes`,
 				);
 			} else {
 				const backoff = Math.min(MAX_BACKOFF, retry === undefined ? MIN_BACKOFF : retry.backoff * 2);

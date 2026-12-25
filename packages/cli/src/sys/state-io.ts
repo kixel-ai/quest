@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { alive, currentOwner, type Owner } from "./supervise";
 
@@ -43,6 +43,18 @@ export function saveText(path: string, text: string): void {
 	writeFileSync(temporary, text, { mode: 0o600 });
 	renameSync(temporary, path);
 }
+
+/**
+ * Move `path`, which holds no valid queued upload, to `corrupt/` beside it, so it never blocks the queue behind it, and
+ * return what to warn.
+ */
+export function quarantine(path: string, reason: unknown): string {
+	const moved = join(dirname(path), "corrupt", basename(path));
+	mkdirSync(dirname(moved), { recursive: true, mode: 0o700 });
+	renameSync(path, moved);
+	return `moved a malformed queued upload to ${moved}: ${reason instanceof Error ? reason.message : String(reason)}`;
+}
+
 function code(error: unknown): string | undefined {
 	return (error as NodeJS.ErrnoException).code;
 }

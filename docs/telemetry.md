@@ -197,7 +197,7 @@ With the same ingest bearer token, `GET /ingest/repositories` returns
 covered by the Kixel Quest App. On every record or review upload, including
 retries, the server checks the repository ID and name and every review
 outcome's round. It stores no rows of a post it refuses, and answers HTTP 422,
-which senders, unlike a 403, do not read as a revoked token. When the post's
+which senders, unlike a 403, do not retry. When the post's
 own repository is outside that coverage or its name and ID disagree, the 422
 refuses it whole. The sender drops the refused group, reports it once, and
 continues with other repositories. When only some review outcomes are on rounds of
@@ -249,7 +249,9 @@ No service runs: a host with no agent running sends nothing until the next
 session stops. Hosts that should report while idle, such as always-on servers,
 run `quest records flush` from an hourly OS timer, in the foreground. It starts no
 background process, which systemd would kill with the timer's service. A killed flush abandons only
-its current pass, which the next one repeats. A flush that fails outside a pass,
+its current pass, which the next one repeats without waiting out the interval. Each
+request to Kixel Quest or GitHub is given up on after 30 seconds at most, so a stalled one never holds the
+lock. A queued file that is not JSON, or a session stop missing its fields, moves to `corrupt/` beside it, which the next stop says. A flush that fails outside a pass,
 as when it cannot take its lock, leaves the failure for the next stop to say.
 
 A session whose routing was saved by `quest records route` or `quest review` is sent with its `routing`.
@@ -259,7 +261,7 @@ records pass. The heartbeat names the sessions a flush found served since the
 last heartbeat, even if a record upload failed. This lets the factory show when
 a host goes quiet or a named record is missing. A failed heartbeat keeps its
 sessions, stays due for the next flush, and is said by the next stop. A 401
-or 403 stops records and heartbeats until the ingest token changes.
+stops records, reviews, and heartbeats until the ingest token changes.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
 `QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each
@@ -272,9 +274,9 @@ ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
 and nulled otherwise, or for every entry when that list cannot be read.
 `quest records flush` samples no OS or cache-server metrics.
 Gate runs leave every resource null, since the gate measures none. Uploads stay queued under
-`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 404, or a 5xx,
+`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 403, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
-dropped. A 401 drops the queue until the token changes.
+dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
 
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
@@ -295,9 +297,10 @@ stops it sent. If token-max skipped lines or reported deferred bytes (a line it 
 read when it scanned) in a session or its sub-agents, it keeps the stop for one more
 pass so the next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
-pass leave their own entries for the next pass. A 401 or 403 stops uploads
-using that credential until it changes. A flush drops stops for a refused
-credential only if it is still current. It drops batches refused with 400 or 413 and the repository group on 422.
+pass leave their own entries for the next pass. A 401 stops uploads
+using that credential until it changes, which sends the stops still queued; until then a flush
+drops only those older than 90 days. A 403, which a proxy before the server may answer, is retried
+as any other failure is. A flush drops batches refused with 400 or 413 and the repository group on 422.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first flush after its backoff, which starts
 at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.

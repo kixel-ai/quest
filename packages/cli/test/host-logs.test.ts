@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -437,10 +437,11 @@ test("with host metrics off a pass posts nothing and clears its queue", async ()
 	expect(broken.queue()).toHaveLength(1);
 });
 
-test("the uploader backs off on 404 and 503, honours Retry-After, expires week-old uploads, and stops on 401", async () => {
+test("the uploader backs off on 403, 404, and 503, honours Retry-After, expires week-old uploads, and stops on 401", async () => {
 	const host = optedIn([
 		() => new Response("not yet", { status: 404 }),
 		() => new Response("busy", { status: 503, headers: { "retry-after": "600" } }),
+		() => new Response("blocked", { status: 403 }),
 		() => new Response("bad token", { status: 401 }),
 	]);
 	host.log(gateRun(T0), T0);
@@ -458,16 +459,26 @@ test("the uploader backs off on 404 and 503, honours Retry-After, expires week-o
 	await hostLogsPass(host.deps);
 	expect(host.posted).toHaveLength(2);
 	host.clock.now += 6 * 60_000;
+	expect((await hostLogsPass(host.deps))[0]).toContain("answered 403, so host metrics stay queued");
+	expect(host.queue()).toHaveLength(1);
+	host.clock.now += HOUR;
 	expect((await hostLogsPass(host.deps)).at(-1)).toContain("401");
-	expect(host.queue()).toEqual([]);
+	expect(host.queue()).toHaveLength(1);
 	host.log(gateRun(T0 + 1000), T0);
 	expect(await hostLogsPass(host.deps)).toEqual([]);
-	expect(host.posted).toHaveLength(3);
-	// A new token resumes.
+	expect(host.posted).toHaveLength(4);
+	// A new token resumes with what the refused one left.
 	host.env.QUEST_INGEST_TOKEN = "new-token";
 	host.log(gateRun(T0 + 2000), T0);
 	await hostLogsPass(host.deps);
-	expect(host.posted.at(-1)!.token).toBe("Bearer new-token");
+	const resumed = host.posted.slice(4);
+	expect(resumed.every(({ token }) => token === "Bearer new-token")).toBe(true);
+	expect(resumed.flatMap(({ body }) => body.gateRuns.map((run) => run.start))).toEqual([
+		iso(T0),
+		iso(T0 + 1000),
+		iso(T0 + 2000),
+	]);
+	expect(host.queue()).toEqual([]);
 
 	const stale = optedIn([() => new Response("down", { status: 503 })]);
 	stale.log(gateRun(T0), T0);
@@ -479,6 +490,29 @@ test("the uploader backs off on 404 and 503, honours Retry-After, expires week-o
 	expect(lines.some((line) => line.includes("older than a week"))).toBe(true);
 	expect(stale.queue()).toEqual([]);
 	expect(stale.posted).toHaveLength(1);
+});
+
+test("a host metrics post that never answers is given up on, and backs off", async () => {
+	const host = optedIn();
+	host.log(gateRun(T0), T0);
+	const allowed: number[] = [];
+	const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+		allowed.push(ms);
+		return AbortSignal.abort(new DOMException("The operation timed out.", "TimeoutError"));
+	});
+	try {
+		const stalled = ((_input: string, init: RequestInit) =>
+			new Promise((_, reject) => {
+				if (init.signal?.aborted) reject(init.signal.reason);
+			})) as unknown as typeof fetch;
+		expect(await hostLogsPass({ ...host.deps, fetch: stalled })).toEqual([expect.stringContaining("timed out")]);
+	} finally {
+		timeout.mockRestore();
+	}
+	// Coverage, then the post.
+	expect(allowed).toEqual([30_000, 30_000]);
+	expect(host.queue()).toHaveLength(1);
+	expect(await hostLogsPass(host.deps)).toEqual([]);
 });
 
 test("a 401 keeps the queue when the ingest server changed while the post was in flight, even with the same token", async () => {

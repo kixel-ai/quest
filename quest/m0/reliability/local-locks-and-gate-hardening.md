@@ -27,5 +27,4 @@ Implementation:
 
 ## Related
 
-- [Add telemetry fetch timeouts, corrupt-file quarantine, and non-destructive auth handling](/quest/m0/reliability/telemetry-flush-timeouts-and-quarantine.md) - applies `saveText()` to telemetry cursors
 - [Extract quest admit and split wait, setup, and hook into clean subcommands](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - CLI subcommand split for `quest admit`

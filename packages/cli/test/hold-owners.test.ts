@@ -92,6 +92,28 @@ test("a server without the endpoint blocks nothing, and gets the owner once it h
 	expect(kept()).toEqual([]);
 });
 
+test("a 404 for one repository leaves the others' holds posted", async () => {
+	const { deps, posts, kept } = host(
+		() => (posts.at(-1)!.repositoryId === 1 ? new Response("not found", { status: 404 }) : Response.json({})),
+		["acme/proj", "acme/other"],
+	);
+	const offline = {
+		...deps,
+		fetch: (async () => {
+			throw new Error("offline");
+		}) as unknown as typeof fetch,
+	};
+	const session = { harness: "claude", session: "s", pid: null };
+	await recordHold({ repository: "acme/proj", repositoryId: 1, number: 7, key: "LE_1" }, offline, { session });
+	await recordHold({ repository: "acme/other", repositoryId: 2, number: 8, key: "LE_2" }, offline, { session });
+	expect((await flushHolds(deps)).sort()).toEqual([
+		expect.stringContaining("not served yet for acme/proj"),
+		expect.stringContaining("sent 1 PR holds of acme/other"),
+	]);
+	expect(posts.map((post) => post.repositoryId).sort()).toEqual([1, 2]);
+	expect(kept().map((hold) => hold.repository)).toEqual(["acme/proj"]);
+});
+
 test("an unreachable server never fails taking the hold", async () => {
 	const { deps, kept, hold } = host(() => {
 		throw new Error("offline");

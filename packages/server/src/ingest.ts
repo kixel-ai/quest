@@ -482,7 +482,7 @@ export async function handleIngest(
 					outcomes: admission.outcomes,
 				} satisfies OutcomesRefused);
 			}
-			// Records and reviews answer 422, which their senders, unlike a 403, do not take for a revoked token.
+			// Records and reviews answer 422, for which their senders drop the upload, unlike a 403, which they retry.
 			if (admission && "repository" in admission)
 				return refuse(422, `repository ${admission.repository} is not one the Kixel Quest App admits here`);
 			if (admission && "elsewhere" in admission)

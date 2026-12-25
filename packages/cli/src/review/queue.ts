@@ -12,9 +12,20 @@ import {
 	type ReviewUpload,
 } from "@kixel-ai/quest-core";
 import { lockFile } from "../sys/lock";
-import { digest, readPrivateJson, type Target, writeObject } from "../sys/user-config";
-import { requestFlush, stateDirectory, writeFailure } from "../telemetry/send";
-import { coverage, ingestTarget } from "../telemetry/tokens";
+import { quarantine } from "../sys/state-io";
+import { digest, MalformedJson, readPrivateJson, type Target, writeObject } from "../sys/user-config";
+import {
+	BACKOFF_START,
+	backOff,
+	clearBackoff,
+	readBackoff,
+	refusal,
+	refuse,
+	requestFlush,
+	stateDirectory,
+	writeFailure,
+} from "../telemetry/send";
+import { coverage, ingestTarget, Refused, telemetryRecovery, telemetryToken } from "../telemetry/tokens";
 
 type PostingDependencies = {
 	env: NodeJS.ProcessEnv;
@@ -104,6 +115,15 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 	}
 	if (!groups.size) return { warnings, delivery };
 	const failures: string[] = [];
+	const url = `${target.url}/ingest`;
+	const backoff = `reviews\0${url}`;
+	if (existsSync(refusal(deps.env, url, target.token))) {
+		// A flush stays quiet, since the stop hook says it once.
+		if (only) throw new Error(`${url} refused this host's token, so reviews wait until ${telemetryRecovery}`);
+		return { warnings, delivery };
+	}
+	// A person waiting on a decision hold tries now.
+	if (!only && (readBackoff(deps.env, backoff)?.next ?? 0) > deps.now()) return { warnings, delivery };
 	try {
 		const served = await coverage(target, deps.fetch, 5000)();
 		for (const [group, paths] of groups) {
@@ -120,7 +140,16 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 			try {
 				for (const path of paths) {
 					if (!existsSync(path)) continue;
-					const body = readPrivateJson(path);
+					let body: unknown;
+					try {
+						body = readPrivateJson(path);
+					} catch (error) {
+						// JSON of another shape stays queued, since the newer quest that wrote it can send it.
+						if (!(error instanceof MalformedJson)) throw error;
+						if (path === only?.path) delivery = "skipped";
+						warnings.push(quarantine(path, error));
+						continue;
+					}
 					try {
 						if (group.startsWith("merge")) {
 							const upload = parseMerges(body);
@@ -144,17 +173,31 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 					}
 				}
 			} catch (error) {
+				// Every other PR's upload would be refused too.
+				if (error instanceof Refused)
+					throw new Refused([...warnings, ...failures, `${group}: ${error.message}`].join("\n"), error.status);
 				// A later round of this PR must not overtake the failed one. Other PRs are independent.
 				failures.push(`${group}: ${String(error)}`);
 			} finally {
 				await release();
 			}
 		}
+		clearBackoff(deps.env, backoff);
 		if (failures.length) throw new Error([...warnings, ...failures].join("\n"));
 		if (warnings.length) writeFailure(deps.env, warnings.join("\n"));
 		return { warnings, delivery };
 	} catch (error) {
-		const message = `review uploads await quest records flush: ${String(error)}`;
+		let message = `review uploads await quest records flush: ${String(error)}`;
+		if (error instanceof Refused && error.status === 401) {
+			// A token replaced while the request was in flight is tried by the next pass.
+			if (telemetryToken(url, deps.env) === target.token) {
+				refuse(deps.env, url, target.token);
+				message = `${url} refused this host's token (401), so reviews wait until ${telemetryRecovery}: ${error.message}`;
+			}
+		} else if (error instanceof Refused) {
+			const next = backOff({ env: deps.env, now: deps.now, interval: BACKOFF_START }, backoff);
+			message += ` (tried again by the first flush after ${new Date(next).toISOString()})`;
+		}
 		writeFailure(deps.env, message);
 		throw new Error(message);
 	}
@@ -237,10 +280,8 @@ async function post(
 		const error = (body as { error?: unknown } | null)?.error;
 		if (typeof error === "string") why = error;
 	} catch {}
+	const message = `${endpoint} answered HTTP ${response.status}: ${why}`;
+	if (response.status === 401 || response.status === 403) throw new Refused(message, response.status);
 	const refused = response.status === 422 ? parseOutcomesRefused(body) : null;
-	throw new PostFailure(
-		`${endpoint} answered HTTP ${response.status}: ${why}`,
-		[400, 409, 413, 422].includes(response.status),
-		refused?.outcomes,
-	);
+	throw new PostFailure(message, [400, 409, 413, 422].includes(response.status), refused?.outcomes);
 }

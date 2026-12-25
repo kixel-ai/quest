@@ -73,9 +73,12 @@ export function httpsOrigin(name: string, value: string, example = "https://kixe
 	return url.origin;
 }
 
+/** A private file held no JSON. */
+export class MalformedJson extends Error {}
+
 /**
  * Read a private JSON file, or undefined when the file is missing. A file other users can read, or that another user owns,
- * throws, as does malformed JSON; no error repeats the file's text, which holds a token. Windows keeps no POSIX modes,
+ * throws, as does malformed JSON (`MalformedJson`); no error repeats the file's text, which holds a token. Windows keeps no POSIX modes,
  * so there the file's owner-only access rests on the profile directory's default ACL.
  */
 export function readPrivateJson(path: string): unknown {
@@ -102,7 +105,7 @@ export function readPrivateJson(path: string): unknown {
 	try {
 		parsed = JSON.parse(text);
 	} catch {
-		throw new Error(`${path} is not JSON`);
+		throw new MalformedJson(`${path} is not JSON`);
 	}
 	return parsed;
 }

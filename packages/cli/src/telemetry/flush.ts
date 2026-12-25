@@ -4,7 +4,7 @@
 // scheduler either, since systemd kills whatever a oneshot service leaves in its cgroup. A failed group waits for
 // another trigger after its backoff.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
@@ -33,6 +33,9 @@ const flushDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "fl
 const passLock = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "lock");
 const passedPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passed");
 
+/** The request a running pass took up, removed once it completes, so one killed midway leaves it for the next flush. */
+const passingPath = (env: NodeJS.ProcessEnv) => join(flushDirectory(env), "passing");
+
 /** What a flush reads, posts, locks, and waits with. */
 export interface FlushDependencies extends SendDependencies {
 	/** The name this host's series is filed under. */
@@ -42,7 +45,7 @@ export interface FlushDependencies extends SendDependencies {
 	sleep(ms: number): Promise<void>;
 }
 
-/** When the last pass started, epoch ms, or null before the first. */
+/** When the last completed pass started, epoch ms, or null before the first. */
 function lastPass(env: NodeJS.ProcessEnv): number | null {
 	try {
 		const at = Number(readFileSync(passedPath(env), "utf8"));
@@ -54,10 +57,10 @@ function lastPass(env: NodeJS.ProcessEnv): number | null {
 }
 
 /**
- * When the next pass is due, epoch ms: `RECORDS_INTERVAL` after the last began, or null when no request calls for one.
+ * When the next pass is due, epoch ms: `RECORDS_INTERVAL` after the last completed one began, or null when no request calls for one.
  */
 function nextPass(deps: FlushDependencies): number | null {
-	if (!existsSync(flushRequest(deps.env))) return null;
+	if (!existsSync(flushRequest(deps.env)) && !existsSync(passingPath(deps.env))) return null;
 	const now = deps.now();
 	const last = lastPass(deps.env);
 	// A clock set back never holds passes off for good.
@@ -170,7 +173,10 @@ export async function withPassLock<T>(
 	}
 }
 
-/** Each step's failure leaves the others to run. */
+/**
+ * Each step's failure leaves the others to run. Only a pass that completes clears the request it took up and starts the
+ * interval, so a killed one is repeated by the next flush. A request made during the pass is a new file, kept for the next.
+ */
 async function pass(deps: FlushDependencies, log: (line: string) => void): Promise<boolean> {
 	let ok = true;
 	const step = async (run: () => Promise<string[]>) => {
@@ -181,10 +187,10 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 			log(error instanceof Error ? error.message : String(error));
 		}
 	};
-	writeFileSync(passedPath(deps.env), String(deps.now()));
-	rmSync(flushRequest(deps.env), { force: true });
+	const started = deps.now();
+	// Absent when the due request is one a killed pass left at `passingPath`.
+	if (existsSync(flushRequest(deps.env))) renameSync(flushRequest(deps.env), passingPath(deps.env));
 	await step(() => flushHolds(deps));
-	await step(() => flushReviews(deps));
 	await step(async () =>
 		(await sendPass(deps)).map((each) =>
 			each.refused
@@ -192,6 +198,8 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 				: `sent ${each.records} records of ${each.repository} to ${each.endpoint}`,
 		),
 	);
+	// After the records, whose clean pass clears the last failure, so what this leaves for the stop hook stays.
+	await step(() => flushReviews(deps));
 	await step(async () =>
 		(await heartbeat(deps)).map((each) => `sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`),
 	);
@@ -200,6 +208,8 @@ async function pass(deps: FlushDependencies, log: (line: string) => void): Promi
 	await runawaySessionSignal(deps.env, deps.fetch, deps.now()).catch(() => null);
 	// And whether this quest is stale, for SessionStart hooks.
 	await staleRelease(deps.env, deps.fetch);
+	writeFileSync(passedPath(deps.env), String(started));
+	rmSync(passingPath(deps.env), { force: true });
 	return ok;
 }
 

@@ -35,7 +35,7 @@ export function requireIngest(env: NodeJS.ProcessEnv): Target {
 	return target;
 }
 
-/** Check that the destination and credential still match before discarding a refused queue. */
+/** The current token for `url`, to check that a refused one was not replaced meanwhile. */
 export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {
 	const target = ingestTarget(env);
 	return target && `${target.url}/ingest` === url ? target.token : null;
@@ -44,7 +44,10 @@ export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | nu
 /** How to resume uploads after a token refusal. */
 export const telemetryRecovery = "the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes";
 
-/** A repository lookup refused this host's credential. */
+/** Longest one request of a records flush may take, since a stalled one would hold the pass lock from every later flush. */
+export const FLUSH_TIMEOUT = 30_000;
+
+/** Kixel Quest (401), or possibly a proxy before it (403), refused this host's credential. */
 export class Refused extends Error {
 	constructor(
 		message: string,
@@ -93,13 +96,13 @@ export async function errorDetail(response: Response): Promise<string> {
 }
 
 /** Read from the configured ingest origin without forwarding the host token on redirects. */
-async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout?: number) {
+async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout: number) {
 	const endpoint = target.url + path;
 	const response = await fetch(endpoint, {
 		method: "GET",
 		headers: { authorization: `Bearer ${target.token}` },
 		redirect: "error",
-		signal: timeout === undefined ? undefined : AbortSignal.timeout(timeout),
+		signal: AbortSignal.timeout(timeout),
 	});
 	if (!response.ok) {
 		const message = `${endpoint} answered HTTP ${response.status}${await errorDetail(response)}`;
@@ -110,7 +113,7 @@ async function ingestGet(target: Target, path: string, fetch: typeof globalThis.
 }
 
 /** Lazily read coverage once per pass, including a failed lookup. */
-export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout?: number) {
+export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout = FLUSH_TIMEOUT) {
 	let cached: Promise<Set<string>> | undefined;
 	async function read() {
 		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, timeout);

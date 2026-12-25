@@ -364,6 +364,7 @@ names the earlier round's session and number and the finding's place in it,
 and goes to the PR that held the finding, even after a replacement PR took
 the branch. The queue retains failed uploads across checkout removal. Temporary
 failures warn through the records log and wait for another `quest records flush`.
+A 401 holds uploads until the ingest token changes, and a 403 backs them off from a minute to six hours.
 Unserved repositories and permanent refusals are reported and skipped.
 No retry writes a GitHub status. A fork's own PR records against the fork
 and uploads only when the destination serves it. Without a destination,

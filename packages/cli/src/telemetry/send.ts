@@ -4,7 +4,7 @@
 // not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -28,7 +28,8 @@ import { questRoot } from "../quest/rules";
 import { ROUTING_AGE, readRole, readRouting, readStarted, saveRouting, transcriptStays } from "../review/routing";
 import { discoveryEnv } from "../sys/git";
 import type { EnvSession } from "../sys/session";
-import { digest, readObject, type Target, writeObject } from "../sys/user-config";
+import { quarantine, saveText } from "../sys/state-io";
+import { digest, isObject, readObject, type Target, writeObject } from "../sys/user-config";
 import { version } from "../sys/version";
 import { culpritOf } from "./breakage";
 import { priced } from "./records";
@@ -53,7 +54,15 @@ import {
 	unheaded,
 	updatedPulls,
 } from "./sessions";
-import { coverage, ingestTarget, Refused, requireIngest, telemetryRecovery, telemetryToken } from "./tokens";
+import {
+	coverage,
+	FLUSH_TIMEOUT,
+	ingestTarget,
+	Refused,
+	requireIngest,
+	telemetryRecovery,
+	telemetryToken,
+} from "./tokens";
 
 /** One queued session. */
 export interface Pending {
@@ -402,7 +411,7 @@ function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): 
  * Post a heartbeat to the configured server after HEARTBEAT_INTERVAL, naming the sessions this host saw end
  * since, each named once a flush found its repository served, so a session no record matches shows a record lost,
  * and an hour with none shows the host still flushing. A heartbeat that fails stays due, keeps its sessions for the
- * next, and is left for the stop hook to say; a refused token is refused for records too.
+ * next, and is left for the stop hook to say; a token refused with 401 is refused for records too.
  */
 export async function heartbeat(
 	deps: Pick<SendDependencies, "env" | "fetch" | "now">,
@@ -422,13 +431,14 @@ export async function heartbeat(
 			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 			body: JSON.stringify(body),
 			redirect: "error",
+			signal: AbortSignal.timeout(FLUSH_TIMEOUT),
 		});
-		if (response.status === 401 || response.status === 403) {
+		if (response.status === 401) {
 			if (telemetryToken(url, deps.env) !== token) return [];
 			refuse(deps.env, url, token);
 			// Said as a refused record upload says it, since session records stop with it.
 			throw new Error(
-				`${url} refused this host's token (${response.status}), so it is sent no more session records until ${telemetryRecovery}`,
+				`${url} refused this host's token (401), so it is sent no more session records until ${telemetryRecovery}`,
 			);
 		}
 		if (!response.ok && response.status !== 400 && response.status !== 413)
@@ -481,25 +491,49 @@ export function queuedSessions(env: NodeJS.ProcessEnv): Set<string> {
 	const dir = stateDirectory(env);
 	// A host that never flushed has no queue yet.
 	if (!existsSync(join(dir, "pending"))) return new Set();
-	const stops = [...queuedByUrl(dir).values()].flat();
+	const { byUrl, corrupt } = queuedByUrl(dir);
+	if (corrupt.length) writeFailure(env, corrupt.join("; "));
+	const stops = [...byUrl.values()].flat();
 	return new Set(stops.map(({ pending }) => `${pending.harness}\0${pending.session}`));
 }
 
 type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
 
-function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
+/** Whether a pending file's JSON holds what every stop is routed by. */
+function isPending(value: unknown): value is PendingFile {
+	return (
+		isObject(value) &&
+		["harness", "session", "queued", "url", "root", "origin", "prefix"].every(
+			(name) => typeof value[name] === "string",
+		) &&
+		typeof value.start === "number"
+	);
+}
+
+/** The queued stops by destination, moving each malformed file aside with a warning in `corrupt`. */
+function queuedByUrl(dir: string): { byUrl: Map<string, QueuedStop[]>; corrupt: string[] } {
+	const corrupt: string[] = [];
 	const byUrl = new Map<string, QueuedStop[]>();
 	const path = join(dir, "pending");
 	for (const name of readdirSync(path)) {
 		if (!name.endsWith(".json")) continue;
 		const file = join(path, name);
-		const { retriedRead = false, ...pending } = JSON.parse(readFileSync(file, "utf8")) as PendingFile;
+		const text = readFileSync(file, "utf8");
+		let value: unknown;
+		try {
+			value = JSON.parse(text);
+			if (!isPending(value)) throw new Error("it holds no queued session");
+		} catch (error) {
+			corrupt.push(quarantine(file, error));
+			continue;
+		}
+		const { retriedRead = false, ...pending } = value;
 		const stop = { path: file, pending, retriedRead };
 		const stops = byUrl.get(pending.url);
 		if (stops) stops.push(stop);
 		else byUrl.set(pending.url, [stop]);
 	}
-	return byUrl;
+	return { byUrl, corrupt };
 }
 
 interface Pass {
@@ -525,7 +559,8 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 		return installed;
 	};
 	requeueRepriced({ ...deps, pricingKey }, out);
-	const queued = queuedByUrl(dir);
+	const { byUrl: queued, corrupt } = queuedByUrl(dir);
+	out.notes.push(...corrupt);
 	// One read of the ingest settings routes and authorizes the whole pass, so an `ingest.json` edit mid-pass cannot
 	// pair one version's destination with another's token; the next pass follows the edit.
 	const target = ingestTarget(deps.env);
@@ -570,7 +605,7 @@ interface Prepared {
 	groups: Map<string, { repository: Repository; id: number; group: PreparedStop[] }>;
 	since: number;
 	failed(id: string, origin: string, error: unknown): void;
-	refuseAll(status: number, repository: string, records: number): void;
+	refuseAll(repository: string, records: number): void;
 }
 
 /** Resolve one URL's upload groups and name their stops for the next heartbeat. */
@@ -584,7 +619,8 @@ async function prepare(
 	const url = `${target.url}/ingest`;
 	const { token } = target;
 	if (existsSync(refusal(deps.env, url, token))) {
-		for (const q of queued) settle(q);
+		// Kept for the token that replaces the refused one, as long as the routing their records need is.
+		for (const q of queued) if (deps.now() - statSync(q.path).mtimeMs > ROUTING_AGE) settle(q);
 		return null;
 	}
 	const groups = new Map<string, typeof queued>();
@@ -602,7 +638,16 @@ async function prepare(
 		if (served !== null) await noteGroup(deps.env, url, group, served);
 		groups.delete(id);
 	}
-	const client = new GitHub(deps.github());
+	const github = deps.github();
+	const client = new GitHub({
+		...github,
+		// The client bounds a request only by a deadline, which a flush has none of.
+		fetch: ((input: string | URL | Request, init?: RequestInit) =>
+			github.fetch(input, {
+				...init,
+				signal: init?.signal ?? AbortSignal.timeout(FLUSH_TIMEOUT),
+			})) as typeof fetch,
+	});
 	const failed = (id: string, origin: string, error: unknown) => {
 		const message = `${origin} to ${url}: ${error instanceof Error ? error.message : String(error)}`;
 		failures.push({ message, deadline: backOff(deps, id) });
@@ -610,15 +655,13 @@ async function prepare(
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
 	const repositories = coverage(target, deps.fetch);
-	const refuseAll = (status: number, repository: string, records: number) => {
+	const refuseAll = (repository: string, records: number) => {
 		if (telemetryToken(url, deps.env) !== token) return;
 		refuse(deps.env, url, token);
-		for (const q of queued) {
-			settle(q);
-			clearBackoff(deps.env, groupId(q.pending));
-		}
+		// Kept, and tried as soon as the token changes.
+		for (const id of new Set(queued.map((q) => groupId(q.pending)))) clearBackoff(deps.env, id);
 		notes.push(
-			`${url} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery}`,
+			`${url} refused this host's token (401), so it is sent no more session records until ${telemetryRecovery}`,
 		);
 		sent.push({ endpoint: `${url}/records`, repository, records, refused: true });
 	};
@@ -678,8 +721,8 @@ async function prepare(
 			);
 			if (unserved !== null) notes.push(unserved);
 		} catch (error) {
-			if (error instanceof Refused) {
-				refuseAll(error.status, origin, 0);
+			if (error instanceof Refused && error.status === 401) {
+				refuseAll(origin, 0);
 				return null;
 			}
 			failed(id, origin, error);
@@ -911,8 +954,8 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			);
 			if (oversized.size > 0)
 				notes.push(`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized.size}`);
-			if (response !== null && (response.status === 401 || response.status === 403)) {
-				refuseAll(response.status, key(repository), upload.records.length);
+			if (response?.status === 401) {
+				refuseAll(key(repository), upload.records.length);
 				break;
 			}
 			if (response?.status === 422) {
@@ -1176,6 +1219,7 @@ async function post(
 		method: "POST",
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 		body: JSON.stringify(upload),
+		signal: AbortSignal.timeout(FLUSH_TIMEOUT),
 		// The token is Kixel Quest's alone, and a redirect that turns the POST into a GET could answer a 200
 		// that settles records the endpoint never received.
 		redirect: "error",
@@ -1206,14 +1250,13 @@ function readCursor(env: NodeJS.ProcessEnv, id: string): number | null {
 function writeCursor(env: NodeJS.ProcessEnv, id: string, at: number): void {
 	const path = cursorPath(env, id);
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	writeFileSync(`${path}.new`, String(at));
-	renameSync(`${path}.new`, path);
+	saveText(path, String(at));
 }
 
 const backoffPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "backoff", digest(id));
 
 /** A group's backoff, or null without one. */
-function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
+export function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
 	const path = backoffPath(env, id);
 	const value = readObject(path);
 	if (Object.keys(value).length === 0) return null;
@@ -1227,14 +1270,14 @@ function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
  * resending cannot fix, such as a store refusing a newer record, costs a pass a few times a day while its records
  * stay queued. Returns the backoff deadline.
  */
-function backOff(deps: SendDependencies, id: string): number {
+export function backOff(deps: Pick<SendDependencies, "env" | "now" | "interval">, id: string): number {
 	const failures = (readBackoff(deps.env, id)?.failures ?? 0) + 1;
 	const next = deps.now() + Math.min(deps.interval * 2 ** Math.min(failures - 1, 30), MAX_BACKOFF);
 	writeObject(backoffPath(deps.env, id), { failures, next } satisfies Backoff);
 	return next;
 }
 
-function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
+export function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
 	rmSync(backoffPath(env, id), { force: true });
 }
 
