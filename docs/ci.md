@@ -84,8 +84,8 @@ quest test --explain-key test --all        # a hash of each part of its cache ke
 ```
 
 By default `quest test` diffs the working tree, untracked files included, against the
-merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
-`origin/` and `[repo] merge`. A changed path selects a test when it matches one of
+merge base of `HEAD` and a base ref: `--base`, else [the first one found
+offline](#changed-paths). A changed path selects a test when it matches one of
 its `paths`, `inputs`, or `unit_inputs`, each a path from the root where `*` and `?` stay within
 one segment, a whole `**` segment spans any number, and a matched directory
 covers everything under it, and none of its `exclude` patterns. A changed path can also select tests that
@@ -261,3 +261,38 @@ nixConfig = {
   extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];
 };
 ```
+
+## Changed paths
+
+`quest changed` prints the paths `quest test` picks tasks from, for a script that
+scopes its own work to a change, replacing a copied `sh/changed.sh`:
+
+```sh
+quest changed                       # paths changed since the merge base, one per line
+quest changed origin/release        # against another base
+quest changed -z | xargs -0 wc -l   # NUL-terminated, for a path holding a newline
+quest changed --base                # only the base ref, resolved or not
+quest changed --merge-base          # only the merge base's commit SHA
+quest changed --offline             # without the open PR lookup
+```
+
+Paths are sorted, relative to the repository's root, and include deleted files,
+both sides of a rename, and untracked files Git does not ignore. The base and
+count go to stderr. It exits 1 when `HEAD` and the base share no merge base, as
+in a shallow clone. It needs no `quest.toml`.
+
+Both commands diff against the first of these, where an empty value counts as none:
+
+1. The base given: `[base]` for `quest changed`, `--base` for `quest test`.
+2. `$QUEST_LAND_BASE`, for a landing or CI job that knows its exact base commit.
+3. `origin/$GITHUB_BASE_REF`, which GitHub Actions sets on a pull request.
+4. `quest changed` only: the base of the branch's open PR, else that of the PR
+   whose head the branch tracks under another name. It asks `gh`, for at most 3
+   seconds each, and says so on stderr when `gh` fails. `--offline`, or no `gh`
+   on `PATH`, skips it. A PR from `main`, `stable`, or `release`, such as a
+   promotion, never counts.
+5. The branch's upstream, when that is a `main`, `stable`, or `release` branch.
+6. `origin/` and `quest.toml`'s `[repo] merge`, or `origin/main` without a `quest.toml`.
+
+`quest test` never asks GitHub, so on a branch stacked on another PR, pass the
+base: `quest test --base "$(quest changed --base)"`.

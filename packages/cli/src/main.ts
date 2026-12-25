@@ -4,7 +4,7 @@ import { InputError } from "@kixel-ai/quest-core";
 import { CommanderError } from "commander";
 import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
-import { registerCache, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
+import { registerCache, registerChanged, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
 import { type Cli, createCli, type Output, UsageError } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
 import {
@@ -36,6 +36,7 @@ import { heal } from "./quest/setup";
 const COMMANDS: ((cli: Cli) => void)[] = [
 	registerGate,
 	registerTest,
+	registerChanged,
 	registerFmt,
 	registerCache,
 	registerCheck,

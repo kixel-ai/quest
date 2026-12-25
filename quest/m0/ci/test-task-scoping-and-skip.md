@@ -38,5 +38,4 @@ Implementation:
 
 ## Related
 
-- [Add quest changed base-resolution and changed-paths command](/quest/m0/ci/quest-changed.md) - companion CLI command to retire `sh/dispatch.sh` + `sh/changed.sh`
 - [Unified Nix-backed CI runner, flake helper, and shared workflows](/quest/m0/ci/README.md)

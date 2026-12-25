@@ -22,12 +22,6 @@ _test tag *args:
     args=("$@")
     if [[ ${1:-} && $1 != -* ]]; then
         args=(--base "$@")
-    elif [[ -n ${GITHUB_BASE_REF:-} ]]; then
-        use_ci_base=true
-        for arg in "$@"; do
-            case "$arg" in --all|--base|--base=*) use_ci_base=false ;; esac
-        done
-        if "$use_ci_base"; then args=(--base "origin/$GITHUB_BASE_REF" "$@"); fi
     fi
     quest() { bun --no-env-file packages/cli/src/bin.ts "$@"; }
     # Anything a test or setup step runs as `quest`, such as a nested `quest gate`, must use this checkout.

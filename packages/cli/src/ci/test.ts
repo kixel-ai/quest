@@ -40,6 +40,7 @@ import { CANCEL_GRACE } from "../sys/supervise";
 import { gateContext } from "../telemetry/host-runs";
 import { decode, junitReport, reportProblem } from "../telemetry/reports";
 import { hostMetricsConsent } from "../telemetry/telemetry-config";
+import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 import {
@@ -91,7 +92,7 @@ export interface TestOptions {
 	only: string[] | null;
 	/** Keep only the picked tests carrying any of these tags, or null for all. */
 	tags: string[] | null;
-	/** The ref to diff against, or undefined for `$QUEST_LAND_BASE`, then `origin/<[repo] merge>`. */
+	/** The ref to diff against, or undefined for the one `resolveBase` finds offline. */
 	base: string | undefined;
 	os: Host[];
 	/** Stop every task at the first failure. */
@@ -464,24 +465,6 @@ export function inDevShell(
 	return Object.entries(exported).every(([name, value]) => env[name] === value);
 }
 
-/** The merge base of `ref` and HEAD, and every path changed since, tracked or untracked, both sides of a rename. */
-function changes(top: string, ref: string): { base: string; changed: string[] } {
-	let base: string;
-	try {
-		base = git(top, ["merge-base", ref, "HEAD"]);
-	} catch (error) {
-		throw new Error(
-			`cannot find the merge base of ${ref} and HEAD; fetch its history or pass --base: ${(error as Error).message}`,
-		);
-	}
-	const paths = (args: string[]) => git(top, args).split("\0").filter(Boolean);
-	const changed = new Set([
-		...paths(["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", base]),
-		...paths(["ls-files", "--others", "--exclude-standard", "-z"]),
-	]);
-	return { base, changed: [...changed].sort() };
-}
-
 /** Everything a cache group's digest names, in the order it is hashed; a part left undefined stays out of the digest. */
 interface KeyMaterial {
 	version: number;
@@ -541,7 +524,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let base: string | null = null;
 	let changed: string[] | null = null;
 	if (!options.all && options.units === undefined) {
-		const ref = options.base ?? (io.env.QUEST_LAND_BASE || `origin/${manifest.repo.merge}`);
+		const ref = resolveBase(top, options.base, io.env, { merge: () => manifest.repo.merge, lookupPr: false });
 		({ base, changed } = changes(top, ref));
 		io.stderr(`quest: base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths\n`);
 	}

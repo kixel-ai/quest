@@ -28,6 +28,7 @@ import {
 	unitNameSegment,
 } from "@kixel-ai/quest-core";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
+import { resolveBase } from "../src/ci/changed";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
 import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
@@ -450,6 +451,28 @@ test.if(posix)("the base is --base, else QUEST_LAND_BASE, else origin and [repo]
 	expect((await runIn(dir, { base: "after-a" }, { QUEST_LAND_BASE: "origin/trunk" })).stdout).toBe("b | b\n");
 	const missing = runIn(dir, { base: "nowhere" });
 	await expect(missing).rejects.toThrow("cannot find the merge base of nowhere and HEAD");
+});
+
+test.if(posix)("the base falls back as quest changed's does offline, never asking gh", async () => {
+	const dir = repository({ "quest.toml": `[repo]\nmerge = "trunk"\n${task("a", "echo a")}` });
+	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	for (const name of ["trunk", "dev", "stable"]) git("update-ref", `refs/remotes/origin/${name}`, "HEAD");
+	git("remote", "add", "origin", dir);
+	const bin = tempDir();
+	const asked = join(bin, "asked");
+	writeFileSync(join(bin, "gh"), `${SH}\n: > ${quote(asked)}\n`, { mode: 0o755 });
+	const based = async (ref: string, env: NodeJS.ProcessEnv = {}) => {
+		const PATH = `${stubs().bin}:${bin}:${process.env.PATH}`;
+		expect((await runIn(dir, {}, { PATH, ...env })).stderr).toContain(`quest: base ${ref} (`);
+		expect(resolveBase(dir, undefined, { PATH, ...env }, { merge: () => "trunk", lookupPr: false })).toBe(ref);
+	};
+	await based("origin/trunk");
+	await based("origin/dev", { GITHUB_BASE_REF: "dev" });
+	await based("HEAD", { GITHUB_BASE_REF: "dev", QUEST_LAND_BASE: "HEAD" });
+	git("branch", "--set-upstream-to=origin/stable");
+	await based("origin/stable");
+	await based("origin/dev", { GITHUB_BASE_REF: "dev" });
+	expect(existsSync(asked)).toBe(false);
 });
 
 test.if(posix)(

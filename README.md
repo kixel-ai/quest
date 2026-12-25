@@ -143,7 +143,7 @@ prints. These pages explain the behavior:
 | [Routing](docs/routing.md) | Which model writes which size, and briefing delegated agents |
 | [Agents](docs/agents.md) | Skills, `setup`, and the hooks it installs |
 | [Gate](docs/gate.md) | How `gate` shares a host's CPU and memory |
-| [CI](docs/ci.md) | `quest.toml` and `quest test` |
+| [CI](docs/ci.md) | `quest.toml`, `quest test`, and `quest changed` |
 | [Caching](docs/caching.md) | Cached passes, `cache serve`, and `cache push` |
 | [GitHub Actions](docs/github-actions.md) | `ci post` and shared workflows |
 | [Nix](docs/nix.md) | `quest.lib.mkFlake` and `fmt` |

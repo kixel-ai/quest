@@ -15,11 +15,13 @@ import { InvalidArgumentError, Option } from "commander";
 import { admission, processAdmission } from "../ci/admission";
 import { push as cachePush, realNix } from "../ci/cache-push";
 import { type CacheOptions, serveCache } from "../ci/cache-serve";
+import { changes, mergeBase, resolveBase } from "../ci/changed";
 import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
 import { hostProbe } from "../ci/probe";
-import { nativeOs, test as runTests } from "../ci/test";
+import { nativeOs, rootManifest, test as runTests } from "../ci/test";
+import { git } from "../sys/git";
 import { cancelled, interrupts } from "../sys/interrupt";
 import { SERVER_URL } from "../telemetry/query";
 import { INGEST_TOKEN } from "../telemetry/tokens";
@@ -100,8 +102,7 @@ export function registerTest(cli: Cli): void {
 		.description(
 			"Run the tests quest.toml declares for a tier, and the setup steps they run after, each through " +
 				"quest gate. By default it picks the tests affected by the working tree's diff, untracked files " +
-				"included, from the merge base of HEAD and --base, else $QUEST_LAND_BASE, else origin's [repo] merge " +
-				"branch. A tier includes those before it, except that weekly runs alone.\n\n" +
+				"included, from the merge base of HEAD and --base, else the base quest changed --offline picks. A tier includes those before it, except that weekly runs alone.\n\n" +
 				"A cached test takes the pass recorded for the same inputs instead of running. Each task gets " +
 				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
@@ -200,6 +201,49 @@ export function registerTest(cli: Cli): void {
 					warn(error instanceof Error ? error.message : String(error));
 					return 1;
 				});
+			},
+		);
+}
+
+/** Register `quest changed`. */
+export function registerChanged(cli: Cli): void {
+	const { out, print, program, root, warn } = cli;
+	program
+		.command("changed")
+		.summary("Print the paths a change touches, or its base")
+		.description(
+			"Print each path changed since the merge base of HEAD and a base ref, sorted, one per line from the " +
+				"repository's root: the working tree's diff, both sides of a rename, and untracked files Git does " +
+				"not ignore. The base and count go to stderr.\n\n" +
+				"The base is the first of: [base]; $QUEST_LAND_BASE; origin/$GITHUB_BASE_REF; the base of the open " +
+				"PR gh finds for this branch, or for the one it tracks; the upstream, when it is a main, stable, or " +
+				"release branch; origin's [repo] merge branch in quest.toml, else origin/main. An empty value counts " +
+				"as none. quest test uses the same order without the PR.\n\n" +
+				"Exits 1 when HEAD and the base share no merge base.\n\n" +
+				`${DOCS}/ci.md#changed-paths`,
+		)
+		.argument("[base]", "The ref to diff against")
+		.addOption(new Option("--base", "Print only the base ref, resolved or not").conflicts(["mergeBase", "null"]))
+		.addOption(new Option("--merge-base", "Print only the merge base's commit SHA").conflicts(["base", "null"]))
+		.option("-z, --null", "End each path with NUL instead of a newline, for paths that hold one")
+		.option("--offline", "Skip the open PR lookup")
+		.action(
+			(
+				explicit: string | undefined,
+				options: { base?: boolean; mergeBase?: boolean; null?: boolean; offline?: boolean },
+			) => {
+				const top = git(root(), ["rev-parse", "--show-toplevel"]);
+				const ref = resolveBase(top, explicit, process.env, {
+					merge: () => rootManifest(top)?.repo.merge ?? "main",
+					lookupPr: !options.offline,
+					warn,
+				});
+				if (options.base) return print(ref);
+				if (options.mergeBase) return print(mergeBase(top, ref));
+				const { base, changed } = changes(top, ref);
+				warn(`base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths`);
+				const end = options.null ? "\0" : "\n";
+				out.stdout(changed.map((path) => `${path}${end}`).join(""));
 			},
 		);
 }
