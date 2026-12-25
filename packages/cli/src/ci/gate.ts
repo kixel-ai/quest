@@ -62,7 +62,7 @@ export interface Ticket {
 	owner?: Owner;
 	/** When its command was admitted, in epoch milliseconds. */
 	admitted?: number;
-	/** The systemd scope that holds its command. */
+	/** The cgroup directory of the systemd scope that holds its command. */
 	unit?: string;
 	/** Whether it passes the line, waiting only for memory. */
 	priority?: boolean;
@@ -502,7 +502,8 @@ async function gated(
 		const status = await supervise(command, env, cancel, { nested, unit, timeout });
 		if (!cancel.signal.aborted) return status;
 	} catch (error) {
-		if (!cancel.signal.aborted || observed.admitted !== undefined) throw error;
+		// Only a wait for admission ends in an error by being cancelled.
+		if (!cancel.signal.aborted || nested || observed.admitted !== undefined) throw error;
 	} finally {
 		release?.();
 		clearInterval(watcher);

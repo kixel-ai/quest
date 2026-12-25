@@ -46,7 +46,7 @@ function members(group: string): number[] {
 }
 
 /**
- * The names of the Quest scopes holding a process of run `own` or of a run that has exited, but
+ * The cgroup directories of the Quest scopes holding a process of run `own` or of a run that has exited, but
  * never one holding this process, such as the gate's scope around `just test`.
  */
 function strays(own?: string): string[] {
@@ -54,16 +54,16 @@ function strays(own?: string): string[] {
 		.split("\n")
 		.find((line) => line.startsWith("0::"))!
 		.slice(3);
-	const show = execFileSync("systemctl", ["--user", "show", "--property=Id,ControlGroup", "quest-*.scope"], {
+	const show = execFileSync("systemctl", ["--user", "show", "--property=ControlGroup", "quest-*.scope"], {
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	const found: string[] = [];
 	for (const entry of show.split("\n\n")) {
-		const unit = /^Id=(.+)$/m.exec(entry)?.[1];
 		const group = /^ControlGroup=(.+)$/m.exec(entry)?.[1];
-		if (!unit || !group || self === group || self.startsWith(`${group}/`)) continue;
-		const runs = members(join("/sys/fs/cgroup", group)).map(runOf);
+		if (!group || self === group || self.startsWith(`${group}/`)) continue;
+		const unit = join("/sys/fs/cgroup", group);
+		const runs = members(unit).map(runOf);
 		if (runs.some((run) => run !== undefined && (run === own || dead(run)))) found.push(unit);
 	}
 	return found;
