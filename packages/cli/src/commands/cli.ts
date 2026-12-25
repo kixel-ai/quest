@@ -9,14 +9,14 @@ import {
 	GitHubReader,
 	reading,
 } from "@kixel-ai/quest-github/client";
+import { baseMergeReaches, tokenFetch } from "@kixel-ai/quest-local/pr/base-merge";
+import { type ClaimDependencies, resolvePulls } from "@kixel-ai/quest-local/pr/claims";
+import { gitHubDependencies, gitHubReadDependencies } from "@kixel-ai/quest-local/pr/github";
+import { landingCheck } from "@kixel-ai/quest-local/pr/landed";
 import type { Schema } from "@kixel-ai/quest-protocol/schema";
 import { Command, Option } from "commander";
 import { description } from "../../package.json";
-import { baseMergeReaches, tokenFetch } from "../pr/base-merge";
-import { type ClaimDependencies, resolvePulls } from "../pr/claims";
-import { gitHubDependencies, gitHubReadDependencies } from "../pr/github";
 import { holdEnds, recordHold, type TakenHold } from "../pr/hold-owners";
-import { landingCheck } from "../pr/landed";
 import { type ReadCredential, readTokenResolver } from "../pr/read-token";
 import { GitHubWrites } from "../pr/writes";
 import { version } from "../sys/version";

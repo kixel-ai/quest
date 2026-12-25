@@ -28,13 +28,13 @@ import {
 	thread,
 	URL_,
 } from "@kixel-ai/quest-github/test/status-fakes";
+import { baseMergeReaches } from "@kixel-ai/quest-local/pr/base-merge";
+import { repository } from "@kixel-ai/quest-local/test/quest-repository";
 import { main } from "../src/main";
-import { baseMergeReaches } from "../src/pr/base-merge";
 import { runawayRotationLine, runawayStatusLine, statusLines } from "../src/pr/status";
 import { securityOf } from "../src/review/record";
 import type { Round } from "../src/review/types";
 import { described } from "./fixture";
-import { repository } from "./quest-repository";
 
 /** `pullRequestStatus`, whose reading `quest schema status` describes. */
 const pullRequestStatus = async (...given: Parameters<typeof readStatus>) =>

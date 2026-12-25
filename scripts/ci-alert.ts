@@ -1,9 +1,8 @@
 // Forward one failed workflow run to an alert receiver, or to Discord when no receiver takes it. ci-alert.yml runs it.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-
-import { httpsOrigin } from "../packages/cli/src/sys/user-config";
 import { redactTokens } from "../packages/land/src/land-checks";
+import { httpsOrigin } from "../packages/local/src/sys/user-config";
 import { type Api, api, HttpError, pages } from "./nightly/github";
 
 const BRANCHES = ["main", "stable"];

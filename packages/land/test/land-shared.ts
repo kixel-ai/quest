@@ -4,28 +4,17 @@
 
 import { beforeEach, expect } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-	configure,
-	GIT_SETTINGS,
-	initRepository,
-	readRemote,
-	tempDir,
-	template,
-} from "@kixel-ai/quest-cli/test/fixture";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { pin, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
+import { configure, GIT_SETTINGS, initRepository, readRemote } from "@kixel-ai/quest-local/test/repository";
+import { resolverOnPath } from "@kixel-ai/quest-local/test/resolver";
 import { fakeGitHub, type Pull, type World } from "@kixel-ai/quest-test-support/github";
-import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
+import { tempDir, template } from "@kixel-ai/quest-test-support/teardown";
 import type { Target } from "../src/land";
 import { candidateBranch, type OwnQueue, ownPass } from "../src/land-queue";
 import { watchPermissions } from "../src/land-watch";
-
-export const bin = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
-
-export const bunfig = fileURLToPath(new URL("../../../bunfig.toml", import.meta.url));
 
 export const REPOSITORY = { owner: "upstream", repo: "project" };
 
@@ -34,17 +23,12 @@ export const SQUASH: Target = { method: "squash" };
 export const MERGE: Target = { method: "merge" };
 
 /**
- * Puts a fake `quest` running this checkout's CLI first on PATH for each test of the calling file, as the merge
- * driver runs `quest resolve` from PATH in CI. Each file calls it: a hook registered when this shared module first
+ * Puts a `quest` that only resolves first on PATH for each test of the calling file, as the merge driver runs
+ * `quest resolve` from PATH in CI. Each file calls it: a hook registered when this shared module first
  * loads would bind only to the first file importing it in a shared `bun test` process.
  */
 export function questOnPath(): void {
-	beforeEach(() => {
-		const tools = tempDir();
-		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`);
-		chmodSync(join(tools, "quest"), 0o755);
-		stubEnv("PATH", `${tools}${delimiter}${process.env.PATH}`);
-	});
+	beforeEach(resolverOnPath);
 }
 
 /**

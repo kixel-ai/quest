@@ -1,9 +1,9 @@
-import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
 import { parse as parseDoc } from "@kixel-ai/quest-core/doc";
-import { parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { check as checkDocs } from "@kixel-ai/quest-core/rules";
 import { EJECTED } from "@kixel-ai/quest-github/land";
 import { bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { committedSources } from "@kixel-ai/quest-local/quest/tree";
+import { parseQuestManifest } from "@kixel-ai/quest-manifest/manifest";
 import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { zip } from "@kixel-ai/quest-test-support/zip";
 import { type Alert, Alerts, QUEUE_GRACE } from "../src/land-alerts";
@@ -15,30 +15,14 @@ import { failedUnits, parseRedQuest, readRed, redQuest, redSuites, updateRedQues
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import {
-	chmodSync,
-	closeSync,
-	existsSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-	CACHED_FLAKE,
-	configure,
-	GIT_SETTINGS,
-	initRepository,
-	readRemote,
-	tempDir,
-} from "@kixel-ai/quest-cli/test/fixture";
 import { GitHub, type GitHubDependencies, GitHubOutage, memoryResponseCache } from "@kixel-ai/quest-github/client";
+import { configure, GIT_SETTINGS, initRepository, readRemote } from "@kixel-ai/quest-local/test/repository";
+import { resolverOnPath } from "@kixel-ai/quest-local/test/resolver";
+import { CACHED_FLAKE } from "@kixel-ai/quest-manifest/test/flake";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
-import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import {
 	ACTIVE_MAX_DELAY,
 	ACTIVE_MIN_DELAY,
@@ -1782,9 +1766,6 @@ test("failing jobs that do not fit the comment are counted instead", () => {
 	expect(cut.length).toBeLessThanOrEqual(800);
 });
 
-const bin = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
-const bunfig = fileURLToPath(new URL("../../../bunfig.toml", import.meta.url));
-
 /** The launch quest, which every quest the PRs plan or finish blocks: the list they all edit. */
 const LAUNCH = (entries: string[]) =>
 	`# [S] Launch\n\n## Goal\n\nLaunch.\n\n## Required\n\n${entries.map((entry) => `- [${entry}](/quest/m0/${entry}.md)`).join("\n")}\n`;
@@ -2174,13 +2155,8 @@ describe("adaptive active-build polling", () => {
 	});
 });
 describe("the watcher's recovery", () => {
-	beforeEach(() => {
-		// The merge driver runs `quest resolve` from PATH, as on the host.
-		const tools = tempDir();
-		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
-		chmodSync(join(tools, "quest"), 0o755);
-		stubEnv("PATH", `${tools}:${process.env.PATH}`);
-	});
+	// The merge driver runs `quest resolve` from PATH, as on the host.
+	beforeEach(resolverOnPath);
 
 	function setup() {
 		const repo = upstream();

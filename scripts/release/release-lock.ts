@@ -44,7 +44,15 @@ function snapshot(rev: string, cwd: string): Map<string, Lock["packages"][string
 		throw new Error(`cannot read bun.lock at ${rev}: ${shown.stderr}`);
 	}
 	const { workspaces, packages } = Bun.JSONC.parse(shown.stdout) as Lock;
-	const roots = ["", "packages/cli", "packages/core", "packages/protocol", "packages/github"];
+	const roots = [
+		"",
+		"packages/cli",
+		"packages/core",
+		"packages/protocol",
+		"packages/github",
+		"packages/local",
+		"packages/manifest",
+	];
 	const keys = new Set<string>();
 	for (const path of roots) {
 		const workspace = workspaces[path];

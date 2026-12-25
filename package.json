@@ -26,6 +26,8 @@
 		"packages/core",
 		"packages/github",
 		"packages/land",
+		"packages/local",
+		"packages/manifest",
 		"packages/protocol",
 		"packages/server",
 		"packages/test-support",

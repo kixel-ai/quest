@@ -21,8 +21,8 @@ import { CLAUDE_ASK, drawExperiment } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { REVIEW } from "../quest/context";
-import { git } from "../sys/git";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
 import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase, worktreeEnvironment } from "./base";
 import {

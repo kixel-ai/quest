@@ -3,10 +3,10 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { isMilestone } from "@kixel-ai/quest-core/doc";
-import { MANIFEST_FILE, type Manifest, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { comparePaths } from "@kixel-ai/quest-core/path";
 import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
+import { MANIFEST_FILE, type Manifest, parseQuestManifest } from "@kixel-ai/quest-manifest/manifest";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
 import { save } from "./land-daemon";

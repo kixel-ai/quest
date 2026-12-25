@@ -4,7 +4,6 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
-import { fileURLToPath } from "node:url";
 
 // The full Bun ambient types augment Node's globals, including the fetch API the CLI mocks in tests.
 declare const Bun: {
@@ -39,18 +38,6 @@ export function spawnPiped<In extends "pipe" | "ignore" | Blob>(
 	options: { argv0?: string; cwd?: string; env: NodeJS.ProcessEnv; stdin: In; detached: boolean },
 ) {
 	return Bun.spawn(command, { ...options, stdout: "pipe", stderr: "pipe", windowsHide: true });
-}
-
-/** Invoke the current Quest, whether it is compiled, a Bun bundle, or running from source. */
-export function questExecutable(entry: string[]): [string, ...string[]] {
-	const [script = "", executable = process.execPath] = entry;
-	if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)) return [executable];
-	// Source imports the bundled Markdown as text, even when the child starts in another repository. This package's
-	// config applies whichever of the checkout's scripts is the entry.
-	const config = script.endsWith(".ts")
-		? [`--config=${fileURLToPath(new URL("../../bunfig.toml", import.meta.url))}`]
-		: [];
-	return [executable, "--no-env-file", ...config, script];
 }
 
 /** Arguments ready for `spawn` or `execFileSync`. */

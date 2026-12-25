@@ -9,6 +9,7 @@
 		"@kixel-ai/quest-cli": "workspace:*",
 		"@kixel-ai/quest-core": "workspace:*",
 		"@kixel-ai/quest-land": "workspace:*",
+		"@kixel-ai/quest-local": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*",
 		"@kixel-ai/quest-server": "workspace:*",
 		"@kixel-ai/quest-test-support": "workspace:*"

@@ -5,9 +5,11 @@
 	"type": "module",
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
+		"@kixel-ai/quest-github": "workspace:*",
+		"@kixel-ai/quest-local": "workspace:*",
+		"@kixel-ai/quest-manifest": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*",
-		"commander": "15.1.0",
-		"@kixel-ai/quest-github": "workspace:*"
+		"commander": "15.1.0"
 	},
 	"bin": {
 		"quest": "../../dist/quest.js"

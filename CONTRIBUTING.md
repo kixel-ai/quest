@@ -51,14 +51,19 @@ only by name (`@kixel-ai/quest-<name>`), from the packages its manifest lists:
 | Package | Holds | Sources import |
 | --- | --- | --- |
 | `packages/protocol` | Wire types and codecs shared with the Worker and server | |
-| `packages/core` | Quest tree, manifest, and policy logic | `protocol` |
+| `packages/core` | Quest tree, wire records, and policy logic | `protocol` |
+| `packages/manifest` | `quest.toml`'s parser and checks, CI reports, and command wrappers | `core`, `protocol` |
 | `packages/github` | GitHub API and PR state | `core` |
-| `packages/cli` | The `quest` command, and in `assets/` the context, skills, and prices it ships | `core`, `github`, `protocol` |
-| `packages/land` | `quest-land`, the merge queue | `cli`, `core`, `github` |
+| `packages/local` | The Git, quest-tree, PR, and config helpers `cli` and `land` share | `core`, `github`, `manifest` |
+| `packages/cli` | The `quest` command, and in `assets/` the context, skills, and prices it ships | `core`, `github`, `local`, `manifest`, `protocol` |
+| `packages/land` | `quest-land`, the merge queue | `core`, `github`, `local`, `manifest`, `protocol` |
 | `packages/server` | The kixel.quest server and dashboards | `core`, `github`, `protocol` |
 | `packages/cache` | The Cloudflare cache Worker, with its own lockfile | `protocol` |
 | `packages/test-support` | Test preload and fakes, for tests only | |
 | `tests/e2e` | Suites that run the CLI against the server | |
+
+The server never imports `manifest` or `local`, and `land` never imports `cli`, so an edit to `quest.toml`'s parser or to
+a CLI command skips their suites and builds. `scripts/boundaries.test.ts` enforces both.
 
 `scripts/` and `test/live` (real agent CLIs, `just review-sandbox`) are not
 packages and import sources by path, so workflows can run a script without

@@ -12,6 +12,9 @@
 			"path": "../../packages/core"
 		},
 		{
+			"path": "../../packages/local"
+		},
+		{
 			"path": "../../packages/test-support"
 		}
 	]

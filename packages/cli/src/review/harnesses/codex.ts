@@ -2,7 +2,7 @@
 
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { system32 } from "../../sys/program";
+import { system32 } from "@kixel-ai/quest-local/sys/program";
 import { codexRoute } from "../codex-route";
 import { ReviewerUnavailableError } from "../errors";
 import { LOGINS, strippedEnvironment } from "../harness";

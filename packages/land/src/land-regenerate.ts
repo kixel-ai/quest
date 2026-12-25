@@ -1,9 +1,9 @@
 // Only replay Quest's own repairs on the host. They run no code from the repository.
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { fixQuests } from "@kixel-ai/quest-cli/quest/move";
 // Land's runner leaves out hooks and global and system configuration, so checking out the parent runs none of its code.
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
+import { fixQuests } from "@kixel-ai/quest-local/quest/move";
 import { interrupted } from "./land-daemon";
 import { git } from "./land-git";
 

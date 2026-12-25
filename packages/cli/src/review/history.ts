@@ -2,7 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { git } from "../sys/git";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { ReviewInputError } from "./errors";
 import type { Context } from "./harnesses/types";
 

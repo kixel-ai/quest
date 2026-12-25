@@ -27,11 +27,11 @@ import {
 	writerComments,
 } from "@kixel-ai/quest-github/review-trust";
 import { authorAccess } from "@kixel-ai/quest-github/signals";
+import { type ClaimDependencies, ensure, resolveRepo, same } from "@kixel-ai/quest-local/pr/claims";
+import { parsePull, remoteRepository, requireRemote } from "@kixel-ai/quest-local/pr/github";
+import { contains } from "@kixel-ai/quest-local/pr/land";
+import { GitError, git } from "@kixel-ai/quest-local/sys/git";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import { type ClaimDependencies, ensure, resolveRepo, same } from "../pr/claims";
-import { parsePull, remoteRepository, requireRemote } from "../pr/github";
-import { contains } from "../pr/land";
-import { GitError, git } from "../sys/git";
 import { version } from "../sys/version";
 import { recorded } from "../telemetry/models-record";
 import { parseBase } from "./base";

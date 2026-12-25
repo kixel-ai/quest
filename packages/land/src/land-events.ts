@@ -1,4 +1,4 @@
-import { ingestTarget } from "@kixel-ai/quest-cli/telemetry/tokens";
+import { ingestTarget } from "@kixel-ai/quest-local/sys/ingest-target";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import {
 	QUEUE_FAILURE_LIMIT,

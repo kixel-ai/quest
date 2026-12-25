@@ -26,14 +26,17 @@ import {
 	waitingQuest,
 } from "@kixel-ai/quest-core/unblocked";
 import { onMaintainer, standingWaits, waitLine, waits } from "@kixel-ai/quest-core/waiting";
+import { held, openDrafts, reach, target, upstreamRefs } from "@kixel-ai/quest-local/pr/claims";
+import { parsePull } from "@kixel-ai/quest-local/pr/github";
+import { landed } from "@kixel-ai/quest-local/pr/landed";
+import { fixQuests, moveQuests, type Report, removeQuest } from "@kixel-ai/quest-local/quest/move";
+import { type ResolveOptions, resolveStatus } from "@kixel-ai/quest-local/quest/resolve";
+import { checkout, collect, load, type Snapshot, snapshot, under } from "@kixel-ai/quest-local/quest/tree";
+import { manifestProblems, workingTree } from "@kixel-ai/quest-manifest/root";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { localHost } from "../ci/probe";
-import { manifestProblems, workingTree } from "../ci/test";
-import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
 import { hostList, probeFleet, rankFleet } from "../pr/fleet";
-import { parsePull } from "../pr/github";
-import { landed } from "../pr/landed";
 import { checkedWaiting, evidenceColumn } from "../pr/liveness";
 import { clearLoop, currentSession, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
 import { nextAction } from "../pr/next/action";
@@ -41,11 +44,8 @@ import { gather, rotation } from "../pr/next/gather";
 import { plan } from "../pr/next/plan";
 import { nextLine } from "../pr/next/render";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
-import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
-import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
 import { checkoutRoot, questRoot } from "../quest/rules";
 import { referenceFindings, stubFindings } from "../quest/setup";
-import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
 import { model, questWriters } from "../review/models";
 import { noteBranch } from "../review/routing";
 import { staleRelease } from "../telemetry/release";
@@ -663,13 +663,6 @@ export function registerResolve(cli: Cli): void {
 		.option("--base-label <label>", "Ancestor conflict label (git's %S; default: base)")
 		.option("--theirs-label <label>", "Their conflict label (git's %Y; default: theirs)")
 		.action((ours: string, base: string, theirs: string, options: ResolveOptions) => {
-			try {
-				if (resolveFile(ours, base, theirs, options) > 0) outcome.code = 1;
-			} catch (error) {
-				warn(error instanceof Error ? error.message : String(error));
-				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
-				// driver to git merge-file.
-				outcome.code = error instanceof BinaryFile ? 1 : 2;
-			}
+			outcome.code = resolveStatus([ours, base, theirs], options, warn);
 		});
 }

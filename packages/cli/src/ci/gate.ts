@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCommandName } from "@kixel-ai/quest-core/command";
 import { type GateWaited, UNMEASURED, type WaitReason } from "@kixel-ai/quest-core/host-metrics";
-import { programName, unwrap } from "@kixel-ai/quest-core/wrappers";
+import { programName, unwrap } from "@kixel-ai/quest-manifest/wrappers";
 import { logWait } from "../pr/waits";
 import { cancelled, type Interrupts, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";

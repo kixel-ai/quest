@@ -1,0 +1,19 @@
+{
+	"name": "@kixel-ai/quest-manifest",
+	"private": true,
+	"type": "module",
+	"exports": {
+		"./test/*": "./test/*.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@kixel-ai/quest-core": "workspace:*",
+		"@kixel-ai/quest-protocol": "workspace:*"
+	},
+	"scripts": {
+		"test": "cd ../.. && bun test --parallel --timeout 300000 packages/manifest/"
+	},
+	"devDependencies": {
+		"@kixel-ai/quest-test-support": "workspace:*"
+	}
+}

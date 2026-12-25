@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync } from "node:fs";
 import { basename, join } from "node:path";
-import { alive } from "@kixel-ai/quest-cli/sys/program";
+import { alive } from "@kixel-ai/quest-local/sys/program";
 import { DRAFT } from "./land-daemon";
 import { git } from "./land-git";
 import type { Removal } from "./land-watch";

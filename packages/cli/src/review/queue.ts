@@ -9,10 +9,17 @@ import {
 	parseReviews,
 	type ReviewUpload,
 } from "@kixel-ai/quest-core/reviews";
+import { ingestTarget, Refused, telemetryToken } from "@kixel-ai/quest-local/sys/ingest-target";
+import { lockFile } from "@kixel-ai/quest-local/sys/lock";
+import {
+	digest,
+	MalformedJson,
+	readPrivateJson,
+	type Target,
+	writeObject,
+} from "@kixel-ai/quest-local/sys/user-config";
 import { type MergeUpload, parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
-import { lockFile } from "../sys/lock";
 import { quarantine } from "../sys/state-io";
-import { digest, MalformedJson, readPrivateJson, type Target, writeObject } from "../sys/user-config";
 import {
 	BACKOFF_START,
 	backOff,
@@ -24,7 +31,7 @@ import {
 	stateDirectory,
 	writeFailure,
 } from "../telemetry/send";
-import { coverage, ingestTarget, Refused, telemetryRecovery, telemetryToken } from "../telemetry/tokens";
+import { coverage, telemetryRecovery } from "../telemetry/tokens";
 
 type PostingDependencies = {
 	env: NodeJS.ProcessEnv;

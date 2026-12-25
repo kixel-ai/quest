@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
 import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
@@ -23,6 +22,7 @@ import {
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { baseMergeReaches } from "@kixel-ai/quest-local/pr/base-merge";
 import { baseRemote, type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import { Alerts, alertTarget, BODY, type JobExcerpt, type QueueAlertCheck } from "./land-alerts";
 import { jobLog, redactTokens } from "./land-checks";

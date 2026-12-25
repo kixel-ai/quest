@@ -33,6 +33,10 @@ let
         ../packages/core/src
         ../packages/github/package.json
         ../packages/github/src
+        ../packages/local/package.json
+        ../packages/local/src
+        ../packages/manifest/package.json
+        ../packages/manifest/src
         ../packages/protocol/package.json
         ../packages/protocol/src
       ];
@@ -49,6 +53,8 @@ let
           ../packages/cli
           ../packages/core
           ../packages/github
+          ../packages/local
+          ../packages/manifest
           ../packages/protocol
         ];
         copy = true;

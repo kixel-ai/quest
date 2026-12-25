@@ -5,8 +5,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Chunk, isLinkOnlyQuestEdit, resolveConflicts } from "@kixel-ai/quest-core/merge";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { resolveFile } from "../src/quest/resolve";
-import { tempDir } from "./fixture";
 
 /** A deterministic generator, so a failure reproduces from its seed. */
 function random(seed: number): (n: number) => number {

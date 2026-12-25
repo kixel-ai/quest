@@ -11,7 +11,7 @@ import { query, queryTarget } from "../../packages/cli/src/telemetry/query";
 import { priced, spendOf } from "../../packages/cli/src/telemetry/records";
 import { postIngest, refusal, refuse, type SendDependencies } from "../../packages/cli/src/telemetry/send";
 import { fold, type Session } from "../../packages/cli/src/telemetry/sessions";
-import { ingestTarget } from "../../packages/cli/src/telemetry/tokens";
+import { ingestTarget } from "../../packages/local/src/sys/ingest-target";
 
 /** What the backfill did, for the script to log. */
 export interface Repriced {

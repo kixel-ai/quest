@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import { target } from "../src/pr/claims";
+import { target } from "@kixel-ai/quest-local/pr/claims";
 import { parkPull } from "../src/pr/park";
 import { routine } from "../src/pr/routine";
 import { releaseQuest } from "../src/pr/start";

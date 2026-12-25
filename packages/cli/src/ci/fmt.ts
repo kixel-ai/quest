@@ -5,11 +5,11 @@ import { spawnSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
-
-import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
-import { git } from "../sys/git";
-import { requireProgram, which } from "../sys/program";
-import { inDevShell, nativeOs, rootManifest } from "./test";
+import { git } from "@kixel-ai/quest-local/sys/git";
+import { requireProgram, which } from "@kixel-ai/quest-local/sys/program";
+import { MANIFEST_FILE } from "@kixel-ai/quest-manifest/manifest";
+import { nativeOs, rootManifest } from "@kixel-ai/quest-manifest/root";
+import { inDevShell } from "./test";
 
 /** Format the repository holding `root`, passing `args` on, and return the formatter's exit status. */
 export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): number {

@@ -9,11 +9,10 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress } from "node:zlib";
-
+import { git } from "@kixel-ai/quest-local/sys/git";
+import { NIX_CACHE, rootManifest } from "@kixel-ai/quest-manifest/root";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
-import { git } from "../sys/git";
 import { actionsToken, noTokenRequest, tokenRequest } from "../telemetry/actions-token";
-import { NIX_CACHE, rootManifest } from "./test";
 
 /** The bucket a push writes, as Kixel Quest names it. */
 export type Cache = "public-release" | "public-ci" | "private";

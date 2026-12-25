@@ -1,8 +1,8 @@
 // The base a branch is reviewed against, and fetching it or a selected PR's head.
 
 import { randomUUID } from "node:crypto";
-import { discoveryEnv, git } from "../sys/git";
-import { signalProcess, spawnPiped } from "../sys/program";
+import { discoveryEnv, git } from "@kixel-ai/quest-local/sys/git";
+import { signalProcess, spawnPiped } from "@kixel-ai/quest-local/sys/program";
 import { ReviewFailure, ReviewInputError } from "./errors";
 import { ABORT_GRACE_MS } from "./process";
 import type { ReviewOptions } from "./types";

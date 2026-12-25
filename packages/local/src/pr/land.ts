@@ -113,3 +113,6 @@ export function conflicted(root: string, head: string, base: string): string {
 
 /** A remote read is injected separately from local Git work, so credentials cannot reach child clones. */
 export type RemoteRead = (root: string, args: string[]) => Promise<string>;
+
+/** GraphQL error types that fault the token or the request, not the PR GitHub would enqueue. */
+export const UNREFUSED = ["FORBIDDEN", "NOT_FOUND", "INSUFFICIENT_SCOPES", "INTERNAL"];

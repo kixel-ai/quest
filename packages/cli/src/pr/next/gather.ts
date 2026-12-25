@@ -3,7 +3,6 @@
 import { type Doc, type HostFacts, questBranch } from "@kixel-ai/quest-core/doc";
 import type { OpenPull, PullFiles, PullRequest, Status } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
@@ -12,13 +11,14 @@ import { type GitHubReader, object, repositoryPath, requirements } from "@kixel-
 import { fileTexts, headFiles, openPullFiles } from "@kixel-ai/quest-github/files";
 import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
+import { type ClaimDependencies, held, type Upstream, upstreamTip } from "@kixel-ai/quest-local/pr/claims";
+import { landingCheck } from "@kixel-ai/quest-local/pr/landed";
+import { git } from "@kixel-ai/quest-local/sys/git";
+import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-manifest/manifest";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { attemptStall } from "../../review/stall";
-import { git } from "../../sys/git";
 import { isCachedRunawaySession } from "../../telemetry/health";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
-import { type ClaimDependencies, held, type Upstream, upstreamTip } from "../claims";
-import { landingCheck } from "../landed";
 import { checkWaits } from "../liveness";
 import { compactions, currentSession, spentLoop } from "../loop";
 import { parkedLanding, type Routine, routine } from "../routine";

@@ -3,9 +3,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Repository } from "@kixel-ai/quest-core/forge";
-import { readRemote, remoteRepository } from "../../pr/github";
+import { readRemote, remoteRepository } from "@kixel-ai/quest-local/pr/github";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { readStarted, saveStarted } from "../../review/routing";
-import { git } from "../../sys/git";
 import { envSession } from "../../sys/session";
 import { checkoutRoot, questRoot } from "../rules";
 import type { Json } from "./types";

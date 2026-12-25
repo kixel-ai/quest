@@ -14,15 +14,15 @@ import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
 import { object } from "@kixel-ai/quest-github/client";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { baseMergeReaches } from "@kixel-ai/quest-local/pr/base-merge";
+import * as landedModule from "@kixel-ai/quest-local/pr/landed";
+import { repository } from "@kixel-ai/quest-local/test/quest-repository";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { baseMergeReaches } from "../src/pr/base-merge";
 import { finish, land, release, take } from "../src/pr/hold";
-import * as landedModule from "../src/pr/landed";
 import { GitHubWrites } from "../src/pr/writes";
 import { readStarted, saveStarted } from "../src/review/routing";
-import { repository } from "./quest-repository";
 
 const realCheck = landedModule.landingCheck;
 // `quest merge` and `quest ready` through main would fetch the PR from GitHub to check it; these PRs exist only in memory.

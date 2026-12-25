@@ -2,8 +2,8 @@
 
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { reachBranch } from "../../review/routing";
-import { git } from "../../sys/git";
 import { queue } from "../../telemetry/send";
 import { broken, questRoot } from "../rules";
 import { delegationDenied, HOOK_COMMAND, home, isObject, keepStart } from "./shared";

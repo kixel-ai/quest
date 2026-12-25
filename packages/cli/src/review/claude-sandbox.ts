@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { git } from "../sys/git";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError } from "./errors";
 

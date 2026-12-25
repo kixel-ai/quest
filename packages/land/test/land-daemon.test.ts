@@ -5,13 +5,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { contains } from "@kixel-ai/quest-cli/pr/land";
-import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
-import { alive, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
-import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
-import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
+import { contains } from "@kixel-ai/quest-local/pr/land";
+import { treeCheck } from "@kixel-ai/quest-local/pr/landed";
+import { alive, spawnPiped } from "@kixel-ai/quest-local/sys/program";
+import { repository } from "@kixel-ai/quest-local/test/quest-repository";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { Alerts, QUEUE_GRACE } from "../src/land-alerts";
 import { daemonLoop, recoverState, save, transient } from "../src/land-daemon";
 import { regenerate } from "../src/land-generated";

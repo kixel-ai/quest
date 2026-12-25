@@ -19,16 +19,17 @@ import {
 	type SessionRecord,
 } from "@kixel-ai/quest-core/record";
 import { CLOCK_SKEW, GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
+import { destination, isolatedFrom } from "@kixel-ai/quest-local/pr/claims";
+import { readRemote, remoteRepository } from "@kixel-ai/quest-local/pr/github";
+import { discoveryEnv } from "@kixel-ai/quest-local/sys/git";
+import { ingestTarget, Refused, requireIngest, telemetryToken } from "@kixel-ai/quest-local/sys/ingest-target";
+import { digest, isObject, readObject, type Target, writeObject } from "@kixel-ai/quest-local/sys/user-config";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
-import { destination, isolatedFrom } from "../pr/claims";
-import { readRemote, remoteRepository } from "../pr/github";
 import type { LoggedWait } from "../pr/waits";
 import { questRoot } from "../quest/rules";
 import { ROUTING_AGE, readRole, readRouting, readStarted, saveRouting, transcriptStays } from "../review/routing";
-import { discoveryEnv } from "../sys/git";
 import type { EnvSession } from "../sys/session";
 import { quarantine, saveText } from "../sys/state-io";
-import { digest, isObject, readObject, type Target, writeObject } from "../sys/user-config";
 import { version } from "../sys/version";
 import { culpritOf } from "./breakage";
 import { priced } from "./records";
@@ -53,15 +54,7 @@ import {
 	unheaded,
 	updatedPulls,
 } from "./sessions";
-import {
-	coverage,
-	FLUSH_TIMEOUT,
-	ingestTarget,
-	Refused,
-	requireIngest,
-	telemetryRecovery,
-	telemetryToken,
-} from "./tokens";
+import { coverage, FLUSH_TIMEOUT, telemetryRecovery } from "./tokens";
 
 /** One queued session. */
 export interface Pending {

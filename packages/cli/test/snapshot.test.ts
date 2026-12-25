@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
+import { checkout, snapshot } from "@kixel-ai/quest-local/quest/tree";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { checkout, snapshot } from "../src/quest/tree";
 import { configure, GIT_SETTINGS, initRepository, run, Tree, tempDir, template } from "./fixture";
 
 function git(root: string, ...args: string[]): string {

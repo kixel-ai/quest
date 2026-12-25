@@ -127,12 +127,10 @@
           shell.env = serverEnv;
           checks = {
             package = import ./nix/checks/package.nix {
-              inherit
-                pkgs
-                quest
-                quest-land
-                landWith
-                ;
+              inherit pkgs quest;
+            };
+            land = import ./nix/checks/land.nix {
+              inherit pkgs quest-land landWith;
             };
           }
           # Linux, where the server is deployed and the sandbox runs ClickHouse.

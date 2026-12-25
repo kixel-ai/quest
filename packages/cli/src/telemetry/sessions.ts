@@ -15,7 +15,7 @@ import {
 	object,
 	repositoryPath,
 } from "@kixel-ai/quest-github/client";
-import { githubRepository } from "../pr/github";
+import { githubRepository } from "@kixel-ai/quest-local/pr/github";
 import type { LoggedWait } from "../pr/waits";
 import type { ReachedBranch, Started } from "../review/routing";
 import { catalogDigest, catalogFile } from "./prices";

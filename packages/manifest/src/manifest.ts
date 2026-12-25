@@ -2,10 +2,10 @@
 // change, the setup steps they pull in, the order they run in, and where. Pure like the rest of the core, so a caller can
 // validate a manifest straight from a git tree.
 
+import { HOST, type Host } from "@kixel-ai/quest-core/doc";
+import { matches, patternError } from "@kixel-ai/quest-core/paths";
+import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
-import { HOST, type Host } from "./doc";
-import { matches, patternError } from "./paths";
-import { parseToml, TomlError } from "./toml";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";

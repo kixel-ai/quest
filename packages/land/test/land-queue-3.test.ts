@@ -4,7 +4,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CACHED_FLAKE, run } from "@kixel-ai/quest-cli/test/fixture";
+import { landed, treeCheck } from "@kixel-ai/quest-local/pr/landed";
+import { CACHED_FLAKE } from "@kixel-ai/quest-manifest/test/flake";
 import { type Alert, Alerts } from "../src/land-alerts";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { readRemoval } from "../src/land-recovery";
@@ -211,18 +212,9 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		const commits = git(checkout, "rev-list", "--reverse", `${forge.main()}..${queued(forge)!}`).split("\n");
 		for (const [index, commit] of commits.entries()) {
 			git(checkout, "checkout", "--quiet", "--detach", commit);
-			const result = run(
-				"--root",
-				checkout,
-				"check",
-				"--no-stubs",
-				"--base",
-				`${commit}^`,
-				"--branch",
-				`topic-${index + 1}`,
-			);
-			expect(result.stderr).toBe("");
-			expect(result.code).toBe(0);
+			// What `quest check --base` reports on the PR's branch.
+			expect(treeCheck(checkout, commit)).toEqual([]);
+			expect(landed(checkout, `${commit}^`, { branch: `topic-${index + 1}` })).toEqual([]);
 		}
 		const tip = commits[1]!;
 		expect(git(forge.origin, "ls-tree", "-r", "--name-only", tip, "--", "quest/m0/group")).toBe("");

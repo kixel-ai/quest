@@ -3,7 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { questExecutable, system32 } from "./program";
+import { system32 } from "@kixel-ai/quest-local/sys/program";
+import { questExecutable } from "./entry";
 import { version } from "./version";
 
 /** A script runs under Bun, which must never be the replacement target. */

@@ -1,10 +1,10 @@
 // A sandbox receives a disposable checkout and the base's argv. Only the watcher can write the published tree.
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { contains } from "@kixel-ai/quest-cli/pr/land";
-import { commandEnvironment, signalProcess, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
-import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
+import { contains } from "@kixel-ai/quest-local/pr/land";
+import { commandEnvironment, signalProcess, spawnPiped } from "@kixel-ai/quest-local/sys/program";
+import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-manifest/manifest";
 import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";

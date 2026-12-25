@@ -100,7 +100,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/local/test/repository.ts", "packages/manifest/test/flake.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/local/src/", "packages/local/package.json", "packages/manifest/src/", "packages/manifest/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs}.test.ts' ./scripts/"
 
@@ -130,7 +130,7 @@ run = "bun test --timeout 300000 ./scripts/docs.test.ts"
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/executable.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "packages/local/", "packages/manifest/", "scripts/release/executable.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 exclude = ["packages/*/test/"]
 inputs = ["package.json", "bun.lock"]
 run = """
@@ -144,7 +144,7 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest.js" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "packages/local/", "packages/manifest/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 exclude = ["packages/*/test/"]
 inputs = ["package.json", "bun.lock"]
 run = """
@@ -159,19 +159,29 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/checks/package.nix", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "packages/local/", "packages/manifest/", "nix/checks/package.nix", "nix/mk-flake.nix", "nix/package.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
 exclude = ["packages/*/test/"]
 run = """
 checks=".#checks.$(nix config show system)"
-nix build --no-link --print-build-logs .#quest-land "$checks.package" "$checks.bun-version"
+nix build --no-link --print-build-logs "$checks.package" "$checks.bun-version"
 """
+
+# The merge queue daemon. It wraps the packaged CLI, which it runs only as the merge driver, `quest resolve`: package-cli
+# builds that and the CLI's suite covers its merges, so a CLI edit does not run this.
+[tests.package-land]
+tags = ["test"]
+dev_shell = "js"
+tier = "gate"
+paths = ["packages/protocol/", "packages/land/", "packages/core/", "packages/github/", "packages/local/", "packages/manifest/", "nix/checks/land.nix", "nix/mk-flake.nix", "nix/land.nix", "nix/package.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
+exclude = ["packages/*/test/"]
+run = 'nix build --no-link --print-build-logs ".#checks.$(nix config show system).land"'
 
 # The flake's tree check, which runs the packaged CLI on the quest tree and this manifest.
 [tests.package-quest]
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "quest/", "nix/mk-flake.nix", "nix/package.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock", "quest.toml"]
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "packages/local/", "packages/manifest/", "quest/", "nix/mk-flake.nix", "nix/package.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock", "quest.toml"]
 exclude = ["packages/*/test/"]
 run = 'nix build --no-link --print-build-logs ".#checks.$(nix config show system).quest"'
 
@@ -246,8 +256,8 @@ workspace = "js"
 inputs = ["packages/test-support/src/"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
-# What the CLI's suite reads through paths no relative literal names: its runner, which packages/land's shares, the
-# installed skill stubs, and the price recipe.
+# What the CLI's suite reads through paths no relative literal names: its runner, the installed skill stubs, and the
+# price recipe.
 [tests.test-packages.unit_inputs]
 "@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/", "justfile"]
 

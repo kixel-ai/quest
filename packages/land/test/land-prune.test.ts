@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { privateRepository } from "../src/land-daemon";
 import { LOG_RETENTION, pruneLogs, pruneRecords, reapTransient } from "../src/land-prune";
 

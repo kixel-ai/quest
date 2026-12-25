@@ -12,7 +12,6 @@ import { type Parked, parkedAt } from "@kixel-ai/quest-core/parked";
 import { mergedPull, mergedPulls, openPullRequests, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
 import type { GitHubReader } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";
-import { discoveryEnv, GitError, git } from "../sys/git";
 import {
 	type ClaimDependencies,
 	defaultBranch,
@@ -27,9 +26,10 @@ import {
 	upstream,
 	upstreamRefs,
 	upstreamTip,
-} from "./claims";
-import { requireRemote } from "./github";
-import { landingCheck } from "./landed";
+} from "@kixel-ai/quest-local/pr/claims";
+import { requireRemote } from "@kixel-ai/quest-local/pr/github";
+import { landingCheck } from "@kixel-ai/quest-local/pr/landed";
+import { discoveryEnv, GitError, git } from "@kixel-ai/quest-local/sys/git";
 import { GitHubWrites } from "./writes";
 
 /** A claim as it stands on the remote, before any checkout is on it. */

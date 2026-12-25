@@ -1,6 +1,9 @@
 // The remote task-result cache: batch lookups after local disk misses, pass downloads, and publication
 // by protected GitHub Actions OIDC runs (Kixel Quest) or host write tokens (a loopback or tailnet server).
 import { join } from "node:path";
+import { originRepository } from "@kixel-ai/quest-local/pr/github";
+import { git } from "@kixel-ai/quest-local/sys/git";
+import { configDirectory, isObject, readPrivateJson } from "@kixel-ai/quest-local/sys/user-config";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import {
 	parseTaskLookup,
@@ -20,9 +23,6 @@ import {
 	taskNamesFit,
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
-import { originRepository } from "../pr/github";
-import { git } from "../sys/git";
-import { configDirectory, isObject, readPrivateJson } from "../sys/user-config";
 import { nixSystem } from "./task-cache";
 
 const ORIGIN = "https://kixel.quest";

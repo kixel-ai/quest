@@ -3,10 +3,9 @@
 import { beforeEach, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
-
 import { resolveBase } from "../src/ci/changed";
-import { git } from "../src/sys/git";
 import { configure, initRepository, run, tempDir } from "./fixture";
 
 // The stub gh is a shell script.

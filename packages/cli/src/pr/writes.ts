@@ -19,10 +19,10 @@ import {
 	updatePull,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
+import type { LandingCheck } from "@kixel-ai/quest-local/pr/landed";
 import { patchBody } from "./body";
 import { type EnqueueOptions, enqueue } from "./enqueue";
 import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
-import type { LandingCheck } from "./landed";
 
 /** The review thread a node ID names, with the PR it belongs to. */
 const THREAD = `query($id: ID!) {

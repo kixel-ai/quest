@@ -15,9 +15,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { readJunit, splitJunit } from "@kixel-ai/quest-core/ci-reports";
-import { type ManifestTask, WORKSPACE_LOCKS, WORKSPACE_SHARED, workspaceRoot } from "@kixel-ai/quest-core/manifest";
 import { matches } from "@kixel-ai/quest-core/paths";
+import { readJunit, splitJunit } from "@kixel-ai/quest-manifest/ci-reports";
+import { type ManifestTask, WORKSPACE_LOCKS, WORKSPACE_SHARED, workspaceRoot } from "@kixel-ai/quest-manifest/manifest";
 import { parseTaskLookup, parseTaskLookupAnswer, parseTaskUpload } from "@kixel-ai/quest-protocol/task-cache";
 import {
 	applyShellEnvironmentDelta,

@@ -5,9 +5,9 @@ import { createHash } from "node:crypto";
 import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitHub, type GitHubDependencies, type ObjectValue } from "@kixel-ai/quest-github/client";
+import { target } from "@kixel-ai/quest-local/pr/claims";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { target } from "../src/pr/claims";
 import { startQuest } from "../src/pr/start";
 import { configure, describedOutput, GIT_SETTINGS, Tree, template } from "./fixture";
 

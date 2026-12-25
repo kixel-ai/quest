@@ -1,9 +1,10 @@
 // Cleanup after a landing: close the pull requests its description's `Supersedes:` lines name.
-import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
+
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { type Superseded, supersededPulls } from "@kixel-ai/quest-core/supersedes";
 import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { canPush } from "@kixel-ai/quest-github/signals";
+import type { RemoteRead } from "@kixel-ai/quest-local/pr/land";
 import { baseRemote } from "./land";
 import { IDLE_DELAY, transient } from "./land-daemon";
 import { deleteRef, remoteHead } from "./land-head";

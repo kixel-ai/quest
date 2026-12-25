@@ -16,11 +16,12 @@ import {
 	parseHostLogEntry,
 	parseHostMetrics,
 } from "@kixel-ai/quest-core/host-metrics";
+import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "@kixel-ai/quest-local/sys/ingest-target";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { logDays, logDirectory } from "../pr/waits";
 import { stateDirectory } from "./send";
 import { hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
-import { coverage, errorDetail, FLUSH_TIMEOUT, INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
+import { coverage, errorDetail, FLUSH_TIMEOUT } from "./tokens";
 
 const HOUR = 3_600_000;
 const MIN_BACKOFF = 60_000;

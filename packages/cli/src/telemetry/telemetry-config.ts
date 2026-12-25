@@ -1,8 +1,8 @@
 import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { configDirectory, isObject, readObject, writeObject } from "@kixel-ai/quest-local/sys/user-config";
 import { logDirectory } from "../pr/waits";
 import { acquire, unlock, waiting } from "../sys/state-io";
-import { configDirectory, isObject, readObject, writeObject } from "../sys/user-config";
 
 interface Config {
 	telemetry?: {

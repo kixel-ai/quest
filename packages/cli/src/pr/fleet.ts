@@ -3,12 +3,12 @@
 import { execFile } from "node:child_process";
 import { type Size, unmetHosts } from "@kixel-ai/quest-core/doc";
 import type { PassedReason, Routing } from "@kixel-ai/quest-core/record";
+import { programEnvironment, requireProgram } from "@kixel-ai/quest-local/sys/program";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
-import { programEnvironment, requireProgram } from "../sys/program";
 import { routeLine } from "../telemetry/route-command";
 import type { NextAction } from "./next/action";
 

@@ -6,10 +6,10 @@ import { join } from "node:path";
 
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { parseRouting, type Role, type Routing } from "@kixel-ai/quest-core/record";
+import { writeObject } from "@kixel-ai/quest-local/sys/user-config";
 import { logDirectory } from "../pr/waits";
 import { envSessions } from "../sys/session";
 import { lockedSync, saveText } from "../sys/state-io";
-import { writeObject } from "../sys/user-config";
 
 /** How long a session's routing and role are kept: longer than any record waits for its PR to open and be resent. */
 export const ROUTING_AGE = 90 * 24 * 3_600_000;

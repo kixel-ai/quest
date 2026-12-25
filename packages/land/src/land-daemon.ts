@@ -14,7 +14,6 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { lockFile } from "@kixel-ai/quest-cli/sys/lock";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import {
 	type GitHub,
@@ -25,6 +24,7 @@ import {
 	string,
 	unanswered,
 } from "@kixel-ai/quest-github/client";
+import { lockFile } from "@kixel-ai/quest-local/sys/lock";
 import { BOT } from "./land";
 import { git } from "./land-git";
 

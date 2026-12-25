@@ -9,12 +9,6 @@
 			"path": ".."
 		},
 		{
-			"path": "../../cli"
-		},
-		{
-			"path": "../../cli/test"
-		},
-		{
 			"path": "../../core"
 		},
 		{
@@ -22,6 +16,18 @@
 		},
 		{
 			"path": "../../github"
+		},
+		{
+			"path": "../../local"
+		},
+		{
+			"path": "../../local/test"
+		},
+		{
+			"path": "../../manifest"
+		},
+		{
+			"path": "../../manifest/test"
 		},
 		{
 			"path": "../../protocol"

@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { reading } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
+import { resolvePulls } from "@kixel-ai/quest-local/pr/claims";
+import { parsePull } from "@kixel-ai/quest-local/pr/github";
 import { main } from "../src/main";
-import { resolvePulls } from "../src/pr/claims";
-import { parsePull } from "../src/pr/github";
 import { LAND_POLL, WaitTimeout, waitForDecisions, waitForLanding } from "../src/pr/wait";
 import {
 	A,

@@ -6,8 +6,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
-import { gateBoundary, programName, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
-import { GitError, git as runGit } from "../sys/git";
+import { GitError, git as runGit } from "@kixel-ai/quest-local/sys/git";
+import { gateBoundary, programName, shellScript, unwrap } from "@kixel-ai/quest-manifest/wrappers";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, push to the default branch, single job log,

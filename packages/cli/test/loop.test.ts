@@ -3,8 +3,8 @@ import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { clearLoop, type LoopState, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../src/pr/loop";
-import { git } from "../src/sys/git";
 import { described, initRepository, tempDir } from "./fixture";
 
 const old = { harness: "claude", session: "old", pid: null };

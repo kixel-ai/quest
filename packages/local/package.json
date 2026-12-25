@@ -1,0 +1,20 @@
+{
+	"name": "@kixel-ai/quest-local",
+	"private": true,
+	"type": "module",
+	"exports": {
+		"./test/*": "./test/*.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@kixel-ai/quest-core": "workspace:*",
+		"@kixel-ai/quest-github": "workspace:*",
+		"@kixel-ai/quest-manifest": "workspace:*"
+	},
+	"scripts": {
+		"test": "cd ../.. && bun test --parallel --timeout 300000 packages/local/"
+	},
+	"devDependencies": {
+		"@kixel-ai/quest-test-support": "workspace:*"
+	}
+}

@@ -20,19 +20,19 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { matches } from "@kixel-ai/quest-core/paths";
+import { parseToml } from "@kixel-ai/quest-core/toml";
+import { type DiskCache, diskCache } from "@kixel-ai/quest-local/sys/disk-cache";
+import { GitError, git } from "@kixel-ai/quest-local/sys/git";
+import { pathExecutable } from "@kixel-ai/quest-local/sys/program";
 import {
 	type ManifestTask,
 	WORKSPACE_LOCKS,
 	WORKSPACE_SHARED,
 	type WorkspaceKind,
 	workspaceRoot,
-} from "@kixel-ai/quest-core/manifest";
-import { matches } from "@kixel-ai/quest-core/paths";
-import { parseToml } from "@kixel-ai/quest-core/toml";
+} from "@kixel-ai/quest-manifest/manifest";
 import { parseTaskResult, type TaskResult } from "@kixel-ai/quest-protocol/task-cache";
-import { type DiskCache, diskCache } from "../sys/disk-cache";
-import { GitError, git } from "../sys/git";
-import { pathExecutable } from "../sys/program";
 
 // Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
 const CARGO_PATH_KEYS = new Set([
