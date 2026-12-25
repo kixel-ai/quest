@@ -9,7 +9,7 @@
 	},
 	"dependencies": {
 		"@kixel-ai/quest-protocol": "workspace:*",
-		"@noble/hashes": "2.5.0",
+		"@noble/hashes": "2.5.1",
 		"mdast-util-from-markdown": "2.1.0",
 		"mdast-util-gfm-strikethrough": "2.0.1",
 		"mdast-util-gfm-table": "2.0.1",
