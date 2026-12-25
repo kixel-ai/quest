@@ -29,6 +29,7 @@ delete process.env.QUEST_UNITS;
 delete process.env.QUEST_BUN_FILTERS;
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
+process.env.ANTIGRAVITY_CONVERSATION_ID = "";
 
 // Registered before state.ts's and budget.ts's hooks, which Bun runs in registration order, so a test's
 // processes exit before its state directories are removed and before its CPU is sampled.

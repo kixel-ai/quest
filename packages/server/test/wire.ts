@@ -38,6 +38,8 @@ type Unemitted = {
 		| `runs.risk.tier=${string}`
 		| `runs.risk.classified=${string}`;
 	decisions: "decisions.actor.role=breaking";
+	// quest names no Antigravity caller until the server that accepts one is deployed.
+	"host-metrics": "gateRuns.harness=agy" | "admitWaits.harness=agy";
 };
 
 /**

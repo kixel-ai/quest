@@ -15,7 +15,8 @@ import {
 import { join } from "node:path";
 
 import { InputError, parseRouting, type Role, type Routing } from "@kixel-ai/quest-core";
-import { envSessions, logDirectory } from "../pr/waits";
+import { logDirectory } from "../pr/waits";
+import { envSessions } from "../sys/session";
 import { writeObject } from "../sys/user-config";
 
 /** How long a session's routing and role are kept: longer than any record waits for its PR to open and be resent. */
@@ -284,8 +285,7 @@ function parseStarted(value: unknown): KeptStart | null {
 
 /** The one Codex or Antigravity session the environment names, or null when it names another harness's or several. */
 function loneSession(env: NodeJS.ProcessEnv): { harness: string; session: string } | null {
-	const agy = env.ANTIGRAVITY_CONVERSATION_ID;
-	const named = [...envSessions(env), ...(agy ? [{ harness: "agy", session: agy }] : [])];
+	const named = envSessions(env);
 	return named.length === 1 && named[0]!.harness !== "claude" ? named[0]! : null;
 }
 

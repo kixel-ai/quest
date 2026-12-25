@@ -688,7 +688,32 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 	expect(readRouting(env, "codex", "lone")).toBeNull();
 	run(`${command} --role iterating`);
 	expect(readRole(env, "codex", "child")).toBe("iterating");
-	for (const invalid of ["--role boss", "--role planning --size M", ""])
+	// The entry in either compact form, its harness the hook's own when unnamed.
+	const entry = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium","routeCommand":"quest records route"}';
+	for (const [session, flags] of [
+		["bare", "--model gpt-6.3-astra --effort medium"],
+		["entry", "--entry codex/gpt-6.3-astra/medium"],
+		["json", `--json '${entry}'`],
+	] as const) {
+		const input = { command: `quest records route --size S ${flags}` };
+		const answer = hook({ ...call, session_id: session, tool_input: input }, { ...deps, env, codex: true });
+		expect(JSON.parse(answer).hookSpecificOutput.permissionDecision).toBe("allow");
+		expect(readRouting(env, "codex", session)?.picked).toEqual({
+			harness: "codex",
+			model: "gpt-6.3-astra",
+			effort: "medium",
+		});
+	}
+	for (const invalid of [
+		"--role boss",
+		"--role planning --size M",
+		"",
+		"--size S --entry claude/claude-opus-5-6/medium",
+		`--size S --json '${entry}'x`,
+		`--size S --json '${entry}'\necho extra`,
+		`--size S --json '${entry}' && echo extra`,
+		`--size S --json "${entry}"`,
+	])
 		expect(JSON.parse(run(`quest records route ${invalid}`)).hookSpecificOutput.permissionDecision).toBe("deny");
 	expect(readRole(env, "codex", "child")).toBe("iterating");
 });

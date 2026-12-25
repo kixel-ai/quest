@@ -1,11 +1,12 @@
 // What an agent reads: the guide, context, skills, and hooks.
 
 import { readFileSync } from "node:fs";
-import { callingSession, resumeHolds } from "../pr/hold-owners";
+import { resumeHolds } from "../pr/hold-owners";
 import { CONTEXT_PACKS, contextPacks } from "../quest/context";
 import { agyHook, hook as handleHook } from "../quest/hooks";
 import { CHECKED_CONTEXT, USER_ASKED } from "../quest/rules";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, guideSections, SKILLS, sectionHeading, skill } from "../quest/skills";
+import { callingSession } from "../sys/session";
 import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest guide`. */

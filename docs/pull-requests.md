@@ -133,8 +133,8 @@ had not finished (`--land` prints nothing on timeout). Retry with it, not the
 original command, so activity that landed during the first wait is still
 reported. The wait polls once more 30 seconds before the timeout.
 
-In an agent session, where `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is
-set, the wait is logged under `$XDG_STATE_HOME/quest/waits` for the session's
+In an agent session, where `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, or
+`ANTIGRAVITY_CONVERSATION_ID` is set, the wait is logged under `$XDG_STATE_HOME/quest/waits` for the session's
 [record](telemetry.md#session-records). A log it cannot write exits 1 after
 printing the activity.
 

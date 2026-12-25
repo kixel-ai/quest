@@ -32,6 +32,7 @@ import {
 	sha,
 	snapshot,
 } from "./seed";
+import { CANONICAL } from "./wire";
 
 /** Every stream ui_ingestion_health reports, as the stream freshness table lists them with none arrived: never-seen
  * streams by name, then the admitted repositories. */
@@ -2392,4 +2393,30 @@ test("the Model Health page includes each active and ended arm before telemetry 
 			),
 		),
 	);
+});
+
+test("an Antigravity caller's gate runs and admission waits are accepted and stored", async () => {
+	const now = Date.now();
+	const caller = { harness: "agy" as const, session: "5d3c2b1a-6f7e-4d8c-9b0a-1f2e3d4c5b6a" };
+	const [sample] = CANONICAL["host-metrics"];
+	const span = { start: iso(now - 60_000), end: iso(now - 30_000) };
+	const upload: HostMetricsUpload = {
+		...sample,
+		at: iso(now),
+		rollups: [],
+		gateRuns: [{ ...sample.gateRuns[0], ...span, admitted: span.start, ...caller }],
+		admitWaits: [{ ...sample.admitWaits[0], ...span, ...caller }],
+		cacheSavings: [],
+		cacheScrapes: [],
+	};
+	const response = await fetch(new URL("/ingest/host-metrics", server.url), {
+		method: "POST",
+		headers: { authorization: `Bearer ${HOST_TOKEN}` },
+		body: JSON.stringify(upload),
+	});
+	expect(response.status, await response.text()).toBe(200);
+	for (const table of ["host_gate_runs", "host_admit_waits"])
+		expect(await rows(db, `SELECT harness, session FROM ${table} FINAL WHERE session = '${caller.session}'`)).toEqual([
+			caller,
+		]);
 });

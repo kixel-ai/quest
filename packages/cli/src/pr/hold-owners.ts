@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import {
 	type HeldPull,
 	type HoldEnd,
@@ -15,12 +15,12 @@ import {
 	PR_STATE_REFS,
 	parseHolds,
 } from "@kixel-ai/quest-core";
+import { type Calling, callingSession } from "../sys/session";
 import { startTime } from "../sys/supervise";
 import { digest, type Target, writeObject } from "../sys/user-config";
 import { type PrStateDependencies, prState } from "../telemetry/pr-state";
 import { refusal, stateDirectory } from "../telemetry/send";
 import { coverage, ingestTarget } from "../telemetry/tokens";
-import { type EnvSession, envSessions } from "./waits";
 
 /** Whether a process with this ID exists on the host. A reused ID reads as alive. */
 function alive(pid: number): boolean {
@@ -101,62 +101,6 @@ const TIMEOUT = 5000;
 const RESUMABLE = 30 * 86_400_000;
 
 const directory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "holds");
-
-/** An ancestor of this process, nearest first, with its command line. */
-export interface Ancestor {
-	pid: number;
-	command: string[];
-}
-
-function ancestors(): Ancestor[] {
-	const found: Ancestor[] = [];
-	if (process.platform === "linux") {
-		const parent = (pid: number) => {
-			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-			return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
-		};
-		for (let pid = parent(process.pid); pid > 1; pid = parent(pid))
-			found.push({ pid, command: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0") });
-		return found;
-	}
-	if (process.platform !== "darwin") return found;
-	const ps = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 1 << 26 });
-	if (ps.status !== 0) return found;
-	const rows = new Map(
-		ps.stdout.split("\n").flatMap((line) => {
-			const [, pid, parent, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? [];
-			return pid === undefined ? [] : [[Number(pid), { parent: Number(parent), command: command!.split(" ") }]];
-		}),
-	);
-	for (let pid = rows.get(process.pid)?.parent; pid !== undefined && pid > 1; pid = rows.get(pid)?.parent)
-		found.push({ pid, command: rows.get(pid)?.command ?? [] });
-	return found;
-}
-
-/** A session, and the process that ends with it, or null where none is known to. */
-export type Calling = EnvSession & { pid: number | null };
-
-/** A Codex process that serves several sessions, or one command of a session, so its end says nothing of one session's. */
-const CODEX_SERVER = /-server$|^sandbox$|^--codex-run-as/;
-
-/**
- * The session running this command, and the process that ends with it, or null where none is known to: a shared Codex app
- * server, Antigravity, Windows, or a command no longer under its session. Claude Code names its process itself. An agent
- * one harness starts inherits the other's variables, so the nearest process says which session is calling.
- */
-export function callingSession(env: NodeJS.ProcessEnv, above: Ancestor[] = ancestors()): Calling {
-	const agy = env.ANTIGRAVITY_CONVERSATION_ID;
-	const named = [...envSessions(env), ...(agy ? [{ harness: "agy", session: agy }] : [])];
-	for (const { pid, command } of above) {
-		const claude = pid === Number(env.CLAUDE_PID);
-		if (!claude && basename(command[0] ?? "") !== "codex") continue;
-		const session = named.find(({ harness }) => harness === (claude ? "claude" : "codex"));
-		if (session === undefined) continue;
-		return { ...session, pid: !claude && command.some((arg) => CODEX_SERVER.test(arg)) ? null : pid };
-	}
-	// A person's shell still becomes the owner, so a hold it continues never reads as its previous session's.
-	return { ...(named[0] ?? { harness: "none", session: "none" }), pid: null };
-}
 
 const namespace = () => (process.platform === "linux" ? readlinkSync("/proc/self/ns/pid") : null);
 

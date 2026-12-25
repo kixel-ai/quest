@@ -8,7 +8,6 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
-	callingSession,
 	flushHolds,
 	forgetHold,
 	gone,
@@ -47,35 +46,6 @@ test.skipIf(process.platform === "win32")("only a process proven gone here is go
 	await exited;
 	expect(gone(live)).toBe(true);
 	expect(sessionProcess(child.pid!)).toBeNull();
-});
-
-test("the nearest agent process names the calling session, unless it serves several", () => {
-	const shell = { pid: 90, command: ["/bin/bash", "-c", "quest iterate 1"] };
-	const claude = { pid: 50, command: ["/home/me/.local/share/claude/versions/2.1.0"] };
-	const codex = { pid: 60, command: ["/opt/codex/bin/codex", "exec", "go"] };
-	const inClaude = { CLAUDE_CODE_SESSION_ID: "c", CLAUDE_PID: "50" };
-	const inBoth = { ...inClaude, CODEX_THREAD_ID: "x" };
-	expect(callingSession(inClaude, [shell, claude])).toEqual({ harness: "claude", session: "c", pid: 50 });
-	expect(callingSession(inBoth, [shell, codex, claude])).toEqual({ harness: "codex", session: "x", pid: 60 });
-	expect(callingSession(inBoth, [shell, claude, codex])).toEqual({ harness: "claude", session: "c", pid: 50 });
-	// A command that outlived its session's process, or runs where it cannot see it.
-	expect(callingSession(inClaude, [shell])).toEqual({ harness: "claude", session: "c", pid: null });
-	for (const command of [
-		["codex", "app-server"],
-		["codex", "exec-server"],
-		["codex", "sandbox", "linux"],
-	])
-		expect(callingSession({ CODEX_THREAD_ID: "x" }, [shell, { pid: 60, command }])).toEqual({
-			harness: "codex",
-			session: "x",
-			pid: null,
-		});
-	expect(callingSession({ ANTIGRAVITY_CONVERSATION_ID: "a" }, [shell])).toEqual({
-		harness: "agy",
-		session: "a",
-		pid: null,
-	});
-	expect(callingSession({}, [shell])).toEqual({ harness: "none", session: "none", pid: null });
 });
 
 /** A host whose server answers a hold post with what `answer` returns. */

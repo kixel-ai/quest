@@ -23,10 +23,11 @@ import {
 import { CLOCK_SKEW, GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { destination, isolatedFrom } from "../pr/claims";
 import { readRemote, remoteRepository } from "../pr/github";
-import type { EnvSession, LoggedWait } from "../pr/waits";
+import type { LoggedWait } from "../pr/waits";
 import { questRoot } from "../quest/rules";
 import { ROUTING_AGE, readRole, readRouting, readStarted, saveRouting, transcriptStays } from "../review/routing";
 import { discoveryEnv } from "../sys/git";
+import type { EnvSession } from "../sys/session";
 import { digest, readObject, type Target, writeObject } from "../sys/user-config";
 import { version } from "../sys/version";
 import { culpritOf } from "./breakage";

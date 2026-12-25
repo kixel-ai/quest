@@ -25,7 +25,7 @@ import {
 } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook, hook } from "../src/quest/hooks";
-import { ROUTING_AGE, reachBranch, readRole, saveRouting, saveStarted } from "../src/review/routing";
+import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
@@ -2064,7 +2064,7 @@ test.each([
 		stubEnv("CODEX_THREAD_ID", "coordinator");
 		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
 		try {
-			expect(run(...brief, ...flags).stderr).toContain("the environment names no claude session");
+			expect(run(...brief, ...flags).stderr).toContain("this session runs in codex, not claude");
 			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
 			const unbound = run(...brief, ...flags);
 			expect(unbound.code).toBe(2);
@@ -2776,4 +2776,57 @@ test("a scheduler rechecks the request after losing the pass lock to a flush run
 	expect(raced).toBe(true);
 	expect(sent.beats).toEqual([]);
 	expect(log).toEqual([]);
+});
+
+test("a route takes its harness from the calling session, and its entry in any one form", () => {
+	const env = home();
+	const cwd = checkout();
+	const route = (...flags: string[]) => run("--root", cwd, "records", "route", "--size", "S", ...flags);
+	const entry = { harness: "agy", model: "gemini-4-neon", effort: "medium" } as const;
+	const json = JSON.stringify({ ...entry, routeCommand: "quest records route" });
+	const listed = "agy/gemini-4-neon/medium";
+	stubEnv("XDG_STATE_HOME", env.XDG_STATE_HOME);
+	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+	stubEnv("CODEX_THREAD_ID", undefined);
+	try {
+		for (const [session, flags] of [
+			["bare", ["--model", entry.model, "--effort", entry.effort]],
+			["entry", ["--entry", listed]],
+			["json", ["--json", json]],
+		] as const) {
+			stubEnv("ANTIGRAVITY_CONVERSATION_ID", session);
+			expect(route(...flags)).toEqual({ code: 0, stdout: "", stderr: "" });
+			expect(readRouting(env, "agy", session)?.picked).toEqual(entry);
+		}
+		stubEnv("ANTIGRAVITY_CONVERSATION_ID", "refused");
+		for (const flags of [
+			["--entry", listed, "--json", json],
+			["--entry", listed, "--effort", "high"],
+			["--entry", "agy/gemini-4-neon"],
+			["--entry", "cursor/gemini-4-neon/medium"],
+			["--entry", "agy/gemini-4-neon/max"],
+			["--json", JSON.stringify({ ...entry, extra: 1 })],
+			["--json", "{"],
+		])
+			expect(route(...flags).code).toBe(2);
+		expect(route("--entry", "claude/claude-opus-5-6/medium").stderr).toContain("runs in agy, not claude");
+		// Claude Code's hook names the caller, whatever else the environment inherited.
+		const claude = ["--claude-session", "c1"];
+		expect(route("--entry", listed, ...claude).stderr).toContain("runs in claude, not agy");
+		expect(route("--entry", "claude/claude-opus-5-6/medium", ...claude).code).toBe(0);
+		expect(readRouting(env, "claude", "c1")?.picked.harness).toBe("claude");
+		// Among several sessions with no hook, only the call itself can say which is calling.
+		stubEnv("CODEX_THREAD_ID", "outer");
+		expect(route("--model", entry.model, "--effort", entry.effort).stderr).toContain("sessions of codex and agy");
+		expect(readRouting(env, "agy", "refused")).toBeNull();
+		expect(route("--entry", listed).code).toBe(0);
+		expect(readRouting(env, "agy", "refused")?.picked).toEqual(entry);
+		const role = (harness: string) =>
+			run("--root", cwd, "records", "route", "--role", "coordinating", "--harness", harness);
+		expect(role("claude").code).toBe(2);
+		expect(role("agy").code).toBe(0);
+		expect(readRole(env, "agy", "refused")).toBe("coordinating");
+	} finally {
+		unstubAllEnvs();
+	}
 });

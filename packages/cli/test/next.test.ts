@@ -748,7 +748,7 @@ test("a routing command parses back to the decision it names", () => {
 	const line = routeLine("M", third!, { role: "iterating", passed });
 	const command = routeCommand().action(() => {});
 	command.parse(line.split(" ").slice(3), { from: "user" });
-	expect(routeOptions(command.opts())).toEqual({
+	expect(routeOptions(command.opts(), third!.harness)).toEqual({
 		routing: { size: "M", picked: third!, arm: null, cohort: null, passed },
 		role: "iterating",
 	});

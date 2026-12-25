@@ -488,6 +488,35 @@ describe("buildRecords", () => {
 		]);
 	});
 
+	test("an Antigravity session's logged waits reach its uploaded record", () => {
+		const env = { XDG_STATE_HOME: tempDir(), ANTIGRAVITY_CONVERSATION_ID: "a1" };
+		const wait = { start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:20:00.000Z" };
+		const run = { kind: "gate" as const, command: "just check", ...wait, admitted: wait.start, cpu: null };
+		logWait({ kind: "pull", ...wait, until: "checks:passed" }, { env, cwd: "/w", now: at("10:20:00") });
+		logWait(run, { env, cwd: "/w", now: at("10:20:00") });
+		const agy = session("a1", { harness: "agy" });
+		const idle = session("a2", { harness: "agy" });
+		const remote = session("a3", { harness: "agy", host: "elsewhere" });
+		const sessions = [agy, idle, remote];
+		const records = buildRecords({
+			repository: "acme/proj",
+			sessions,
+			own: new Map(),
+			waits: readWaits(0, env),
+			emit: new Set(sessions),
+			since: 0,
+		});
+		const { waits, gated } = parseRecord(records.get(agy));
+		expect(waits!.map(({ kind, until }) => [kind, until])).toEqual([
+			["pull", "checks:passed"],
+			["gate-queue", null],
+			["gate-run", null],
+		]);
+		expect(gated).toHaveLength(1);
+		expect(records.get(idle)!.waits).toEqual([]);
+		expect(records.get(remote)!.waits).toBeNull();
+	});
+
 	test("a Codex session counts toward the PR of a branch its kept start noted after it started", () => {
 		// Its rollout names only the branch it started on; Quest's stop hook and `quest start` noted the rest.
 		const began = [{ name: "t3code/x", first: at("10:00:00"), last: at("10:00:00") }];

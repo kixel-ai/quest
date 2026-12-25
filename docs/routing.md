@@ -115,6 +115,21 @@ quest records route --size M --harness codex --model gpt-6.3-astra --effort medi
 quest records route --size M --harness agy --model gemini-4-neon --effort high --passed claude/claude-opus-5-6/medium=limited
 ```
 
+`--harness` defaults to the calling session's, and naming another fails. The entry
+also goes in one flag, as `--entry <harness/model/effort>` or as `--json` with
+the object `quest models --json` or `quest next --json` prints, whose
+`routeCommand` is ignored: `--size`, `--role`, `--arm`, `--cohort`, and
+`--passed` stay flags.
+
+```sh
+quest records route --size M --entry codex/gpt-6.3-astra/medium --role implementing
+quest records route --size M --json '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}'
+```
+
+Where the environment names sessions of several harnesses, as when one started
+the other, a call outside Claude Code's hook must name its harness, a role recorded
+alone included (`--role coordinating --harness agy`).
+
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
 the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
@@ -123,9 +138,8 @@ Quest's hooks missing or drifted from `hooks.json`, untrusted or modified since
 trusted (re-trust them with `/hooks`), or trust Codex could not report.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
-Quest checkout or the path to a current installed Quest. In Antigravity
-(`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
-hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
+Quest checkout or the path to a current installed Quest. In Antigravity,
+the command reads `ANTIGRAVITY_CONVERSATION_ID` with no hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
 `--arm` and `--cohort`.
 
 Add `--role` (`implementing`, `iterating`, `reviewing`, `planning`, or
@@ -138,5 +152,4 @@ records its role alone:
 quest records route --role coordinating
 ```
 
-A call with some of `--size`, `--harness`, `--model`, and `--effort` but not all
-fails.
+A call with some of `--size`, `--model`, and `--effort` but not all fails.

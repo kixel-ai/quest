@@ -4,10 +4,10 @@
 // reads before the session's record reaches Kixel Quest.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { EnvSession } from "../pr/waits";
 import type { HarnessName } from "../review/harness";
 import { HARNESSES } from "../review/record";
 import { readRouting } from "../review/routing";
+import { type EnvSession, envSession } from "../sys/session";
 import { claudeLogs, eachLine, parseLine } from "./session-logs";
 import { type Session, TOKEN_MAX_SESSION_INSTALL } from "./sessions";
 
@@ -48,7 +48,7 @@ export type Turns = { model: string | null; effort: string | null }[];
  */
 export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefined): TranscriptSession | null {
 	if (claude) return { harness: "claude", session: claude };
-	if (env.CLAUDE_CODE_SESSION_ID)
+	if (envSession(env, "claude"))
 		throw new Error(
 			[
 				"quest's hook did not name this Claude Code session, which this command cannot tell from a sub-agent's or a Codex thread's. The hook appends --claude-session only when:",
@@ -57,8 +57,8 @@ export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefin
 				"- the harness passes the hook's updated Bash input through (a harness that drops it needs fixing there).",
 			].join("\n"),
 		);
-	if (env.CODEX_THREAD_ID) return { harness: "codex", session: env.CODEX_THREAD_ID };
-	return null;
+	const thread = envSession(env, "codex");
+	return thread === undefined ? null : { harness: "codex", session: thread };
 }
 
 /**
@@ -68,7 +68,7 @@ export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefin
  */
 export function sessionWriter(named: TranscriptSession | null, deps: WriterDependencies): SessionWriter {
 	if (named === null) {
-		const conversation = deps.env.ANTIGRAVITY_CONVERSATION_ID;
+		const conversation = envSession(deps.env, "agy");
 		if (!conversation)
 			throw new Error(
 				"not in an agent session: none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or ANTIGRAVITY_CONVERSATION_ID is set",

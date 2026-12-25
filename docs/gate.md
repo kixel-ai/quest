@@ -140,7 +140,8 @@ forward, kills at the second.
 
 ## Logs
 
-In an agent session, where `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is set,
+In an agent session, where `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`,
+or `ANTIGRAVITY_CONVERSATION_ID` is set,
 an outermost gate adds a line to the waits log (`$XDG_STATE_HOME/quest/waits`),
 and one it cannot write fails the gate. The line names the command by its program
 and known subcommand alone, and records when it was queued, admitted, and done, and

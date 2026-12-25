@@ -12,6 +12,7 @@ import { readRemote, remoteRepository } from "../pr/github";
 import { compactedLoop, logCompaction, resumeCommand } from "../pr/loop";
 import { reachBranch, readStarted, saveStarted } from "../review/routing";
 import { git } from "../sys/git";
+import { envSession } from "../sys/session";
 import { version } from "../sys/version";
 import { isCachedRunawaySession } from "../telemetry/health";
 import { type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
@@ -217,7 +218,7 @@ function delegationDenied(cwd: string, input: unknown, env: NodeJS.ProcessEnv): 
 	const tree = existsSync(join(checkoutRoot(cwd), "quest", "README.md"));
 	if (maxEffort(target.options) && (tree || questRoot(cwd) !== null))
 		return "Never delegate at `max` effort; use a stronger model instead.";
-	if (!tree || (!target.environmentId && !env.ANTIGRAVITY_CONVERSATION_ID)) return null;
+	if (!tree || (!target.environmentId && !envSession(env, "agy"))) return null;
 	if ([target.providerInstanceId, target.model].every((field) => typeof field === "string" && field.trim() !== ""))
 		return null;
 	return "Set both target.providerInstanceId and target.model when delegating remotely or from Antigravity.";
@@ -740,7 +741,9 @@ function codexRoute(
 	if (!prefix) return undefined;
 	try {
 		const args = command.slice(prefix[0].length);
-		if (!/^(?:[ \t]+[a-zA-Z0-9._/:=@+-]+)*[ \t]*$/.test(args))
+		// Single quotes, as around --json's entry, is literal in the shells Codex runs.
+		const literal = /[ \t]+(?:'([^'\r\n]*)'|([a-zA-Z0-9._/:=@+-]+))(?=[ \t]|$)/g;
+		if (!/^[ \t]*$/.test(args.replace(literal, "")))
 			throw new Error("give the briefed routing command as one Bash call with literal arguments");
 		if (typeof session !== "string" || session === "") throw new Error("the Codex hook has no session_id");
 		const parser = routeCommand()
@@ -749,16 +752,10 @@ function codexRoute(
 			.configureOutput({ writeOut: () => {}, writeErr: () => {} })
 			.action(() => {});
 		parser.parse(
-			args
-				.trim()
-				.split(/[ \t]+/)
-				.filter(Boolean),
+			[...args.matchAll(literal)].map(([, quoted, bare]) => quoted ?? bare!),
 			{ from: "user" },
 		);
-		const route = routeOptions(parser.opts<RouteOptions>());
-		if (route.routing !== null && route.routing.picked.harness !== "codex")
-			throw new Error("a Codex routing call must give --harness codex");
-		saveRoute(env, "codex", session, route);
+		saveRoute(env, "codex", session, routeOptions(parser.opts<RouteOptions>(), "codex"));
 		return {
 			permissionDecision: "allow",
 			updatedInput: { ...input, command: "echo 'Quest recorded session routing.'" },

@@ -16,14 +16,15 @@ import {
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { Argument, Option } from "commander";
 import { currentRepository } from "../pr/claims";
-import { envSessions, readWaits } from "../pr/waits";
+import { readWaits } from "../pr/waits";
 import { iterateEntry, iterateOutput, readPullWriters } from "../pr/writers";
 import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
+import { envSession, envSessions } from "../sys/session";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule } from "../telemetry/flush";
 import { implementerLine, invokingSession, sessionWriter } from "../telemetry/implementer";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
-import { type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
+import { namedHarness, type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
 import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { INGEST_TOKEN, INGEST_URL } from "../telemetry/tokens";
@@ -120,18 +121,20 @@ export function registerQuery(cli: Cli): void {
 }
 
 /**
- * The harness of the session a call naming none runs in: Claude Code's when its hook named the session, else the only
- * one the environment names, since a session one harness starts inherits the other's variable.
+ * The harness of the session a routing call runs in: Claude Code's when its hook named the session, else the only one
+ * the environment names. A session one harness starts inherits the other's variable, so among several the call's own
+ * `given` harness decides.
  */
-function runningHarness(env: NodeJS.ProcessEnv, claudeSession: string | undefined): string {
+function runningHarness(env: NodeJS.ProcessEnv, claudeSession: string | undefined, given: string | undefined): string {
 	if (claudeSession) return "claude";
 	const named = envSessions(env).map(({ harness }) => harness);
-	if (env.ANTIGRAVITY_CONVERSATION_ID) named.push("agy");
 	if (named.length === 1) return named[0]!;
+	// A Codex call its hook missed fails either way, and naming the hook says more than the environment.
+	if (given !== undefined && (named.includes(given) || given === "codex")) return given;
 	throw new UsageError(
 		named.length === 0
 			? "the environment names no agent session"
-			: `the environment names sessions of ${named.join(" and ")}, so whose role this is cannot be told`,
+			: `the environment names sessions of ${named.join(" and ")}, so which is calling cannot be told; route with --harness or --entry`,
 	);
 }
 
@@ -142,8 +145,9 @@ export function registerRecords(cli: Cli): void {
 	routeCommand(recordsCommand.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action((options: RouteOptions & { claudeSession?: string }) => {
-			const route = routeOptions(options);
-			const harness = route.routing?.picked.harness ?? runningHarness(process.env, options.claudeSession);
+			const given = namedHarness(options);
+			const harness = runningHarness(process.env, options.claudeSession, given);
+			const route = routeOptions(options, harness);
 			if (harness === "codex") {
 				// Quest's trusted Codex hook rewrites this call, so reaching here means Codex skipped or never ran it.
 				throw new InputError(
@@ -152,12 +156,9 @@ export function registerRecords(cli: Cli): void {
 				);
 			}
 			if (harness === "agy") {
-				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
-				if (!conversation) throw new UsageError("the environment names no agy conversation");
-				saveRoute(process.env, "agy", conversation, route);
+				saveRoute(process.env, "agy", envSession(process.env, "agy")!, route);
 				return;
 			}
-			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
 			if (!options.claudeSession)
 				throw new UsageError(
 					"run the routing command in a Bash call, outside any `sh -c` script, with the Quest hook installed",

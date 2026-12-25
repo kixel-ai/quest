@@ -170,7 +170,7 @@ export const GATE_CONTEXTS = ["agent", "ci", "land", "manual"] as const;
 export type GateContext = (typeof GATE_CONTEXTS)[number];
 
 /** The harnesses a gate run or admission wait may name its session for. */
-export const HOST_HARNESSES = ["claude", "codex"] as const;
+export const HOST_HARNESSES = ["claude", "codex", "agy"] as const;
 
 const commandMetrics = s.object({
 	cpuMs: s.nullable(s.count),

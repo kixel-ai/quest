@@ -4127,6 +4127,7 @@ test.if(posix)(
 			"SSH_AUTH_SOCK",
 			"CLAUDE_CODE_SESSION_ID",
 			"CODEX_THREAD_ID",
+			"ANTIGRAVITY_CONVERSATION_ID",
 			"MBX_CARGO_SHIM_DIR",
 		])
 			expect(persisted).not.toContain(secret);

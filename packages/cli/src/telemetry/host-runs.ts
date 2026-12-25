@@ -1,7 +1,8 @@
 // This host's log of gated runs and agent admission waits, for host metrics uploads.
 import { HOST_HARNESSES, type HostAdmitWait, type HostGateRun, isPackageUnitName } from "@kixel-ai/quest-core";
-import { appendLog, envSessions, logDirectory } from "../pr/waits";
+import { appendLog, logDirectory } from "../pr/waits";
 import { GitError, git } from "../sys/git";
+import { callingSession, envSessions } from "../sys/session";
 
 export const isoTime = (ms: number) => new Date(ms).toISOString();
 
@@ -9,11 +10,14 @@ const SESSION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const SLUG = /^[A-Za-z0-9_.-]+$/;
 
-/** A caller's session identity only when its harness supplied a session ID. */
+/**
+ * The calling session, only when its harness supplied a session ID. Antigravity's goes unnamed until the deployed
+ * server accepts it, since an older one refuses the whole upload.
+ */
 export function hostCaller(env: NodeJS.ProcessEnv): Required<Pick<HostGateRun, "harness" | "session">> | undefined {
-	const caller = envSessions(env).find(({ session }) => SESSION.test(session));
-	const harness = HOST_HARNESSES.find((name) => name === caller?.harness);
-	return caller && harness && { harness, session: caller.session };
+	const { harness: name, session } = callingSession(env);
+	const harness = HOST_HARNESSES.find((each) => each === name);
+	return harness && harness !== "agy" && SESSION.test(session) ? { harness, session } : undefined;
 }
 
 /** The `owner/repo` of the checkout at `cwd`'s `origin`, without credentials or host, or null. */
@@ -50,10 +54,9 @@ export function gateSource(
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 ): Pick<HostGateRun, "context" | "repository" | "recipe" | "task" | "crate" | "harness" | "session"> {
-	const caller = hostCaller(env);
 	return {
-		...caller,
-		context: gateContext(env) ?? (caller ? "agent" : "manual"),
+		...hostCaller(env),
+		context: gateContext(env) ?? (envSessions(env).length > 0 ? "agent" : "manual"),
 		repository: repository(cwd),
 		recipe: null,
 		task: env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK) ? env.QUEST_RUN_TASK : null,

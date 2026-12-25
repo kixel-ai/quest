@@ -6,12 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { type GatedRun, type GateWaited, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core";
-
-/** A session a harness names in a command's environment. */
-export interface EnvSession {
-	harness: string;
-	session: string;
-}
+import { type EnvSession, envSessions } from "../sys/session";
 
 /**
  * One outermost `quest gate` run, as the gate logs it; a record takes its queue and run waits from it.
@@ -28,17 +23,6 @@ export type LoggedWait = (SessionWait | GateLine) & {
 /** Days of logs kept, beyond the longest session a record is expected to span. */
 const KEEP_DAYS = 90;
 const DAY = 86_400_000;
-
-/**
- * Every session the environment names. A Claude Code sub-agent's commands carry its parent's ID, and an agent one
- * harness starts inherits the other's variable, so a wait may name several; the record builder picks among them.
- */
-export function envSessions(env: NodeJS.ProcessEnv = process.env): EnvSession[] {
-	const found: EnvSession[] = [];
-	if (env.CLAUDE_CODE_SESSION_ID) found.push({ harness: "claude", session: env.CLAUDE_CODE_SESSION_ID });
-	if (env.CODEX_THREAD_ID) found.push({ harness: "codex", session: env.CODEX_THREAD_ID });
-	return found;
-}
 
 /** Where `quest`'s per-session logs on this host live, each one file per UTC day under its own directory. */
 export function logDirectory(name: string, env: NodeJS.ProcessEnv = process.env): string {

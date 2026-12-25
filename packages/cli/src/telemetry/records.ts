@@ -141,9 +141,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			pinOf(s)?.branch ??
 			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
 		const logged = waits.get(s) ?? [];
-		// Antigravity names no session in its commands' environment, so its waits stay unknown.
 		const timed: SessionWait[] | null =
-			s.host !== null || s.harness === "agy"
+			s.host !== null
 				? null
 				: logged
 						.flatMap(timedWaits)

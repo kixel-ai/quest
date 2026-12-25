@@ -66,11 +66,11 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   a blocking question, appears only in records from an older `quest`.
   `quest gate` and `quest wait` log theirs under
   `$XDG_STATE_HOME/quest/waits` (`~/.local/state`), one file per day kept 90
-  days, whenever `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` names the
+  days, whenever `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, or `ANTIGRAVITY_CONVERSATION_ID` names the
   session; a Claude sub-agent's commands carry its parent's ID, so a wait goes
   to the one sub-agent of it running then in the wait's directory. Waits may
   overlap, as parallel gates do. `null` means they are unknown, as for a session
-  on another host or in Antigravity, whose waits name no session. Like token costs, waits count only
+  on another host. Like token costs, waits count only
   those that ended since the window's start. A wait crossing the window's
   start counts from that instant.
 - `turns`, each turn's start and end, and `emptyPolls`, the responses that only

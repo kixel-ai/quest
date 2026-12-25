@@ -6,9 +6,10 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InputError, Refusal } from "@kixel-ai/quest-core";
 import { git } from "../sys/git";
+import { type Calling, callingSession, type EnvSession } from "../sys/session";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
-import { type Calling, callingSession, gone, type SessionProcess, sessionProcess } from "./hold-owners";
-import { appendLog, type EnvSession, logDays, logDirectory, readDays } from "./waits";
+import { gone, type SessionProcess, sessionProcess } from "./hold-owners";
+import { appendLog, logDays, logDirectory, readDays } from "./waits";
 
 /** What a coordinator saves, whole, on each `quest loop --save`. */
 export interface LoopState {
