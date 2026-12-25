@@ -121,7 +121,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
       - name: Install dependencies
         run: '"$RUNNER_TEMP/quest-base/bin/quest" ci run --stage install -- nix develop --command just install'
-      # The gate tests in quest.toml (including `nix flake check` in `[tests.package]`) that the candidate changes
+      # The gate tests in quest.toml (including the flake's checks in `[tests.package-*]`) that the candidate changes
       # since the base affects, run in parallel; a test that already passed on the same files here is not run again.
       - name: Check and test
         env:

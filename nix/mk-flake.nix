@@ -31,7 +31,14 @@
   # `pkgs.mkShell`; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
   # `checks`, or `apps`, merged with those this adds.
   perSystem ? _: { },
+  # Internal, for Quest's own checks: an imported nixpkgs per system, with rust-overlay applied, to use instead of
+  # importing `nixpkgs` once per call. It cannot combine with `overlays`, which only an import applies.
+  pkgsBySystem ? { },
 }:
+assert
+  pkgsBySystem == { }
+  || overlays == [ ]
+  || throw "mkFlake: pkgsBySystem ignores overlays; pass only one";
 let
   inherit (nixpkgs) lib;
   has = path: builtins.pathExists (self + "/${path}");
@@ -76,10 +83,11 @@ let
   outputs =
     system:
     let
-      pkgs = import nixpkgs {
-        inherit system;
-        overlays = lib.optionals rustEnabled [ (import rust-overlay) ] ++ overlays;
-      };
+      pkgs =
+        pkgsBySystem.${system} or (import nixpkgs {
+          inherit system;
+          overlays = lib.optionals rustEnabled [ (import rust-overlay) ] ++ overlays;
+        });
       rustToolchain =
         if !rustEnabled then
           null

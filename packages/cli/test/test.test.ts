@@ -124,6 +124,7 @@ function stubs(): { bin: string; log: string } {
 				"fi",
 				'if [ "$1" = build ]; then echo built; exit 0; fi',
 				'if [ "$1 $2" = "flake check" ]; then exit 0; fi',
+				'if [ "$1 $2" = "config show" ]; then echo x86_64-linux; exit 0; fi',
 				// A shell's toolchain is its derivation's path, as `entered` holds it.
 				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
@@ -1095,18 +1096,18 @@ run = "if git ls-files --error-unmatch src/a 2>/dev/null; then git rm --cached s
 	}
 });
 
-test.if(posix)("the package task invalidates a pass when only its Nix derivation changes", async () => {
+test.if(posix)("the package-cli task invalidates a pass when only its Nix derivation changes", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"nix/package.nix": "{}",
 		"quest.toml": readFileSync(new URL("../../../quest.toml", import.meta.url), "utf8"),
 	});
 	const env = { XDG_CACHE_HOME: tempDir() };
-	const go = () => runIn(dir, { tier: "gate", only: ["package"], all: true, cache: true }, env);
-	expect((await go()).stdout).toBe("package | built\n");
-	expect((await go()).stderr).toContain("cached (hit) package");
+	const go = () => runIn(dir, { tier: "gate", only: ["package-cli"], all: true, cache: true }, env);
+	expect((await go()).stdout).toBe("package-cli | built\n");
+	expect((await go()).stderr).toContain("cached (hit) package-cli");
 	write(dir, { "nix/package.nix": "{ changed = true; }" });
-	expect((await go()).stdout).toBe("package | built\n");
+	expect((await go()).stdout).toBe("package-cli | built\n");
 });
 
 test.if(posix)("a pass whose inputs changed while the task ran is not recorded", async () => {

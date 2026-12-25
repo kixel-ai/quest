@@ -136,16 +136,40 @@ bun run compile
 bash scripts/release/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
-# The flake's packages and checks (quest-land and `nix flake check`, including quest, server-check, bun-version, and
-# mk-flake), run inside `just gate` in parallel with `test-packages` rather than serially at the end of the queue build.
-# The flake sees new sources only once staged, which also changes the task digest.
-[tests.package]
+# The flake's packages and checks, split so an edit builds only what it reaches. They run inside `just gate` in parallel
+# with `test-packages`, each calling the host's Nix from the small js shell. The flake sees new sources only once staged,
+# which also changes the task digest.
+[tests.package-cli]
 tags = ["test"]
+dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "packages/server/", "test/fixtures/mk-flake/", "nix/", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock", "quest.toml"]
+paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "quest/", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock", "quest.toml"]
 exclude = ["packages/*/test/"]
-inputs = ["package.json", "bun.lock", "flake.nix", "flake.lock", "nix/", "quest.toml"]
-run = "nix build --no-link --print-build-logs .#quest-land && nix flake check"
+run = """
+checks=".#checks.$(nix config show system)"
+nix build --no-link --print-build-logs .#quest-land "$checks.package" "$checks.quest" "$checks.bun-version"
+"""
+
+# Linux, where the server is deployed and the sandbox runs ClickHouse.
+[tests.package-server]
+tags = ["test"]
+dev_shell = "js"
+tier = "gate"
+os = ["linux"]
+paths = ["packages/protocol/", "packages/core/", "packages/github/", "packages/server/", "design/theme/logo.svg", "nix/server.nix", "nix/server-check.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "package.json", "bun.lock"]
+exclude = ["packages/*/test/"]
+run = 'nix build --no-link --print-build-logs ".#checks.$(nix config show system).server"'
+
+# `lib.mkFlake`'s own check, and, without building, that every flake output still evaluates.
+[tests.package-mk-flake]
+tags = ["test"]
+dev_shell = "js"
+tier = "gate"
+paths = ["test/fixtures/mk-flake/", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
+run = """
+nix build --no-link --print-build-logs ".#checks.$(nix config show system).mk-flake"
+nix flake check --no-build
+"""
 
 # The ingest wire contract between senders and the server, which deploy separately: each side's payloads against the
 # other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.

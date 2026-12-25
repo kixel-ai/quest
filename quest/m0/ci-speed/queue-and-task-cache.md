@@ -38,4 +38,3 @@ Implementation:
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - generalizes `queue-build.yml` for `stable`
 - [Add bounded backfill around blocked heavy gate heads](/quest/m0/gate-bounded-backfill.md) - sibling gate scheduling quest
 - [Normalize gate command families and stop short jobs from waiting on memory](/quest/m0/gate-short-job-memory.md) - sibling gate charge quest
-- [Split package checks and speed up mk-flake eval](/quest/m0/ci-speed/mk-flake-eval-and-package-split.md) - sibling `quest.toml` change

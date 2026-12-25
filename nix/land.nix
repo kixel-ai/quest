@@ -58,7 +58,9 @@ stdenvNoCC.mkDerivation {
       --prefix PATH : ${
         lib.makeBinPath (
           [
-            quest
+            # Rev-free, so a commit that leaves the sources alone reuses this build. The daemon runs only
+            # `quest resolve`, never `--version`.
+            quest.bundle
             git
           ]
           ++ lib.optional stdenvNoCC.hostPlatform.isLinux util-linux

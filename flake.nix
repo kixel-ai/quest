@@ -76,6 +76,13 @@
           };
           # The kixel.quest visibility server, which the host configuration runs.
           server = pkgs.callPackage ./nix/server.nix { questLock = pkgs.questBunLock; };
+          landWith =
+            quest:
+            pkgs.callPackage ./nix/land.nix {
+              inherit quest;
+              questLock = pkgs.questBunLock;
+            };
+          quest-land = landWith quest;
           manifest = pkgs.lib.importJSON ./package.json;
           # package.json's packageManager pins Bun for CI runners without Nix.
           bunVersion = pkgs.lib.removePrefix "bun@" manifest.packageManager;
@@ -93,11 +100,7 @@
         {
           inherit quest;
           packages = {
-            inherit quest server;
-            quest-land = pkgs.callPackage ./nix/land.nix {
-              inherit quest;
-              questLock = pkgs.questBunLock;
-            };
+            inherit quest quest-land server;
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
@@ -131,13 +134,17 @@
           shell.shellHook = builtins.readFile ./nix/node-modules-hook.sh;
           shell.env = serverEnv;
           checks = {
-            # The bundle takes no commit, so a commit that leaves the CLI's sources alone reuses it.
+            # The bundle and quest-land take no commit, so a commit that leaves their sources alone reuses them.
             package =
-              assert
-                (pkgs.callPackage ./nix/package.nix {
+              let
+                other = pkgs.callPackage ./nix/package.nix {
                   rev = "other";
                   questLock = pkgs.questBunLock;
-                }).bundle.drvPath == quest.bundle.drvPath;
+                };
+              in
+              assert other.drvPath != quest.drvPath;
+              assert other.bundle.drvPath == quest.bundle.drvPath;
+              assert (landWith other).drvPath == quest-land.drvPath;
               quest;
           }
           # Linux, where the server is deployed and the sandbox runs ClickHouse.
@@ -168,6 +175,11 @@
                     assert self.devShells.${system} ? ${name} || throw "Missing devShells.${name} export";
                     builtins.elem "devShells.${name}" ci.repo.cache || throw "Missing devShells.${name} in repo.cache"
                   );
+                # One import, shadowing the flake's own, for this whole check: a fresh one per fixture takes over a second.
+                pkgs = import nixpkgs {
+                  inherit system;
+                  overlays = [ (import rust-overlay) ];
+                };
                 fixtureOf =
                   source: extra:
                   lib.mkFlake (
@@ -175,6 +187,7 @@
                       inherit nixpkgs;
                       self = source;
                       systems = [ system ];
+                      pkgsBySystem = pkgs.lib.optionalAttrs (!(extra ? overlays)) { ${system} = pkgs; };
                       perSystem = _: {
                         quest = pkgs.hello;
                         shell = {
@@ -202,7 +215,8 @@
                     };
                   }
                 );
-                rustDisabledNames = namesOf (fixtureOf rustSrc { rust = false; });
+                rustDisabled = fixtureOf rustSrc { rust = false; };
+                rustDisabledNames = namesOf rustDisabled;
                 mixed = extra: (fixtureOf rustSrc ({ ts = true; } // extra)).devShells.${system};
                 languages = mixed { };
                 otherRust = mixed { rust.profile = "default"; };
@@ -213,7 +227,8 @@
                   };
                 };
                 tsBiomeNames = namesOf tsBiomeFixture;
-                pyNames = namesOf (fixtureOf pySrc { });
+                pyFixture = fixtureOf pySrc { };
+                pyNames = namesOf pyFixture;
                 # A repo's own `just` replaces the preset rather than joining it.
                 pinnedJust = pkgs.writeShellScriptBin "just" "echo pinned";
                 pinnedInputs =
@@ -236,13 +251,13 @@
               assert languages.rust.drvPath != otherRust.rust.drvPath;
               assert languages.js.drvPath == otherCli.js.drvPath;
               assert languages.default.drvPath != otherCli.default.drvPath;
+              # The fixtures' shared nixpkgs gives the toolchain mkFlake's own import does.
+              assert languages.rust.drvPath == otherCli.rust.drvPath;
               assert builtins.elem (pkgs.lib.getName pkgs.shellcheck) (
                 map pkgs.lib.getName languages.lint.nativeBuildInputs
               );
-              assert builtins.elem "uv" (
-                map pkgs.lib.getName (fixtureOf pySrc { }).devShells.${system}.py.nativeBuildInputs
-              );
-              assert !((fixtureOf rustSrc { rust = false; }).devShells.${system} ? rust);
+              assert builtins.elem "uv" (map pkgs.lib.getName pyFixture.devShells.${system}.py.nativeBuildInputs);
+              assert !(rustDisabled.devShells.${system} ? rust);
               # Auto-detection wires language tools and respects explicit overrides.
               assert builtins.elem "rust-minimal" rustNames;
               assert builtins.elem "rust-default" rustDefaultNames;
@@ -270,7 +285,8 @@
                 grep -q 'command = .*/biome' "$biome_cfg"
                 ! grep -q -- "--config-path" "$biome_cfg"
                 mkdir -p repo/sub
-                cp ${self}/flake.nix ${self}/flake.lock repo/
+                cp ${./flake.nix} repo/flake.nix
+                cp ${./flake.lock} repo/flake.lock
                 cd repo/sub
                 ${shell.shellHook}
                 [ "$QUEST_DEV_SHELL" = "$(dirname "$PWD")" ]
