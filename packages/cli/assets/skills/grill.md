@@ -3,9 +3,4 @@ description: Internal skill to settle open decisions through an interactive desi
 guide: Questions
 ---
 
-Interview the user to a shared understanding.
-Map material decisions as a dependency tree and work in rounds: batch every decision whose prerequisites are settled (the frontier) into multi-question calls up to the tool's per-call cap (per Questions) with each decision as its own question, stating the settled choices it depends on. Defer dependent questions to later rounds.
-
-- Look up facts yourself first (use a subagent only for broad searches, without stalling the frontier); leave decisions to the user.
-- Challenge conflicts with settled decisions, quests, or design.
-- Done when the frontier is empty and nothing is assumed. Record each settled decision and reason in the calling skill's paper trail, marking picks with `✅` and rejected choices explicitly (e.g. `✅ m0 (rejected: m1, m2)`).
+Map the material decisions as a dependency tree and work in rounds: ask every decision whose prerequisites are settled in one batch, stating the choices it rests on, and leave dependent ones for later rounds. Look up facts yourself first, and challenge conflicts with settled design. Stop when nothing is assumed. Record each pick and its reason in the calling skill's paper trail, marked `✅` with the rejected options.

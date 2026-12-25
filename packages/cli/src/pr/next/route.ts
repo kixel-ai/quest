@@ -52,8 +52,11 @@ export function iterateSize(
 /** The session role each routed action records. */
 const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;
 
+/** The routed action that starts work, and the one that continues it. */
+export type RoutedAction = keyof typeof ROUTED_ROLES;
+
 /** What `quest next` routes: a start or an iterate, with the arm and cohort its PR drew. */
-type Work = Pick<Extract<NextAction, { action: keyof typeof ROUTED_ROLES }>, "action" | "size" | "arm" | "cohort">;
+type Work = Pick<Extract<NextAction, { action: RoutedAction }>, "action" | "size" | "arm" | "cohort">;
 
 /**
  * `entry`'s routing command on `action`. Every entry a PR falls through to keeps its arm, so the PR stays in the arm it
@@ -70,7 +73,7 @@ export const routeWork = (entry: Model, { action, size, arm, cohort }: Work, pas
 
 /** `models` with the command each one's session records its routing with. */
 export const withRoutes = (
-	action: Work["action"],
+	action: RoutedAction,
 	size: Size,
 	{ arm, cohort, models }: Pick<Work, "arm" | "cohort"> & { models: readonly Model[] },
 ): RoutedModel[] =>

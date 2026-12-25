@@ -99,7 +99,6 @@ export type PrJudgeGate =
 	| "untracked_feature"
 	| "plan_choices"
 	| "flagged_decisions"
-	| "trivial_edits"
 	| "queue_only_checks"
 	| "landing_stopped"
 	| "manual_dequeue"
@@ -206,6 +205,8 @@ export interface TriageFacts extends Omit<PrFacts, "state"> {
 	viewer: { login: string; push: boolean };
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
+	/** Every edit since a stale review is proven trivial and no later round failed, so it still covers the head. */
+	trivial: boolean;
 	/** What parking a draft its waits have long blocked comes to: running it, or waiting for the PR already doing so. */
 	parking: { code: "stale_blocked_draft" | "parking"; detail: string } | null;
 }
@@ -647,7 +648,8 @@ function triage(facts: TriageFacts): Triage {
 	const edits = record?.localReview === true && record.state === "stale" && !parks;
 	if (!counted && !edits && !parks) return review(blocker("missing_review"));
 	// A protected path takes a new review for every edit, trivial or not.
-	if (edits && (!writer || protectedHits(facts.files).length > 0)) return review(blocker("stale_review", record.head));
+	if (edits && !(writer && facts.trivial && protectedHits(facts.files).length === 0))
+		return review(blocker("stale_review", record.head));
 
 	if (unsure !== null) return ask(unsure);
 	const listed = writer && listsReview(body);
@@ -697,7 +699,6 @@ function triage(facts: TriageFacts): Triage {
 			...untracked,
 			...(planning && routine !== "plan" ? (["plan_choices"] as const) : []),
 			...(flagged && !settlesReview(body) ? (["flagged_decisions"] as const) : []),
-			...(edits ? (["trivial_edits"] as const) : []),
 			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
 			...unanswered,
 		],

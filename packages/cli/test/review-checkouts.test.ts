@@ -156,7 +156,7 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	expect(call.argv.at(-1)).toBe("-");
 	expect(call.stdin).toContain(`\`${base}..${head}\``);
 	expect(call.instructions).toContain("BASE-REVIEW rule");
-	expect(call.instructions).toContain("Rate each finding high");
+	expect(call.instructions).toContain("Rate findings `high`, `medium`, or `low`");
 	expect(call.stdin).toContain("then the fix you recommend");
 	expect(call.stdin).not.toContain("Read no files and run no commands");
 	expect(call.argv).toContain('sandbox_mode="read-only"');
@@ -272,7 +272,7 @@ test("the instructions hold every static rule, and nothing that varies between P
 	// Another PR's paths and quests change nothing before its own prompt, so the cached prefix is the same bytes.
 	expect(systemPrompt([root, nested], "Repo-only invariant.")).toBe(instructions);
 	expect(instructions).not.toMatch(/[0-9a-f]{40}/);
-	const order = ["# Shared review rules", "Rate each finding high", "Score from 0 to 10", "Root rule.", "Repo-only"];
+	const order = ["# Shared review rules", "Rate findings `high`", "Score from 0 to 10", "Root rule.", "Repo-only"];
 	const places = order.map((rule) => instructions.indexOf(rule));
 	expect(places).not.toContain(-1);
 	expect(places).toEqual([...places].sort((a, b) => a - b));
@@ -285,7 +285,7 @@ test("the instructions hold every static rule, and nothing that varies between P
 		expect(prompt).toContain('<instructions path="src/AGENTS.md">\nNested rule.\n</instructions>');
 		for (const rule of order) expect(prompt).not.toContain(rule);
 	}
-	expect(reportPrompt("bbb")).not.toContain("Rate each finding high");
+	expect(reportPrompt("bbb")).not.toContain("Rate findings `high`");
 });
 
 test("contributorPrompt shows a contributor's whole body, and a later round shows it as it is now", () => {

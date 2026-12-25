@@ -346,6 +346,24 @@ test("gate accepts a deadline before the command and passes its own 124 through"
 		"echo",
 		"--timeout",
 	]);
+	expect(argumentBoundary(["gate", "--tail", "50", "cargo", "test", "-p", "foo"])).toEqual([
+		"gate",
+		"--tail",
+		"50",
+		"--",
+		"cargo",
+		"test",
+		"-p",
+		"foo",
+	]);
+	expect(argumentBoundary(["gate", "--tail=25", "git", "push", "--force"])).toEqual([
+		"gate",
+		"--tail=25",
+		"--",
+		"git",
+		"push",
+		"--force",
+	]);
 	expect(run("gate", "--timeout=0s", "echo").code).toBe(2);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	expect(await gate([process.execPath, "-e", "process.exit(124)"])).toBe(124);
@@ -402,6 +420,17 @@ test.skipIf(process.platform === "win32")(
 		expect(times).toEqual([...times].sort((a, b) => a - b));
 	},
 );
+
+test.each([
+	["fewer lines than printed", 2, "b\nc\n"],
+	["more lines than printed", 9, "a\nb\nc\n"],
+])("--tail prints the last lines of both streams once the command ends, with its status: %s", (_, lines, printed) => {
+	const script = "console.log('a'); console.error('b'); console.log('c'); process.exitCode = 7";
+	const env = { ...process.env, XDG_STATE_HOME: tempDir(), QUEST_GATE_ADMITTED: "1" };
+	const args = [config, bin, "gate", "--tail", String(lines), process.execPath, "-e", script];
+	const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: "utf8", env });
+	expect([status, stdout, stderr]).toEqual([7, printed, ""]);
+});
 
 test("a gate held by CPU pressure says so and logs the wait", async () => {
 	const { logs } = hostMetricsConfig(true);

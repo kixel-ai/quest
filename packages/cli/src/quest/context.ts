@@ -6,12 +6,10 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 
 import ci from "../../assets/context/ci.md";
-import docs from "../../assets/context/docs.md";
 import nix from "../../assets/context/nix.md";
 import perf from "../../assets/context/perf.md";
 import python from "../../assets/context/python.md";
 import rust from "../../assets/context/rust.md";
-import shell from "../../assets/context/shell.md";
 import ts from "../../assets/context/ts.md";
 import uniffi from "../../assets/context/uniffi.md";
 import review from "../../assets/REVIEW.md";
@@ -32,14 +30,13 @@ interface ContextPack {
 /** Every context pack Quest ships, sorted by name. */
 export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "ci", description: "GitHub Actions workflows, quest.toml, permissions, and pinning", body: ci },
-	{ name: "docs", description: "User-facing documentation style and scope", body: docs },
 	{
 		name: "nix",
 		description: "Nix dev shells, builds, VM tests, and installing tools",
 		body: nix,
 		manifests: ["flake.nix"],
 	},
-	{ name: "perf", description: "Benchmark vetting, performance mantras, and hillclimb optimization", body: perf },
+	{ name: "perf", description: "Benchmark vetting and hillclimb optimization", body: perf },
 	{
 		name: "pr",
 		description: "Pull request hygiene, review records, and culprit attribution",
@@ -59,14 +56,13 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
 	{
 		name: "rust",
-		description: "Rust crate conventions, kio, kla/proofs, semver, and testing",
+		description: "Rust crate conventions, kio, kla/proofs, swole, and testing",
 		body: rust,
 		manifests: ["Cargo.toml"],
 	},
-	{ name: "shell", description: "Bash/POSIX shell scripting, shfmt, and shellcheck", body: shell },
 	{
 		name: "ts",
-		description: "TypeScript/Bun boundaries, teardown, packaging, model checks, and browser verification",
+		description: "TypeScript/Bun packaging, teardown, and model checks",
 		body: ts,
 		manifests: ["package.json", "tsconfig.json"],
 	},

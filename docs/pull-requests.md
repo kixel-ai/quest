@@ -558,6 +558,15 @@ Codex's Windows sandbox, look broken when they may work in the worker's own
 session, so neither excludes a remote host. `ready` is a snapshot: still run
 `quest gate admit --try` on the host before dispatching.
 
+### Come back from afk
+
+`quest next --back` sorts what `/quest-afk` left for you into `afkUnsure` (PRs an
+`AFK (unsure)` decision holds, whatever else blocks them), `heldReady` (reviewed PRs that wait only for a
+pick), `blockers` (every other question), and `mergedAfk` (merged PRs with the
+`AFK:` decisions they record). `--since <time>` lists every PR merged from then,
+and without it, those among the 100 last updated. `quest schema next` prints the
+fields `--json` holds.
+
 ## Hand a loop to a fresh session
 
 A compaction summarizes a session's loaded rules and earlier rounds away, so a
@@ -682,11 +691,15 @@ quest iterate --takeover 128 # take a starter-held draft without editing its bod
 quest iterate --takeover-ended 128 # take your own hold once its session is proven ended
 quest iterate --interrupt-queue 128 # take a PR the merge queue is testing, once the user asks to cancel its build
 quest iterate 128 <token> --hand-off # before giving the token to another session
+quest iterate 128 <token> --checkpoint "pick a retry policy" # save unfinished work and hand it back
+quest takeover 128 <token>   # continue a cleared contributor PR on a branch of your own
 quest ready 128 <token>      # drop "Waiting", mark it ready, release the hold, and land it if nobody must pick it
 quest ready 128 <token> --no-land # only mark it ready, keeping the hold
 quest release 128 <token>    # hand it back
 quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
 ```
+
+Taking a hold turns GitHub's auto-merge off, so a push cannot land by itself.
 
 Pass `--auto` to `quest merge` for a coordinator auto-merge pick. A user pick
 defaults to manual. This records how the PR was picked, independently of how
@@ -714,6 +727,29 @@ at any step: the section or the label is still there, so the rerun does not land
 the PR either. The label is no hold, and pushes keep it. `quest merge` removes it
 when a person picks the PR, or they remove it on GitHub; `quest merge --auto`
 refuses the PR while it is on.
+
+### Checkpoint unfinished work
+
+`quest iterate <pr> [token] --checkpoint <waiting>` saves what a session cannot
+finish. It commits tracked and staged changes, refusing while an untracked file outside `.tmp/`, which may be a secret or someone else's
+work, is neither added nor ignored. It then turns auto-merge off, makes the PR a
+draft, pushes, adds `<waiting>` to the body's `## Waiting` (as `Maintainer:` unless it names a party, which a path in the checkout never does),
+and releases the hold. A question for the maintainer may carry its choices as bullets on the lines below, one label ending `(Recommended)`,
+which `/quest-afk` needs to decide it. When only the pre-push hook's checks refuse the push, it
+retries once with `QUEST_DRAFT_CHECKPOINT=1`, and never for a secret, credential,
+or policy refusal. A push that stays blocked keeps the commits local, and a commit a hook
+refuses keeps the changes in the worktree. Either says so in `## Waiting` and exits 1. Without a token it refuses a PR its queue is testing. `--remote` names the head's remote when it is not
+`origin`.
+
+### Take over a contributor's PR
+
+`quest takeover <pr> [token]` continues a contributor's PR once a writer commented
+`Maintainer decision: takeover` and the [security pass](review.md#review-a-contributors-pr)
+is clear on that exact head and body. It checks the head out in a worktree under
+`.worktrees/`, pushes it to a branch of yours (retrying past failed checks as a checkpoint does), opens a draft PR whose body credits the
+author and carries a [`Supersedes:`](#supersede-a-pull-request) line, links it on
+the original, turns the original's auto-merge off, and releases its hold. It refuses an original that lands or moves meanwhile. The contributor's `## Waiting`,
+`## Decisions`, and `## Models` are left out, so give the replacement its own `Size:`.
 
 ### Land without a pick
 

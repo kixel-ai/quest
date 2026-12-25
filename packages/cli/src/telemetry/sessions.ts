@@ -177,7 +177,7 @@ export function pricingKey(): string | null {
 }
 
 /** Minimum token-max release for targeted session reads and how to install it. */
-export const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install --locked token-max`";
+const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install --locked token-max`";
 
 /** Read one local session, selected trees across Quest harnesses or the full window. Null if token-max is absent. */
 export function runTokenMax(

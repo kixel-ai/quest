@@ -24,6 +24,7 @@ import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { botAction, classifyBot } from "../pr/bot";
+import { checkpoint } from "../pr/checkpoint";
 import { resolvePulls, same, target, upstream } from "../pr/claims";
 import { parsePull, requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
@@ -38,6 +39,7 @@ import {
 	statusLines,
 	viewLines,
 } from "../pr/status";
+import { takeover } from "../pr/takeover";
 import { type WaitTarget, WaitTimeout, waitForActivity, waitForDecisions, waitForLanding } from "../pr/wait";
 import { logWait, pullWaitKind } from "../pr/waits";
 import { GitHubWrites } from "../pr/writes";
@@ -230,7 +232,7 @@ export function registerStatus(cli: Cli): void {
 
 /** Register `quest iterate`. */
 export function registerIterate(cli: Cli): void {
-	const { ends, located, print, program, record, settle, warn } = cli;
+	const { claimDependencies, ends, located, print, program, record, root, settle, warn } = cli;
 	program
 		.command("iterate")
 		.summary("Take a PR to work on it, such as to settle its decisions, fix CI and review findings, and push")
@@ -239,8 +241,13 @@ export function registerIterate(cli: Cli): void {
 				"print a hold token to pass to quest ready and quest release. Given the token of a hold this session " +
 				"has, it keeps that hold. --takeover-ended prints the previous session and host, or refuses with why " +
 				"it cannot prove that session ended. Refuses a PR its merge queue is testing, unless a check on its head " +
-				"failed or --interrupt-queue is given. The author of a fork PR who cannot set labels proceeds without " +
-				"a token, as a notice on stderr says.\n\n" +
+				"failed or --interrupt-queue is given, and turns auto-merge off on any other. The author of a fork PR who " +
+				"cannot set labels proceeds without a token, as a notice on stderr says.\n\n" +
+				"--checkpoint instead stops work on the PR this checkout is on: it commits tracked and staged " +
+				"changes, refusing untracked files outside .tmp/ until you add, move, or ignore them, makes " +
+				"the PR a draft, pushes, adds the item to ## Waiting, and releases the token. A question's choices go below " +
+				"it as nested bullets, `- label (Recommended) - why`, one of them recommended. A push only the checks " +
+				"refused is retried once with QUEST_DRAFT_CHECKPOINT=1. It exits 1 when the commit or the push is still refused.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -249,16 +256,45 @@ export function registerIterate(cli: Cli): void {
 		.option("--takeover-ended", "Take a hold of yours only if its session is proven to have ended")
 		.option("--interrupt-queue", "Take a PR its merge queue is testing; only when the user asks to cancel that build")
 		.option("--hand-off", "Keep the hold for the session you are about to give its token to")
+		.option("--checkpoint <waiting>", "Save unfinished work and stop, for this ## Waiting item")
+		.option("--remote <name>", "Remote --checkpoint pushes to (default: origin)")
 		.action(
 			(
 				value: string,
 				token: string | undefined,
-				options: { takeover?: boolean; takeoverEnded?: boolean; interruptQueue?: boolean; handOff?: boolean },
+				options: {
+					takeover?: boolean;
+					takeoverEnded?: boolean;
+					interruptQueue?: boolean;
+					handOff?: boolean;
+					checkpoint?: string;
+					remote?: string;
+				},
 			) => {
+				if (options.remote !== undefined && options.checkpoint === undefined)
+					throw new InputError("--remote needs --checkpoint");
+				if (options.checkpoint !== undefined) {
+					if (options.takeoverEnded || options.interruptQueue || options.handOff)
+						throw new InputError("--checkpoint combines only with --takeover and --remote");
+					const waiting = options.checkpoint;
+					const saved = located(value).then(({ pull }) =>
+						checkpoint(root(), pull, token ?? null, waiting, claimDependencies().github(), {
+							remote: options.remote ?? "origin",
+							takeover: options.takeover ?? false,
+						}),
+					);
+					settle(saved, ({ commit, push, output }) => {
+						if (token !== undefined) forget(cli, token);
+						print(`commit ${commit}`);
+						print(`push ${push}`);
+						if (commit !== "refused" && push !== "blocked") return 0;
+						warn(output);
+						return 1;
+					});
+					return;
+				}
 				if ((options.takeover || options.takeoverEnded) && token !== undefined)
 					throw new InputError("--takeover cannot be combined with a hold token");
-				if (options.interruptQueue && token !== undefined)
-					throw new InputError("--interrupt-queue cannot be combined with a hold token");
 				if (options.takeover && options.takeoverEnded)
 					throw new InputError("--takeover cannot be combined with --takeover-ended");
 				if (options.handOff && token === undefined) throw new InputError("--hand-off needs the hold token");
@@ -293,6 +329,45 @@ export function registerIterate(cli: Cli): void {
 				});
 			},
 		);
+}
+
+/** Register `quest takeover`. */
+export function registerTakeover(cli: Cli): void {
+	const { claimDependencies, located, print, program, record, root, settle, warn } = cli;
+	program
+		.command("takeover")
+		.summary("Continue a contributor's cleared PR in a draft PR of your own")
+		.description(
+			"Open a draft PR from a contributor's head on a branch of yours, in a new worktree under .worktrees/, and " +
+				"print its URL and the worktree's path. It keeps their commits and description, but not their ## Waiting, " +
+				"## Decisions, ## Models, or Supersedes: lines, so add your own Size: line. It adds a Supersedes: line so " +
+				"landing it closes the original, which it links there and leaves open.\n\n" +
+				"Refuses unless a writer commented `Maintainer decision: takeover` and the security pass on the PR's " +
+				"exact head and body is clear or exempt, as quest status shows.\n\n" +
+				`${OWNERSHIP}`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.argument("[token]", "Hold token on the original, released once the replacement is open")
+		.option("--branch <name>", "Branch for the replacement (default: takeover/pr-<number>)")
+		.option("--remote <name>", "Remote to fetch from and push to", "origin")
+		.action((value: string, token: string | undefined, options: { branch?: string; remote: string }) => {
+			const work = located(value).then(({ pull, writes }) => {
+				const branch = options.branch ?? `takeover/pr-${pull.number}`;
+				return takeover(root(), pull, token ?? null, claimDependencies().github(), writes, {
+					remote: options.remote,
+					branch,
+					taken: async ({ repositoryId, number, key }) => {
+						noteBranch({ branch }, warn);
+						await record({ repository: `${pull.owner}/${pull.repo}`, repositoryId, number, key });
+					},
+				});
+			});
+			settle(work, ({ url, path }) => {
+				if (token !== undefined) forget(cli, token);
+				print(url);
+				print(path);
+			});
+		});
 }
 
 /** Drop this host's record of who holds `token`, once released. */

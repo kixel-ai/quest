@@ -1,5 +1,6 @@
 // `quest gate`, `quest test`, and the other commands CI and local checks run.
 
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-core/manifest";
@@ -15,6 +16,7 @@ import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
 import { hostProbe, hostProbeOutput } from "../ci/probe";
 import { nativeOs, queryOutput, rootManifest, test as runTests } from "../ci/test";
+import { fleet, rankWork } from "../pr/fleet";
 import { git } from "../sys/git";
 import { cancelled, interrupts } from "../sys/interrupt";
 import { SERVER_URL } from "../telemetry/query";
@@ -27,6 +29,7 @@ export function registerGate(cli: Cli): void {
 	const { argv, outcome, outputs, printJson, program, settle, warn } = cli;
 	outputs.set("gate status", hostProbeOutput);
 	outputs.set("gate admit --probe", hostProbeOutput);
+	outputs.set("gate admit --rank", fleet);
 	program
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
@@ -37,7 +40,9 @@ export function registerGate(cli: Cli): void {
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
 				"--probe prints host capacity and reviewer readiness as JSON without reserving. `quest gate status` " +
-				"is `quest gate admit --probe`, whose fields `quest schema gate status` prints. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
+				"is `quest gate admit --probe`, whose fields `quest schema gate status` prints. --rank reads {hosts: [{host, probe, error?}], work: {action, size, models, " +
+				"hosts?, arm?, cohort?}} as JSON, with probes from --probe and work as quest next --json prints a " +
+				"dispatch_start or dispatch_iterate, and prints {ranked, excluded} as quest next --hosts does. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
@@ -50,43 +55,64 @@ export function registerGate(cli: Cli): void {
 			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
 			gateTimeout,
 		)
+		.option(
+			"--tail <lines>",
+			"Print only the last lines of the command's output, once it ends",
+			positiveInteger("tail"),
+		)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
 		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
+		.addOption(
+			new Option("--rank <file>", "With admit, rank the hosts for one dispatch from this JSON (- for stdin)")
+				.argParser(nonEmpty)
+				.conflicts(["try", "probe"]),
+		)
 		.argument("<command>", "Executable to run, admit to wait for room for a subagent, or status")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { timeout?: number; try?: boolean; probe?: boolean }) => {
-			if (gateBoundary(questCommand(argv), 1) === null) {
-				const status = command === "status";
-				if (status && (args.length || Object.keys(options).length))
-					throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
-				if (args.length || options.timeout !== undefined)
-					throw new UsageError("gate admit accepts only --try or --probe");
-				if (status || options.probe) {
-					settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
+		.action(
+			(
+				command: string,
+				args: string[],
+				options: { timeout?: number; tail?: number; try?: boolean; probe?: boolean; rank?: string },
+			) => {
+				if (gateBoundary(questCommand(argv), 1) === null) {
+					const status = command === "status";
+					if (status && (args.length || Object.keys(options).length))
+						throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
+					if (args.length || options.timeout !== undefined || options.tail !== undefined)
+						throw new UsageError("gate admit accepts only --try, --probe, or --rank");
+					if (options.rank !== undefined) {
+						printJson(fleet, rankWork(readFileSync(options.rank === "-" ? 0 : options.rank, "utf8")));
+						return;
+					}
+					if (status || options.probe) {
+						settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
+						return;
+					}
+					const deps = processAdmission(process.env, warn);
+					const cancel = interrupts();
+					outcome.pending = admission
+						.admit(deps, cancel.signal, { tryOnly: options.try })
+						.then(
+							(admitted) => (admitted ? 0 : 3),
+							(error: unknown) => {
+								if (cancel.signal.aborted) return cancelled(cancel.signal);
+								warn(error instanceof Error ? error.message : String(error));
+								return 1;
+							},
+						)
+						.finally(cancel.close);
 					return;
 				}
-				const deps = processAdmission(process.env, warn);
-				const cancel = interrupts();
-				outcome.pending = admission
-					.admit(deps, cancel.signal, { tryOnly: options.try })
-					.then(
-						(admitted) => (admitted ? 0 : 3),
-						(error: unknown) => {
-							if (cancel.signal.aborted) return cancelled(cancel.signal);
-							warn(error instanceof Error ? error.message : String(error));
-							return 1;
-						},
-					)
-					.finally(cancel.close);
-				return;
-			}
-			if (options.probe) throw new UsageError("--probe requires gate admit");
-			if (options.try) throw new UsageError("--try requires gate admit");
-			outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			});
-		});
+				if (options.probe) throw new UsageError("--probe requires gate admit");
+				if (options.try) throw new UsageError("--try requires gate admit");
+				if (options.rank !== undefined) throw new UsageError("--rank requires gate admit");
+				outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				});
+			},
+		);
 }
 
 /** Add `--unit`'s `<name>` or `<task>:<name>` to `previous`, by task, a bare name under null. */

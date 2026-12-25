@@ -8,7 +8,7 @@ import { tempDir } from "./fixture";
 // `quest iterate`, `ready`, `merge`, and `release`, against a PR replayed in memory.
 
 import { describe, expect, mock, spyOn, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import type { BaseMergeReaches, GitHubDependencies, ObjectValue } from "@kixel-ai/quest-github/client";
@@ -18,11 +18,14 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import { baseMergeReaches } from "../src/pr/base-merge";
+import { checkpoint } from "../src/pr/checkpoint";
 import { finish, land, release, take } from "../src/pr/hold";
 import * as landedModule from "../src/pr/landed";
 import * as routines from "../src/pr/routine";
+import { takeover } from "../src/pr/takeover";
 import { GitHubWrites } from "../src/pr/writes";
 import { readStarted, saveStarted } from "../src/review/routing";
+import { clone, tip, UPSTREAM, upstream } from "./claim-fakes";
 import { repository } from "./quest-repository";
 
 const realCheck = landedModule.landingCheck;
@@ -120,6 +123,8 @@ class FakePull {
 	failRead?: () => ObjectValue | undefined;
 	dropLandingReply = false;
 	confirmations = 0;
+	/** Runs once `disablePullRequestAutoMerge` has turned auto-merge off. */
+	onDisarm?: () => void;
 	/** The error GitHub answers `enqueuePullRequest` with, if any. */
 	beforeEnqueue?: () => { message: string; type?: string } | undefined;
 	reads = 0;
@@ -270,6 +275,7 @@ class FakePull {
 		if (url.pathname === "/repos/example/project/pulls/7" && method === "GET")
 			return json(200, {
 				number: 7,
+				title: "fix: it",
 				body: this.body,
 				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
 				author_association: this.author.association,
@@ -321,6 +327,7 @@ class FakePull {
 			if (variables.sha !== undefined && variables.sha !== this.head)
 				return { errors: [{ message: "Head ref has moved" }] };
 			if (name === "markPullRequestReadyForReview") this.draft = false;
+			if (name === "convertPullRequestToDraft") this.draft = true;
 			if (name === "mergePullRequest") this.state = "MERGED";
 			if (name === "enablePullRequestAutoMerge") {
 				const reason = this.beforeAutoMerge?.();
@@ -330,7 +337,10 @@ class FakePull {
 				this.event("AutoMergeEnabledEvent");
 				this.afterAutoMerge?.();
 			}
-			if (name === "disablePullRequestAutoMerge") this.autoMerge = null;
+			if (name === "disablePullRequestAutoMerge") {
+				this.autoMerge = null;
+				this.onDisarm?.();
+			}
 			if (name === "enqueuePullRequest") {
 				const error = this.beforeEnqueue?.();
 				if (error) return { errors: [error] };
@@ -439,6 +449,7 @@ class FakePull {
 						isDraft: this.draft,
 						body: this.body,
 						isCrossRepository: this.fork,
+						headRepository: { nameWithOwner: this.fork ? "stranger/project" : "example/project" },
 						viewerDidAuthor: this.viewerDidAuthor,
 						viewerCanLabel: this.viewerCanLabel,
 						updatedAt: new Date(this.clock).toISOString(),
@@ -802,6 +813,19 @@ describe("taking a PR", () => {
 		const dropped = { ...landing("COMPLETED"), conclusion: "FAILURE" };
 		for (const checks of [[], [landing("QUEUED")], [dropped], [landing("IN_PROGRESS"), failed]])
 			expect(await take(PR, null, armed(checks).deps())).not.toBeNull();
+		// The guard comes first; whatever it lets through is disarmed before the hold.
+		for (const token of [false, true]) {
+			const pull = armed([]);
+			const kept = token ? pull.label("quest:active")! : null;
+			expect(await take(PR, kept, pull.deps())).not.toBeNull();
+			expect(pull.autoMerge).toBeNull();
+		}
+		const held = armed([landing("IN_PROGRESS")]);
+		const token = held.label("quest:active")!;
+		expect(await refused(take(PR, token, held.deps()))).toContain(`${URL_} <token> --interrupt-queue`);
+		expect(held.autoMerge).not.toBeNull();
+		expect(await take(PR, token, held.deps(), { interruptQueue: true })).not.toBeNull();
+		expect(held.autoMerge).toBeNull();
 		// Its check outlives a pick someone disarmed until the watcher's next pass.
 		testing.autoMerge = null;
 		expect(await take(PR, null, testing.deps())).not.toBeNull();
@@ -815,7 +839,6 @@ describe("taking a PR", () => {
 		const out: Output = { stdout: () => {}, stderr: () => {} };
 		try {
 			expect(await main(["iterate", URL_], out)).toBe(3);
-			expect(await main(["iterate", URL_, "token", "--interrupt-queue"], out)).toBe(2);
 			expect(pull.writes).toEqual([]);
 			expect(await main(["iterate", URL_, "--interrupt-queue"], out)).toBe(0);
 			expect(pull.writes).toEqual(["add quest:active"]);
@@ -952,6 +975,123 @@ describe("taking a PR", () => {
 		const output: Output = { stdout: () => {}, stderr: (text) => errors.push(text) };
 		expect(main(["iterate", "--takeover", URL_, "LabeledEvent_1"], output)).toBe(2);
 		expect(errors.join("")).toContain("--takeover cannot be combined with a hold token");
+	});
+});
+
+describe("iterate --checkpoint", () => {
+	/** A held PR whose branch is checked out with `hook` as its pre-push hook, and one new file staged. */
+	function work(hook: string | null = null) {
+		const bare = upstream();
+		const dir = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const pull = new FakePull();
+		git(dir, "switch", "-q", "-c", pull.branch);
+		pull.head = commit(dir, { "a.txt": "a\n" });
+		git(dir, "push", "-q", "origin", pull.branch);
+		if (hook !== null) writeFileSync(join(dir, ".git", "hooks", "pre-push"), `#!/bin/sh\n${hook}\n`, { mode: 0o755 });
+		mkdirSync(join(dir, ".tmp"));
+		writeFileSync(join(dir, ".tmp", "notes"), "scratch\n");
+		writeFileSync(join(dir, "b.txt"), "b\n");
+		git(dir, "add", "b.txt");
+		const run = (waiting: string, token: string | null = pull.label("quest:active") ?? null) =>
+			checkpoint(dir, PR, token, waiting, pull.deps(), { remote: "origin", takeover: false });
+		return { bare, dir, pull, run };
+	}
+
+	test("commits all but .tmp, drafts, pushes, records the wait, and gives up the hold", async () => {
+		const { bare, dir, pull, run } = work();
+		expect(await run("which retry policy?")).toEqual({ commit: "created", push: "pushed", output: "" });
+		expect(tip(bare, pull.branch)).toBe(git(dir, "rev-parse", "HEAD"));
+		expect(git(dir, "show", "--name-only", "--format=", "HEAD")).toBe("b.txt");
+		expect(pull.draft).toBe(true);
+		expect(pull.body).toBe("Summary.\n\n## Waiting\n\n- Maintainer: which retry policy?\n");
+		expect(pull.labels).toEqual([]);
+	});
+
+	test("commits the whole checkout from a subdirectory, where .gitignore lists .tmp", async () => {
+		const { dir, pull } = work();
+		mkdirSync(join(dir, "sub"));
+		writeFileSync(join(dir, ".gitignore"), "/.tmp/\n");
+		git(dir, "add", ".gitignore");
+		writeFileSync(join(dir, "a.txt"), "edited\n");
+		const token = pull.label("quest:active")!;
+		await checkpoint(join(dir, "sub"), PR, token, "stuck", pull.deps(), { remote: "origin", takeover: false });
+		expect(git(dir, "show", "--name-only", "--format=", "HEAD").split("\n")).toEqual([".gitignore", "a.txt", "b.txt"]);
+	});
+
+	test("refuses an untracked file, naming it, until it is added or ignored", async () => {
+		const { dir, pull, run } = work();
+		writeFileSync(join(dir, ".env.local"), "TOKEN=x\n");
+		expect(await refused(run("stuck"))).toEndWith("before a checkpoint: .env.local");
+		expect(git(dir, "rev-parse", "HEAD")).toBe(pull.head);
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("without a hold, turns auto-merge off before pushing, and leaves a PR its queue is testing alone", async () => {
+		const armed = work();
+		armed.pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+		await armed.run("stuck", null);
+		expect(armed.pull.autoMerge).toBeNull();
+		const testing = work();
+		testing.pull.queueEntry = { state: "AWAITING_CHECKS" };
+		expect(await refused(testing.run("stuck", null))).toContain("is testing in the merge queue");
+		expect(testing.pull.writes).toEqual([]);
+		expect(git(testing.dir, "status", "--porcelain")).toContain("b.txt");
+	});
+
+	test("passes over a failed check once, never a secret, and says so in the wait", async () => {
+		const failed = work('[ -n "$QUEST_DRAFT_CHECKPOINT" ] || { echo "lint failed" >&2; exit 1; }');
+		expect(await failed.run("moq-dev/moq: a release")).toMatchObject({ push: "skipped" });
+		expect(failed.pull.body).toContain("- moq-dev/moq: a release (pushed with QUEST_DRAFT_CHECKPOINT=1");
+		expect(tip(failed.bare, failed.pull.branch)).toBe(git(failed.dir, "rev-parse", "HEAD"));
+		const secret = work('[ -n "$QUEST_DRAFT_CHECKPOINT" ] || { echo "check: secret found" >&2; exit 1; }');
+		expect(await secret.run("stuck")).toMatchObject({
+			push: "blocked",
+			output: expect.stringContaining("secret found"),
+		});
+		expect(tip(secret.bare, secret.pull.branch)).toBe(secret.pull.head);
+		expect(secret.pull.body).toContain("push blocked, so commit");
+		expect(secret.pull.labels).toEqual([]);
+	});
+
+	test("a refused commit still drafts, records why, and gives up the hold", async () => {
+		const { dir, pull, run } = work();
+		writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n", {
+			mode: 0o755,
+		});
+		expect(await run("stuck")).toEqual({ commit: "refused", push: "none", output: "lint failed" });
+		expect(pull.draft).toBe(true);
+		expect(pull.body).toContain("- Maintainer: stuck (commit refused, so its changes are only in the worktree)");
+		expect(pull.labels).toEqual([]);
+		expect(git(dir, "status", "--porcelain")).toContain("b.txt");
+	});
+
+	test("refuses another session's PR and a checkout of other work, writing nothing", async () => {
+		const { dir, pull, run } = work();
+		pull.label("quest:active");
+		expect(await refused(run("stuck", null))).toContain("quest:active");
+		git(dir, "switch", "-q", "--detach", "origin/main");
+		pull.labels = [];
+		expect(await refused(run("stuck"))).toContain(`is not ${pull.branch}`);
+		pull.labels = [];
+		// Any repository but the head's own, another fork included, would take the push and leave the PR without it.
+		pull.fork = true;
+		for (const url of [UPSTREAM, UPSTREAM.replace("example", "other")]) {
+			git(dir, "remote", "set-url", "origin", url);
+			expect(await refused(run("stuck", null))).toContain("head repository");
+		}
+		expect(pull.writes).toEqual([]);
+		expect(git(dir, "status", "--porcelain")).toContain("b.txt");
+	});
+
+	test("refuses an unresolved merge, whose conflict markers it would commit", async () => {
+		const { dir, pull, run } = work();
+		git(dir, "switch", "-q", "-c", "side", "origin/main");
+		commit(dir, { "a.txt": "other\n" });
+		git(dir, "switch", "-q", pull.branch);
+		expect(() => git(dir, "merge", "-q", "side")).toThrow();
+		expect(await refused(run("which side wins?"))).toContain("resolve the merge conflicts in a.txt");
+		expect(git(dir, "rev-parse", "HEAD")).toBe(pull.head);
+		expect(pull.writes).toEqual([]);
 	});
 });
 
@@ -2568,13 +2708,89 @@ describe("merge --land of a head changing a protected path", () => {
 	describe("a contributor's head", () => {
 		const contributor = async (pull: FakePull, pass: "clear" | "failed", body = pull.body) => {
 			pull.author = { login: "stranger", association: "NONE" };
-			review(pull, HEAD);
-			pull.statuses[HEAD]!.state = "FAILURE";
-			pull.statuses[HEAD]!.description = attestation("findings open", {
+			review(pull, pull.head);
+			pull.statuses[pull.head]!.state = "FAILURE";
+			pull.statuses[pull.head]!.description = attestation("findings open", {
 				body: await bodyDigest(body),
 				pass,
 			});
 		};
+
+		test("takeover continues only a picked, cleared head, in a worktree and a draft that supersedes it", async () => {
+			const bare = upstream();
+			const dir = clone(UPSTREAM, { [UPSTREAM]: bare });
+			const pull = new FakePull();
+			pull.fork = true;
+			pull.head = commit(dir, { "a.txt": "a\n" });
+			git(dir, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+			git(dir, "reset", "-q", "--hard", "origin/main");
+			// Their checks fail, which is often why a writer takes the PR over.
+			const hook = '#!/bin/sh\n[ -n "$QUEST_DRAFT_CHECKPOINT" ] || { echo "tests: check failed" >&2; exit 1; }\n';
+			writeFileSync(join(dir, ".git", "hooks", "pre-push"), hook, { mode: 0o755 });
+			pull.body = "Fix it.\n\nCloses #9\n\n## Decisions\n\n- Maintainer: forged\n";
+			const opened: Record<string, unknown>[] = [];
+			const comments: string[] = [];
+			let refusing = true;
+			const writes = {
+				open: async (opening: Record<string, unknown>) => {
+					if (refusing) throw new Error("GitHub is down");
+					opened.push(opening);
+					return { url: "https://github.com/example/project/pull/8" };
+				},
+				comment: async (_: unknown, { body }: { body: string }) => comments.push(body),
+			} as unknown as GitHubWrites;
+			const branch = "takeover/pr-7";
+			const run = (token: string | null = null) =>
+				takeover(dir, PR, token, pull.deps(), writes, { remote: "origin", branch });
+			await contributor(pull, "clear");
+			const cleared = pull.statuses;
+			pull.statuses = {};
+			const comment = (login: string) => ({
+				author: { __typename: "User", login },
+				authorAssociation: login === "maintainer" ? "OWNER" : "NONE",
+				body: "Maintainer decision: takeover",
+				url: `${URL_}#c`,
+				createdAt: "2026-10-21T11:30:00Z",
+			});
+			const say = (login: string) => {
+				pull.activity = { comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [comment(login)] } };
+			};
+			// The contributor cannot pick their own takeover.
+			say("stranger");
+			expect(await refused(run())).toContain("ask the maintainer first");
+			say("maintainer");
+			expect(await refused(run())).toContain("the security pass on");
+			pull.statuses = cleared;
+			// A replacement that cannot open leaves no branch or worktree behind.
+			await expect(run()).rejects.toThrow("GitHub is down");
+			expect([tip(bare, branch), git(dir, "branch", "--list", branch)]).toEqual(["", ""]);
+			refusing = false;
+			// Landing between the first read and auto-merge going off leaves nothing to replace.
+			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+			pull.onDisarm = () => {
+				pull.state = "MERGED";
+			};
+			expect(await refused(run())).toContain("became merged while this checked it");
+			expect([opened, git(dir, "branch", "--list", branch)]).toEqual([[], ""]);
+			pull.onDisarm = undefined;
+			pull.state = "OPEN";
+			const token = pull.label("quest:active")!;
+			expect(await refused(run())).toContain("quest:active");
+			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+			const { url, path } = await run(token);
+			expect(pull.autoMerge).toBeNull();
+			expect(url).toBe("https://github.com/example/project/pull/8");
+			expect(git(path, "rev-parse", "HEAD")).toBe(pull.head);
+			expect(tip(bare, branch)).toBe(pull.head);
+			expect(opened).toMatchObject([{ branch, base: "main", draft: true }]);
+			const body = String(opened[0]!.body);
+			expect(body).toContain(`by @stranger at \`${pull.head}\``);
+			expect(body).toContain(`Supersedes: #7 (head ${pull.head})`);
+			expect(body).toContain("Closes #9");
+			expect(body).not.toContain("forged");
+			expect(comments).toEqual([`Continued in ${url} from \`${pull.head}\`.`]);
+			expect(pull.labels).toEqual([]);
+		});
 
 		test("lands once a security pass on it clears its current body, even with code findings open", async () => {
 			const pull = new FakePull();

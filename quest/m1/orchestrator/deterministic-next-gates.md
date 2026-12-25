@@ -2,9 +2,9 @@
 
 ## Goal
 
-Eliminate redundant LLM coordinator judgment on mechanical PR gates in `quest next` by wiring `quest review`'s attested `askFirst` directly into `evaluatePr(..., "triage")` and resolving `landing_stopped`, `manual_dequeue`, `flagged_decisions`, `queue_only_checks`, and hold ownership deterministically so a workflow or slimmed coordinator can act directly on `merge_candidate` and recovery actions (leaving only semantic gates — `untracked_feature`, `wait_cleared`, `plan_choices`, `implemented_elsewhere`, and `trivial_edits` until [cut-shipped-agent-prose.md](/quest/m1/cut-shipped-agent-prose.md) lands — to agents).
+Eliminate redundant LLM coordinator judgment on mechanical PR gates in `quest next` by wiring `quest review`'s attested `askFirst` directly into `evaluatePr(..., "triage")` and resolving `landing_stopped`, `manual_dequeue`, `flagged_decisions`, `queue_only_checks`, and hold ownership deterministically so a workflow or slimmed coordinator can act directly on `merge_candidate` and recovery actions (leaving only semantic gates — `untracked_feature`, `wait_cleared`, `plan_choices`, `implemented_elsewhere`, and `trivial_edits` until [#2454](https://github.com/kixel-ai/quest/pull/2454) lands — to agents).
 
-Non-goals: replacing the coordinator loop itself (spiked in [spike-t3-workflow-orchestrator.md](/quest/m1/orchestrator/spike-t3-workflow-orchestrator.md)), duplicating `trivial.ts` from [cut-shipped-agent-prose.md](/quest/m1/cut-shipped-agent-prose.md), or weakening any `Ask first` or contributor security gate.
+Non-goals: replacing the coordinator loop itself (spiked in [spike-t3-workflow-orchestrator.md](/quest/m1/orchestrator/spike-t3-workflow-orchestrator.md)), duplicating `trivial.ts` from [#2454](https://github.com/kixel-ai/quest/pull/2454), or weakening any `Ask first` or contributor security gate.
 
 ## Plan
 
@@ -31,7 +31,6 @@ Implementation:
 ## Related
 
 - [Spike T3 Code durable workflow as deterministic orchestrator](/quest/m1/orchestrator/spike-t3-workflow-orchestrator.md) - primary consumer of zero-LLM `quest next` actions
-- [Cut shipped agent prose by about two thirds and encode its rules in the CLI](/quest/m1/cut-shipped-agent-prose.md) - adds mechanical `trivial_edits` detection
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - touches `packages/cli/src/pr/next/`
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - aligns session-bound hold ownership
 - [Use GitHub clock and full timelines in PR status cache](/quest/m0/reliability/github-cache-clock-and-timeline-truth.md) - improves timeline reads used by `landing_stopped`

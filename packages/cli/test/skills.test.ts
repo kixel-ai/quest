@@ -1,4 +1,4 @@
-// The bundled skills and the stubs this repository installs.
+// The bundled skills, context packs, char budgets, and the stubs this repository installs.
 
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import { SKILL_DIRS } from "@kixel-ai/quest-core/init";
 import { ACTIONS } from "../src/pr/next/action";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/quest/context";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
+import { CHECKED_CONTEXT } from "../src/quest/rules";
 import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill } from "../src/quest/skills";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
@@ -58,103 +59,45 @@ test("a skill prints its own instructions first, then what it builds on, each on
 	const plan = skill("plan")!;
 	const text = skill("import")!.instructions;
 	expect(text.startsWith(skill("import")!.body.trim())).toBe(true);
-	// import builds on plan, which builds on the internal grill skill: each appears once, in that order.
 	const planAt = text.indexOf(`# /quest-plan\n\n${plan.body.trim()}`);
-	const grillAt = text.indexOf("# The grill skill\n\nInterview the user");
+	const grillAt = text.indexOf("# The grill skill\n\n");
 	expect(planAt).toBeGreaterThan(0);
 	expect(grillAt).toBeGreaterThan(planAt);
 	expect(text.split("# The grill skill").length).toBe(2);
-	// The guide follows with every section any of them names, once and in the guide's order.
 	const sections = [...new Set([...skill("import")!.guide, ...plan.guide, ...skill("merge")!.guide, "Questions"])];
 	expect(text.endsWith(`# Quest guide\n\n${guideSections(sections)}\n`)).toBe(true);
 	expect(text.split("\n## Questions\n").length).toBe(2);
 });
 
-test("import loops independently and keeps triage read-only for delegates", () => {
-	const { body, instructions } = skill("import")!;
-	expect(instructions).toContain("# /quest-merge");
-	expect(body).toMatch(/read-only triage[^\n]*no edits or GitHub writes/i);
-	expect(body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
-	expect(skill("run")!.body).toMatch(/read-only `\/quest-import`.*`quest models M`/);
-	expect(body).toMatch(/`Fix`.*`quest models XS`/);
-	expect(body).toMatch(/`Plan` only on `quest models <size>`/);
-	expect(body).toContain("Stop when idle");
-	expect(body).toContain("blank-line spacing");
-	expect(body).toContain("selectable options");
-	expect(body).toContain("Author unconfirmed");
-	expect(skill("run")!.body).toContain("Never triage or list GitHub issues");
-});
-
-test("contributor takeover moves work to a writer PR only from the live cleared head", () => {
-	for (const name of ["iterate", "review"]) {
-		const { body, instructions } = skill(name)!;
-		expect(body).toMatch(/takeover.*replacement PR/i);
-		expect(instructions).toContain("Maintainer decision: takeover");
-		expect(instructions).toMatch(/quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/);
-		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
-		expect(instructions).toMatch(/`Supersedes: #<original>`.*closes the original once it lands/);
-		expect(instructions).toContain("Never push to the contributor's branch");
-		expect(instructions).toContain("normal writer review");
-	}
-});
-
-test("merge rules auto-merge clean PRs and settled plan/import/bot PRs with no fixed requeue cap", () => {
-	const rules = guideSections(["Merge picks"]);
-	expect(rules).toContain("unless the base's `quest.toml` sets `[repo] auto_merge = false`");
-	expect(rules).toContain("**Ask first**");
-	expect(rules).toMatch(/`merge_candidate` in a fresh `quest next --json`.*every `judge` question is settled/);
-	expect(rules).toContain("No fixed round cap");
-	expect(rules).not.toMatch(/two automated repair|two rounds per pick/i);
-	expect(skill("afk")!.body).not.toMatch(/two rounds per pick/i);
-	for (const name of ["run", "import"]) {
-		expect(skill(name)!.instructions.split(rules)).toHaveLength(2);
-		expect(skill(name)!.body).not.toContain("**Auto-merge**");
-	}
-	expect(skill("import")!.body).toContain("Apply Merge picks inline");
-	expect(skill("afk")!.body).toContain("Non-bot external/non-writer PRs");
-});
-
-test("coordinators drive quest next and settle what it cannot decide", () => {
+test("coordinators cover every quest next action", () => {
 	const run = skill("run")!.body;
 	expect(run).toContain("`quest next --json`");
-	for (const action of ACTIONS) expect(run, `run.md says nothing of ${action}`).toContain(`**\`${action}\`**`);
-	expect(skill("afk")!.body).toContain("`quest next --afk --json`");
-	expect(skill("merge")!.body).toContain("`merge_candidate`");
+	for (const action of ACTIONS) expect(run, `run.md says nothing of ${action}`).toContain(`\`${action}\``);
 });
 
-test("implementation follow-ups go to issue triage", () => {
-	expect(CONTEXT).toContain("never session tasks or (outside planning) quests");
-	expect(guideSections(["Creation"])).toContain("as GitHub issues for `/quest-import` triage");
-});
-
-/** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */
-test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits inline in Claude Code", (_, skill) => {
+/** Claude Code inlines the stub's whole output up to INLINE_LIMIT; half of it leaves a composed skill room to stay short. */
+test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits tightly inline in Claude Code", (_, skill) => {
 	const echoed = /; echo "([^"]*)"`/.exec(skill.stubs[".claude/skills"])![1]!;
-	expect(skill.instructions.length + echoed.length + 1).toBeLessThanOrEqual(INLINE_LIMIT);
-});
-
-test("reviewer-flagged decisions settle before holding auto-merge, reach the pick if unsettled, and never edit a contributor's body", () => {
-	const run = skill("run")!.instructions;
-	expect(run).toMatch(/`decisions pending`\*\* on a writer PR: `\/quest-review` first fills an empty `## Review`/);
-	expect(guideSections(["Questions"])).toContain(
-		"including reviewer-flagged ones (only unsettled choices hold auto-merge; settled `decisions pending` does not)",
-	);
-	const review = skill("review")!.body;
-	expect(review).toMatch(
-		/retain any takeover list and add each decision `quest review` flagged, with its seats, under `## Review` on a writer PR/,
-	);
-	expect(review).toMatch(/contributor PR, put them in the review comment or handoff summary/);
-	expect(review).toMatch(/On takeover with live clearance[^.]*flagged decisions and their seats[^.]*replacement PR/);
-	expect(guideSections(["Contributors"])).toContain("Carry flagged decisions and their seats into its `## Review`");
-	// A pass whose list stayed in another checkout's state skips no round, so the pick can still ask each decision.
-	expect(review).toMatch(/\*\*Review\*\*[^\n]*`decisions` is `clear` or you hold the flagged list[^\n]*skip to step 5/);
-	expect(review).toMatch(/\*\*Review\*\*[^\n]*with `decisions pending` and no list, run a round to list them again/);
+	const total = skill.instructions.length + echoed.length + 1;
+	expect(total).toBeLessThanOrEqual(INLINE_LIMIT / 2);
 });
 
 test("a skill that builds on nothing prints only its own instructions and guide sections", () => {
 	const start = skill("start")!;
 	expect(start.skills).toEqual([]);
 	expect(start.instructions).toBe(`${start.body.trim()}\n\n# Quest guide\n\n${guideSections(start.guide)}\n`);
+});
+
+/** The maintainer settles PR decisions (#2496), so an instruction to ask the advisor would name a missing command. */
+test("no shipped text names the retired advisor", () => {
+	const shipped = [
+		["CONTEXT.md", CONTEXT],
+		["the guide", guideSections(GUIDE_SECTIONS)],
+		...CONTEXT_PACKS.map((pack) => [pack.name, pack.body] as const),
+		...SKILLS.map((skill) => [skill.name, skill.instructions] as const),
+	] as const;
+	for (const [name, text] of shipped)
+		expect(text, name).not.toMatch(/quest[- ]advi[cs]e|advisor|next (decide|revise)|QUEST_AFK_UNLOCK/i);
 });
 
 /** Grill only composes into the skills that interview the user, so no stub or listing offers it alone. */
@@ -179,14 +122,20 @@ test("an internal skill composes into others but is neither installed nor listed
 
 test("the guide splits at its own headings, not the format example's", () => {
 	expect(GUIDE_SECTIONS).toContain("Format");
+	expect(GUIDE_SECTIONS).toContain("Prompting");
 	expect(GUIDE_SECTIONS).not.toContain("Goal");
-	expect(guideSections(["format"])).toContain("## Goal\n\nThe observable outcome");
+	expect(guideSections(["format"])).toContain("## Goal\n");
 	expect(() => guideSections(["Nope"])).toThrow("no guide section named Nope");
 });
 
-/** The hook adds the rules to every session, and Claude Code shows only a preview of longer context. */
-test("the rules every task loads fit in one hook's context", () => {
-	expect(CONTEXT.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
+/** Always-loaded rules plus every primary language pack fit together in one single hook with generous headroom. */
+test("always-loaded context and all primary language packs stay under budget and sync docs/context.md", () => {
+	expect(CONTEXT.length).toBeLessThanOrEqual(2_800);
+	const primary = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
+	expect(primary).toEqual(["nix", "python", "rust", "ts"]);
+	const combined = CONTEXT.length + 1 + contextPacks(primary).length;
+	expect(combined).toBeLessThanOrEqual(5_000);
+	expect(combined).toBeLessThan(CONTEXT_LIMIT);
 	for (const pack of CONTEXT_PACKS) {
 		expect(pack.body.trim()).not.toBe("");
 		expect(pack.body.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
@@ -195,86 +144,9 @@ test("the rules every task loads fit in one hook's context", () => {
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# TypeScript");
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# Shared review rules");
 	expect(() => contextPack("nope")).toThrow("no context pack named nope");
-});
+	expect(() => contextPack("docs")).toThrow("no context pack named docs");
+	expect(() => contextPack("shell")).toThrow("no context pack named shell");
 
-test("only blocked draft writers may retry a failed check hook", () => {
 	const docs = readFileSync(join(import.meta.dirname, "../../../docs/context.md"), "utf8");
-	expect(docs.startsWith(CONTEXT.trim())).toBe(true);
-	const workspace = guideSections(["Workspace checkpoint"]);
-	expect(CONTEXT).not.toContain("QUEST_DRAFT_CHECKPOINT");
-	expect(workspace).toMatch(/with unpushed or unfinished work.*commit WIP.*draft first/);
-	expect(workspace).toMatch(
-		/normal `git push` first.*Only .*pre-push checks, tests or lints.*QUEST_DRAFT_CHECKPOINT=1 git push/,
-	);
-	expect(workspace).toContain("never for secret, credential or policy failures");
-	expect(workspace).toContain("never on ready PRs, `/quest-review` or `/quest-merge`");
-	expect(workspace).toContain("stop without pushing (no `--no-verify`)");
-	expect(workspace).toMatch(/## Waiting.*release any hold/);
-	expect(workspace).toMatch(/Ask first.*no unpushed or unfinished work.*ready/);
-	for (const name of ["start", "iterate", "run"]) {
-		expect(skill(name)!.body).toContain("Workspace checkpoint");
-	}
-	for (const name of ["review", "merge"]) {
-		expect(skill(name)!.instructions).not.toContain("QUEST_DRAFT_CHECKPOINT");
-	}
-});
-
-test("yolo takes hosts from quest next, reserves only at dispatch, and pastes the routing command", () => {
-	const body = skill("yolo")!.body;
-	expect(body).toContain("`--hosts local,<ssh destination,...>`");
-	for (const field of ["fleet.ranked", "fleet.excluded", "routeCommand", "models[entry]", "error"])
-		expect(body).toContain(field);
-	expect(body).toMatch(
-		/gate admit --try` there even when `ready` is false; dispatch only on admit, else start a waiter/,
-	);
-	expect(body).toContain("`quest models <size> --route` with `--role reviewing`");
-	expect(body).toContain("1 active");
-	// The command owns the ranking.
-	expect(body).not.toMatch(/--probe|runningCpu|headroom|remainingPercent/);
-});
-
-test("coordinators wait on queued PRs with quest wait --land before exiting", () => {
-	for (const name of ["run", "finish", "import", "back"]) {
-		expect(skill(name)!.body).toContain("quest wait --land");
-	}
-	expect(skill("finish")!.body).not.toContain("never the merge queue");
-});
-
-test("loops mark held decisions with quest wait --decisions and clear it on afk", () => {
-	expect(guideSections(["Questions"])).toMatch(
-		/t3_background_wait.*quest wait --decisions.*needsUserAction: true.*waiting: false/,
-	);
-	expect(skill("afk")!.body).toMatch(/Clear any running `quest wait --decisions`/);
-});
-
-test("the maintainer settles PR decisions, and no shipped text names the retired advisor", () => {
-	expect(guideSections(["Merge picks"])).toMatch(/`decisions pending`.*needs a `Maintainer:` entry in `## Decisions`/);
-	expect(skill("run")!.body).toMatch(/`decisions_pending`, ask each/);
-	expect(skill("afk")!.body).toMatch(/Hard gates[\s\S]*Decisions `quest review` flagged/);
-	expect(skill("review")!.body).toMatch(/`--accept` requires `QUEST_USER_ASKED=1`.*a merge pick is none/);
-	for (const { name, instructions } of SKILLS)
-		expect(instructions, name).not.toMatch(/quest[- ]advi[cs]e|advisor|next (decide|revise)|QUEST_AFK_UNLOCK/i);
-});
-
-test("coordinators fall through per quest/PR after two consecutive capacity, 429, or disconnect failures", () => {
-	const coord = guideSections(["Coordination"]);
-	expect(coord).toMatch(
-		/2 consecutive capacity\/429\/disconnect failures on one quest\/PR[^\n]*next runnable `quest models` entry for that quest\/PR/,
-	);
-	expect(coord).toContain("its own `routeCommand` plus `--passed <entry>=limited`");
-	expect(skill("run")!.body).toContain("2 consecutive capacity/429/disconnect failures on that quest");
-	expect(skill("run")!.body).toContain("Wait out rate/usage limits per `dispatch_start`.");
-	expect(skill("yolo")!.instructions).toContain("for that quest/PR");
-});
-
-test("coordinators own open writer PRs and avoid shared-worktree/narrow-runtimeMode/polling traps", () => {
-	const coord = guideSections(["Coordination"]);
-	expect(coord).toContain("omitting `runtimeMode`");
-	expect(coord).toContain("spawn_agent");
-	expect(coord).toContain("for the child to run, never the coordinator");
-	const run = skill("run")!.body;
-	expect(run).toContain("Own every open writer PR");
-	expect(run).toContain("quest iterate --takeover");
-	expect(run).toContain("Never skip `starter-hold` on a draft your own delegate finished");
-	expect(skill("iterate")!.body).toContain("--takeover");
+	expect(docs).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
 });

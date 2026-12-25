@@ -12,14 +12,14 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. Its first question offers to run `quest-brainstorm` on the goal first. |
 | `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. Add `afk` / `afk soon` to run under `quest-afk`. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
-| `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
+| `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push, or [checkpoint](pull-requests.md#checkpoint-unfinished-work) what it cannot finish. |
 | `quest-review` | Review a PR's branch locally with the models its size seats, then mark it ready for review. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
 | `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, placing each with [`quest next --hosts`](pull-requests.md#choose-a-host), placement rules, and remote `quest gate admit --try` (falling back to 1 task/host where SSH cannot probe) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, settles an online reviewer's lock once, and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on decisions a review flagged, `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
-| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |
+| `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode, from [`quest next --back`](pull-requests.md#come-back-from-afk). |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is
@@ -71,12 +71,9 @@ the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 `Quests: ` line, or one naming `` `quest context` ``, and nothing elsewhere. They also add the primary language
 packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
 for `package.json` or `tsconfig.json`, `python` for `pyproject.toml`, and `nix`
-for `flake.nix`), once per session; agents print other packs with
-`quest context <pack>` when their work needs them. Claude Code caps each hook's
-context at 10,000 characters, so its packs come from a second `SessionStart`
-and `SubagentStart` hook running `quest hook --packs`. Codex holds the rules and
-packs in full, rather than spilling them to a file, through the hook's
-`additionalContextLimit`. Quest loads no rule files: Claude Code reads its
+for `flake.nix`), once per session in one hook output well under Claude Code's 10,000-character limit; agents print other packs with
+`quest context <pack>` when their work needs them. Codex holds the rules and
+packs in full through the hook's `additionalContextLimit`. Quest loads no rule files: Claude Code reads its
 native `.claude/rules/`, and Codex its own instruction files (`AGENTS.md` and
 overrides) from the project root down to the directory it starts in. A new session's `SessionStart` (startup or clear) and a Claude Code
 `SubagentStart` also keep the GitHub repositories the checkout's origin
@@ -171,8 +168,7 @@ only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
 queue the session's [record](telemetry.md#session-records) and start a flush.
 Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
-`--claude-session` argument to each `quest records route`
-call, in pipelines, lists, and multiline scripts too, and
+`--claude-session` argument to each `quest records route` call, in pipelines, lists, and multiline scripts too, and
 denies one inside an `sh -c` script.
 Codex's trusted `PreToolUse` hook checks the literal routing and role arguments, saves
 them under the session ID from the hook event, and replaces the command with

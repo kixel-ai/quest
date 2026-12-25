@@ -4,7 +4,7 @@
 
 Eliminate the highest-frequency CLI source, documentation, and test conflict hotspots (`packages/cli/src/main.ts`, `packages/cli/src/commands/{pr,telemetry,review,quest,ci}.ts` at 47%–65% 24 h overlap rates, `docs/{pull-requests,telemetry,review}.md`, and mega-tests `packages/cli/test/{cli,hooks,next,send,hold,status}.test.ts`) while cutting CLI cold startup time from ~159 ms to ~45 ms by giving each command its own module with lazy action imports.
 
-Non-goals: renaming, removing, or changing CLI subcommands or flags (tracked in [cli-redesign](/quest/m1/cli-redesign/README.md)), editing shipped agent prose in `packages/cli/assets/` or `docs/context.md` (tracked in [cut-shipped-agent-prose.md](/quest/m1/cut-shipped-agent-prose.md)), or breaking existing `docs/*.md` entry URLs.
+Non-goals: renaming, removing, or changing CLI subcommands or flags (tracked in [cli-redesign](/quest/m1/cli-redesign/README.md)), editing shipped agent prose in `packages/cli/assets/` or `docs/context.md` (landed in [#2454](https://github.com/kixel-ai/quest/pull/2454)), or breaking existing `docs/*.md` entry URLs.
 
 ## Plan
 
@@ -28,4 +28,3 @@ Implementation:
 ## Related
 
 - [CLI and internal API simplification](/quest/m1/cli-redesign/README.md) - orthogonal command renames and consolidations
-- [Cut shipped agent prose by about two thirds and encode its rules in the CLI](/quest/m1/cut-shipped-agent-prose.md) - owns shipped `packages/cli/assets/` prose trims

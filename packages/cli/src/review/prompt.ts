@@ -21,16 +21,10 @@ const SCALE =
 	"Score from 0 to 10 how ready the head is to land, with a one-sentence rationale: 10 lands as is, 9 leaves only low mechanical nits, 7 to 8 lands " +
 	"after the findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach. Notes never lower the score.";
 
-/** What each severity means: high and medium hold the head, and low is a note that never does. */
+/** What each severity does to the head; the shared rules, which every turn also carries, say what earns each. */
 const SEVERITY =
-	"Rate each finding high when it breaks behavior, security, or data in a case users will hit, medium when fixing it " +
-	"or abandoning the PR clearly beats shipping as-is: a real bug someone will hit less often (with a realistic input or " +
-	"sequence and wrong result, not a contrived compound failure chain), a loss nothing undoes even when unlikely, or a " +
-	"wrong direction or bloat (not a net improvement, a failed spike, or machinery, abstractions, or tests whose cost " +
-	"outweighs their value), and low when it is anything else worth saying once, such as hardening, missing tests, a " +
-	"speculative or compound-failure case, a settled-Plan challenge that still leaves the PR worth merging, naming, or " +
-	"wording. High and medium findings hold the head until fixed or refuted. Low ones are notes: the author takes or " +
-	"leaves them unanswered, so never report one again in a later round.";
+	"Rate findings `high`, `medium`, or `low` as the shared review rules define them. High and medium hold the head until " +
+	"fixed or refuted. A low one is a note the author may leave unanswered, so never report one again in a later round.";
 
 const CONFIRM =
 	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
@@ -154,13 +148,9 @@ function responseParts(responses: string | undefined, numbers: number[] = []): s
 		: "";
 	return [
 		`The author responded to the findings of an earlier review.${renumbered}\n\n<responses>\n${responses}\n</responses>`,
-		"Verify each response. A fix holds only if the head fixes the problem. A refutation holds when it cites " +
-			"verifiable evidence you cannot rebut (a `path:line`, command output, measurements, or recorded maintainer decision), or " +
-			"for a medium finding asking for out-of-scope work, disproportionate machinery, or abandoning the PR (not a " +
-			"verified regression introduced by this PR), when the author backs the pushback with concrete evidence or " +
-			"(except for abandoning the PR) defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
-			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer (a `Security pass:` finding is never acceptable). An " +
-			"unsupported factual claim still needs checking before you accept it.",
+		"Verify each response by the shared review rules. A fix holds only if the head fixes the problem, and a refutation " +
+			"only when it cites evidence you cannot rebut (a `path:line`, command output, a measurement, or a recorded " +
+			"maintainer decision) or answers a medium finding with the pushback those rules accept.",
 	];
 }
 
@@ -403,12 +393,8 @@ export function laterPrompt(round: LaterRound): string {
 	];
 	if (round.round >= 3) {
 		parts.push(
-			`This is round ${round.round}. A healthy review converges in a few rounds: raise a new finding only for a ` +
-				"verified regression from the fix or merge resolution, irreversible loss, or one blocking rework-or-abandon " +
-				"finding when fixes show the PR isn't worth landing (drop speculative or marginal new medium nits, defensive " +
-				"hardening, and extra tests), while keeping verified earlier findings open until fixed, refuted, or accepted " +
-				"by the maintainer. If fixes keep spawning issues or bloating the diff, stop listing patches and raise one " +
-				"blocking rework-or-abandon finding.",
+			`This is round ${round.round}. Hold new findings to the shared rules' bar for rounds past the early ones, and ` +
+				"keep verified earlier findings open until fixed, refuted, or accepted by the maintainer.",
 		);
 	}
 	if (round.earlier.length > 0) parts.push(earlierList(round.earlier), settling("in `earlier`"));

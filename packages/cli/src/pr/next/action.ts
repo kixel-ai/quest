@@ -27,8 +27,6 @@ export const JUDGE = {
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",
 	flagged_decisions: "Does a Maintainer: entry in ## Decisions settle each item in ## Review?",
-	trivial_edits:
-		"Is every commit since the reviewed head trivial, as /quest-merge defines it? If not, run /quest-review.",
 	queue_only_checks: "Do the workflow triggers show that each unreported required check runs only on queue candidates?",
 	landing_stopped: "Did a push or rerun since the queue dropped it fix why? If not, run /quest-iterate.",
 	manual_dequeue: "Did the maintainer take it out of the queue? If so, it needs their new pick.",

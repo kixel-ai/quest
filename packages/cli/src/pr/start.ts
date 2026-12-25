@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { questBranch } from "@kixel-ai/quest-core/doc";
+import { questBranch, type Size, size as sizeOf } from "@kixel-ai/quest-core/doc";
 import { type Claim, type OpenPull, Refusal } from "@kixel-ai/quest-core/forge";
 import { type Parked, parkedAt } from "@kixel-ai/quest-core/parked";
 import { mergedPull, mergedPulls, openPullRequests, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
@@ -144,7 +144,7 @@ export async function startQuest(
 	if (up.github === null) {
 		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
-		url = await openDraft(root, up.github, remote, path, title, branch, sha, into, parked, deps);
+		url = await openDraft(root, up.github, remote, path, title, sizeOf(doc), branch, sha, into, parked, deps);
 	}
 	const standing = { branch, sha, first, url, repositoryId: up.github?.repositoryId ?? null };
 	await claimed(standing);
@@ -474,6 +474,7 @@ async function openDraft(
 	remote: string,
 	path: string,
 	title: string,
+	size: Size | null,
 	branch: string,
 	sha: string,
 	into: string | null,
@@ -483,7 +484,8 @@ async function openDraft(
 	const { repository, head, defaultBranch } = hosting;
 	const resumes =
 		parked === null ? "" : `\n\nResumes ${parked.pull ?? `\`${parked.branch}\``}, parked at ${parked.sha}.`;
-	const body = `Claims [${path}](${hosting.link(path)}).${resumes}`;
+	const models = size === null ? "" : `\n\n## Models\n\n- Size: ${size}`;
+	const body = `Claims [${path}](${hosting.link(path)}).${resumes}${models}`;
 	const writes = new GitHubWrites(deps.github(), landingCheck(root));
 	/** Take the claim back, each step whatever became of the other, and say what is left of it for the user to undo. */
 	const takeBack = async (created: OpenPull | null): Promise<string> => {
@@ -738,7 +740,7 @@ const SUBMODULE_UPDATE: [string[], NodeJS.ProcessEnv] =
 const canonical = realpathSync.native;
 
 /** Keep `.worktrees/` out of the main checkout's status via the clone-local exclude, unless something already ignores it. */
-function exclude(repository: string): void {
+export function exclude(repository: string): void {
 	try {
 		git(repository, ["check-ignore", "-q", ".worktrees/"]);
 		return;
@@ -752,7 +754,7 @@ function exclude(repository: string): void {
 }
 
 /** The repository's main checkout, which every linked worktree of it shares, from any path inside one. */
-function mainCheckout(path: string): string {
+export function mainCheckout(path: string): string {
 	const [main] = git(path, ["worktree", "list", "--porcelain", "-z"]).split("\0\0");
 	const lines = main?.split("\0") ?? [];
 	const found = lines.find((line) => line.startsWith("worktree "))?.slice(9);

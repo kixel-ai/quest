@@ -10,7 +10,7 @@ import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
+import { hostList, type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
 import { logCompaction, saveLoop } from "../src/pr/loop";
 import { nextAction } from "../src/pr/next/action";
 import { reporter } from "../src/pr/next/checks";
@@ -67,6 +67,7 @@ type Given = Partial<Omit<Status, "checks">> & {
 	routine?: Routine | null;
 	parkable?: boolean;
 	recorded?: RecordedPull;
+	trivial?: boolean;
 	stall?: string;
 };
 
@@ -74,7 +75,15 @@ type Given = Partial<Omit<Status, "checks">> & {
 function pull(given: Given = {}, number = 1): PullState {
 	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const { optOut = null, routine = null, parkable = true, recorded = null, stall = null, ...status } = others;
+	const {
+		optOut = null,
+		routine = null,
+		parkable = true,
+		recorded = null,
+		trivial = false,
+		stall = null,
+		...status
+	} = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
@@ -86,6 +95,7 @@ function pull(given: Given = {}, number = 1): PullState {
 		routine,
 		parkable,
 		recorded,
+		trivial,
 		stall,
 		status: {
 			url,
@@ -297,7 +307,12 @@ const cases: [string, Given, string][] = [
 	[
 		"edits since the review",
 		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
-		"merge_candidate: gates_passed [trivial_edits]",
+		"dispatch_review: stale_review",
+	],
+	[
+		"edits since the review proven trivial",
+		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] }, trivial: true },
+		"merge_candidate: gates_passed",
 	],
 	[
 		"edits since the review of a workflow PR",
@@ -509,13 +524,19 @@ const cases: [string, Given, string][] = [
 		"ask_human: auto_merge_off awaiting_pick",
 	],
 	[
-		"an unpicked PR changed since its review and a manual dequeue",
+		"an unpicked PR changed trivially since its review and a manual dequeue",
 		{
 			awaitingPick: true,
 			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
+			trivial: true,
 			...stopped("manual", AT),
 		},
-		"ask_human: awaiting_pick manual_dequeue [trivial_edits manual_dequeue]",
+		"ask_human: awaiting_pick manual_dequeue [manual_dequeue]",
+	],
+	[
+		"an unpicked PR changed since its review",
+		{ awaitingPick: true, reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
+		"dispatch_review: stale_review",
 	],
 	["an unpicked conflict", { awaitingPick: true, mergeable: "conflicting" }, "dispatch_iterate: conflict"],
 	[
@@ -738,7 +759,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		author: ["writer", "bot", "stranger"],
 		mergeable: ["mergeable", "conflicting", "unknown"],
 		failing: [null, "CI", "quest review"],
-		record: ["current", "no local reviewer", "diff-identical", "stale", "unknown", null],
+		record: ["current", "no local reviewer", "diff-identical", "stale", "trivial since", "unknown", null],
 		decisions: ["clear", "pending"],
 		body: bodies,
 		unsure: [0, 1],
@@ -757,7 +778,13 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 					? null
 					: at.record === "no local reviewer"
 						? { state: "current", head: HEAD, localReview: false, askFirst: [] }
-						: { state: at.record, head: OLD, localReview: true, askFirst: [] },
+						: {
+								state: at.record === "trivial since" ? "stale" : at.record,
+								head: OLD,
+								localReview: true,
+								askFirst: [],
+							},
+			trivial: at.record === "trivial since",
 			decisions: at.decisions,
 			body: at.body,
 			waits: waits.get(at.body)!,
@@ -771,7 +798,9 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		states.push(pull(given, states.length + 1));
 		// The gates as /quest-merge and Merge picks state them, written apart from the planner's order.
 		const reviewed =
-			at.record === "current" || at.record === "diff-identical" || (at.record === "stale" && at.author === "writer");
+			at.record === "current" ||
+			at.record === "diff-identical" ||
+			(at.record === "trivial since" && at.author === "writer");
 		landable.push(
 			at.author !== "stranger" &&
 				at.mergeable === "mergeable" &&
@@ -898,6 +927,34 @@ function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
 		excluded: excluded.map(({ host, why }) => `${host}: ${why}`),
 	};
 }
+
+test("gate admit --rank ranks probes for one dispatch as next --hosts does, and refuses what it cannot read", () => {
+	const [listed] = starts(tree({ "a.md": "" }, "M"));
+	const probes = [probed("loaded", { load: 20 }), probed("idle"), probed("mac", { os: "macos" })];
+	const work = {
+		action: "dispatch_start",
+		size: "M",
+		models: listed!.models,
+		arm: listed!.arm,
+		cohort: listed!.cohort,
+		hosts: { os: ["linux"], arch: [], nix: false },
+	};
+	const rank = (hosts: unknown[], change: object = {}) =>
+		rankWork(JSON.stringify({ hosts, work: { ...work, ...change } }));
+	const fleet = rank([...probes, { host: "down", probe: null, error: "timed out" }]);
+	expect(fleet.ranked.map(({ host }) => host)).toEqual(["idle", "loaded"]);
+	expect(fleet.excluded.map(({ host }) => host)).toEqual(["mac", "down"]);
+	expect(fleet.ranked[0]!.routeCommand).toBe(listed!.models[0]!.routeCommand);
+	// Where platform does not matter, a host nobody could probe ranks last.
+	expect(rank([{ host: "down", probe: null }, probes[1]!], { hosts: null }).ranked.map(({ host }) => host)).toEqual([
+		"idle",
+		"down",
+	]);
+	expect(() => rank([probes[0]!, probes[0]!])).toThrow("give each host once");
+	expect(() => rank([{ host: "odd", probe: { ready: true } }])).toThrow("unreadable snapshot");
+	expect(() => rank(probes, { size: "XXL" })).toThrow("size");
+	expect(() => rankWork("nope")).toThrow();
+});
 
 const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT });
 const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });

@@ -1,18 +1,14 @@
 ---
 description: Use when returning from /quest-afk to review and relitigate uncertain AFK decisions, held PRs, and queued blockers, then resume normal interactive mode. Not for starting unattended work.
-guide: Coordination, Merge picks, Contributors, Summaries, Questions
+guide: Coordination, Merge picks, Contributors, Questions, Summaries
 skills: grill, merge
 ---
 
-The user is back. End `/quest-afk` across all hosts and return to normal interactive prompting; let running workers finish, telling each that the user is back (new choices go to the coordinator) and briefing any an overturned decision affects.
+The user is back. End `/quest-afk` on every host and return to interactive prompting: let running workers finish, telling each that new choices come back to you.
 
-1. **Gather**: collect everything that needs review (even after compaction or in a fresh session):
-   - Open PRs with unresolved `AFK (unsure):` decisions (`afkUnsure` in `quest pr list --json`, `afk-unsure` in `quest status`), including review locks AFK settled, and every other ready, unqueued PR AFK left for a merge pick (`Ask first` exclusions, or all when AFK took no merge picks).
-   - PRs merged since the AFK run started (`gh pr list --state merged --search 'AFK in:body merged:>=<start>' --limit 1000`; in a fresh session without the start time, `--search 'AFK in:body sort:updated-desc' --limit 100`): list those with confident `AFK:` decisions briefly by full URL so the user can spot-check and call out any to revisit (no prompt per decision). Merge picks keep `AFK (unsure)` PRs unmerged.
-   - Open hard blockers (`quest waiting --json`, `review_lock` PRs, decisions `quest review` flagged, disputed `Security pass:` findings, proposed `--accept`s, untrusted/release PR picks, queued PR closes and untracked PRs' triage picks, queued `/quest-import` issue closes and external replies, `Maintainer (action):` / `Maintainer (PC):` waits).
-2. **Settle uncertain decisions**: ask each `AFK (unsure)` decision like a normal `/quest-run` decision, batching independent ones per grill and Questions — give the PR/quest URL and brief decision context, with no AFK framing, review summary, or `"Confirm ...?"` prompt. Put the implemented choice first as a concrete option (never `"Keep AFK choice"`), then the alternatives and `"Explain it first"`, ending the recommended option with `(Recommended)`.
-   - **Kept on a held PR**: relabel each with `quest pr decide <pr> --settle-afk --index <n> --by maintainer` (omit `--index` to list them; no `--comment`, which would hold the head); once all are settled, queue it with `/quest-merge` (asking Questions' pick prompt first if it still requires a separate merge pick).
-   - **Changed on an open PR**: settle it the same way with `--text <pick> --comment`, and dispatch `/quest-iterate` (passing `QUEST_USER_ASKED=1` for a picked `--accept`).
-   - **Changed on a merged PR or quest**: open a follow-up or revert PR (or `quest-run/<slug>` PR for quest `## Plan` changes) implementing the user's pick.
-3. **Settle hard blockers and picks**: ask the pick prompt for held ready PRs, then remaining review locks and flagged decisions, untrusted/release PR picks, queued closes and `/quest-import` issue actions, and `Maintainer (action):` / `Maintainer (PC):` waits in priority order.
-4. **Resume**: continue `/quest-run`, `/quest-yolo`, or `/quest-import` interactively once decisions and blockers are settled or dispatched; if the user only wanted to settle AFK decisions, wait on PRs this pass queued via `quest wait --land <pr...>` and handle any `landing-stopped` handbacks per Merge picks before ending with a `## Summaries` report.
+1. **Gather**: run `quest next --back --json` (with `--since <UTC start>` when known) for `afkUnsure`, `heldReady`, `blockers`, and `mergedAfk`. List `mergedAfk` briefly by full URL for spot checks, without a prompt per decision. Add queued closes and external replies.
+2. **Settle each `AFK (unsure)` decision** as an ordinary question (no AFK framing or `"Confirm?"`), with the implemented choice first as a concrete option.
+   - Kept: `quest pr decide <pr> --settle-afk --index <n> --by maintainer` (omit `--index` to list them; no `--comment`, which would hold the head). Once all are settled, queue it with `/quest-merge`, asking the pick prompt if it still needs a pick.
+   - Changed on an open PR: the same with `--text <pick> --comment`, then dispatch `/quest-iterate` (`QUEST_USER_ASKED=1` for a picked `--accept`). Changed after merging: open a follow-up or revert PR.
+3. **Settle the rest**: held ready PRs, review locks and flagged decisions, untrusted and release picks, queued closes, then `Maintainer (action):` and `Maintainer (PC):` waits.
+4. **Resume** the loop, or if there is none, wait on the PRs this pass queued with `quest wait --land <pr...>` before summarizing.

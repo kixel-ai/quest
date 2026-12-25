@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { simpleCommands } from "@kixel-ai/quest-core/command";
 import { programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
-import { home, PACKS_HOOK_COMMAND, SESSION } from "./shared";
+import { home, SESSION } from "./shared";
 import type { HookEntry, HookInput } from "./types";
 
 // Claude Code caps SessionEnd at 60 seconds, and defaults each hook to 1.5 seconds.
@@ -15,20 +15,17 @@ export const CLAUDE_DELEGATE = "mcp__t3-code__delegate_task";
 
 /**
  * The entries `quest setup` installs for Claude Code. SessionStart prints the
- * rules; SubagentStart gives each subagent the same rules, since it starts
- * without the session's. A second hook on each adds the checkout's primary
- * language packs, within its own context cap. PreToolUse blocks the shell
- * calls and question dialogs that break a rule a program can check. Stop and
- * SubagentStop refuse to end a turn while a gate or wait the agent started
- * still runs in the background, except in an attended session's Stop,
- * which wakes when each ends. Stop, SubagentStop and SessionEnd queue records and start a
- * flush.
+ * rules and primary language packs in one output within `CONTEXT_LIMIT`;
+ * SubagentStart gives each subagent the same rules, since it starts without the
+ * session's. PreToolUse blocks the shell calls and question dialogs that break
+ * a rule a program can check. Stop and SubagentStop refuse to end a turn while
+ * a gate or wait the agent started still runs in the background, except in an
+ * attended session's Stop, which wakes when each ends. Stop, SubagentStop and
+ * SessionEnd queue records and start a flush.
  */
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
-	{ event: "SessionStart", matcher: SESSION, command: PACKS_HOOK_COMMAND },
 	{ event: "SubagentStart" },
-	{ event: "SubagentStart", command: PACKS_HOOK_COMMAND },
 	{ event: "PreToolUse", matcher: `Bash|AskUserQuestion|${CLAUDE_DELEGATE}` },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },

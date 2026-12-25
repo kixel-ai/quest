@@ -30,6 +30,7 @@ import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { localHost } from "../ci/probe";
 import { manifestProblems } from "../ci/test";
+import { back, backOutput, mergedAfk } from "../pr/back";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
 import { hostList, probeFleet, rankFleet } from "../pr/fleet";
 import { parsePull } from "../pr/github";
@@ -49,7 +50,7 @@ import { checkout, collect, load, type Snapshot, snapshot, under } from "../ques
 import { model, questWriters } from "../review/models";
 import { noteBranch } from "../review/routing";
 import { staleRelease } from "../telemetry/release";
-import { positiveInteger, withinRoot } from "./arguments";
+import { instant, positiveInteger, withinRoot } from "./arguments";
 import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
@@ -232,7 +233,7 @@ const unblockedOutput = s.array(
 /** What `quest waiting --json` prints: each entry, with its `## Hosts` when it is a quest. */
 const waitingOutput = s.array(s.object({ ...waitingQuest.shape, hosts: s.optional(hostsNamed) }));
 
-const nextOutput = s.array(nextAction);
+const nextOutput = s.union(s.array(nextAction), backOutput);
 
 /** Register `quest unblocked`. */
 export function registerUnblocked(cli: Cli): void {
@@ -418,53 +419,90 @@ export function registerNext(cli: Cli): void {
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
 				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
 				"its error, which stderr also names, and changes no exit code.\n\n" +
+				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
+				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
+				"decisions, each line led by afk-unsure, held-ready, blocker, or merged-afk.\n\n" +
 				"Stderr also says when this quest is older than the latest release.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
 				"PRs alone, and exits 1.\n\n" +
 				`${DOCS}/pull-requests.md#plan-the-next-actions`,
 		)
-		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array"))
+		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array, or with --back an object"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
-		.option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations", hostList)
+		.addOption(
+			new Option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations").argParser(
+				hostList,
+			),
+		)
+		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
+		.option(
+			"--since <time>",
+			"With --back, when /quest-afk started, in ISO 8601 (default: the 100 last updated PRs)",
+			instant,
+		)
 		.option("--remote <name>", "Remote whose upstream to read", "origin")
-		.action((options: { json?: boolean; afk?: boolean; hosts?: string[]; remote: string }) => {
-			const deps = claimDependencies();
-			settle(
-				(async () => {
-					const release = staleRelease(process.env, fetch);
-					const probing = options.hosts && probeFleet(options.hosts, process.env);
-					const at = await target(root(), options.remote, deps);
-					// An invalid tree starts nothing, but the PR that repairs it still has to land.
-					const sound = valid(at.tree);
-					const facts = await gather(
-						root(),
-						at.up,
-						{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
-						{
-							afk: options.afk ?? false,
-							today: today(),
-							now: Date.now(),
-							rotation: rotation(process.env, root()),
-							host: localHost(process.env),
-						},
-						{ ...deps, env: process.env, fetch },
-					);
-					const actions = plan(facts);
-					const stale = await release;
-					if (stale !== null) warn(stale);
-					if (probing === undefined) return { sound, actions };
-					const probes = await probing;
-					for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-					return { sound, actions: rankFleet(actions, probes) };
-				})(),
-				({ sound, actions }) => {
-					if (options.json) printJson(nextOutput, actions);
-					else for (const item of actions) print(nextLine(item));
-					return sound ? 0 : 1;
-				},
-			);
-		});
+		.action(
+			(options: {
+				json?: boolean;
+				afk?: boolean;
+				hosts?: string[];
+				back?: boolean;
+				since?: number;
+				remote: string;
+			}) => {
+				if (options.since !== undefined && !options.back) throw new UsageError("--since needs --back");
+				const deps = claimDependencies();
+				settle(
+					(async () => {
+						const release = staleRelease(process.env, fetch);
+						const probing = options.hosts && probeFleet(options.hosts, process.env);
+						const at = await target(root(), options.remote, deps);
+						// An invalid tree starts nothing, but the PR that repairs it still has to land.
+						const sound = valid(at.tree);
+						const facts = await gather(
+							root(),
+							at.up,
+							{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
+							{
+								afk: options.afk ?? false,
+								today: today(),
+								now: Date.now(),
+								rotation: rotation(process.env, root()),
+								host: localHost(process.env),
+							},
+							{ ...deps, env: process.env, fetch },
+						);
+						const actions = plan(facts);
+						const stale = await release;
+						if (stale !== null) warn(stale);
+						if (options.back) {
+							const { repository } = at.up.github!;
+							const merged = await mergedAfk(await deps.reader(repository), repository, options.since ?? null);
+							const undecided = facts.pulls
+								.filter(({ sweep, status }) => (status?.afkUnsure ?? sweep.afkUnsure ?? 0) > 0)
+								.map(({ sweep }) => sweep.url);
+							return { sound, actions: back(actions, new Set(undecided), merged) };
+						}
+						if (probing === undefined) return { sound, actions };
+						const probes = await probing;
+						for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
+						return { sound, actions: rankFleet(actions, probes) };
+					})(),
+					({ sound, actions }) => {
+						if (options.json) printJson(nextOutput, actions);
+						else if (Array.isArray(actions)) for (const item of actions) print(nextLine(item));
+						else {
+							for (const item of actions.afkUnsure) print(`afk-unsure\t${nextLine(item)}`);
+							for (const item of actions.heldReady) print(`held-ready\t${nextLine(item)}`);
+							for (const item of actions.blockers) print(`blocker\t${nextLine(item)}`);
+							for (const { pr, decisions } of actions.mergedAfk) print(`merged-afk\t${pr}\t${decisions.join(" | ")}`);
+						}
+						return sound ? 0 : 1;
+					},
+				);
+			},
+		);
 }
 
 /** Register `quest loop`. */

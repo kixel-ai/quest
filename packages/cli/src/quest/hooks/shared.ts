@@ -13,8 +13,8 @@ import type { Json } from "./types";
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
 
-/** The command Claude Code's language-pack hooks run, since it caps each hook's context at `CONTEXT_LIMIT`. */
-export const PACKS_HOOK_COMMAND = "quest hook --packs";
+/** Legacy command removed automatically by `quest setup` now that rules and primary packs fit in one hook. */
+export const LEGACY_PACKS_HOOK_COMMAND = "quest hook --packs";
 
 /** Claude Code truncates longer hook context to a preview and a file path it never asks Claude to read. */
 export const CONTEXT_LIMIT = 10_000;

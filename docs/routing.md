@@ -85,13 +85,12 @@ branch at the PR's size.
 ## Headless agents
 
 Coordinators dispatch entries from `quest`'s ranked lists through async
-worktree delegation (`delegate_task` with `isolation: "worktree"`) whenever it
-can set the entry's provider, model, and effort, otherwise only through native
-workers that match the entry and isolate each worktree.
+worktree delegation (`delegate_task` with `isolation: "worktree"`, or
+`environmentId` for a remote host).
 
-For each new delegated or native start, iterate, or review session, the
-coordinator puts a filled-in command like this first in the brief. The child
-runs it as a standalone command before working:
+Open each delegated start or iterate brief with the `routeCommand` emitted by
+`quest next --json` or `quest gate admit --rank`, and a review brief with a line
+`quest models <size> --route` prints plus `--role reviewing`:
 
 ```sh
 quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=logged-out
@@ -105,7 +104,7 @@ Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
 and `dispatch_iterate` entry its `routeCommand` with its `--role`, and the PR's `--arm` and
 `--cohort` on every entry, or `--excluded` with the cohort a start was kept out
 of. When falling past an entry, add its `--passed` to the next one's command. `quest models <size> --route` prints the same for a
-review, or an iterate `quest next` did not list, without a role, so add its `--role`. When entries are skipped, name
+review, or an iterate `quest next` did not list, without a role, so append `--role reviewing` or `--role iterating` to the printed command. When entries are skipped, name
 each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below:
 

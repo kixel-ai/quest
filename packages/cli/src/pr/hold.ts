@@ -80,6 +80,8 @@ export async function take(
 	open(snapshot);
 	if (token !== null) {
 		const hold = keep(snapshot, token, deps.now());
+		if (!interruptQueue) await untested(labels.github, pr, snapshot, " <token>");
+		await disarm(labels.github, snapshot, deps.warn);
 		taken?.(snapshot);
 		return hold;
 	}
@@ -107,6 +109,7 @@ export async function take(
 		return null;
 	}
 
+	await disarm(labels.github, snapshot, deps.warn);
 	// An event read before labeling belongs to an earlier hold, so it never names this one.
 	const before = new Set(snapshot.events.map(({ id }) => id));
 	const added = (events: LabelEvent[]) =>
@@ -129,6 +132,16 @@ export async function take(
 	return { label: ACTIVE_LABEL, token: ours.id };
 }
 
+/** Turn auto-merge off, so a push made while working on the PR never lands before its review. */
+export async function disarm(github: GitHub, snapshot: Snapshot, warn: (message: string) => void): Promise<void> {
+	if (!snapshot.autoMerge) return;
+	await github.graphql(
+		"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+		{ id: snapshot.id },
+	);
+	warn(`${snapshot.url}: turned auto-merge off, so nothing lands while you work on it`);
+}
+
 /** Merge queue entry states in which GitHub is building or merging the PR, which removing it would throw away. */
 const TESTING = ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"];
 
@@ -136,7 +149,7 @@ const TESTING = ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"];
  * Refuse a PR its queue is testing, whether the base's merge queue or `quest land`'s, since the push or disabled
  * auto-merge that follows a hold cancels the build. One whose head already failed a check needs the fix instead.
  */
-async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot): Promise<void> {
+export async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot, token = ""): Promise<void> {
 	const { url, head, queueState, autoMerge } = snapshot;
 	const native = queueState !== null && TESTING.includes(queueState);
 	if (!native && !autoMerge) return;
@@ -148,7 +161,7 @@ async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot): Pr
 	throw new Refusal(
 		`${url} head ${head} is testing in ${native ? `the merge queue (${queueState})` : "quest land's queue"}, and working on it now would cancel that build; ` +
 			`leave auto-merge on, push nothing, and run quest wait --land ${url}, then quest iterate ${url} if the queue drops it. ` +
-			`Only when the user explicitly asks to cancel the build, run quest iterate ${url} --interrupt-queue`,
+			`Only when the user explicitly asks to cancel the build, run quest iterate ${url}${token} --interrupt-queue`,
 	);
 }
 
@@ -646,7 +659,7 @@ export async function release(pr: PullRequest, token: string, deps: GitHubDepend
 }
 
 /** Keep the active hold only while the token still names it and no other session holds the PR. */
-function keep(snapshot: Snapshot, token: string, now: number): Hold {
+export function keep(snapshot: Snapshot, token: string, now: number): Hold {
 	const mine = held(snapshot, token);
 	unheld(snapshot, mine, now);
 	if (mine !== ACTIVE_LABEL) {
@@ -687,7 +700,7 @@ const miscaused = ({ url }: Snapshot, problem: string) =>
  * Refuse while another session holds the PR: a hold label other than `mine`,
  * or, when this session holds none and is not taking over, a draft its starter still holds.
  */
-function unheld(snapshot: Snapshot, mine: string | undefined, now: number, takeover = false): void {
+export function unheld(snapshot: Snapshot, mine: string | undefined, now: number, takeover = false): void {
 	const other = snapshot.labels.find((name) => name !== mine);
 	if (other !== undefined) throw new Refusal(holder(snapshot, other, now));
 	if (mine === undefined && !takeover && starterHeld(snapshot)) throw starter(snapshot);

@@ -85,6 +85,16 @@ The error names each reviewer that could not run, such as
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
 
+`--if-needed` first asks whether a round is due, and otherwise prints why not and `next done`.
+None is when a review with nothing open counts on the pushed head, and nothing it flagged awaits a `Maintainer:`
+entry in `## Decisions` naming each `## Review` item's `path:line` (a contributor's PR must have nothing flagged), or when such a
+writer's PR has since gained only edits proven inert: documentation (`docs/`, a README, a
+changelog, none of them under a fixture or template directory), or whole-line prose comments and blank lines in a script whose compiled output is
+unchanged. Anything else runs the round, such as a comment a tool reads (`@ts-ignore`,
+`biome-ignore`), another language's comments, whitespace, rules, skills, quests, and agent instructions such as `docs/AGENTS.md`, and every
+edit to a PR that touches `.github/workflows/` or `.github/actions/`, and any edit after a later round failed. `quest next` takes the
+same proof as a `merge_candidate`.
+
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
 the `Size:` line of the `## Models` record in its open PR's body, and a PR with
@@ -442,6 +452,7 @@ live `quest status <pr>` shows as `security-pass clear` or
 PR from that SHA, copy flagged decisions and their reviewer seats into its
 `## Review`, add a [`Supersedes: #<original>`](pull-requests.md#supersede-a-pull-request)
 line, and link it from the original. Leave the contributor's branch untouched.
+[`quest takeover`](pull-requests.md#take-over-a-contributors-pr) does all of it but the flagged decisions.
 
 `--pr` excludes `--branch`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.

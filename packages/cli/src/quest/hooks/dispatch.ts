@@ -59,12 +59,6 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		case "SubagentStart": {
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
-			if (deps.packs) {
-				const languages = languageContext(root);
-				return languages === ""
-					? ""
-					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: languages } });
-			}
 			// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
 			let note = "";
 			try {
@@ -76,7 +70,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
 			}
 			const harness = deps.codex === true ? "codex" : "claude";
-			const languages = deps.codex ? languageContext(root) : "";
+			const languages = languageContext(root);
 			const runaway =
 				event === "SessionStart" &&
 				typeof value.session_id === "string" &&

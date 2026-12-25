@@ -29,4 +29,4 @@ Implementation:
 
 ## Related
 
-- [Cut shipped agent prose by about two thirds and encode its rules in the CLI](/quest/m1/cut-shipped-agent-prose.md) - its PR [#2454](https://github.com/kixel-ai/quest/pull/2454) edits `fleet.ts` and `yolo.md`, and drops the placement sentence from `yolo.md`, which this quest restores by passing allowed hosts in order
+- [#2454](https://github.com/kixel-ai/quest/pull/2454) - edits `fleet.ts` and `yolo.md`, and drops the placement sentence from `yolo.md`, which this quest restores by passing allowed hosts in order
