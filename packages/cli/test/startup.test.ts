@@ -2,29 +2,35 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const PACKAGES = dirname(dirname(import.meta.dir));
+const PACKAGES = fileURLToPath(new URL("../..", import.meta.url));
 
-/** The repository modules `entry` imports statically, however deep, relative to `packages/`. */
+/** A top-level static import or re-export, except a type-only one, which loads nothing. */
+const STATIC = /^(?:import|export)\b(?! type\b)[^;"]*"([^"]+)";$/gm;
+
+/** The repository modules `entry` imports statically, however deep, as paths under `packages/`. */
 function loaded(entry: string): string[] {
-	const transpiler = new Bun.Transpiler({ loader: "ts" });
 	const seen = new Set<string>();
 	const visit = (path: string) => {
 		if (seen.has(path)) return;
 		seen.add(path);
-		for (const { kind, path: specifier } of transpiler.scanImports(readFileSync(path, "utf8"))) {
-			if (kind !== "import-statement" || !/^(\.|@kixel-ai\/)/.test(specifier)) continue;
-			const target = Bun.resolveSync(specifier, dirname(path));
-			if (target.endsWith(".ts")) visit(target);
+		for (const [, specifier] of readFileSync(resolve(PACKAGES, path), "utf8").matchAll(STATIC)) {
+			const named = /^@kixel-ai\/quest-([^/]+)\/(.+)$/.exec(specifier!);
+			if (named) visit(`${named[1]}/src/${named[2]}.ts`);
+			else if (specifier!.startsWith(".")) {
+				const target = posix.join(posix.dirname(path), specifier!);
+				if (!posix.extname(target)) visit(`${target}.ts`);
+			}
 		}
 	};
 	visit(entry);
-	return [...seen].map((path) => relative(PACKAGES, path).replaceAll("\\", "/")).sort();
+	return [...seen].sort();
 }
 
 test("starting the CLI loads no command's implementation", () => {
-	const modules = loaded(`${PACKAGES}/cli/src/bin.ts`);
+	const modules = loaded("cli/src/bin.ts");
 	expect(modules).toContain("cli/src/commands/check.ts");
 	// The review engine, CI and gate code, GitHub's client, and the quest parser load inside the actions that use them.
 	const heavy = /^(github|land)\/|^cli\/src\/(ci|pr)\/|^cli\/src\/review\/review\.ts$|^core\/src\/(doc|rules)\.ts$/;
