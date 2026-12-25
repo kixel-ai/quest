@@ -12,6 +12,8 @@ Decided 2026-12-25 (maintainer, `/quest-run`, [on the PR](https://github.com/kix
 
 Amended 2026-12-25 (maintainer, `/quest-plan`): ✅ fold [#2510](https://github.com/kixel-ai/quest/issues/2510) (retired advisor exception in `CONTEXT.md`) and [#2515](https://github.com/kixel-ai/quest/issues/2515) (stale `QUEST_GATE_STAGE` instructions in `iterate.md`/`review.md` and `hooks.test.ts`) into this quest so [#2454](https://github.com/kixel-ai/quest/pull/2454) lands them cleanly without asset conflicts (rejected: creating a separate `[XS]` `m0` quest that conflicts with `#2454`).
 
+Amended 2026-12-25 (maintainer, `/quest-plan`): ✅ fold one-line `L`/`XL` split guidance into `packages/cli/assets/skills/plan.md` (maintainer preference: default to splitting `[L]`/`[XL]` work into independently landable `[S]`/`[M]` quests unless a spike or dependency proves it atomic, verified alongside item 4's cross-host transcript audit before landing) so [#2454](https://github.com/kixel-ai/quest/pull/2454) lands it without asset conflicts (rejected: retiring `[XL]` or adding `quest check` enforcement; creating a separate quest conflicting with `#2454`).
+
 Accepted scope:
 
 - **Prose**: shorter `CONTEXT.md`, `AGENTS.md`, `REVIEW.md`, packs, and skills, no `docs` or `shell` packs, one `quest hook` for context and packs, and character budgets in `skills.test.ts` replacing its prose assertions, except the one that no shipped text names the retired advisor.
