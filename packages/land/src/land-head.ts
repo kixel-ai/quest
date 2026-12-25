@@ -1,9 +1,10 @@
 // Trusted publication. Generators never receive this repository or state.
 
 import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
+import type { GitResult } from "@kixel-ai/quest-cli/sys/git";
 import type { GitHub } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
-import { git, tryGit } from "./land-git";
+import { git, gitFailure, tryGit, unreachable } from "./land-git";
 
 /** What `push` sends where, and the credential it sends it with. */
 export interface Push {
@@ -40,6 +41,17 @@ export async function push(github: GitHub, root: string, { remote, from, to, ref
 				: undefined,
 	);
 }
+
+/**
+ * Whether GitHub refused a push for good, by a branch rule or a missing permission, as its answer says. A server error,
+ * a lost lease, a ref it could not lock, or a repository it did not find may pass on the next try.
+ */
+export const pushForbidden = (result: GitResult): boolean =>
+	!unreachable(result) &&
+	/\[remote rejected\].*\((?:.*\bdeclined\b.*|refusing to allow .*)\)|^remote: Permission to \S+ denied to /m.test(
+		result.stderr,
+	);
+
 export async function remoteHead(root: string, remote: string, ref: string, read: RemoteRead): Promise<string | null> {
 	return (
 		(await read(root, ["ls-remote", remote, ref]))
@@ -60,5 +72,5 @@ export async function deleteRef(
 	const deleted = tryGit(root, ["push", "--quiet", remote, `:${ref}`, `--force-with-lease=${ref}:${sha}`], {
 		env: gitAuthentication(await token(false)),
 	});
-	if (deleted.status !== 0) throw new Error(`deleting ${ref} failed: ${deleted.stderr.trim()}`);
+	if (deleted.status !== 0) throw gitFailure(`deleting ${ref} failed: ${deleted.stderr.trim()}`, deleted);
 }

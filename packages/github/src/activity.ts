@@ -1,4 +1,4 @@
-import { array, GitHubDeadline, type GitHubReader, link, type ObjectValue, object, string } from "./client";
+import { array, GitHubDeadline, type GitHubReader, link, type ObjectValue, object, string, unanswered } from "./client";
 import { pinned } from "./land";
 
 /** Repository activity types that move a branch to a new head, including merges into it. */
@@ -22,7 +22,23 @@ export async function enabledHead(
 	const request = object(pull.autoMergeRequest);
 	const pin = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
 	if (pin !== null || pull.headRepository == null) return pin;
-	return headBefore(github, pull, Date.parse(string(request.enabledAt)), "the head auto-merge was enabled on", warn);
+	return headBefore(github, pull, Date.parse(string(request.enabledAt)), ENABLED, warn);
+}
+
+const ENABLED = "the head auto-merge was enabled on";
+
+/**
+ * {@link enabledHead} for a caller that only reports it, so an outage leaves it unknown, with a warning. One that acts
+ * on it must not take an outage for an ambiguous head.
+ */
+export async function reportedHead(...[github, pull, warn]: Parameters<typeof enabledHead>): Promise<string | null> {
+	try {
+		return await enabledHead(github, pull, warn);
+	} catch (error) {
+		if (!unanswered(error)) throw error;
+		warn(`cannot read the push activity, so ${ENABLED} is unknown: ${(error as Error).message}`);
+		return null;
+	}
 }
 
 /**
@@ -51,8 +67,9 @@ export async function headBefore(
 		try {
 			response = await github.request(path, { allow: [404] });
 		} catch (error) {
-			// A deadline is the caller's to handle; a forbidden listing, as for a token without contents access, is not.
-			if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
+			// A deadline or an outage is the caller's to handle; a forbidden listing, as for a token without contents
+			// access, is not.
+			if (error instanceof GitHubDeadline || unanswered(error) || !(error instanceof Error)) throw error;
 			warn(`cannot read ${repository}'s push activity, so ${what} is unknown: ${error.message}`);
 			return null;
 		}

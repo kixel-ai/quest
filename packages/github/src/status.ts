@@ -13,7 +13,7 @@ import {
 	type Status,
 	type Thread,
 } from "@kixel-ai/quest-core";
-import { enabledHead } from "./activity";
+import { reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { appOf, contextOutcome } from "./checks";
 import {
@@ -255,7 +255,7 @@ export async function pullRequestStatus(
 		status.securityPassExempt = passExempt({ bot, inBase });
 		status.securityPass = await securityPass(counted, typeof first!.body === "string" ? first!.body : "");
 	}
-	if (status.autoMerge !== null) status.autoMerge.head = await enabledHead(github, first!, deps.warn);
+	if (status.autoMerge !== null) status.autoMerge.head = await reportedHead(github, first!, deps.warn);
 	const signaled =
 		known.signals?.head === first!.headRefOid
 			? known.signals

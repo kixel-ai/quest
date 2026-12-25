@@ -6,6 +6,7 @@ import {
 	GitHubDeadline,
 	type GitHubDependencies,
 	GitHubGraphQLError,
+	GitHubOutage,
 	GitHubRateLimitError,
 	GitHubReader,
 	mutates,
@@ -98,14 +99,31 @@ describe("transient failures", () => {
 		expect(sleeps).toEqual([1000, 2000, 4000, 8000]);
 	});
 
-	test("a dropped connection retries, and a persistent one rethrows its error", async () => {
+	test("a dropped connection retries, and a persistent one fails as an outage naming its error", async () => {
 		const recovered = fixture([dropped(), json([])]);
 		await recovered.github.request(`${repo}/pulls`);
 		expect(recovered.sleeps).toEqual([1000]);
 
 		const persistent = fixture(Array.from({ length: 5 }, dropped));
-		await expect(persistent.github.request(`${repo}/pulls`)).rejects.toThrow("connection reset");
+		const failure = await persistent.github.request(`${repo}/pulls`).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(GitHubOutage);
+		expect(String(failure)).toContain("connection reset");
 		expect(persistent.calls).toHaveLength(5);
+	});
+
+	test("landing an armed PR fails as an outage, not a refusal, when GitHub cannot say which head was armed", async () => {
+		const node = {
+			headRefOid: HEAD,
+			headRefName: "topic",
+			headRepository: { nameWithOwner: "example/project" },
+			autoMergeRequest: { enabledAt: "2026-10-31T11:00:00Z", commitBody: "" },
+		};
+		const down = fixture([json({ data: { node } }), ...Array.from({ length: 5 }, () => bad(502))]);
+		const failure = await down.github
+			.land({ id: "PR", head: HEAD, action: "enqueue" })
+			.catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(GitHubOutage);
+		expect(down.calls.at(-1)!.path).toContain("/activity");
 	});
 
 	test("a read whose body is cut off retries, and the body returned is already read", async () => {

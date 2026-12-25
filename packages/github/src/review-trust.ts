@@ -11,7 +11,16 @@ import {
 	type SecurityPass,
 } from "@kixel-ai/quest-core";
 import { eachPull } from "./batch";
-import { array, GitHubDeadline, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import {
+	array,
+	GitHubDeadline,
+	type GitHubReader,
+	type ObjectValue,
+	object,
+	repositoryPath,
+	string,
+	unanswered,
+} from "./client";
 import { readActivity } from "./online-review";
 import { permission } from "./permission";
 import { pullAuthor, verifiedWriterComments, writersOf } from "./signals";
@@ -323,7 +332,8 @@ export async function countedReview(
 			tip ??= baseTip(github, pr);
 			return await github.baseMergeReaches({ repository: pr, head, base: await tip, reviewed: sha });
 		} catch (error) {
-			if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
+			// The gate never takes an outage for a missing review.
+			if (error instanceof GitHubDeadline || (!report && unanswered(error)) || !(error instanceof Error)) throw error;
 			if (unread === undefined)
 				skipped.push(`cannot check whether ${head} only merged the base since ${sha}: ${error.message}`);
 			unread ??= error.message;
@@ -362,7 +372,7 @@ export async function countedReview(
 			}
 		}
 		// Only a writer's status, bound to the diff it reviewed, says anything about the head.
-		const bound = await boundStatus(github, pr, each.oid, each.status, !merged);
+		const bound = await boundStatus(github, pr, each.oid, each.status, { bind: !merged, report });
 		if (typeof bound === "string") {
 			skipped.push(bound);
 			continue;
@@ -402,7 +412,7 @@ export async function countedReview(
 	if (report)
 		for (const { each, known } of rest) {
 			if (each.status.state !== "SUCCESS") continue;
-			const bound = await boundStatus(github, pr, each.oid, each.status, !merged);
+			const bound = await boundStatus(github, pr, each.oid, each.status, { bind: !merged, report });
 			if (typeof bound === "string") skipped.push(bound);
 			else if (!bound.interim)
 				return {
@@ -583,7 +593,7 @@ async function boundStatus(
 	pr: PullRequest & { base: string },
 	sha: string,
 	status: ObjectValue,
-	bind: boolean,
+	{ bind, report }: { bind: boolean; report: boolean },
 ): Promise<Attested | string> {
 	const { description, targetUrl } = status;
 	const fault = await writerFault(github, pr, sha, status);
@@ -594,8 +604,9 @@ async function boundStatus(
 		try {
 			unbound = await bindingFault(github, pr, sha, targetUrl);
 		} catch (error) {
-			// A deadline is the caller's to handle; any other failure leaves the status unverified, not the PR unread.
-			if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
+			// A deadline is the caller's to handle, as is an outage for the gate, which would take it for a missing review;
+			// any other failure leaves the status unverified, not the PR unread.
+			if (error instanceof GitHubDeadline || (!report && unanswered(error)) || !(error instanceof Error)) throw error;
 			return `GitHub cannot compare ${sha} with ${pr.base}: ${error.message}`;
 		}
 		if (unbound !== null) return unbound;

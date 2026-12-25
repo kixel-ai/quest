@@ -193,8 +193,14 @@ export class GitHubDeadline extends Error {
 	}
 }
 
+/**
+ * GitHub could not be reached or failed rather than refusing the request: a 5xx, a dropped connection, a credential it
+ * would not mint, or a rate limit that outlasted its waits. It says nothing about what was asked for.
+ */
+export class GitHubOutage extends Error {}
+
 /** GitHub refused a request for a rate limit that the client did not wait out. */
-export class GitHubRateLimitError extends Error {
+export class GitHubRateLimitError extends GitHubOutage {
 	constructor(
 		message: string,
 		/** The spent hourly quota, a REST secondary limit, or a GraphQL limit that reports no spent quota. */
@@ -218,6 +224,10 @@ export class GitHubGraphQLError extends Error {
 		);
 	}
 }
+
+/** Whether a read failed for an outage or its caller's stop, an `AbortError`, so its answer is unknown, never a no. */
+export const unanswered = (error: unknown): boolean =>
+	error instanceof GitHubOutage || (error instanceof Error && error.name === "AbortError");
 
 /** A JSON object from a GitHub response. */
 export type ObjectValue = Record<string, unknown>;
@@ -703,7 +713,8 @@ export class GitHubReader {
 					retry = seconds(response.headers.get("retry-after"));
 				}
 			}
-			if (repeat === false || failures >= TRANSIENT_RETRIES) throw failure;
+			if (repeat === false || failures >= TRANSIENT_RETRIES)
+				throw new GitHubOutage(message(failure), { cause: failure });
 			const delay = retry ?? backoff(failures);
 			failures++;
 			this.deps.warn(`${message(failure)}; retrying in ${Math.ceil(delay / 1000)} seconds`);

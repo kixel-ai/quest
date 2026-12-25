@@ -9,7 +9,11 @@ import {
 	type QueueSnapshot,
 	type QueueUpload,
 } from "@kixel-ai/quest-core";
+import { IDLE_DELAY } from "./land-daemon";
 import type { FailedJob } from "./land-watch";
+
+/** The longest wait before trying a refused token again unchanged, as after the server lost and regained it. */
+const REFUSED_MAX_DELAY = 60 * IDLE_DELAY;
 
 const cut = (name: string) => name.slice(0, QUEUE_NAME_LIMIT);
 
@@ -33,13 +37,31 @@ export function queueReporter(
 	env: NodeJS.ProcessEnv,
 	deps: { fetch: typeof fetch; now(): number; warn(line: string): void },
 ) {
-	const target = ingestTarget(env);
-	if (!target) return undefined;
-	const { url, token } = target;
+	const configured = ingestTarget(env);
+	if (!configured) return undefined;
+	let target = configured;
 	const active = new Map<number, { candidate: string; state: QueueEvent["state"]; since: number }>();
-	let refused = false;
-	let snapshotRefused = false;
+	/** Set while the server refuses the token: when to try it again unchanged, after a wait doubling each time. */
+	let refused: { until: number; delay: number } | undefined;
+	/** The token the server lets post events but no snapshots. */
+	let snapshotRefused: string | undefined;
 	let id: Promise<number> | undefined;
+	/** Read the token again, as one rotated in `ingest.json`. Returns whether it changed, which lifts every refusal. */
+	const reload = (): boolean => {
+		let next: typeof target | null;
+		try {
+			next = ingestTarget(env);
+		} catch {
+			// Caught mid-write or misconfigured since: the token in use stays until a good one replaces it.
+			return false;
+		}
+		if (!next || (next.url === target.url && next.token === target.token)) return false;
+		target = next;
+		refused = snapshotRefused = undefined;
+		return true;
+	};
+	/** Whether a post may be tried: always, unless the server refused this token and its wait is not over. */
+	const open = (): boolean => !refused || reload() || deps.now() >= refused.until;
 	const post = (body: Omit<QueueUpload, "repositoryId">): Promise<void> =>
 		(async () => {
 			// A failed read is read again by the next event, rather than failing every post until a restart.
@@ -48,15 +70,32 @@ export function queueReporter(
 				throw error;
 			});
 			const posted = { repositoryId: await id, ...body };
-			const response = await deps.fetch(url + INGEST.queue.path, {
-				method: "POST",
-				redirect: "error",
-				signal: AbortSignal.timeout(10_000),
-				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-				body: JSON.stringify(posted),
-			});
-			if (response.status === 401) refused = true;
-			if (response.status === 403 && body.snapshot) snapshotRefused = true;
+			const send = () => {
+				used = target;
+				return deps.fetch(used.url + INGEST.queue.path, {
+					method: "POST",
+					redirect: "error",
+					signal: AbortSignal.timeout(10_000),
+					headers: { authorization: `Bearer ${used.token}`, "content-type": "application/json" },
+					body: JSON.stringify(posted),
+				});
+			};
+			let used = target;
+			let response = await send();
+			// A token rotated since the last post delivers this one too, whichever post noticed first.
+			if (response.status === 401 && (used !== target || reload())) {
+				await response.body?.cancel();
+				response = await send();
+			}
+			if (used === target) {
+				if (response.status === 401) {
+					// Posts sent together are one refusal.
+					const waiting = refused && deps.now() < refused.until;
+					const delay = refused ? Math.min(refused.delay * 2, REFUSED_MAX_DELAY) : IDLE_DELAY;
+					if (!waiting) refused = { until: deps.now() + delay, delay };
+				} else if (response.ok) refused = undefined;
+				if (response.status === 403 && body.snapshot) snapshotRefused = used.token;
+			}
 			await response.body?.cancel();
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		})().catch((error: unknown) =>
@@ -72,7 +111,7 @@ export function queueReporter(
 		state: QueueEvent["state"],
 		{ reason, jobs = [] }: { reason?: string; jobs?: FailedJob[] } = {},
 	): ((jobs: FailedJob[]) => Promise<void>) | undefined => {
-		if (refused) return;
+		if (!open()) return;
 		const last = active.get(number);
 		if (last?.candidate === candidate && last.state === state) return;
 		const now = deps.now();
@@ -95,7 +134,7 @@ export function queueReporter(
 		return async (late) => {
 			if (!late.length) return;
 			await sent;
-			if (!refused) await post({ events: [{ ...event, failures: failures(late) }] });
+			if (open()) await post({ events: [{ ...event, failures: failures(late) }] });
 		};
 	};
 	// Full passes run at least once a minute. A fast active poll only posts changes.
@@ -104,7 +143,7 @@ export function queueReporter(
 	const snapshot = (
 		picks: ({ number: number; testing: boolean } & ({ enqueuedAt: string } | { pick: string; started?: string }))[],
 	) => {
-		if (refused || snapshotRefused) return;
+		if (!open() || (snapshotRefused !== undefined && !reload())) return;
 		const now = deps.now();
 		const observed = new Map<number, { pick: string; since: number }>();
 		const entries = picks.map<QueueSnapshot["entries"][number]>((pick) => {

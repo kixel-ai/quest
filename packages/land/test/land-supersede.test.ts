@@ -1,7 +1,9 @@
 // The own queue's cleanup of the pull requests a landing supersedes, against the fake forge and real git.
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { type Context, drain } from "./land-queue-helpers";
-import { git, questOnPath, queueSetup } from "./land-shared";
+import { git, questOnPath, queueSetup, report } from "./land-shared";
 
 questOnPath();
 
@@ -121,5 +123,43 @@ describe("the own queue's superseded pull requests", () => {
 		expect(draft.closed).toBe(false);
 		expect(branches(context.forge)).toEqual(["quest/m0/x"]);
 		expect(draft.comments!.at(-1)!.body).toContain("new commits arrived");
+	});
+
+	/** A landing of a PR superseding `original`, whose close GitHub answers with `status` until `down` is cleared. */
+	async function failing(status: number) {
+		const context = queueSetup();
+		const { forge, pass, intercept } = context;
+		const original = idle(forge);
+		forge.pull("Takeover", { "new.txt": "new\n" }, { pull: { body: `Supersedes: #${original.number}` } });
+		const down = { status: status as number | undefined };
+		intercept.push((url) =>
+			down.status !== undefined && url.endsWith(`/pulls/${original.number}`)
+				? Promise.resolve(Response.json({ message: "no" }, { status: down.status }))
+				: undefined,
+		);
+		await pass();
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 2", "will retry"]);
+		return { ...context, original, down };
+	}
+
+	test("close on a later pass once an outage passes, however long, without holding the queue", async () => {
+		const { pass, original, down, queue } = await failing(502);
+		for (let minute = 1; minute <= 5; minute++) expect(await pass(minute)).toEqual(["will retry"]);
+		// A pass within the minute asks nothing.
+		expect(await pass(5)).toEqual([]);
+		down.status = undefined;
+		expect(await pass(6)).toEqual([`superseded ${original.number}`]);
+		expect(original.closed).toBe(true);
+		expect(existsSync(join(queue.state, "queue.json"))).toBe(false);
+	});
+
+	test("are given up after GitHub refuses three attempts", async () => {
+		const { pass, original, queue } = await failing(422);
+		expect(await pass(1)).toEqual(["will retry"]);
+		expect(await pass(2)).toEqual(["skipped superseded"]);
+		expect(await pass(3)).toEqual([]);
+		expect(original.closed).toBeFalsy();
+		expect(existsSync(join(queue.state, "queue.json"))).toBe(false);
 	});
 });

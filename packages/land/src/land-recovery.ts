@@ -20,7 +20,7 @@ import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-githu
 import { describe, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
 import { baseRemote, type Entry, isHeld, type LandMethod, mergeBase, PROMOTION, readPull } from "./land";
 import { type Alert, type Alerts, alertBody } from "./land-alerts";
-import { IDLE_DELAY, save } from "./land-daemon";
+import { IDLE_DELAY, interrupted, save, transient } from "./land-daemon";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
 import { tryGit } from "./land-git";
 import { push, remoteHead } from "./land-head";
@@ -62,6 +62,8 @@ export interface Recovery {
 	alerts?: Alerts;
 	/** One host sandbox per watcher. Only a later pass can publish its result. */
 	running?: Running;
+	/** Aborted once the daemon is stopping, which ends `running` without a result. */
+	stop?: AbortSignal;
 }
 
 export interface Repair {
@@ -184,7 +186,8 @@ function repaired(root: string, base: string, tree: string): boolean {
 			({ finding, key }) =>
 				finding.message !== UNSIZED && !finding.message.startsWith(`${DANGLING}: `) && known.has(key),
 		);
-	} catch {
+	} catch (error) {
+		if (interrupted(error)) throw error;
 		return false;
 	}
 }
@@ -252,31 +255,27 @@ async function repair(
 			const edited = pass.emptied.length + pass.settledDeleted.length > 0;
 			if (edited && !repaired(root, base.sha, pass.merge)) throw new Handback(unrepaired(base));
 			if (!generator) throw new Handback("[land.generated] needs a configured generator sandbox");
-			if (context.running) return;
+			if (context.running || context.stop?.aborted) return;
 			await checkRepair(github, repository, entry, base.ref, "generate");
 			const job: Running = {
 				number,
 				event: removal.event,
-				done: regenerate(root, state, number, pass, generator, conflict).then(
-					(next) => {
-						if (next && edited && !repaired(root, base.sha, next)) {
-							job.result = { error: new Handback(unrepaired(base)) };
-							return;
-						}
-						job.result = next
-							? {
-									repair: {
-										kind: "generate",
-										head: next,
-										reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
-									},
-								}
-							: { error: new Handback("the generator made no changes") };
-					},
-					(error: unknown) => {
+				// It never rejects: whatever fails, checking the result included, is the result a later pass reads.
+				done: regenerate(root, state, number, pass, generator, conflict, context.stop)
+					.then((next) => {
+						if (!next) throw new Handback("the generator made no changes");
+						if (edited && !repaired(root, base.sha, next)) throw new Handback(unrepaired(base));
+						job.result = {
+							repair: {
+								kind: "generate",
+								head: next,
+								reason: `regenerated ${pass.generated.paths.join(", ")} with the base's [land.generated] command`,
+							},
+						};
+					})
+					.catch((error: unknown) => {
 						job.result = { error };
-					},
-				),
+					}),
 			};
 			context.running = job;
 			return;
@@ -308,7 +307,7 @@ export async function announceDrop(
 			(room) => jobsSection(notice.blocks, room),
 		);
 	} catch (error) {
-		const attempts = (removal.failed?.attempts ?? 0) + 1;
+		const attempts = (removal.failed?.attempts ?? 0) + (transient(error) ? 0 : 1);
 		if (state && removal.failure && attempts < COLLECTION_ATTEMPTS) {
 			removal.failed = { attempts, at: now };
 			save(removalPath(state, number), removal);
@@ -379,7 +378,9 @@ export async function advanceRemovals(
 				save(path, removal);
 			}
 		} catch (error) {
-			const attempts = (removal.failed?.attempts ?? 0) + 1;
+			// An outage is no evidence against this pull request, so only GitHub's refusals run out its attempts.
+			const outage = transient(error);
+			const attempts = (removal.failed?.attempts ?? 0) + (outage ? 0 : 1);
 			removal.failed = { attempts, at: deps.now() };
 			const exhausted = attempts >= COLLECTION_ATTEMPTS;
 			if (exhausted && !removal.taken) {
@@ -394,7 +395,7 @@ export async function advanceRemovals(
 			} else if (exhausted) delete removal.announcement;
 			save(path, removal);
 			deps.warn(
-				`quest-land: ${exhausted ? "set aside" : "will retry"} recovery for PR ${number} after attempt ${attempts}: ${String(error)}`,
+				`quest-land: ${exhausted ? "set aside" : "will retry"} recovery for PR ${number} after ${outage ? "an outage" : `attempt ${attempts}`}: ${String(error)}`,
 			);
 		}
 	}
@@ -457,6 +458,8 @@ export async function advanceRemovals(
 				const running = context.running;
 				if (running?.number === number && running.event === removal.event) {
 					if (!running.result) return;
+					// The stop ended the sandbox, not the pull request, so the next start runs it again.
+					if ("error" in running.result && context.stop?.aborted) return;
 					context.running = undefined;
 					if ("error" in running.result) throw running.result.error;
 					removal.repair = running.result.repair;
@@ -577,7 +580,7 @@ async function requeue(
 	const pr = { owner: owner!, repo: repo!, number, base };
 	let unreviewed = held.signals.length > 0 ? null : await unreviewedProtected(github, pr, head);
 	if (unreviewed !== null) {
-		const replayed = generatedBy(state, number, head) ?? regeneratedFrom(root, head);
+		const replayed = generatedBy(state, number, head) ?? regeneratedFrom(root, state, head);
 		unreviewed =
 			"not" in replayed ? `${unreviewed}; ${replayed.not}` : await unreviewedProtected(github, pr, head, replayed);
 	}
@@ -620,7 +623,11 @@ async function requeue(
 			).outcome;
 		} catch (error) {
 			if (error instanceof Refusal) throw new Handback(error.message);
-			if (!(error instanceof GitHubGraphQLError) || error.types.some((type) => UNREFUSED.includes(type ?? "")))
+			if (
+				!(error instanceof GitHubGraphQLError) ||
+				error.types.some((type) => UNREFUSED.includes(type ?? "")) ||
+				transient(error)
+			)
 				throw error;
 			pull = await readPull(github, id);
 			if (string(pull.headRefOid) === head) {

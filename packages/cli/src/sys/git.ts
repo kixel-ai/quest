@@ -30,6 +30,17 @@ export class GitError extends Error {
 	}
 }
 
+/**
+ * A signal ended Git, as one sent to the whole process group or service does, so it answered nothing. Never read it as a
+ * refusal. It is an `AbortError`, as any interrupted step's error is.
+ */
+export class GitInterrupted extends Error {
+	override readonly name = "AbortError";
+	constructor(command: string, signal: NodeJS.Signals) {
+		super(`git ${command} ended by ${signal}`);
+	}
+}
+
 /** How to run a Git command. */
 export interface GitOptions {
 	/** What to write to its standard input, which is closed otherwise. */
@@ -45,7 +56,7 @@ export interface GitOptions {
 	trusted?: boolean;
 	/** Whether the repository's hooks may run; they do by default, unless `trusted`. */
 	hooks?: boolean;
-	/** Return the exit status and raw output instead of throwing on a failure. */
+	/** Return the exit status and raw output instead of throwing on a failure; {@link GitInterrupted} still throws. */
 	allowFailure?: boolean;
 }
 
@@ -65,7 +76,7 @@ export function git(root: string, args: string[], options?: GitOptions & { allow
 export function git(root: string, args: string[], options: GitOptions = {}): string | GitResult {
 	const { input, env, base, trusted = false, hooks = true, allowFailure = false } = options;
 	const hookless = trusted || !hooks ? ["-c", "core.hooksPath=/dev/null"] : [];
-	const { error, status, stdout, stderr } = spawnSync("git", ["-C", root, ...hookless, ...args], {
+	const { error, signal, status, stdout, stderr } = spawnSync("git", ["-C", root, ...hookless, ...args], {
 		encoding: "utf8",
 		env: { ...(trusted ? trustedEnv() : (base ?? discoveryEnv())), GIT_TERMINAL_PROMPT: "0", ...env },
 		input,
@@ -73,6 +84,7 @@ export function git(root: string, args: string[], options: GitOptions = {}): str
 		stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 	});
 	if (error) throw error;
+	if (signal) throw new GitInterrupted(args[0]!, signal);
 	if (allowFailure) return { status, stdout, stderr };
 	if (status === 0) return stdout.replace(/\n+$/, "");
 	if (status === 1 && args[0] === "config" && args.some((arg) => arg.startsWith("--get"))) return "";

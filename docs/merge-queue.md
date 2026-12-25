@@ -53,7 +53,8 @@ contributor checks before re-enqueue. The watcher records a successful
 requeue before announcing it. A refused announcement retries only the comment,
 so cancelling the pick still ends it. A failed publication on one PR leaves
 the others running. The watcher logs and sets aside a publication after three
-failed attempts at least a minute apart.
+failed attempts at least a minute apart. A GitHub outage (a 5xx, a rate limit
+or a failed connection) is retried every minute and never counts as one.
 
 The watcher also files the merge branch's red release-gating
 suites, keeping its state in `red.json`. Each pass ignores cancelled and skipped runs, then reads the newest completed
@@ -83,6 +84,28 @@ failing in its setup, is said once and files nothing for it.
 
 On either queue, once a writer's PR lands on the default branch, the watcher
 closes the PRs its description [supersedes](pull-requests.md#supersede-a-pull-request).
+It keeps those it could not close in its state and tries again each minute, up
+to three times unless GitHub was down.
+
+## Stop and restart
+
+On `SIGTERM` or `SIGINT` the watcher ends every wait, finishes the step under
+way, sends `SIGTERM` to the `--generator` process group (`SIGKILL` after 10s),
+waits for alerts being sent, clears its temporary files and exits `0`. A
+second signal ends it at once. The next start resumes from the state
+directory, and clears what a crash left there. All temporary files stay in
+that directory, so watchers never touch each other's.
+
+Each state file is replaced atomically and flushed to disk. If one is still
+unreadable at startup, the watcher moves it to `<name>.corrupt` and warns.
+`queue.json` then goes back to its backup, `queue.json.prev`. A cache
+(`watch.json`, `queue-checks.json`, `runner-health.json`, `red.json`,
+`landing.json` or `alerts.json`) starts afresh, which can repeat a comment,
+filing or alert. The watcher refuses to start when `queue.json` and its backup
+are both unreadable.
+
+Removal logs, and the records of closed PRs, are deleted a week after their
+last write.
 
 ## Alerts
 
@@ -96,6 +119,8 @@ credential:
   alert waits 5 minutes, and before every send or retry the watcher reads the
   PR again: one merged, closed, pushed, queued or armed again, or held since
   cancels it, and a failed read counts as a failed attempt.
+- GitHub refused to let the own queue put a PR's branch back after a landing
+  that did not happen (`restore_refused`). It alerts at once.
 - The watcher opened a quest for a red suite or a landing `regression`, or
   found one landed that it had not alerted on. It alerts at once, and new
   failures on it alert again.
@@ -115,7 +140,7 @@ credential:
 
 | `source` | `key` | `event` |
 | --- | --- | --- |
-| `queue` | `queue:<owner/repo>:<pr>` | the drop's reason |
+| `queue` | `queue:<owner/repo>:<pr>` | the drop's reason, or `restore_refused` |
 | `red_suite` | `ci:<owner/repo>:<workflow name>:<ref>`, as for that run's own CI alert | `schedule` |
 | `landing_check` | `landing:<owner/repo>:<check>:<sha>` | `push` |
 
@@ -358,6 +383,9 @@ shows, so the heads move first. It never moves the default branch, or one with
 classic protection or rules guarding its history, such as `main` as the head
 of a PR into `release`. If the base push fails, or a pick was closed in the
 meantime, it puts each moved branch back on its tested head before giving up.
+When a branch rule or missing permission refuses that three times, at least a
+minute apart, the watcher alerts, comments with the command that restores the
+branch, ejects that PR alone (`head_moved`), and builds the others again.
 It comments on each PR with the commit that landed and the head it tested. A PR
 GitHub does not mark merged within about 15 seconds, as a fork's, is closed,
 unless it was pushed to since. On the default branch, each squash commit names

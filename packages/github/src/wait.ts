@@ -1,6 +1,6 @@
 // Polls of a pull request's activity on GitHub, as `quest wait` reports it.
 import { InputError, type PullRequest, type WaitEvent, type Watch, type WatchPoll } from "@kixel-ai/quest-core";
-import { BRANCH_UPDATES, enabledHead } from "./activity";
+import { BRANCH_UPDATES, reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { actor, array, currentChecks, type GitHubReader, link, type ObjectValue, object, string } from "./client";
 import { pinned } from "./land";
@@ -206,7 +206,7 @@ export function watchLanding(github: GitHubReader, pulls: PullRequest[]): Watch 
 					const enabledAt = string(autoMerge.enabledAt);
 					const head = string(row.headRefOid);
 					const cacheKey = `${pull.owner.toLowerCase()}/${pull.repo.toLowerCase()}#${pull.number}\0${enabledAt}`;
-					const enabled = enabledHeads.get(cacheKey) ?? (await enabledHead(github, row, warnOnce));
+					const enabled = enabledHeads.get(cacheKey) ?? (await reportedHead(github, row, warnOnce));
 					if (enabled !== null) {
 						enabledHeads.set(cacheKey, enabled);
 						if (enabled.toLowerCase() !== head.toLowerCase()) {
@@ -527,7 +527,7 @@ async function start(
 		const enabledAt = string(request.enabledAt);
 		const id = `${head}:auto-merge:${enabledAt}`;
 		if (cursor.checks.reported.includes(id)) return [];
-		const enabled = enabledHeads.get(enabledAt) ?? (await enabledHead(github, pull, warnOnce));
+		const enabled = enabledHeads.get(enabledAt) ?? (await reportedHead(github, pull, warnOnce));
 		if (enabled === null) return [];
 		enabledHeads.set(enabledAt, enabled);
 		if (enabled === head) return [];

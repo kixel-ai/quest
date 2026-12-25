@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { patchPrBody } from "@kixel-ai/quest-core";
-import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import { type GitHub, GitHubOutage, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import type { Reason } from "@kixel-ai/quest-github/land";
 import type { Carried } from "@kixel-ai/quest-github/signals";
 import type { Entry, Plan } from "./land";
 import { redactTokens } from "./land-checks";
 import { save } from "./land-daemon";
+import { unreachable } from "./land-git";
 import { push } from "./land-head";
 export class Handback extends Error {}
 
@@ -128,6 +129,8 @@ export async function publishHead(
 			lease: entry.head,
 			token,
 		});
+		if (unreachable(pushed) && pushed.status !== 0)
+			throw new GitHubOutage(`pushing ${entry.branch} failed: ${pushed.stderr.trim()}`);
 		if (pushed.status !== 0) {
 			// GitHub refuses an App's push of a workflow change it lacks the permission for, and a fork's
 			// branch rules may refuse any. The maintainer's own push may still pass.

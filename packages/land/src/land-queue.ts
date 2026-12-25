@@ -42,10 +42,11 @@ import {
 	unclearedPick,
 	type Waiting,
 } from "./land";
-import { type PassState, save } from "./land-daemon";
+import { alertBody } from "./land-alerts";
+import { IDLE_DELAY, type PassState, PermissionRefused, QUEUE_STATE, save, transient } from "./land-daemon";
 import { git, tryGit } from "./land-git";
-import { deleteRef, push, remoteHead } from "./land-head";
-import { carriedBy } from "./land-publish";
+import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
+import { carriedBy, post, quoted } from "./land-publish";
 import {
 	advanceRemovals,
 	announceDrop,
@@ -55,7 +56,7 @@ import {
 	removalPath,
 	requeuedHeads,
 } from "./land-recovery";
-import { closeSuperseded } from "./land-supersede";
+import { closeSuperseded, type Superseding } from "./land-supersede";
 import {
 	AFTER,
 	account,
@@ -91,6 +92,12 @@ export const candidateBranch = (base: string) => `${queuePrefix(base)}candidate`
 export const LOST_PUSH_GRACE = 5;
 /** Times the queue pushes a candidate again after GitHub Actions lost its push, before reporting a stall. */
 export const LOST_PUSH_RETRIES = 2;
+
+/**
+ * Times GitHub may refuse to put a moved head branch back, each at least {@link IDLE_DELAY} after the last counted one,
+ * before the queue ejects its PR and lands the others.
+ */
+export const RESTORE_ATTEMPTS = 3;
 
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
 export interface OwnQueue extends Recovery {
@@ -176,6 +183,8 @@ interface Head {
 	ref: string;
 	from: string;
 	to: string;
+	/** GitHub's refusals of putting it back by a rule or permission, never an outage, and when the last counted was. */
+	refused?: { count: number; at: number };
 }
 
 /** A drop being recorded, so a restart finishes it: the watcher's removal, and the PR's comment and its jobs. */
@@ -201,6 +210,8 @@ interface QueueState {
 	 */
 	suspects: Suspect[];
 	drop?: Drop;
+	/** Landed PRs whose `Supersedes:` lines are still to act on. */
+	superseding?: Superseding[];
 }
 
 /** What a PR's queue check shows. */
@@ -224,7 +235,7 @@ interface Shown {
 	url?: string;
 }
 
-const statePath = (state: string) => join(state, "queue.json");
+const statePath = (state: string) => join(state, QUEUE_STATE);
 const shownPath = (state: string) => join(state, "queue-checks.json");
 
 /** The queue's saved state, refusing what an older daemon left, whose formats do not carry over. */
@@ -425,9 +436,10 @@ class Queue {
 	}
 
 	save(): void {
-		const { active, drop, suspects } = this.data;
-		if (!active && !drop && suspects.length === 0) rmSync(statePath(this.queue.state), { force: true });
-		else save(statePath(this.queue.state), this.data);
+		const { active, drop, suspects, superseding = [] } = this.data;
+		const path = statePath(this.queue.state);
+		if (active || drop || suspects.length > 0 || superseding.length > 0) save(path, this.data, true);
+		else for (const file of [path, `${path}.prev`]) rmSync(file, { force: true });
 	}
 
 	/**
@@ -1064,7 +1076,12 @@ class Queue {
 		// Recorded first, so a restart before the base moves restores a branch whose push's answer was lost.
 		landing.heads.push(head);
 		this.save();
-		if ((await this.pushHead(head.from, head.to, ref)).status === 0) return true;
+		try {
+			if ((await this.pushHead(head.from, head.to, ref)).status === 0) return true;
+		} catch (error) {
+			// A token the App may not have, as for a base that changed workflows since, refuses the push like a rule does.
+			if (!(error instanceof PermissionRefused)) throw error;
+		}
 		// A push GitHub took whose answer was lost keeps its record; a read that fails keeps it too, for a later restore.
 		const at = await remoteHead(this.queue.root, this.remote, `refs/heads/${ref}`, this.queue.read);
 		if (at === head.to) return true;
@@ -1090,15 +1107,43 @@ class Queue {
 	/**
 	 * Put each head branch the landing moved back on its tested head once the base did not move, so none is left on a
 	 * commit that never landed. A branch a writer pushed since keeps their push; one still on the unlanded commit fails
-	 * loud, keeping the landing for the next pass to restore.
+	 * loud, keeping the landing for the next pass to restore, until GitHub has refused it {@link RESTORE_ATTEMPTS} times.
 	 */
 	async restoreHeads(): Promise<void> {
 		const landing = this.data.active!.landing!;
-		for (const head of landing.heads) {
-			if ((await this.pushHead(head.to, head.from, head.ref)).status === 0) continue;
-			const at = await remoteHead(this.queue.root, this.remote, `refs/heads/${head.ref}`, this.queue.read);
-			if (at === head.to) throw new Error(`restoring ${head.ref} to ${head.from} failed`);
+		let failure: Error | undefined;
+		for (const head of [...landing.heads]) {
+			const at = () => remoteHead(this.queue.root, this.remote, `refs/heads/${head.ref}`, this.queue.read);
+			// Read first, since a push that never reached a branch leaves nothing to restore, whatever refused it.
+			if ((await at()) !== head.to) continue;
+			let refusal: string;
+			let forbidden: boolean;
+			try {
+				const pushed = await this.pushHead(head.to, head.from, head.ref);
+				if (pushed.status === 0 || (await at()) !== head.to) continue;
+				refusal = pushed.stderr.trim();
+				forbidden = pushForbidden(pushed);
+			} catch (error) {
+				if (!(error instanceof PermissionRefused)) throw error;
+				refusal = error.message;
+				forbidden = true;
+			}
+			if (forbidden) {
+				const now = this.deps.now();
+				const elapsed = head.refused && now - head.refused.at;
+				// The daemon retries a failed pass within seconds, which says nothing new about a refusal.
+				if (elapsed === undefined || elapsed < 0 || elapsed >= IDLE_DELAY) {
+					head.refused = { count: (head.refused?.count ?? 0) + 1, at: now };
+					this.save();
+				}
+				if (head.refused!.count >= RESTORE_ATTEMPTS) {
+					await this.quarantine(head, refusal);
+					continue;
+				}
+			}
+			failure ??= new Error(`restoring ${head.ref} to ${head.from} failed: ${refusal}`);
 		}
+		if (failure) throw failure;
 		// Kept until GitHub shows each open PR off the unlanded commit, which the next pass's checks would take for a
 		// writer's push.
 		for (const head of landing.heads) {
@@ -1114,6 +1159,69 @@ class Queue {
 		}
 		landing.heads = [];
 		this.save();
+	}
+
+	/**
+	 * Stop restoring `head`, whose branch GitHub will not let the queue move back: alert, end its pick, say on its PR how
+	 * to restore it, and leave it out of the landing. Without its pick the candidate is given up, so the others build
+	 * again. Each step is safe to repeat after a restart.
+	 */
+	private async quarantine(head: Head, refusal: string): Promise<void> {
+		const { number, ref, from, to } = head;
+		const { entry } = this.data.active!.members.find((member) => member.entry.number === number)!;
+		const detail = `the queue moved \`${ref}\` to its unlanded commit ${to} ahead of a landing that did not happen, and GitHub refused ${RESTORE_ATTEMPTS} times to let it put the branch back at the tested head ${from}`;
+		const text = `quest land watch: removed this pull request from the queue: ${detail}. Restore the branch with \`git push --force-with-lease=${ref}:${to} origin ${from}:refs/heads/${ref}\`, let the App push to it, then land it again.\n\n${quoted(refusal)}`;
+		this.queue.alerts?.raise([this.name, number, to, "restore_refused"], {
+			source: "queue",
+			key: `queue:${this.name.toLowerCase()}:${number}`,
+			title: `${this.name}#${number}: GitHub refused to restore ${ref}`,
+			repo: this.name,
+			body: alertBody(`${entry.url}: ${detail}.\n\n${refusal}`),
+			url: entry.url,
+			ref: this.base,
+			event: "restore_refused",
+		});
+		// An ejection ends a paused pick, which any arm would otherwise continue.
+		const paused = requeuedHeads(this.queue.state, number);
+		if (paused?.paused) endPick(this.queue.state, number, paused.pick);
+		const pull = await readPull(this.github, entry.id);
+		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
+		if (pull.state === "OPEN" && request !== null && string(request.enabledAt) === entry.enabledAt)
+			await this.github.graphql(
+				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+				{ id: entry.id },
+			);
+		try {
+			await post(
+				this.github,
+				{ repository: this.name },
+				entry,
+				text,
+				`unrestored ${to}`,
+				"quest land watch",
+				"head_moved",
+			);
+		} catch (error) {
+			if (transient(error)) throw error;
+			// A PR that takes no comment, such as a locked one, must not hold the others; the alert says it.
+			this.deps.warn(`quest land: commenting on ${number} failed: ${String(error)}`);
+		}
+		await this.show(
+			number,
+			to,
+			{
+				status: "completed",
+				conclusion: "failure",
+				title: "Removed from the queue",
+				summary: `Removed since ${detail}.`,
+			},
+			entry.head,
+		);
+		this.ended.add(number);
+		const landing = this.data.active!.landing!;
+		landing.heads = landing.heads.filter((other) => other !== head);
+		this.save();
+		this.lines.push(`ejected ${number} head_moved`);
 	}
 
 	/** Whether the base holds the active candidate's tip, as after a fast-forward whose answer was lost. */
@@ -1163,13 +1271,32 @@ class Queue {
 
 		const landed = new Set(active.members.map(({ entry }) => entry.number));
 		this.data.suspects = this.data.suspects.filter((suspect) => !landed.has(suspect.number));
-		// Every member is recorded settled, so a restart in here only repeats this cleanup, which never throws.
-		for (const { entry, commit } of active.members)
-			this.lines.push(
-				...((await closeSuperseded(this.github, this.repository, this.queue, entry.number, commit)) ?? []),
-			);
+		// Recorded before the candidate is forgotten, so an outage or a restart leaves them to a later pass.
+		const superseding = this.data.superseding ?? [];
+		this.data.superseding = [
+			...superseding.filter(({ number }) => !landed.has(number)),
+			...active.members.map(({ entry, commit }) => ({ number: entry.number, commit })),
+		];
+		this.save();
+		await this.closeSuperseded();
 		this.settled = true;
 		await this.abandon();
+	}
+
+	/** Close what landed PRs supersede, keeping those to try again on a later pass. It never throws for one. */
+	async closeSuperseded(): Promise<void> {
+		for (const landed of this.data.superseding ?? []) {
+			const { lines, pending } = await closeSuperseded(
+				this.github,
+				this.repository,
+				this.queue,
+				landed,
+				this.deps.now(),
+			);
+			this.lines.push(...lines);
+			if (!pending) this.data.superseding = this.data.superseding!.filter((other) => other !== landed);
+			if (!pending || lines.length > 0) this.save();
+		}
 	}
 
 	/**
@@ -1335,6 +1462,7 @@ export async function ownPass(
 		await own.resume();
 		again = true;
 	}
+	await own.closeSuperseded();
 
 	const seenWarnings = new Set<string>();
 	const plan = await resolveQueue(
@@ -1637,9 +1765,11 @@ export async function leaveOwnQueue(
 	if (own.data.drop) await own.finishDrop();
 	if (own.data.active?.landing) await own.resume();
 	if (own.data.active) await own.abandon();
+	await own.closeSuperseded();
 	own.data.suspects = [];
 	own.save();
 	await own.leave(new Set(), `${base} lands through GitHub's merge queue now.`);
 	rmSync(shownPath(queue.state), { force: true });
-	return [...own.lines, "left the own queue"];
+	// What its landings supersede outlasts the queue, until each is closed or given up.
+	return own.data.superseding?.length ? own.lines : [...own.lines, "left the own queue"];
 }

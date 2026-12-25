@@ -15,7 +15,7 @@ import type { Repository } from "@kixel-ai/quest-core";
 import type { BaseMergeReaches, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { resolveFile } from "../quest/resolve";
-import { discoveryEnv, git } from "../sys/git";
+import { discoveryEnv, GitInterrupted, git } from "../sys/git";
 
 /** Git's defaults, which GitHub's merges keep, whatever the user or checkout configures. */
 const PINNED = [
@@ -100,6 +100,7 @@ class Clone {
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		if (result.error) throw result.error;
+		if (result.signal) throw new GitInterrupted(args[0]!, result.signal);
 		if (result.status === null || !statuses.includes(result.status))
 			throw new Error(
 				`git ${args.find((arg) => !arg.startsWith("-"))} failed in ${this.#root}: ${result.stderr.toString().trim()}`,

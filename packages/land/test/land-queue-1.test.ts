@@ -295,6 +295,21 @@ describe("the watcher's own queue", () => {
 		expect(shown(forge)[3]).toBe("failure Removed from the queue");
 	});
 
+	test("an outage while reading a contributor's security pass fails the pass and never ejects the pick", async () => {
+		const { forge, pass, intercept } = setup();
+		forge.pull("Cleared", { "c.txt": "c\n" }, { contributor: "outside", edits: true });
+		let down = true;
+		intercept.push((url) =>
+			down && url.includes("/compare/")
+				? Promise.resolve(Response.json({ message: "Server Error" }, { status: 502 }))
+				: undefined,
+		);
+		await expect(pass()).rejects.toThrow("HTTP 502");
+		expect([forge.repo.pulls[0]!.landing, forge.comment(1)]).toEqual([true, undefined]);
+		down = false;
+		expect(await pass()).toEqual(["building 1"]);
+	});
+
 	test("ejects a bot's pick from a deleted fork no security pass clears, but builds a bot's head in the base", async () => {
 		const { forge, pass } = setup();
 		const bot = { author: "renovate[bot]", security: undefined };

@@ -3,6 +3,7 @@
 
 import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { type GitOptions, type GitResult, git as run } from "@kixel-ai/quest-cli/sys/git";
+import { GitHubOutage } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 
 type TrustedOptions = Pick<GitOptions, "input" | "env">;
@@ -16,6 +17,18 @@ export function git(root: string, args: string[], options: TrustedOptions = {}):
 export function tryGit(root: string, args: string[], options: TrustedOptions = {}): GitResult {
 	return run(root, args, { ...options, trusted: true, allowFailure: true });
 }
+
+/**
+ * Whether Git failed to reach GitHub, or was failed by it, rather than being refused.
+ */
+export const unreachable = ({ stderr }: GitResult): boolean =>
+	/Internal Server Error|returned error: (?:429|5\d\d)|HTTP (?:429|5\d\d)|Could not resolve host|Failed to connect|Couldn't connect|Connection (?:reset|refused|timed out|was reset)|Operation timed out|unexpected disconnect|early EOF|RPC failed|remote end hung up/i.test(
+		stderr,
+	);
+
+/** An error saying `text`, a {@link GitHubOutage} when `result` failed for GitHub or the network. */
+export const gitFailure = (text: string, result: GitResult): Error =>
+	unreachable(result) ? new GitHubOutage(text) : new Error(text);
 
 /** Each stage of each conflicted path in the index of `dir`. */
 export function unmerged(dir: string): { mode: string; oid: string; stage: string; path: string }[] {
@@ -81,7 +94,7 @@ export function authenticatedRead(mint: () => Promise<string>, now = Date.now): 
 				continue;
 			}
 			// Git errors can include the remote URL, but the token exists only in the environment above.
-			throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+			throw gitFailure(`git ${args.join(" ")} failed: ${result.stderr.trim()}`, result);
 		}
 	};
 }

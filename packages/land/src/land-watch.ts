@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setTimeout as wait } from "node:timers/promises";
 import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
 import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
@@ -37,13 +37,15 @@ import {
 	type PassState,
 	privateRepository,
 	type RateLimit,
+	recoverState,
 	repositoryId,
 	save,
 	startDaemon,
+	transient,
 } from "./land-daemon";
 import { type QueueReporter, queueReporter } from "./land-events";
 import { authenticatedRead } from "./land-git";
-import { pruneLogs } from "./land-prune";
+import { pruneLogs, pruneRecords, reapTransient } from "./land-prune";
 import { COLLECTION_ATTEMPTS, carriedOf, post, quoted } from "./land-publish";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
@@ -58,7 +60,7 @@ import {
 	removalPath,
 	requeuedHeads,
 } from "./land-recovery";
-import { closeSuperseded } from "./land-supersede";
+import { closeSuperseded, type Superseding } from "./land-supersede";
 import { type RunnerFailure, runnerFailure } from "./land-watch-flaky";
 import { failedUnits } from "./land-watch-red";
 
@@ -182,6 +184,8 @@ interface Progress {
 	>;
 	/** Open PRs whose description may supersede others, which their landing closes. */
 	superseding?: number[];
+	/** Per merged PR of those, the attempts to close what it supersedes that failed. */
+	unclosed?: Record<number, NonNullable<Superseding["failed"]>>;
 }
 
 /** How far back of the last pass each pass reads again, for an event GitHub shows late. */
@@ -685,7 +689,8 @@ async function sayUnsaid(
 			);
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
-			if (++entry.failures >= COLLECTION_ATTEMPTS) {
+			if (!transient(error)) entry.failures++;
+			if (entry.failures >= COLLECTION_ATTEMPTS) {
 				output.push(`set aside the signal comment on ${number} after ${COLLECTION_ATTEMPTS} refusals: ${reason}`);
 				drop();
 			} else {
@@ -1130,10 +1135,13 @@ export async function watchPass(
 	save(path, progress);
 	if (recovery)
 		for (const number of gone) {
-			const lines = await closeSuperseded(github, repository, recovery, number);
-			if (lines === null) continue;
+			const landed: Superseding = { number, failed: progress.unclosed?.[number] };
+			const { lines, pending } = await closeSuperseded(github, repository, recovery, landed, deps.now());
 			output.push(...lines);
-			progress.superseding = progress.superseding.filter((other) => other !== number);
+			if (!pending) {
+				progress.superseding = progress.superseding.filter((other) => other !== number);
+				delete progress.unclosed?.[number];
+			} else if (landed.failed) progress.unclosed = { ...progress.unclosed, [number]: landed.failed };
 			save(path, progress);
 		}
 	if (recovery)
@@ -1332,14 +1340,32 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 			// GitHub's merge queue runs CI itself and has no zero-quota ETag probe; keep full GraphQL scans on the minute cadence.
 			passState = "idle";
 		}
+		const open = async (number: number) => {
+			const { owner, repo } = ctx.repository;
+			const github = new GitHub(isOwn ? ctx.ownDeps : ctx.deps);
+			const response = await github.request(`/repos/${owner}/${repo}/pulls/${number}`, { allow: [404] });
+			return response.ok && object(await response.json()).state === "open";
+		};
+		await pruneRecords(ctx.state, now, open, ctx.deps.warn);
 		lastFullPassAt = ctx.deps.now();
 		return passState;
 	};
 }
 
 /**
- * Watch the queue of `repository`'s base until the process stops: GitHub's merge queue where the base's rules have
- * one, otherwise the watcher's own, each full pass deciding from the rules. GitHub's merge queue scans on the 60s
+ * Finish what a stopped daemon left running: the generator, which `stop` ended, and the alerts being sent. Then clear
+ * the files both used, so nothing is left for the next start to reap.
+ */
+export async function drain({ running, alerts, state }: Pick<OwnQueue, "running" | "alerts" | "state">): Promise<void> {
+	await running?.done;
+	await alerts?.settled();
+	reapTransient(state);
+}
+
+/**
+ * Watch the queue of `repository`'s base until `stop`, which ends every wait at once and lets the step under way
+ * finish, leaving the rest in the state the next start resumes from. The base lands through GitHub's merge queue where
+ * its rules have one, otherwise the watcher's own, each full pass deciding from the rules. GitHub's merge queue scans on the 60s
  * idle cadence; the watcher's own queue sleeps 0 ms on immediate follow-up work, adapts between 5-10s (backing off on
  * low quota) with conditional ETag check polls while a candidate build is active, and sleeps 60s when idle.
  */
@@ -1348,7 +1374,9 @@ export async function watch(
 	repository: Repository,
 	options: WatchOptions,
 	warn: (text: string) => void,
+	stop: AbortSignal,
 ): Promise<void> {
+	const sleep = (milliseconds: number) => wait(milliseconds, undefined, { signal: stop });
 	if (options.generator !== undefined) {
 		options.generator = resolve(options.generator);
 		accessSync(options.generator, constants.X_OK);
@@ -1369,6 +1397,8 @@ export async function watch(
 	const unlock = await startDaemon(root, repository, options, () => defaultBranch(new GitHub(probe), repository));
 	const base = options.base!;
 	try {
+		recoverState(options.state, warn);
+		reapTransient(options.state);
 		const github = watchPermissions();
 		const own = watchPermissions(true);
 		const token = (workflows: boolean) => mint(workflows ? own.pushWorkflows : own.push);
@@ -1412,6 +1442,7 @@ export async function watch(
 			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn, stillDue }) } : {}),
 			token,
 			read,
+			stop,
 		};
 		await daemonLoop(
 			createWatchIteration({
@@ -1426,9 +1457,10 @@ export async function watch(
 				warn,
 			}),
 			deps,
-			undefined,
+			() => stop.aborted,
 			() => activePollDelay(limits.values(), deps.now()),
 		);
+		await drain(queue);
 	} finally {
 		unlock();
 	}

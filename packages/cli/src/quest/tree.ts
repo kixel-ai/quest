@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { comparePaths, type Doc, isQuest, parse, type Source } from "@kixel-ai/quest-core";
-import { discoveryEnv } from "../sys/git";
+import { discoveryEnv, GitInterrupted } from "../sys/git";
 
 /**
  * `<root>/<path>` as a user would name it in an error: `./quest`, not the
@@ -329,7 +329,8 @@ function gitmodules(repo: Repo, source: string[]): Map<string, string> {
 	let out: string;
 	try {
 		out = git(repo, ["config", "-z", ...source, "--get-regexp", "^submodule\\..*\\.path$"]).toString("utf8");
-	} catch {
+	} catch (error) {
+		if (error instanceof GitInterrupted) throw error;
 		// No `.gitmodules`, or no submodule in it: every name is its path.
 		return new Map();
 	}
@@ -353,7 +354,9 @@ function git(repo: Repo, args: string[], input = ""): Buffer {
 			stdio: "pipe",
 		});
 	} catch (error) {
-		const stderr = String((error as { stderr?: unknown }).stderr ?? "").trim();
+		const { signal, stderr: said } = error as { signal?: NodeJS.Signals | null; stderr?: unknown };
+		if (signal) throw new GitInterrupted(args[0]!, signal);
+		const stderr = String(said ?? "").trim();
 		throw new Error(`git ${args[0]} failed${stderr ? `: ${stderr}` : ""}`);
 	}
 }

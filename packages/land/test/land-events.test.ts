@@ -1,7 +1,11 @@
 // Queue events the `quest land` daemon reports to the ingest server.
 import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { parseQueue, type QueueSnapshot } from "@kixel-ai/quest-core";
 import type { GitHub } from "@kixel-ai/quest-github/client";
+import { IDLE_DELAY } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
 import { observeQueue } from "../src/land-watch";
 
@@ -194,4 +198,53 @@ test("a native pick's wait starts at eligibility and resets after a hold", async
 	report.snapshot([pick]);
 	await settled();
 	expect(ages).toEqual([0, 60_000, 0]);
+});
+
+test("a refused token is read again, so a rotation in ingest.json resumes reporting without a restart", async () => {
+	const config = tempDir();
+	const path = join(config, "quest", "ingest.json");
+	mkdirSync(join(config, "quest"));
+	const rotate = (token: string) =>
+		writeFileSync(path, JSON.stringify({ url: "https://ingest.example", token }), { mode: 0o600 });
+	rotate("old");
+	const live = { token: "new" };
+	const posts: string[] = [];
+	let now = 0;
+	const report = queueReporter(
+		"acme/proj",
+		async () => 7,
+		"main",
+		{ XDG_CONFIG_HOME: config, HOME: config },
+		{
+			now: () => now,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const token = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+				const [event] = JSON.parse(String(init?.body)).events;
+				posts.push(`${token} ${event.state} ${event.candidate}`);
+				return new Response(null, { status: token === live.token ? 200 : 401 });
+			}) as typeof fetch,
+		},
+	)!;
+	const say = async (...args: Parameters<typeof report>) => {
+		report(...args);
+		await settled();
+		return posts.splice(0);
+	};
+	expect(await say(1, "aaa", "testing")).toEqual(["old testing aaa"]);
+	// Unchanged, it waits a minute, then two, before asking again.
+	expect(await say(1, "aaa", "landed")).toEqual([]);
+	now += IDLE_DELAY;
+	expect(await say(1, "bbb", "testing")).toEqual(["old testing bbb"]);
+	now += IDLE_DELAY;
+	expect(await say(1, "bbb", "landed")).toEqual([]);
+	// A file caught mid-write changes nothing; a new token is used at once.
+	writeFileSync(path, "{");
+	expect(await say(1, "bbb", "landed")).toEqual([]);
+	rotate("new");
+	expect(await say(2, "ccc", "testing")).toEqual(["new testing ccc"]);
+	// Rotated between two posts, the refused one is sent again with the new token, losing nothing.
+	live.token = "newer";
+	rotate("newer");
+	expect(await say(2, "ccc", "landed")).toEqual(["new landed ccc", "newer landed ccc"]);
 });

@@ -31,6 +31,7 @@ import {
 	repositoryPath,
 	requirements,
 	string,
+	unanswered,
 } from "@kixel-ai/quest-github/client";
 import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
@@ -634,7 +635,8 @@ function prune(dir: string, finished: Set<string> | null, removed: readonly stri
 	let tree: ReturnType<typeof committedSources>;
 	try {
 		tree = committedSources(dir, git(dir, ["write-tree"]), null, "paths");
-	} catch {
+	} catch (error) {
+		if (unanswered(error)) throw error;
 		// A tree `quest check` cannot read is its finding to report, not this edit's.
 		return { pruned: [], emptied: [] };
 	}

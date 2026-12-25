@@ -24,7 +24,7 @@ import {
 	readRemote,
 	tempDir,
 } from "@kixel-ai/quest-cli/test/fixture";
-import { GitHub, type GitHubDependencies, memoryResponseCache } from "@kixel-ai/quest-github/client";
+import { GitHub, type GitHubDependencies, GitHubOutage, memoryResponseCache } from "@kixel-ai/quest-github/client";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import {
@@ -2337,6 +2337,39 @@ describe("the watcher's recovery", () => {
 		expect(said).toContain("handed back to the author after 3 failed recovery attempts");
 		expect(EJECTED.exec(said)?.[1]).toBe("failed_checks");
 		expect(github.mutations).toEqual([]);
+	});
+
+	test("a GitHub outage longer than the recovery attempts never hands the PR back", async () => {
+		const { repo, state, context } = setup();
+		const head = repo.pull(5, { feature: "new" });
+		const github = world([dropped(5, head, "failed_checks")]);
+		github.origin = repo.origin;
+		github.now = Date.parse(at(6));
+		const warnings: string[] = [];
+		const outage = { on: true };
+		const flaky: Recovery = {
+			...context,
+			read: async (root, args) => {
+				if (outage.on) throw new GitHubOutage("git fetch failed: The requested URL returned error: 503");
+				return context.read(root, args);
+			},
+		};
+		const watch = () =>
+			watchPass(REPOSITORY, { state }, { ...deps(github), warn: (line) => warnings.push(line) }, flaky);
+		await watch();
+		const said = github.comments[5]!.length;
+		for (let minute = 1; minute <= 5; minute++) {
+			github.now += IDLE_DELAY;
+			await watch();
+		}
+		expect(warnings.filter((line) => line.includes("will retry recovery for PR 5 after an outage"))).toHaveLength(6);
+		expect(readRemoval(state, 5)).toMatchObject({ failed: { attempts: 0 } });
+		expect(readRemoval(state, 5)!.taken).toBeUndefined();
+		expect(github.comments[5]).toHaveLength(said);
+		// Its own failure is judged once GitHub is back.
+		outage.on = false;
+		github.now += IDLE_DELAY;
+		expect(await watch()).toContain("handback 5");
 	});
 
 	test.each(["CLEAN", "BLOCKED"])(

@@ -2,7 +2,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
-import { commandEnvironment, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
+import { commandEnvironment, signalProcess, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
 import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { BOT, mergeBase } from "./land";
@@ -90,7 +90,13 @@ function checkOut(root: string, checkout: string, merge: string): void {
 	git(checkout, ["checkout", "--quiet", "--detach", merge]);
 }
 
-/** Run the base's generator via the host sandbox and publish only its declared paths, using a private index. */
+/** How long a stopped sandbox gets to clean up before it is killed, as `quest review` gives a reviewer. */
+const STOP_GRACE = 10_000;
+
+/**
+ * Run the base's generator via the host sandbox and publish only its declared paths, using a private index. `stop`
+ * ends the sandbox's whole process group.
+ */
 export async function regenerate(
 	root: string,
 	state: string,
@@ -98,6 +104,7 @@ export async function regenerate(
 	pass: Generation,
 	sandbox: string,
 	conflict: boolean,
+	stop?: AbortSignal,
 ): Promise<string | undefined> {
 	const dir = mkdtempSync(join(state, "generate-"));
 	try {
@@ -108,9 +115,27 @@ export async function regenerate(
 			cwd: checkout,
 			env: commandEnvironment(),
 			stdin: "ignore",
-			detached: false,
+			// A group of its own, so a stop reaches everything the sandbox started.
+			detached: process.platform !== "win32",
 		});
-		const [code, ...tails] = await Promise.all([child.exited, streamTail(child.stdout), streamTail(child.stderr)]);
+		const signal = (name: NodeJS.Signals) => signalProcess(process.platform === "win32" ? child.pid : -child.pid, name);
+		let killing: ReturnType<typeof setTimeout> | undefined;
+		const end = () => {
+			signal("SIGTERM");
+			killing = setTimeout(() => signal("SIGKILL"), STOP_GRACE);
+		};
+		stop?.addEventListener("abort", end, { once: true });
+		if (stop?.aborted) end();
+		const [code, ...tails] = await Promise.all([
+			child.exited,
+			streamTail(child.stdout),
+			streamTail(child.stderr),
+		]).finally(() => {
+			stop?.removeEventListener("abort", end);
+			clearTimeout(killing);
+			// What outlived the sandbox's own exit without holding its output open.
+			if (stop?.aborted) signal("SIGKILL");
+		});
 		// Each stream keeps its own share: the sandbox's own refusal is on stderr, which the command cannot flood out.
 		const output = tails.map(plainTail).filter(Boolean).join("\n");
 		if (code !== 0) throw new GenerateRefusal(`[land.generated] exited ${child.signalCode ?? code}`, output);

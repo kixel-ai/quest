@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { httpsOrigin, isObject } from "@kixel-ai/quest-cli/sys/user-config";
 import { redactTokens } from "./land-checks";
-import { IDLE_DELAY, save } from "./land-daemon";
+import { IDLE_DELAY, interrupted, save } from "./land-daemon";
 
 /** The variable holding the bearer token `--alert-url` takes. */
 export const ALERT_TOKEN = "QUEST_ALERT_TOKEN";
@@ -185,6 +185,8 @@ export class Alerts {
 				delete this.records[id]!.pending;
 			}
 		} catch (error) {
+			// The daemon is stopping, so its next start delivers this.
+			if (interrupted(error)) return;
 			const last = ++pending.attempts >= ATTEMPTS;
 			pending.next = this.deps.now() + IDLE_DELAY * 2 ** (pending.attempts - 1);
 			if (last) delete record.pending;

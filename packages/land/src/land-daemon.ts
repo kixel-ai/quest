@@ -1,13 +1,35 @@
 // The host daemon's shared plumbing: App tokens, state, locks, and the retry loop.
-import { createPrivateKey, createSign } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createPrivateKey, createSign, randomUUID } from "node:crypto";
+import {
+	closeSync,
+	existsSync,
+	fsyncSync,
+	linkSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { lockFile } from "@kixel-ai/quest-cli/sys/lock";
 import type { Repository } from "@kixel-ai/quest-core";
-import { type GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-github/client";
+import {
+	type GitHub,
+	type GitHubDependencies,
+	GitHubGraphQLError,
+	GitHubOutage,
+	object,
+	string,
+	unanswered,
+} from "@kixel-ai/quest-github/client";
 import { BOT } from "./land";
 import { git } from "./land-git";
+
+/** GitHub would not mint a token with the permissions asked for, which the App's installation lacks. */
+export class PermissionRefused extends Error {}
 
 /** A request to GitHub's API as the App itself, signed with its key. */
 function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "fetch" | "now">) {
@@ -16,7 +38,7 @@ function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "
 	const payload = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now - 60, exp: now + 540, iss: options.appId })}`;
 	const signature = createSign("RSA-SHA256").update(payload).sign(readFileSync(keyPath())).toString("base64url");
 	return async (path: string, body?: unknown): Promise<unknown> => {
-		const response = await deps.fetch(`https://api.github.com${path}`, {
+		const request = deps.fetch(`https://api.github.com${path}`, {
 			method: body === undefined ? "GET" : "POST",
 			headers: {
 				Authorization: `Bearer ${payload}.${signature}`,
@@ -25,7 +47,14 @@ function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "
 			},
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
 		});
-		if (!response.ok) throw new Error(`GitHub App request failed: HTTP ${response.status}`);
+		const response = await request.catch((error: unknown) => {
+			throw new GitHubOutage(`GitHub App request failed: ${String(error)}`, { cause: error });
+		});
+		if (!response.ok) {
+			const refusal = `GitHub App request failed: HTTP ${response.status}`;
+			if (response.status === 422) throw new PermissionRefused(refusal);
+			throw response.status === 429 || response.status >= 500 ? new GitHubOutage(refusal) : new Error(refusal);
+		}
 		return response.json();
 	};
 }
@@ -49,10 +78,96 @@ export async function installationToken(
 	);
 }
 
-/** Replace `path` atomically, readable only by the daemon's user. */
-export function save(path: string, value: unknown): void {
-	writeFileSync(`${path}.new`, JSON.stringify(value), { mode: 0o600 });
-	renameSync(`${path}.new`, path);
+/** Whether the daemon's stop cut the step short, as it ends every wait. */
+export const interrupted = (error: unknown): boolean => error instanceof Error && error.name === "AbortError";
+
+/**
+ * Whether a step failed for GitHub, the network, or the daemon's stop, which says nothing about the pull request it was
+ * for, so it never counts toward giving up on one.
+ */
+export const transient = (error: unknown): boolean =>
+	unanswered(error) ||
+	(error instanceof GitHubGraphQLError &&
+		// GitHub answers its own failure to run an operation with a 200 and one of these.
+		(error.types.includes("INTERNAL") || /something went wrong while executing your query/i.test(error.message)));
+
+/** What a file being replaced is written as first, after the file's own name. */
+export const DRAFT = /\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.new$/;
+
+/**
+ * Replace `path` atomically and durably, readable only by the daemon's user: a crash or a power loss leaves the old
+ * value or the new one, never part of either. With `backup` the value it replaces stays at `<path>.prev`.
+ */
+export function save(path: string, value: unknown, backup = false): void {
+	const draft = `${path}.${randomUUID()}.new`;
+	try {
+		const file = openSync(draft, "wx", 0o600);
+		try {
+			writeFileSync(file, JSON.stringify(value));
+			fsyncSync(file);
+		} finally {
+			closeSync(file);
+		}
+		if (backup) {
+			if (existsSync(path)) {
+				const link = `${path}.${randomUUID()}.new`;
+				linkSync(path, link);
+				renameSync(link, `${path}.prev`);
+				// Renaming between two links of one file, as after a crash before the rename below, does nothing.
+				rmSync(link, { force: true });
+			} else rmSync(`${path}.prev`, { force: true });
+		}
+		renameSync(draft, path);
+	} catch (error) {
+		rmSync(draft, { force: true });
+		throw error;
+	}
+	// Windows cannot open a directory, and flushes a rename itself.
+	if (process.platform === "win32") return;
+	const directory = openSync(dirname(path), "r");
+	try {
+		fsyncSync(directory);
+	} finally {
+		closeSync(directory);
+	}
+}
+
+/** The own queue's state, the one file kept with a backup: losing it would forget a landing in progress. */
+export const QUEUE_STATE = "queue.json";
+/** The state files a daemon rebuilds from GitHub, at worst repeating a comment, a filing, or an alert. */
+const CACHES = ["watch.json", "queue-checks.json", "runner-health.json", "red.json", "landing.json", "alerts.json"];
+
+/** Whether `path` holds a JSON object, as every state file here does. */
+function readable(path: string): boolean {
+	try {
+		const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+		return typeof value === "object" && value !== null && !Array.isArray(value);
+	} catch (error) {
+		if (error instanceof SyntaxError) return false;
+		throw error;
+	}
+}
+
+/**
+ * Set aside each state file in `state` a disk failure left unreadable, as `<name>.corrupt`, so one never fails every
+ * pass of every restart: a cache starts afresh, and the queue goes back to its backup. A queue whose backup is
+ * unreadable too fails, since starting it afresh could abandon a landing half done.
+ */
+export function recoverState(state: string, warn: (line: string) => void): void {
+	for (const name of [QUEUE_STATE, ...CACHES]) {
+		const path = join(state, name);
+		if (!existsSync(path) || readable(path)) continue;
+		const backup = `${path}.prev`;
+		const restorable = name === QUEUE_STATE && existsSync(backup);
+		if (restorable && !readable(backup))
+			throw new Error(`${path} and its backup are both unreadable; finish any landing by hand, then remove them`);
+		renameSync(path, `${path}.corrupt`);
+		// No backup means this was the queue's first save, so what it replaced was an empty queue.
+		if (restorable) renameSync(backup, path);
+		warn(
+			`quest land: ${path} is unreadable, so it was moved to ${name}.corrupt and ${restorable ? "its backup restored" : "starts afresh"}`,
+		);
+	}
 }
 
 /** A fresh bare repository with no config, objects, or alternates inherited from the user's checkout. */
@@ -252,7 +367,10 @@ export async function startDaemon(
 	};
 }
 
-/** Retry a failed pass independently of the lifetime of the daemon, sleeping by pass state. */
+/**
+ * Retry a failed pass independently of the lifetime of the daemon, sleeping by pass state, until `stopped`, which
+ * `sleep` must wake for by rejecting.
+ */
 export async function daemonLoop(
 	iteration: () => Promise<PassState>,
 	deps: Pick<GitHubDependencies, "sleep" | "warn">,
@@ -268,12 +386,18 @@ export async function daemonLoop(
 			if (state === "active") delay = activeDelay();
 			else if (state === "idle") delay = IDLE_DELAY;
 		} catch (error) {
+			if (stopped() && interrupted(error)) return;
 			deps.warn(
 				`quest land: ${error instanceof Error ? error.message : String(error)}; retrying in ${backoff / 1000}s`,
 			);
 			delay = backoff;
 			backoff = Math.min(backoff * 2, IDLE_DELAY);
 		}
-		if (delay > 0) await deps.sleep(delay);
+		if (delay === 0) continue;
+		try {
+			await deps.sleep(delay);
+		} catch (error) {
+			if (!stopped()) throw error;
+		}
 	}
 }

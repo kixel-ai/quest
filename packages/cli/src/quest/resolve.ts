@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
 import { type Chunk, type Conflict, LABELS, render, resolveConflicts } from "@kixel-ai/quest-core";
+import { GitInterrupted } from "../sys/git";
 
 /** Git's default conflict marker length. */
 const MARKER_SIZE = 7;
@@ -110,6 +111,7 @@ function mergeFile(paths: string[], texts: string[]): Chunk[] {
 		maxBuffer: 1 << 30,
 	});
 	if (result.error) throw result.error;
+	if (result.signal) throw new GitInterrupted("merge-file", result.signal);
 	// The status counts the conflicts, up to 127; above that git failed.
 	if (result.status === null || result.status > 127)
 		throw new Error(`git merge-file failed: ${result.stderr.toString().trim()}`);
