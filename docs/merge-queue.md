@@ -435,7 +435,8 @@ since. An interrupted landing
 resumes from its record: a fast-forward whose answer was lost settles, and one
 that never happened lands or rebuilds as the candidate stands. A base that
 moved during the build, or a pick that left the queue, rebuilds the rest at no
-cost to them.
+cost to them. With an ingest server configured, each landing stays in the
+queue's state until that server takes its event, posted again each full pass.
 
 The candidate's push runs its picks' own workflow changes, so a fork can
 rewrite any guard that lives there. For a queue workflow on a private runner,

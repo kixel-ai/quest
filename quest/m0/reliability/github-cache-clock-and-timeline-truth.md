@@ -20,7 +20,3 @@ Non-goals: replacing GitHub REST/GraphQL with a local mirror, or changing `quest
   - Split `REMOVED_FROM_MERGE_QUEUE_EVENT` and `AUTO_MERGE_DISABLED_EVENT` into their own `timelineItems(last: 100)` GraphQL alias separate from `ISSUE_COMMENT` in `LANDING_TIMELINE` (`status.ts`) so busy comment threads can never push a manual dequeue out of the window.
   - Paginate backwards (`before: pageInfo.startCursor`) on `LABEL_EVENTS` (`hold.ts`) and `ISSUE_COMMENT` ejections (`status.ts`) whenever `hasPreviousPage` is true and an active hold label or stop event was not found on the last page.
 - **Verification**: add unit tests in `packages/github/test/`, `packages/cli/test/`, and `packages/land/test/` covering 100-item object-wrapped `304` handling, +/-15m and +2h host clock skew on `watchPass`/`UNLISTED`/`read-token`, stale permission revalidation, and >100 comment/label PRs retaining `landingStopped` and `heldPull`; run `just check` and `just test`.
-
-## Related
-
-- [Telemetry, experiment, and accounting accuracy](/quest/m0/accounting-accuracy/README.md) - sibling audit quests on telemetry and experiments

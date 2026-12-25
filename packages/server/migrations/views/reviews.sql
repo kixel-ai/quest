@@ -302,7 +302,7 @@ WITH landed AS (
 	FROM v_landed WHERE repository_id != 0 GROUP BY id, number
 ), mature AS (
 	SELECT l.id AS id, l.number AS number,
-		countIf(b.culprit != 0 AND b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped
+		countIf(b.culprit != 0 AND b.at <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped
 	FROM landed AS l LEFT JOIN v_breakage_links AS b ON b.repository_id = l.id AND b.culprit = l.number
 	WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
 	GROUP BY l.id, l.number

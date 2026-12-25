@@ -166,6 +166,7 @@ test("a membership delivery answers while the sync it starts still runs, and one
 				tagCommit: unexpected,
 				onRef: unexpected,
 				culprits: () => {},
+				breakages: () => {},
 			},
 		);
 		expect(response.status).toBe(204);

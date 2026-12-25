@@ -27,6 +27,8 @@ export interface IngestConfig {
 	taskCacheTokens?: Buffer[];
 	/** The `person@host` identities trusted for queue snapshots and landing evidence. */
 	queueSenders?: ReadonlySet<string>;
+	/** Record, after the post is answered, the breakages of the fixes its trusted queue landings show landed. */
+	landed?: () => void;
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
 	oidc: {
 		verify(token: string): Promise<Claims>;

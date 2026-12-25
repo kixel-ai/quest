@@ -23,6 +23,7 @@ import {
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
 import { pathProtected } from "@kixel-ai/quest-github/review-trust";
 import { readSignals } from "@kixel-ai/quest-github/signals";
+import type { QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import {
 	BACK_SYNC,
 	BOT,
@@ -226,6 +227,8 @@ interface QueueState {
 	drop?: Drop;
 	/** Landed PRs whose `Supersedes:` lines are still to act on. */
 	superseding?: Superseding[];
+	/** Landings kixel.quest has not taken yet, to post again on later passes. */
+	unreported?: QueueEvent[];
 }
 
 /** What a PR's queue check shows. */
@@ -450,15 +453,17 @@ class Queue {
 	}
 
 	save(): void {
-		const { active, drop, suspects, superseding = [] } = this.data;
+		const { active, drop, suspects, superseding = [], unreported = [] } = this.data;
 		const path = statePath(this.queue.state);
-		if (active || drop || suspects.length > 0 || superseding.length > 0) save(path, this.data, true);
+		if (active || drop || suspects.length > 0 || superseding.length > 0 || unreported.length > 0)
+			save(path, this.data, true);
 		else for (const file of [path, `${path}.prev`]) rmSync(file, { force: true });
 	}
 
 	/**
 	 * Show `view` on PR `number`'s head `head`, writing only a change, and a new check run once one completed. Queue events
-	 * name `candidate`, the head the queue tested, which a landing's move of the PR's branch replaces as its head.
+	 * name `candidate`, the head the queue tested, which an ejected PR's branch may have left. {@link settle} reports a
+	 * landing itself, to keep it until it is delivered.
 	 */
 	async show(number: number, head: string, view: View, candidate = head): Promise<void> {
 		const shown = this.shown[number];
@@ -505,14 +510,8 @@ class Queue {
 			...(view.url ? { url: view.url } : {}),
 		};
 		save(shownPath(this.queue.state), this.shown);
-		const state =
-			view.status === "queued"
-				? "queued"
-				: view.status === "in_progress"
-					? "testing"
-					: view.conclusion === "success"
-						? "landed"
-						: "dropped";
+		if (view.conclusion === "success") return;
+		const state = view.status === "queued" ? "queued" : view.status === "in_progress" ? "testing" : "dropped";
 		this.queue.report?.(
 			number,
 			candidate,
@@ -1305,21 +1304,21 @@ class Queue {
 			if (landing.settled.includes(number)) continue;
 			const moved = landing.heads.some((head) => head.number === number);
 			const head = await this.settleMember(member, moved);
-			await this.show(
-				number,
-				head,
-				{
-					status: "completed",
-					conclusion: "success",
-					title: "Landed",
-					summary: `The queue landed this pull request as ${member.commit}.`,
-				},
-				member.entry.head,
-			);
+			await this.show(number, head, {
+				status: "completed",
+				conclusion: "success",
+				title: "Landed",
+				summary: `The queue landed this pull request as ${member.commit}.`,
+			});
 			landing.settled.push(number);
+			// Kept by the save that settles the member, so a restart neither loses nor repeats it. It names the head the
+			// queue tested, which a landing's move of the PR's branch replaces.
+			const event = this.queue.report?.landed(number, member.entry.head, member.commit);
+			if (event) this.data.unreported = [...(this.data.unreported ?? []), event];
 			this.save();
 			this.lines.push(`landed ${number} ${member.commit}`);
 		}
+		this.deliverLandings();
 
 		const landed = new Set(active.members.map(({ entry }) => entry.number));
 		this.data.suspects = this.data.suspects.filter((suspect) => !landed.has(suspect.number));
@@ -1333,6 +1332,16 @@ class Queue {
 		await this.closeSuperseded();
 		this.settled = true;
 		await this.abandon();
+	}
+
+	/** Post the landings kixel.quest has not taken, forgetting those it has, or all once no server is configured. */
+	deliverLandings(): void {
+		const { unreported } = this.data;
+		if (!unreported) return;
+		const left = this.queue.report?.deliver(unreported) ?? [];
+		if (left.length === unreported.length) return;
+		this.data.unreported = left.length > 0 ? left : undefined;
+		this.save();
 	}
 
 	/** Close what landed PRs supersede, keeping those to try again on a later pass. It never throws for one. */
@@ -1524,6 +1533,7 @@ export async function ownPass(
 	if (cache) cache.app = app;
 	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
+	own.deliverLandings();
 	let again = false;
 	let probeDigest: string | undefined;
 	if (own.data.drop) {
@@ -1850,6 +1860,7 @@ export async function leaveOwnQueue(
 	const github = new GitHub(deps);
 	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	const own = new Queue(repository, base, queue, deps, app);
+	own.deliverLandings();
 	if (own.data.drop) await own.finishDrop();
 	if (own.data.active?.landing) await own.resume();
 	if (own.data.active) await own.abandon();
@@ -1858,6 +1869,6 @@ export async function leaveOwnQueue(
 	own.save();
 	await own.leave(new Set(), `${base} lands through GitHub's merge queue now.`);
 	rmSync(shownPath(queue.state), { force: true });
-	// What its landings supersede outlasts the queue, until each is closed or given up.
-	return own.data.superseding?.length ? own.lines : [...own.lines, "left the own queue"];
+	// What its landings supersede or have yet to report outlasts the queue, until each is done or given up.
+	return own.data.superseding?.length || own.data.unreported ? own.lines : [...own.lines, "left the own queue"];
 }

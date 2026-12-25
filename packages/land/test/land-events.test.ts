@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import type { GitHub } from "@kixel-ai/quest-github/client";
-import { parseQueue, type QueueSnapshot } from "@kixel-ai/quest-protocol/queue";
+import { parseQueue, type QueueEvent, type QueueSnapshot } from "@kixel-ai/quest-protocol/queue";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
 import { observeQueue } from "../src/land-watch";
@@ -126,6 +126,55 @@ test("a failed ID read is read again by the next event", async () => {
 	expect(warnings).toEqual(["quest land: posting queue event failed: Error: GitHub is down"]);
 	expect(reads).toBe(2);
 	expect(ids).toEqual([7]);
+});
+
+test("landings the server has not taken stay with the caller, each posted until it is, and a refused one blocks no other", async () => {
+	const posts: QueueEvent[] = [];
+	const refused = new Set([1, 2]);
+	let now = 0;
+	const report = queueReporter(
+		"Acme/Proj",
+		async () => 7,
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => now,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const [event] = parseQueue(JSON.parse(String(init?.body))).events;
+				if (event!.state === "landed") posts.push(event!);
+				return new Response(null, { status: refused.has(event!.number) ? 503 : 200 });
+			}) as typeof fetch,
+		},
+	)!;
+	const [candidate, commit] = ["a".repeat(40), "b".repeat(40)];
+	report(1, candidate, "testing");
+	now = 20;
+	const landings = [1, 2, 3].map((number) => report.landed(number, candidate, commit));
+	expect(landings[0]).toEqual({
+		repository: "acme/proj",
+		base: "main",
+		number: 1,
+		candidate,
+		commit,
+		state: "landed",
+		at: new Date(20).toISOString(),
+		durationMs: 20,
+		reason: null,
+	});
+	expect(report.deliver(landings)).toEqual(landings);
+	// A pass during the posts starts no second round of them.
+	expect(report.deliver(landings)).toEqual(landings);
+	await settled();
+	expect(posts.splice(0)).toEqual(landings);
+	refused.delete(1);
+	expect(report.deliver(landings)).toEqual(landings.slice(0, 2));
+	await settled();
+	refused.clear();
+	expect(report.deliver(landings.slice(0, 2))).toEqual([landings[1]!]);
+	await settled();
+	expect(report.deliver([landings[1]!])).toEqual([]);
+	expect(posts.map(({ number }) => number)).toEqual([1, 2, 2]);
 });
 
 test("a misconfigured ingest server fails at startup", () => {

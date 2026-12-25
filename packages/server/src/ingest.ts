@@ -310,5 +310,6 @@ export async function handleIngest(
 		if (error instanceof Unfit) return refuse(400, error.message);
 		return unavailable(path, error);
 	}
+	if (counts.queue_landings) config.landed?.();
 	return json(200, { rows: counts });
 }
