@@ -25,9 +25,10 @@ Implementation (every target named by test title paired with its surviving cover
   - `packages/cli/test/records.test.ts`: **protect** core record/wait/transcriptFacts/buildRecords tests (`1` `srcBug`) and keep `parseRecord` invariants exercised by `server-skew`; trim only redundant negative permutations in `test.each` tables.
   - `packages/cli/test/task-cache.test.ts`: delete the slow 2.7s live-probe duplicate test and trim redundant Cargo/unit-input boilerplate while keeping dev-shell env delta & memoization equivalence tests.
   - Trim moderate boilerplate/permutations across `cache-push.test.ts`, `cache-serve.test.ts` (~3.5s cut), `sessions.test.ts`, `host-logs.test.ts`, `provider-quota.test.ts` (~2.0s cut), `telemetry-config.test.ts` (~1.5s cut), and `signals.test.ts`.
-- **Keep untouched**: `service.test.ts` (owned by [drop-records-install-shim.md](/quest/m1/slim-quest/drop-records-install-shim.md)), `bun-run.test.ts`, `cache-savings.test.ts`, `ci-post.test.ts`, `ci-run.test.ts`, `cpu-features.test.ts`, `disk-cache.test.ts`, `gate-runs.test.ts`, `host-runs.test.ts`, `ingest-config.test.ts`, `js-workspace.test.ts`, `lock.test.ts`, `lock-reach.test.ts`, `prices.test.ts`, `query.test.ts`.
+- **Keep untouched**: `service.test.ts` (owned by [drop-records-install-shim.md](/quest/m1/slim-quest/drop-records-install-shim.md)), `bun-run.test.ts` (relocation into `devShells.cache` owned by [isolate-cache-workspace.md](/quest/m0/isolate-cache-workspace.md)), `cache-savings.test.ts`, `ci-post.test.ts`, `ci-run.test.ts`, `cpu-features.test.ts`, `disk-cache.test.ts`, `gate-runs.test.ts`, `host-runs.test.ts`, `ingest-config.test.ts`, `js-workspace.test.ts`, `lock.test.ts`, `lock-reach.test.ts`, `prices.test.ts`, `query.test.ts`.
 - Verification: `just check`, `just test`, and `bun run --cwd packages/cli test` clean.
 
 ## Related
 
 - [Remove deprecated quest records install self-teardown shim](/quest/m1/slim-quest/drop-records-install-shim.md) - owns deleting `packages/cli/test/service.test.ts`
+- [Isolate packages/cache out of root workspace, drop hono, and scope nodejs_24](/quest/m0/isolate-cache-workspace.md) - owns moving `packages/cli/test/bun-run.test.ts` to `scripts/bun-run.test.ts` under `devShells.cache`
