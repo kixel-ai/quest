@@ -3,8 +3,8 @@
 
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, watch, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 
 import {
@@ -16,6 +16,7 @@ import {
 	parsePathInfo,
 	push,
 	RESEND_DELAYS,
+	realNix,
 	targetCache,
 } from "../src/ci/cache-push";
 import { initRepository, tempDir } from "./fixture";
@@ -357,6 +358,119 @@ test("a main push uploads only the missing paths, references first, and refreshe
 	expect(await push(dir, io)).toEqual([PATHS.shell, PATHS.b]);
 	expect(fake.requests).toEqual(["GET token", "POST /push/missing public-ci 4", "POST /push/refresh 4"]);
 });
+
+/** A promise the test resolves itself. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+	let resolve: () => void = () => {};
+	const promise = new Promise<void>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
+test("outputs build at most four at once, and keep quest.toml's order whichever finishes first", async () => {
+	const names = ["a", "b", "c", "d", "e", "f"];
+	const { dir, io } = setup({
+		manifest: `[repo]\ncache = [${names.map((name) => `"packages.${name}"`).join(", ")}]\n`,
+	});
+	const finish = new Map<string, () => void>();
+	const links = new Set<string>();
+	let started = deferred();
+	let awaited = 4;
+	io.nix.build = async (_top, attr, link) => {
+		links.add(link);
+		const name = attr.split(".").at(-1) as string;
+		const done = new Promise<void>((resolve) => finish.set(name, resolve));
+		if (finish.size === awaited) started.resolve();
+		await done;
+		return [`${STORE}/${name.repeat(32)}-${name}`];
+	};
+	io.nix.closure = async () => [];
+	const pushed = push(dir, io);
+	await started.promise;
+	expect([...finish.keys()]).toEqual(["a", "b", "c", "d"]);
+	// Each build that ends starts the next one listed, so the first four finish last to first.
+	awaited = 6;
+	started = deferred();
+	for (const name of ["d", "c"]) finish.get(name)?.();
+	await started.promise;
+	for (const name of ["f", "e", "b", "a"]) finish.get(name)?.();
+	expect(await pushed).toEqual(names.map((name) => `${STORE}/${name.repeat(32)}-${name}`));
+	expect(links.size).toBe(6);
+});
+
+test("a failed build stops its siblings, starts no other, and leaves the work directory only once they end", async () => {
+	const { dir, fake, io } = setup({
+		manifest: `[repo]\ncache = ["devShells.default", "packages.bad", "packages.c", "packages.d", "packages.never"]\n`,
+	});
+	const log: string[] = [];
+	const running = deferred();
+	const stopped = deferred();
+	const exit = deferred();
+	let work = "";
+	/** Runs until aborted, then exits only once the test lets it, as a terminated `nix` does. */
+	const untilAborted = async (attr: string, link: string, signal: AbortSignal): Promise<never> => {
+		log.push(`start ${attr}`);
+		work = dirname(link);
+		if (log.length === 3) running.resolve();
+		await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+		log.push(`stop ${attr}`);
+		if (log.length === 6) stopped.resolve();
+		await exit.promise;
+		throw new Error("terminated");
+	};
+	io.nix.develop = (_top, attr, link, signal) => untilAborted(attr, link, signal);
+	io.nix.build = async (_top, attr, link, signal) => {
+		if (!attr.endsWith(".bad")) return untilAborted(attr, link, signal);
+		await running.promise;
+		throw new Error("bad does not build");
+	};
+	let settled = false;
+	const pushed = push(dir, io).finally(() => {
+		settled = true;
+	});
+	pushed.catch(() => {});
+	await stopped.promise;
+	await new Promise((done) => setTimeout(done, 0));
+	expect(settled).toBe(false);
+	expect(existsSync(work)).toBe(true);
+	exit.resolve();
+	await expect(pushed).rejects.toThrow("bad does not build");
+	expect(existsSync(work)).toBe(false);
+	expect(log.some((line) => line.includes("never"))).toBe(false);
+	expect(fake.requests).toEqual(["GET token"]);
+});
+
+test.skipIf(process.platform === "win32")(
+	"aborting a real build terminates nix and settles once it exits",
+	async () => {
+		const bin = tempDir();
+		// A nix that, once terminated, still takes a step before it exits.
+		writeFileSync(
+			join(bin, "nix"),
+			`#!/bin/sh\ntrap 'echo exited > "${bin}/exited"; exit 1' TERM\necho $$ > "${bin}/pid.new"\nmv "${bin}/pid.new" "${bin}/started"\nwhile :; do sleep 0.01; done\n`,
+			{ mode: 0o755 },
+		);
+		const path = process.env.PATH;
+		process.env.PATH = `${bin}:${path}`;
+		try {
+			const abort = new AbortController();
+			const started = deferred();
+			const watcher = watch(bin, (_event, name) => {
+				if (name === "started") started.resolve();
+			});
+			const built = realNix.build(bin, "packages.x.default", join(bin, "root"), abort.signal);
+			built.catch(() => {});
+			await started.promise;
+			watcher.close();
+			abort.abort();
+			await expect(built).rejects.toThrow("exited with 1");
+			expect(existsSync(join(bin, "exited"))).toBe(true);
+		} finally {
+			process.env.PATH = path;
+		}
+	},
+);
 
 test("a tag push uploads every path the release lacks, even those the CI cache holds, and refreshes none", async () => {
 	const { dir, fake, io } = setup({ claims: { ref: "refs/tags/v1" } });

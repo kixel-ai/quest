@@ -19,7 +19,7 @@ paths:
       - 'specifying action "\$/\.github/actions/setup-nix" in invalid format'
   .github/workflows/nix-cache.yml:
     ignore:
-      - 'specifying action "\$/\.github/actions/setup-nix" in invalid format'
+      - 'specifying action "\$/\.github/actions/setup-(nix|bun)" in invalid format'
   .github/workflows/install-check.yml:
     ignore:
       - 'specifying action "\$/\.github/actions/setup-bun" in invalid format'

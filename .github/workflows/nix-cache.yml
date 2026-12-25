@@ -1,13 +1,14 @@
 name: nix-cache
 
-# Publishes this repository's dev shell, quest package, and rev-free bundle to nix.kixel.quest, on x86_64-linux and
+# Publishes this repository's dev shells, quest package, and rev-free bundle to nix.kixel.quest, on x86_64-linux and
 # aarch64-linux, with the pushed commit's own quest cache push, so hosts and jobs substitute them instead of building
 # them. Nothing waits on it, so it runs on GitHub's runners and never contends with the merge queue. Pushes run when
 # flake, shell, or bundle inputs change, and the weekly schedule refreshes reused paths ahead of the CI cache's 30-day
 # expiry; commits that touch none of those paths still substitute the cached rev-free bundle and only stamp the version.
-# The heavier verification steps (second idempotency push and fresh-store substitution) run only when the push uploaded
-# new paths, on manual dispatch, or on the weekly schedule: never gated on `HEAD^..HEAD`, which concurrency replacement
-# can skip.
+# A push that changes no dev shell input since this architecture's last publish builds and pushes only the package and
+# bundle.
+# The heavier verification steps (second idempotency push and fresh-store substitution) run only on manual dispatch or
+# the weekly schedule.
 on:
   push:
     branches: [main]
@@ -52,6 +53,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
+      actions: read # look up this architecture's last successful publish on main
       contents: read
       id-token: write # the OIDC token quest cache push authenticates with
     steps:
@@ -59,19 +61,68 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
-      - name: Publish the dev shell and quest package
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: package.json
+      - run: bun install --frozen-lockfile
+      # A job that skipped the shells succeeded only because nothing since the publish before it changed them, so the
+      # last success always vouches for them. Anything GitHub leaves unanswered, truncates, or reruns publishes them.
+      - name: Check the dev shells' inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER: ${{ matrix.runner }}
+        run: |
+          shells() {
+            echo "Publishing the dev shells: $1."
+            echo "shells=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          [ "$GITHUB_EVENT_NAME" = push ] || shells "a $GITHUB_EVENT_NAME run refreshes them"
+          [ "$GITHUB_REF" = refs/heads/main ] || shells "not on main"
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ] || shells "a rerun"
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nix-cache.yml/runs?branch=main&per_page=10" \
+            --jq '.workflow_runs[] | "\(.id) \(.head_sha)"') || shells "cannot list earlier runs"
+          last_sha=
+          while read -r id sha; do
+            if [ -z "$id" ] || [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
+            # This architecture's own job: the other one's success says nothing about its shells.
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+              --jq ".jobs[] | select(.name == \"push ($RUNNER)\" and .conclusion == \"success\") | .id") \
+              || shells "cannot read run $id's jobs"
+            if [ -n "$passed" ]; then
+              last_sha=$sha
+              break
+            fi
+          done <<< "$runs"
+          [ -n "$last_sha" ] || shells "no recent publish on $RUNNER"
+          [ "$last_sha" != "$GITHUB_SHA" ] || shells "$last_sha was already published"
+          # GitHub lists at most 250 commits and 300 files, so a diff that long may be cut short.
+          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last_sha...$GITHUB_SHA" \
+            --jq 'if .status == "ahead" and .total_commits < 250 and (.files | length) < 300
+              then .files[] | .filename, (.previous_filename // empty) else error("incomplete") end') \
+            || shells "no complete diff since $last_sha"
+          if grep -E '^(flake\.(nix|lock)|nix/|quest\.toml|\.github/workflows/nix-cache\.yml|\.github/actions/setup-nix/)' <<< "$files"; then
+            shells "those inputs changed since $last_sha"
+          fi
+          echo "No dev shell input changed since $last_sha."
+          echo "shells=false" >> "$GITHUB_OUTPUT"
+      - name: Publish the quest package and any changed dev shells
         id: publish
+        env:
+          SHELLS: ${{ steps.inputs.outputs.shells }}
         run: |
           set -o pipefail
-          out=$(nix develop --command bash -c 'bun install --frozen-lockfile && bun run --silent quest cache push' 2>&1 | tee /dev/stderr)
+          paths=()
+          if [ "$SHELLS" = false ]; then
+            # Rooted until the job ends, so the push never loses them to a garbage collection.
+            built=$(nix build --out-link "$RUNNER_TEMP/out" --print-out-paths .#default .#default.bundle)
+            mapfile -t paths <<< "$built"
+          fi
+          out=$(bun run --silent quest cache push "${paths[@]}" 2>&1 | tee /dev/stderr)
           if ! grep -qE '^quest: pushed [0-9]+ paths to public-ci$' <<< "$out"; then
             echo "::error::quest cache push did not report how many paths it pushed" >&2
             exit 1
-          fi
-          if grep -q '^quest: pushed 0 paths to public-ci$' <<< "$out"; then
-            echo "uploaded=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "uploaded=true" >> "$GITHUB_OUTPUT"
           fi
       # The cache must now hold the whole closure: a second push finds nothing to upload, and its refresh fails on any
       # reused path the Worker answers neither refreshed nor release. Run on weekly schedule and manual dispatch rather
@@ -80,7 +131,7 @@ jobs:
         if: github.event_name != 'push'
         run: |
           set -o pipefail
-          out=$(nix develop --command bun run --silent quest cache push 2>&1 | tee /dev/stderr)
+          out=$(bun run --silent quest cache push 2>&1 | tee /dev/stderr)
           if ! grep -q ' 0 for public-ci to upload$' <<< "$out"; then
             echo "::error::a second quest cache push still found paths to upload" >&2
             exit 1

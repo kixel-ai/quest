@@ -11,7 +11,8 @@ invalidate_all = ["bunfig.toml"]
 # The Nix the flake imports. This and flake.nix and flake.lock select every Nix test. Its digest names the derivation,
 # so an edit that leaves the shell alone reuses its passes.
 shell = ["nix/"]
-# The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest on matching main pushes and weekly.
+# The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest weekly and when a dev shell input
+# changes. Other matching main pushes publish only packages.default and its bundle, which the workflow names itself.
 cache = ["devShells.default", "devShells.js", "devShells.lint", "devShells.format", "devShells.test", "devShells.server", "packages.default", "packages.default.bundle"]
 
 # Read-only checks, never treefmt, which writes: a test must not rewrite the files the tests beside it read.
@@ -85,14 +86,14 @@ phase = "fast"
 paths = ["scripts/*/*.sh", ".github/actions/*/*.sh", "nix/*.sh"]
 run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh"
 
-# The release scripts, setup-mbx's configure step, and the queue build's pick discovery, run in real shells against
+# The release scripts, setup-mbx's configure step, the queue build's pick discovery, and nix-cache's shell check, run in real shells against
 # mocked commands, apart from the root suite so an edit to any runs only these. As in scripts/test.ts, the CPU budget
 # bounds a test and the wall timeout only catches a hang.
 [tests.test-scripts]
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "packages/land/src/land-checks.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", ".github/workflows/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/setup-mbx/"]
 exclude = ["packages/*/test/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun test --timeout 300000 --path-ignore-patterns scripts/boundaries.test.ts ./scripts/"

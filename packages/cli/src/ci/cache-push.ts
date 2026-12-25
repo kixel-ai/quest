@@ -31,14 +31,14 @@ export interface PathInfo {
 	ca: string | null;
 }
 
-/** The Nix commands a push runs. */
+/** The Nix commands a push runs. Aborting a build's `signal` ends it, and it settles only once it has stopped. */
 export interface Nix {
 	/** The system Nix builds for, such as `x86_64-linux`. */
 	system(): Promise<string>;
 	/** Builds `attr` of the flake at `top`, rooting each output under `link`, and returns the output paths. */
-	build(top: string, attr: string, link: string): Promise<string[]>;
+	build(top: string, attr: string, link: string, signal: AbortSignal): Promise<string[]>;
 	/** Builds the dev shell `attr` of the flake at `top` into the profile `profile`, and returns its store path. */
-	develop(top: string, attr: string, profile: string): Promise<string>;
+	develop(top: string, attr: string, profile: string, signal: AbortSignal): Promise<string>;
 	/** Every path in the closure of `paths`. */
 	closure(paths: string[]): Promise<PathInfo[]>;
 	/** `path`'s NAR, which throws once its bytes end if Nix failed to write all of them. */
@@ -74,6 +74,9 @@ const ROUND = 32;
 
 /** The most narinfo bytes per `/push/narinfo`, under the Worker's 1 MiB request bound. */
 const NARINFO_BYTES = 512 * 1024;
+
+/** Flake outputs evaluated and built at once, one per core of GitHub's four-core runners. */
+const BUILDS = 4;
 
 /** Dumps and uploads in flight at once. */
 const DUMPS = 4;
@@ -460,19 +463,32 @@ function manifestOutputs(root: string): { top: string; outputs: string[] } {
 	return { top, outputs };
 }
 
-/** Builds each of `outputs` for this host's system, rooted under `work`, and returns their store paths. */
+/**
+ * Builds `outputs` for this host's system, at most {@link BUILDS} at once, each rooted under `work`, and returns their
+ * store paths in the order listed. The first failure stops the other builds, and it throws once all have ended, so
+ * none writes a root into `work` after the caller removes it.
+ */
 async function buildOutputs(io: PushIO, top: string, outputs: string[], work: string): Promise<string[]> {
 	const system = await io.nix.system();
-	const roots: string[] = [];
-	for (const [i, entry] of outputs.entries()) {
+	const builds: Promise<string[]>[] = [];
+	const build = async (entry: string, link: string, signal: AbortSignal) => {
 		const attr = flakeAttribute(entry, system);
 		io.stderr(`quest: building ${attr}\n`);
-		// Rooted in the work directory, so a garbage collection while the push runs keeps them.
-		const link = join(work, `root-${i}`);
-		if (entry.split(".")[0] === "devShells") roots.push(await io.nix.develop(top, attr, link));
-		else roots.push(...(await io.nix.build(top, attr, link)));
+		return entry.split(".")[0] === "devShells"
+			? [await io.nix.develop(top, attr, link, signal)]
+			: io.nix.build(top, attr, link, signal);
+	};
+	try {
+		const roots = await each([...outputs.entries()], BUILDS, ([i, entry], signal) => {
+			// Rooted in the work directory, so a garbage collection while the push runs keeps them.
+			const running = build(entry, join(work, `root-${i}`), signal);
+			builds.push(running);
+			return running;
+		});
+		return roots.flat();
+	} finally {
+		await Promise.allSettled(builds);
 	}
-	return roots;
 }
 
 /**
@@ -524,28 +540,40 @@ export async function push(root: string, io: PushIO, paths: string[] = []): Prom
 	}
 }
 
-/** Runs `nix` with `args` from `cwd`, its log on this process's stderr, and returns what it printed. */
-function nix(args: string[], cwd?: string): Promise<string> {
+/**
+ * Runs `nix` with `args` from `cwd`, its log on this process's stderr, and returns what it printed. Aborting `signal`
+ * terminates it, and the promise still settles only once it has exited.
+ */
+function nix(args: string[], cwd?: string, signal?: AbortSignal): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("nix", args, { cwd, stdio: ["ignore", "pipe", "inherit"] });
 		let out = "";
 		child.stdout.setEncoding("utf8").on("data", (text: string) => {
 			out += text;
 		});
+		const stop = () => child.kill();
+		signal?.addEventListener("abort", stop, { once: true });
 		child.on("error", reject);
-		child.on("close", (code) =>
-			code === 0 ? resolve(out) : reject(new Error(`nix ${args.join(" ")} exited with ${code}`)),
-		);
+		child.on("close", (code) => {
+			signal?.removeEventListener("abort", stop);
+			if (code === 0) resolve(out);
+			else reject(new Error(`nix ${args.join(" ")} exited with ${code}`));
+		});
 	});
 }
+
+/** Builds side by side only contend for the flake's one evaluation cache, logging an error each time it is locked. */
+const NO_EVAL_CACHE = "--no-eval-cache";
 
 /** The Nix on PATH. */
 export const realNix: Nix = {
 	system: async () => (await nix(["eval", "--impure", "--raw", "--expr", "builtins.currentSystem"])).trim(),
-	build: async (top, attr, link) =>
-		(await nix(["build", "--print-out-paths", "--out-link", link, `.#${attr}`], top)).split("\n").filter(Boolean),
-	develop: async (top, attr, profile) => {
-		await nix(["develop", "--profile", profile, `.#${attr}`, "--command", "true"], top);
+	build: async (top, attr, link, signal) =>
+		(await nix(["build", NO_EVAL_CACHE, "--print-out-paths", "--out-link", link, `.#${attr}`], top, signal))
+			.split("\n")
+			.filter(Boolean),
+	develop: async (top, attr, profile, signal) => {
+		await nix(["develop", NO_EVAL_CACHE, "--profile", profile, `.#${attr}`, "--command", "true"], top, signal);
 		return realpathSync(profile);
 	},
 	closure: async (paths) => parsePathInfo(await nix(["path-info", "--recursive", "--json", ...paths])),

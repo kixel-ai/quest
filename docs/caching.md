@@ -381,7 +381,8 @@ List each task shell in `[repo] cache` to publish it, for example
 without its system (`devShells.default` builds
 `devShells.<system>.default`, through `nix develop --profile` so the closure
 holds everything the dev shell needs), and publishes every path of their
-closures that `nix.kixel.quest` lacks. It holds no storage key and no signing
+closures that `nix.kixel.quest` lacks. Up to four outputs build at once, and
+the first failure stops the rest. It holds no storage key and no signing
 key: each request carries the job's GitHub Actions OIDC token for the audience
 `kixel.quest` (without one, the push fails before building), each NAR goes straight to storage through a URL Kixel Quest
 presigns, and Kixel Quest signs each narinfo.
