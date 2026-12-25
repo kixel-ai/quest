@@ -19,6 +19,10 @@ on:
         description: Repository cut lookup and build executable, instead of stock promotion.
         type: string
         default: ""
+    secrets:
+      PROMOTION_TOKEN:
+        description: Token with repository contents and pull request write access in the promotion environment.
+        required: true
 
 permissions:
   contents: read
