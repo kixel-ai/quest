@@ -307,8 +307,18 @@ test("an empty manifest has the default repo and no tasks", () => {
 	]);
 });
 
-test("a TOML syntax error names its line and column", () => {
-	expect(problems("[repo]\nmerge = \n")).toEqual(["quest.toml:2:9: invalid value"]);
+test("invalid TOML is a problem that says why", () => {
+	expect(problems("[repo]\nmerge = \n")).toEqual([
+		"quest.toml: Missing value after '='; values must be on the same line",
+	]);
+	expect(problems(`a = ${"{b=".repeat(500_000)}1${"}".repeat(500_000)}`)).toEqual([
+		"quest.toml: Tables or arrays are nested too deep",
+	]);
+});
+
+test("a date is not a table", () => {
+	expect(problems("fmt = 2026-01-01\n")).toEqual(["quest.toml: [fmt]: expected a table"]);
+	expect(problems("land = 2026-01-01T00:00:00Z\n")).toEqual(["quest.toml: [land]: expected a table"]);
 });
 
 test("every malformed key and value is reported at once", () => {

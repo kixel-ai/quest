@@ -1,5 +1,5 @@
 // Actions artifacts as `actions/upload-artifact` writes them: zip archives read strictly and bounded, since an artifact
-// is hostile input. Pure, so it runs in Workers as well as Bun.
+// is hostile input.
 
 /** An artifact that cannot be read however often it is fetched. */
 export class Unreadable extends Error {}

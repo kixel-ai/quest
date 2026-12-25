@@ -2,9 +2,16 @@
 // failed, filed as one quest per suite in the base's first milestone through the watcher's own pull request.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
-import { comparePaths, isMilestone, MANIFEST_FILE, type Manifest, parseQuestManifest } from "@kixel-ai/quest-core";
+import {
+	comparePaths,
+	isMilestone,
+	MANIFEST_FILE,
+	type Manifest,
+	parseQuestManifest,
+	parseToml,
+	TomlError,
+} from "@kixel-ai/quest-core";
 import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
-import { parse as parseToml, TomlError } from "smol-toml";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
 import { save } from "./land-daemon";

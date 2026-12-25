@@ -2,8 +2,8 @@ import { afterEach, expect, test, vi } from "bun:test";
 import { rejects } from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parseToml } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { parse as parseToml } from "smol-toml";
 import { codexRoute } from "../src/review/codex-route";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { review } from "../src/review/review";
@@ -288,9 +288,10 @@ test.each([
 	["a non-string profile URL", 'profile = "work"\n[profiles.work]\nopenai_base_url = false\n', "is not a string"],
 	["an invalid URL", 'openai_base_url = "sk-1"\n', "is not an HTTP(S) URL"],
 	["a date", 'model_provider = "x"\n[model_providers.x]\nname = 2026-01-01\n', "a date"],
+	["a date in a list", table('auth = { command = "true", args = [2026-01-01] }'), "a date"],
 	["a dotted id", 'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n', "not only letters"],
 	["a non-table", 'model_provider = "x"\nmodel_providers = { x = "X" }\n', "is not a table"],
-	["invalid TOML", 'model_provider = "x\nsecret = "sk-1"\n', "is not valid TOML at line 1"],
+	["invalid TOML", 'model_provider = "x\nsecret = "sk-1"\n', "is not valid TOML"],
 	["a literal token", table('experimental_bearer_token = "sk-1"'), "experimental_bearer_token is no field"],
 	["a literal header", table('http_headers = { A = "sk-1" }'), "http_headers is no field"],
 	["a key in the query", table('query_params = { api-key = "sk-1" }'), "query_params.api-key may hold"],

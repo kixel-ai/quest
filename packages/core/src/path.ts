@@ -1,5 +1,4 @@
-// Repository-relative POSIX paths as plain strings. The core runs in Workers
-// as well as Node, so it cannot use `node:path`.
+// Repository-relative POSIX paths as plain strings.
 
 /** The path's components: empty and `.` segments dropped, `..` kept as written. */
 function parts(path: string): string[] {

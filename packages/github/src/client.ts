@@ -1,9 +1,8 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
-// No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
+// It reads no files, environment, or processes; the caller supplies `fetch`, the token, and the clock.
 
+import { createHash } from "node:crypto";
 import { type HoldEnds, type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
@@ -1018,12 +1017,12 @@ const PULL_MUTATIONS: Record<string, { fields: string; landed(pull: ObjectValue)
 
 /** `body`'s hex SHA-256, hashed a chunk at a time as it arrives. */
 async function sha256Hex(body: ReadableStream<Uint8Array> | null): Promise<string> {
-	const hash = sha256.create();
+	const hash = createHash("sha256");
 	if (body !== null) {
 		const reader = body.getReader();
 		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) hash.update(chunk.value);
 	}
-	return bytesToHex(hash.digest());
+	return hash.digest("hex");
 }
 
 /** The cache key of a GET: a hex SHA-256 of the token, media type, and URL, so tokens never share answers. */

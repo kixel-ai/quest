@@ -2,7 +2,7 @@
 // schedule while the server deploys separately, so each tree's senders must post what the other tree's server parses.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -119,11 +119,25 @@ function git(root: string, ...args: string[]): string {
 	return result.stdout;
 }
 
+/** Install the packages `dir`'s own lock pins, from Bun's cache when it holds them all. */
+function install(dir: string): void {
+	const run = (...flags: string[]) => {
+		const args = ["install", "--frozen-lockfile", "--ignore-scripts", ...flags];
+		const result = spawnSync(process.execPath, args, { cwd: dir, encoding: "utf8" });
+		if (result.error) throw result.error;
+		return result;
+	};
+	if (run("--offline").status === 0) return;
+	const online = run();
+	if (online.status !== 0) throw new Error(`bun install exited ${online.status} in ${dir}: ${online.stderr.trim()}`);
+}
+
 /**
  * Extract commit `sha`'s core and protocol packages and wire modules into a new directory under `parent`, resolving
  * its own core and protocol (when it has one) as `@kixel-ai/quest-core` and `@kixel-ai/quest-protocol`, and every
- * other package from `root`'s node_modules, which encloses `parent`. Returns the tree and how to remove it. Throws
- * `MissingWireError` when the commit lacks a wire module.
+ * other package from `root`'s node_modules, which encloses `parent`, or from an install of its own when its `bun.lock`
+ * differs from `root`'s, so a change may drop or bump a package the commit imports. Returns the tree and how to remove
+ * it. Throws `MissingWireError` when the commit lacks a wire module.
  */
 export function extract(root: string, sha: string, parent: string): { dir: string; remove(): void } {
 	mkdirSync(parent, { recursive: true });
@@ -135,15 +149,25 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 		if (missing.length > 0) throw missingError(`commit ${sha.slice(0, 12)}`, missing);
 		const tar = join(dir, "tree.tar");
 		const own = WORKSPACES.filter(([path]) => git(root, "ls-tree", "--name-only", sha, "--", path).trim() !== "");
-		git(root, "archive", `--output=${tar}`, sha, ...own.map(([path]) => path), PARSERS_PATH, PAYLOADS_PATH);
+		const files = git(root, "ls-tree", "-r", "--name-only", sha).split("\n");
+		const relocked =
+			files.includes("bun.lock") &&
+			git(root, "show", `${sha}:bun.lock`) !== readFileSync(join(root, "bun.lock"), "utf8");
+		// A frozen install reads every workspace's manifest.
+		const manifests = relocked ? files.filter((path) => /^(.*\/)?package\.json$|^bun\.lock$/.test(path)) : [];
+		const paths = [...own.map(([path]) => path), PARSERS_PATH, PAYLOADS_PATH, ...manifests];
+		git(root, "archive", `--output=${tar}`, sha, "--", ...paths);
 		// Relative, since GNU tar reads a drive-letter path such as `D:\…` as a remote `host:path`.
 		const unpacked = spawnSync("tar", ["-xf", "tree.tar"], { cwd: dir, encoding: "utf8" });
 		if (unpacked.error) throw unpacked.error;
 		if (unpacked.status !== 0) throw new Error(`tar exited ${unpacked.status}: ${unpacked.stderr.trim()}`);
 		rmSync(tar);
-		mkdirSync(join(dir, "node_modules/@kixel-ai"), { recursive: true });
-		// A junction, which Windows creates without Developer Mode, needs an absolute target; elsewhere it is a symlink.
-		for (const [path, name] of own) symlinkSync(join(dir, path), join(dir, "node_modules", name), "junction");
+		if (relocked) install(dir);
+		else {
+			mkdirSync(join(dir, "node_modules/@kixel-ai"), { recursive: true });
+			// A junction, which Windows creates without Developer Mode, needs an absolute target; elsewhere it is a symlink.
+			for (const [path, name] of own) symlinkSync(join(dir, path), join(dir, "node_modules", name), "junction");
+		}
 	} catch (error) {
 		remove();
 		throw error;

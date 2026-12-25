@@ -16,7 +16,6 @@ Decided 2026-12-25 (maintainer, `/quest-plan` dependency audit + review):
 Implementation and verification checklist:
 
 - **Replace `saxes` in `packages/core/src/ci-reports.ts` with `Bun.XML`**:
-  - Ensure `packages/core/tsconfig.json` includes `"bun"` types (shared with [drop-noble-hashes-and-smol-toml.md](/quest/m1/slim-quest/drop-noble-hashes-and-smol-toml.md)).
   - Add a small XML prolog check before calling `Bun.XML.parse(text, { compact: false })` that skips optional BOM, whitespace, XML declarations (`<?...?>`), comments (`<!--...-->`), and processing instructions up to the root `<` tag and throws `"it declares a DTD"` if `<!DOCTYPE` appears (since `Bun.XML.parse` never reads external DTDs and omits doctype declarations from the returned tree).
   - Rewrite `readJunit(text)` over the ordered `{ name, attributes, children }` tree from `Bun.XML.parse(text, { compact: false })`: enforce root `testsuites` or `testsuite`, reject a `testcase` outside a `testsuite` or with an empty `name`, ignore comment/PI nodes, and inspect only direct element children of `testcase` for `FAILED`, `FLAKY`, and `skipped`.
   - Rewrite `splitJunit(text, key)` over the same tree: collect outermost `testsuite` elements grouped by `key(suiteName)` (recursively stripping comment/PI nodes and anything outside those suites, matching existing output semantics), and serialize each group with `<?xml version="1.0" encoding="UTF-8"?>\n${Bun.XML.stringify({ name: "testsuites", attributes: {}, children: suites })}\n`.
@@ -30,7 +29,3 @@ Implementation and verification checklist:
 - **Verification**:
   - Refresh `bun.lock` (`bun install`), confirm `saxes` and `xmlchars` are absent from `bun.lock`, `dist/quest.js`, `quest-land.js`, and `nix/server.nix`, and confirm `commander` is absent from `quest-land.js`.
   - Run `just check` and `just test` (including `packages/core`, `packages/cli`, `packages/land`, `package-cli`, and `package-server`).
-
-## Related
-
-- [Delete @noble/hashes and smol-toml in favor of node:crypto and Bun.TOML.parse](/quest/m1/slim-quest/drop-noble-hashes-and-smol-toml.md) - also adds `"bun"` types to `packages/core/tsconfig.json`

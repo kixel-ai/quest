@@ -1,5 +1,4 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { utf8ToBytes } from "@noble/hashes/utils.js";
+import { createHash } from "node:crypto";
 import { SIZES, type Size } from "./doc";
 
 /** An experiment. Ordered shares partition the 256 possible first digest bytes. */
@@ -111,7 +110,7 @@ export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
 export function drawExperiment<A extends string>(experiment: Experiment<A>, key: string): A {
 	const { hashPrefix } = experiment;
 	const input = hashPrefix ? `${hashPrefix}:${key}` : key;
-	let byte = sha256(utf8ToBytes(input))[0]!;
+	let byte = createHash("sha256").update(input).digest()[0]!;
 	for (const { arm, share } of experiment.arms) {
 		if (byte < share) return arm;
 		byte -= share;

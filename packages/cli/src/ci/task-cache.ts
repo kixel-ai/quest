@@ -24,13 +24,13 @@ import {
 	type ManifestTask,
 	matches,
 	parseTaskResult,
+	parseToml,
 	type TaskResult,
 	WORKSPACE_LOCKS,
 	WORKSPACE_SHARED,
 	type WorkspaceKind,
 	workspaceRoot,
 } from "@kixel-ai/quest-core";
-import { parse, type TomlTable } from "smol-toml";
 import { type DiskCache, diskCache } from "../sys/disk-cache";
 import { GitError, git } from "../sys/git";
 import { pathExecutable } from "../sys/program";
@@ -178,16 +178,17 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
 				return { uncached: `it cannot read the Cargo configuration ${path}` };
 			}
-			let config: TomlTable;
+			let config: Record<string, unknown>;
 			let canonical: string;
 			try {
-				config = parse(text);
+				config = parseToml(text);
 				canonical = realpathSync(dir);
 			} catch {
 				return { uncached: `it cannot fingerprint the Cargo configuration ${path}` };
 			}
 			if (config.include !== undefined) return { uncached: `the Cargo configuration ${path} includes other files` };
-			if ((config.resolver as TomlTable | undefined)?.["lockfile-path"] !== undefined) return OVERRIDDEN_LOCK;
+			if ((config.resolver as Record<string, unknown> | undefined)?.["lockfile-path"] !== undefined)
+				return OVERRIDDEN_LOCK;
 			let provenance = origin;
 			if (origin !== "home") {
 				ancestorDirs.set(dir, canonical);
@@ -1549,9 +1550,9 @@ const CARGO_LOCK_VERSIONS: readonly unknown[] = [3, 4];
  */
 function cargoLockEntries(text: string | null): { entries: Map<string, string>; rest: string } | null {
 	if (text === null) return null;
-	let lock: TomlTable;
+	let lock: Record<string, unknown>;
 	try {
-		lock = parse(text);
+		lock = parseToml(text);
 	} catch {
 		return null;
 	}
@@ -1559,7 +1560,7 @@ function cargoLockEntries(text: string | null): { entries: Map<string, string>; 
 	if (!CARGO_LOCK_VERSIONS.includes(rest.version) || !Array.isArray(packages)) return null;
 	const entries = new Map<string, string>();
 	for (const entry of packages) {
-		const { name, version, source } = entry as TomlTable;
+		const { name, version, source } = entry as Record<string, unknown>;
 		if (typeof name !== "string" || typeof version !== "string") return null;
 		if (source !== undefined && typeof source !== "string") return null;
 		const key = source === undefined ? name : `${name} ${version} ${source}`;

@@ -1,11 +1,11 @@
 // A repository's CI lifecycle, declared in its root `quest.toml`: the tests `quest test` picks for a tier and a
-// change, the setup steps they pull in, the order they run in, and where. Pure like the rest of the core, so Kixel Quest's Worker validates a
-// manifest straight from a git tree.
+// change, the setup steps they pull in, the order they run in, and where. Pure like the rest of the core, so a caller can
+// validate a manifest straight from a git tree.
 
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
-import { parse, TomlError } from "smol-toml";
 import { HOST, type Host } from "./doc";
 import { matches, patternError } from "./paths";
+import { parseToml, TomlError } from "./toml";
 
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
@@ -295,9 +295,9 @@ const header = (task: { kind: ManifestTask["kind"]; name: string }) => `[${TABLE
 
 type Table = Record<string, unknown>;
 
-/** A TOML table, which smol-toml builds without a prototype, unlike its dates. */
+/** A TOML table, which `parseToml` gives as a plain object, unlike a date. */
 const isTable = (value: unknown): value is Table =>
-	typeof value === "object" && value !== null && Object.getPrototypeOf(value) === null;
+	typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype;
 
 /** Reads typed values out of the parsed TOML, noting each problem under the table it came from. */
 class Reader {
@@ -366,22 +366,21 @@ class Reader {
 export function parseQuestManifest(text: string): ParsedManifest {
 	let root: Table;
 	try {
-		root = parse(text) as Table;
+		root = parseToml(text);
 	} catch (error) {
 		if (!(error instanceof TomlError)) throw error;
-		const message = error.message.split("\n")[0]!.replace(/^Invalid TOML document: /, "");
-		return { ok: false, problems: [`${MANIFEST_FILE}:${error.line}:${error.column}: ${message}`] };
+		return { ok: false, problems: [`${MANIFEST_FILE}: ${error.message}`] };
 	}
 	const read = new Reader();
 	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
-	const repo = readRepo(read, root.repo ?? Object.create(null));
+	const repo = readRepo(read, root.repo ?? {});
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
-	const land = readLand(read, root.land ?? Object.create(null));
+	const land = readLand(read, root.land ?? {});
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
 	for (const kind of ["test", "setup"] as const) {
-		const tables = root[TABLE[kind]] ?? Object.create(null);
+		const tables = root[TABLE[kind]] ?? {};
 		if (!isTable(tables)) {
 			read.problem(TABLE[kind], `expected a table of \`[${TABLE[kind]}.<name>]\` tables`);
 			continue;

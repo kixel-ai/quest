@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { parse as parseToml, TomlError } from "smol-toml";
+import { parseToml, TomlError } from "@kixel-ai/quest-core";
 import { requireProgram } from "../sys/program";
 import { ReviewerUnavailableError } from "./errors";
 import { record, set } from "./values";
@@ -79,14 +79,15 @@ const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 /** `value` as a TOML inline value, which a caller checks by parsing it back. */
 function inlineToml(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.map(inlineToml).join(",")}]`;
-	// A parsed table has no prototype; a date has Date's, so it falls through.
-	if (typeof value === "object" && value !== null && [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
+	if (typeof value === "object" && value !== null) {
+		// A date, the only other parsed object, gives no value, which fails the parse back: no provider field takes one.
+		if (Object.getPrototypeOf(value) !== Object.prototype) return "";
 		const entries = Object.entries(value).map(
 			([key, item]) => `${BARE_KEY.test(key) ? key : JSON.stringify(key)}=${inlineToml(item)}`,
 		);
 		return `{${entries.join(",")}}`;
 	}
-	// A JSON string is a TOML basic string; a date fails the parse back.
+	// A JSON string is a TOML basic string.
 	return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
 
@@ -138,9 +139,8 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 		selection = codexSelection(parseToml(source));
 	} catch (error) {
 		if (error instanceof CodexConfigError) throw unsupported(error.message);
-		// The parser's message quotes the source, which may hold a credential.
-		if (error instanceof TomlError)
-			throw unsupported(`it is not valid TOML at line ${error.line}, column ${error.column}`);
+		// The parser's message can quote the source, which may hold a credential.
+		if (error instanceof TomlError) throw unsupported("it is not valid TOML");
 		throw error;
 	}
 	if (selection === undefined) return undefined;
@@ -204,7 +204,6 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 	} catch {
 		back = undefined;
 	}
-	// Compared as JSON, since a parsed table has no prototype and the carried one does.
 	if (JSON.stringify(back) !== JSON.stringify(carried))
 		throw unsupported(`${at} holds a value, such as a date, that no inline table keeps`);
 	const headers = record(fields.env_http_headers) ?? {};

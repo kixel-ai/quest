@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -239,6 +239,38 @@ describe("missing wire modules", () => {
 			expect(existsSync(join(before.dir, "node_modules/@kixel-ai/quest-protocol"))).toBe(false);
 		} finally {
 			before.remove();
+		}
+	});
+
+	test("installs a merge base's own packages when the head locks others", () => {
+		const { root } = repo([PARSERS_PATH, PAYLOADS_PATH]);
+		const manifest = (path: string, value: object) => {
+			mkdirSync(join(root, path), { recursive: true });
+			writeFileSync(join(root, path, "package.json"), JSON.stringify(value));
+		};
+		const run = (command: string, ...args: string[]) => {
+			const result = spawnSync(command, args, { cwd: root, encoding: "utf8" });
+			expect(result.stderr).not.toContain("error:");
+			expect(result.status).toBe(0);
+			return result.stdout.trim();
+		};
+		manifest(".", { name: "root", private: true, workspaces: ["packages/*"] });
+		manifest("packages/core", { name: "@kixel-ai/quest-core", dependencies: { dropped: "workspace:*" } });
+		manifest("packages/dropped", { name: "dropped", version: "1.0.0" });
+		run(process.execPath, "install", "--lockfile-only");
+		run("git", "add", ".");
+		run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x");
+		const sha = run("git", "rev-parse", "HEAD");
+		// The head no longer depends on the package, and its node_modules lacks it.
+		rmSync(join(root, "packages/dropped"), { recursive: true });
+		manifest("packages/core", { name: "@kixel-ai/quest-core" });
+		run(process.execPath, "install", "--lockfile-only");
+		const tree = extract(root, sha, join(root, ".tmp"));
+		try {
+			const resolved = Bun.resolveSync("dropped/package.json", join(tree.dir, "packages/core"));
+			expect(resolved).toBe(realpathSync(join(tree.dir, "packages/dropped/package.json")));
+		} finally {
+			tree.remove();
 		}
 	});
 

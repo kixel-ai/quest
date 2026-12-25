@@ -2,8 +2,7 @@
 // documents, validating them, whether a given quest can be started, and its
 // dependencies; and the repository's `quest.toml`, its CI and release tasks.
 //
-// The core is pure: no filesystem, process, or Node APIs, so it runs wherever
-// JavaScript does. Callers load the documents and say which paths exist.
+// The core is pure: it touches no filesystem, process, or network. Callers load the documents and say which paths exist.
 
 export {
 	CI_BENCHMARK_LIMIT,
@@ -458,6 +457,7 @@ export {
 	type SubscriptionSeat,
 } from "./subscription-quota";
 export { type Superseded, supersededPulls } from "./supersedes";
+export { parseToml, TomlError } from "./toml";
 export {
 	type CheckedWait,
 	checkedWait,

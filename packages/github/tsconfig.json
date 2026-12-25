@@ -1,8 +1,7 @@
 {
 	"extends": "../../tsconfig.json",
 	"compilerOptions": {
-		"lib": ["ES2022", "WebWorker"],
-		"types": []
+		"lib": ["ES2022", "WebWorker"]
 	},
 	"include": ["src"],
 	"references": [

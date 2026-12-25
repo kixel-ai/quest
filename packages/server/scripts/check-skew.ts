@@ -30,13 +30,7 @@ const sha = fork.stdout.trim();
 console.error(`check: checking the ingest wire against ${base} (${sha.slice(0, 12)})`);
 const old = extract(root, sha, join(root, ".tmp/server-skew"));
 try {
-	// The base's core resolves its own dependencies from this checkout's node_modules, which a change to them can break.
-	const before = await load(old.dir).catch((error: unknown) => {
-		throw new Error(`the merge base's wire modules do not load against this checkout's dependencies`, {
-			cause: error,
-		});
-	});
-	const problems = skew(before, await load(root));
+	const problems = skew(await load(old.dir), await load(root));
 	for (const problem of problems) console.error(`check: ${problem}`);
 	if (problems.length > 0) {
 		console.error(
