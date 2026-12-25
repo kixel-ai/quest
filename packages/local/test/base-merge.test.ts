@@ -7,8 +7,8 @@ import { dirname, join } from "node:path";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import { history } from "@kixel-ai/quest-github/history";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { baseMergeReaches, tokenFetch } from "../src/pr/base-merge";
-import { tempDir } from "./fixture";
 import { repository } from "./quest-repository";
 
 /** Numbered lines, with `edits` replacing some by number. */

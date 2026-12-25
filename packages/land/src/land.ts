@@ -1,15 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr/land";
-import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
-import { isolated } from "@kixel-ai/quest-cli/quest/resolve";
-import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
 import { refused } from "@kixel-ai/quest-core/caused";
 import { isQuest, permanent } from "@kixel-ai/quest-core/doc";
 import { emptiedEpics, remove } from "@kixel-ai/quest-core/edit";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
-import { MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import type { WorkflowRun } from "@kixel-ai/quest-github/checks";
@@ -32,6 +27,11 @@ import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
+import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-local/pr/land";
+import { fixEdits } from "@kixel-ai/quest-local/quest/move";
+import { isolated } from "@kixel-ai/quest-local/quest/resolve";
+import { committedSources } from "@kixel-ai/quest-local/quest/tree";
+import { MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-manifest/manifest";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {

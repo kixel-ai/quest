@@ -18,9 +18,9 @@ import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
 import { landedComment, QUEUE_APP } from "@kixel-ai/quest-github/claims";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";
+import { claims, openDrafts, resolvePulls } from "@kixel-ai/quest-local/pr/claims";
+import { githubRepository, readRemote, remoteRepository } from "@kixel-ai/quest-local/pr/github";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { claims, openDrafts, resolvePulls } from "../src/pr/claims";
-import { githubRepository, readRemote, remoteRepository } from "../src/pr/github";
 import { type Claimed, releaseQuest } from "../src/pr/start";
 import {
 	BRANCH,

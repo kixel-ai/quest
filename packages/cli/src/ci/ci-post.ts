@@ -1,7 +1,8 @@
 // A job can post itself or hand its reports and measurements to a trusted job in the same run attempt.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
-import { readMetrics, reportDirs } from "@kixel-ai/quest-core/ci-reports";
+import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "@kixel-ai/quest-local/sys/ingest-target";
+import { readMetrics, reportDirs } from "@kixel-ai/quest-manifest/ci-reports";
 import {
 	CI_BENCHMARK_LIMIT,
 	type CiBenchmark,
@@ -13,11 +14,9 @@ import {
 } from "@kixel-ai/quest-protocol/ci";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { CI_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
-
 import { actionsToken, tokenRequest } from "../telemetry/actions-token";
 import { serverUrl } from "../telemetry/query";
 import { decode } from "../telemetry/reports";
-import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "../telemetry/tokens";
 
 /** What a post says beyond what the job's environment does. */
 export interface CiPostOptions {

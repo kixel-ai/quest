@@ -5,8 +5,8 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
-import { git } from "../sys/git";
 import { type Calling, callingSession, type EnvSession } from "../sys/session";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
 import { gone, sessionProcess } from "./hold-owners";

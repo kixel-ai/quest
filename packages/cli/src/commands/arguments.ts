@@ -2,7 +2,7 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { gateBoundary } from "@kixel-ai/quest-core/wrappers";
+import { gateBoundary } from "@kixel-ai/quest-manifest/wrappers";
 import { InvalidArgumentError } from "commander";
 
 /**

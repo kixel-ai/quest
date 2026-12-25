@@ -3,16 +3,17 @@
 	"private": true,
 	"type": "module",
 	"dependencies": {
-		"@kixel-ai/quest-cli": "workspace:*",
 		"@kixel-ai/quest-core": "workspace:*",
 		"@kixel-ai/quest-github": "workspace:*",
+		"@kixel-ai/quest-local": "workspace:*",
+		"@kixel-ai/quest-manifest": "workspace:*",
 		"@kixel-ai/quest-protocol": "workspace:*"
 	},
 	"exports": {
 		"./*": "./src/*.ts"
 	},
 	"scripts": {
-		"test": "cd ../.. && bun scripts/test.ts packages/land/"
+		"test": "cd ../.. && bun test --parallel --timeout 300000 packages/land/"
 	},
 	"devDependencies": {
 		"@kixel-ai/quest-test-support": "workspace:*"

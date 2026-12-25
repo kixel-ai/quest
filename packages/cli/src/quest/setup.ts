@@ -30,8 +30,8 @@ import {
 	planInit,
 	SKILL_DIRS,
 } from "@kixel-ai/quest-core/init";
-import { git } from "../sys/git";
-import { DRIVER } from "./resolve";
+import { DRIVER } from "@kixel-ai/quest-local/quest/resolve";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { referencesQuest } from "./rules";
 import { SKILLS } from "./skills";
 

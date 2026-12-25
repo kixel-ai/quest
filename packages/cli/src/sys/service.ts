@@ -6,7 +6,7 @@ import { existsSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { encodedPowerShell } from "./program";
+import { encodedPowerShell } from "@kixel-ai/quest-local/sys/program";
 
 /** The systemd unit and launchd label the old sender ran as. */
 const UNIT = "quest-records.service";

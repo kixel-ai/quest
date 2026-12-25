@@ -10,7 +10,6 @@ import {
 	Refusal,
 	type Status,
 } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut } from "@kixel-ai/quest-core/manifest";
 import { protectedReason } from "@kixel-ai/quest-core/paths";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import {
@@ -26,6 +25,7 @@ import {
 import { fileChange, fileTexts, headFiles } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
+import { autoMergeOptOut } from "@kixel-ai/quest-manifest/manifest";
 import { OWN_MERGE } from "../ci/own-build";
 import { type LandRequest, land } from "./hold";
 import { flagsReview, MANUAL, unpicked } from "./next/classify";

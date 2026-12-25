@@ -3,10 +3,10 @@ import type { PullFiles } from "@kixel-ai/quest-core/forge";
 import type { HeldPull, HoldEnds } from "@kixel-ai/quest-core/hold";
 import type { GitHub } from "@kixel-ai/quest-github/client";
 import { fileTexts, openPullFiles } from "@kixel-ai/quest-github/files";
+import { discoveryEnv } from "@kixel-ai/quest-local/sys/git";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { discoveryEnv } from "../src/sys/git";
 import { configure, describedOutput, initRepository, tempDir } from "./fixture";
 import { KIXEL } from "./kixel-fakes";
 

@@ -21,6 +21,12 @@
 			"path": "../packages/land"
 		},
 		{
+			"path": "../packages/local"
+		},
+		{
+			"path": "../packages/manifest"
+		},
+		{
 			"path": "../packages/test-support"
 		}
 	]

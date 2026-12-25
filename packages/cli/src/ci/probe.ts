@@ -1,11 +1,11 @@
 // What a coordinator reads of a host before it dispatches there: its platform, capacity, quota, and reviewers.
 import { HOST, type HostFacts } from "@kixel-ai/quest-core/doc";
+import { which } from "@kixel-ai/quest-local/sys/program";
+import { nativeOs } from "@kixel-ai/quest-manifest/root";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { cachedReadiness, reviewerReadiness } from "../review/host";
-import { which } from "../sys/program";
 import { providerQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
-import { nativeOs } from "./test";
 
 /** What `quest gate admit --probe` and `quest gate status` print. */
 export const hostProbeOutput = s.object({

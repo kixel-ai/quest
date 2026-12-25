@@ -2,8 +2,8 @@
 // merge base.
 import { spawnSync } from "node:child_process";
 
-import { discoveryEnv, git } from "../sys/git";
-import { programCommand, which } from "../sys/program";
+import { discoveryEnv, git } from "@kixel-ai/quest-local/sys/git";
+import { programCommand, which } from "@kixel-ai/quest-local/sys/program";
 
 /** Long-lived branches: tracking one makes it the base, and a PR from one, such as a promotion, never decides it. */
 const TRUNKS = ["main", "stable", "release"];

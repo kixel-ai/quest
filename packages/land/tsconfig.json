@@ -6,13 +6,16 @@
 	"include": ["src"],
 	"references": [
 		{
-			"path": "../cli"
-		},
-		{
 			"path": "../core"
 		},
 		{
 			"path": "../github"
+		},
+		{
+			"path": "../local"
+		},
+		{
+			"path": "../manifest"
 		},
 		{
 			"path": "../protocol"

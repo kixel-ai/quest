@@ -3,9 +3,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
+import { alive, signalProcess } from "@kixel-ai/quest-local/sys/program";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { review } from "../src/review/review";
-import { alive, signalProcess } from "../src/sys/program";
 import { onTestEnd } from "./fixture";
 import { FAKES, quest, setup, write } from "./review-fakes";
 

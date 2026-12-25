@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
-import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
+import { repository } from "@kixel-ai/quest-local/test/quest-repository";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { GenerateRefusal, type Generation, generatedBy, generation, regenerate } from "../src/land-generated";
 import { questOnPath } from "./land-shared";
 

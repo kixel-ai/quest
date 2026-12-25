@@ -2,8 +2,12 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
-import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-core/manifest";
-import { gateBoundary, questCommand } from "@kixel-ai/quest-core/wrappers";
+import { git } from "@kixel-ai/quest-local/sys/git";
+import { INGEST_TOKEN, SERVER_URL } from "@kixel-ai/quest-local/sys/ingest-target";
+import { cancelled, interrupts } from "@kixel-ai/quest-local/sys/interrupt";
+import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-manifest/manifest";
+import { nativeOs, rootManifest } from "@kixel-ai/quest-manifest/root";
+import { gateBoundary, questCommand } from "@kixel-ai/quest-manifest/wrappers";
 import { CI_STATUSES, type CiStatus } from "@kixel-ai/quest-protocol/ci";
 import { InvalidArgumentError, Option } from "commander";
 import { admission, processAdmission } from "../ci/admission";
@@ -14,11 +18,7 @@ import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
 import { hostProbe, hostProbeOutput } from "../ci/probe";
-import { nativeOs, queryOutput, rootManifest, test as runTests } from "../ci/test";
-import { git } from "../sys/git";
-import { cancelled, interrupts } from "../sys/interrupt";
-import { SERVER_URL } from "../telemetry/query";
-import { INGEST_TOKEN } from "../telemetry/tokens";
+import { queryOutput, test as runTests } from "../ci/test";
 import { gateTimeout, nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, UsageError } from "./cli";
 

@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
 import { flushReviews } from "../review/queue";
-import { questExecutable } from "../sys/program";
+import { questExecutable } from "../sys/entry";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
 import { staleRelease } from "./release";

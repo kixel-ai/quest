@@ -2,7 +2,7 @@
 import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { git } from "../sys/git";
+import { git } from "@kixel-ai/quest-local/sys/git";
 
 /** Why a source run records no review, which the report names beside the round. */
 export const OWN_REVIEW =

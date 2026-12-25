@@ -23,13 +23,14 @@ import {
 	type RecordUpload,
 	type Routing,
 } from "@kixel-ai/quest-core/record";
+import { ingestPath } from "@kixel-ai/quest-local/sys/ingest-target";
+import { diskResponseCache } from "@kixel-ai/quest-local/sys/response-cache";
+import { digest } from "@kixel-ai/quest-local/sys/user-config";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook } from "../src/quest/hooks/agy";
 import { hook } from "../src/quest/hooks/dispatch";
 import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
-import { diskResponseCache } from "../src/sys/response-cache";
-import { digest } from "../src/sys/user-config";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule, startFlush } from "../src/telemetry/flush";
 import { catalogDigest } from "../src/telemetry/prices";
 import * as staleness from "../src/telemetry/release";
@@ -47,7 +48,6 @@ import {
 	writeFailure,
 } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
-import { ingestPath } from "../src/telemetry/tokens";
 import { run, tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 

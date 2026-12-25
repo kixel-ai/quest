@@ -4,8 +4,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
+import { repository } from "@kixel-ai/quest-local/test/quest-repository";
 import { MergeWorktree, mergeBase } from "../src/land";
 import { questOnPath } from "./land-shared";
 

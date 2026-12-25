@@ -43,4 +43,3 @@ Implementation:
 ## Related
 
 - [Unify PR landability evaluation into one pure policy in core](/quest/m1/cli-redesign/pr-policy-evaluator.md) - moves the gates `land()` applies
-- [Split packages/manifest from core and decouple packages/land from cli](/quest/m1/conflict-decoupling/split-core-and-decouple-land-from-cli.md) - `classifyBot` and `land()` join the helpers `quest-land` shares with the CLI

@@ -14,6 +14,8 @@ test("ships what a release builds, checks, or publishes", () => {
 	for (const path of [
 		"packages/cli/src/main.ts",
 		"packages/core/package.json",
+		"packages/local/src/sys/git.ts",
+		"packages/manifest/package.json",
 		"packages/cli/assets/skills/x/SKILL.md",
 		"packages/cli/bunfig.toml",
 		"nix/package.nix",

@@ -2,9 +2,9 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import type { GitHub } from "@kixel-ai/quest-github/client";
 import { parseQueue, type QueueSnapshot } from "@kixel-ai/quest-protocol/queue";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
 import { observeQueue } from "../src/land-watch";

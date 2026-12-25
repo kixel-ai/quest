@@ -6,6 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
+import { interrupts } from "@kixel-ai/quest-local/sys/interrupt";
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import {
 	DIGEST,
@@ -22,7 +23,6 @@ import {
 	type TaskVisibility,
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
-import { interrupts } from "../sys/interrupt";
 import { acquire, unlock } from "../sys/state-io";
 import { bearerToken } from "./task-cache-remote";
 

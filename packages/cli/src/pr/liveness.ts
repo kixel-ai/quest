@@ -8,9 +8,9 @@ import { type Draft, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unb
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import type { GitHub, GitHubReader } from "@kixel-ai/quest-github/client";
 import { lookupReferences } from "@kixel-ai/quest-github/references";
-import { git } from "../sys/git";
-import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
-import { requireRemote } from "./github";
+import { type ClaimDependencies, upstream, upstreamRefs } from "@kixel-ai/quest-local/pr/claims";
+import { requireRemote } from "@kixel-ai/quest-local/pr/github";
+import { git } from "@kixel-ai/quest-local/sys/git";
 
 /** What `checkedWaiting` lists, as `waiting` takes it beyond the tree and drafts. */
 interface CheckOptions {

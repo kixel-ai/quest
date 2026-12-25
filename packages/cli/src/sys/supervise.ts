@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { constants, hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
+import { type Cancellation, follow, processes, requested, signalGroup } from "@kixel-ai/quest-local/sys/interrupt";
 import { stubbed } from "../ci/job";
-import { type Cancellation, follow, processes, requested, signalGroup } from "./interrupt";
 
 /** A process, identified so that a reused PID never looks like its predecessor. */
 export interface Owner {

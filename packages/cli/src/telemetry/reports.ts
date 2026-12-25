@@ -1,6 +1,6 @@
 // The checks `quest test` makes of a task's JUnit XML and metrics, by the reader `quest ci post` sends metrics with, so
 // no report the ingest server would refuse leaves a run unnoticed.
-import { readJunit, readMetrics } from "@kixel-ai/quest-core/ci-reports";
+import { readJunit, readMetrics } from "@kixel-ai/quest-manifest/ci-reports";
 
 /** Why a report named `name`, `junit.xml` or `metrics.json`, would be refused, or null. */
 export function reportProblem(name: "junit.xml" | "metrics.json", bytes: Uint8Array): string | null {

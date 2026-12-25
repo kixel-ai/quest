@@ -19,6 +19,8 @@
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-github": "workspace:*",
+        "@kixel-ai/quest-local": "workspace:*",
+        "@kixel-ai/quest-manifest": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
         "commander": "15.1.0",
       },
@@ -53,9 +55,31 @@
     "packages/land": {
       "name": "@kixel-ai/quest-land",
       "dependencies": {
-        "@kixel-ai/quest-cli": "workspace:*",
         "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-github": "workspace:*",
+        "@kixel-ai/quest-local": "workspace:*",
+        "@kixel-ai/quest-manifest": "workspace:*",
+        "@kixel-ai/quest-protocol": "workspace:*",
+      },
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
+      },
+    },
+    "packages/local": {
+      "name": "@kixel-ai/quest-local",
+      "dependencies": {
+        "@kixel-ai/quest-core": "workspace:*",
+        "@kixel-ai/quest-github": "workspace:*",
+        "@kixel-ai/quest-manifest": "workspace:*",
+      },
+      "devDependencies": {
+        "@kixel-ai/quest-test-support": "workspace:*",
+      },
+    },
+    "packages/manifest": {
+      "name": "@kixel-ai/quest-manifest",
+      "dependencies": {
+        "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
       },
       "devDependencies": {
@@ -88,12 +112,14 @@
         "@kixel-ai/quest-cli": "workspace:*",
         "@kixel-ai/quest-core": "workspace:*",
         "@kixel-ai/quest-land": "workspace:*",
+        "@kixel-ai/quest-local": "workspace:*",
         "@kixel-ai/quest-protocol": "workspace:*",
         "@kixel-ai/quest-server": "workspace:*",
         "@kixel-ai/quest-test-support": "workspace:*",
       },
     },
   },
+  "trustedDependencies": [],
   "packages": {
     "@kixel-ai/quest-cli": ["@kixel-ai/quest-cli@workspace:packages/cli"],
 
@@ -104,6 +130,10 @@
     "@kixel-ai/quest-github": ["@kixel-ai/quest-github@workspace:packages/github"],
 
     "@kixel-ai/quest-land": ["@kixel-ai/quest-land@workspace:packages/land"],
+
+    "@kixel-ai/quest-local": ["@kixel-ai/quest-local@workspace:packages/local"],
+
+    "@kixel-ai/quest-manifest": ["@kixel-ai/quest-manifest@workspace:packages/manifest"],
 
     "@kixel-ai/quest-protocol": ["@kixel-ai/quest-protocol@workspace:packages/protocol"],
 

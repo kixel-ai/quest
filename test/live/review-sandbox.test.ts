@@ -39,7 +39,7 @@ import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
 import { review } from "../../packages/cli/src/review/review";
 import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
 import { schema } from "../../packages/cli/src/review/verdict";
-import { pathExecutable } from "../../packages/cli/src/sys/program";
+import { pathExecutable } from "../../packages/local/src/sys/program";
 
 type ShellReviewHarness = "claude" | "codex";
 

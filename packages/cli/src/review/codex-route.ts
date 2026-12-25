@@ -7,7 +7,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
-import { requireProgram } from "../sys/program";
+import { requireProgram } from "@kixel-ai/quest-local/sys/program";
 import { ReviewerUnavailableError } from "./errors";
 import { record, set } from "./values";
 

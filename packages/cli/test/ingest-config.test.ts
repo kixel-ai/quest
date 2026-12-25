@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-
+import { ingestPath, ingestTarget, telemetryToken } from "@kixel-ai/quest-local/sys/ingest-target";
 import { queryPath, queryTarget } from "../src/telemetry/query";
-import { ingestPath, ingestTarget, telemetryToken } from "../src/telemetry/tokens";
 import { tempDir } from "./fixture";
 
 const INGEST = { url: "https://ingest.example", token: "ingest-secret" };

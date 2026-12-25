@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
+import type { ManifestTask } from "@kixel-ai/quest-manifest/manifest";
 import { jsWorkspace, parseBunLock } from "../src/ci/js-workspace";
 import { inputFiles, unitSelected, type WorkspaceUnit } from "../src/ci/task-cache";
 import { tempDir } from "./fixture";

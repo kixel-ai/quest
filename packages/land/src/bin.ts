@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { remoteRepository, requireRemote } from "@kixel-ai/quest-cli/pr/github";
+import { remoteRepository, requireRemote } from "@kixel-ai/quest-local/pr/github";
 import { interrupted } from "./land-daemon";
 import { watch } from "./land-watch";
 import { HELP, parseOptions } from "./options";

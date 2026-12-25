@@ -7,12 +7,11 @@
 // Prints each phase's median wall and CPU milliseconds over `runs` (default 5) in-process runs, then a digest of every
 // unit's packages, reads, and input files, which must match across builds that claim identical cache keys.
 import { cpuUsage } from "node:process";
-
-import { unitMatches } from "@kixel-ai/quest-core/manifest";
 import { jsWorkspace } from "../../packages/cli/src/ci/js-workspace";
 import { digest, inputFiles, treeFiles } from "../../packages/cli/src/ci/task-cache";
-import { rootManifest } from "../../packages/cli/src/ci/test";
-import { git } from "../../packages/cli/src/sys/git";
+import { git } from "../../packages/local/src/sys/git";
+import { unitMatches } from "../../packages/manifest/src/manifest";
+import { rootManifest } from "../../packages/manifest/src/root";
 
 const top = process.argv[2];
 const runs = Number(process.argv[3] ?? 5);

@@ -42,9 +42,9 @@ import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/ques
 import { contributorClearance, REVIEW_CONTEXT, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
+import { ALLOWS, contexts, enqueue, METHOD_NAMES, UNREFUSED } from "@kixel-ai/quest-local/pr/land";
+import type { LandingCheck, LandingHead } from "@kixel-ai/quest-local/pr/landed";
 import { patchBody } from "./body";
-import { ALLOWS, contexts, enqueue, METHOD_NAMES } from "./land";
-import type { LandingCheck, LandingHead } from "./landed";
 import { retire } from "./retire";
 
 /** How {@link take} takes a PR it holds no token for. */
@@ -529,9 +529,6 @@ async function unsignaled(github: GitHub, pr: PullRequest, url: string, sha: str
 			`${url} head ${sha} is held by ${describe(read.signals)}; push a fix, or answer each: reply in a finding's thread, or link its review or the decision in a comment that answers it; then land it again`,
 		);
 }
-
-/** GraphQL error types that fault the token or the request, not the PR GitHub would enqueue. */
-export const UNREFUSED = ["FORBIDDEN", "NOT_FOUND", "INSUFFICIENT_SCOPES", "INTERNAL"];
 
 /**
  * Pick `snapshot`'s head to land through the base's merge queue, as {@link land} checked it, with

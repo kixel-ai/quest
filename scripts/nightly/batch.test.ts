@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
-import { nativeOs } from "../../packages/cli/src/ci/test";
+import { nativeOs } from "../../packages/manifest/src/root";
 import { scratchDir } from "../../packages/test-support/src/state";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "../../packages/test-support/src/stubs";
 import { zip } from "../../packages/test-support/src/zip";

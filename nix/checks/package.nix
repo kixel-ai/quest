@@ -1,9 +1,7 @@
-# The bundle and quest-land take no commit, so a commit that leaves their sources alone reuses them.
+# The bundle takes no commit, so a commit that leaves its sources alone reuses it.
 {
   pkgs,
   quest,
-  quest-land,
-  landWith,
 }:
 let
   other = pkgs.callPackage ../package.nix {
@@ -13,5 +11,4 @@ let
 in
 assert other.drvPath != quest.drvPath;
 assert other.bundle.drvPath == quest.bundle.drvPath;
-assert (landWith other).drvPath == quest-land.drvPath;
 quest

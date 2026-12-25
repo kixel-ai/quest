@@ -2,7 +2,7 @@
 // once to the receiver `--alert-url` names, without queue progress ever waiting on it.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { httpsOrigin, isObject } from "@kixel-ai/quest-cli/sys/user-config";
+import { httpsOrigin, isObject } from "@kixel-ai/quest-local/sys/user-config";
 import { redactTokens } from "./land-checks";
 import { IDLE_DELAY, interrupted, save } from "./land-daemon";
 

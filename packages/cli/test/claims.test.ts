@@ -5,8 +5,8 @@ import { held, landedComment, landedHeads, landedMarker, QUEUE_APP } from "@kixe
 import { GitHub, type GitHubDependencies, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { permission } from "@kixel-ai/quest-github/permission";
+import { destination } from "@kixel-ai/quest-local/pr/claims";
 import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
-import { destination } from "../src/pr/claims";
 import { skipped } from "../src/pr/start";
 
 const upstream = { owner: "example", repo: "project" };

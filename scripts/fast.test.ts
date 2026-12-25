@@ -10,8 +10,8 @@ const bunTest = (...files: string[]) => ["bun", "test", "--timeout", "300000", .
 const BOUNDARIES = "scripts/boundaries.test.ts";
 
 test("a source runs the test of its name, and a test itself", () => {
-	const source = "packages/core/src/manifest.ts";
-	const own = "packages/core/test/manifest.test.ts";
+	const source = "packages/manifest/src/manifest.ts";
+	const own = "packages/manifest/test/manifest.test.ts";
 	const script = "scripts/nightly/batch.ts";
 	expect(plan([source, own, script], exists)).toEqual({
 		commands: [biome(source, own, script), TSC, bunTest(BOUNDARIES, own, "scripts/nightly/batch.test.ts")],

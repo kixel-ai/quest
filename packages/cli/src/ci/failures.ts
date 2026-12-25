@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { git } from "../sys/git";
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
 import { gateDirectory } from "./gate-directory";
 

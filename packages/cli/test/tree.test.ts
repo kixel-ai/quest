@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { basename } from "node:path";
 
-import { collect } from "../src/quest/tree";
+import { collect } from "@kixel-ai/quest-local/quest/tree";
 import { ONE, Tree, TWO } from "./fixture";
 
 const tree = Tree.baseline;

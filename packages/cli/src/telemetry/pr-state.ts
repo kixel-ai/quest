@@ -1,5 +1,6 @@
 // The client of `POST /ingest/pr-state`: what Kixel Quest knows of PRs' holds, writers, and reviews.
 
+import { INGEST_URL, ingestTarget, requireIngest } from "@kixel-ai/quest-local/sys/ingest-target";
 import {
 	PR_STATE,
 	PR_STATE_REFS,
@@ -10,7 +11,6 @@ import {
 	type PullWriterState,
 	parsePrStateResponse,
 } from "@kixel-ai/quest-protocol/pr-state";
-import { INGEST_URL, ingestTarget, requireIngest } from "./tokens";
 
 const TIMEOUT = 30_000;
 

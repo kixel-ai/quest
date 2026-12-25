@@ -11,9 +11,9 @@ import { join } from "node:path";
 
 import { branchQuest, type Doc, isQuest, parse } from "@kixel-ai/quest-core/doc";
 import { issueOwners, issueReferences } from "@kixel-ai/quest-core/issues";
-import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { check, type Finding } from "@kixel-ai/quest-core/rules";
-import { manifestProblems, type RootFile } from "../ci/test";
+import { MANIFEST_FILE } from "@kixel-ai/quest-manifest/manifest";
+import { manifestProblems, type RootFile } from "@kixel-ai/quest-manifest/root";
 import { type CommittedSource, committedSources, hasQuests } from "../quest/tree";
 import { git } from "../sys/git";
 import { conflicted } from "./land";

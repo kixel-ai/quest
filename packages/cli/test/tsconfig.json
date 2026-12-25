@@ -21,6 +21,18 @@
 			"path": "../../github/test"
 		},
 		{
+			"path": "../../local"
+		},
+		{
+			"path": "../../local/test"
+		},
+		{
+			"path": "../../manifest"
+		},
+		{
+			"path": "../../manifest/test"
+		},
+		{
 			"path": "../../protocol"
 		},
 		{

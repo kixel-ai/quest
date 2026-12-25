@@ -11,12 +11,12 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { gitHubDependencies } from "../../packages/cli/src/pr/github";
 import { readWaits } from "../../packages/cli/src/pr/waits";
-import { lockFile } from "../../packages/cli/src/sys/lock";
 import { withPassLock } from "../../packages/cli/src/telemetry/flush";
 import { BACKOFF_START, background, parseInstant, type SendDependencies } from "../../packages/cli/src/telemetry/send";
 import { pricingKey, runTokenMax } from "../../packages/cli/src/telemetry/sessions";
+import { gitHubDependencies } from "../../packages/local/src/pr/github";
+import { lockFile } from "../../packages/local/src/sys/lock";
 import { repriceIncomplete } from "./reprice";
 import { resendLines, resendMissing } from "./resend";
 

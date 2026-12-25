@@ -1,7 +1,7 @@
 // Codex's hooks.
 
+import { git } from "@kixel-ai/quest-local/sys/git";
 import { reachBranch } from "../../review/routing";
-import { git } from "../../sys/git";
 import { type RouteOptions, routeCommand, routeOptions, saveRoute } from "../../telemetry/route-command";
 import { questRoot } from "../rules";
 import { CONTEXT_LIMIT, SESSION } from "./shared";

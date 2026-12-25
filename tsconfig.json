@@ -40,6 +40,18 @@
 			"path": "packages/github/test"
 		},
 		{
+			"path": "packages/manifest"
+		},
+		{
+			"path": "packages/manifest/test"
+		},
+		{
+			"path": "packages/local"
+		},
+		{
+			"path": "packages/local/test"
+		},
+		{
 			"path": "packages/cli"
 		},
 		{

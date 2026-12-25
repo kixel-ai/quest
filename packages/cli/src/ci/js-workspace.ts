@@ -2,8 +2,8 @@
 // cross-tree files, and `bun.lock` packages its tests read.
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
 import { matches } from "@kixel-ai/quest-core/paths";
+import type { ManifestTask } from "@kixel-ai/quest-manifest/manifest";
 import { isNpmPackageName } from "@kixel-ai/quest-protocol/unit-name";
 import { isTestEntry, type WorkspaceMember } from "./task-cache";
 

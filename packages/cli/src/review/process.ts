@@ -2,7 +2,13 @@
 
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "../sys/program";
+import {
+	directProgram,
+	programEnvironment,
+	requireProgram,
+	signalProcess,
+	spawnPiped,
+} from "@kixel-ai/quest-local/sys/program";
 import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewInputError } from "./errors";
 import { agentDirectory, boundedLines, LINE_LIMIT, type ReviewHarness } from "./harness";

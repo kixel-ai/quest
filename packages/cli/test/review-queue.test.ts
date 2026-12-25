@@ -3,9 +3,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import { digest } from "@kixel-ai/quest-local/sys/user-config";
 import { flushReviews, queueMerge } from "../src/review/queue";
-import { digest } from "../src/sys/user-config";
 import { tempDir } from "./fixture";
 
 const ORIGIN = "https://kixel.example";

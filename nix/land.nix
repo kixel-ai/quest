@@ -12,7 +12,8 @@
 let
   workspaces = [
     ../packages/land
-    ../packages/cli
+    ../packages/local
+    ../packages/manifest
     ../packages/core
     ../packages/github
     ../packages/protocol
@@ -28,9 +29,10 @@ stdenvNoCC.mkDerivation {
       ../tsconfig.json
       ../packages/land/src
       ../packages/land/package.json
-      ../packages/cli/assets
-      ../packages/cli/package.json
-      ../packages/cli/src
+      ../packages/local/package.json
+      ../packages/local/src
+      ../packages/manifest/package.json
+      ../packages/manifest/src
       ../packages/core/package.json
       ../packages/core/src
       ../packages/github/package.json

@@ -15,10 +15,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Repository } from "@kixel-ai/quest-core/forge";
-import { isGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import { changesCodeowners, protectedReason } from "@kixel-ai/quest-core/paths";
 import type { BaseMergeReaches, GitHubReadDependencies } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+import { isGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-manifest/manifest";
 import { resolveFile } from "../quest/resolve";
 import { discoveryEnv, GitInterrupted, git } from "../sys/git";
 

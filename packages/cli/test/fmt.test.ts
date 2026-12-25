@@ -4,10 +4,9 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import { nativeOs } from "@kixel-ai/quest-manifest/root";
 import { fmt } from "../src/ci/fmt";
 import { nixSystem } from "../src/ci/task-cache";
-import { nativeOs } from "../src/ci/test";
 import { argumentBoundary } from "../src/commands/arguments";
 import { initRepository, tempDir } from "./fixture";
 

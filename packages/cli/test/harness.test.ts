@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+	batchArgument,
+	programCommand,
+	programEnvironment,
+	signalProcess,
+	which,
+} from "@kixel-ai/quest-local/sys/program";
 import { boundedLines, strippedEnvironment } from "../src/review/harness";
-import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../src/sys/program";
 import { tempDir } from "./fixture";
 
 const windows = process.platform === "win32";

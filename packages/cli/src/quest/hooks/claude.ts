@@ -2,7 +2,7 @@
 
 import { join } from "node:path";
 import { simpleCommands } from "@kixel-ai/quest-core/command";
-import { programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
+import { programName, questCommand, shellScript, unwrap } from "@kixel-ai/quest-manifest/wrappers";
 import { home, PACKS_HOOK_COMMAND, SESSION } from "./shared";
 import type { HookEntry, HookInput } from "./types";
 

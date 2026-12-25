@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:f
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { digest } from "@kixel-ai/quest-local/sys/user-config";
 import dated from "../../assets/prices/dated.json";
-import { digest } from "../sys/user-config";
 
 type Catalog = Record<string, { models: Record<string, { cost?: object }> }>;
 

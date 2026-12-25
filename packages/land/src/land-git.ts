@@ -1,10 +1,10 @@
 // The queue's Git: every command runs trusted, and credentials belong only to these subprocesses, never to repository
 // configuration or child trees.
 
-import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
-import { type GitOptions, type GitResult, git as run } from "@kixel-ai/quest-cli/sys/git";
 import { GitHubOutage } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
+import type { RemoteRead } from "@kixel-ai/quest-local/pr/land";
+import { type GitOptions, type GitResult, git as run } from "@kixel-ai/quest-local/sys/git";
 
 type TrustedOptions = Pick<GitOptions, "input" | "env">;
 

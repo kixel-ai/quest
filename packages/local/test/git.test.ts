@@ -4,8 +4,9 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import { discoveryEnv, GitError, git } from "../src/sys/git";
-import { initRepository, tempDir } from "./fixture";
+import { initRepository } from "./repository";
 
 afterEach(unstubAllEnvs);
 

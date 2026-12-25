@@ -6,15 +6,16 @@ import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from "nod
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { HeldPull, HoldEnd, HoldEnds } from "@kixel-ai/quest-core/hold";
+import { ingestTarget } from "@kixel-ai/quest-local/sys/ingest-target";
+import { digest, type Target, writeObject } from "@kixel-ai/quest-local/sys/user-config";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { type HoldOwner, parseHolds } from "@kixel-ai/quest-protocol/ingest/holds";
 import { type HoldState, PR_STATE_REFS } from "@kixel-ai/quest-protocol/pr-state";
 import { type Calling, callingSession } from "../sys/session";
 import { startTime } from "../sys/supervise";
-import { digest, type Target, writeObject } from "../sys/user-config";
 import { type PrStateDependencies, prState } from "../telemetry/pr-state";
 import { refusal, stateDirectory } from "../telemetry/send";
-import { coverage, ingestTarget } from "../telemetry/tokens";
+import { coverage } from "../telemetry/tokens";
 
 /** Whether a process with this ID exists on the host. A reused ID reads as alive. */
 function alive(pid: number): boolean {
