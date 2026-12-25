@@ -1160,9 +1160,7 @@ describe("the review record", () => {
 			});
 		const hidden = await read({ statuses: { [A]: passed(A) }, permissions: { maintainer: 403 } });
 		expect(hidden.warnings).toEqual(
-			none(
-				`cannot read the permission of maintainer, who set the quest review status on ${A}: GitHub GraphQL error: Must have push access`,
-			),
+			none(`cannot read the permission of maintainer, who set the quest review status on ${A}: Must have push access`),
 		);
 		for (const status of [403, 404, 422]) {
 			const unread = await read({ statuses: { [A]: passed(A) }, mergeBase: status });

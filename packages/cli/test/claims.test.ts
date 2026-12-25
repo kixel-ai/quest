@@ -5,7 +5,7 @@ import { landedComment, landedHeads, landedMarker, QUEUE_APP } from "@kixel-ai/q
 import type { ObjectValue } from "@kixel-ai/quest-github/client";
 import { QUEUE_CHECK } from "@kixel-ai/quest-github/land";
 import { permission } from "@kixel-ai/quest-github/permission";
-import { collaborator, collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
+import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import { destination } from "../src/pr/claims";
 import { skipped } from "../src/pr/start";
 
@@ -118,7 +118,7 @@ test("held reads no branches the caller already passed", async () => {
 	expect(requested.some((path) => path.includes("matching-refs"))).toBe(false);
 });
 
-test("any GraphQL collaborator miss falls back to REST, including empty non-truncated results", async () => {
+test("permission reads REST collaborator permissions directly without GraphQL", async () => {
 	const paths: string[] = [];
 	const rest: Record<string, string | number> = {
 		owner: "admin",
@@ -134,27 +134,15 @@ test("any GraphQL collaborator miss falls back to REST, including empty non-trun
 		now: () => 0,
 		sleep: async () => {},
 		warn: () => {},
-		fetch: async (input, init) => {
+		fetch: async (input) => {
 			const path = new URL(String(input)).pathname;
 			paths.push(path);
 			const direct = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
 			if (direct) return collaboratorPermission(rest[decodeURIComponent(direct[1]!)]);
-			const { login } = JSON.parse(String(init?.body)).variables;
-			const edges =
-				login === "direct"
-					? [{ node: { login: "DIRECT" }, permission: "MAINTAIN" }]
-					: login === "reader"
-						? [{ node: { login: "READER-OTHER" }, permission: "ADMIN" }]
-						: [];
-			return Response.json({
-				data: { repository: { collaborators: { edges, pageInfo: { hasNextPage: false } } } },
-			});
+			throw new Error(`unexpected request ${path}`);
 		},
 	});
-	// A GraphQL hit resolves without touching REST.
-	expect(await permission(github, upstream, "direct")).toEqual({ kind: "write" });
-	// Repo-scoped App tokens without org `members: read` get an empty non-truncated list for org owners/team members;
-	// every miss falls back to REST to distinguish writers, readers, non-collaborators, and refusals.
+	// Permission reads go straight to REST (ETag-cached, zero GraphQL points, and sees org owners on repo-scoped App tokens).
 	expect(await permission(github, upstream, "owner")).toEqual({ kind: "write" });
 	expect(await permission(github, upstream, "writer")).toEqual({ kind: "write" });
 	expect(await permission(github, upstream, "maintainer")).toEqual({ kind: "write" });
@@ -162,18 +150,11 @@ test("any GraphQL collaborator miss falls back to REST, including empty non-trun
 	expect(await permission(github, upstream, "gone")).toEqual({ kind: "no-write", role: "no" });
 	expect(await permission(github, upstream, "hidden")).toEqual({ unreadable: "Must have push access" });
 	expect(paths).toEqual([
-		"/graphql",
-		"/graphql",
 		"/repos/example/project/collaborators/owner/permission",
-		"/graphql",
 		"/repos/example/project/collaborators/writer/permission",
-		"/graphql",
 		"/repos/example/project/collaborators/maintainer/permission",
-		"/graphql",
 		"/repos/example/project/collaborators/reader/permission",
-		"/graphql",
 		"/repos/example/project/collaborators/gone/permission",
-		"/graphql",
 		"/repos/example/project/collaborators/hidden/permission",
 	]);
 });
@@ -186,26 +167,26 @@ test("held names a claim's author as a contributor only when GitHub says they ca
 		now: () => 0,
 		sleep: async () => undefined,
 		warn: () => undefined,
-		fetch: async (input, init) => {
+		fetch: async (input) => {
 			const url = new URL(String(input));
 			requested.push(url.pathname);
 			if (url.pathname.endsWith("/git/matching-refs/heads/quest/")) return Response.json([]);
 			if (url.pathname === "/graphql") {
-				const { login } = JSON.parse(String(init?.body)).variables;
-				if (login === undefined)
-					return result({
-						pullRequests: page(
-							["writer", "reader", "reader", "gone", "hidden", null].map((name, n) => ({
-								...pull(n + 1, `quest/m0/q${n + 1}`, "2026-10-21T12:00:00Z"),
-								author: name === null ? null : { login: name },
-							})),
-						),
-					});
-				requested.push(login);
-				return collaborator(login, permission[login]);
+				return result({
+					pullRequests: page(
+						["writer", "reader", "reader", "gone", "hidden", null].map((name, n) => ({
+							...pull(n + 1, `quest/m0/q${n + 1}`, "2026-10-21T12:00:00Z"),
+							author: name === null ? null : { login: name },
+						})),
+					),
+				});
 			}
 			const rest = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
-			if (rest) return collaboratorPermission(permission[decodeURIComponent(rest[1]!)]);
+			if (rest) {
+				const login = decodeURIComponent(rest[1]!);
+				requested.push(login);
+				return collaboratorPermission(permission[login]);
+			}
 			return Response.json([]);
 		},
 	};

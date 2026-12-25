@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { Repository } from "@kixel-ai/quest-core";
-import type { GitHub } from "../src/client";
+import { type GitHub, GitHubReader } from "../src/client";
+import { openPullFiles } from "../src/files";
 import { bodyFindings, readActivity } from "../src/online-review";
 import { points } from "../src/points";
 import { readSignals } from "../src/signals";
+import { pullRequestStatus, pullRequestStatuses } from "../src/status";
 
 const HEAD = "h".repeat(40);
 const bot = (login: string) => ({ __typename: "Bot", login });
@@ -140,9 +142,64 @@ test("readSignals batches requiredPosters across 10 PRs into 1 GraphQL point", a
 	const repository = { owner: "acme", repo: "proj" } as Repository;
 	const result = await readSignals(client, repository, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 	expect(queries).toHaveLength(2);
+	expect(queries[0]!.query).toContain("reviewThreads(first: 10)");
+	expect(points(JSON.stringify(queries[0]))).toBe(1);
 	expect(points(JSON.stringify(queries[1]))).toBe(1);
 	expect(result.get(1)!.signals).toHaveLength(1);
 	expect(result.get(2)!.signals).toHaveLength(0);
+});
+
+test("readActivity uses 100-thread pages for single-PR reads and follow-up pages at 1 GraphQL point", async () => {
+	const page = (nodes: object[], next = false) => ({
+		pageInfo: { hasNextPage: next, endCursor: next ? "c1" : null },
+		nodes,
+	});
+	const queries: { query: string; variables: Record<string, unknown> }[] = [];
+	const client = {
+		graphql: async (query: string, variables: Record<string, unknown>) => {
+			queries.push({ query, variables });
+			if (query.includes("$reviewThreads")) {
+				return {
+					repository: {
+						pullRequest: {
+							headRefOid: HEAD,
+							reviewThreads: page([]),
+						},
+					},
+				};
+			}
+			const numbers = [...query.matchAll(/\bp(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
+			return {
+				repository: Object.fromEntries(
+					numbers.map((n) => [
+						`p${n}`,
+						{
+							headRefOid: HEAD,
+							commits: { nodes: [{ commit: { oid: HEAD, committedDate: "2026-11-10T17:00:00Z" } }] },
+							reviews: page([]),
+							reviewThreads: page([], n === 1),
+							comments: page([]),
+						},
+					]),
+				),
+			};
+		},
+	} as unknown as GitHub;
+	const repository = { owner: "acme", repo: "proj" } as Repository;
+	await readActivity(client, repository, [1]);
+	expect(queries).toHaveLength(2);
+	expect(queries[0]!.query).toContain("reviewThreads(first: 100)");
+	expect(points(JSON.stringify(queries[0]))).toBe(1);
+	expect(queries[1]!.query).toContain("reviewThreads(first: 100, after: $reviewThreads)");
+	expect(points(JSON.stringify(queries[1]))).toBe(1);
+
+	queries.length = 0;
+	await readActivity(client, repository, [1, 2]);
+	expect(queries).toHaveLength(2);
+	expect(queries[0]!.query).toContain("reviewThreads(first: 10)");
+	expect(points(JSON.stringify(queries[0]))).toBe(1);
+	expect(queries[1]!.query).toContain("reviewThreads(first: 100, after: $reviewThreads)");
+	expect(points(JSON.stringify(queries[1]))).toBe(1);
 });
 
 test("a head pushed while a long thread's later comments are read marks the read moved", async () => {
@@ -185,4 +242,65 @@ test("a head pushed while a long thread's later comments are read marks the read
 	};
 	expect(await read(false)).toBeUndefined();
 	expect(await read(true)).toBe(true);
+});
+
+test("OpenFiles and PullStates stay within bounded GraphQL point budgets", async () => {
+	const repository = { owner: "acme", repo: "proj" } as Repository;
+	const seen: { op: string; cost: number }[] = [];
+	const record = (body: string) => {
+		const { query } = JSON.parse(body) as { query: string };
+		const op = /^\s*query\s+(\w+)/.exec(query)?.[1] ?? "anon";
+		seen.push({ op, cost: points(body) });
+		return op;
+	};
+	const reader = new GitHubReader({
+		readToken: "token",
+		quota: "fail",
+		now: () => 0,
+		sleep: async () => {},
+		warn: () => {},
+		fetch: async (_input, init) => {
+			record(String(init?.body));
+			return Response.json({
+				data: {
+					repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+				},
+			});
+		},
+	});
+	expect(await openPullFiles(reader, repository)).toEqual([]);
+	expect(seen).toEqual([{ op: "OpenFiles", cost: 1 }]);
+
+	const batchSeen: { op: string; cost: number; query: string }[] = [];
+	const pulls = Array.from({ length: 10 }, (_, i) => ({ ...repository, number: i + 1 }));
+	const capture = (into: { op: string; cost: number; query: string }[]) => ({
+		readToken: "token",
+		quota: "fail" as const,
+		now: () => 0,
+		sleep: async () => {},
+		warn: () => {},
+		fetch: async (_input: string | URL | Request, init?: RequestInit) => {
+			const body = String(init?.body);
+			const { query } = JSON.parse(body) as { query: string };
+			const op = /^\s*query\s+(\w+)/.exec(query)?.[1] ?? "anon";
+			into.push({ op, cost: points(body), query });
+			return Response.json({ data: { repository: null } });
+		},
+	});
+	await expect(pullRequestStatuses(pulls, capture(batchSeen))).rejects.toThrow("cannot read acme/proj");
+	expect(batchSeen.map(({ op, cost }) => ({ op, cost }))).toEqual([{ op: "PullStates", cost: 3 }]);
+	expect(batchSeen[0]!.query).toContain("reviews(first: 10)");
+	expect(batchSeen[0]!.query).toContain("reviewThreads(first: 10)");
+
+	const singleBatchSeen: { op: string; cost: number; query: string }[] = [];
+	await expect(pullRequestStatuses([pulls[0]!], capture(singleBatchSeen))).rejects.toThrow("cannot read acme/proj");
+	expect(singleBatchSeen.map(({ op, cost }) => ({ op, cost }))).toEqual([{ op: "PullStates", cost: 1 }]);
+	expect(singleBatchSeen[0]!.query).toContain("reviews(first: 40)");
+	expect(singleBatchSeen[0]!.query).toContain("reviewThreads(first: 40)");
+
+	const singlePagedSeen: { op: string; cost: number; query: string }[] = [];
+	await expect(pullRequestStatus(pulls[0]!, capture(singlePagedSeen))).rejects.toThrow("cannot read acme/proj");
+	expect(singlePagedSeen.map(({ op, cost }) => ({ op, cost }))).toEqual([{ op: "anon", cost: 1 }]);
+	expect(singlePagedSeen[0]!.query).toContain("reviews(first: 40, after: $reviews)");
+	expect(singlePagedSeen[0]!.query).toContain("reviewThreads(first: 40, after: $threads)");
 });

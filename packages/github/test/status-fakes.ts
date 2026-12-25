@@ -1,6 +1,6 @@
 // A fake GitHub for `quest status`: recorded GraphQL answers and the REST reads around them.
 import { expect } from "bun:test";
-import { collaborator, collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
+import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import type { GitHubReadDependencies } from "../src/client";
 import { reviewTarget } from "../src/review-trust";
 
@@ -212,8 +212,12 @@ export function setup(
 				if (diff === undefined) throw new Error("unexpected compare request");
 				return typeof diff === "number" ? Response.json({ message: "No diff" }, { status: diff }) : new Response(diff);
 			}
-			if (/^\/repos\/example\/project\/collaborators\/[^/]+\/permission$/.test(path.pathname))
-				return collaboratorPermission(404);
+			const collaboratorMatch = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(path.pathname);
+			if (collaboratorMatch) {
+				const login = decodeURIComponent(collaboratorMatch[1]!);
+				permissionRequests.push(login);
+				return collaboratorPermission((options.permissions ?? { maintainer: "admin" })[login]);
+			}
 			if (path.pathname !== "/graphql") {
 				expect(path.pathname).toBe("/repos/example/project/issues/1/events");
 				eventRequests.push(String(url));
@@ -222,11 +226,6 @@ export function setup(
 				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
 			}
 			const request = JSON.parse(String(init?.body));
-			if (request.query.includes("collaborators(")) {
-				const { login } = request.variables;
-				permissionRequests.push(login);
-				return collaborator(login, (options.permissions ?? { maintainer: "admin" })[login]);
-			}
 			// A batch reads every PR's first page of state at once, as the next state read would.
 			if (request.query.includes("query PullStates(")) {
 				queries.push(request.variables);

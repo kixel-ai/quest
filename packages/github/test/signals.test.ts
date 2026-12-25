@@ -1,5 +1,5 @@
 import { expect, describe as group, test } from "bun:test";
-import { collaborator, collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
+import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import { GitHubReader } from "../src/client";
 import type { Activity } from "../src/online-review";
 import { authorOf, canPush, readSignals, signals, tookOver } from "../src/signals";
@@ -270,16 +270,8 @@ group("signals", () => {
 group("canPush and writersOf", () => {
 	const repo = { owner: "acme", repo: "proj" };
 
-	/**
-	 * Fake GitHub mimicking a repo-scoped GitHub App token without org `members: read`:
-	 * GraphQL `collaborators` only sees `graphql` entries (returning empty edges otherwise) and
-	 * REST `/collaborators/{login}/permission` answers from `rest` (or 404).
-	 */
-	function fakeGitHub(options: {
-		graphql?: Record<string, string | number>;
-		rest?: Record<string, string | number>;
-		pull?: Partial<Activity>;
-	}) {
+	/** Fake GitHub whose REST `/collaborators/{login}/permission` answers from `rest` (or 404). */
+	function fakeGitHub(options: { rest?: Record<string, string | number>; pull?: Partial<Activity> }) {
 		const calls: string[] = [];
 		const client = new GitHubReader({
 			readToken: "token",
@@ -296,11 +288,6 @@ group("canPush and writersOf", () => {
 					return collaboratorPermission(options.rest?.[name]);
 				}
 				const body = JSON.parse(String(init?.body));
-				if (String(body.query).includes("collaborators(")) {
-					const name = String(body.variables.login);
-					calls.push(`gql:${name}`);
-					return collaborator(name, options.graphql?.[name]);
-				}
 				if (String(body.query).includes("p1: pullRequest(number: 1)")) {
 					const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
 					return Response.json({
@@ -325,7 +312,7 @@ group("canPush and writersOf", () => {
 		return { client, calls };
 	}
 
-	test("checks collaborator permission for CONTRIBUTOR and NONE, handling repo-scoped App REST fallback", async () => {
+	test("checks collaborator permission for CONTRIBUTOR and NONE via direct REST permission checks", async () => {
 		const { client, calls } = fakeGitHub({
 			rest: { owner: "admin", writer: "write", reader: "read", hidden: 403, broken: 500 },
 		});
@@ -354,25 +341,15 @@ group("canPush and writersOf", () => {
 			canPush(client, repo, { login: "hidden", bot: false, association: "COLLABORATOR" }, "contributor"),
 		).rejects.toThrow("cannot read the permission of hidden");
 		expect(calls).toEqual([
-			"gql:owner",
 			"rest:owner",
-			"gql:writer",
 			"rest:writer",
-			"gql:reader",
 			"rest:reader",
-			"gql:stranger",
 			"rest:stranger",
-			"gql:hidden",
 			"rest:hidden",
-			"gql:hidden",
 			"rest:hidden",
-			"gql:hidden",
 			"rest:hidden",
-			"gql:hidden",
 			"rest:hidden",
-			"gql:hidden",
 			"rest:hidden",
-			"gql:hidden",
 			"rest:hidden",
 		]);
 		await expect(
@@ -421,7 +398,7 @@ group("canPush and writersOf", () => {
 				head: { repo: null },
 			}),
 		).toEqual({ login: "ghost", bot: false, writer: false, body: "", inBase: false });
-		expect(calls).toEqual(["gql:kixelated", "rest:kixelated", "gql:outside", "rest:outside"]);
+		expect(calls).toEqual(["rest:kixelated", "rest:outside"]);
 	});
 
 	test("readSignals and tookOver recognize org-owner decisions masked as CONTRIBUTOR and deduplicate per login", async () => {
@@ -472,13 +449,13 @@ group("canPush and writersOf", () => {
 			},
 		]);
 		// kixelated appeared with CONTRIBUTOR and NONE -> queried once; direct-owner had OWNER -> never queried.
-		expect(calls).toEqual(["gql:kixelated", "rest:kixelated", "gql:reader", "rest:reader"]);
+		expect(calls).toEqual(["rest:kixelated", "rest:reader"]);
 		expect(await tookOver(client, repo, 1)).toBe(true);
 	});
 
 	test("landing readSignals throws on unreadable permissions, while contributor mode keeps NONE from shadowing MEMBER", async () => {
 		const outsideOnly = fakeGitHub({
-			graphql: { outsider: 403 },
+			rest: { outsider: 403 },
 			pull: {
 				comments: [
 					{
@@ -502,7 +479,7 @@ group("canPush and writersOf", () => {
 
 		// Even in contributor mode, a NONE review before a MEMBER decision for the same login must not shadow MEMBER.
 		const mixed = fakeGitHub({
-			graphql: { maintainer: 403 },
+			rest: { maintainer: 403 },
 			pull: {
 				reviews: [
 					{

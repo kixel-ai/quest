@@ -25,7 +25,7 @@ import {
 	tempDir,
 } from "@kixel-ai/quest-cli/test/fixture";
 import { GitHub, type GitHubDependencies, memoryResponseCache } from "@kixel-ai/quest-github/client";
-import { collaborator } from "@kixel-ai/quest-test-support/collaborator";
+import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import {
 	ACTIVE_MAX_DELAY,
@@ -313,10 +313,13 @@ function deps(world: World): GitHubDependencies {
 					headers: { Location: `https://storage.test/${artifact.id}` },
 				});
 			}
+			const permissionMatch = /^\/repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(path);
+			if (permissionMatch) {
+				const login = decodeURIComponent(permissionMatch[1]!);
+				return collaboratorPermission(login === "maintainer" ? "admin" : "read");
+			}
 			if (path === "/graphql") {
 				const { query, variables } = JSON.parse(String(init?.body));
-				if (query.includes("collaborators("))
-					return collaborator(variables.login, variables.login === "maintainer" ? "admin" : "read");
 				if (query.includes("viewer")) return Response.json({ data: { viewer: { login: `${APP}[bot]` } } });
 				if (query.includes("defaultBranchRef"))
 					return Response.json({ data: { repository: { defaultBranchRef: { name: "main" } } } });

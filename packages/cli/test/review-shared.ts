@@ -1,4 +1,4 @@
-import { collaborator } from "@kixel-ai/quest-test-support/collaborator";
+import { collaboratorPermission } from "@kixel-ai/quest-test-support/collaborator";
 
 // Helpers the review test files share; review.test.ts and review-*.test.ts are one suite split so
 // `bun test --parallel` runs its files in separate workers.
@@ -252,11 +252,14 @@ export function onGitHub(
 					.filter((status) => status.sha === statusList[2])
 					.reverse(),
 			);
+		const permissionMatch = /^\/repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
+		if (permissionMatch) {
+			const login = decodeURIComponent(permissionMatch[1]!);
+			return collaboratorPermission(writes.permissions[login] ?? 403);
+		}
 		// The land gate's reads: each commit's newest `quest review` status, set by `setter`.
 		if (url.pathname === "/graphql") {
 			const { query, variables } = JSON.parse(String(init?.body));
-			if (query.includes("collaborators("))
-				return collaborator(variables.login, writes.permissions[variables.login] ?? 403);
 			if (query.includes("query ReviewPreflight(")) {
 				const { owner: login, number, pull, branch } = variables;
 				const data = info(login, fork && login === "acme" ? "upstream" : null);

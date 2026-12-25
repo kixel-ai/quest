@@ -11,8 +11,8 @@ export const CHUNK = 20;
 /** How {@link eachPull} reads: the query's name, each PR's selection, the fragments they use, and PRs per query. */
 export interface Batch {
 	operation: string;
-	/** The selection on a `PullRequest`, given its number for fields that take it. */
-	select: (number: number) => string;
+	/** The selection on a `PullRequest`, given its number and how many PRs share the query. */
+	select: (number: number, count: number) => string;
 	fragments?: string;
 	chunk?: number;
 }
@@ -38,7 +38,9 @@ export async function eachPull(github: GitHubReader, pulls: PullRequest[], batch
 		const all = [...numbers];
 		for (let start = 0; start < all.length; start += size) {
 			const chunk = all.slice(start, start + size);
-			const fields = chunk.map((number) => `p${number}: pullRequest(number: ${number}) ${batch.select(number)}`);
+			const fields = chunk.map(
+				(number) => `p${number}: pullRequest(number: ${number}) ${batch.select(number, chunk.length)}`,
+			);
 			const data = await github.graphql(
 				`query ${batch.operation}($owner: String!, $repo: String!) {
 	repository(owner: $owner, name: $repo) { ${fields.join("\n")} }

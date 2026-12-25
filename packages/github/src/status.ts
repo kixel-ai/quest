@@ -29,7 +29,7 @@ import {
 	workflowKey,
 } from "./client";
 import { abandoned, ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
-import { IDLE_FIELDS, idleSince } from "./idle";
+import { IDLE_COMMIT, IDLE_WORK, idleSince } from "./idle";
 import { EJECTED, LAND_CHECK } from "./land";
 import { login } from "./online-review";
 import {
@@ -53,10 +53,12 @@ export const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FR
 
 /**
  * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
- * read in full is skipped; otherwise each reads its first page.
+ * read in full is skipped; otherwise each reads its first page. Multi-PR unpaged batches ask for 10 reviews and
+ * threads per PR; single-PR reads and paged follow-ups ask for 40 (87 connection requests, still 1 GraphQL point).
  */
-function stateOf(number: string, paged: boolean): string {
+function stateOf(number: string, paged: boolean, batched = false): string {
 	const page = (cursor: string, more: string) => (paged ? `, after: $${cursor}) @include(if: $${more})` : ")");
+	const limit = !paged && batched ? 10 : 40;
 	return `{
 	url body author { __typename login } authorAssociation baseRefName baseRefOid state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
 	baseRepository { id databaseId nameWithOwner }
@@ -64,9 +66,9 @@ function stateOf(number: string, paged: boolean): string {
 	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
 	mergeQueueEntry { state position enqueuedAt }
 	${LANDING_TIMELINE}
-	${IDLE_FIELDS}
+	${IDLE_WORK}
 	reactions(last: 100) { nodes { ...reaction } }
-	commits(last: 1) { nodes { commit { oid statusCheckRollup { __typename
+	commits(last: 1) { nodes { commit { oid ${IDLE_COMMIT} statusCheckRollup { __typename
 		contexts(first: 100${page("checks", "moreChecks")} {
 			pageInfo { hasNextPage endCursor }
 			nodes {
@@ -79,11 +81,11 @@ function stateOf(number: string, paged: boolean): string {
 			}
 		}
 	} } } }
-	reviews(first: 100${page("reviews", "moreReviews")} {
+	reviews(first: ${limit}${page("reviews", "moreReviews")} {
 		pageInfo { hasNextPage endCursor }
 		nodes { author { __typename login } state submittedAt url commit { oid } reactions(last: 100) { nodes { ...reaction } } }
 	}
-	reviewThreads(first: 100${page("threads", "moreThreads")} {
+	reviewThreads(first: ${limit}${page("threads", "moreThreads")} {
 		pageInfo { hasNextPage endCursor }
 		nodes {
 			id isResolved isOutdated path line originalLine
@@ -103,7 +105,7 @@ const STATUS = `query($owner: String!, $repo: String!, $number: Int!,
 }
 ${REACTION}`;
 
-/** PR states per query, half the default chunk: each asks for up to 100 reviews of 100 reactions. */
+/** PR states per query: multi-PR batches ask for 10 reviews of reactions and 10 review threads (single-PR reads and follow-up pages ask for 40). */
 const STATE_CHUNK = 10;
 
 /** What a repository's base branch requires, as {@link requiredOf} read it for that repository and branch. */
@@ -298,7 +300,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 	const github = new GitHubReader(deps);
 	const states = await eachPull(github, pulls, {
 		operation: "PullStates",
-		select: (number) => stateOf(String(number), false),
+		select: (number, count) => stateOf(String(number), false, count > 1),
 		fragments: REACTION,
 		chunk: STATE_CHUNK,
 	});

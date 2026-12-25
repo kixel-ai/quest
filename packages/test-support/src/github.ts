@@ -3,7 +3,6 @@
 // anything it does not model. Like GitHub, it scopes each installation token
 // to the repositories and permissions it was minted for.
 import { createHash } from "node:crypto";
-import { collaborator } from "./collaborator";
 
 export type User = { id: number; login: string; name: string; email: string };
 /** A comment or review thread reply; a null author is a deleted account. */
@@ -815,7 +814,6 @@ export function fakeGitHub(world: World) {
 			);
 			if (!repo || !scope.repositories.has(`${repo.owner}/${repo.name}`))
 				return json({ errors: [{ type: "NOT_FOUND", message: "Not Found" }] });
-			if (query.includes("collaborators(")) return collaborator(variables.login, roleOf(repo, variables.login) ?? 404);
 			if (query.includes("query ClosedPulls(")) {
 				const nodes = repo.pulls
 					.filter((p) => p.closed && p.branch === variables.branch)

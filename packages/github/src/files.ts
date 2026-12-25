@@ -15,7 +15,7 @@ import { appOf, contextOutcome, latestContexts } from "./checks";
 import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
 import { history, recursiveTree } from "./history";
 import { abandoned, HOLD_FIELDS, heldPull } from "./hold";
-import { IDLE_FIELDS, idleSince } from "./idle";
+import { IDLE_WORK, idleSince } from "./idle";
 import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
 import { attestsLock, REVIEW_CONTEXT } from "./review-trust";
@@ -28,7 +28,7 @@ url changedFiles baseRefName baseRefOid headRefName headRefOid updatedAt mergeab
 autoMergeRequest { enabledAt }
 mergeQueueEntry { id }
 commits(last: 1) {
-	nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } }
+	nodes { commit { oid committedDate status { context(name: "${REVIEW_CONTEXT}") { state description createdAt } }
 		statusCheckRollup { contexts(first: 100) { nodes {
 			__typename
 			... on CheckRun {
@@ -40,7 +40,7 @@ commits(last: 1) {
 	} }
 }
 files(first: 100) { pageInfo { hasNextPage } nodes { path } }
-${IDLE_FIELDS}
+${IDLE_WORK}
 baseRef {
 	refUpdateRule { requiredStatusCheckContexts }
 	rules(first: 100) { nodes { parameters {
@@ -55,9 +55,10 @@ const SNAPSHOT = `query PullSnapshot($owner: String!, $repo: String!, $number: I
 	}
 }`;
 
+// Twelve PRs per page keeps each page to one GraphQL point (1 + 12 * 8 = 97 connection requests).
 const OPEN = `query OpenFiles($owner: String!, $repo: String!, $after: String) {
 	repository(owner: $owner, name: $repo) {
-		pullRequests(states: OPEN, first: 50, after: $after) {
+		pullRequests(states: OPEN, first: 12, after: $after) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
 				${FIELDS}

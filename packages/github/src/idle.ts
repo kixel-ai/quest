@@ -3,8 +3,11 @@ import { isHoldLabel } from "@kixel-ai/quest-core";
 import { array, type ObjectValue, object, string } from "./client";
 import { REVIEW_CONTEXT } from "./review-trust";
 
-/** The `PullRequest` fields {@link idleSince} reads; a query may select the same ones again. */
-export const IDLE_FIELDS = `createdAt updatedAt
+/** The `PullRequest` commit fields {@link idleSince} reads inside `commits(last: 1) { nodes { commit { ... } } }`. */
+export const IDLE_COMMIT = `committedDate status { context(name: "${REVIEW_CONTEXT}") { createdAt } }`;
+
+/** The `PullRequest` timeline and timestamp fields {@link idleSince} reads without duplicating `commits(last: 1)`. */
+export const IDLE_WORK = `createdAt updatedAt
 work: timelineItems(last: 100, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, LABELED_EVENT, UNLABELED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
 	nodes {
 		__typename
@@ -14,8 +17,7 @@ work: timelineItems(last: 100, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, L
 		... on UnlabeledEvent { createdAt label { name } }
 		... on HeadRefForcePushedEvent { createdAt }
 	}
-}
-commits(last: 1) { nodes { commit { committedDate status { context(name: "${REVIEW_CONTEXT}") { createdAt } } } } }`;
+}`;
 
 /** When a timeline event was work: a hold change, a force push, or a person with a role in the repository posting. */
 function workedAt(event: ObjectValue): unknown {
@@ -36,9 +38,10 @@ function workedAt(event: ObjectValue): unknown {
 }
 
 /**
- * When work last happened on `pull`, selected with {@link IDLE_FIELDS}: its opening, latest push, hold change,
- * `quest review` status on the head, or comment or review by a person with a role in the repository. GitHub does not
- * say when a commit was pushed, so its commit date stands in, capped at the PR's last update since its author sets it.
+ * When work last happened on `pull`, selected with {@link IDLE_WORK} and {@link IDLE_COMMIT}: its opening, latest
+ * push, hold change, `quest review` status on the head, or comment or review by a person with a role in the
+ * repository. GitHub does not say when a commit was pushed, so its commit date stands in, capped at the PR's last
+ * update since its author sets it.
  */
 export function idleSince(pull: ObjectValue): string {
 	const updated = string(pull.updatedAt);

@@ -15,7 +15,6 @@ import { join } from "node:path";
 import { type CachedResponse, GitHub, METADATA_TTL, type ResponseCache } from "@kixel-ai/quest-github/client";
 import { history } from "@kixel-ai/quest-github/history";
 import { canPush } from "@kixel-ai/quest-github/signals";
-import { collaborator } from "@kixel-ai/quest-test-support/collaborator";
 import { diskResponseCache } from "../src/sys/response-cache";
 
 const repo = "/repos/example/project";
@@ -293,14 +292,17 @@ describe("TTL", () => {
 		expect(sent).toEqual([null, '"c"']);
 	});
 
-	test("a collaborator permission read bypasses the cache, so a downgrade counts at once", async () => {
+	test("a collaborator permission read revalidates live, so a downgrade counts at once", async () => {
 		const cache = diskResponseCache(directory());
-		const { github, sent } = client(cache, [collaborator("rabbit", "write"), collaborator("rabbit", "read")]);
+		const { github, sent } = client(cache, [
+			json({ permission: "write" }, { etag: '"w"' }),
+			json({ permission: "read" }, { etag: '"r"' }),
+		]);
 		const reviewer = { login: "rabbit", bot: false, association: "COLLABORATOR" };
 		const project = { owner: "example", repo: "project" };
 		expect(await canPush(github, project, reviewer)).toBe(true);
 		expect(await canPush(github, project, reviewer)).toBe(false);
-		expect(sent).toEqual([null, null]);
+		expect(sent).toEqual([null, '"w"']);
 	});
 });
 
