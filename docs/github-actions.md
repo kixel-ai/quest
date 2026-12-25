@@ -213,7 +213,7 @@ Pin shared actions and reusable workflows to a release tag's commit.
   `quest.toml`'s `[repo] cache` lists to the Nix cache.
   See [Publish to the Nix cache](#publish-to-the-nix-cache).
 - `.github/workflows/dependabot-land.yml` requests landing for safe bot PRs.
-  See [Land bot pull requests](pull-requests.md#land-bot-pull-requests).
+  See [Land bot pull requests](pull-requests/bots.md).
 
 ```yaml
 jobs:

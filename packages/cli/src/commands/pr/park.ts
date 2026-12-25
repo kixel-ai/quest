@@ -18,7 +18,7 @@ export function registerPark(cli: Cli, parent: Command): void {
 				"the same draft to finish a run that stopped, or to park a head pushed since.\n\n" +
 				"Refuses a PR that is ready, held, from a fork, or into another base, a draft without a ## Waiting " +
 				"section, and a base whose auto-merge no quest-land watches.\n\n" +
-				`${DOCS}/pull-requests.md#park-a-blocked-draft`,
+				`${DOCS}/pull-requests/park.md`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--quest <path>", "The quest to park it on, when its branch names none on the default branch")

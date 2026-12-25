@@ -23,7 +23,7 @@ export function registerLoop(cli: Cli): void {
 				"state; the session it replaces can then save no more. Take it only when handed over.\n\n" +
 				"Exits 0 when done, 3 when the loop is another session's or there is none to take, 2 for invalid " +
 				"arguments or state, and 1 for other failures.\n\n" +
-				`${DOCS}/pull-requests.md#hand-a-loop-to-a-fresh-session`,
+				`${DOCS}/pull-requests/loop.md`,
 		)
 		.addOption(new Option("--save", "Replace the state with the JSON on stdin").conflicts(["take", "clear"]))
 		.option("--hand-off", "With --save, leave the loop for a fresh session to --take")

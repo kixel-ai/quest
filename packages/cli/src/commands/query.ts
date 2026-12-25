@@ -17,7 +17,7 @@ export function registerQuery(cli: Cli): void {
 				`${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json when ${QUERY_TOKEN} is unset. ` +
 				"Start from the curated v_* views, which --schema lists before the raw tables. Queries stop at 10 " +
 				"seconds or 100,000 rows.\n\n" +
-				`${DOCS}/telemetry.md#querying-telemetry`,
+				`${DOCS}/telemetry/query.md`,
 		)
 		.argument("[sql]", "The SQL statement, or - to read it from stdin")
 		.option("--schema", "Print the tables and views and their columns instead of running SQL")

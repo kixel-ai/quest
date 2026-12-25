@@ -38,7 +38,7 @@ export const OWNERSHIP =
 	"holds (no ## Waiting section). quest status shows the holder's token; releasing a stale hold is the user's choice.\n\n" +
 	FORGE_WRITES +
 	"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.\n\n" +
-	`${DOCS}/pull-requests.md#own-a-pull-request`;
+	`${DOCS}/pull-requests/own.md`;
 
 /** A read command's `--json`, loading the schema of what it prints, which `quest schema` prints. */
 export class JsonOption<T> extends Option {

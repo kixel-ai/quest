@@ -1,0 +1,103 @@
+# Ingest endpoints
+
+A flush checks `GET /ingest/repositories` before pricing sessions with token-max.
+It drops uncovered groups and reports each once. A transient lookup failure
+keeps records queued.
+
+With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
+naming the server and token, a flush posts
+records, incidents, and heartbeats to that server's `/ingest/*`
+with the ingest token, and uploads no transcripts. It posts queued review
+runs to `/ingest/reviews`, and `quest-land` posts queue transitions and
+snapshots to `/ingest/queue` asynchronously. Each post carries the repository's
+GitHub ID and events. The server accepts snapshots only from a sender in
+`QUEST_QUEUE_SENDER`. A snapshot lists eligible and testing PRs on one base.
+The watcher refreshes unchanged and empty queues on its minute cadence so a
+stalled queue can be distinguished from a missing watcher.
+
+The server also takes the session behind each PR hold at `POST /ingest/holds`,
+which `quest start`, `quest iterate`, the session-start hook, and
+`quest records flush` post, for repositories it serves. `v_hold_owners` reads each hold's newest
+owner. Its `gone_at` is when that session's own host found its process gone;
+null means unknown, not alive.
+
+`POST /ingest/pr-state` answers, with the same ingest token, what Kixel Quest
+knows of a batch of PRs. `packages/protocol/src/pr-state.ts` holds both parsers.
+The body has up to 100 refs in each of `holds` (`{repositoryId, number, key}`) and
+`pulls` (`{repositoryId, number}`), and names at least one. The answer's
+`holds`, and `writers` and `progress` (both for `pulls`), each match their refs
+in order. A hold reads `ended` only when its recorded session is gone
+and was posted by the asking token's own person. The server first asks GitHub
+whether that person can push to every repository named. One it does not serve, or
+they cannot push to, refuses the whole batch with HTTP 403, and an unanswered
+check with 503. `quest status` and the commands that take a PR read whether its
+hold ended there, `quest writer` its writers, and `quest review` its
+review level. They need only the ingest token, never the query token.
+
+Each `progress` entry's `replay` is the PR's latest passing review, for another
+host to recognize the same change by. It holds the reviewed `head`, `mergeBase`,
+`baseRef`, and `level`, a `diffDigest` and `rulesDigest`, and the `decisions` and
+`askFirst` gates it recorded. `diffDigest` is the SHA-256 of the raw diff, and
+`rulesDigest` of the review instructions and rules. It comes only from a run on a
+writer's PR that was posted with both digests, `askFirst` (empty when no gate
+tripped), a level, and a review status order, by someone who could push. It is
+null when there is no such run, a later run had open findings, or a maintainer
+ever accepted open findings on the PR, since an acceptance has no order. Review posts to `/ingest/reviews`
+may send `diffDigest`, `rulesDigest`, and `askFirst` on a reviewed run, and a
+carried run takes none of them.
+
+Hosts that read subscription quotas outside `quest` post them to
+`POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`
+of up to 1,500 readings from the last 90 days. Each has `at` (ISO 8601 UTC
+ending in `Z`), `provider` (`codex`, `claude`, or `antigravity`), `pool`
+(`codex`, `claude`, or Antigravity's `gemini` and `antigravity_claude_gpt`),
+an opaque `account` that is stable across hosts, `window` (`five_hour`,
+`seven_day`, or `fable`), and `used_percent`. Each also has `resets_at`,
+`monthly_usd`, and `share_of_weekly` (a `fable` window's fraction of the weekly
+window), which may be null but are always present. An optional `grant_claim`
+(`{"grant", "result", "at"}`) can mark a reading. A malformed reading refuses
+the whole post. Every five-minute tick can be posted as is: ClickHouse's
+`v_subscription_quota` and `v_subscription_cost` views collapse retries and
+hosts that read the same seat.
+
+An alert receiver, the one [`quest land`](../merge-queue.md#alerts) and
+[CI](../github-actions.md#alert-on-ci-failures) alert, posts what it did with each
+alert to `POST /ingest/alerts` with an ingest token, up to 1,000 events from the
+last 30 days at once:
+
+```json
+{"events":[{"id":"ci:acme/app:Nightly:main:1","at":"2026-12-23T10:00:00Z","source":"ci","repository":"acme/app","key":"ci:acme/app:Nightly:main","title":"Nightly failure on acme/app main","action":"received"}]}
+```
+
+- `source`, `key` and `title` are the alert's own: `source` is `ci`, `queue`,
+  `red_suite`, `landing_check`, or `host`. `repository` is its `repo` in lowercase.
+- `id` is the `key`, a colon, and the receiver's own cycle ID. Every event from an
+  alert's first post to its resolution shares one; the failure's next alert after
+  that starts another.
+- `action` is `received` for every alert post taken, followed by what was done with it:
+  `started`, `deduped`, or `followed_up`. Later come `retried`, `pr_opened`, then
+  `resolved_ops` or `pr_merged` once resolved, or `escalated` to a person.
+  `fallback_discord` means the alert was only announced. Post `resolved_ops` once an
+  escalated failure recovers too, or it stays active for 30 days unless its PR closes.
+- `host` (the one the alert is about), `threadId`, `pr` (required by `pr_opened`
+  and `pr_merged`), `model`, `durationMs`, and `reason` are left out when unknown.
+
+A malformed event refuses the whole post, and reposting an event with the same
+`id`, `action` and `at` replaces it. `v_alert_funnel` follows each cycle, and
+`ui_alert_health` sums those opened in the last 1, 7 and 30 days by source and
+repository, its row without either being the total. An alert counts as
+auto-resolved when it was resolved and never escalated. MTTR runs from its first event to its first
+resolution after any escalation.
+
+With the same ingest bearer token, `GET /ingest/repositories` returns
+`{"repositories":["owner/repo", ...]}` with the current lowercase names
+covered by the Kixel Quest App. On every record or review upload, including
+retries, the server checks the repository ID and name and every review
+outcome's round. It stores no rows of a post it refuses, and answers HTTP 422,
+which senders, unlike a 403, do not retry. When the post's
+own repository is outside that coverage or its name and ID disagree, the 422
+refuses it whole. The sender drops the refused group, reports it once, and
+continues with other repositories. When only some review outcomes are on rounds of
+uncovered repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
+and `quest records flush` keeps them queued for retry and posts the run
+again without them.

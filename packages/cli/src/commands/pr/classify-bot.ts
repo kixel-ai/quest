@@ -15,7 +15,7 @@ export function registerClassifyBot(cli: Cli, parent: Command): void {
 				"and print {action} as JSON: request_landing, or writer_handoff with its reason when a maintainer must " +
 				"land it. It hands off commits Dependabot did not make, protected and denied paths, and a base with " +
 				"neither a merge queue nor a required check. Exits 1 for any other author, a fork, a moved head, or an incomplete file list.\n\n" +
-				`${DOCS}/pull-requests.md#land-bot-pull-requests`,
+				`${DOCS}/pull-requests/bots.md`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.requiredOption("--head <sha>", "Judge this full 40-character lowercase head SHA")

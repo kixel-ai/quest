@@ -25,7 +25,7 @@ export function registerWait(cli: Cli): void {
 				"print no cursor, and nothing on timeout.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token (not needed for --decisions). Exits 0 on activity or " +
 				"signal stop, 3 on timeout, 2 for invalid arguments, and 1 for other failures.\n\n" +
-				`${DOCS}/pull-requests.md#wait-for-pull-request-activity`,
+				`${DOCS}/pull-requests/wait.md`,
 		)
 		.argument("[pr...]", PR_ARGUMENT)
 		.option("--land", "Wait for queued or auto-merging PRs to merge, close, or stop landing (batched)")

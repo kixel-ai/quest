@@ -21,7 +21,7 @@ export function registerFlush(cli: Cli, parent: Command): void {
 				"running or started more recently, it says so, leaves the queue for a later flush, and exits 0. " +
 				"Outages stay queued and back off up to six hours; uploads the server rejects are dropped.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 1 when any step failed.\n\n" +
-				`${DOCS}/telemetry.md#session-records`,
+				`${DOCS}/telemetry/flush.md`,
 		)
 		.addOption(
 			new Option(

@@ -16,7 +16,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-review` | Review a PR's branch locally with the models its size seats, then mark it ready for review. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
-| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, placing each with [`quest next --hosts`](pull-requests.md#choose-a-host), placement rules, and remote `quest gate admit --try` (falling back to 1 task/host where SSH cannot probe) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, placing each with [`quest next --hosts`](pull-requests/next.md#choose-a-host), placement rules, and remote `quest gate admit --try` (falling back to 1 task/host where SSH cannot probe) while keeping questions and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, settles an online reviewer's lock once, and holds ready any PR carrying `AFK (unsure)` decisions (which `quest merge --land` refuses) for `quest-back`. It waits for you on decisions a review flagged, `--accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
 | `quest-back` | End `quest-afk`, relitigate `AFK (unsure)` decisions on held ready PRs, list confident `AFK:` merges for spot-checks, settle queued blockers, and resume interactive mode. |
@@ -82,7 +82,7 @@ overrides) from the project root down to the directory it starts in. A new sessi
 `SubagentStart` also keep the GitHub repositories the checkout's origin
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
-[record](telemetry.md#session-records) still names its repository and PR once the checkout
+[record](telemetry/session-records.md) still names its repository and PR once the checkout
 is deleted. Codex transcripts name only the branch a session started on, and
 token-max names no branch for an Antigravity conversation, so Codex's `Stop` and
 `SubagentStop` hooks and Antigravity's `Stop` hook also note there each branch a
@@ -91,7 +91,7 @@ turn ends on in the hook's checkout, and
 (only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
 `CLAUDE_CODE_SESSION_ID`). The record sender matches those branches to PRs too.
 A `compact` start also counts the session's compaction. If the session owns the
-clone's [saved loop](pull-requests.md#hand-a-loop-to-a-fresh-session), its start
+clone's [saved loop](pull-requests/loop.md), its start
 then tells it to rotate. After a compaction, or past the loop's time and round
 budget, Claude Code's `Stop` hook shows you the command that continues
 the loop in a fresh session while you attend it and nothing is in flight.
@@ -166,7 +166,7 @@ subagent Claude Code keeps no transcript for is held by every running gate,
 since losing one loses a whole build, but never by another agent's wait. Claude Code lists a command
 only while it runs, so the refusal ends with the command. When a turn,
 subagent, or session ends, Claude Code's, Codex's, and Antigravity's hooks
-queue the session's [record](telemetry.md#session-records) and start a flush.
+queue the session's [record](telemetry/session-records.md) and start a flush.
 Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
 `--claude-session` argument to each `quest records route` or `quest implementer`
 call, in pipelines, lists, and multiline scripts too, and

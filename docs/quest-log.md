@@ -267,7 +267,7 @@ maintainer settles those, by deleting them on the default branch.
 It also refuses a host that does not meet the `## Hosts` of the quest or of an
 epic above it, unless `--force` is passed.
 
-A quest [parked](pull-requests.md#park-a-blocked-draft) by `quest pr park` names
+A quest [parked](pull-requests/park.md) by `quest pr park` names
 its kept commits in a `Parked:` line of its `## Plan`. The claim then builds on
 that commit instead of the base, which may have moved on, so merge the base
 before continuing. Its PR links the parked one, and the `parked/*` branch is
@@ -359,7 +359,7 @@ built from the base passes `--no-stubs`, since that binary's skills would
 reject a PR that removes a skill, and its manifest parser a `quest.toml` in a
 format it predates; with it, `quest.toml` goes unchecked,
 and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
-checks `quest.toml` itself, as [Own a pull request](pull-requests.md#own-a-pull-request) describes.
+checks `quest.toml` itself, as [Own a pull request](pull-requests/own.md) describes.
 
 A link into a submodule that is not checked out, as in a fresh worktree or
 `actions/checkout` by default, resolves at the commit its gitlink pins when a

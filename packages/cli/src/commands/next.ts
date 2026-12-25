@@ -31,7 +31,7 @@ export function registerNext(cli: Cli): void {
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
 				"PRs alone, and exits 1.\n\n" +
-				`${DOCS}/pull-requests.md#plan-the-next-actions`,
+				`${DOCS}/pull-requests/next.md`,
 		)
 		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")

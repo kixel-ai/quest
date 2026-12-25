@@ -17,7 +17,7 @@ On your machine:
 - Claude Code, Codex, or both, logged in. Either one can review an `XS` or `S`
   pull request; [larger and guarded ones](review.md) need both.
 - On Linux, `bwrap` and `socat` on `PATH`, for the
-  [sandbox](review.md#claude-codes-sandbox) of Claude Code reviews.
+  [sandbox](review/sandbox.md#claude-codes-sandbox) of Claude Code reviews.
 
 In the GitHub repository's **Settings → General → Pull Requests**, unless
 GitHub's own merge queue lands your pull requests (`quest-land` still needs

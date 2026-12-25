@@ -18,7 +18,7 @@ export function registerIncident(cli: Cli, parent: Command): void {
 				"before it merges, to close it on its culprit.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when Kixel Quest took it, 2 for invalid " +
 				"arguments, and 1 for other failures, refusal included.\n\n" +
-				`${DOCS}/telemetry.md#session-records`,
+				`${DOCS}/telemetry/incidents.md`,
 		)
 		.addOption(new Option("--found <by>", "Who or what found it").choices(FINDERS).makeOptionMandatory())
 		.option("--pr <number>", "The PR that caused it", positiveInteger("--pr"))

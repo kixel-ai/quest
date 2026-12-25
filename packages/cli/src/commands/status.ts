@@ -20,7 +20,7 @@ export function registerStatus(cli: Cli): void {
 				"the shared 7-day p98 cost and, unless coordinating, their role's 28-day one, and this-session-runaway rotate, which asks this one to hand off to a fresh session.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 for any PR state, 2 for invalid arguments, " +
 				"and 1 for other failures.\n\n" +
-				`${DOCS}/pull-requests.md#read-a-pull-requests-state`,
+				`${DOCS}/pull-requests/status.md`,
 		)
 		.argument("<pr...>", PR_ARGUMENT)
 		.addOption(

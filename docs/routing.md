@@ -154,7 +154,7 @@ the command reads `ANTIGRAVITY_CONVERSATION_ID` with no hook. Repeat `--passed` 
 
 Add `--role` (`implementing`, `iterating`, `reviewing`, `planning`, or
 `coordinating`) to name what the session does, which its
-[record](telemetry.md#session-records) then carries over what its branch and PRs
+[record](telemetry/session-records.md) then carries over what its branch and PRs
 suggest. A session no one routed, such as a `/quest-run` a person started,
 records its role alone:
 
