@@ -75,7 +75,7 @@ export interface ManifestLand {
 	generated: LandGenerated | null;
 	/**
 	 * `prune_empty_epics`: whether `quest-land` deletes an unsized grouping epic README that merging a PR leaves with
-	 * no child. Only the base's copy counts, never a PR's.
+	 * no child, as it does by default. Only the base's copy counts, never a PR's.
 	 */
 	pruneEmptyEpics: boolean;
 	/** The `[land.landing_checks.<name>]` tables, in the order the manifest declares them. */
@@ -508,13 +508,13 @@ function readCommand(
 function readLand(read: Reader, table: unknown): ManifestLand {
 	if (!isTable(table)) {
 		read.problem("[land]", "expected a table");
-		return { generated: null, pruneEmptyEpics: false, landingChecks: [] };
+		return { generated: null, pruneEmptyEpics: true, landingChecks: [] };
 	}
 	read.keys("[land]", table, ["generated", "prune_empty_epics", "landing_checks"]);
 	const pruneEmptyEpics =
 		table.prune_empty_epics === undefined
-			? false
-			: (read.boolean("[land] prune_empty_epics", table.prune_empty_epics) ?? false);
+			? true
+			: (read.boolean("[land] prune_empty_epics", table.prune_empty_epics) ?? true);
 	return {
 		generated: readGenerated(read, table.generated),
 		pruneEmptyEpics,

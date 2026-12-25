@@ -229,7 +229,7 @@ async function repair(
 		);
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
 	const log = conflict ? "" : readFileSync(removal.log, "utf8");
-	// A base that opts in removes an epic the merge empties, which `quest check` reports as unsized, link or not.
+	// Unless the base opts out, the merge removes an epic it empties, which `quest check` reports as unsized, link or not.
 	const relink = log.includes(`: ${DANGLING}: /`) || log.includes(`: ${UNSIZED}`);
 	if ((conflict || relink) && !contains(root, base.sha, head)) {
 		const merged = mergeBase(root, head, base.sha);

@@ -168,28 +168,27 @@ the files of an older commit fails, and there are no tags.
 
 Separate PRs that each finish one of an epic's last quests pass alone, but
 together they leave its unsized README with no child, which `quest check`
-rejects. The `quest-land` watcher supports this opt-in for removing such
-READMEs. The hosted queue does not read it.
+rejects. The `quest-land` watcher removes such READMEs unless the base opts
+out. GitHub's hosted queue does neither.
 
 ```toml
 [land]
-prune_empty_epics = true # default false
+prune_empty_epics = false # default true
 ```
 
-Only the base's `quest.toml` counts, never a PR's, so each base opts in on
-its own. When a merge removes a quest, the watcher deletes each epic README
-left with no child that names no size and owes no `## Waiting`,
-`## Scheduled`, `## Required` or `## Closes` entry, then each parent that
-empties in turn, and drops or unlinks links to them as `quest rm` does,
-repeating while dropping those links clears another emptied epic's last
-`## Required` entry. A
-sized README is the epic's final work and stays, as do the root, the
-milestones, and a README `quest check` rejects for anything but its emptied
-title, such as a misleveled `### Waiting`, even one `quest check --fix` would
-promote. The queue prunes each pick before committing it. A child added
-before or with the last completion keeps its group. If a later pick adds a
-child under a pruned group without restoring its README, the batch ends
-before that pick. Its author may need to restore the README.
+Only the base's `quest.toml` counts, never a PR's, so each base opts out on its
+own, and one that does not parse prunes nothing. When a merge removes a quest,
+the watcher deletes each epic README left with no child that names no size and
+owes no `## Waiting`, `## Scheduled`, `## Required` or `## Closes` entry, then
+each parent that empties in turn, and drops or unlinks links to them as
+`quest rm` does, repeating while dropping those links clears another emptied
+epic's last `## Required` entry. A sized README is the epic's final work and
+stays, as do the root, the milestones, and a README `quest check` rejects for
+anything but its emptied title, such as a misleveled `### Waiting`, even one
+`quest check --fix` would promote. The queue prunes each pick before committing
+it. A child added before or with the last completion keeps its group. If a
+later pick adds a child under a pruned group without restoring its README, the
+batch ends before that pick. Its author may need to restore the README.
 
 On a drop for an unsized title or dangling link, the watcher tries merging
 the base into the PR. A repair must clear unsized titles and dangling links

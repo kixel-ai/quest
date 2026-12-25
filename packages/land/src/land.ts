@@ -686,11 +686,12 @@ function removedQuests(dir: string): string[] {
 		.filter(isQuest);
 }
 
-/** Whether the base commit `commit` sets `[land] prune_empty_epics`. A manifest that fails to parse opts into nothing. */
+/** Whether merges onto the base commit `commit` prune emptied epics: unless its `[land] prune_empty_epics` is false. */
 function prunesEmptyEpics(root: string, commit: string): boolean {
 	const shown = tryGit(root, ["show", `${commit}:${MANIFEST_FILE}`]);
-	if (shown.status !== 0) return false;
-	// The queue build's own `quest check` reports an invalid manifest; failing here would stall every pick on it.
+	if (shown.status !== 0) return true;
+	// The queue build's own `quest check` reports an invalid manifest; failing here would stall every pick on it. It
+	// may hold an opt-out that cannot be read, so it prunes nothing.
 	const parsed = parseQuestManifest(shown.stdout);
 	return parsed.ok && parsed.manifest.land.pruneEmptyEpics;
 }
@@ -747,7 +748,7 @@ export class MergeWorktree {
 	readonly dir: string;
 	private readonly root: string;
 	private readonly driver: string;
-	/** Whether the base the worktree starts at opts into deleting emptied grouping epics, read from it alone. */
+	/** Whether the base the worktree starts at has emptied grouping epics deleted, read from it alone. */
 	private readonly epics: boolean;
 	/** The commit the worktree is clean at, or null after a merge left it mid-merge. */
 	private at: string | null;

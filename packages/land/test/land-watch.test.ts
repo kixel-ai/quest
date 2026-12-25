@@ -2175,37 +2175,36 @@ describe("the watcher's recovery", () => {
 		});
 	}
 	for (const kind of [
-		"opted in",
+		"by default",
 		"broken symlink target",
 		"missing symlink target",
 		"existing unsized",
-		"default off",
+		"opted out",
 		"with another failure",
 		"with an unrelated finding",
 		"with an unrelated finding and [land.generated]",
 		"with a quest.toml problem",
 	] as const) {
 		// The requeued case also holds a finding the base already had, and a symlinked quest that resolves.
-		const success = kind === "opted in";
+		const success = kind === "by default";
 		test(`a failed build's emptied grouping epic (${kind}) is ${success ? "requeued" : "handed back"}`, async () => {
 			const { repo, state, context } = setup();
 			const group = "# Group\n\n## Goal\n\nGroup.\n\n## Plan\n\nShared decisions.\n";
-			const optIn = "[land]\nprune_empty_epics = true\n";
+			const optOut = "[land]\nprune_empty_epics = false\n";
 			const generates = kind === "with an unrelated finding and [land.generated]";
 			repo.advance({
 				"flake.nix": CACHED_FLAKE,
 				...(success ? { "quest/m0/a.md": "# [S] A\n\nNo goal.\n" } : {}),
 				...(kind === "existing unsized" ? { "quest/m0/a.md": "# A\n\n## Goal\n\nA.\n" } : {}),
 
-				...(kind === "default off"
-					? {}
-					: generates
-						? {
-								"quest.toml": `${optIn}\n[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n`,
-								lock: "1\n",
-								"nix/hash": "1\n",
-							}
-						: { "quest.toml": optIn }),
+				...(kind === "opted out" ? { "quest.toml": optOut } : {}),
+				...(generates
+					? {
+							"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "cat lock > nix/hash"]\n',
+							lock: "1\n",
+							"nix/hash": "1\n",
+						}
+					: {}),
 				"quest/m0/group/README.md": group,
 				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
 				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",
@@ -2214,7 +2213,7 @@ describe("the watcher's recovery", () => {
 				context.generator = join(state, "generator");
 				writeFileSync(context.generator, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
 			}
-			// The PR finishes y, and opts in itself, which counts for nothing.
+			// The PR finishes y, and opts back in itself, which counts for nothing.
 			if (success || kind.endsWith("symlink target"))
 				symlinkSync(
 					kind === "missing symlink target" ? "../../missing.md" : "../../notes.md",
@@ -2222,14 +2221,14 @@ describe("the watcher's recovery", () => {
 				);
 			const head = repo.pull(5, {
 				"quest/m0/group/y.md": null,
-				...(kind === "default off" ? { "quest.toml": optIn } : {}),
+				...(kind === "opted out" ? { "quest.toml": null } : {}),
 				...(kind === "with another failure" ? { "quest/m0/b.md": "# B\n\n## Goal\n\nUnsized.\n" } : {}),
 				// Neither dangling nor unsized, so only validating the whole repaired tree sees it.
 				...(kind.startsWith("with an unrelated finding") ? { "quest/m0/b.md": "# [S] B\n\nNo goal.\n" } : {}),
 				// The generator would rewrite `nix/hash`, publishing the still-invalid merge.
 				...(generates ? { lock: "2\n" } : {}),
 				// `quest check` rejects the merged quest.toml, though every quest passes.
-				...(kind === "with a quest.toml problem" ? { "quest.toml": `${optIn}unknown = 1\n` } : {}),
+				...(kind === "with a quest.toml problem" ? { "quest.toml": "[land]\nunknown = 1\n" } : {}),
 			});
 			// The base finished x meanwhile, so the merge leaves the group README with no child.
 			const built = repo.advance({
@@ -2748,7 +2747,10 @@ exit 1
 			repo.advance({
 				...GENERATED,
 				"flake.nix": CACHED_FLAKE,
-				"quest.toml": `[land]\nprune_empty_epics = true\n\n${finding === "generated" ? '[land.generated]\npaths = ["nix", "quest/m0/group/new.md"]\ncommand = ["sh", "-c", "cat lock > nix/hash && mkdir -p quest/m0/group && echo bad > quest/m0/group/new.md"]\n' : GENERATED["quest.toml"]}`,
+				"quest.toml":
+					finding === "generated"
+						? '[land.generated]\npaths = ["nix", "quest/m0/group/new.md"]\ncommand = ["sh", "-c", "cat lock > nix/hash && mkdir -p quest/m0/group && echo bad > quest/m0/group/new.md"]\n'
+						: GENERATED["quest.toml"],
 				"quest/m0/group/README.md": "# Group\n\n## Goal\n\nGroup.\n",
 				"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
 				"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",

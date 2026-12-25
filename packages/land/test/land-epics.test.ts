@@ -1,5 +1,5 @@
-// A base that opts in through `[land] prune_empty_epics` lands sibling PRs that each finish one of a grouping epic's
-// last quests without leaving its unsized README behind.
+// Sibling PRs that each finish one of a grouping epic's last quests land without leaving its unsized README behind,
+// unless the base opts out through `[land] prune_empty_epics`.
 
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
@@ -11,7 +11,7 @@ import { questOnPath } from "./land-shared";
 
 questOnPath();
 
-const OPT_IN = "[land]\nprune_empty_epics = true\n";
+const OPT_OUT = "[land]\nprune_empty_epics = false\n";
 const QUEST = (title: string) => `# [S] ${title}\n\n## Goal\n\n${title}.\n`;
 const GROUP = "# Group\n\n## Goal\n\nGroup.\n\n## Plan\n\nShared decisions.\n";
 /** Links to the group from prose and a list, beside a link that does not resolve, which stays for `quest check`. */
@@ -81,11 +81,10 @@ const FINISH = {
 };
 
 describe("emptied grouping epics", () => {
-	test("a base opting in removes the epic its sibling PRs empty, and the epic that only waited on it", () => {
+	test("merging removes the epic its sibling PRs empty, and the epic that only waited on it", () => {
 		const waits = "# [S] Wait\n\n## Goal\n\nWait.\n\n## Required\n\n- [M1](/quest/m1/README.md)\n";
 		const { root, base, heads } = history(
 			{
-				"quest.toml": OPT_IN,
 				"quest/m0/first/README.md":
 					"# First\n\n## Goal\n\nFirst.\n\n## Required\n\n- [Group](/quest/m0/group/README.md) - group\n",
 				"quest/m0/first/p.md": QUEST("P"),
@@ -122,8 +121,20 @@ describe("emptied grouping epics", () => {
 		expect(git(root, "rev-parse", `${again.tip}^{tree}`)).toBe(git(root, "rev-parse", `${tip}^{tree}`));
 	});
 
-	test("off by default, and a PR's own quest.toml cannot turn it on", () => {
-		const { root, base, heads } = history({}, { x: FINISH.x, y: { ...FINISH.y, "quest.toml": OPT_IN } });
+	test("a PR's own quest.toml cannot turn pruning off", () => {
+		const { root, base, heads } = history({}, { x: { ...FINISH.x, "quest.toml": OPT_OUT }, y: FINISH.y });
+		const { merges } = candidate(root, base, [heads.x!, heads.y!]);
+		expect(merges.map((merge) => merge.emptied)).toEqual([[], ["quest/m0/group/README.md"]]);
+	});
+
+	test.each([
+		["opts out", OPT_OUT, null],
+		["has a quest.toml that does not parse", `${OPT_OUT}unknown = 1\n`, "[land]\nprune_empty_epics = true\n"],
+	])("a base that %s keeps the README, whatever a PR's own quest.toml says", (_, manifest, own) => {
+		const { root, base, heads } = history(
+			{ "quest.toml": manifest },
+			{ x: FINISH.x, y: { ...FINISH.y, "quest.toml": own } },
+		);
 		const { merges, tip } = candidate(root, base, [heads.x!, heads.y!]);
 		expect(merges.map((merge) => merge.emptied)).toEqual([[], []]);
 		expect(show(root, tip, "quest/m0/group/README.md")).toBe(GROUP.trim());
@@ -133,7 +144,7 @@ describe("emptied grouping epics", () => {
 	test("a README malformed as staged stays for `quest check` in a batch and a recovery merge alike", () => {
 		// Recovery's `quest check --fix` would promote the heading; the batch leaves it as written.
 		const misleveled = "# Group\n\n## Goal\n\nGroup.\n\n### Plan\n\nShared decisions.\n";
-		const { root, base, heads } = history({ "quest.toml": OPT_IN, "quest/m0/group/README.md": misleveled }, FINISH);
+		const { root, base, heads } = history({ "quest/m0/group/README.md": misleveled }, FINISH);
 		const batch = candidate(root, base, [heads.x!, heads.y!]);
 		expect(batch.merges.map((merge) => merge.emptied)).toEqual([[], []]);
 		expect(show(root, batch.tip, "quest/m0/group/README.md")).toBe(misleveled.trim());
@@ -145,7 +156,7 @@ describe("emptied grouping epics", () => {
 	});
 
 	test("merging the base into a dropped PR removes the epic the base's finish emptied", () => {
-		const { root, base, heads } = history({ "quest.toml": OPT_IN }, FINISH);
+		const { root, base, heads } = history({}, FINISH);
 		const landed = candidate(root, base, [heads.x!]).tip;
 		const merged = mergeBase(root, heads.y!, landed);
 		if ("reason" in merged) throw new Error(merged.detail);

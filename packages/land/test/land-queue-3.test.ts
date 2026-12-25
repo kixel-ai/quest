@@ -138,7 +138,6 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		const { forge, pass } = queueSetup({ batch: 3 });
 		forge.advance({
 			"flake.nix": CACHED_FLAKE,
-			"quest.toml": "[land]\nprune_empty_epics = true\n",
 			"quest/m0/group/README.md": "# Group\n\n## Goal\n\nGroup.\n",
 			"quest/m0/group/x.md": "# [S] X\n\n## Goal\n\nX.\n",
 			"quest/m0/group/y.md": "# [S] Y\n\n## Goal\n\nY.\n",

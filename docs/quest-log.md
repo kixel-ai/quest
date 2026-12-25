@@ -39,10 +39,10 @@ release included; they rank ready work.
 When finishing the last child, keep a sized README for its own PR. Remove
 an empty grouping README with the last child. Root and milestone READMEs stay.
 
-Before enabling automatic cleanup for any existing or newly enrolled repository,
-update the planning instructions agents actually use, then audit every queued
-base branch and size outstanding final tasks. A CLI pin alone cannot tell
-the queue watcher whether that audit happened.
+`quest-land` removes an emptied grouping README by default
+(`[land] prune_empty_epics` in `quest.toml`). Before it first does so on a base
+branch, whether newly enrolled or served by an older `quest-land` until now,
+size every epic README there that holds a final task of its own, or opt out.
 
 When a quest is complete, its PR removes the plan and the links that depended
 on it, so the quests that required it can become ready. A PR that leaves work

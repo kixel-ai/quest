@@ -299,7 +299,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 		},
 		tasks: [],
 		fmt: null,
-		land: { generated: null, pruneEmptyEpics: false, landingChecks: [] },
+		land: { generated: null, pruneEmptyEpics: true, landingChecks: [] },
 	});
 	expect(manifest("[repo]\nshell_env_cache = false\n").repo.shellEnvCache).toBe(false);
 	expect(problems('[repo]\nshell_env_cache = "no"\n')).toEqual([
@@ -925,12 +925,12 @@ run = "x"
 });
 
 test("[land.generated] names exact paths and an argv, and every malformed one is refused", () => {
-	expect(manifest("").land).toEqual({ generated: null, pruneEmptyEpics: false, landingChecks: [] });
+	expect(manifest("").land).toEqual({ generated: null, pruneEmptyEpics: true, landingChecks: [] });
 	expect(
 		manifest('[land.generated]\npaths = ["nix", "src/gen.rs"]\ncommand = ["nix", "run", ".#regen"]\n').land,
 	).toEqual({
 		generated: { paths: ["nix", "src/gen.rs"], command: ["nix", "run", ".#regen"] },
-		pruneEmptyEpics: false,
+		pruneEmptyEpics: true,
 		landingChecks: [],
 	});
 	// An empty argument is an argument; only the program must be named.
@@ -997,12 +997,8 @@ test("[land.landing_checks] name a push workflow, its artifact, and the report i
 	]);
 });
 
-test("[land] prune_empty_epics is an opt-in boolean", () => {
-	expect(manifest("[land]\nprune_empty_epics = true\n").land).toEqual({
-		generated: null,
-		pruneEmptyEpics: true,
-		landingChecks: [],
-	});
+test("[land] prune_empty_epics is a boolean, on unless set to false", () => {
+	expect(manifest("[land]\nprune_empty_epics = true\n").land.pruneEmptyEpics).toBe(true);
 	expect(manifest("[land]\nprune_empty_epics = false\n").land.pruneEmptyEpics).toBe(false);
 	expect(problems('[land]\nprune_empty_epics = "yes"\n')).toEqual([
 		"quest.toml: [land] prune_empty_epics: expected true or false",
