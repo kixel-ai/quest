@@ -34,16 +34,6 @@ export interface QueryDependencies {
 	fetch: typeof fetch;
 }
 
-/** The query endpoint was unreachable or returned HTTP 5xx. */
-export class QueryUnavailableError extends Error {
-	readonly summary: string;
-
-	constructor(summary: string, detail?: string) {
-		super(detail === undefined ? summary : `${summary}: ${detail}`);
-		this.summary = summary;
-	}
-}
-
 /**
  * The visibility server's origin, failing when unset or on one that would send the token in clear. There is no
  * default: until the server is cut over, kixel.quest serves no /api/query.
@@ -78,23 +68,6 @@ export function queryConfigured(env: NodeJS.ProcessEnv): boolean {
 	return Boolean(env[QUERY_TOKEN]?.trim()) || readTarget(queryPath(env)) !== null;
 }
 
-/** Only automatic review lookups may proceed without the warehouse during an outage. */
-export async function reviewQuery(
-	sql: string,
-	deps: QueryDependencies & { warn?: (line: string) => void },
-): Promise<string> {
-	if (!queryConfigured(deps.env)) return "";
-	try {
-		return await query(sql, "json", deps);
-	} catch (error) {
-		if (!(error instanceof QueryUnavailableError)) throw error;
-		(deps.warn ?? console.warn)(
-			`${error.summary}. Using local review history only. Remote writers or review levels may be missing.`,
-		);
-		return "";
-	}
-}
-
 /** Run `sql` on the server and return its output in `format`, failing with the server's reason when refused. */
 export async function query(sql: string, format: QueryFormat, deps: QueryDependencies): Promise<string> {
 	if (sql.trim() === "") throw new Error("the SQL is empty");
@@ -108,7 +81,7 @@ export async function query(sql: string, format: QueryFormat, deps: QueryDepende
 	});
 	const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
 	const unavailable = (error: unknown): never => {
-		throw new QueryUnavailableError(`${endpoint} failed: ${describe(error)}`);
+		throw new Error(`${endpoint} failed: ${describe(error)}`);
 	};
 	let response: Response;
 	try {
@@ -124,8 +97,6 @@ export async function query(sql: string, format: QueryFormat, deps: QueryDepende
 		return unavailable(error);
 	}
 	if (response.ok) return response.text().catch(unavailable);
-	const summary = `${endpoint} answered HTTP ${response.status}`;
 	const detail = (await response.text().catch(describe)).trim().slice(0, 2000);
-	if (response.status >= 500 && response.status < 600) throw new QueryUnavailableError(summary, detail);
-	throw new Error(`${summary}: ${detail}`);
+	throw new Error(`${endpoint} answered HTTP ${response.status}: ${detail}`);
 }

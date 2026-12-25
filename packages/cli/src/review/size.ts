@@ -9,10 +9,8 @@ import {
 	size as questSize,
 	SIZES,
 	type Size,
-	storedSize,
 } from "@kixel-ai/quest-core";
-import type { WrittenPull } from "../pr/writers";
-import { type QueryDependencies, reviewQuery } from "../telemetry/query";
+import type { PullState } from "../telemetry/pr-state";
 import { ReviewInputError } from "./errors";
 import { exists, modelDiff, show } from "./history";
 import { DEFAULT_SIZE } from "./models";
@@ -138,20 +136,9 @@ export function recordedSize(record: ModelsRecord, given: Size | undefined): Siz
 }
 
 /**
- * The highest level any host reviewed the PR at, from the runs Kixel Quest verified, so no other host downgrades it;
- * null when none did, or when this host cannot query them.
+ * The highest level any host reviewed the PR at, from the runs Kixel Quest's `state` of it verified, so no other host
+ * downgrades it; null when none did, or when this host could not read them.
  */
-export async function postedLevel(
-	pull: WrittenPull,
-	deps: QueryDependencies & { warn?: (line: string) => void },
-): Promise<Size | null> {
-	const sql = `SELECT DISTINCT level FROM verified_review_runs FINAL
-WHERE repository_id = ${pull.repositoryId} AND number = ${pull.number} AND level IS NOT NULL`;
-	const lines = (await reviewQuery(sql, deps)).split("\n").filter((line) => line.trim() !== "");
-	const levels = lines.map((line) => {
-		const level = storedSize(JSON.parse(line).level);
-		if (!SIZES.includes(level as Size)) throw new Error("Kixel Quest returned an invalid review level");
-		return level as Size;
-	});
-	return largest(levels);
+export function postedLevel(state: PullState | null): Size | null {
+	return largest(state?.progress.attempts.map(({ level }) => level) ?? []);
 }

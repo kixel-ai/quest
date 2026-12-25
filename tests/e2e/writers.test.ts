@@ -1,17 +1,18 @@
 // Iterates and reviews read a PR's writer from the rows the ingest server
-// stores, through `/api/query`, across a repository rename.
+// stores, through `/ingest/pr-state`, across a repository rename.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { iterateEntry, knownWriters, readPullWriters } from "@kixel-ai/quest-cli/pr/writers";
+import { reviewedPull } from "@kixel-ai/quest-cli/telemetry/pr-state";
 import { ingestTokens, tokenDigests } from "@kixel-ai/quest-server/auth";
 import { routes } from "@kixel-ai/quest-server/main";
 import { insert } from "@kixel-ai/quest-server/shared/clickhouse";
 import { sharedClickHouse } from "@kixel-ai/quest-server/test/clickhouse";
 import { DAY, repositoryId, session } from "@kixel-ai/quest-server/test/seed";
 
-const TOKEN = "query-token";
+const TOKEN = "ingest-token";
 
 let server: ReturnType<typeof Bun.serve>;
 let env: NodeJS.ProcessEnv;
@@ -124,6 +125,9 @@ beforeAll(async () => {
 		{ repository_id: WIDGET, name: "acme/widget", at: iso(RENAMED), source: "repository.renamed" },
 		{ repository_id: OTHER, name: "acme/gadget", at: iso(NOW - 2 * DAY), source: "repository.renamed" },
 	]);
+	await insert(db, "app_repositories", [
+		{ repository_id: WIDGET, installation: 1, admitted: true, at: "2000-01-01T00:00:00Z" },
+	]);
 	const digest = createHash("sha256").update(TOKEN).digest("hex");
 	server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -131,17 +135,18 @@ beforeAll(async () => {
 		...routes({
 			query: {
 				readonly: clickhouse.reader,
-				tokens: tokenDigests(digest),
+				tokens: tokenDigests(createHash("sha256").update("query").digest("hex")),
 			},
 			ingest: {
 				db: clickhouse.db,
-				tokens: ingestTokens(`kixelated:1@workstation=${createHash("sha256").update("ingest").digest("hex")}`),
+				tokens: ingestTokens(`kixelated:1@workstation=${digest}`),
+				canPush: async () => true,
 				oidc: null,
 				now: Date.now,
 			},
 		}),
 	});
-	env = { QUEST_INGEST_URL: server.url.origin, QUEST_QUERY_TOKEN: TOKEN };
+	env = { QUEST_INGEST_URL: server.url.origin, QUEST_INGEST_TOKEN: TOKEN };
 });
 
 afterAll(async () => {
@@ -149,57 +154,40 @@ afterAll(async () => {
 });
 
 test("a PR's writers are every model its writing sessions spent on, with its first armed session's arm", async () => {
-	const writers = await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 5 }, { env, fetch });
+	const writers = await readPullWriters({ repositoryId: WIDGET, number: 5 }, { env, fetch });
 	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-backup-writer" });
 	// The recorded arm survives for attribution but no longer overrides the iterate's size ladder.
 	expect(() => iterateEntry(writers!)).toThrow("cohort m-backup-writer has ended");
-	expect(await readPullWriters({ repository: "Acme/Widget", repositoryId: WIDGET, number: 6 }, { env, fetch })).toEqual(
-		{
-			models: ["gpt-6.2-sol"],
-			arm: null,
-			cohort: null,
-		},
-	);
-	expect(
-		await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 7 }, { env, fetch }),
-	).toBeNull();
-	expect(await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 8 }, { env, fetch })).toEqual(
-		{
-			models: [],
-			arm: "B",
-			cohort: "m-backup-writer",
-		},
-	);
+	expect(await readPullWriters({ repositoryId: WIDGET, number: 6 }, { env, fetch })).toEqual({
+		models: ["gpt-6.2-sol"],
+		arm: null,
+		cohort: null,
+	});
+	expect(await readPullWriters({ repositoryId: WIDGET, number: 7 }, { env, fetch })).toBeNull();
+	expect(await readPullWriters({ repositoryId: WIDGET, number: 8 }, { env, fetch })).toEqual({
+		models: [],
+		arm: "B",
+		cohort: "m-backup-writer",
+	});
 });
 
-test("a review counts the PR's recorded writer, and reads none without the query token", async () => {
-	const pull = { repository: "acme/widget", repositoryId: WIDGET, number: 5 };
-	const deps = {
-		env,
-		fetch,
-		home: "/nonexistent",
-		pullModels: async () => null,
-		warn: (message: string) => {
-			throw new Error(message);
-		},
+test("a review counts the PR's recorded writers", async () => {
+	const warn = (line: string) => {
+		throw new Error(line);
 	};
-	expect(await knownWriters(pull, null, deps)).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
-	// No token in the environment or the config directory, which would otherwise be this host's own.
-	expect(await knownWriters(pull, null, { ...deps, env: { XDG_CONFIG_HOME: "/nonexistent" } })).toEqual([]);
-	expect(await knownWriters(undefined, null, deps)).toEqual([]);
-	// A configured server that refuses fails the review rather than dropping the writer.
-	await expect(knownWriters(pull, null, { ...deps, env: { ...env, QUEST_QUERY_TOKEN: "wrong" } })).rejects.toThrow(
-		/HTTP 401/,
-	);
+	const read = (host: NodeJS.ProcessEnv) =>
+		reviewedPull({ env: host, fetch, warn })({ repositoryId: WIDGET, number: 5 });
+	const deps = { env, home: "/nonexistent" };
+	expect(knownWriters(await read(env), null, deps)).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
+	// A configured server that refuses the token fails the review rather than dropping the writer.
+	await expect(read({ ...env, QUEST_INGEST_TOKEN: "wrong" })).rejects.toThrow(/HTTP 401/);
 });
 
 test("a renamed repository's PR keeps the writers posted under its former name", async () => {
-	expect(await readPullWriters({ repository: "acme/widget", repositoryId: WIDGET, number: 9 }, { env, fetch })).toEqual(
-		{
-			models: ["claude-opus-5-5", "gpt-6.2-sol"],
-			arm: null,
-			cohort: null,
-		},
-	);
+	expect(await readPullWriters({ repositoryId: WIDGET, number: 9 }, { env, fetch })).toEqual({
+		models: ["claude-opus-5-5", "gpt-6.2-sol"],
+		arm: null,
+		cohort: null,
+	});
 });

@@ -1,4 +1,4 @@
-// `POST /ingest/pr-state` against ClickHouse: who may ask, and what it answers of holds, writers, progress and decisions.
+// `POST /ingest/pr-state` against ClickHouse: who may ask, and what it answers of holds, writers and progress.
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -79,7 +79,7 @@ test("only an ingest token whose holder can push to every repository named is an
 	expect((await post({ pulls: [pull(1), pull(1, 99)] })).status).toBe(403);
 	expect(checks).toEqual([]);
 	expect((await post({ pulls, holds: [{ ...pull(1, locked), key: "k" }] })).status).toBe(403);
-	expect((await post({ pulls, decisions: [{ ...pull(1, down), statuses: [] }] })).status).toBe(503);
+	expect((await post({ pulls: [pull(1), pull(1, down)] })).status).toBe(503);
 	// A refusal for good wins over an outage.
 	expect((await post({ pulls: [pull(1, down), pull(1, locked)] })).status).toBe(403);
 	checks.length = 0;
@@ -189,18 +189,17 @@ const verified = (number: number, order: number, fields: object = {}) => ({
 });
 
 test("progress reads verified runs in order, with their rulings, and says when unproven ones were skipped", async () => {
-	const snapshot = { round: 2, locked: true, remaining: 0, afkUnlocked: false, scores: { pick: 6 } };
 	const dispute = (roundId: string, finding: number, ruling: object | null) => ({ roundId, finding, ruling });
 	await insert(db, "verified_review_runs", [
 		verified(20, 2, {
-			checkpoint: JSON.stringify(snapshot),
 			outcome: "findings accepted",
 			level: "XXL",
 			seats: [seat("second", { seat: "second" }), seat("r2")],
 		}),
 		verified(20, 1),
-		// Neither ordered nor checkpointed, carried, and another PR's.
-		verified(20, 3, { review_order: null }),
+		// A maintainer's acceptance has no order, so it comes last.
+		verified(20, 3, { review_order: null, outcome: "findings accepted", level: "L" }),
+		// Carried, and another PR's.
 		verified(20, 4, { carried_from: sha(1) }),
 		verified(21, 5, {
 			seats: [seat("r5", { open_findings: [1, 2], open_high_findings: [2] })],
@@ -221,17 +220,16 @@ test("progress reads verified runs in order, with their rulings, and says when u
 	expect(progress[1]).toMatchObject({
 		skipped: false,
 		attempts: [
-			{ level: "M", snapshot: null, accepted: false, handBack: false, seats: [{ id: "codex:r1:1", open: true }] },
+			{ level: "M", handBack: false, seats: [{ id: "codex:r1:1", open: true }] },
 			{
 				level: "XL",
-				snapshot,
-				accepted: true,
 				handBack: false,
 				seats: [
 					{ id: "codex:r2:1", seat: "pick", open: false },
 					{ id: "codex:second:1", seat: "second" },
 				],
 			},
+			{ level: "L", handBack: false, seats: [{ id: "codex:r3:1", open: false }] },
 		],
 	});
 	expect(progress[2]).toMatchObject({
@@ -293,35 +291,4 @@ test("a turn claimed in one repository never reads another's findings", async ()
 		{ ...told, repository: OPEN, repository_id: open, outcome: "refuted", reason: "Guarded.", ingested_at: iso(1) },
 	]);
 	expect(await read()).toEqual([{ ...found, outcome: "refuted", reason: "Guarded." }]);
-});
-
-test("decisions answer each lookup with its PR's lists and those its statuses name", async () => {
-	const list = [{ path: "a.ts", start: 1, end: 1, title: "Default", body: "Choose.", seats: ["pick"] }];
-	const passed = { outcome: "passed" };
-	const run = (number: number, order: number, fields: object) =>
-		verified(number, order, { ...passed, ingested_at: iso(NOW + order), ...fields });
-	await insert(db, "verified_review_runs", [
-		run(40, 1, {}),
-		run(40, 2, { decisions: JSON.stringify(list), covered_statuses: ["SC_old"] }),
-		run(40, 3, { outcome: "findings open" }),
-		run(41, 4, { propagated: true }),
-		run(41, 5, { repository_id: locked, review_status: "SC_private", decisions: JSON.stringify(list) }),
-	]);
-	const recorded = { number: 40, head: sha(2), status: "SC_40_2", decisions: list, coveredStatuses: ["SC_old"] };
-	const { decisions } = await ask({
-		decisions: [
-			{ ...pull(40), statuses: ["SC_41_4", "SC_private"] },
-			{ ...pull(42), statuses: ["SC_40_2"] },
-			{ ...pull(43), statuses: [] },
-		],
-	});
-	expect(decisions).toEqual([
-		[
-			{ number: 40, head: sha(1), status: "SC_40_1", decisions: null, coveredStatuses: [] },
-			recorded,
-			{ number: 41, head: sha(4), status: "SC_41_4", decisions: [], coveredStatuses: [] },
-		],
-		[recorded],
-		[],
-	] as typeof decisions);
 });

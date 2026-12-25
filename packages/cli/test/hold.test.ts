@@ -736,14 +736,12 @@ describe("taking a PR", () => {
 			stubEnv("QUEST_INGEST_URL", "https://kixel.example");
 			stubEnv("QUEST_INGEST_TOKEN", "secret");
 			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-			// The developer's own configuration may hold a query token.
 			stubEnv("XDG_CONFIG_HOME", tempDir());
-			stubEnv("QUEST_QUERY_TOKEN", undefined);
 			stubGlobal("fetch", (async (input: string | URL | Request, init?: RequestInit) => {
 				const url = String(input);
 				if (!url.startsWith("https://kixel.example")) return github(input, init);
 				if (url.endsWith("/ingest/repositories")) return Response.json({ repositories: ["example/project"] });
-				posts.push(JSON.parse(String(init!.body)));
+				if (url.endsWith("/ingest/holds")) posts.push(JSON.parse(String(init!.body)));
 				return new Response("no", { status });
 			}) as typeof fetch);
 			try {
@@ -763,9 +761,9 @@ describe("taking a PR", () => {
 				const owner = { number: 7, key: "LabeledEvent_1", harness: "claude", session: "s1", goneAt: null };
 				const post = { repositoryId: 123, holds: [expect.objectContaining(owner)] };
 				expect(posts).toEqual([post, post]);
-				// Without a query token here nothing is proven, so the hold stays.
+				// Without the server's answer nothing is proven, so the hold stays.
 				expect(await main(["iterate", URL_, "--takeover-ended"], out)).toBe(3);
-				expect(stderr).toContain("this host has no query token");
+				expect(stderr).toContain(`/ingest/pr-state answered HTTP ${status}`);
 				expect(await main(["release", URL_, "LabeledEvent_1"], out)).toBe(0);
 				expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
 			} finally {

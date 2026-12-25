@@ -142,13 +142,34 @@ test("a lookup that cannot be made is an unknown, not an error", async () => {
 	const env: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: tempDir() };
 	const ends = (answer: () => Response) =>
 		holdEnds({ env, fetch: (async () => answer()) as unknown as typeof fetch }, async () => "me");
-	expect(await ends(() => new Response())(held)).toEqual([{ unknown: expect.stringContaining("no query token") }]);
-	Object.assign(env, { QUEST_INGEST_URL: "https://kixel.example", QUEST_QUERY_TOKEN: "query" });
-	const missing = ends(() => new Response("Unknown table v_hold_owners", { status: 400 }));
-	expect(await missing(held)).toEqual([{ unknown: expect.stringContaining("Unknown table") }]);
-	// Nothing a forge or server could return reaches the SQL.
-	const quoted = await missing([{ ...held[0]!, key: "x') OR 1 --" }]);
-	expect(quoted).toEqual([{ unknown: expect.stringContaining("no key") }]);
+	expect(await ends(() => new Response())(held)).toEqual([{ unknown: expect.stringContaining("no ingest token") }]);
+	Object.assign(env, { QUEST_INGEST_URL: "https://kixel.example", QUEST_INGEST_TOKEN: "ingest" });
+	const refused = ends(() => new Response("malformed PR state request: key", { status: 400 }));
+	expect(await refused(held)).toEqual([{ unknown: expect.stringContaining("malformed PR state request") }]);
+});
+
+test("holds are looked up 100 at a time, and a refused repository leaves the others answered", async () => {
+	const env = { QUEST_INGEST_URL: "https://kixel.example", QUEST_INGEST_TOKEN: "ingest" };
+	const owner = { harness: "claude", session: "s", person: "Me", host: "desk" };
+	const sizes: number[] = [];
+	const fetch = (async (_: string, init: RequestInit) => {
+		const { holds } = JSON.parse(String(init.body)) as { holds: { repositoryId: number; key: string }[] };
+		sizes.push(holds.length);
+		if (holds.some(({ repositoryId }) => repositoryId === 2))
+			return new Response("writer access required", { status: 403 });
+		const states = holds.map(({ key }) => ({
+			state: "ended",
+			owner: { ...owner, session: key },
+			goneAt: "2030-01-01T00:00:00Z",
+		}));
+		return Response.json({ holds: states, writers: [], progress: [] });
+	}) as unknown as typeof globalThis.fetch;
+	const hold = (repositoryId: number, key: string) => ({ repositoryId, number: 7, key, login: "me" });
+	const held = [hold(2, "foreign"), ...Array.from({ length: 101 }, (_, i) => hold(1, `LE_${i}`))];
+	const [foreign, ...rest] = await holdEnds({ env, fetch }, async () => "me")(held);
+	expect(foreign).toEqual({ unknown: expect.stringContaining("HTTP 403") });
+	expect(rest.map((end) => "ended" in end && end.ended.session)).toEqual(held.slice(1).map(({ key }) => key));
+	expect(sizes.sort((a, b) => a - b)).toEqual([1, 1, 100]);
 });
 
 test.skipIf(process.platform === "win32")(

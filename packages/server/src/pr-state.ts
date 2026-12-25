@@ -2,7 +2,6 @@
 // asker can push to every repository first; each read here then answers only for the repository IDs its refs name.
 
 import {
-	type DecisionLookupRef,
 	type HeldPullRef,
 	type HoldState,
 	type PrStateRequest,
@@ -10,9 +9,8 @@ import {
 	type PullProgress,
 	type PullRef,
 	type PullWriterState,
-	parseCheckpoint,
-	type RecordedDecisions,
 	type ReviewAttempt,
+	type ReviewDecision,
 	type ReviewedFinding,
 	type ReviewedSeat,
 	storedSize,
@@ -142,7 +140,6 @@ const turnId = ({ harness, session, round }: Pick<TurnRow, "harness" | "session"
 type RunRow = PullRow & {
 	level: string | null;
 	outcome: string;
-	checkpoint: string | null;
 	disputes: string;
 	seats: {
 		seat: ReviewedSeat["seat"];
@@ -219,10 +216,9 @@ async function progressStates(
 	const [runs, skipped] = await Promise.all([
 		read<RunRow>(
 			db,
-			`SELECT repository_id, number, level, outcome, checkpoint, disputes, seats FROM verified_review_runs FINAL
+			`SELECT repository_id, number, level, outcome, disputes, seats FROM verified_review_runs FINAL
 			WHERE (repository_id, number) IN (SELECT repository_id, number FROM refs)
 			AND carried_from IS NULL AND notEmpty(seats)
-			AND if(checkpoint IS NULL, review_order > 0, review_status != '')
 			ORDER BY review_order, ingested_at, head, run, outcome, base_sha, review_status`,
 			"refs",
 			"repository_id UInt64, number UInt32",
@@ -319,9 +315,24 @@ function attempt(
 		seats,
 		// A redesign can hold the run even after every finding was dismissed.
 		handBack: handBack || (held && !seats.some((seat) => seat.open)),
-		snapshot: run.checkpoint === null ? null : parseCheckpoint(JSON.parse(run.checkpoint)),
-		accepted: run.checkpoint !== null && run.outcome === "findings accepted",
 	};
+}
+
+/** A PR whose flagged decisions to recover, with review statuses to find on any of the repository's PRs. */
+export interface DecisionLookupRef extends PullRef {
+	/** The statuses' GitHub node IDs. */
+	statuses: string[];
+}
+
+/** The decisions a verified review recorded with one status. */
+interface RecordedDecisions {
+	number: number;
+	head: string;
+	status: string;
+	/** Null when the run settled without recording a list. */
+	decisions: ReviewDecision[] | null;
+	/** Earlier statuses whose lists this one carries forward. */
+	coveredStatuses: string[];
 }
 
 /**
@@ -381,19 +392,17 @@ export async function prState(
 	person: string,
 	names: ReadonlyMap<number, string>,
 ): Promise<PrStateResponse> {
-	const { holds = [], pulls = [], decisions = [] } = request;
+	const { holds = [], pulls = [] } = request;
 	// A repeated ref would double the rows it joins.
 	const distinct = [...new Map(pulls.map((ref) => [refKey(ref), ref])).values()];
-	const [held, writers, progress, recorded] = await Promise.all([
+	const [held, writers, progress] = await Promise.all([
 		holdStates(db, holds, person),
 		distinct.length === 0 ? new Map<string, PullWriterState>() : writerStates(db, distinct, names),
 		distinct.length === 0 ? new Map<string, PullProgress>() : progressStates(db, distinct, names),
-		recordedDecisions(db, decisions),
 	]);
 	return {
 		holds: held,
 		writers: pulls.map((ref) => writers.get(refKey(ref)) ?? { models: [], arm: null, cohort: null }),
 		progress: pulls.map((ref) => progress.get(refKey(ref)) ?? { attempts: [], skipped: false }),
-		decisions: recorded,
 	};
 }

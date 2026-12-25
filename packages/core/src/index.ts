@@ -33,7 +33,6 @@ export {
 	REVIEW_DECISIONS,
 } from "@kixel-ai/quest-protocol/ingest";
 export {
-	type DecisionLookupRef,
 	type HeldPullRef,
 	type HoldSession,
 	type HoldState,
@@ -46,7 +45,6 @@ export {
 	type PullWriterState,
 	parsePrStateRequest,
 	parsePrStateResponse,
-	type RecordedDecisions,
 	type ReviewAttempt,
 	type ReviewedFinding,
 	type ReviewedSeat,

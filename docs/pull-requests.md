@@ -546,7 +546,7 @@ then takes the hold, voiding the old token and naming the previous session and
 host, whose checkout may hold unpushed work. It refuses, with the reason, a hold
 that is not yours both on GitHub and by its ingest token, and any end it cannot
 prove: a shared Codex app server, Antigravity, Windows, a sandbox, a server
-without the data, or a host without a query token.
+without the data, or a host without an ingest token.
 
 On GitHub, an author who cannot label their own fork PR can run `quest iterate`
 without a token. It still checks whether the PR is open and unheld, then

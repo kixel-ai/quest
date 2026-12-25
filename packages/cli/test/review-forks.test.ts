@@ -683,58 +683,53 @@ fakes(
 		const pull: FakePull = { number: 7, body: "Body.\n\n## Models\n\n- Size: S\n" };
 		onGitHub(s.repo, [pull]);
 		const github = globalThis.fetch;
-		const QUERY = "https://query.test";
-		let rows: object[] = [];
-		const asked: string[] = [];
+		const SERVER = "https://kixel.test";
+		let models: { model: string; cost: number }[] = [];
+		const asked: unknown[] = [];
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 			const url = new URL(input);
-			if (url.pathname.startsWith("/ingest/")) return github(new URL(url.pathname, KIXEL), init);
-			if (url.origin !== QUERY) return github(input, init);
-			expect(url.pathname).toBe("/api/query");
-			if (new Headers(init?.headers).get("authorization") !== "Bearer reader")
+			if (url.origin !== SERVER) return github(input, init);
+			if (url.pathname !== "/ingest/pr-state") return github(new URL(url.pathname, KIXEL), init);
+			if (new Headers(init?.headers).get("authorization") !== "Bearer secret")
 				return new Response("unauthorized\n", { status: 401 });
-			const sql = String(init?.body);
-			if (sql.includes("FROM v_session_pulls") || sql.includes("verified_review_runs")) return new Response("");
-			asked.push(sql);
-			return new Response(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+			asked.push(JSON.parse(String(init?.body)));
+			return Response.json({
+				holds: [],
+				writers: [{ models, arm: null, cohort: null }],
+				progress: [{ attempts: [], skipped: false }],
+			});
 		});
 		const sonnet = ["--root", s.repo, "review", "--new", "--harness", "claude", "--model", "claude-sonnet-5-5"];
-		const writer = (model: string, cost: number) => ({
-			harness: "claude",
-			session: model,
-			start: "2026-12-01 10:00:00.000",
-			arm: null,
-			cohort: null,
-			model,
-			effort: "high",
-			cost,
-		});
+		const writer = (model: string, cost: number) => ({ model, cost });
 		try {
-			// Without the query token, nothing is read and nothing avoided.
-			expect((await quest(...sonnet)).code).toBe(0);
+			// Without the ingest token, nothing is read and nothing avoided, which the review says.
+			stubEnv("QUEST_INGEST_URL", SERVER);
+			stubEnv("QUEST_INGEST_TOKEN", undefined);
+			const blind = await quest(...sonnet);
+			expect(blind.code).toBe(0);
+			expect(blind.stderr).toContain("no ingest token");
 			expect(asked).toEqual([]);
 
 			stubEnv("QUEST_INGEST_TOKEN", "secret");
-			stubEnv("QUEST_INGEST_URL", QUERY);
-			stubEnv("QUEST_QUERY_TOKEN", "reader");
-			// A default review seats no model a writer can outrank, so it reads no writers at all.
-			rows = [writer("claude-opus-5-5", 2)];
+			models = [writer("claude-opus-5-5", 2)];
+			// A default review seats no model a writer can outrank, so it avoids none.
 			expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-			expect(asked).toEqual([]);
+			// One request answers for both the writers and the level.
+			asked.length = 0;
 
-			rows = [writer("claude-sonnet-5-5", 1), writer("claude-opus-5-5", 2)];
+			models = [writer("claude-sonnet-5-5", 1), writer("claude-opus-5-5", 2)];
 			const avoided = await quest(...sonnet);
 			expect(avoided.code).toBe(2);
 			expect(avoided.stderr).toContain("claude-sonnet-5-5 is avoided");
-			expect(asked.at(-1)).toContain("(id = 3001 OR unresolved = 'acme/widget') AND has(pulls, 7)");
+			expect(asked).toEqual([{ pulls: [{ repositoryId: 3001, number: 7 }] }]);
 
 			// Every recorded writer counts, not only the one that spent the most.
-			rows = [writer("claude-sonnet-5-5", 3), writer("claude-opus-5-5", 2)];
+			models = [writer("claude-sonnet-5-5", 3), writer("claude-opus-5-5", 2)];
 			expect((await quest(...sonnet)).code).toBe(2);
 
 			// Sonnet alone wrote it, so Sonnet may review it, until the session running the review last ran Opus, as a
 			// writer reviewing the head it just pushed has, before its record reaches Kixel Quest.
-			rows = [writer("claude-sonnet-5-5", 3)];
+			models = [writer("claude-sonnet-5-5", 3)];
 			expect((await quest(...sonnet)).code).toBe(0);
 			const config = join(s.repo, "..", "claude-config");
 			const project = join(config, "projects", "-w");
@@ -758,17 +753,23 @@ fakes(
 			stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
 			stubEnv("CODEX_THREAD_ID", undefined);
 
-			// A host whose query token is in query.json, not the environment, reads the record too.
-			stubEnv("QUEST_QUERY_TOKEN", undefined);
-			rows = [writer("claude-opus-5-5", 1)];
-			const file = join(process.env.XDG_CONFIG_HOME!, "quest", "query.json");
-			write(join(process.env.XDG_CONFIG_HOME!, "quest"), "query.json", JSON.stringify({ url: QUERY, token: "reader" }));
+			// A host whose ingest token is in ingest.json, not the environment, reads the record too.
+			stubEnv("QUEST_INGEST_TOKEN", undefined);
+			stubEnv("QUEST_INGEST_URL", undefined);
+			models = [writer("claude-opus-5-5", 1)];
+			const file = join(process.env.XDG_CONFIG_HOME!, "quest", "ingest.json");
+			write(
+				join(process.env.XDG_CONFIG_HOME!, "quest"),
+				"ingest.json",
+				JSON.stringify({ url: SERVER, token: "secret" }),
+			);
 			chmodSync(file, 0o600);
 			expect((await quest(...sonnet)).code).toBe(2);
 			rmSync(file);
 
 			// A server that refuses fails the review rather than dropping the writer.
-			stubEnv("QUEST_QUERY_TOKEN", "wrong");
+			stubEnv("QUEST_INGEST_TOKEN", "wrong");
+			stubEnv("QUEST_INGEST_URL", SERVER);
 			const refused = await quest(...sonnet);
 			expect(refused.code).toBe(1);
 			expect(refused.stderr).toContain("HTTP 401");
@@ -778,24 +779,24 @@ fakes(
 	},
 );
 
-fakes("review warns and uses local history only on transient query outages", async () => {
+fakes("review warns and uses local history only when Kixel Quest gives no answer", async () => {
 	const s = setup();
 	const pull: FakePull = { number: 7, body: "## Models\n\n- Size: S\n- Implementer: Claude Code, Opus 5.5, high\n" };
 	onGitHub(s.repo, [pull]);
 	const github = globalThis.fetch;
-	const query = "https://query.test";
+	const server = "https://kixel.test";
 	stubEnv("QUEST_INGEST_TOKEN", "secret");
-	stubEnv("QUEST_INGEST_URL", query);
-	stubEnv("QUEST_QUERY_TOKEN", "reader");
+	stubEnv("QUEST_INGEST_URL", server);
 	let status = 530;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname.startsWith("/ingest/")) return github(new URL(new URL(input).pathname, KIXEL), init);
-		if (new URL(input).origin !== query) return github(input, init);
+		const { origin, pathname } = new URL(input);
+		if (origin !== server) return github(input, init);
+		if (pathname !== "/ingest/pr-state") return github(new URL(pathname, KIXEL), init);
 		return new Response("temporarily unavailable", { status });
 	});
 	try {
 		const args = ["--root", s.repo, "review", "--new", "--exclude-model", "x"];
-		for (status of [400, 403, 429, 200]) {
+		for (status of [400, 401, 429, 200]) {
 			const run = await quest(...args);
 			expect(run.code).toBe(1);
 			expect(run.stderr).toContain(status === 200 ? "JSON" : `HTTP ${status}`);
@@ -1904,13 +1905,15 @@ fakes("the highest level any host posted holds in a fresh checkout, --new includ
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
 	const github = globalThis.fetch;
 	stubEnv("QUEST_INGEST_TOKEN", "secret");
-	stubEnv("QUEST_INGEST_URL", "https://query.test");
-	stubEnv("QUEST_QUERY_TOKEN", "reader");
+	stubEnv("QUEST_INGEST_URL", "https://kixel.test");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (new URL(input).pathname.startsWith("/ingest/")) return github(new URL(new URL(input).pathname, KIXEL), init);
-		if (new URL(input).origin !== "https://query.test") return github(input, init);
-		expect(String(init?.body)).toContain("verified_review_runs");
-		return new Response(["L", "XL", "S"].map((level) => JSON.stringify({ level })).join("\n"));
+		const { origin, pathname } = new URL(input);
+		if (origin !== "https://kixel.test") return github(input, init);
+		if (pathname !== "/ingest/pr-state") return github(new URL(pathname, KIXEL), init);
+		expect(JSON.parse(String(init?.body)).pulls).toMatchObject([{ number: 7 }]);
+		const attempts = ["L", "XL", "S"].map((level) => ({ level, seats: [], handBack: false }));
+		const writers = [{ models: [], arm: null, cohort: null }];
+		return Response.json({ holds: [], writers, progress: [{ attempts, skipped: false }] });
 	});
 	try {
 		const result = await quest("--root", s.repo, "review", "--size", "S", "--new");

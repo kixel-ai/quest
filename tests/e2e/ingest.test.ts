@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ciPost as questCiPost } from "@kixel-ai/quest-cli/ci/ci-post";
 import { postedLevel } from "@kixel-ai/quest-cli/review/size";
+import { reviewedPull } from "@kixel-ai/quest-cli/telemetry/pr-state";
 import { heartbeat } from "@kixel-ai/quest-cli/telemetry/send";
 import { INGEST, PR_STATE, parsePrStateResponse, parseReviews } from "@kixel-ai/quest-core";
 import { CI_AUDIENCE, OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
@@ -1589,9 +1590,7 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 		carriedTo: null,
 	};
 	const seat = { id: "codex:verified:1", seat: "pick" as const, score: 6, open: true };
-	expect(await attempts()).toEqual([
-		{ level: "L", handBack: false, snapshot: null, accepted: false, seats: [{ ...seat, findings: [finding] }] },
-	]);
+	expect(await attempts()).toEqual([{ level: "L", handBack: false, seats: [{ ...seat, findings: [finding] }] }]);
 	const outcome = { repository, number, harness: "codex", session: "verified", round: 1, finding: 1 };
 	const carriedTo = { harness: "codex", session: "verified", round: 2, finding: 3 };
 	const post = (fields: object) =>
@@ -1615,14 +1614,18 @@ test("a non-writer cannot replace the verified run or its moved-head carry", asy
 	]);
 	expect(await verified()).toEqual(expected);
 	// The highest level a writer reviewed the PR at, by its ID whatever its name, and never a reader's.
-	const level = (pull: { repositoryId: number; number: number }) =>
-		postedLevel(
-			{ repository: "renamed/quest", ...pull },
-			{ env: { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: QUERY_TOKEN }, fetch },
-		);
+	const warnings: string[] = [];
+	const level = async (pull: { repositoryId: number; number: number }, token = TOKEN) => {
+		const env = { QUEST_INGEST_URL: origin, QUEST_INGEST_TOKEN: token };
+		return postedLevel(await reviewedPull({ env, fetch, warn: (line) => warnings.push(line) })(pull));
+	};
 	expect(await level({ repositoryId: QUEST_ID, number })).toBe("L");
-	expect(await level({ repositoryId: QUEST_ID + 1, number })).toBeNull();
 	expect(await level({ repositoryId: QUEST_ID, number: 7200 })).toBeNull();
+	expect(warnings).toEqual([]);
+	// A repository Kixel Quest does not serve, and one the token's holder cannot push to.
+	expect(await level({ repositoryId: 1, number })).toBeNull();
+	expect(await level({ repositoryId: QUEST_ID, number }, READER_TOKEN)).toBeNull();
+	expect(warnings).toEqual(Array(2).fill(expect.stringContaining("HTTP 403")));
 	await postTwice(INGEST.reviews.path, upload("SC_retry", 6));
 	expect(await attempts()).toHaveLength(3);
 });

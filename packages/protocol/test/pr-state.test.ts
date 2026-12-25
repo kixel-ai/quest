@@ -15,7 +15,6 @@ const request: PrStateRequest = {
 		{ ...pull, key: "LE_b" },
 	],
 	pulls: [pull],
-	decisions: [{ ...pull, statuses: ["SC_1"] }],
 };
 const owner = { harness: "codex", session: "s", person: "ada", host: "desk" };
 const response: PrStateResponse = {
@@ -50,23 +49,10 @@ const response: PrStateResponse = {
 						},
 					],
 					handBack: false,
-					snapshot: { round: 1, locked: false, remaining: 0, afkUnlocked: false, scores: { pick: 6 } },
-					accepted: false,
 				},
 			],
 			skipped: true,
 		},
-	],
-	decisions: [
-		[
-			{
-				number: 7,
-				head: "a".repeat(40),
-				status: "SC_1",
-				decisions: [{ path: "a.ts", start: null, end: null, title: "Default", body: "Choose.", seats: ["pick"] }],
-				coveredStatuses: [],
-			},
-		],
 	],
 };
 const wire = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -89,8 +75,7 @@ test("a request is bounded, strict, and names something", () => {
 		[{ pulls: [{ ...pull, number: 2 ** 32 }] }, "number"],
 		[{ pulls: Array(PR_STATE_REFS + 1).fill(pull) }, "pulls holds more than 100 items"],
 		[{ holds: [{ ...pull, key: "a'b" }] }, "key"],
-		[{ decisions: [pull] }, "statuses"],
-		[{ decisions: [{ ...pull, statuses: Array(101).fill("a") }] }, "statuses holds more than 100 items"],
+		[{ pulls: [pull], decisions: [] }, "unknown field decisions"],
 	];
 	for (const [value, message] of bad) expect(() => parsePrStateRequest(value)).toThrow(message);
 });
@@ -101,7 +86,6 @@ test("the largest request fits the body limit", () => {
 	const largest = {
 		holds: Array(PR_STATE_REFS).fill({ ...big, key: id }),
 		pulls: Array(PR_STATE_REFS).fill(big),
-		decisions: Array(PR_STATE_REFS).fill({ ...big, statuses: Array(100).fill(id) }),
 	};
 	expect(parsePrStateRequest(largest)).toEqual(largest);
 	expect(JSON.stringify(largest).length).toBeLessThan(PR_STATE.limit);
@@ -112,8 +96,19 @@ test("a response must answer every ref and keep each hold's state unambiguous", 
 	expect(parse({ holds: response.holds.slice(1) })).toThrow("holds does not answer each ref");
 	expect(parse({ writers: [] })).toThrow("writers does not answer each ref");
 	expect(parse({ holds: [{ state: "ended", owner }, { state: "unrecorded" }] })).toThrow("goneAt");
-	expect(parse({ holds: [{ state: "unknown", owner, goneAt: "2030-01-01T00:00:00Z" }, response.holds[1]] })).toThrow(
-		"unknown field goneAt",
-	);
+	// A hold not proven ended never carries an end time through.
+	expect(
+		parse({ holds: [{ state: "unknown", owner, goneAt: "2030-01-01T00:00:00Z" }, response.holds[1]] })().holds[0],
+	).toEqual({
+		state: "unknown",
+		owner,
+	});
 	expect(parse({ writers: [{ ...response.writers[0], arm: "C" }] })).toThrow("writers[0].arm is not one of");
+});
+
+test("a response from another version's server parses without the fields this one does not know", () => {
+	const [progress] = response.progress;
+	const attempts = progress!.attempts.map((run) => ({ ...run, snapshot: null, accepted: false }));
+	const older = { ...response, progress: [{ ...progress, attempts }], decisions: [] };
+	expect(parsePrStateResponse(wire(older), request)).toEqual(response);
 });

@@ -2,8 +2,6 @@
 // section answers its refs in order, so a caller never matches rows back to what it asked.
 
 import { ARMS, SETTLED, SEVERITIES, SIZES } from "@kixel-ai/quest-protocol/constants";
-import { REVIEW_DECISION_STATUSES } from "@kixel-ai/quest-protocol/ingest";
-import { checkpoint, reviewDecision } from "@kixel-ai/quest-protocol/review";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 
 /** The endpoint's path and body limit in bytes, which fits the largest request {@link parsePrStateRequest} takes. */
@@ -29,27 +27,17 @@ const heldPullRef = s.object({
 /** A hold on a PR. */
 export type HeldPullRef = Infer<typeof heldPullRef>;
 
-const decisionLookupRef = s.object({
-	...pullRef.shape,
-	/** The review statuses' GitHub node IDs to find as well, whichever of the repository's PRs recorded them. */
-	statuses: s.array(nodeId, { max: REVIEW_DECISION_STATUSES }),
-});
-
-/** A PR whose flagged decisions to recover. */
-export type DecisionLookupRef = Infer<typeof decisionLookupRef>;
-
 const requestFields = s.object({
 	holds: s.optional(s.array(heldPullRef, { max: PR_STATE_REFS })),
 	/** The PRs whose writers and review progress to read. */
 	pulls: s.optional(s.array(pullRef, { max: PR_STATE_REFS })),
-	decisions: s.optional(s.array(decisionLookupRef, { max: PR_STATE_REFS })),
 });
 
 /** What to look up; at least one ref, all in repositories the token's holder can push to. */
 export type PrStateRequest = Infer<typeof requestFields>;
 
-const request = s.refine(requestFields, ({ holds, pulls, decisions }, at) => {
-	if (!holds?.length && !pulls?.length && !decisions?.length) at.fail("names no PR");
+const request = s.refine(requestFields, ({ holds, pulls }, at) => {
+	if (!holds?.length && !pulls?.length) at.fail("names no PR");
 });
 
 const owner = s.object({ harness: s.text, session: s.text, person: s.text, host: s.text });
@@ -120,10 +108,6 @@ const attempt = s.object({
 	seats: s.array(seat),
 	/** Whether the run needs a person: an open high or irreversible finding was ruled on, or it was held with none open. */
 	handBack: s.boolean,
-	/** The PR's checkpoint after the run; null on an older run. */
-	snapshot: s.nullable(checkpoint),
-	/** Whether the run accepted its open findings at that checkpoint. */
-	accepted: s.boolean,
 });
 
 /** One verified `quest review` run. */
@@ -139,25 +123,10 @@ const progress = s.object({
 /** A PR's review progress from runs whose poster could push. */
 export type PullProgress = Infer<typeof progress>;
 
-const recorded = s.object({
-	number: s.pull,
-	head: s.sha,
-	status: s.text,
-	/** Null when the run settled without recording a list. */
-	decisions: s.nullable(s.array(reviewDecision)),
-	/** Earlier statuses whose lists this one carries forward. */
-	coveredStatuses: s.array(s.text),
-});
-
-/** The decisions a verified review recorded with one status. */
-export type RecordedDecisions = Infer<typeof recorded>;
-
 const response = s.object({
 	holds: s.array(hold),
 	writers: s.array(writers),
 	progress: s.array(progress),
-	/** Each lookup's matches, oldest first. */
-	decisions: s.array(s.array(recorded)),
 });
 
 /** Each section answers the matching refs in order: `writers` and `progress` the request's `pulls`. */
@@ -166,12 +135,15 @@ export type PrStateResponse = Infer<typeof response>;
 /** Validate a {@link PR_STATE} request before looking up any of it. */
 export const parsePrStateRequest = (value: unknown): PrStateRequest => parse(request, value, "PR state request");
 
-/** Validate a {@link PR_STATE} response to `asked`, whose refs it must answer one for one. */
+/**
+ * Validate a {@link PR_STATE} response to `asked`, whose refs it must answer one for one. It drops fields it does not
+ * know, so the server can add or retire one without breaking a `quest` that is not its own version.
+ */
 export function parsePrStateResponse(value: unknown, asked: PrStateRequest): PrStateResponse {
 	const answers = s.refine(response, (found, at) => {
-		const refs = { holds: asked.holds, writers: asked.pulls, progress: asked.pulls, decisions: asked.decisions };
+		const refs = { holds: asked.holds, writers: asked.pulls, progress: asked.pulls };
 		for (const section of Object.keys(refs) as (keyof typeof refs)[])
 			if (found[section].length !== (refs[section]?.length ?? 0)) at.fail("does not answer each ref", section);
 	});
-	return parse(answers, value, "PR state response");
+	return parse(answers, value, "PR state response", { strict: false });
 }

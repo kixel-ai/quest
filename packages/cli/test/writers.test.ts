@@ -1,48 +1,29 @@
 import { expect, test } from "bun:test";
-import { chmodSync } from "node:fs";
-import { join } from "node:path";
+import type { PrStateResponse, PullWriterState } from "@kixel-ai/quest-core";
 
-import {
-	iterateEntry,
-	knownWriters,
-	parseWriterRows,
-	pullWriters,
-	readPullWriters,
-	type WriterRow,
-	writerSql,
-} from "../src/pr/writers";
+import { iterateEntry, knownWriters, pullWriters, readPullWriters } from "../src/pr/writers";
+import { postedLevel } from "../src/review/size";
+import { type PullState, reviewedPull } from "../src/telemetry/pr-state";
 import { Tree } from "./fixture";
 
-const row = (fields: Partial<WriterRow>): WriterRow => ({
-	harness: "claude",
-	session: "s",
-	start: "2026-12-01 10:00:00.000",
-	arm: null,
-	cohort: null,
-	model: "claude-opus-5-5",
-	effort: "high",
-	cost: 1,
-	...fields,
-});
+const none: PullWriterState = { models: [], arm: null, cohort: null };
 
-test("a PR's writers are every model it spent on, most first, skipping a null model", () => {
-	expect(pullWriters([])).toBeNull();
-	expect(pullWriters([row({ model: null })])).toBeNull();
+test("a PR's writers are every model it spent on, most first", () => {
+	expect(pullWriters(none)).toBeNull();
 	// An armed session with no priced model yet still enrolls the PR.
-	expect(pullWriters([row({ model: null, arm: "B", cohort: "m-writer-effort" })])).toEqual({
-		models: [],
-		arm: "B",
-		cohort: "m-writer-effort",
+	const armed = { models: [], arm: "B", cohort: "m-writer-effort" } as const;
+	expect(pullWriters({ ...armed, models: [] })).toEqual({ ...armed, models: [] });
+	const models = [
+		{ model: "gpt-6.2-sol", cost: 3 },
+		// Spellings of one model count together, so Opus's 3.5 outspends Sol's 3.
+		{ model: "Opus 5.5", cost: 2.5 },
+		{ model: "claude-opus-5-5", cost: 1 },
+	];
+	expect(pullWriters({ models, arm: "A", cohort: "old" })).toEqual({
+		models: ["claude-opus-5-5", "gpt-6.2-sol"],
+		arm: "A",
+		cohort: "old",
 	});
-	const writers = pullWriters([
-		row({ model: "gpt-6.2-sol", harness: "codex", effort: "xhigh", cost: 3 }),
-		row({ effort: "high", cost: 1, arm: "A", cohort: "old" }),
-		// Spellings of one model count together.
-		row({ model: "Opus 5.5", effort: "medium", cost: 2.5, arm: "B", cohort: "m-writer-effort" }),
-		row({ model: null, cost: 50 }),
-	]);
-	// Opus's 3.5 outspends Sol's 3; the first armed session enrolled the PR.
-	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "A", cohort: "old" });
 });
 
 test("an iterate returns to the size ladder for ended or absent arms", () => {
@@ -68,77 +49,82 @@ test("an iterate returns to the size ladder for ended or absent arms", () => {
 	expect(() => iterateEntry({ arm: null, cohort: null })).toThrow("ran no writer A/B arm");
 });
 
-test("the writer query names only a well-formed PR, and its rows parse strictly", () => {
-	const sql = writerSql({ repository: "Kixel-AI/quest", repositoryId: 9, number: 7 });
-	expect(sql).toContain("(id = 9 OR unresolved = 'kixel-ai/quest') AND has(pulls, 7)");
-	expect(() => writerSql({ repository: "a'b/c", repositoryId: 9, number: 7 })).toThrow("is not a repository name");
-	expect(() => writerSql({ repository: "a/c", repositoryId: 0, number: 7 })).toThrow("is not a repository ID");
-	expect(() => writerSql({ repository: "a/c", repositoryId: 9, number: 0 })).toThrow("is not a PR number");
-	const json =
-		'{"harness":"claude","session":"s","start":"x","arm":"B","cohort":"c","model":null,"effort":null,"cost":2}\n';
-	expect(parseWriterRows(json)).toEqual([
-		{ harness: "claude", session: "s", start: "x", arm: "B", cohort: "c", model: null, effort: null, cost: 2 },
-	]);
-	expect(() => parseWriterRows(json.replace('"B"', '"C"'))).toThrow("names arm C");
-	expect(() => parseWriterRows(json.replace('"cost":2', '"cost":"2"'))).toThrow("cost is not a number");
-});
+const pull = { repositoryId: 9, number: 7 };
+const endpoint = "https://kixel.test/ingest/pr-state";
+const env = { QUEST_INGEST_URL: "https://kixel.test", QUEST_INGEST_TOKEN: "ingest" };
+const attempt = (level: "S" | "L" | null) => ({ level, seats: [], handBack: false });
+const answer: PrStateResponse = {
+	holds: [],
+	writers: [{ ...none, models: [{ model: "gpt-6.2-astra", cost: 1 }] }],
+	progress: [{ attempts: [attempt("S"), attempt("L"), attempt(null)], skipped: false }],
+};
 
-test("review writer discovery combines transcript and posted models and warns only on transient outages", async () => {
-	const tree = new Tree().write(
+test("a review reads its PR's writers and highest level in one request with the ingest token alone", async () => {
+	const home = new Tree().write(
 		"projects/-w/session.jsonl",
 		'{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","message":{"model":"claude-sonnet-5-5"}}\n',
-	);
-	const home = tree.path;
-	const pull = { repository: "acme/widget", repositoryId: 9, number: 7 };
-	const turn = { harness: "claude", session: "session" } as const;
-	const endpoint = "https://query.test/api/query?format=json";
-	const env = { CLAUDE_CONFIG_DIR: home, QUEST_INGEST_URL: "https://query.test", QUEST_QUERY_TOKEN: "reader" };
-	const deps = { env, home };
-	const healthy = (async () => new Response(JSON.stringify(row({ model: "gpt-6.2-astra" })))) as typeof fetch;
-	expect(await knownWriters(pull, turn, { ...deps, fetch: healthy })).toEqual(["claude-sonnet-5-5", "gpt-6.2-astra"]);
-
-	for (const [status, body, message] of [
-		[302, "", "HTTP 302"],
-		[400, "bad SQL", "HTTP 400"],
-		[401, "unauthorized", "HTTP 401"],
-		[403, "forbidden", "HTTP 403"],
-		[200, "invalid NDJSON", "JSON"],
-		[200, JSON.stringify(row({ cost: undefined })), "cost is not a number"],
-	] as const) {
-		const fetch = (async () => new Response(body, { status })) as typeof globalThis.fetch;
-		await expect(knownWriters(pull, turn, { ...deps, fetch })).rejects.toThrow(message);
-	}
-	await expect(
-		knownWriters(pull, turn, { ...deps, env: { ...env, QUEST_INGEST_URL: "invalid" }, fetch: healthy }),
-	).rejects.toThrow("is not a URL");
-	tree.write("quest/query.json", "{");
-	chmodSync(join(home, "quest", "query.json"), 0o600);
-	await expect(
-		knownWriters(pull, turn, {
-			...deps,
-			env: { ...env, XDG_CONFIG_HOME: home, QUEST_QUERY_TOKEN: undefined },
-			fetch: healthy,
-		}),
-	).rejects.toThrow("query.json is not JSON");
-
-	for (const outcome of [
-		{ response: new Response("maintenance", { status: 503 }), reason: "answered HTTP 503" },
-		{ error: new TypeError("connection refused"), reason: "failed: connection refused" },
-		{
-			error: new DOMException("the operation timed out", "TimeoutError"),
-			reason: "failed: the operation timed out",
+	).path;
+	const requests: [string, string | null, unknown][] = [];
+	const read = reviewedPull({
+		env,
+		fetch: (async (url: string, init: RequestInit) => {
+			requests.push([url, new Headers(init.headers).get("authorization"), JSON.parse(String(init.body))]);
+			return Response.json(answer);
+		}) as unknown as typeof fetch,
+		warn: (line) => {
+			throw new Error(line);
 		},
-	]) {
-		const fetch = (async () => {
-			if (outcome.error) throw outcome.error;
-			return outcome.response!.clone();
-		}) as typeof globalThis.fetch;
-		const warnings: string[] = [];
-		expect(await knownWriters(pull, turn, { ...deps, fetch, warn: (line) => warnings.push(line) })).toEqual([
-			"claude-sonnet-5-5",
-		]);
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain(`${endpoint} ${outcome.reason}`);
-		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(outcome.reason);
+	});
+	expect(postedLevel(await read(pull))).toBe("L");
+	const turn = { harness: "claude", session: "session" } as const;
+	const deps = { env: { CLAUDE_CONFIG_DIR: home }, home };
+	expect(knownWriters(await read(pull), turn, deps)).toEqual(["claude-sonnet-5-5", "gpt-6.2-astra"]);
+	expect(knownWriters(null, turn, deps)).toEqual(["claude-sonnet-5-5"]);
+	expect(requests).toEqual([[endpoint, "Bearer ingest", { pulls: [pull] }]]);
+	expect(postedLevel(null)).toBeNull();
+});
+
+/** What a review reads when the server answers with `respond`, and what it warned of. */
+async function reading(respond: () => Response, host: NodeJS.ProcessEnv = env) {
+	const warnings: string[] = [];
+	const fetch = (async () => respond()) as unknown as typeof globalThis.fetch;
+	const state: PullState | null = await reviewedPull({ env: host, fetch, warn: (line) => warnings.push(line) })(pull);
+	return { state, warnings, fetch };
+}
+
+test("a review goes on without an unavailable answer, always saying so", async () => {
+	const throwing = (error: Error) => () => {
+		throw error;
+	};
+	for (const [respond, reason] of [
+		[() => new Response("maintenance", { status: 503 }), "answered HTTP 503: maintenance"],
+		// Not a repository Kixel Quest serves, or one this token's holder cannot push to.
+		[() => new Response("writer access required", { status: 403 }), "answered HTTP 403: writer access required"],
+		[throwing(new TypeError("connection refused")), "failed: connection refused"],
+		[throwing(new DOMException("the operation timed out", "TimeoutError")), "failed: the operation timed out"],
+	] as const) {
+		const { state, warnings, fetch } = await reading(respond);
+		expect(state).toBeNull();
+		expect(warnings).toEqual([expect.stringContaining(`${endpoint} ${reason}`)]);
+		expect(warnings[0]).toContain("Remote writers or review levels may be missing");
+		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(reason);
 	}
+	// A query token alone reads nothing.
+	const host = { XDG_CONFIG_HOME: new Tree().path, QUEST_INGEST_URL: env.QUEST_INGEST_URL, QUEST_QUERY_TOKEN: "q" };
+	const { state, warnings } = await reading(() => Response.json(answer), host);
+	expect(state).toBeNull();
+	expect(warnings).toEqual([expect.stringContaining("no ingest token")]);
+});
+
+test("a review fails on a refused token, a malformed answer, or invalid settings", async () => {
+	for (const [respond, message] of [
+		[() => new Response("", { status: 302 }), "HTTP 302"],
+		[() => new Response("bad request", { status: 400 }), "HTTP 400: bad request"],
+		[() => new Response("unauthorized", { status: 401 }), "HTTP 401: unauthorized"],
+		[() => new Response("not JSON"), "JSON"],
+		[() => Response.json({ ...answer, progress: [] }), "progress does not answer each ref"],
+	] as const)
+		await expect(reading(respond)).rejects.toThrow(message);
+	const invalid = { ...env, QUEST_INGEST_URL: "invalid" };
+	await expect(reading(() => Response.json(answer), invalid)).rejects.toThrow("is not a URL");
 });

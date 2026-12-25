@@ -86,8 +86,8 @@ them. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
 it, and a review reads the writers only when `--model` names Sonnet. The writers are every model Kixel Quest records the open PR's implementing
-and iterating sessions spending on, read through `/api/query` when this host
-holds a query token, in `QUEST_QUERY_TOKEN` or `query.json` as for `quest query`,
+and iterating sessions spending on, read with this host's ingest token, in
+`QUEST_INGEST_TOKEN` or `ingest.json`,
 and the model of the latest turn naming one in the agent
 session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
@@ -190,12 +190,14 @@ Rounds are not capped: each one with open findings prints `next respond`, and
 the writer fixes or refutes them, or asks the maintainer to accept them, change
 the approach, or drop the PR.
 
-With query access, Quest keeps the highest level any host posted for the PR, so
+With an ingest token, Quest keeps the highest level any host posted for the PR, so
 a fresh clone never reviews it lower. Only runs with verified push access for
-the repository ID count. If that or the writer lookup times out, loses its
-connection or returns HTTP 5xx, Quest warns and uses local history alone. Other
-failures, including HTTP 4xx, invalid configuration and malformed results, stop
-the review.
+the repository ID count. One request reads both that and the PR's writers. On a
+host with no ingest token, or when the request times out, loses its connection,
+or returns HTTP 5xx or 403 (a repository Kixel Quest does not serve, or one the
+token's holder cannot push to), Quest warns and uses local history alone. Other
+failures, including any other HTTP 4xx, invalid configuration and malformed
+results, stop the review.
 
 ### Claude Code's sandbox
 

@@ -10,7 +10,6 @@
 // reviews, merges and holds. The preflight list is advisory: every post checks admission anew before the first insert.
 
 import {
-	type DecisionLookupRef,
 	type FindingOutcome,
 	GITHUB_READ_TOKEN,
 	type HoldUpload,
@@ -22,6 +21,7 @@ import {
 	PR_STATE,
 	type PrStateRequest,
 	parsePrStateRequest,
+	REVIEW_DECISION_STATUSES,
 	REVIEW_DECISIONS,
 	type RecordUpload,
 	type ReviewUpload,
@@ -31,7 +31,7 @@ import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
 import { bearer, type IngestToken, match, type Sender } from "./auth";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, isJwt, Refused } from "./oidc";
-import { prState, recordedDecisions } from "./pr-state";
+import { type DecisionLookupRef, prState, recordedDecisions } from "./pr-state";
 import * as rows from "./rows";
 import { type Connection, insert, rows as query } from "./shared/clickhouse";
 import type { PushCheck } from "./shared/github";
@@ -320,27 +320,30 @@ async function writerAccess(
 	}
 }
 
+/** A GitHub node ID. */
+const NODE_ID = /^[A-Za-z0-9_+/=-]{1,128}$/;
+
+/** Answer {@link REVIEW_DECISIONS}, which only a `quest` from before review locks were dropped still asks. */
 async function reviewDecisions(request: Request, poster: Poster, config: IngestConfig) {
 	const params = new URL(request.url).searchParams;
 	const unrecorded = params.get("unrecorded");
 	if (unrecorded !== null && unrecorded !== "1") return refuse(400, "expected unrecorded=1");
-	let lookups: DecisionLookupRef[];
+	const statuses = params.get("statuses")?.split(",") ?? [];
+	if (statuses.length > REVIEW_DECISION_STATUSES || !statuses.every((id) => NODE_ID.test(id)))
+		return refuse(400, `expected up to ${REVIEW_DECISION_STATUSES} statuses, each a node ID`);
+	let lookup: DecisionLookupRef;
 	try {
-		const lookup = {
-			repositoryId: Number(params.get("repositoryId")),
-			number: Number(params.get("number")),
-			statuses: params.get("statuses")?.split(",") ?? [],
-		};
-		lookups = parsePrStateRequest({ decisions: [lookup] }).decisions!;
+		const asked = { repositoryId: Number(params.get("repositoryId")), number: Number(params.get("number")) };
+		lookup = { ...parsePrStateRequest({ pulls: [asked] }).pulls![0]!, statuses };
 	} catch (error) {
 		return refuse(400, (error as Error).message);
 	}
 	const admitted = [...(await repositories(config.db)).values()].find(
-		(row) => row.repository_id === lookups[0]!.repositoryId,
+		(row) => row.repository_id === lookup.repositoryId,
 	);
 	const refused = await writerAccess(poster, admitted, config);
 	if (refused) return refused;
-	const [found] = await recordedDecisions(config.db, lookups);
+	const [found] = await recordedDecisions(config.db, [lookup]);
 	return json(200, unrecorded ? found : found!.filter(({ decisions }) => decisions !== null), {
 		"Cache-Control": "no-store",
 	});
@@ -358,8 +361,8 @@ async function answerPrState(body: unknown, poster: Poster, config: IngestConfig
 		return refuse(400, (error as Error).message);
 	}
 	if (poster.kind !== "token") return refuse(403, "this endpoint takes an ingest token");
-	const { holds = [], pulls = [], decisions = [] } = asked;
-	const named = new Set([...holds, ...pulls, ...decisions].map(({ repositoryId }) => repositoryId));
+	const { holds = [], pulls = [] } = asked;
+	const named = new Set([...holds, ...pulls].map(({ repositoryId }) => repositoryId));
 	const admitted = new Map([...(await repositories(config.db)).values()].map((row) => [row.repository_id, row]));
 	// Every repository must be admitted before GitHub is asked about any, so a request cannot choose how many it checks.
 	const uncovered = [...named].some((id) => !admitted.has(id));

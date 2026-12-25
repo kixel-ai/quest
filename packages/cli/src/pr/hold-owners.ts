@@ -5,10 +5,19 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
-import { type HeldPull, type HoldEnd, type HoldEnds, type HoldOwner, INGEST, parseHolds } from "@kixel-ai/quest-core";
+import {
+	type HeldPull,
+	type HoldEnd,
+	type HoldEnds,
+	type HoldOwner,
+	type HoldState,
+	INGEST,
+	PR_STATE_REFS,
+	parseHolds,
+} from "@kixel-ai/quest-core";
 import { startTime } from "../sys/supervise";
 import { digest, type Target, writeObject } from "../sys/user-config";
-import { type QueryDependencies, query, queryConfigured } from "../telemetry/query";
+import { type PrStateDependencies, prState } from "../telemetry/pr-state";
 import { refusal, stateDirectory } from "../telemetry/send";
 import { coverage, ingestTarget } from "../telemetry/tokens";
 import { type EnvSession, envSessions } from "./waits";
@@ -318,57 +327,50 @@ function settle({ path, text, kept }: File, refused: boolean): void {
 	else writeObject(path, { ...kept, posted: true });
 }
 
-/** A GitHub node ID or commit SHA, none of whose characters ClickHouse reads specially. */
-const KEY = /^[A-Za-z0-9_+/=-]+$/;
-
 /**
  * Whether Kixel Quest's newest owner of each hold is gone. The hold must also be the reader's own by the forge's account
  * of who took it, not only by the sender's, since any holder of an ingest token can post itself as a hold's owner.
  */
-export function holdEnds(deps: QueryDependencies, viewer: () => Promise<string>): HoldEnds {
-	return async (holds) => {
-		const all = (unknown: string): HoldEnd[] => holds.map(() => ({ unknown }));
+export function holdEnds(deps: PrStateDependencies, viewer: () => Promise<string>): HoldEnds {
+	const settled = async (found: HoldState, login: string | null): Promise<HoldEnd> => {
+		if (found.state === "unrecorded") return { unknown: "no session is recorded as holding it" };
+		const { harness, session, host, person } = found.owner;
+		const who = `${harness} session ${session} on host ${host}`;
+		if (found.state === "unknown") return { unknown: `${who} has not been found gone` };
+		const another = { unknown: `${who} is ${person}'s, not yours` };
+		if (found.state !== "ended") return another;
+		const reader = (await viewer()).toLowerCase();
+		if (person.toLowerCase() !== reader) return another;
+		if (login?.toLowerCase() !== reader)
+			return { unknown: `GitHub says ${login ?? "a deleted account"} took it, not you` };
+		return { ended: { harness, session, host, at: found.goneAt } };
+	};
+	/** Look up `held`, all in one repository. */
+	const look = async (held: HeldPull[]): Promise<HoldEnd[]> => {
 		try {
-			if (!queryConfigured(deps.env))
-				return all("this host has no query token, so whether its session ended is unknown");
-			const refs = holds
-				.filter(({ key }) => KEY.test(key))
-				.map(({ repositoryId, number, key }) => `(${Number(repositoryId)}, ${Number(number)}, '${key}')`);
-			if (refs.length === 0) return all("its hold has no key to look up");
-			const text = await query(
-				`SELECT toString(repository_id) AS repository, number, key, harness, session, person, host,
-	formatDateTime(gone_at, '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS gone
-FROM v_hold_owners WHERE (repository_id, number, key) IN (${refs.join(", ")})`,
-				"json",
-				deps,
-			);
-			let me: Promise<string> | undefined;
-			const id = (repository: unknown, number: unknown, key: unknown) => [repository, number, key].join("\0");
-			const owners = new Map(
-				text
-					.split("\n")
-					.filter((line) => line !== "")
-					.map((line) => JSON.parse(line) as Record<string, string | number | null>)
-					.map((row) => [id(row.repository, row.number, row.key), row]),
-			);
-			return await Promise.all(
-				holds.map(async ({ repositoryId, number, key, login }: HeldPull): Promise<HoldEnd> => {
-					const row = owners.get(id(repositoryId, number, key));
-					if (row === undefined) return { unknown: "no session is recorded as holding it" };
-					const [harness, session, host] = [row.harness, row.session, row.host].map(String) as [string, string, string];
-					const who = `${harness} session ${session} on host ${host}`;
-					if (row.gone === null) return { unknown: `${who} has not been found gone` };
-					me ??= viewer();
-					const reader = (await me).toLowerCase();
-					const mine = (name: unknown) => String(name).toLowerCase() === reader;
-					if (!mine(row.person)) return { unknown: `${who} is ${row.person}'s, not yours` };
-					if (login === null || !mine(login))
-						return { unknown: `GitHub says ${login ?? "a deleted account"} took it, not you` };
-					return { ended: { harness, session, host, at: String(row.gone) } };
-				}),
-			);
+			if (ingestTarget(deps.env) === null)
+				return held.map(() => ({ unknown: "this host has no ingest token, so whether its session ended is unknown" }));
+			const holds = held.map(({ repositoryId, number, key }) => ({ repositoryId, number, key }));
+			const states = (await prState({ holds }, deps)).holds;
+			return await Promise.all(held.map(({ login }, i) => settled(states[i]!, login)));
 		} catch (error) {
-			return all(`cannot read whether its session ended (${error instanceof Error ? error.message : String(error)})`);
+			const why = error instanceof Error ? error.message : String(error);
+			return held.map(() => ({ unknown: `cannot read whether its session ended (${why})` }));
 		}
+	};
+	return async (holds) => {
+		// The server refuses a request whole over one repository it does not answer for, so each is asked about alone.
+		const batches: HeldPull[][] = [];
+		for (const id of new Set(holds.map(({ repositoryId }) => repositoryId))) {
+			const held = holds.filter(({ repositoryId }) => repositoryId === id);
+			for (let i = 0; i < held.length; i += PR_STATE_REFS) batches.push(held.slice(i, i + PR_STATE_REFS));
+		}
+		const ends = new Map<HeldPull, HoldEnd>();
+		await Promise.all(
+			batches.map(async (batch) => {
+				for (const [i, end] of (await look(batch)).entries()) ends.set(batch[i]!, end);
+			}),
+		);
+		return holds.map((held) => ends.get(held)!);
 	};
 }

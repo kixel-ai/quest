@@ -27,6 +27,7 @@ import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
 import { type RouteOptions, routeCommand, routeOptions } from "../telemetry/route-command";
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
 import { pricingKey, runTokenMax } from "../telemetry/sessions";
+import { INGEST_TOKEN, INGEST_URL } from "../telemetry/tokens";
 import { nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
@@ -64,8 +65,8 @@ export function registerWriter(cli: Cli): void {
 			"Print the entry an iterate of <pr> runs when the PR's writer ran a writer A/B cohort that still " +
 				"runs, as Kixel Quest records it. Fails when none did; run the first entry of quest models <size> " +
 				"that can run then.\n\n" +
-				`Reads the server ${SERVER_URL} names with the read-only token in ${QUERY_TOKEN}, as quest query ` +
-				"does. Prints harness, model, effort, arm, and cohort, tab-separated. Uses GH_TOKEN, GITHUB_TOKEN, " +
+				`Reads the server ${INGEST_URL} names with the token in ${INGEST_TOKEN}, or both from ` +
+				"$XDG_CONFIG_HOME/quest/ingest.json when neither is set. Prints harness, model, effort, arm, and cohort, tab-separated. Uses GH_TOKEN, GITHUB_TOKEN, " +
 				"or gh auth token.\n\n" +
 				`${DOCS}/routing.md`,
 		)
@@ -75,11 +76,8 @@ export function registerWriter(cli: Cli): void {
 		.action((value: string, _size: Size, options: { json?: boolean }) => {
 			const work = (async () => {
 				const [pull] = (await pulls([value])) as [PullRequest];
-				const { repository, id } = await currentRepository(new GitHub(claimDependencies().github()), pull);
-				const writers = await readPullWriters(
-					{ repository: `${repository.owner}/${repository.repo}`, repositoryId: id, number: pull.number },
-					{ env: process.env, fetch },
-				);
+				const { id } = await currentRepository(new GitHub(claimDependencies().github()), pull);
+				const writers = await readPullWriters({ repositoryId: id, number: pull.number }, { env: process.env, fetch });
 				if (writers === null)
 					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
 				return iterateEntry(writers);

@@ -40,6 +40,7 @@ import { review } from "../review/review";
 import { postedLevel } from "../review/size";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
 import { invokingSession } from "../telemetry/implementer";
+import { reviewedPull } from "../telemetry/pr-state";
 import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import type { Fork } from "../telemetry/sessions";
@@ -322,6 +323,7 @@ export function registerReview(cli: Cli): void {
 						? undefined
 						: (dir: string, base: string, branch: string, baseSha: string) =>
 								requirePosting(dir, base, branch, baseSha, github);
+					const recorded = reviewedPull({ env: process.env, fetch, warn });
 					const reviewed = await review(
 						{
 							...options,
@@ -336,14 +338,12 @@ export function registerReview(cli: Cli): void {
 						{
 							env: process.env,
 							models: (dir, base, branch) => pullModels(dir, base, branch, github),
-							level: (pull) => postedLevel(pull, { env: process.env, fetch, warn }),
-							writers: (pull) =>
-								knownWriters(pull, invokingSession(process.env, options.claudeSession), {
-									warn,
-									env: process.env,
-									home: homedir(),
-									fetch,
-								}),
+							level: async (pull) => postedLevel(await recorded(pull)),
+							writers: async (pull) => {
+								const session = invokingSession(process.env, options.claudeSession);
+								const state = pull === undefined ? null : await recorded(pull);
+								return knownWriters(state, session, { env: process.env, home: homedir() });
+							},
 							posting,
 							// Keep checkout-only runs possible without a forge login.
 							merged: own ? undefined : (pull) => pullMerged(pull, github),

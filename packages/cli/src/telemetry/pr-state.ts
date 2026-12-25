@@ -1,0 +1,82 @@
+// The client of `POST /ingest/pr-state`: what Kixel Quest knows of PRs' holds, writers, and reviews.
+
+import {
+	PR_STATE,
+	type PrStateRequest,
+	type PrStateResponse,
+	type PullProgress,
+	type PullRef,
+	type PullWriterState,
+	parsePrStateResponse,
+} from "@kixel-ai/quest-core";
+import { ingestTarget, requireIngest } from "./tokens";
+
+const TIMEOUT = 30_000;
+
+/** What a lookup needs from its host. */
+export interface PrStateDependencies {
+	env: NodeJS.ProcessEnv;
+	fetch: typeof fetch;
+}
+
+/** The server gave no answer: it was unreachable, returned HTTP 5xx, or (403) does not answer this token on a PR named. */
+export class PrStateUnavailableError extends Error {}
+
+/**
+ * Ask Kixel Quest about up to `PR_STATE_REFS` holds and PRs in one round trip. It refuses the whole request when the
+ * ingest token's holder cannot push to one of the repositories.
+ */
+export async function prState(request: PrStateRequest, deps: PrStateDependencies): Promise<PrStateResponse> {
+	const { url, token } = requireIngest(deps.env);
+	const endpoint = url + PR_STATE.path;
+	const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+	const unavailable = (error: unknown): never => {
+		throw new PrStateUnavailableError(`${endpoint} failed: ${describe(error)}`);
+	};
+	const response = await deps
+		.fetch(endpoint, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify(request),
+			// Keep the token on this origin and report a redirect's HTTP status.
+			redirect: "manual",
+			signal: AbortSignal.timeout(TIMEOUT),
+		})
+		.catch(unavailable);
+	const text = await response.text().catch(unavailable);
+	if (response.ok) return parsePrStateResponse(JSON.parse(text), request);
+	const message = `${endpoint} answered HTTP ${response.status}: ${text.trim().slice(0, 500)}`;
+	if (response.status === 403 || response.status >= 500) throw new PrStateUnavailableError(message);
+	throw new Error(message);
+}
+
+/** What Kixel Quest knows of one PR. */
+export interface PullState {
+	writers: PullWriterState;
+	progress: PullProgress;
+}
+
+/**
+ * Read the PR a review runs on, once however often it is asked. A review goes on without an answer, warning that other
+ * hosts' work may be missing, but fails on a refused token or a malformed answer.
+ */
+export function reviewedPull(
+	deps: PrStateDependencies & { warn: (line: string) => void },
+): (pull: PullRef) => Promise<PullState | null> {
+	const missing = (why: string) => {
+		deps.warn(`${why}. Using local review history only. Remote writers or review levels may be missing.`);
+		return null;
+	};
+	const read = async ({ repositoryId, number }: PullRef): Promise<PullState | null> => {
+		if (ingestTarget(deps.env) === null) return missing("This host has no ingest token for Kixel Quest");
+		try {
+			const { writers, progress } = await prState({ pulls: [{ repositoryId, number }] }, deps);
+			return { writers: writers[0]!, progress: progress[0]! };
+		} catch (error) {
+			if (error instanceof PrStateUnavailableError) return missing(error.message);
+			throw error;
+		}
+	};
+	let state: Promise<PullState | null> | undefined;
+	return (pull) => (state ??= read(pull));
+}

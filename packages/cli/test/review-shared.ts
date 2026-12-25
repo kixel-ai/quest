@@ -126,6 +126,13 @@ export function onGitHub(
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
 			if (url.pathname === "/ingest/repositories") return json({ repositories: writes.served });
 			if (url.pathname === "/ingest/github-token") return json({}, 404);
+			// Nobody has written or reviewed the PR yet.
+			if (url.pathname === "/ingest/pr-state")
+				return json({
+					holds: [],
+					writers: [{ models: [], arm: null, cohort: null }],
+					progress: [{ attempts: [], skipped: false }],
+				});
 			if (url.pathname === "/ingest/reviews" && init?.method === "POST") {
 				const upload = parseReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);

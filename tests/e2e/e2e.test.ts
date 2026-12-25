@@ -483,8 +483,9 @@ test("a hold can be taken over only once its own session's host has found that s
 			flush: () => flushHolds(deps),
 		};
 	};
-	const env = { [SERVER_URL]: origin, [QUERY_TOKEN]: QUERY_SECRET };
 	const end = async (key: string, login: string | null = "Kixelated", viewer = "kixelated") => {
+		const token = viewer === "mallory" ? MALLORY_SECRET : INGEST_SECRET;
+		const env = { [INGEST_URL]: origin, [INGEST_TOKEN]: token };
 		const [found] = await holdEnds(
 			{ env, fetch },
 			async () => viewer,
