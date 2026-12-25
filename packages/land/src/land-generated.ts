@@ -2,6 +2,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
+import { signalGroup } from "@kixel-ai/quest-cli/sys/interrupt";
 import { commandEnvironment, signalProcess, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
 import { isGenerated, type LandGenerated, MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
@@ -118,7 +119,10 @@ export async function regenerate(
 			// A group of its own, so a stop reaches everything the sandbox started.
 			detached: process.platform !== "win32",
 		});
-		const signal = (name: NodeJS.Signals) => signalProcess(process.platform === "win32" ? child.pid : -child.pid, name);
+		const signal = (name: NodeJS.Signals) => {
+			if (process.platform === "win32") signalProcess(child.pid, name);
+			else signalGroup(child.pid, name);
+		};
 		let killing: ReturnType<typeof setTimeout> | undefined;
 		const end = () => {
 			signal("SIGTERM");
