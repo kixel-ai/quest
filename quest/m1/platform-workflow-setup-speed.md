@@ -27,5 +27,4 @@ Implementation (`.github/workflows/platform.yml:175-239` and matching `linux` ba
 ## Related
 
 - [Release checks in about 20 minutes on our runners](/quest/m1/release-checks-speed.md) - settled 10-minute Windows sharding bar and runner placement
-- [Speed up release and install-check workflows](/quest/m1/release-workflow-speed.md) - sibling hosted workflow speedup
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - wires `windows.yml` promotion refresh

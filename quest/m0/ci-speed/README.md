@@ -10,5 +10,4 @@ Non-goals: host, runner, or deploy changes (owned by `kixel-ai/dotfiles`), dupli
 
 - [Unified Nix-backed CI runner, flake helper, and shared workflows](/quest/m0/ci/README.md) - shared CI and cache contract
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - `stable` queue and release-branch rollout
-- [Speed up release and install-check workflows](/quest/m1/release-workflow-speed.md) - hosted release and post-publish install-check speedups
 - [Speed up platform.yml setup without sharding Windows](/quest/m1/platform-workflow-setup-speed.md) - hosted reusable workflow setup speedups

@@ -48,7 +48,10 @@ try {
         if ($entries.Count -ne 1 -or $entries[0] -notmatch '^[a-fA-F0-9]{64}$') { throw "Missing or duplicate checksum for $archive" }
         $hash = (Get-FileHash -LiteralPath (Join-Path $work $archive) -Algorithm SHA256).Hash
         if ($hash -ne $entries[0]) { throw "Checksum mismatch for $archive" }
-        Expand-Archive -LiteralPath (Join-Path $work $archive) -DestinationPath (Join-Path $work 'archive')
+        # Expand-Archive is far slower. Name Windows' own tar, which reads zip archives; Git's does not.
+        $extracted = New-Item -ItemType Directory -Path (Join-Path $work 'archive')
+        & "$env:SystemRoot\System32\tar.exe" -xf (Join-Path $work $archive) -C $extracted.FullName
+        if ($LASTEXITCODE -ne 0) { throw "Could not extract $archive" }
         $binary = Join-Path $work 'archive/quest.exe'
     }
     # Verify PE machine header directly in PowerShell so post-publish checks need no Bun setup.

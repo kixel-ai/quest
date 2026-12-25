@@ -43,22 +43,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
+  # Plans the release, then builds it on the same runner: Bun cross-compiles every
+  # target from Linux. A run with nothing to build stops after the plan, and every
+  # later job skips.
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     outputs:
       build: ${{ steps.plan.outputs.build }}
       release: ${{ steps.plan.outputs.release }}
       released: ${{ steps.plan.outputs.released }}
       version: ${{ steps.plan.outputs.version }}
     steps:
+      # The plan reads every commit since the last release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: $/.github/actions/setup-bun
         with:
-          bun-version-file: package.json
+          package-json: package.json
       - name: Plan the release
         id: plan
         env:
@@ -95,27 +99,15 @@ jobs:
             echo "version=$version"
           } >>"$GITHUB_OUTPUT"
           echo "build=$build release=$release version=$version released=${released:-none}"
-
-  # Bun cross-compiles every target from one Linux runner.
-  build:
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup-bun
-        with:
-          package-json: package.json
       - name: Install dependencies
+        if: steps.plan.outputs.build == 'true'
         run: bun install --frozen-lockfile
       # Each binary embeds the version it releases as, which `quest --version` prints.
       # Compile every target in parallel inside its own directory under dist/ so Bun's temporary staging files never collide.
       - name: Compile
+        if: steps.plan.outputs.build == 'true'
         env:
-          VERSION: ${{ needs.plan.outputs.version }}
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
           mkdir -p release
           build_unix() {
@@ -150,11 +142,12 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || status=1; done
           exit "$status"
       - name: Package the installer and checksums
+        if: steps.plan.outputs.build == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v${{ needs.plan.outputs.version }}
+          TAG: v${{ steps.plan.outputs.version }}
         run: |
           # Releases keep their old assets. Resolve the last Intel build at release time.
           last_intel_tag=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '
@@ -167,6 +160,7 @@ jobs:
           sha256sum quest-*.tar.gz quest-*.zip quest-installer.sh > SHA256SUMS
       # Upload each target separately so check jobs download only their own archive (~50 MB instead of all five).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.build == 'true'
         with:
           name: release-meta
           path: |
@@ -174,26 +168,31 @@ jobs:
             release/SHA256SUMS
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.build == 'true'
         with:
           name: release-aarch64-apple-darwin
           path: release/quest-aarch64-apple-darwin.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.build == 'true'
         with:
           name: release-aarch64-unknown-linux-gnu
           path: release/quest-aarch64-unknown-linux-gnu.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.build == 'true'
         with:
           name: release-x86_64-unknown-linux-gnu
           path: release/quest-x86_64-unknown-linux-gnu.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.build == 'true'
         with:
           name: release-x86_64-pc-windows-msvc
           path: release/quest-x86_64-pc-windows-msvc.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.build == 'true'
         with:
           name: release-aarch64-pc-windows-msvc
           path: release/quest-aarch64-pc-windows-msvc.zip
@@ -201,7 +200,8 @@ jobs:
 
   check:
     name: check (${{ matrix.target }})
-    needs: [plan, build]
+    needs: build
+    if: needs.build.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -218,6 +218,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Cone mode adds the root's own files, package.json among them.
+          sparse-checkout: scripts/release
       # package.json's packageManager pins the flake's Bun.
       - uses: $/.github/actions/setup-bun
         with:
@@ -240,7 +242,7 @@ jobs:
       - name: Check the binary's version and lifecycle
         shell: bash
         env:
-          VERSION: ${{ needs.plan.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: bash scripts/release/lifecycle-check.sh "$RUNNER_TEMP/install/quest" "$VERSION"
       # The binary gates real commands. Work outside the job holds a fresh macOS
       # runner's load above its CPUs, which must not keep a lone command waiting.
@@ -253,13 +255,14 @@ jobs:
   # Check's suite runs on Linux and Windows only, so the gate's macOS owner is
   # tested natively before a release publishes.
   gate-macos:
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
+    needs: build
+    if: needs.build.outputs.build == 'true'
     uses: ./.github/workflows/gate-macos.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
 
   windows:
     name: check (${{ matrix.target }})
-    needs: [plan, build]
+    needs: build
+    if: needs.build.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -274,6 +277,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Cone mode adds the root's own files, package.json among them.
+          sparse-checkout: scripts/release
       # Nix doesn't run here; package.json's packageManager pins the flake's Bun.
       - uses: $/.github/actions/setup-bun
         with:
@@ -290,12 +295,12 @@ jobs:
         shell: pwsh
         env:
           TARGET: ${{ matrix.target }}
-          TAG: v${{ needs.plan.outputs.version }}
+          TAG: v${{ needs.build.outputs.version }}
         run: ./scripts/release/install-check.ps1 -Method archive -Target $env:TARGET -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY -ReleaseDirectory (Resolve-Path release).Path
 
   publish:
-    needs: [plan, check, gate-macos, windows]
-    if: needs.plan.outputs.release == 'true'
+    needs: [build, check, gate-macos, windows]
+    if: needs.build.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -313,8 +318,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v${{ needs.plan.outputs.version }}
-          RELEASED: ${{ needs.plan.outputs.released }}
+          TAG: v${{ needs.build.outputs.version }}
+          RELEASED: ${{ needs.build.outputs.released }}
         run: |
           # A run that failed after uploading leaves a draft, which this replaces.
           gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"' |
@@ -333,7 +338,7 @@ jobs:
   # Mise and the installer need the published release, so they check it last and
   # fail loudly; their fix ships as the next release.
   install-check:
-    needs: [plan, publish]
+    needs: [build, publish]
     uses: ./.github/workflows/install-check.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
     with:
-      tag: v${{ needs.plan.outputs.version }}
+      tag: v${{ needs.build.outputs.version }}
