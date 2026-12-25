@@ -33,7 +33,12 @@ interface ContextPack {
 export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "ci", description: "GitHub Actions workflows, quest.toml, permissions, and pinning", body: ci },
 	{ name: "docs", description: "User-facing documentation style and scope", body: docs },
-	{ name: "nix", description: "Nix dev shells and installing tools", body: nix, manifests: ["flake.nix"] },
+	{
+		name: "nix",
+		description: "Nix dev shells, builds, VM tests, and installing tools",
+		body: nix,
+		manifests: ["flake.nix"],
+	},
 	{ name: "perf", description: "Benchmark vetting, performance mantras, and hillclimb optimization", body: perf },
 	{
 		name: "pr",
