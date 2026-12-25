@@ -30,5 +30,4 @@ Implementation:
 
 ## Related
 
-- [Keep review rules in a cached prefix](/quest/m0/token-efficiency/review-prompt-cache.md) - edits `packages/cli/src/review/prompt.ts`
 - [Confine external-issue triage and harden review/import/afk skills](/quest/m0/security/confined-import-triage-and-skills.md) - reuses the native-sandboxed reviewer runner for `quest triage`

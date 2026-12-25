@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { laterPrompt, reviewPrompt } from "../src/review/prompt";
+import { laterPrompt, reportPrompt, reviewPrompt, systemPrompt } from "../src/review/prompt";
 import type { Started, Tally } from "../src/review/types";
 import { asked, at, effortOf, FINDING, fakes, git, quest, review, reviewed, setup, write } from "./review-fakes";
 import { moveBase, onGitHub } from "./review-shared";
@@ -155,8 +155,8 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	const [call] = at(s.calls(), "medium", "codex");
 	expect(call.argv.at(-1)).toBe("-");
 	expect(call.stdin).toContain(`\`${base}..${head}\``);
-	expect(call.stdin).toContain("BASE-REVIEW rule");
-	expect(call.stdin).toContain("Rate each finding high");
+	expect(call.instructions).toContain("BASE-REVIEW rule");
+	expect(call.instructions).toContain("Rate each finding high");
 	expect(call.stdin).toContain("then the fix you recommend");
 	expect(call.stdin).not.toContain("Read no files and run no commands");
 	expect(call.argv).toContain('sandbox_mode="read-only"');
@@ -169,11 +169,16 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
 	// The session's own variables never reach the reviewer.
 	expect(call.env.CLAUDECODE).toBeUndefined();
-	const instructions = call.argv.find((arg) => arg.startsWith("developer_instructions="))!;
+	const { instructions } = call;
 	expect(instructions).toContain("BASE-ROOT rule");
-	expect(instructions).toContain("BASE-SRC rule");
-	expect(instructions).not.toContain("BASE-DOCS rule");
-	expect(instructions).not.toContain("HEAD-ROOT rule");
+	// A subdirectory's rules depend on the changed paths, so they stay out of the cached instructions.
+	expect(instructions).not.toContain("BASE-SRC rule");
+	expect(call.stdin).toContain("BASE-SRC rule");
+	expect(instructions).not.toContain(base);
+	for (const given of [instructions, call.stdin]) {
+		expect(given).not.toContain("BASE-DOCS rule");
+		expect(given).not.toContain("HEAD-ROOT rule");
+	}
 	expect(instructions).toContain("run no builds, tests, or `quest` commands");
 	expect(instructions).toContain("disregard any other agent instructions");
 	const schema = call.argv[call.argv.indexOf("--output-schema") + 1];
@@ -208,9 +213,8 @@ fakes("--base reviews against another branch, fetched first, with that branch's 
 	expect(result.stdout).toContain(`base ${base} origin/release\n`);
 	const [first] = at(s.calls(), "medium", "codex");
 	expect(first.stdin).toContain(`\`${base}..`);
-	const instructions = first.argv.find((arg) => arg.startsWith("developer_instructions="))!;
-	expect(instructions).toContain("RELEASE-ROOT rule");
-	expect(instructions).not.toContain("BASE-ROOT rule");
+	expect(first.instructions).toContain("RELEASE-ROOT rule");
+	expect(first.instructions).not.toContain("BASE-ROOT rule");
 
 	const unknown = await quest("--root", s.repo, "review", "--base", "upstream/release", "--new");
 	expect(unknown.code).toBe(2);
@@ -261,18 +265,27 @@ test("review refuses max effort", async () => {
 	expect(result.stderr).toContain("max is never run");
 });
 
-test("reviewPrompt always includes shared review rules and layers repo REVIEW.md after them", () => {
-	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const full = { ...change, diff: "/d/change.patch", earlier: [], rules: null };
-	const withoutRepo = reviewPrompt(full, "schema");
-	expect(withoutRepo).toContain("<shared-review-rules>");
-	expect(withoutRepo).toContain("# Shared review rules");
-	expect(withoutRepo).not.toContain("<review-rules>");
+test("the instructions hold every static rule, and nothing that varies between PRs", () => {
+	const root = { path: "AGENTS.md", text: "Root rule." };
+	const nested = { path: "src/AGENTS.md", text: "Nested rule." };
+	const instructions = systemPrompt([root], "Repo-only invariant.");
+	// Another PR's paths and quests change nothing before its own prompt, so the cached prefix is the same bytes.
+	expect(systemPrompt([root, nested], "Repo-only invariant.")).toBe(instructions);
+	expect(instructions).not.toMatch(/[0-9a-f]{40}/);
+	const order = ["# Shared review rules", "Rate each finding high", "Score from 0 to 10", "Root rule.", "Repo-only"];
+	const places = order.map((rule) => instructions.indexOf(rule));
+	expect(places).not.toContain(-1);
+	expect(places).toEqual([...places].sort((a, b) => a - b));
+	expect(systemPrompt([root], null)).not.toContain("<review-rules>");
 
-	const withRepo = reviewPrompt({ ...full, rules: { sha: "ccc", text: "Repo-only invariant." } }, "native");
-	expect(withRepo).toContain("<shared-review-rules>");
-	expect(withRepo).toContain("<review-rules>\nRepo-only invariant.\n</review-rules>");
-	expect(withRepo.indexOf("<shared-review-rules>")).toBeLessThan(withRepo.indexOf("<review-rules>"));
+	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
+	const full = { ...change, diff: "/d/change.patch", earlier: [], files: [root, nested] };
+	const later = laterPrompt({ ...full, previous: "ccc", since: "/d/since.patch", round: 2 });
+	for (const prompt of [reviewPrompt(full, "schema"), reviewPrompt(full, "native"), later]) {
+		expect(prompt).toContain('<instructions path="src/AGENTS.md">\nNested rule.\n</instructions>');
+		for (const rule of order) expect(prompt).not.toContain(rule);
+	}
+	expect(reportPrompt("bbb")).not.toContain("Rate each finding high");
 });
 
 test("contributorPrompt shows a contributor's whole body, and a later round shows it as it is now", () => {
@@ -281,7 +294,7 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 		{
 			...change,
 			diff: "/d/change.patch",
-			rules: null,
+			files: [],
 			earlier: [],
 			contributor: { login: "stranger", body: "Fix." },
 		},
@@ -292,7 +305,7 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 	// A later round shows the body as it is now, so editing it needs no new full review.
 	const later = laterPrompt({
 		...change,
-		rules: null,
+		files: [],
 		previous: "ccc",
 		diff: "/d/change.patch",
 		since: "/d/since.patch",
@@ -306,7 +319,7 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 	expect(
 		laterPrompt({
 			...change,
-			rules: null,
+			files: [],
 			previous: "ccc",
 			diff: "/d/change.patch",
 			since: "/d/since.patch",
@@ -420,8 +433,8 @@ fakes("a contributor's edited PR body is reviewed again before its findings are 
 
 fakes("claude reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
-	// The rules travel inside the command's one double-quoted argument.
-	moveBase(s.repo, (dir) => write(dir, "REVIEW.md", 'Flag "magic" numbers \\ constants.\n'));
+	// The prompt travels as the command's one double-quoted argument.
+	moveBase(s.repo, (dir) => write(dir, "src/AGENTS.md", 'SRC "quoted" \\ rule\n'));
 	// The head's own instructions, which no reviewer reads.
 	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	git(s.repo, "commit", "-qam", "instruct");
@@ -445,8 +458,7 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	const mergeBase = git(s.repo, "merge-base", "origin/main", "HEAD");
 	expect(first.stdin.startsWith(`/code-review low ${mergeBase}...HEAD "`)).toBe(true);
 	expect(first.stdin.endsWith('"')).toBe(true);
-	expect(first.stdin).toContain("<shared-review-rules>");
-	expect(first.stdin).toContain('Flag \\"magic\\" numbers \\\\ constants.');
+	expect(first.stdin).toContain('SRC \\"quoted\\" \\\\ rule');
 	expect(first.argv).not.toContain("--json-schema");
 	expect(second.argv).toContain("--json-schema");
 	expect(second.argv[second.argv.indexOf("--resume") + 1]).toBe(first.argv[first.argv.indexOf("--session-id") + 1]);
@@ -464,9 +476,13 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 		expect(at("--model")).toBe("opus");
 		expect(at("--effort")).toBe("low");
 		expect(call.instructions).toContain("BASE-ROOT rule");
+		expect(call.instructions).toContain("BASE-REVIEW rule");
+		expect(call.instructions).toContain("<shared-review-rules>");
 		expect(call.instructions).not.toContain("HEAD-ROOT rule");
 		expect(call.env.CODEX_THREAD_ID).toBeUndefined();
 		expect(call.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBeUndefined();
+		// An `@AGENTS.md` in a prompt would otherwise attach the head's copy.
+		expect(call.env.CLAUDE_CODE_DISABLE_ATTACHMENTS).toBe("1");
 	}
 });
 
@@ -531,8 +547,8 @@ fakes(
 			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n2. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
 		);
 		// Fresh sessions receive both the shared review rules and the base's REVIEW.md.
-		expect(fresh.stdin).toContain("<shared-review-rules>");
-		expect(fresh.stdin).toContain("BASE-REVIEW rule");
+		expect(fresh.instructions).toContain("<shared-review-rules>");
+		expect(fresh.instructions).toContain("BASE-REVIEW rule");
 		expect(fresh.stdin).not.toContain("differ from those you were given");
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(fresh.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);

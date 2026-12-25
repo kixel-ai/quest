@@ -14,7 +14,7 @@ export interface Context {
 	mergeBase: string;
 	/** The checkout at the reviewed head. */
 	root: string;
-	/** The base's agent instructions, given in place of the checkout's. */
+	/** The review rules and the base's agent instructions, given in place of the checkout's. */
 	instructions: string;
 	model: string;
 	effort: string;

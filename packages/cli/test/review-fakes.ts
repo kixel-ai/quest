@@ -153,7 +153,7 @@ export interface Call {
 	stdin: string;
 	env: Record<string, string>;
 	cwd: string;
-	/** The instructions Claude read from its prompt file. */
+	/** The instructions Claude read from its prompt file, or Codex from its developer instructions. */
 	instructions?: string;
 	/** The files of the directory a Claude Code turn was let read beside the checkout, as they stood. */
 	readable?: Record<string, string> | undefined;
@@ -337,7 +337,8 @@ export const at = (calls: Call[], effort: string, harness?: "codex" | "claude") 
 export const reviewed = (calls: Call[], harness?: "codex" | "claude") =>
 	calls.filter(
 		(call) =>
-			call.stdin.includes("<shared-review-rules>") && (!harness || (call.argv[0] === "exec") === (harness === "codex")),
+			call.stdin.includes("The change under review is") &&
+			(!harness || (call.argv[0] === "exec") === (harness === "codex")),
 	);
 
 export const quest = async (...args: string[]) => {

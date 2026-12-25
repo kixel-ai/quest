@@ -16,11 +16,11 @@ import {
 } from "./errors";
 import type { Context } from "./harnesses/types";
 import { covers, present, roundDiff } from "./history";
-import { changedPaths, instructionsPrompt } from "./instructions";
+import { changedPaths } from "./instructions";
 import type { ReviewModel } from "./models";
 import { type Copy, remembered } from "./outcomes";
 import type { Transport } from "./process";
-import { laterPrompt } from "./prompt";
+import { laterPrompt, systemPrompt } from "./prompt";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
 import type { Session } from "./state";
@@ -31,10 +31,10 @@ import {
 	EXTRA_SEATS,
 	type ExtraSeat,
 	type Finding,
+	type Instructions,
 	located,
 	type Past,
 	type Round,
-	type Rules,
 	type SeatId,
 	type Spent,
 	sameSeat,
@@ -270,8 +270,9 @@ interface Shared {
 	base: Round["base"];
 	sized: { size: Size; from: string };
 	change: Change;
-	files: { path: string; text: string }[];
-	rules: Rules | null;
+	files: Instructions[];
+	/** The base's REVIEW.md, if any. */
+	rules: string | null;
 	given: Session["given"];
 	/** The PR author who cannot push to the base, which every reviewer of the run is told. */
 	contributor: Contributor | null;
@@ -390,7 +391,7 @@ async function reviewWith(
 	own: Finding[],
 	retryBudget?: RetryBudget,
 ): Promise<Seated> {
-	const { root, change, given, rules } = shared;
+	const { root, change, given, files } = shared;
 	const { reviewer: picked, session: stored, settles, seat: role } = seat;
 	const harness = picked.harness;
 	const previous = stored?.rounds.at(-1);
@@ -431,12 +432,13 @@ async function reviewWith(
 
 	const replySchema = schema(earlier.length, shared.contributor !== null);
 	const schemaFile = saveSchema(shared.dir, replySchema);
-	// The same directory across a round's turns, since it is one of Claude's flags, which the prompt cache keys on.
+	// Each branch and seat has its own, so concurrent reviews never share one. Claude Code names it only after the prompt,
+	// so it costs the cached system prompt nothing.
 	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
 	const context: Context = {
 		mergeBase: change.mergeBase,
 		root,
-		instructions: instructionsPrompt(shared.base.sha, shared.files),
+		instructions: systemPrompt(files, shared.rules),
 		model: picked.model,
 		effort: picked.effort,
 		schema: replySchema,
@@ -459,7 +461,7 @@ async function reviewWith(
 		const diff = roundDiff(context, change.empty, "change.patch", whole);
 		const full = {
 			...change,
-			rules,
+			files,
 			diff,
 			earlier,
 			responses: answered,

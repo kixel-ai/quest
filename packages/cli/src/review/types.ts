@@ -354,9 +354,9 @@ export interface PostedOn {
 /** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */
 export type IdentifiedPull = PostedOn & { repositoryId: number };
 
-/** The base's REVIEW.md, if it has one. */
-export interface Rules {
-	sha: string;
+/** One of the base's agent instruction files, by its repository-relative path. */
+export interface Instructions {
+	path: string;
 	text: string;
 }
 
